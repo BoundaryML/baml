@@ -6,195 +6,46 @@
 //!    cross-package concrete-class devirtualization + open-world safety).
 //! 4. Parallel determinism verification.
 
-use baml_base::{ClaimedIdentity, LangPackage, Name};
+use baml_base::{LangPackage, Name};
 use baml_bcu::{
-    BcuFileId, BcuMeta, BcuModule, BcuSpan, COMPILER_VERSION, FuncId, FuncKey, GlobalRef,
-    LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalGlobal,
-    LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef,
-    PackageInterface, SymbolTable, TypeDefRef,
+    BcuFileId, BcuMeta, BcuModule, BcuSpan, FuncId, FuncKey, GlobalRef, LocalClassDecl,
+    LocalGlobal, LocalTypeDecl,
     mir::{
-        AggregateKind, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallLayout, CellId, Constant,
-        FunctionOrigin, ImplKey, ImplRule, InlineCallee, IntrinsicOp, Landing, Local, LocalDecl,
-        MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind, OptLevel, Place,
-        RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue, Statement,
-        StatementKind, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface,
+        BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallLayout, CellId, Constant, ImplKey,
+        InlineCallee, IntrinsicOp, Landing, Local, LocalDecl, MirFunction, MirFunctionBody,
+        Operand, OptLevel, Place, RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature,
+        RuntimeTy, Rvalue, Statement, StatementKind, SyntheticKind, Terminator, TyTemplate,
     },
 };
 use baml_type::{
-    ClassCrossing, ParamTy, SCOPED_PARAM_BIT, WireName,
+    ParamTy, SCOPED_PARAM_BIT,
     wire::{DepSlot, Locator},
 };
 
-use crate::{MirLinkError, MirPackageInput, PackageEdge, PackageIdx, PackageKind, link, optimize};
+use crate::{LinkedMirProgram, MirLinkError, PackageIdx, PackageKind, link, optimize, testing::*};
 
-fn make_meta(name: &str) -> BcuMeta {
-    BcuMeta {
-        claimed: ClaimedIdentity {
-            registry: None,
-            organization: None,
-            name: Some(name.to_owned()),
-            version: Some("0.1.0".to_owned()),
-        },
-        compiler_version: COMPILER_VERSION.to_owned(),
-        dependencies: Vec::new(),
-        rows: PackageInterface::default(),
-    }
+fn has_virtual_call(body: &MirFunctionBody) -> bool {
+    body.blocks
+        .iter()
+        .any(|b| matches!(b.terminator, Some(Terminator::VirtualCall { .. })))
 }
 
-fn empty_module(meta: &BcuMeta) -> BcuModule {
-    BcuModule {
-        meta_digest: meta.payload_digest(),
-        compiler_version: COMPILER_VERSION.to_owned(),
-        dependencies: Vec::new(),
-        files: Vec::new(),
-        file_line_starts: Vec::new(),
-        foreign_file_owners: Vec::new(),
-        type_defs: SymbolTable::new(),
-        globals: SymbolTable::new(),
-        funcs: SymbolTable::new(),
-        impl_rules: Vec::new(),
-        global_init_order: Vec::new(),
-        init_func: None,
-        test_init: None,
-        well_known_types: Vec::new(),
-    }
+fn calls(body: &MirFunctionBody, callee: FuncId) -> bool {
+    body.blocks
+        .iter()
+        .any(|b| called_func(b.terminator.as_ref()) == Some(callee))
 }
 
-fn local_decl(name: Option<&str>, ty: RuntimeTy) -> LocalDecl {
-    LocalDecl {
-        name: name.map(Name::new),
-        ty,
-        span: None,
-        scope_span: None,
-        is_captured: false,
-        maybe_omitted: false,
-        checked_unknown: false,
-    }
+/// `fn(self: self_ty) -> int` returning `value`.
+fn method_returning(self_ty: RuntimeTy, value: Rvalue) -> MirFunction {
+    bytecode(
+        1,
+        returns(vec![tmp(RuntimeTy::Int), named("self", self_ty)], value),
+    )
 }
 
-fn simple_block(id: usize, stmts: Vec<Statement>, term: Terminator) -> BasicBlock {
-    let mut b = BasicBlock::new(BlockId(id));
-    b.statements = stmts;
-    b.terminator = Some(term);
-    b
-}
-
-fn stmt(kind: StatementKind) -> Statement {
-    Statement { kind, span: None }
-}
-
-fn stmt_spanned(kind: StatementKind, span: BcuSpan) -> Statement {
-    Statement {
-        kind,
-        span: Some(span),
-    }
-}
-
-fn mir_func(arity: usize, body: MirFunctionBody) -> MirFunction {
-    MirFunction {
-        arity,
-        span: None,
-        kind: MirFunctionKind::Bytecode(body),
-        lambdas: Vec::new(),
-        synthetic: None,
-        scoped_type_params: Vec::new(),
-        layout: CallLayout::positional(arity),
-        signature: None,
-        origin: FunctionOrigin::UserDefined,
-        body_meta: None,
-        trace_passthrough: false,
-        has_trace_hook: false,
-        inline_scopes: Vec::new(),
-    }
-}
-
-fn empty_init_func() -> LocalFunc {
-    let body = MirFunctionBody {
-        blocks: vec![simple_block(0, vec![], Terminator::Return)],
-        entry: BlockId(0),
-        locals: vec![local_decl(None, RuntimeTy::Null)],
-        captures: Vec::new(),
-    };
-    LocalFunc {
-        key: FuncKey::PackageInit,
-        file: None,
-        body: mir_func(0, body),
-    }
-}
-
-fn class_decl(
-    fields: Vec<(&str, RuntimeTy, TyTemplate)>,
-    methods: Vec<(&str, FuncId)>,
-) -> LocalTypeDecl {
-    LocalTypeDecl::Class(LocalClassDecl {
-        fields: fields
-            .into_iter()
-            .map(|(n, ty, template)| LocalClassField {
-                name: Name::new(n),
-                ty,
-                template,
-                description: None,
-                alias: None,
-                docstring: None,
-                skip: false,
-                stream_done: false,
-                must_exist: false,
-                json_rename: None,
-                json_flatten: false,
-                json_fallback: false,
-                json_omit_null: false,
-                redact: false,
-            })
-            .collect(),
-        description: None,
-        alias: None,
-        docstring: None,
-        stream_done: false,
-        redact: false,
-        is_panic: false,
-        declared_crossing: ClassCrossing::Fields,
-        media: None,
-        rust_type__vm_only: None,
-        rust: None,
-        generic_param_count: 0,
-        methods: methods
-            .into_iter()
-            .map(|(n, id)| (Name::new(n), id))
-            .collect(),
-        cleanup: None,
-    })
-}
-
-fn interface_decl(
-    fields: Vec<(&str, RuntimeTy)>,
-    methods: Vec<(&str, Vec<RuntimeTy>, RuntimeTy, Option<FuncId>)>,
-) -> LocalTypeDecl {
-    LocalTypeDecl::Interface(LocalInterfaceDecl {
-        args: Vec::new(),
-        requires: Vec::new(),
-        assoc: Vec::new(),
-        in_class_only: false,
-        fields: fields
-            .into_iter()
-            .map(|(n, ty)| LocalInterfaceField {
-                name: Name::new(n),
-                ty,
-                docstring: None,
-            })
-            .collect(),
-        methods: methods
-            .into_iter()
-            .map(|(n, args, returns, default)| LocalInterfaceMethod {
-                name: Name::new(n),
-                args,
-                kwargs: Vec::new(),
-                returns,
-                errors: RuntimeTy::Never,
-                default,
-            })
-            .collect(),
-        structural_default: None,
-    })
+fn int_fn(arity: usize, locals: Vec<LocalDecl>, blocks: Vec<BasicBlock>) -> MirFunction {
+    bytecode(arity, body(locals, blocks))
 }
 
 // ============================================================================
@@ -209,66 +60,28 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     //   2: app (Ordinary, has $init, edge "lib" -> 3) -- placed BEFORE its deps to test init_order
     //   3: lib (Ordinary, has $init, edge "core" -> 4)
     //   4: core (Ordinary, has $init)
-    let baml_meta = make_meta("baml");
-    let reflect_meta = make_meta("reflect");
-    let core_meta = make_meta("core");
-    let lib_meta = make_meta("lib");
-    let app_meta = make_meta("app");
+    let [baml_meta, reflect_meta, core_meta, lib_meta, app_meta] =
+        ["baml", "reflect", "core", "lib", "app"].map(meta);
 
     // ── baml prelude ────────────────────────────────────────────────────────
-    let mut baml_mod = empty_module(&baml_meta);
-    baml_mod.files.push("baml/prelude.baml".to_owned());
-    baml_mod.file_line_starts.push(vec![0]);
-    let baml_helper_body = MirFunctionBody {
-        blocks: vec![simple_block(
-            0,
-            vec![stmt(StatementKind::Assign {
-                destination: Place::Local(Local(0)),
-                value: Rvalue::Use(Operand::Constant(Constant::Int(42))),
-            })],
-            Terminator::Return,
-        )],
-        entry: BlockId(0),
-        locals: vec![local_decl(None, RuntimeTy::Int)],
-        captures: Vec::new(),
-    };
-    baml_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("answer"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, baml_helper_body),
-    });
+    let mut baml_mod = module(&baml_meta, &["baml/prelude.baml"]);
+    baml_mod.funcs.push_local(func(
+        free("answer"),
+        bytecode(0, returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(42)))),
+    ));
 
     // ── reflect prelude ─────────────────────────────────────────────────────
-    let mut reflect_mod = empty_module(&reflect_meta);
-    reflect_mod.files.push("reflect/reflect.baml".to_owned());
-    reflect_mod.file_line_starts.push(vec![0]);
+    let reflect_mod = module(&reflect_meta, &["reflect/reflect.baml"]);
 
     // ── core package ────────────────────────────────────────────────────────
     // Declares: Enum Color, Interface Show (with default method `fmt`), Global ANSWER + GlobalInit, $init
-    let mut core_mod = empty_module(&core_meta);
-    core_mod.files.push("core/types.baml".to_owned());
-    core_mod.file_line_starts.push(vec![0]);
-    let color_id = core_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Color"),
-        decl: LocalTypeDecl::Enum(LocalEnumDecl {
-            variants: vec![LocalEnumVariant {
-                name: Name::new("Red"),
-                description: None,
-                alias: None,
-                docstring: None,
-                skip: false,
-                json_rename: None,
-            }],
-            description: None,
-            alias: None,
-            docstring: None,
-        }),
-    });
-    let show_id = core_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Show"),
-        decl: interface_decl(
+    let mut core_mod = module(&core_meta, &["core/types.baml"]);
+    core_mod
+        .type_defs
+        .push_local(type_def("Color", enumeration(&["Red"])));
+    let show_id = core_mod.type_defs.push_local(type_def(
+        "Show",
+        interface(
             vec![("tag", RuntimeTy::Int)],
             vec![(
                 "fmt",
@@ -277,166 +90,70 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
                 Some(FuncId::new(0)),
             )],
         ),
-    });
+    ));
     let core_global_id = core_mod.globals.push_local(LocalGlobal {
         namespace: vec![],
         name: Name::new("SEED"),
         ty: RuntimeTy::Int,
         span: Some(BcuSpan::new(BcuFileId(0), 0, 10)),
     });
-    let show_default_fn = core_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::InterfaceDefault {
+    let show_default_fn = core_mod.funcs.push_local(func(
+        FuncKey::InterfaceDefault {
             interface: show_id,
             name: Name::new("fmt"),
         },
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            1,
-            MirFunctionBody {
-                blocks: vec![simple_block(
-                    0,
-                    vec![stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(0)),
-                        value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
-                    })],
-                    Terminator::Return,
-                )],
-                entry: BlockId(0),
-                locals: vec![
-                    local_decl(None, RuntimeTy::Int),
-                    local_decl(Some("self"), RuntimeTy::Unknown),
-                ],
-                captures: Vec::new(),
-            },
-        ),
-    });
+        method_returning(RuntimeTy::Unknown, Rvalue::Use(int(1))),
+    ));
     assert_eq!(show_default_fn, FuncId::new(0));
-    let seed_init_fn = core_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::GlobalInit(core_global_id),
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            0,
-            MirFunctionBody {
-                blocks: vec![simple_block(
-                    0,
-                    vec![stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(0)),
-                        value: Rvalue::Use(Operand::Constant(Constant::Int(7))),
-                    })],
-                    Terminator::Return,
-                )],
-                entry: BlockId(0),
-                locals: vec![local_decl(None, RuntimeTy::Int)],
-                captures: Vec::new(),
-            },
-        ),
-    });
-    let core_init_fn = core_mod.funcs.push_local(empty_init_func());
+    let seed_init_fn = core_mod.funcs.push_local(func(
+        FuncKey::GlobalInit(core_global_id),
+        bytecode(0, returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(7)))),
+    ));
+    let core_init_fn = core_mod.funcs.push_local(empty_init());
     core_mod
         .global_init_order
         .push((seed_init_fn, core_global_id));
     core_mod.init_func = Some(core_init_fn);
-    let _ = color_id;
 
     // ── lib package ─────────────────────────────────────────────────────────
     // Depends directly on core. Declares Class Boxed + inherent method `get` + implements Show for Boxed.
-    let mut lib_mod = empty_module(&lib_meta);
-    lib_mod.files.push("lib/boxed.baml".to_owned());
-    lib_mod.file_line_starts.push(vec![0]);
-    lib_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("core"),
-        digest: core_meta.payload_digest(),
-    });
+    let mut lib_mod = module(&lib_meta, &["lib/boxed.baml"]);
+    lib_mod.dependencies.push(direct("core", &core_meta));
     // Local class Boxed at TypeDefId(0); imported core.Show at TypeDefId(1).
-    let boxed_id = lib_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Boxed"),
-        decl: class_decl(
-            vec![("val", RuntimeTy::Int, TyTemplate::Int)],
-            vec![("get", FuncId::new(0))],
-        ),
-    });
-    let imp_show_id = lib_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Show"),
-        )));
-    let boxed_get_fn = lib_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Method {
+    let boxed_id = lib_mod.type_defs.push_local(type_def(
+        "Boxed",
+        LocalTypeDecl::Class(LocalClassDecl {
+            methods: vec![(Name::new("get"), FuncId::new(0))],
+            ..class_decl(vec![class_field("val", RuntimeTy::Int, TyTemplate::Int)])
+        }),
+    ));
+    let imp_show_id = lib_mod.type_defs.push_import(dep_type(1, "Show"));
+    let boxed_get_fn = lib_mod.funcs.push_local(func(
+        FuncKey::Method {
             class: boxed_id,
             name: Name::new("get"),
         },
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            1,
-            MirFunctionBody {
-                blocks: vec![simple_block(
-                    0,
-                    vec![stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(0)),
-                        value: Rvalue::Use(Operand::Copy(Place::Field {
-                            base: Box::new(Place::Local(Local(1))),
-                            field: 0,
-                        })),
-                    })],
-                    Terminator::Return,
-                )],
-                entry: BlockId(0),
-                locals: vec![
-                    local_decl(None, RuntimeTy::Int),
-                    local_decl(Some("self"), RuntimeTy::Class(boxed_id, Box::new([]))),
-                ],
-                captures: Vec::new(),
-            },
+        method_returning(
+            class_rt(boxed_id),
+            Rvalue::Use(Operand::Copy(field(local(1), 0))),
         ),
-    });
+    ));
     assert_eq!(boxed_get_fn, FuncId::new(0));
-    let impl_key = ImplKey {
-        interface: imp_show_id,
-        for_ty_pattern: TyTemplate::Class(boxed_id, Box::new([])),
-        interface_args: vec![],
-        generic_param_bounds: vec![],
-    };
-    let boxed_show_fmt = lib_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::ImplMethod {
+    let boxed_show_fmt = lib_mod.funcs.push_local(func(
+        FuncKey::ImplMethod {
             slot: DepSlot::SELF,
-            impl_key: Box::new(impl_key),
+            impl_key: Box::new(impl_key(imp_show_id, class_ty(boxed_id))),
             name: Name::new("fmt"),
         },
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            1,
-            MirFunctionBody {
-                blocks: vec![simple_block(
-                    0,
-                    vec![stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(0)),
-                        value: Rvalue::Use(Operand::Constant(Constant::Int(99))),
-                    })],
-                    Terminator::Return,
-                )],
-                entry: BlockId(0),
-                locals: vec![
-                    local_decl(None, RuntimeTy::Int),
-                    local_decl(Some("self"), RuntimeTy::Class(boxed_id, Box::new([]))),
-                ],
-                captures: Vec::new(),
-            },
-        ),
-    });
-    lib_mod.impl_rules.push(ImplRule {
-        interface: imp_show_id,
-        for_ty_pattern: TyTemplate::Class(boxed_id, Box::new([])),
-        generic_param_bounds: vec![],
-        interface_args: vec![],
-        interface_assoc: vec![],
-        generic_arity: 0,
-        methods: vec![(Name::new("fmt"), boxed_show_fmt)],
-        field_links: Box::new([0]),
-    });
-    let lib_init_fn = lib_mod.funcs.push_local(empty_init_func());
+        method_returning(class_rt(boxed_id), Rvalue::Use(int(99))),
+    ));
+    lib_mod.impl_rules.push(impl_rule(
+        imp_show_id,
+        class_ty(boxed_id),
+        vec![("fmt", boxed_show_fmt)],
+        &[0],
+    ));
+    let lib_init_fn = lib_mod.funcs.push_local(empty_init());
     lib_mod.init_func = Some(lib_init_fn);
 
     // ── app package ─────────────────────────────────────────────────────────
@@ -444,49 +161,22 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     //   DepSlot(1): Prelude(Baml)
     //   DepSlot(2): Direct { edge: "lib", digest: lib_meta }
     //   DepSlot(3): Transitive { digest: core_meta }
-    let mut app_mod = empty_module(&app_meta);
-    app_mod.files.push("app/main.baml".to_owned());
-    app_mod.file_line_starts.push(vec![0]);
-    app_mod
-        .dependencies
-        .push(Locator::Prelude(LangPackage::Baml));
-    app_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("lib"),
-        digest: lib_meta.payload_digest(),
-    });
-    app_mod.dependencies.push(Locator::Transitive {
-        digest: core_meta.payload_digest(),
-    });
+    let mut app_mod = module(&app_meta, &["app/main.baml"]);
+    app_mod.dependencies = vec![
+        Locator::Prelude(LangPackage::Baml),
+        direct("lib", &lib_meta),
+        Locator::Transitive {
+            digest: core_meta.payload_digest(),
+        },
+    ];
 
     // Imports: lib.Boxed, core.Color, core.Show, core.SEED, baml.answer, Boxed.get, Impl(Show for Boxed).fmt
-    let app_boxed = app_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(2),
-            vec![],
-            Name::new("Boxed"),
-        )));
-    let app_color = app_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(3),
-            vec![],
-            Name::new("Color"),
-        )));
-    let app_show = app_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(3),
-            vec![],
-            Name::new("Show"),
-        )));
+    let app_boxed = app_mod.type_defs.push_import(dep_type(2, "Boxed"));
+    let app_color = app_mod.type_defs.push_import(dep_type(3, "Color"));
+    let app_show = app_mod.type_defs.push_import(dep_type(3, "Show"));
     let app_seed = app_mod
         .globals
-        .push_import(GlobalRef::new(WireName::qualified(
-            DepSlot(3),
-            vec![],
-            Name::new("SEED"),
-        )));
+        .push_import(GlobalRef::new(dep_item(3, "SEED")));
 
     // Local funcs first!
     let app_main_idx = FuncId::new(0);
@@ -495,99 +185,47 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     let imp_boxed_get = FuncId::new(3);
     let imp_impl_fmt = FuncId::new(4);
 
-    let main_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
+    let color_red = Constant::EnumVariant {
+        enum_ref: app_color,
+        index: 0,
+    };
+    let main_body = body(
+        vec![
+            tmp(RuntimeTy::Int),
+            named("seed", RuntimeTy::Int),
+            named("b", class_rt(app_boxed)),
+            named("c", RuntimeTy::Enum(app_color)),
+            named("ans", RuntimeTy::Int),
+            named("g", RuntimeTy::Int),
+        ],
+        vec![
+            block(
                 0,
                 vec![
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(1)),
-                        value: Rvalue::Use(Operand::Constant(Constant::GlobalItem(app_seed))),
-                    }),
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(2)),
-                        value: Rvalue::Aggregate {
-                            kind: AggregateKind::Class {
-                                class: app_boxed,
-                                type_arg_templates: vec![],
-                                finalizable: false,
-                            },
-                            fields: vec![Operand::Copy(Place::Local(Local(1)))],
-                        },
-                    }),
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(3)),
-                        value: Rvalue::Use(Operand::Constant(Constant::EnumVariant {
-                            enum_ref: app_color,
-                            index: 0,
-                        })),
-                    }),
+                    assign(
+                        1,
+                        Rvalue::Use(Operand::Constant(Constant::GlobalItem(app_seed))),
+                    ),
+                    assign(2, new_class(app_boxed, vec![copy(1)])),
+                    assign(3, Rvalue::Use(Operand::Constant(color_red))),
                 ],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(imp_baml_answer)),
-                    args: vec![],
-                    ntypeargs: 0,
-                    destination: Place::Local(Local(4)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
+                call(imp_baml_answer, vec![], 4, 1),
             ),
-            simple_block(
-                1,
-                vec![],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(imp_boxed_get)),
-                    args: vec![Operand::Copy(Place::Local(Local(2)))],
-                    ntypeargs: 0,
-                    destination: Place::Local(Local(5)),
-                    target: BlockId(2),
-                    unwind: None,
-                },
-            ),
-            simple_block(
-                2,
-                vec![],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(imp_impl_fmt)),
-                    args: vec![Operand::Copy(Place::Local(Local(2)))],
-                    ntypeargs: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(3),
-                    unwind: None,
-                },
-            ),
-            simple_block(3, vec![], Terminator::Return),
+            block(1, vec![], call(imp_boxed_get, vec![copy(2)], 5, 2)),
+            block(2, vec![], call(imp_impl_fmt, vec![copy(2)], 0, 3)),
+            ret(3),
         ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("seed"), RuntimeTy::Int),
-            local_decl(Some("b"), RuntimeTy::Class(app_boxed, Box::new([]))),
-            local_decl(Some("c"), RuntimeTy::Enum(app_color)),
-            local_decl(Some("ans"), RuntimeTy::Int),
-            local_decl(Some("g"), RuntimeTy::Int),
-        ],
-        captures: Vec::new(),
-    };
-    let pushed_main = app_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("main"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, main_body),
-    });
+    );
+    let pushed_main = app_mod
+        .funcs
+        .push_local(func(free("main"), bytecode(0, main_body)));
     assert_eq!(pushed_main, app_main_idx);
-    let pushed_init = app_mod.funcs.push_local(empty_init_func());
+    let pushed_init = app_mod.funcs.push_local(empty_init());
     assert_eq!(pushed_init, app_init_idx);
     app_mod.init_func = Some(pushed_init);
 
     assert_eq!(
-        app_mod.funcs.push_import(FuncKey::Free(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("answer"),
-        ))),
+        app_mod.funcs.push_import(dep_free(1, "answer")),
         imp_baml_answer
     );
     assert_eq!(
@@ -600,65 +238,30 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     assert_eq!(
         app_mod.funcs.push_import(FuncKey::ImplMethod {
             slot: DepSlot(2),
-            impl_key: Box::new(ImplKey {
-                interface: app_show,
-                for_ty_pattern: TyTemplate::Class(app_boxed, Box::new([])),
-                interface_args: vec![],
-                generic_param_bounds: vec![],
-            }),
+            impl_key: Box::new(impl_key(app_show, class_ty(app_boxed))),
             name: Name::new("fmt"),
         }),
         imp_impl_fmt
     );
 
-    let inputs = vec![
-        MirPackageInput {
-            display_name: Name::new("baml"),
-            kind: PackageKind::Language(LangPackage::Baml),
-            edges: vec![PackageEdge {
-                name: Name::new("reflect"),
-                target: PackageIdx(1),
-            }],
-            meta: &baml_meta,
-            module: &baml_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("reflect"),
-            kind: PackageKind::Language(LangPackage::Reflect),
-            edges: vec![PackageEdge {
-                name: Name::new("baml"),
-                target: PackageIdx(0),
-            }],
-            meta: &reflect_meta,
-            module: &reflect_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("app"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("lib"),
-                target: PackageIdx(3),
-            }],
-            meta: &app_meta,
-            module: &app_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("lib"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("core"),
-                target: PackageIdx(4),
-            }],
-            meta: &lib_meta,
-            module: &lib_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("core"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &core_meta,
-            module: &core_mod,
-        },
+    let inputs = [
+        package(
+            "baml",
+            PackageKind::Language(LangPackage::Baml),
+            &[("reflect", 1)],
+            &baml_meta,
+            &baml_mod,
+        ),
+        package(
+            "reflect",
+            PackageKind::Language(LangPackage::Reflect),
+            &[("baml", 0)],
+            &reflect_meta,
+            &reflect_mod,
+        ),
+        ordinary("app", &[("lib", 3)], &app_meta, &app_mod),
+        ordinary("lib", &[("core", 4)], &lib_meta, &lib_mod),
+        ordinary("core", &[], &core_meta, &core_mod),
     ];
 
     let program = link(&inputs, PackageIdx(2)).expect("multi-package link succeeds");
@@ -685,35 +288,13 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         "app/main.baml"
     );
 
-    let MirFunctionKind::Bytecode(body) = &main_func.body.kind else {
-        panic!("expected bytecode body");
-    };
-    let Terminator::Call {
-        callee: Operand::Constant(Constant::Function(target_answer)),
-        ..
-    } = body.blocks[0].terminator.as_ref().expect("term")
-    else {
-        panic!("expected call to baml.answer");
-    };
-    assert_eq!(program.func(*target_answer).0, PackageIdx(0));
-
-    let Terminator::Call {
-        callee: Operand::Constant(Constant::Function(target_get)),
-        ..
-    } = body.blocks[1].terminator.as_ref().expect("term")
-    else {
-        panic!("expected call to Boxed.get");
-    };
-    assert_eq!(program.func(*target_get).0, PackageIdx(3));
-
-    let Terminator::Call {
-        callee: Operand::Constant(Constant::Function(target_fmt)),
-        ..
-    } = body.blocks[2].terminator.as_ref().expect("term")
-    else {
-        panic!("expected call to ImplMethod fmt");
-    };
-    assert_eq!(program.func(*target_fmt).0, PackageIdx(3));
+    // bb0 calls baml.answer, bb1 Boxed.get, bb2 the ImplMethod fmt.
+    let body = bytecode_body(&main_func.body);
+    for (bb, owner) in [(0, 0), (1, 3), (2, 3)] {
+        let callee = called_func(Some(body.blocks[bb].terminator.as_ref().expect("term")))
+            .unwrap_or_else(|| panic!("expected a direct call in bb{bb}"));
+        assert_eq!(program.func(callee).0, PackageIdx(owner), "bb{bb}");
+    }
 }
 
 // ============================================================================
@@ -721,218 +302,168 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
 // ============================================================================
 
 #[test]
-fn negative_meta_digest_mismatch() {
-    let meta = make_meta("app");
-    let mut module = empty_module(&meta);
-    module.meta_digest = [0xAA; 32];
+fn negative_link_errors() {
+    type Check = fn(&MirLinkError) -> bool;
 
-    let inputs = [MirPackageInput {
-        display_name: Name::new("app"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &meta,
-        module: &module,
-    }];
+    let [app, dep, a, m, b, leaf, mid] = ["app", "dep", "a", "m", "b", "leaf", "mid"].map(meta);
+    let empty = |meta: &BcuMeta| module(meta, &[]);
+    let with_deps = |meta: &BcuMeta, dependencies: Vec<Locator>| BcuModule {
+        dependencies,
+        ..module(meta, &[])
+    };
+    let with_init = |meta: &BcuMeta| {
+        let mut module = module(meta, &[]);
+        module.init_func = Some(module.funcs.push_local(empty_init()));
+        module
+    };
+    let stale = |edge: &str, byte: u8| Locator::Direct {
+        edge: Name::new(edge),
+        digest: [byte; 32],
+    };
 
-    let err = link(&inputs, PackageIdx(0)).unwrap_err();
-    assert!(matches!(err, MirLinkError::MetaDigestMismatch { .. }));
-}
-
-#[test]
-fn negative_dependency_digest_mismatch() {
-    let dep_meta = make_meta("dep");
-    let dep_mod = empty_module(&dep_meta);
-
-    let app_meta = make_meta("app");
-    let mut app_mod = empty_module(&app_meta);
-    app_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("dep"),
-        digest: [0xBB; 32],
-    });
-
-    let inputs = [
-        MirPackageInput {
-            display_name: Name::new("app"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("dep"),
-                target: PackageIdx(1),
-            }],
-            meta: &app_meta,
-            module: &app_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("dep"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &dep_meta,
-            module: &dep_mod,
-        },
-    ];
-
-    let err = link(&inputs, PackageIdx(0)).unwrap_err();
-    assert!(matches!(err, MirLinkError::DependencyDigestMismatch { .. }));
-}
-
-#[test]
-fn negative_unknown_dependency() {
-    let app_meta = make_meta("app");
-    let mut app_mod = empty_module(&app_meta);
-    app_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("missing_dep"),
-        digest: [0u8; 32],
-    });
-
-    let inputs = [MirPackageInput {
-        display_name: Name::new("app"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &app_meta,
-        module: &app_mod,
-    }];
-
-    let err = link(&inputs, PackageIdx(0)).unwrap_err();
-    assert!(matches!(err, MirLinkError::UnknownDependency { .. }));
-}
-
-#[test]
-fn negative_missing_language_package() {
-    let app_meta = make_meta("app");
-    let mut app_mod = empty_module(&app_meta);
-    app_mod
-        .dependencies
-        .push(Locator::Prelude(LangPackage::Baml));
-
-    let inputs = [MirPackageInput {
-        display_name: Name::new("app"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &app_meta,
-        module: &app_mod,
-    }];
-
-    let err = link(&inputs, PackageIdx(0)).unwrap_err();
-    assert!(matches!(
-        err,
-        MirLinkError::MissingLanguagePackage {
-            language: LangPackage::Baml,
-            ..
-        }
-    ));
-}
-
-#[test]
-fn negative_init_cycle_through_initless_intermediary() {
+    let dep_mod = empty(&dep);
+    let bad_meta_digest = BcuModule {
+        meta_digest: [0xAA; 32],
+        ..empty(&app)
+    };
+    let stale_dep = with_deps(&app, vec![stale("dep", 0xBB)]);
+    let unknown_dep = with_deps(&app, vec![stale("missing_dep", 0)]);
+    let prelude_dep = with_deps(&app, vec![Locator::Prelude(LangPackage::Baml)]);
     // pkg A (has $init) -> pkg M (no $init) -> pkg B (has $init) -> pkg A
-    let a_meta = make_meta("a");
-    let m_meta = make_meta("m");
-    let b_meta = make_meta("b");
+    let (a_mod, m_mod, b_mod) = (with_init(&a), empty(&m), with_init(&b));
+    let mut unresolved = with_deps(&app, vec![direct("dep", &dep)]);
+    unresolved.funcs.push_import(dep_free(1, "nonexistent"));
+    // A stale digest for transitive dependency `leaf`.
+    let leaf_mod = empty(&leaf);
+    let mid_mod = with_deps(&mid, vec![direct("leaf", &leaf)]);
+    let stale_transitive = with_deps(
+        &app,
+        vec![
+            direct("mid", &mid),
+            Locator::Transitive { digest: [0xEE; 32] },
+        ],
+    );
+    // Two distinct reachable packages with identical `.bmeta` digests must fail
+    // with `AmbiguousTransitiveDependency` instead of silently picking the first.
+    let mid2_mod = with_deps(&mid, vec![direct("leaf_a", &leaf), direct("leaf_b", &leaf)]);
+    let app_ambig = with_deps(
+        &app,
+        vec![
+            direct("mid", &mid),
+            Locator::Transitive {
+                digest: leaf.payload_digest(),
+            },
+        ],
+    );
 
-    let mut a_mod = empty_module(&a_meta);
-    let a_init = a_mod.funcs.push_local(empty_init_func());
-    a_mod.init_func = Some(a_init);
-
-    let m_mod = empty_module(&m_meta);
-
-    let mut b_mod = empty_module(&b_meta);
-    let b_init = b_mod.funcs.push_local(empty_init_func());
-    b_mod.init_func = Some(b_init);
-
-    let inputs = [
-        MirPackageInput {
-            display_name: Name::new("a"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("m"),
-                target: PackageIdx(1),
-            }],
-            meta: &a_meta,
-            module: &a_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("m"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("b"),
-                target: PackageIdx(2),
-            }],
-            meta: &m_meta,
-            module: &m_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("b"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("a"),
-                target: PackageIdx(0),
-            }],
-            meta: &b_meta,
-            module: &b_mod,
-        },
+    let cases: [(&str, Result<LinkedMirProgram, MirLinkError>, Check); 9] = [
+        (
+            "meta_digest_mismatch",
+            link_ordinary(&[("app", &[], &app, &bad_meta_digest)], 0),
+            |e| matches!(e, MirLinkError::MetaDigestMismatch { .. }),
+        ),
+        (
+            "dependency_digest_mismatch",
+            link_ordinary(
+                &[
+                    ("app", &[("dep", 1)], &app, &stale_dep),
+                    ("dep", &[], &dep, &dep_mod),
+                ],
+                0,
+            ),
+            |e| matches!(e, MirLinkError::DependencyDigestMismatch { .. }),
+        ),
+        (
+            "unknown_dependency",
+            link_ordinary(&[("app", &[], &app, &unknown_dep)], 0),
+            |e| matches!(e, MirLinkError::UnknownDependency { .. }),
+        ),
+        (
+            "missing_language_package",
+            link_ordinary(&[("app", &[], &app, &prelude_dep)], 0),
+            |e| {
+                matches!(
+                    e,
+                    MirLinkError::MissingLanguagePackage {
+                        language: LangPackage::Baml,
+                        ..
+                    }
+                )
+            },
+        ),
+        (
+            "init_cycle_through_initless_intermediary",
+            link_ordinary(
+                &[
+                    ("a", &[("m", 1)], &a, &a_mod),
+                    ("m", &[("b", 2)], &m, &m_mod),
+                    ("b", &[("a", 0)], &b, &b_mod),
+                ],
+                0,
+            ),
+            |e| matches!(e, MirLinkError::InitCycle { packages } if packages.len() == 2),
+        ),
+        (
+            "unresolved_func_import",
+            link_ordinary(
+                &[
+                    ("app", &[("dep", 1)], &app, &unresolved),
+                    ("dep", &[], &dep, &dep_mod),
+                ],
+                0,
+            ),
+            |e| matches!(e, MirLinkError::UnresolvedFuncImport { .. }),
+        ),
+        (
+            "invalid_root_package",
+            link_ordinary(&[("app", &[], &app, &empty(&app))], 5),
+            |e| matches!(e, MirLinkError::InvalidRootPackage { index: 5, count: 1 }),
+        ),
+        (
+            "transitive_dependency_digest_mismatch",
+            link_ordinary(
+                &[
+                    ("leaf", &[], &leaf, &leaf_mod),
+                    ("mid", &[("leaf", 0)], &mid, &mid_mod),
+                    ("app", &[("mid", 1)], &app, &stale_transitive),
+                ],
+                2,
+            ),
+            |e| {
+                matches!(
+                    e,
+                    MirLinkError::MissingTransitiveDependency {
+                        slot: 2,
+                        digest,
+                        ..
+                    } if *digest == [0xEE; 32]
+                )
+            },
+        ),
+        (
+            "ambiguous_transitive_dependency",
+            link_ordinary(
+                &[
+                    ("leaf_a", &[], &leaf, &leaf_mod),
+                    ("leaf_b", &[], &leaf, &leaf_mod),
+                    ("mid", &[("leaf_a", 0), ("leaf_b", 1)], &mid, &mid2_mod),
+                    ("app", &[("mid", 2)], &app, &app_ambig),
+                ],
+                3,
+            ),
+            |e| {
+                matches!(
+                    e,
+                    MirLinkError::AmbiguousTransitiveDependency { slot: 2, digest, .. }
+                        if *digest == meta("leaf").payload_digest()
+                )
+            },
+        ),
     ];
-
-    let err = link(&inputs, PackageIdx(0)).unwrap_err();
-    assert!(matches!(err, MirLinkError::InitCycle { ref packages } if packages.len() == 2));
-}
-
-#[test]
-fn negative_unresolved_func_import() {
-    let dep_meta = make_meta("dep");
-    let dep_mod = empty_module(&dep_meta);
-
-    let app_meta = make_meta("app");
-    let mut app_mod = empty_module(&app_meta);
-    app_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("dep"),
-        digest: dep_meta.payload_digest(),
-    });
-    app_mod.funcs.push_import(FuncKey::Free(WireName::qualified(
-        DepSlot(1),
-        vec![],
-        Name::new("nonexistent"),
-    )));
-
-    let inputs = [
-        MirPackageInput {
-            display_name: Name::new("app"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("dep"),
-                target: PackageIdx(1),
-            }],
-            meta: &app_meta,
-            module: &app_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("dep"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &dep_meta,
-            module: &dep_mod,
-        },
-    ];
-
-    let err = link(&inputs, PackageIdx(0)).unwrap_err();
-    assert!(matches!(err, MirLinkError::UnresolvedFuncImport { .. }));
-}
-
-#[test]
-fn negative_invalid_root_package() {
-    let meta = make_meta("app");
-    let module = empty_module(&meta);
-    let inputs = [MirPackageInput {
-        display_name: Name::new("app"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &meta,
-        module: &module,
-    }];
-
-    let err = link(&inputs, PackageIdx(5)).unwrap_err();
-    assert!(matches!(
-        err,
-        MirLinkError::InvalidRootPackage { index: 5, count: 1 }
-    ));
+    for (name, result, expected) in cases {
+        let err = result.expect_err(name);
+        assert!(expected(&err), "{name}: unexpected error {err:?}");
+    }
 }
 
 // ============================================================================
@@ -942,106 +473,45 @@ fn negative_invalid_root_package() {
 #[test]
 fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
     // Package B defines `add_one(x: int) -> int { x + 1 }` in file `pkg_b/math.baml`
-    let b_meta = make_meta("pkg_b");
-    let mut b_mod = empty_module(&b_meta);
-    b_mod.files.push("pkg_b/math.baml".to_owned());
-    b_mod.file_line_starts.push(vec![0]);
-    let b_stmt_span = BcuSpan::new(BcuFileId(0), 10, 20);
-    let add_one_body = MirFunctionBody {
-        blocks: vec![simple_block(
-            0,
-            vec![stmt_spanned(
-                StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::BinaryOp {
-                        op: BinOp::Add,
-                        kind: OperandKind::Int,
-                        left: Operand::Copy(Place::Local(Local(1))),
-                        right: Operand::Constant(Constant::Int(1)),
-                    },
-                },
-                b_stmt_span,
-            )],
-            Terminator::Return,
-        )],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("x"), RuntimeTy::Int),
-        ],
-        captures: Vec::new(),
+    let b_meta = meta("pkg_b");
+    let mut b_mod = module(&b_meta, &["pkg_b/math.baml"]);
+    let add = Statement {
+        span: Some(BcuSpan::new(BcuFileId(0), 10, 20)),
+        ..assign(0, bin(BinOp::Add, copy(1), int(1)))
     };
-    b_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("add_one"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(1, add_one_body),
-    });
+    b_mod.funcs.push_local(func(
+        free("add_one"),
+        int_fn(
+            1,
+            vec![tmp(RuntimeTy::Int), named("x", RuntimeTy::Int)],
+            vec![block(0, vec![add], Terminator::Return)],
+        ),
+    ));
 
     // Package A defines `caller(n: int) -> int { pkg_b.add_one(n) }` in `pkg_a/main.baml`
-    let a_meta = make_meta("pkg_a");
-    let mut a_mod = empty_module(&a_meta);
-    a_mod.files.push("pkg_a/main.baml".to_owned());
-    a_mod.file_line_starts.push(vec![0]);
-    a_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("pkg_b"),
-        digest: b_meta.payload_digest(),
-    });
-    let call_span = BcuSpan::new(BcuFileId(0), 50, 65);
-    let mut entry_block = simple_block(
-        0,
-        vec![],
-        Terminator::Call {
-            has_trace: false,
-            callee: Operand::Constant(Constant::Function(FuncId::new(1))),
-            args: vec![Operand::Copy(Place::Local(Local(1)))],
-            ntypeargs: 0,
-            destination: Place::Local(Local(0)),
-            target: BlockId(1),
-            unwind: None,
-        },
-    );
-    entry_block.terminator_span = Some(call_span);
-    let caller_body = MirFunctionBody {
-        blocks: vec![entry_block, simple_block(1, vec![], Terminator::Return)],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("n"), RuntimeTy::Int),
+    let a_meta = meta("pkg_a");
+    let mut a_mod = module(&a_meta, &["pkg_a/main.baml"]);
+    a_mod.dependencies.push(direct("pkg_b", &b_meta));
+    let mut entry_block = block(0, vec![], call(FuncId::new(1), vec![copy(1)], 0, 1));
+    entry_block.terminator_span = Some(BcuSpan::new(BcuFileId(0), 50, 65));
+    a_mod.funcs.push_local(func(
+        free("caller"),
+        int_fn(
+            1,
+            vec![tmp(RuntimeTy::Int), named("n", RuntimeTy::Int)],
+            vec![entry_block, ret(1)],
+        ),
+    ));
+    a_mod.funcs.push_import(dep_free(1, "add_one"));
+
+    let mut program = link_ordinary(
+        &[
+            ("pkg_a", &[("pkg_b", 1)], &a_meta, &a_mod),
+            ("pkg_b", &[], &b_meta, &b_mod),
         ],
-        captures: Vec::new(),
-    };
-    a_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("caller"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(1, caller_body),
-    });
-    a_mod.funcs.push_import(FuncKey::Free(WireName::qualified(
-        DepSlot(1),
-        vec![],
-        Name::new("add_one"),
-    )));
-
-    let inputs = [
-        MirPackageInput {
-            display_name: Name::new("pkg_a"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("pkg_b"),
-                target: PackageIdx(1),
-            }],
-            meta: &a_meta,
-            module: &a_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("pkg_b"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &b_meta,
-            module: &b_mod,
-        },
-    ];
-
-    let mut program = link(&inputs, PackageIdx(0)).expect("link");
+        0,
+    )
+    .expect("link");
     let before = program.clone();
     optimize(&mut program, OptLevel::Zero);
     assert_eq!(program, before, "OptLevel::Zero must be a no-op");
@@ -1065,9 +535,7 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
         Some(BcuSpan::new(a_file_id, 50, 65))
     );
 
-    let MirFunctionKind::Bytecode(body) = &caller.kind else {
-        panic!("expected bytecode");
-    };
+    let body = bytecode_body(caller);
     // No `Call` terminators remain in `caller`.
     assert!(
         body.blocks
@@ -1095,159 +563,94 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
 fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
     // Stdlib `baml` package:
     //   func 0: `apply_map(x: int, f: fn) -> int` — BAML higher-order function calling `f(x)` via `CallValue`
-    let stdlib_meta = make_meta("baml");
-    let mut stdlib_mod = empty_module(&stdlib_meta);
-    stdlib_mod.files.push("baml/array.baml".to_owned());
-    stdlib_mod.file_line_starts.push(vec![0]);
-
-    let apply_map_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
-                0,
-                vec![],
-                Terminator::CallValue {
-                    has_trace: false,
-                    layout: CallLayout::positional(1),
-                    callee: Operand::Copy(Place::Local(Local(2))),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
-            ),
-            simple_block(1, vec![], Terminator::Return),
-        ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("x"), RuntimeTy::Int),
-            local_decl(Some("f"), RuntimeTy::Unknown),
-        ],
-        captures: Vec::new(),
+    let stdlib_meta = meta("baml");
+    let mut stdlib_mod = module(&stdlib_meta, &["baml/array.baml"]);
+    let call_f = Terminator::CallValue {
+        has_trace: false,
+        layout: CallLayout::positional(1),
+        callee: copy(2),
+        args: vec![copy(1)],
+        destination: local(0),
+        target: BlockId(1),
+        unwind: None,
     };
-    let mut apply_map = mir_func(2, apply_map_body);
+    let mut apply_map = int_fn(
+        2,
+        vec![
+            tmp(RuntimeTy::Int),
+            named("x", RuntimeTy::Int),
+            named("f", RuntimeTy::Unknown),
+        ],
+        vec![block(0, vec![], call_f), ret(1)],
+    );
     apply_map.span = Some(BcuSpan::new(BcuFileId(0), 0, 5));
-
-    stdlib_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("apply_map"))),
-        file: Some(BcuFileId(0)),
-        body: apply_map,
-    });
+    stdlib_mod
+        .funcs
+        .push_local(func(free("apply_map"), apply_map));
 
     // App package:
     //   calls `baml.apply_map(x, |v| v + captured_k)` -> `apply_map` inlined,
     //   then the closure is inlined too, and `captured_k` cell is released!
-    let app_meta = make_meta("app");
-    let mut app_mod = empty_module(&app_meta);
-    app_mod.files.push("app/main.baml".to_owned());
-    app_mod.file_line_starts.push(vec![0]);
+    let app_meta = meta("app");
+    let mut app_mod = module(&app_meta, &["app/main.baml"]);
     app_mod
         .dependencies
         .push(Locator::Prelude(LangPackage::Baml));
 
     // Lambda 0: `|v| v + *capture[0]`
-    let lambda_body = MirFunctionBody {
-        blocks: vec![simple_block(
-            0,
-            vec![stmt(StatementKind::Assign {
-                destination: Place::Local(Local(0)),
-                value: Rvalue::BinaryOp {
-                    op: BinOp::Add,
-                    kind: OperandKind::Int,
-                    left: Operand::Copy(Place::Local(Local(1))),
-                    right: Operand::Copy(Place::Deref(CellId::Capture(0))),
-                },
-            })],
-            Terminator::Return,
-        )],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("v"), RuntimeTy::Int),
-        ],
-        captures: vec![Some(RuntimeTy::Int)],
-    };
-    let mut lambda_fn = mir_func(1, lambda_body);
+    let capture_0 = Operand::Copy(Place::Deref(CellId::Capture(0)));
+    let mut lambda_body = returns(
+        vec![tmp(RuntimeTy::Int), named("v", RuntimeTy::Int)],
+        bin(BinOp::Add, copy(1), capture_0),
+    );
+    lambda_body.captures = vec![Some(RuntimeTy::Int)];
+    let mut lambda_fn = bytecode(1, lambda_body);
     lambda_fn.synthetic = Some((SyntheticKind::Lambda, 0));
 
-    let mut captured_k_decl = local_decl(Some("k"), RuntimeTy::Int);
-    captured_k_decl.is_captured = true;
-
-    let app_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
+    let mut app_fn = int_fn(
+        1,
+        vec![
+            tmp(RuntimeTy::Int),
+            named("x", RuntimeTy::Int),
+            captured(named("k", RuntimeTy::Int)),
+            tmp(RuntimeTy::Unknown),
+        ],
+        vec![
+            block(
                 0,
                 vec![
                     stmt(StatementKind::FreshCell {
                         local: Local(2),
                         carry_value: false,
                     }),
-                    stmt(StatementKind::Assign {
-                        destination: Place::Deref(CellId::Local(Local(2))),
-                        value: Rvalue::Use(Operand::Constant(Constant::Int(10))),
-                    }),
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(3)),
-                        value: Rvalue::MakeClosure {
+                    assign_to(Place::Deref(CellId::Local(Local(2))), Rvalue::Use(int(10))),
+                    assign(
+                        3,
+                        Rvalue::MakeClosure {
                             lambda_idx: 0,
-                            captures: vec![Operand::Copy(Place::Local(Local(2)))],
+                            captures: vec![copy(2)],
                             type_arg_templates: vec![],
                         },
-                    }),
+                    ),
                 ],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(1))),
-                    args: vec![
-                        Operand::Copy(Place::Local(Local(1))),
-                        Operand::Copy(Place::Local(Local(3))),
-                    ],
-                    ntypeargs: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
+                call(FuncId::new(1), vec![copy(1), copy(3)], 0, 1),
             ),
-            simple_block(1, vec![], Terminator::Return),
+            ret(1),
         ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("x"), RuntimeTy::Int),
-            captured_k_decl,
-            local_decl(None, RuntimeTy::Unknown),
-        ],
-        captures: Vec::new(),
-    };
-    let mut app_fn = mir_func(1, app_body);
+    );
     app_fn.lambdas.push(lambda_fn);
-
-    app_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("run"))),
-        file: Some(BcuFileId(0)),
-        body: app_fn,
-    });
-    app_mod.funcs.push_import(FuncKey::Free(WireName::qualified(
-        DepSlot(1),
-        vec![],
-        Name::new("apply_map"),
-    )));
+    app_mod.funcs.push_local(func(free("run"), app_fn));
+    app_mod.funcs.push_import(dep_free(1, "apply_map"));
 
     let inputs = [
-        MirPackageInput {
-            display_name: Name::new("baml"),
-            kind: PackageKind::Language(LangPackage::Baml),
-            edges: vec![],
-            meta: &stdlib_meta,
-            module: &stdlib_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("app"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &app_meta,
-            module: &app_mod,
-        },
+        package(
+            "baml",
+            PackageKind::Language(LangPackage::Baml),
+            &[],
+            &stdlib_meta,
+            &stdlib_mod,
+        ),
+        ordinary("app", &[], &app_meta, &app_mod),
     ];
 
     let mut program = link(&inputs, PackageIdx(1)).expect("link");
@@ -1284,9 +687,7 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
         Some(baml_bcu::mir::InlineScopeId(0))
     );
 
-    let MirFunctionKind::Bytecode(body) = &run_fn.kind else {
-        panic!("expected bytecode");
-    };
+    let body = bytecode_body(run_fn);
     // Both the builtin Call and the closure CallValue must be gone!
     assert!(body.blocks.iter().all(|b| !matches!(
         b.terminator,
@@ -1302,93 +703,46 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
 #[test]
 fn post_link_devirtualization_concrete_vs_open_world_generic() {
     // Package A: defines `interface Show { field label: int; fn value(self) -> int }`
-    let a_meta = make_meta("iface_pkg");
-    let mut a_mod = empty_module(&a_meta);
-    a_mod.files.push("a/show.baml".to_owned());
-    a_mod.file_line_starts.push(vec![0]);
-    a_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Show"),
-        decl: interface_decl(
+    let a_meta = meta("iface_pkg");
+    let mut a_mod = module(&a_meta, &["a/show.baml"]);
+    a_mod.type_defs.push_local(type_def(
+        "Show",
+        interface(
             vec![("label", RuntimeTy::Int)],
             vec![("value", vec![RuntimeTy::Unknown], RuntimeTy::Int, None)],
         ),
-    });
+    ));
 
     // Package B: defines `class Widget { pad: int, label_slot: int }` and
     // `implements Show for Widget` linking interface field 0 (`label`) -> class slot 1!
-    let b_meta = make_meta("impl_pkg");
-    let mut b_mod = empty_module(&b_meta);
-    b_mod.files.push("b/widget.baml".to_owned());
-    b_mod.file_line_starts.push(vec![0]);
-    b_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("iface_pkg"),
-        digest: a_meta.payload_digest(),
-    });
-    let widget_id = b_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Widget"),
-        decl: class_decl(
-            vec![
-                ("pad", RuntimeTy::Int, TyTemplate::Int),
-                ("label_slot", RuntimeTy::Int, TyTemplate::Int),
-            ],
-            vec![],
-        ),
-    });
-    let b_show_id = b_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Show"),
-        )));
-    let widget_impl_key = ImplKey {
-        interface: b_show_id,
-        for_ty_pattern: TyTemplate::Class(widget_id, Box::new([])),
-        interface_args: vec![],
-        generic_param_bounds: vec![],
-    };
-    let widget_value_fn = b_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::ImplMethod {
+    let b_meta = meta("impl_pkg");
+    let mut b_mod = module(&b_meta, &["b/widget.baml"]);
+    b_mod.dependencies.push(direct("iface_pkg", &a_meta));
+    let widget_id = b_mod.type_defs.push_local(type_def(
+        "Widget",
+        class(&[
+            ("pad", RuntimeTy::Int, TyTemplate::Int),
+            ("label_slot", RuntimeTy::Int, TyTemplate::Int),
+        ]),
+    ));
+    let b_show_id = b_mod.type_defs.push_import(dep_type(1, "Show"));
+    let widget_value_fn = b_mod.funcs.push_local(func(
+        FuncKey::ImplMethod {
             slot: DepSlot::SELF,
-            impl_key: Box::new(widget_impl_key),
+            impl_key: Box::new(impl_key(b_show_id, class_ty(widget_id))),
             name: Name::new("value"),
         },
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            1,
-            MirFunctionBody {
-                blocks: vec![simple_block(
-                    0,
-                    vec![stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(0)),
-                        value: Rvalue::Use(Operand::Copy(Place::Field {
-                            base: Box::new(Place::Local(Local(1))),
-                            field: 1,
-                        })),
-                    })],
-                    Terminator::Return,
-                )],
-                entry: BlockId(0),
-                locals: vec![
-                    local_decl(None, RuntimeTy::Int),
-                    local_decl(Some("self"), RuntimeTy::Class(widget_id, Box::new([]))),
-                ],
-                captures: Vec::new(),
-            },
+        method_returning(
+            class_rt(widget_id),
+            Rvalue::Use(Operand::Copy(field(local(1), 1))),
         ),
-    });
-    b_mod.impl_rules.push(ImplRule {
-        interface: b_show_id,
-        for_ty_pattern: TyTemplate::Class(widget_id, Box::new([])),
-        generic_param_bounds: vec![],
-        interface_args: vec![],
-        interface_assoc: vec![],
-        generic_arity: 0,
-        methods: vec![(Name::new("value"), widget_value_fn)],
-        field_links: Box::new([1]),
-    });
+    ));
+    b_mod.impl_rules.push(impl_rule(
+        b_show_id,
+        class_ty(widget_id),
+        vec![("value", widget_value_fn)],
+        &[1],
+    ));
 
     // Package C:
     //   func 0: `concrete_caller()` — builds concrete `Widget`, reads VirtualFieldAccess("label"),
@@ -1397,251 +751,96 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     //           MUST NOT devirtualize (open-world safety)!
     //   func 2: `param_class_caller<T>()` — builds `Widget` with non-concrete `TypeArgRef(0)` ->
     //           MUST NOT devirtualize!
-    let c_meta = make_meta("app_pkg");
-    let mut c_mod = empty_module(&c_meta);
-    c_mod.files.push("c/app.baml".to_owned());
-    c_mod.file_line_starts.push(vec![0]);
-    c_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("impl_pkg"),
-        digest: b_meta.payload_digest(),
-    });
-    c_mod.dependencies.push(Locator::Transitive {
-        digest: a_meta.payload_digest(),
-    });
-    let c_widget_id = c_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Widget"),
-        )));
-    let c_show_id = c_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(2),
-            vec![],
-            Name::new("Show"),
-        )));
+    let c_meta = meta("app_pkg");
+    let mut c_mod = module(&c_meta, &["c/app.baml"]);
+    c_mod.dependencies = vec![
+        direct("impl_pkg", &b_meta),
+        Locator::Transitive {
+            digest: a_meta.payload_digest(),
+        },
+    ];
+    let c_widget_id = c_mod.type_defs.push_import(dep_type(1, "Widget"));
+    let c_show_id = c_mod.type_defs.push_import(dep_type(2, "Show"));
+    let call_value = |dest| virtual_call(iface(c_show_id), "value", vec![copy(1)], dest, 1);
+    let type_var_t = || RuntimeTy::TypeVar(ParamTy::new(0, Name::new("T")));
+    let widget_77 = |type_args| class_agg(c_widget_id, type_args, false, vec![int(0), int(77)]);
 
-    let show_iface = TyTemplateInterface {
-        name: c_show_id,
-        generics: Box::new([]),
-        associated_types: Box::new([]),
-    };
-
-    // func 0: concrete_caller
-    let concrete_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
+    let concrete_body = body(
+        vec![
+            tmp(RuntimeTy::Int),
+            named("w", class_rt(c_widget_id)),
+            named("lbl", RuntimeTy::Int),
+            named("res", RuntimeTy::Int),
+        ],
+        vec![
+            block(
                 0,
                 vec![
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(1)),
-                        value: Rvalue::Aggregate {
-                            kind: AggregateKind::Class {
-                                class: c_widget_id,
-                                type_arg_templates: vec![],
-                                finalizable: false,
-                            },
-                            fields: vec![
-                                Operand::Constant(Constant::Int(0)),
-                                Operand::Constant(Constant::Int(77)),
-                            ],
-                        },
-                    }),
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(2)),
-                        value: Rvalue::VirtualFieldAccess {
-                            iface: show_iface.clone(),
-                            receiver: Operand::Copy(Place::Local(Local(1))),
+                    assign(1, widget_77(vec![])),
+                    assign(
+                        2,
+                        Rvalue::VirtualFieldAccess {
+                            iface: iface(c_show_id),
+                            receiver: copy(1),
                             field_index: 0,
                             field: Name::new("label"),
                         },
-                    }),
+                    ),
                 ],
-                Terminator::VirtualCall {
-                    has_trace: false,
-                    layout: CallLayout::positional(1),
-                    iface: show_iface.clone(),
-                    method: "value".to_owned(),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 0,
-                    self_arg: 0,
-                    destination: Place::Local(Local(3)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
+                call_value(3),
             ),
-            simple_block(
+            block(
                 1,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::BinaryOp {
-                        op: BinOp::Add,
-                        kind: OperandKind::Int,
-                        left: Operand::Copy(Place::Local(Local(3))),
-                        right: Operand::Copy(Place::Local(Local(2))),
-                    },
-                })],
+                vec![assign(0, bin(BinOp::Add, copy(3), copy(2)))],
                 Terminator::Return,
             ),
         ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("w"), RuntimeTy::Class(c_widget_id, Box::new([]))),
-            local_decl(Some("lbl"), RuntimeTy::Int),
-            local_decl(Some("res"), RuntimeTy::Int),
+    );
+    let generic_body = body(
+        vec![tmp(RuntimeTy::Int), named("x", type_var_t())],
+        vec![block(0, vec![], call_value(0)), ret(1)],
+    );
+    let param_class_body = body(
+        vec![
+            tmp(RuntimeTy::Int),
+            named("w", RuntimeTy::Class(c_widget_id, Box::new([type_var_t()]))),
         ],
-        captures: Vec::new(),
-    };
-
-    // func 1: generic_caller<T>(x: T)
-    let generic_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
+        vec![
+            block(
                 0,
-                vec![],
-                Terminator::VirtualCall {
-                    has_trace: false,
-                    layout: CallLayout::positional(1),
-                    iface: show_iface.clone(),
-                    method: "value".to_owned(),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 0,
-                    self_arg: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
+                vec![assign(1, widget_77(vec![TyTemplate::TypeArgRef(0)]))],
+                call_value(0),
             ),
-            simple_block(1, vec![], Terminator::Return),
+            ret(1),
         ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(
-                Some("x"),
-                RuntimeTy::TypeVar(ParamTy::new(0, Name::new("T"))),
-            ),
-        ],
-        captures: Vec::new(),
-    };
+    );
+    for (name, arity, body) in [
+        ("concrete_caller", 0, concrete_body),
+        ("generic_caller", 1, generic_body),
+        ("param_class_caller", 0, param_class_body),
+    ] {
+        c_mod
+            .funcs
+            .push_local(func(free(name), bytecode(arity, body)));
+    }
 
-    // func 2: param_class_caller<T>() with non-concrete TypeArgRef(0) in AggregateKind::Class
-    let param_class_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
-                0,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(1)),
-                    value: Rvalue::Aggregate {
-                        kind: AggregateKind::Class {
-                            class: c_widget_id,
-                            type_arg_templates: vec![TyTemplate::TypeArgRef(0)],
-                            finalizable: false,
-                        },
-                        fields: vec![
-                            Operand::Constant(Constant::Int(0)),
-                            Operand::Constant(Constant::Int(77)),
-                        ],
-                    },
-                })],
-                Terminator::VirtualCall {
-                    has_trace: false,
-                    layout: CallLayout::positional(1),
-                    iface: show_iface,
-                    method: "value".to_owned(),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 0,
-                    self_arg: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
-            ),
-            simple_block(1, vec![], Terminator::Return),
-        ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(
-                Some("w"),
-                RuntimeTy::Class(
-                    c_widget_id,
-                    Box::new([RuntimeTy::TypeVar(ParamTy::new(0, Name::new("T")))]),
-                ),
-            ),
-        ],
-        captures: Vec::new(),
-    };
-
-    c_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("concrete_caller"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, concrete_body),
-    });
-    c_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("generic_caller"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(1, generic_body),
-    });
-    c_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("param_class_caller"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, param_class_body),
-    });
-
-    let inputs = [
-        MirPackageInput {
-            display_name: Name::new("iface_pkg"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &a_meta,
-            module: &a_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("impl_pkg"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("iface_pkg"),
-                target: PackageIdx(0),
-            }],
-            meta: &b_meta,
-            module: &b_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("app_pkg"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("impl_pkg"),
-                target: PackageIdx(1),
-            }],
-            meta: &c_meta,
-            module: &c_mod,
-        },
+    let pkgs: [OrdinaryPackage<'_>; 3] = [
+        ("iface_pkg", &[], &a_meta, &a_mod),
+        ("impl_pkg", &[("iface_pkg", 0)], &b_meta, &b_mod),
+        ("app_pkg", &[("impl_pkg", 1)], &c_meta, &c_mod),
     ];
 
     // Check O1: devirtualizes concrete call & field read, leaves generic callers virtual.
-    let mut prog_o1 = link(&inputs, PackageIdx(2)).expect("link");
+    let mut prog_o1 = link_ordinary(&pkgs, 2).expect("link");
     optimize(&mut prog_o1, OptLevel::One);
     prog_o1.validate().expect("validated after O1");
 
     let impl_value_id = FuncId::new(prog_o1.package(PackageIdx(1)).func_range.start);
     let c_base = prog_o1.package(PackageIdx(2)).func_range.start;
 
-    let MirFunctionKind::Bytecode(concrete_o1) = &prog_o1.func(FuncId::new(c_base)).1.body.kind
-    else {
-        panic!("expected bytecode");
-    };
+    let concrete_o1 = func_body(&prog_o1, c_base);
     assert!(
-        matches!(
-            concrete_o1.blocks[0].terminator,
-            Some(Terminator::Call {
-                callee: Operand::Constant(Constant::Function(id)),
-                ..
-            }) if id == impl_value_id
-        ),
+        called_func(concrete_o1.blocks[0].terminator.as_ref()) == Some(impl_value_id),
         "concrete VirtualCall must devirtualize to Widget::value"
     );
     let has_direct_field_1 = concrete_o1.blocks[0].statements.iter().any(|s| {
@@ -1659,27 +858,15 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     );
 
     // Open-world safety: generic_caller and param_class_caller MUST remain VirtualCall!
-    let MirFunctionKind::Bytecode(generic_o1) = &prog_o1.func(FuncId::new(c_base + 1)).1.body.kind
-    else {
-        panic!("expected bytecode");
-    };
-    assert!(matches!(
-        generic_o1.blocks[0].terminator,
-        Some(Terminator::VirtualCall { .. })
-    ));
-
-    let MirFunctionKind::Bytecode(param_class_o1) =
-        &prog_o1.func(FuncId::new(c_base + 2)).1.body.kind
-    else {
-        panic!("expected bytecode");
-    };
-    assert!(matches!(
-        param_class_o1.blocks[0].terminator,
-        Some(Terminator::VirtualCall { .. })
-    ));
+    for offset in [1, 2] {
+        assert!(matches!(
+            func_body(&prog_o1, c_base + offset).blocks[0].terminator,
+            Some(Terminator::VirtualCall { .. })
+        ));
+    }
 
     // Check O2: concrete_caller also inlines the devirtualized Widget::value!
-    let mut prog_o2 = link(&inputs, PackageIdx(2)).expect("link");
+    let mut prog_o2 = link_ordinary(&pkgs, 2).expect("link");
     optimize(&mut prog_o2, OptLevel::Two);
     prog_o2.validate().expect("validated after O2");
     let concrete_o2_fn = &prog_o2.func(FuncId::new(c_base)).1.body;
@@ -1688,12 +875,8 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
         concrete_o2_fn.inline_scopes[0].callee,
         InlineCallee::Func(impl_value_id)
     );
-    let MirFunctionKind::Bytecode(generic_o2) = &prog_o2.func(FuncId::new(c_base + 1)).1.body.kind
-    else {
-        panic!("expected bytecode");
-    };
     assert!(matches!(
-        generic_o2.blocks[0].terminator,
+        func_body(&prog_o2, c_base + 1).blocks[0].terminator,
         Some(Terminator::VirtualCall { .. })
     ));
 }
@@ -1704,292 +887,108 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
 
 #[test]
 fn parallel_link_and_o2_are_deterministic() {
-    let lib_meta = make_meta("lib");
-    let mut lib_mod = empty_module(&lib_meta);
-    lib_mod.files.push("lib/helpers.baml".to_owned());
-    lib_mod.file_line_starts.push(vec![0]);
+    let int_param = || vec![tmp(RuntimeTy::Int), named("x", RuntimeTy::Int)];
+    let lib_meta = meta("lib");
+    let mut lib_mod = module(&lib_meta, &["lib/helpers.baml"]);
     for i in 0..16 {
-        let body = MirFunctionBody {
-            blocks: vec![simple_block(
-                0,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::BinaryOp {
-                        op: BinOp::Add,
-                        kind: OperandKind::Int,
-                        left: Operand::Copy(Place::Local(Local(1))),
-                        right: Operand::Constant(Constant::Int(i)),
-                    },
-                })],
-                Terminator::Return,
-            )],
-            entry: BlockId(0),
-            locals: vec![
-                local_decl(None, RuntimeTy::Int),
-                local_decl(Some("x"), RuntimeTy::Int),
-            ],
-            captures: Vec::new(),
-        };
-        lib_mod.funcs.push_local(LocalFunc {
-            key: FuncKey::Free(WireName::own(vec![], Name::new(format!("h_{i}")))),
-            file: Some(BcuFileId(0)),
-            body: mir_func(1, body),
-        });
+        let helper = bytecode(1, returns(int_param(), bin(BinOp::Add, copy(1), int(i))));
+        lib_mod
+            .funcs
+            .push_local(func(free(&format!("h_{i}")), helper));
     }
 
-    let app_meta = make_meta("app");
-    let mut app_mod = empty_module(&app_meta);
-    app_mod.files.push("app/callers.baml".to_owned());
-    app_mod.file_line_starts.push(vec![0]);
-    app_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("lib"),
-        digest: lib_meta.payload_digest(),
-    });
+    let app_meta = meta("app");
+    let mut app_mod = module(&app_meta, &["app/callers.baml"]);
+    app_mod.dependencies.push(direct("lib", &lib_meta));
     for i in 0..16u32 {
-        let import_id = FuncId::new(16 + i);
-        let body = MirFunctionBody {
-            blocks: vec![
-                simple_block(
-                    0,
-                    vec![],
-                    Terminator::Call {
-                        has_trace: false,
-                        callee: Operand::Constant(Constant::Function(import_id)),
-                        args: vec![Operand::Copy(Place::Local(Local(1)))],
-                        ntypeargs: 0,
-                        destination: Place::Local(Local(0)),
-                        target: BlockId(1),
-                        unwind: None,
-                    },
-                ),
-                simple_block(1, vec![], Terminator::Return),
-            ],
-            entry: BlockId(0),
-            locals: vec![
-                local_decl(None, RuntimeTy::Int),
-                local_decl(Some("x"), RuntimeTy::Int),
-            ],
-            captures: Vec::new(),
-        };
-        app_mod.funcs.push_local(LocalFunc {
-            key: FuncKey::Free(WireName::own(vec![], Name::new(format!("caller_{i}")))),
-            file: Some(BcuFileId(0)),
-            body: mir_func(1, body),
-        });
+        let blocks = vec![
+            block(0, vec![], call(FuncId::new(16 + i), vec![copy(1)], 0, 1)),
+            ret(1),
+        ];
+        app_mod.funcs.push_local(func(
+            free(&format!("caller_{i}")),
+            int_fn(1, int_param(), blocks),
+        ));
     }
     for i in 0..16 {
-        app_mod.funcs.push_import(FuncKey::Free(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new(format!("h_{i}")),
-        )));
+        app_mod.funcs.push_import(dep_free(1, &format!("h_{i}")));
     }
 
-    let inputs = [
-        MirPackageInput {
-            display_name: Name::new("app"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("lib"),
-                target: PackageIdx(1),
-            }],
-            meta: &app_meta,
-            module: &app_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("lib"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &lib_meta,
-            module: &lib_mod,
-        },
+    let pkgs: [OrdinaryPackage<'_>; 2] = [
+        ("app", &[("lib", 1)], &app_meta, &app_mod),
+        ("lib", &[], &lib_meta, &lib_mod),
     ];
-
-    let mut run1 = link(&inputs, PackageIdx(0)).expect("link 1");
-    optimize(&mut run1, OptLevel::Two);
-    run1.validate().expect("validate 1");
-
-    let mut run2 = link(&inputs, PackageIdx(0)).expect("link 2");
-    optimize(&mut run2, OptLevel::Two);
-    run2.validate().expect("validate 2");
-
+    let [run1, run2] = [1, 2].map(|run| {
+        let mut program = link_ordinary(&pkgs, 0).unwrap_or_else(|e| panic!("link {run}: {e:?}"));
+        optimize(&mut program, OptLevel::Two);
+        program
+            .validate()
+            .unwrap_or_else(|e| panic!("validate {run}: {e:?}"));
+        program
+    });
     assert_eq!(run1, run2);
 }
 
 #[test]
 fn post_link_o2_recursion_guard_and_generic_template_substitution() {
-    // Package B:
-    //   func 0: `mutual_b(x: int) -> int { a.mutual_a(x) }` (actually simpler: single pkg with mutual recursion + generic fn)
-    let b_meta = make_meta("pkg_b");
-    let mut b_mod = empty_module(&b_meta);
-    b_mod.files.push("b/lib.baml".to_owned());
-    b_mod.file_line_starts.push(vec![0]);
-
-    // func 0: `type_of<T>() -> Type { LoadType(TypeArgRef(0)) }`
-    let generic_body = MirFunctionBody {
-        blocks: vec![simple_block(
-            0,
-            vec![stmt(StatementKind::Assign {
-                destination: Place::Local(Local(0)),
-                value: Rvalue::LoadType {
-                    template: TyTemplate::TypeArgRef(0),
-                    scoped_ty: None,
-                },
-            })],
-            Terminator::Return,
-        )],
-        entry: BlockId(0),
-        locals: vec![local_decl(None, RuntimeTy::Type)],
-        captures: Vec::new(),
-    };
-    b_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("type_of"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, generic_body),
-    });
+    // Package B: func 0: `type_of<T>() -> Type { LoadType(TypeArgRef(0)) }`
+    let b_meta = meta("pkg_b");
+    let mut b_mod = module(&b_meta, &["b/lib.baml"]);
+    let load_t = load_type(TyTemplate::TypeArgRef(0));
+    b_mod.funcs.push_local(func(
+        free("type_of"),
+        bytecode(0, returns(vec![tmp(RuntimeTy::Type)], load_t)),
+    ));
 
     // Package A:
     //   func 0: `call_type_of()` -> calls `pkg_b.type_of<int>()`
     //   func 1: `ping(x: int) -> int { pong(x) }`
     //   func 2: `pong(x: int) -> int { ping(x) }`
-    let a_meta = make_meta("pkg_a");
-    let mut a_mod = empty_module(&a_meta);
-    a_mod.files.push("a/main.baml".to_owned());
-    a_mod.file_line_starts.push(vec![0]);
-    a_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("pkg_b"),
-        digest: b_meta.payload_digest(),
-    });
-
-    let call_type_of_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
+    let a_meta = meta("pkg_a");
+    let mut a_mod = module(&a_meta, &["a/main.baml"]);
+    a_mod.dependencies.push(direct("pkg_b", &b_meta));
+    let call_type_of = int_fn(
+        0,
+        vec![tmp(RuntimeTy::Type), tmp(RuntimeTy::Type)],
+        vec![
+            block(
                 0,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(1)),
-                    value: Rvalue::LoadType {
-                        template: TyTemplate::Int,
-                        scoped_ty: None,
-                    },
-                })],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(3))),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 1,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
+                vec![assign(1, load_type(TyTemplate::Int))],
+                generic_call(FuncId::new(3), 1, vec![copy(1)], 0, 1),
             ),
-            simple_block(1, vec![], Terminator::Return),
+            ret(1),
         ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Type),
-            local_decl(None, RuntimeTy::Type),
-        ],
-        captures: Vec::new(),
+    );
+    let forward_to = |callee: u32| {
+        int_fn(
+            1,
+            vec![tmp(RuntimeTy::Int), named("x", RuntimeTy::Int)],
+            vec![
+                block(0, vec![], call(FuncId::new(callee), vec![copy(1)], 0, 1)),
+                ret(1),
+            ],
+        )
     };
-    let ping_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
-                0,
-                vec![],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(2))),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
-            ),
-            simple_block(1, vec![], Terminator::Return),
-        ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("x"), RuntimeTy::Int),
-        ],
-        captures: Vec::new(),
-    };
-    let pong_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
-                0,
-                vec![],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(1))),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
-            ),
-            simple_block(1, vec![], Terminator::Return),
-        ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("x"), RuntimeTy::Int),
-        ],
-        captures: Vec::new(),
-    };
+    a_mod
+        .funcs
+        .push_local(func(free("call_type_of"), call_type_of));
+    a_mod.funcs.push_local(func(free("ping"), forward_to(2)));
+    a_mod.funcs.push_local(func(free("pong"), forward_to(1)));
+    a_mod.funcs.push_import(dep_free(1, "type_of"));
 
-    a_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("call_type_of"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, call_type_of_body),
-    });
-    a_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("ping"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(1, ping_body),
-    });
-    a_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("pong"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(1, pong_body),
-    });
-    a_mod.funcs.push_import(FuncKey::Free(WireName::qualified(
-        DepSlot(1),
-        vec![],
-        Name::new("type_of"),
-    )));
-
-    let inputs = [
-        MirPackageInput {
-            display_name: Name::new("pkg_a"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("pkg_b"),
-                target: PackageIdx(1),
-            }],
-            meta: &a_meta,
-            module: &a_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("pkg_b"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &b_meta,
-            module: &b_mod,
-        },
-    ];
-
-    let mut program = link(&inputs, PackageIdx(0)).expect("link");
+    let mut program = link_ordinary(
+        &[
+            ("pkg_a", &[("pkg_b", 1)], &a_meta, &a_mod),
+            ("pkg_b", &[], &b_meta, &b_mod),
+        ],
+        0,
+    )
+    .expect("link");
     optimize(&mut program, OptLevel::Two);
     program.validate().expect("validated");
 
     // 1. `call_type_of` must have inlined `type_of` and substituted `TypeArgRef(0)` -> `TyTemplate::Int`.
-    let MirFunctionKind::Bytecode(body) = &program.func(FuncId::new(0)).1.body.kind else {
-        panic!("expected bytecode");
-    };
-    let has_concrete_load_type = body.blocks.iter().any(|b| {
+    let has_concrete_load_type = func_body(&program, 0).blocks.iter().any(|b| {
         b.inline.is_some()
             && b.statements.iter().any(|s| {
                 matches!(
@@ -2012,34 +1011,22 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
     // 2. Mutual recursion `ping <-> pong`: `ping` inlines `pong` once, then stops at the call back to `ping`!
     let ping_fn = &program.func(FuncId::new(1)).1.body;
     assert_eq!(ping_fn.inline_scopes.len(), 1);
-    let MirFunctionKind::Bytecode(ping_after) = &ping_fn.kind else {
-        panic!("expected bytecode");
-    };
     assert!(
-        ping_after.blocks.iter().any(|b| matches!(
-            b.terminator,
-            Some(Terminator::Call {
-                callee: Operand::Constant(Constant::Function(id)),
-                ..
-            }) if id == FuncId::new(1)
-        )),
+        calls(bytecode_body(ping_fn), FuncId::new(1)),
         "mutual recursion must preserve recursive call to ping instead of diverging"
     );
 }
 
 #[test]
 fn post_link_devirtualization_falls_back_to_interface_default_method() {
-    let meta = make_meta("pkg");
-    let mut module = empty_module(&meta);
-    module.files.push("main.baml".to_owned());
-    module.file_line_starts.push(vec![0]);
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
 
     // TypeDef 0: Interface Greet with default method `hi` = FuncId(0)
     // TypeDef 1: Class Person implementing Greet with NO provided `hi`
-    let greet_id = module.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Greet"),
-        decl: interface_decl(
+    let greet_id = module.type_defs.push_local(type_def(
+        "Greet",
+        interface(
             vec![],
             vec![(
                 "hi",
@@ -2048,118 +1035,41 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
                 Some(FuncId::new(0)),
             )],
         ),
-    });
-    let person_id = module.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Person"),
-        decl: class_decl(vec![], vec![]),
-    });
+    ));
+    let person_id = module.type_defs.push_local(type_def("Person", class(&[])));
 
-    let default_hi = module.funcs.push_local(LocalFunc {
-        key: FuncKey::InterfaceDefault {
+    let default_hi = module.funcs.push_local(func(
+        FuncKey::InterfaceDefault {
             interface: greet_id,
             name: Name::new("hi"),
         },
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            1,
-            MirFunctionBody {
-                blocks: vec![simple_block(
-                    0,
-                    vec![stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(0)),
-                        value: Rvalue::Use(Operand::Constant(Constant::Int(123))),
-                    })],
-                    Terminator::Return,
-                )],
-                entry: BlockId(0),
-                locals: vec![
-                    local_decl(None, RuntimeTy::Int),
-                    local_decl(Some("self"), RuntimeTy::Unknown),
-                ],
-                captures: Vec::new(),
-            },
-        ),
-    });
+        method_returning(RuntimeTy::Unknown, Rvalue::Use(int(123))),
+    ));
     assert_eq!(default_hi, FuncId::new(0));
 
     // ImplRule with empty `methods` -> adopts `Greet::hi` default!
-    module.impl_rules.push(ImplRule {
-        interface: greet_id,
-        for_ty_pattern: TyTemplate::Class(person_id, Box::new([])),
-        generic_param_bounds: vec![],
-        interface_args: vec![],
-        interface_assoc: vec![],
-        generic_arity: 0,
-        methods: vec![],
-        field_links: Box::new([]),
-    });
+    module
+        .impl_rules
+        .push(impl_rule(greet_id, class_ty(person_id), vec![], &[]));
 
-    let caller_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
+    let caller = int_fn(
+        0,
+        vec![tmp(RuntimeTy::Int), named("p", class_rt(person_id))],
+        vec![
+            block(
                 0,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(1)),
-                    value: Rvalue::Aggregate {
-                        kind: AggregateKind::Class {
-                            class: person_id,
-                            type_arg_templates: vec![],
-                            finalizable: false,
-                        },
-                        fields: vec![],
-                    },
-                })],
-                Terminator::VirtualCall {
-                    has_trace: false,
-                    layout: CallLayout::positional(1),
-                    iface: TyTemplateInterface {
-                        name: greet_id,
-                        generics: Box::new([]),
-                        associated_types: Box::new([]),
-                    },
-                    method: "hi".to_owned(),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 0,
-                    self_arg: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
+                vec![assign(1, new_class(person_id, vec![]))],
+                virtual_call(iface(greet_id), "hi", vec![copy(1)], 0, 1),
             ),
-            simple_block(1, vec![], Terminator::Return),
+            ret(1),
         ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("p"), RuntimeTy::Class(person_id, Box::new([]))),
-        ],
-        captures: Vec::new(),
-    };
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("run"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, caller_body),
-    });
+    );
+    module.funcs.push_local(func(free("run"), caller));
 
-    let inputs = [MirPackageInput {
-        display_name: Name::new("pkg"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &meta,
-        module: &module,
-    }];
-
-    let mut program = link(&inputs, PackageIdx(0)).expect("link");
-    optimize(&mut program, OptLevel::One);
-    program.validate().expect("validated");
-
-    let MirFunctionKind::Bytecode(body) = &program.func(FuncId::new(1)).1.body.kind else {
-        panic!("expected bytecode");
-    };
+    let program = link_and_optimize(&meta, &module, OptLevel::One);
     assert!(
         matches!(
-            body.blocks[0].terminator,
+            func_body(&program, 1).blocks[0].terminator,
             Some(Terminator::Call {
                 callee: Operand::Constant(Constant::Function(id)),
                 ntypeargs: 1,
@@ -2198,163 +1108,70 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
     // Callee 1: has `type_param_names = ["T"]` and a local with scoped
     // `ParamTy(SCOPED_PARAM_BIT | 0, "T")` — must NOT bind to declared `T` and
     // must refuse to inline!
-    let meta = make_meta("pkg");
-    let mut module = empty_module(&meta);
-    module.files.push("main.baml".to_owned());
-    module.file_line_starts.push(vec![0]);
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
 
-    let compacted_body = MirFunctionBody {
-        blocks: vec![simple_block(
-            0,
-            vec![stmt(StatementKind::Assign {
-                destination: Place::Local(Local(0)),
-                value: Rvalue::TypeTag(Place::Local(Local(1))),
-            })],
-            Terminator::Return,
-        )],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(
-                Some("u_val"),
-                RuntimeTy::TypeVar(ParamTy::new(2, Name::new("U"))),
-            ),
-        ],
-        captures: Vec::new(),
-    };
-    let mut compacted_fn = mir_func(0, compacted_body);
+    let u_val = RuntimeTy::TypeVar(ParamTy::new(2, Name::new("U")));
+    let mut compacted_fn = bytecode(
+        0,
+        returns(
+            vec![tmp(RuntimeTy::Int), named("u_val", u_val)],
+            Rvalue::TypeTag(local(1)),
+        ),
+    );
     compacted_fn.signature = Some(sig_with_type_params(&["T", "U", "V"]));
 
-    let scoped_body = MirFunctionBody {
-        blocks: vec![simple_block(
-            0,
-            vec![stmt(StatementKind::Assign {
-                destination: Place::Local(Local(0)),
-                value: Rvalue::Use(Operand::Constant(Constant::Int(2))),
-            })],
-            Terminator::Return,
-        )],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(
-                Some("scoped_t"),
-                RuntimeTy::TypeVar(ParamTy::new(SCOPED_PARAM_BIT, Name::new("T"))),
-            ),
-        ],
-        captures: Vec::new(),
-    };
-    let mut scoped_fn = mir_func(0, scoped_body);
+    let scoped_t = RuntimeTy::TypeVar(ParamTy::new(SCOPED_PARAM_BIT, Name::new("T")));
+    let mut scoped_fn = bytecode(
+        0,
+        returns(
+            vec![tmp(RuntimeTy::Int), named("scoped_t", scoped_t)],
+            Rvalue::Use(int(2)),
+        ),
+    );
     scoped_fn.signature = Some(sig_with_type_params(&["T"]));
 
     // Caller: calls `compacted_fn<int, string, bool>()` and `scoped_fn<int>()`.
-    let caller_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
+    let caller = int_fn(
+        0,
+        vec![
+            tmp(RuntimeTy::Int),
+            tmp(RuntimeTy::Type),
+            tmp(RuntimeTy::Type),
+            tmp(RuntimeTy::Type),
+            named("r1", RuntimeTy::Int),
+            named("r2", RuntimeTy::Int),
+        ],
+        vec![
+            block(
                 0,
                 vec![
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(1)),
-                        value: Rvalue::LoadType {
-                            template: TyTemplate::Int,
-                            scoped_ty: None,
-                        },
-                    }),
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(2)),
-                        value: Rvalue::LoadType {
-                            template: TyTemplate::String,
-                            scoped_ty: None,
-                        },
-                    }),
-                    stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(3)),
-                        value: Rvalue::LoadType {
-                            template: TyTemplate::Bool,
-                            scoped_ty: None,
-                        },
-                    }),
+                    assign(1, load_type(TyTemplate::Int)),
+                    assign(2, load_type(TyTemplate::String)),
+                    assign(3, load_type(TyTemplate::Bool)),
                 ],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(0))),
-                    args: vec![
-                        Operand::Copy(Place::Local(Local(1))),
-                        Operand::Copy(Place::Local(Local(2))),
-                        Operand::Copy(Place::Local(Local(3))),
-                    ],
-                    ntypeargs: 3,
-                    destination: Place::Local(Local(4)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
+                generic_call(FuncId::new(0), 3, vec![copy(1), copy(2), copy(3)], 4, 1),
             ),
-            simple_block(
+            block(
                 1,
                 vec![],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(1))),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 1,
-                    destination: Place::Local(Local(5)),
-                    target: BlockId(2),
-                    unwind: None,
-                },
+                generic_call(FuncId::new(1), 1, vec![copy(1)], 5, 2),
             ),
-            simple_block(
+            block(
                 2,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::BinaryOp {
-                        op: BinOp::Add,
-                        kind: OperandKind::Int,
-                        left: Operand::Copy(Place::Local(Local(4))),
-                        right: Operand::Copy(Place::Local(Local(5))),
-                    },
-                })],
+                vec![assign(0, bin(BinOp::Add, copy(4), copy(5)))],
                 Terminator::Return,
             ),
         ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(None, RuntimeTy::Type),
-            local_decl(None, RuntimeTy::Type),
-            local_decl(None, RuntimeTy::Type),
-            local_decl(Some("r1"), RuntimeTy::Int),
-            local_decl(Some("r2"), RuntimeTy::Int),
-        ],
-        captures: Vec::new(),
-    };
+    );
 
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("compacted"))),
-        file: Some(BcuFileId(0)),
-        body: compacted_fn,
-    });
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("scoped"))),
-        file: Some(BcuFileId(0)),
-        body: scoped_fn,
-    });
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("caller"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, caller_body),
-    });
+    module
+        .funcs
+        .push_local(func(free("compacted"), compacted_fn));
+    module.funcs.push_local(func(free("scoped"), scoped_fn));
+    module.funcs.push_local(func(free("caller"), caller));
 
-    let inputs = [MirPackageInput {
-        display_name: Name::new("pkg"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &meta,
-        module: &module,
-    }];
-
-    let mut program = link(&inputs, PackageIdx(0)).expect("link");
-    optimize(&mut program, OptLevel::Two);
-    program.validate().expect("validated");
+    let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = &program.func(FuncId::new(2)).1.body;
     // Only `compacted` (FuncId(0)) was inlined; `scoped` (FuncId(1)) was NOT!
@@ -2364,233 +1181,92 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
         InlineCallee::Func(FuncId::new(0))
     );
 
-    let MirFunctionKind::Bytecode(body) = &caller.kind else {
-        panic!("expected bytecode");
-    };
-    let u_local = body
-        .locals
-        .iter()
-        .find(|l| l.name.as_ref().is_some_and(|n| n.as_str() == "u_val"))
-        .expect("u_val local present");
+    let body = bytecode_body(caller);
     assert_eq!(
-        u_local.ty,
+        local_named(body, "u_val").ty,
         RuntimeTy::String,
         "U@2 must substitute to slot 1 (String), not slot 2 (Bool)"
     );
     assert!(
-        body.blocks.iter().any(|b| matches!(
-            b.terminator,
-            Some(Terminator::Call {
-                callee: Operand::Constant(Constant::Function(id)),
-                ..
-            }) if id == FuncId::new(1)
-        )),
+        calls(body, FuncId::new(1)),
         "scoped let-type callee must remain a Call"
     );
 }
 
 #[test]
 fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
-    let meta = make_meta("pkg");
-    let mut module = empty_module(&meta);
-    module.files.push("main.baml".to_owned());
-    module.file_line_starts.push(vec![0]);
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
 
-    let show_id = module.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Show"),
-        decl: interface_decl(
+    let show_id = module.type_defs.push_local(type_def(
+        "Show",
+        interface(
             vec![],
             vec![("val", vec![RuntimeTy::Unknown], RuntimeTy::Int, None)],
         ),
-    });
-    let widget_id = module.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Widget"),
-        decl: class_decl(vec![], vec![]),
-    });
-    let impl_key = ImplKey {
-        interface: show_id,
-        for_ty_pattern: TyTemplate::Class(widget_id, Box::new([])),
-        interface_args: vec![],
-        generic_param_bounds: vec![],
-    };
-    let widget_val = module.funcs.push_local(LocalFunc {
-        key: FuncKey::ImplMethod {
+    ));
+    let widget_id = module.type_defs.push_local(type_def("Widget", class(&[])));
+    let widget_val = module.funcs.push_local(func(
+        FuncKey::ImplMethod {
             slot: DepSlot::SELF,
-            impl_key: Box::new(impl_key),
+            impl_key: Box::new(impl_key(show_id, class_ty(widget_id))),
             name: Name::new("val"),
         },
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            1,
-            MirFunctionBody {
-                blocks: vec![simple_block(
-                    0,
-                    vec![stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(0)),
-                        value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
-                    })],
-                    Terminator::Return,
-                )],
-                entry: BlockId(0),
-                locals: vec![
-                    local_decl(None, RuntimeTy::Int),
-                    local_decl(Some("self"), RuntimeTy::Class(widget_id, Box::new([]))),
-                ],
-                captures: Vec::new(),
-            },
-        ),
-    });
-    module.impl_rules.push(ImplRule {
-        interface: show_id,
-        for_ty_pattern: TyTemplate::Class(widget_id, Box::new([])),
-        generic_param_bounds: vec![],
-        interface_args: vec![],
-        interface_assoc: vec![],
-        generic_arity: 0,
-        methods: vec![(Name::new("val"), widget_val)],
-        field_links: Box::new([]),
-    });
+        method_returning(class_rt(widget_id), Rvalue::Use(int(1))),
+    ));
+    module.impl_rules.push(impl_rule(
+        show_id,
+        class_ty(widget_id),
+        vec![("val", widget_val)],
+        &[],
+    ));
 
-    let show_iface = TyTemplateInterface {
-        name: show_id,
-        generics: Box::new([]),
-        associated_types: Box::new([]),
-    };
+    let new_widget = || vec![assign(1, new_class(widget_id, vec![]))];
+    let call_val = || virtual_call(iface(show_id), "val", vec![copy(1)], 0, 2);
+    let unknown = |name| named(name, RuntimeTy::Unknown);
 
     // Case A: block 0 unwinds to handler block 1; block 0 also writes `Local(1) = Widget`,
     // and `Local(1)` is a parameter (so `only_class` won't fire either). Walking across
     // the unwind edge from block 1 back to block 0 would unsoundly see `Widget`!
-    let mut b0_a = simple_block(
-        0,
-        vec![stmt(StatementKind::Assign {
-            destination: Place::Local(Local(1)),
-            value: Rvalue::Aggregate {
-                kind: AggregateKind::Class {
-                    class: widget_id,
-                    type_arg_templates: vec![],
-                    finalizable: false,
-                },
-                fields: vec![],
-            },
-        })],
-        Terminator::Return,
-    );
+    let mut b0_a = block(0, new_widget(), Terminator::Return);
     b0_a.unwind = Some(BlockId(1));
-    let mut b1_a = simple_block(
-        1,
-        vec![],
-        Terminator::VirtualCall {
-            has_trace: false,
-            layout: CallLayout::positional(1),
-            iface: show_iface.clone(),
-            method: "val".to_owned(),
-            args: vec![Operand::Copy(Place::Local(Local(1)))],
-            ntypeargs: 0,
-            self_arg: 0,
-            destination: Place::Local(Local(0)),
-            target: BlockId(2),
-            unwind: None,
-        },
-    );
+    let mut b1_a = block(1, vec![], call_val());
     b1_a.landing = Some(Landing {
         error_local: Local(2),
         context_local: Local(3),
     });
-    let case_a_body = MirFunctionBody {
-        blocks: vec![b0_a, b1_a, simple_block(2, vec![], Terminator::Return)],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("x"), RuntimeTy::Unknown),
-            local_decl(Some("err"), RuntimeTy::Unknown),
-            local_decl(Some("ctx"), RuntimeTy::Unknown),
+    let case_a = int_fn(
+        1,
+        vec![
+            tmp(RuntimeTy::Int),
+            unknown("x"),
+            unknown("err"),
+            unknown("ctx"),
         ],
-        captures: Vec::new(),
-    };
+        vec![b0_a, b1_a, ret(2)],
+    );
 
     // Case B: block 0 writes `Local(1) = Widget` and jumps normally to block 1,
     // whose landing pad overwrites `error_local = Local(1)`. Tracing back across
     // the landing pad must stop!
-    let b0_b = simple_block(
-        0,
-        vec![stmt(StatementKind::Assign {
-            destination: Place::Local(Local(1)),
-            value: Rvalue::Aggregate {
-                kind: AggregateKind::Class {
-                    class: widget_id,
-                    type_arg_templates: vec![],
-                    finalizable: false,
-                },
-                fields: vec![],
-            },
-        })],
-        Terminator::Goto { target: BlockId(1) },
-    );
-    let mut b1_b = simple_block(
-        1,
-        vec![],
-        Terminator::VirtualCall {
-            has_trace: false,
-            layout: CallLayout::positional(1),
-            iface: show_iface,
-            method: "val".to_owned(),
-            args: vec![Operand::Copy(Place::Local(Local(1)))],
-            ntypeargs: 0,
-            self_arg: 0,
-            destination: Place::Local(Local(0)),
-            target: BlockId(2),
-            unwind: None,
-        },
-    );
+    let mut b1_b = block(1, vec![], call_val());
     b1_b.landing = Some(Landing {
         error_local: Local(1),
         context_local: Local(2),
     });
-    let case_b_body = MirFunctionBody {
-        blocks: vec![b0_b, b1_b, simple_block(2, vec![], Terminator::Return)],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(Some("err"), RuntimeTy::Unknown),
-            local_decl(Some("ctx"), RuntimeTy::Unknown),
-        ],
-        captures: Vec::new(),
-    };
+    let case_b = int_fn(
+        0,
+        vec![tmp(RuntimeTy::Int), unknown("err"), unknown("ctx")],
+        vec![block(0, new_widget(), goto(1)), b1_b, ret(2)],
+    );
 
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("case_unwind"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(1, case_a_body),
-    });
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("case_landing"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, case_b_body),
-    });
+    module.funcs.push_local(func(free("case_unwind"), case_a));
+    module.funcs.push_local(func(free("case_landing"), case_b));
 
-    let inputs = [MirPackageInput {
-        display_name: Name::new("pkg"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &meta,
-        module: &module,
-    }];
-
-    let mut program = link(&inputs, PackageIdx(0)).expect("link");
-    optimize(&mut program, OptLevel::Two);
-    program.validate().expect("validated");
-
+    let program = link_and_optimize(&meta, &module, OptLevel::Two);
     for func_idx in [1u32, 2u32] {
-        let MirFunctionKind::Bytecode(body) = &program.func(FuncId::new(func_idx)).1.body.kind
-        else {
-            panic!("expected bytecode");
-        };
         assert!(
-            body.blocks
-                .iter()
-                .any(|b| matches!(b.terminator, Some(Terminator::VirtualCall { .. }))),
+            has_virtual_call(func_body(&program, func_idx)),
             "func {func_idx} must NOT devirtualize across unwind/landing pad"
         );
     }
@@ -2598,106 +1274,56 @@ fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
 
 #[test]
 fn p0_traced_declaration_hook_is_not_inlined_into() {
-    let meta = make_meta("pkg");
-    let mut module = empty_module(&meta);
-    module.files.push("main.baml".to_owned());
-    module.file_line_starts.push(vec![0]);
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
 
     // Func 0: tiny helper
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("helper"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            0,
-            MirFunctionBody {
-                blocks: vec![simple_block(
-                    0,
-                    vec![stmt(StatementKind::Assign {
-                        destination: Place::Local(Local(0)),
-                        value: Rvalue::Use(Operand::Constant(Constant::Int(7))),
-                    })],
-                    Terminator::Return,
-                )],
-                entry: BlockId(0),
-                locals: vec![local_decl(None, RuntimeTy::Int)],
-                captures: Vec::new(),
-            },
-        ),
-    });
+    module.funcs.push_local(func(
+        free("helper"),
+        bytecode(0, returns(vec![tmp(RuntimeTy::Int)], Rvalue::Use(int(7)))),
+    ));
 
-    let make_traced_caller = |hook_stmt: Statement| MirFunctionBody {
-        blocks: vec![
-            simple_block(
-                0,
-                vec![hook_stmt],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(0))),
-                    args: vec![],
-                    ntypeargs: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
-            ),
-            simple_block(1, vec![], Terminator::Return),
-        ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(None, RuntimeTy::Unknown),
-        ],
-        captures: Vec::new(),
+    let traced_caller = |hook: StatementKind| {
+        int_fn(
+            0,
+            vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Unknown)],
+            vec![
+                block(0, vec![stmt(hook)], call(FuncId::new(0), vec![], 0, 1)),
+                ret(1),
+            ],
+        )
     };
-
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("apply_hook"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            0,
-            make_traced_caller(stmt(StatementKind::Intrinsic {
+    for (name, hook) in [
+        (
+            "apply_hook",
+            StatementKind::Intrinsic {
                 op: IntrinsicOp::ApplyTraceHook,
                 args: vec![Operand::Constant(Constant::Null)],
-            })),
+            },
         ),
-    });
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("builtin_hook"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            0,
-            make_traced_caller(stmt(StatementKind::Intrinsic {
+        (
+            "builtin_hook",
+            StatementKind::Intrinsic {
                 op: IntrinsicOp::BuiltinTraceHook(BuiltinTraceHook::Span),
                 args: vec![],
-            })),
+            },
         ),
-    });
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("hook_settings"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            0,
-            make_traced_caller(stmt(StatementKind::Assign {
-                destination: Place::Local(Local(1)),
+        (
+            "hook_settings",
+            StatementKind::Assign {
+                destination: local(1),
                 value: Rvalue::TraceHookSettings {
                     with_settings: true,
                 },
-            })),
+            },
         ),
-    });
+    ] {
+        module
+            .funcs
+            .push_local(func(free(name), traced_caller(hook)));
+    }
 
-    let inputs = [MirPackageInput {
-        display_name: Name::new("pkg"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &meta,
-        module: &module,
-    }];
-
-    let mut program = link(&inputs, PackageIdx(0)).expect("link");
-    optimize(&mut program, OptLevel::Two);
-    program.validate().expect("validated");
-
+    let program = link_and_optimize(&meta, &module, OptLevel::Two);
     for id in [1u32, 2, 3] {
         let f = &program.func(FuncId::new(id)).1.body;
         assert!(
@@ -2711,324 +1337,152 @@ fn p0_traced_declaration_hook_is_not_inlined_into() {
 fn p1_impl_key_union_and_assoc_order_canonicalization() {
     // Package A exports ImplMethod with Union([A, B]) and bound.assoc [("Z", Int), ("A", String)].
     // Package B imports ImplMethod with reversed Union([B, A]) and bound.assoc [("A", String), ("Z", Int)].
-    let a_meta = make_meta("pkg_a");
-    let mut a_mod = empty_module(&a_meta);
-    a_mod.files.push("a.baml".to_owned());
-    a_mod.file_line_starts.push(vec![0]);
-
-    let iface_id = a_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Iface"),
-        decl: interface_decl(vec![], vec![]),
-    });
-    let bound_iface_id = a_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Bound"),
-        decl: interface_decl(vec![], vec![]),
-    });
-    let cls_a = a_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Alpha"),
-        decl: class_decl(vec![], vec![]),
-    });
-    let cls_b = a_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Beta"),
-        decl: class_decl(vec![], vec![]),
-    });
-
-    let a_impl_key = ImplKey {
-        interface: iface_id,
-        for_ty_pattern: TyTemplate::Union(Box::new([
-            TyTemplate::Class(cls_a, Box::new([])),
-            TyTemplate::Class(cls_b, Box::new([])),
-        ])),
+    let union_impl_key = |iface, bound, members: [_; 2], assoc: [(&str, TyTemplate); 2]| ImplKey {
+        interface: iface,
+        for_ty_pattern: TyTemplate::Union(Box::new(members.map(class_ty))),
         interface_args: vec![],
         generic_param_bounds: vec![vec![RuntimeInterfaceBound {
-            interface: bound_iface_id,
+            interface: bound,
             args: vec![],
-            assoc: vec![
-                (Name::new("Z"), TyTemplate::Int),
-                (Name::new("A"), TyTemplate::String),
-            ],
+            assoc: assoc.into_iter().map(|(n, t)| (Name::new(n), t)).collect(),
         }]],
     };
-    a_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::ImplMethod {
+
+    let a_meta = meta("pkg_a");
+    let mut a_mod = module(&a_meta, &["a.baml"]);
+    let [iface_id, bound_iface_id] = ["Iface", "Bound"].map(|n| {
+        a_mod
+            .type_defs
+            .push_local(type_def(n, interface(vec![], vec![])))
+    });
+    let [cls_a, cls_b] =
+        ["Alpha", "Beta"].map(|n| a_mod.type_defs.push_local(type_def(n, class(&[]))));
+    a_mod.funcs.push_local(func(
+        FuncKey::ImplMethod {
             slot: DepSlot::SELF,
-            impl_key: Box::new(a_impl_key),
+            impl_key: Box::new(union_impl_key(
+                iface_id,
+                bound_iface_id,
+                [cls_a, cls_b],
+                [("Z", TyTemplate::Int), ("A", TyTemplate::String)],
+            )),
             name: Name::new("run"),
         },
-        file: Some(BcuFileId(0)),
-        body: mir_func(
-            0,
-            MirFunctionBody {
-                blocks: vec![simple_block(0, vec![], Terminator::Return)],
-                entry: BlockId(0),
-                locals: vec![local_decl(None, RuntimeTy::Null)],
-                captures: Vec::new(),
-            },
-        ),
-    });
+        bytecode(0, body(vec![tmp(RuntimeTy::Null)], vec![ret(0)])),
+    ));
 
     // Package B imports the exact same ImplMethod with reversed union & assoc orders!
-    let b_meta = make_meta("pkg_b");
-    let mut b_mod = empty_module(&b_meta);
-    b_mod.files.push("b.baml".to_owned());
-    b_mod.file_line_starts.push(vec![0]);
-    b_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("pkg_a"),
-        digest: a_meta.payload_digest(),
-    });
-    let b_iface = b_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Iface"),
-        )));
-    let b_bound = b_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Bound"),
-        )));
-    let b_cls_b = b_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Beta"),
-        )));
-    let b_cls_a = b_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Alpha"),
-        )));
-
+    let b_meta = meta("pkg_b");
+    let mut b_mod = module(&b_meta, &["b.baml"]);
+    b_mod.dependencies.push(direct("pkg_a", &a_meta));
+    let [b_iface, b_bound, b_cls_b, b_cls_a] =
+        ["Iface", "Bound", "Beta", "Alpha"].map(|n| b_mod.type_defs.push_import(dep_type(1, n)));
     b_mod.funcs.push_import(FuncKey::ImplMethod {
         slot: DepSlot(1),
-        impl_key: Box::new(ImplKey {
-            interface: b_iface,
-            for_ty_pattern: TyTemplate::Union(Box::new([
-                TyTemplate::Class(b_cls_b, Box::new([])),
-                TyTemplate::Class(b_cls_a, Box::new([])),
-            ])),
-            interface_args: vec![],
-            generic_param_bounds: vec![vec![RuntimeInterfaceBound {
-                interface: b_bound,
-                args: vec![],
-                assoc: vec![
-                    (Name::new("A"), TyTemplate::String),
-                    (Name::new("Z"), TyTemplate::Int),
-                ],
-            }]],
-        }),
+        impl_key: Box::new(union_impl_key(
+            b_iface,
+            b_bound,
+            [b_cls_b, b_cls_a],
+            [("A", TyTemplate::String), ("Z", TyTemplate::Int)],
+        )),
         name: Name::new("run"),
     });
 
-    let inputs = [
-        MirPackageInput {
-            display_name: Name::new("pkg_a"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &a_meta,
-            module: &a_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("pkg_b"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
-                name: Name::new("pkg_a"),
-                target: PackageIdx(0),
-            }],
-            meta: &b_meta,
-            module: &b_mod,
-        },
-    ];
-
-    let program = link(&inputs, PackageIdx(1)).expect("reversed union & assoc ImplKey must link");
+    let program = link_ordinary(
+        &[
+            ("pkg_a", &[], &a_meta, &a_mod),
+            ("pkg_b", &[("pkg_a", 0)], &b_meta, &b_mod),
+        ],
+        1,
+    )
+    .expect("reversed union & assoc ImplKey must link");
     program.validate().expect("validated");
 }
 
 #[test]
 fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
-    let meta = make_meta("pkg");
-    let mut module = empty_module(&meta);
-    module.files.push("main.baml".to_owned());
-    module.file_line_starts.push(vec![0]);
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
 
-    let has_item = module.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("HasItem"),
-        decl: interface_decl(vec![], vec![]),
-    });
-    let bag = module.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Bag"),
-        decl: class_decl(vec![], vec![]),
-    });
-    let empty_cls = module.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Empty"),
-        decl: class_decl(vec![], vec![]),
-    });
+    let has_item = module
+        .type_defs
+        .push_local(type_def("HasItem", interface(vec![], vec![])));
+    let [bag, empty_cls] =
+        ["Bag", "Empty"].map(|n| module.type_defs.push_local(type_def(n, class(&[]))));
 
     // `implements HasItem for Bag { type Item = string }`
-    module.impl_rules.push(ImplRule {
-        interface: has_item,
-        for_ty_pattern: TyTemplate::Class(bag, Box::new([])),
-        generic_param_bounds: vec![],
-        interface_args: vec![],
-        interface_assoc: vec![(Name::new("Item"), TyTemplate::String)],
-        generic_arity: 0,
-        methods: vec![],
-        field_links: Box::new([]),
-    });
+    let mut item_rule = impl_rule(has_item, class_ty(bag), vec![], &[]);
+    item_rule.interface_assoc = vec![(Name::new("Item"), TyTemplate::String)];
+    module.impl_rules.push(item_rule);
 
     // Callee 0: `f<T>()` has:
     //   local `u`: `Union([TypeVar(T), Never, Union([Class(Bag), Never])])` -> normalizes to `Class(Bag)` when T = Bag!
     //   local `proj`: `(TypeVar(T) as HasItem).Item` -> reduces to `String` when T = Bag, fails (bails out) when T = Empty!
-    let callee_body = MirFunctionBody {
-        blocks: vec![simple_block(
+    let type_var_t = || RuntimeTy::TypeVar(ParamTy::new(0, Name::new("T")));
+    let u = RuntimeTy::Union(Box::new([
+        type_var_t(),
+        RuntimeTy::Never,
+        RuntimeTy::Union(Box::new([class_rt(bag), RuntimeTy::Never])),
+    ]));
+    let proj = RuntimeTy::AssociatedTypeProjection {
+        base: Box::new(type_var_t()),
+        interface: Box::new(RuntimeInterface::new(has_item, Box::new([]), Box::new([]))),
+        member: Name::new("Item"),
+    };
+    let mut callee_fn = int_fn(
+        0,
+        vec![
+            tmp(RuntimeTy::Int),
+            named("u", u),
+            named("proj", proj),
+            tmp(RuntimeTy::Int),
+            tmp(RuntimeTy::Int),
+        ],
+        vec![block(
             0,
             vec![
-                stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(3)),
-                    value: Rvalue::TypeTag(Place::Local(Local(1))),
-                }),
-                stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(4)),
-                    value: Rvalue::TypeTag(Place::Local(Local(2))),
-                }),
-                stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::BinaryOp {
-                        op: BinOp::Add,
-                        kind: OperandKind::Int,
-                        left: Operand::Copy(Place::Local(Local(3))),
-                        right: Operand::Copy(Place::Local(Local(4))),
-                    },
-                }),
+                assign(3, Rvalue::TypeTag(local(1))),
+                assign(4, Rvalue::TypeTag(local(2))),
+                assign(0, bin(BinOp::Add, copy(3), copy(4))),
             ],
             Terminator::Return,
         )],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(
-                Some("u"),
-                RuntimeTy::Union(Box::new([
-                    RuntimeTy::TypeVar(ParamTy::new(0, Name::new("T"))),
-                    RuntimeTy::Never,
-                    RuntimeTy::Union(Box::new([
-                        RuntimeTy::Class(bag, Box::new([])),
-                        RuntimeTy::Never,
-                    ])),
-                ])),
-            ),
-            local_decl(
-                Some("proj"),
-                RuntimeTy::AssociatedTypeProjection {
-                    base: Box::new(RuntimeTy::TypeVar(ParamTy::new(0, Name::new("T")))),
-                    interface: Box::new(RuntimeInterface::new(
-                        has_item,
-                        Box::new([]),
-                        Box::new([]),
-                    )),
-                    member: Name::new("Item"),
-                },
-            ),
-            local_decl(None, RuntimeTy::Int),
-            local_decl(None, RuntimeTy::Int),
-        ],
-        captures: Vec::new(),
-    };
-    let mut callee_fn = mir_func(0, callee_body);
+    );
     callee_fn.signature = Some(sig_with_type_params(&["T"]));
 
     // Caller 1: calls `f<Bag>()` -> inlines with normalized union `Class(Bag)` and reduced projection `String`!
     // Caller 2: calls `f<Empty>()` -> ground projection unreducible -> refuses to inline!
-    let make_caller = |ty: TyTemplate| MirFunctionBody {
-        blocks: vec![
-            simple_block(
-                0,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(1)),
-                    value: Rvalue::LoadType {
-                        template: ty,
-                        scoped_ty: None,
-                    },
-                })],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(0))),
-                    args: vec![Operand::Copy(Place::Local(Local(1)))],
-                    ntypeargs: 1,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
-            ),
-            simple_block(1, vec![], Terminator::Return),
-        ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            local_decl(None, RuntimeTy::Type),
-        ],
-        captures: Vec::new(),
+    let make_caller = |ty: TyTemplate| {
+        int_fn(
+            0,
+            vec![tmp(RuntimeTy::Int), tmp(RuntimeTy::Type)],
+            vec![
+                block(
+                    0,
+                    vec![assign(1, load_type(ty))],
+                    generic_call(FuncId::new(0), 1, vec![copy(1)], 0, 1),
+                ),
+                ret(1),
+            ],
+        )
     };
 
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("f"))),
-        file: Some(BcuFileId(0)),
-        body: callee_fn,
-    });
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("call_bag"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, make_caller(TyTemplate::Class(bag, Box::new([])))),
-    });
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("call_empty"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, make_caller(TyTemplate::Class(empty_cls, Box::new([])))),
-    });
+    module.funcs.push_local(func(free("f"), callee_fn));
+    module
+        .funcs
+        .push_local(func(free("call_bag"), make_caller(class_ty(bag))));
+    module
+        .funcs
+        .push_local(func(free("call_empty"), make_caller(class_ty(empty_cls))));
 
-    let inputs = [MirPackageInput {
-        display_name: Name::new("pkg"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &meta,
-        module: &module,
-    }];
-
-    let mut program = link(&inputs, PackageIdx(0)).expect("link");
-    optimize(&mut program, OptLevel::Two);
-    program.validate().expect("validated");
+    let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // `call_bag` inlined `f`: `u` normalized to `Class(bag)`, `proj` reduced to `String`!
     let call_bag = &program.func(FuncId::new(1)).1.body;
     assert_eq!(call_bag.inline_scopes.len(), 1);
-    let MirFunctionKind::Bytecode(bag_body) = &call_bag.kind else {
-        panic!("expected bytecode");
-    };
-    let u_local = bag_body
-        .locals
-        .iter()
-        .find(|l| l.name.as_ref().is_some_and(|n| n.as_str() == "u"))
-        .expect("u local");
-    assert_eq!(u_local.ty, RuntimeTy::Class(bag, Box::new([])));
-    let proj_local = bag_body
-        .locals
-        .iter()
-        .find(|l| l.name.as_ref().is_some_and(|n| n.as_str() == "proj"))
-        .expect("proj local");
-    assert_eq!(proj_local.ty, RuntimeTy::String);
+    let bag_body = bytecode_body(call_bag);
+    assert_eq!(local_named(bag_body, "u").ty, class_rt(bag));
+    assert_eq!(local_named(bag_body, "proj").ty, RuntimeTy::String);
 
     // `call_empty` did NOT inline `f` because `(Empty as HasItem).Item` cannot reduce!
     let call_empty = &program.func(FuncId::new(2)).1.body;
@@ -3040,110 +1494,57 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
 
 #[test]
 fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
-    let meta = make_meta("pkg");
-    let mut module = empty_module(&meta);
-    module.files.push("main.baml".to_owned());
-    module.file_line_starts.push(vec![0]);
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
 
     // Func 0: `with_default(y: int = 42) -> int`
     //   bb0: `_2 = IsOmitted(_1); Branch(_2, then=bb1, else=bb2)`
     //   bb1 (omitted): `_0 = 42; Return`
     //   bb2 (passed):  `_0 = Take(_1); Return`
-    let mut opt_param = local_decl(Some("y"), RuntimeTy::Int);
-    opt_param.maybe_omitted = true;
-    let callee_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
-                0,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(2)),
-                    value: Rvalue::IsOmitted(Place::Local(Local(1))),
-                })],
-                Terminator::Branch {
-                    condition: Operand::Copy(Place::Local(Local(2))),
-                    then_block: BlockId(1),
-                    else_block: BlockId(2),
-                },
-            ),
-            simple_block(
-                1,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::Use(Operand::Constant(Constant::Int(42))),
-                })],
-                Terminator::Return,
-            ),
-            simple_block(
-                2,
-                vec![stmt(StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value: Rvalue::Take(Place::Local(Local(1))),
-                })],
-                Terminator::Return,
-            ),
-        ],
-        entry: BlockId(0),
-        locals: vec![
-            local_decl(None, RuntimeTy::Int),
-            opt_param,
-            local_decl(None, RuntimeTy::Bool),
-        ],
-        captures: Vec::new(),
+    let opt_param = LocalDecl {
+        maybe_omitted: true,
+        ..named("y", RuntimeTy::Int)
     };
-    let mut callee_fn = mir_func(1, callee_body);
+    let mut callee_fn = int_fn(
+        1,
+        vec![tmp(RuntimeTy::Int), opt_param, tmp(RuntimeTy::Bool)],
+        vec![
+            block(
+                0,
+                vec![assign(2, Rvalue::IsOmitted(local(1)))],
+                branch(2, 1, 2),
+            ),
+            block(1, vec![assign(0, Rvalue::Use(int(42)))], Terminator::Return),
+            block(
+                2,
+                vec![assign(0, Rvalue::Take(local(1)))],
+                Terminator::Return,
+            ),
+        ],
+    );
     callee_fn.layout = CallLayout(vec![Some(Name::new("y"))]);
 
     // Func 1: `caller() -> int { with_default(<omitted>) }`
-    let caller_body = MirFunctionBody {
-        blocks: vec![
-            simple_block(
-                0,
-                vec![],
-                Terminator::Call {
-                    has_trace: false,
-                    callee: Operand::Constant(Constant::Function(FuncId::new(0))),
-                    args: vec![Operand::Constant(Constant::OmittedArg)],
-                    ntypeargs: 0,
-                    destination: Place::Local(Local(0)),
-                    target: BlockId(1),
-                    unwind: None,
-                },
-            ),
-            simple_block(1, vec![], Terminator::Return),
+    let omitted = Operand::Constant(Constant::OmittedArg);
+    let caller = int_fn(
+        0,
+        vec![tmp(RuntimeTy::Int)],
+        vec![
+            block(0, vec![], call(FuncId::new(0), vec![omitted], 0, 1)),
+            ret(1),
         ],
-        entry: BlockId(0),
-        locals: vec![local_decl(None, RuntimeTy::Int)],
-        captures: Vec::new(),
-    };
+    );
 
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("with_default"))),
-        file: Some(BcuFileId(0)),
-        body: callee_fn,
-    });
-    module.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("caller"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(0, caller_body),
-    });
+    module
+        .funcs
+        .push_local(func(free("with_default"), callee_fn));
+    module.funcs.push_local(func(free("caller"), caller));
 
-    let inputs = [MirPackageInput {
-        display_name: Name::new("pkg"),
-        kind: PackageKind::Ordinary,
-        edges: vec![],
-        meta: &meta,
-        module: &module,
-    }];
-
-    let mut program = link(&inputs, PackageIdx(0)).expect("link");
-    optimize(&mut program, OptLevel::Two);
-    program.validate().expect("validated");
+    let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = &program.func(FuncId::new(1)).1.body;
     assert_eq!(caller.inline_scopes.len(), 1);
-    let MirFunctionKind::Bytecode(body) = &caller.kind else {
-        panic!("expected bytecode");
-    };
+    let body = bytecode_body(caller);
     // Constant-bool Branch folded -> dead Take arm pruned!
     assert!(
         body.blocks
@@ -3178,230 +1579,37 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
 }
 
 #[test]
-fn negative_transitive_dependency_digest_mismatch() {
-    let leaf_meta = make_meta("leaf");
-    let leaf_mod = empty_module(&leaf_meta);
-
-    let mid_meta = make_meta("mid");
-    let mut mid_mod = empty_module(&mid_meta);
-    mid_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("leaf"),
-        digest: leaf_meta.payload_digest(),
-    });
-
-    let app_meta = make_meta("app");
-    let mut app_mod = empty_module(&app_meta);
-    app_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("mid"),
-        digest: mid_meta.payload_digest(),
-    });
-    // Record a stale digest for transitive dependency `leaf`.
-    app_mod
-        .dependencies
-        .push(Locator::Transitive { digest: [0xEE; 32] });
-
-    let pkg = |name: &str, edges, meta, module| MirPackageInput {
-        display_name: Name::new(name),
-        kind: PackageKind::Ordinary,
-        edges,
-        meta,
-        module,
-    };
-    let inputs = [
-        pkg("leaf", vec![], &leaf_meta, &leaf_mod),
-        pkg(
-            "mid",
-            vec![PackageEdge {
-                name: Name::new("leaf"),
-                target: PackageIdx(0),
-            }],
-            &mid_meta,
-            &mid_mod,
-        ),
-        pkg(
-            "app",
-            vec![PackageEdge {
-                name: Name::new("mid"),
-                target: PackageIdx(1),
-            }],
-            &app_meta,
-            &app_mod,
-        ),
-    ];
-
-    let err = link(&inputs, PackageIdx(2)).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            MirLinkError::MissingTransitiveDependency {
-                slot: 2,
-                digest,
-                ..
-            } if digest == [0xEE; 32]
-        ),
-        "expected MissingTransitiveDependency for stale transitive digest, got {err:?}"
-    );
-
-    // Two distinct reachable packages with identical `.bmeta` digests must fail
-    // with `AmbiguousTransitiveDependency` instead of silently picking the first.
-    let leaf_digest = leaf_meta.payload_digest();
-    let mut mid2_mod = empty_module(&mid_meta);
-    mid2_mod.dependencies = vec![
-        Locator::Direct {
-            edge: Name::new("leaf_a"),
-            digest: leaf_digest,
-        },
-        Locator::Direct {
-            edge: Name::new("leaf_b"),
-            digest: leaf_digest,
-        },
-    ];
-    let mut app_ambig = empty_module(&app_meta);
-    app_ambig.dependencies = vec![
-        Locator::Direct {
-            edge: Name::new("mid"),
-            digest: mid_meta.payload_digest(),
-        },
-        Locator::Transitive {
-            digest: leaf_digest,
-        },
-    ];
-    let ambig_inputs = [
-        pkg("leaf_a", vec![], &leaf_meta, &leaf_mod),
-        pkg("leaf_b", vec![], &leaf_meta, &leaf_mod),
-        pkg(
-            "mid",
-            vec![
-                PackageEdge {
-                    name: Name::new("leaf_a"),
-                    target: PackageIdx(0),
-                },
-                PackageEdge {
-                    name: Name::new("leaf_b"),
-                    target: PackageIdx(1),
-                },
-            ],
-            &mid_meta,
-            &mid2_mod,
-        ),
-        pkg(
-            "app",
-            vec![PackageEdge {
-                name: Name::new("mid"),
-                target: PackageIdx(2),
-            }],
-            &app_meta,
-            &app_ambig,
-        ),
-    ];
-    assert!(matches!(
-        link(&ambig_inputs, PackageIdx(3)),
-        Err(MirLinkError::AmbiguousTransitiveDependency { slot: 2, digest, .. }) if digest == leaf_digest
-    ));
-}
-
-#[test]
 fn diamond_dependency_unifies_on_single_package_and_digest() {
-    let d_meta = make_meta("leaf_d");
-    let mut d_mod = empty_module(&d_meta);
-    d_mod.type_defs.push_local(LocalTypeDef {
-        namespace: vec![],
-        name: Name::new("Token"),
-        decl: LocalTypeDecl::Class(LocalClassDecl {
-            fields: vec![],
-            description: None,
-            alias: None,
-            docstring: None,
-            stream_done: false,
-            redact: false,
-            is_panic: false,
-            declared_crossing: ClassCrossing::Fields,
-            media: None,
-            rust_type__vm_only: None,
-            rust: None,
-            generic_param_count: 0,
-            methods: vec![],
-            cleanup: None,
-        }),
-    });
+    let [d_meta, b_meta, c_meta, a_meta] = ["leaf_d", "pkg_b", "pkg_c", "pkg_a"].map(meta);
+    let mut d_mod = module(&d_meta, &[]);
+    d_mod.type_defs.push_local(type_def("Token", class(&[])));
     let d_digest = d_meta.payload_digest();
 
-    let b_meta = make_meta("pkg_b");
-    let b_mod = empty_module(&b_meta);
+    let b_mod = module(&b_meta, &[]);
 
-    let c_meta = make_meta("pkg_c");
-    let mut c_mod = empty_module(&c_meta);
-    c_mod.dependencies.push(Locator::Direct {
-        edge: Name::new("d_from_c"),
-        digest: d_digest,
-    });
-    c_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Token"),
-        )));
+    let mut c_mod = module(&c_meta, &[]);
+    c_mod.dependencies.push(direct("d_from_c", &d_meta));
+    c_mod.type_defs.push_import(dep_type(1, "Token"));
 
     // Put Transitive BEFORE Direct slots and give `b` no edge to `d` at all.
-    let a_meta = make_meta("pkg_a");
-    let mut a_mod = empty_module(&a_meta);
+    let mut a_mod = module(&a_meta, &[]);
     a_mod.dependencies = vec![
         Locator::Transitive { digest: d_digest },
-        Locator::Direct {
-            edge: Name::new("b"),
-            digest: b_meta.payload_digest(),
-        },
-        Locator::Direct {
-            edge: Name::new("c"),
-            digest: c_meta.payload_digest(),
-        },
+        direct("b", &b_meta),
+        direct("c", &c_meta),
     ];
-    a_mod
-        .type_defs
-        .push_import(TypeDefRef::new(WireName::qualified(
-            DepSlot(1),
-            vec![],
-            Name::new("Token"),
-        )));
+    a_mod.type_defs.push_import(dep_type(1, "Token"));
 
-    let pkg = |name: &str, edges, meta, module| MirPackageInput {
-        display_name: Name::new(name),
-        kind: PackageKind::Ordinary,
-        edges,
-        meta,
-        module,
-    };
-    let inputs = [
-        pkg("leaf_d", vec![], &d_meta, &d_mod),
-        pkg("pkg_b", vec![], &b_meta, &b_mod),
-        pkg(
-            "pkg_c",
-            vec![PackageEdge {
-                name: Name::new("d_from_c"),
-                target: PackageIdx(0),
-            }],
-            &c_meta,
-            &c_mod,
-        ),
-        pkg(
-            "pkg_a",
-            vec![
-                PackageEdge {
-                    name: Name::new("b"),
-                    target: PackageIdx(1),
-                },
-                PackageEdge {
-                    name: Name::new("c"),
-                    target: PackageIdx(2),
-                },
-            ],
-            &a_meta,
-            &a_mod,
-        ),
-    ];
-
-    let program = link(&inputs, PackageIdx(3)).expect("diamond link succeeds purely by digest");
+    let program = link_ordinary(
+        &[
+            ("leaf_d", &[], &d_meta, &d_mod),
+            ("pkg_b", &[], &b_meta, &b_mod),
+            ("pkg_c", &[("d_from_c", 0)], &c_meta, &c_mod),
+            ("pkg_a", &[("b", 1), ("c", 2)], &a_meta, &a_mod),
+        ],
+        3,
+    )
+    .expect("diamond link succeeds purely by digest");
     assert_eq!(program.package(PackageIdx(0)).meta_digest, d_digest);
     assert_eq!(program.type_defs.len(), 1);
 }
