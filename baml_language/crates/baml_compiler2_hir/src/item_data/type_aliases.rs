@@ -29,27 +29,8 @@ pub struct TypeAliasSourceMap {
     pub type_refs: TypeRefSourceMap,
 }
 
-/// Semantic data for one type alias. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn type_alias_data<'db>(db: &'db dyn crate::Db, alias: TypeAliasLoc<'db>) -> TypeAliasData {
-    lower(db, alias).0
-}
+firewall_queries!("one type alias": TypeAliasLoc => type_alias_data -> TypeAliasData, type_alias_source_map -> TypeAliasSourceMap);
 
-/// Spans for one type alias. Kept separate from [`type_alias_data`] so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn type_alias_source_map<'db>(
-    db: &'db dyn crate::Db,
-    alias: TypeAliasLoc<'db>,
-) -> TypeAliasSourceMap {
-    lower(db, alias).1
-}
-
-/// The `*_data` and `*_source_map` queries each call this and keep one half, so
-/// `lower` runs once per query — not a single shared pass. It is deterministic,
-/// so the `TypeRefId`s the data half hands out validly index the source map's
-/// arena. The split into two queries is purely about what each one lets
-/// downstream depend on.
 fn lower<'db>(
     db: &'db dyn crate::Db,
     alias: TypeAliasLoc<'db>,
