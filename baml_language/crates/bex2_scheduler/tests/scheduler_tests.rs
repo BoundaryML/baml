@@ -1718,18 +1718,24 @@ unsafe fn helper_await_global(worker: *mut OSWorker, slot: usize) -> (*mut OSWor
 }
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-unsafe fn helper_wait_send_waiters(
+unsafe fn helper_wait_waiters(
     mut worker: *mut OSWorker,
     ch_slot: usize,
+    is_send: bool,
     min_count: usize,
 ) -> *mut OSWorker {
     let ch = unsafe { (&*worker).get_global(ch_slot) };
     let ch_arc = extract_rust_handle_arc::<ChannelInner>(ch).expect("ChannelInner");
     let deadline = Instant::now() + Duration::from_secs(2);
-    while ch_arc.send_waiter_count() < min_count {
+    while (if is_send {
+        ch_arc.send_waiter_count()
+    } else {
+        ch_arc.recv_waiter_count()
+    }) < min_count
+    {
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for {min_count} senders to park"
+            "timed out waiting for {min_count} waiters to park"
         );
         worker = unsafe { task_yield(worker) };
     }
@@ -1987,7 +1993,7 @@ fn channel_close_wakes_parked_senders_and_drains_buffered_items() {
         // Spawn 2 senders that must park on the full channel.
         worker = unsafe { helper_spawn_global(worker, blocked_sender, 1) };
         worker = unsafe { helper_spawn_global(worker, blocked_sender, 2) };
-        worker = unsafe { helper_wait_send_waiters(worker, 0, 2) };
+        worker = unsafe { helper_wait_waiters(worker, 0, true, 2) };
 
         // Close idempotently twice: wakes both parked senders with CHANNEL_WAIT_CLOSED.
         let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(0) });
@@ -2033,7 +2039,7 @@ fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
         _arg_count: usize,
         out: *mut Value,
     ) -> *mut OSWorker {
-        worker = unsafe { task_sleep_ns(worker, 15_000_000, false) };
+        worker = unsafe { helper_wait_waiters(worker, 0, false, 1) };
         let ch = unsafe { (&*worker).get_global(0) };
         let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(42), 0) };
         worker = w;
@@ -2058,16 +2064,14 @@ fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
         worker = w;
         assert_eq!(st, CHANNEL_WAIT_TIMED_OUT);
 
-        // 2. `recv_timeout` wakes early when an item arrives before a 2s deadline.
+        // 2. `recv_timeout` parks first, then wakes cleanly once `delayed_sender` sends 42.
         worker = unsafe { helper_spawn_global(worker, delayed_sender, 1) };
-        let t0 = Instant::now();
         let ch = unsafe { (&*worker).get_global(0) };
         let (w, st, val) =
             unsafe { helper_channel_recv(worker, ch, monotonic_now_ns() + 2_000_000_000) };
         worker = w;
         assert_eq!(st, CHANNEL_WAIT_OK);
         assert_eq!(val.as_int(), Some(42));
-        assert!(t0.elapsed() < Duration::from_millis(500));
         let (w, _) = unsafe { helper_await_global(worker, 1) };
         worker = w;
 
@@ -2102,10 +2106,9 @@ fn channel_timeouts_early_wake_and_closed_wins_over_timeout() {
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn channel_cancellation_race_stress_zero_lost_items() {
     static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
-    static RECEIVED_SUM: AtomicI64 = AtomicI64::new(0);
-    static RECEIVED_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-    const TOTAL_ITEMS: i64 = 200;
+    const TOTAL_ITEMS: usize = 200;
+    static RECEIVED_SEEN: [AtomicUsize; TOTAL_ITEMS + 1] =
+        [const { AtomicUsize::new(0) }; TOTAL_ITEMS + 1];
 
     unsafe extern "C" fn cancellable_receiver(
         mut worker: *mut OSWorker,
@@ -2118,12 +2121,12 @@ fn channel_cancellation_race_stress_zero_lost_items() {
         worker = w;
         if unsafe { (&*worker).has_exception() } {
             unsafe { (&mut *worker).clear_exception() };
-            unsafe { *out = Value::int(0) };
+            unsafe { *out = Value::int(-1) };
             return worker;
         }
         if st == CHANNEL_WAIT_OK {
-            RECEIVED_SUM.fetch_add(val.as_int().unwrap(), Ordering::Relaxed);
-            RECEIVED_COUNT.fetch_add(1, Ordering::Relaxed);
+            let v = usize::try_from(val.as_int().unwrap()).unwrap();
+            RECEIVED_SEEN[v].fetch_add(1, Ordering::Relaxed);
         }
         unsafe { *out = Value::int(1) };
         worker
@@ -2137,7 +2140,9 @@ fn channel_cancellation_race_stress_zero_lost_items() {
     ) -> *mut OSWorker {
         for i in 1..=TOTAL_ITEMS {
             let ch = unsafe { (&*worker).get_global(0) };
-            let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(i), 0) };
+            let (w, st) = unsafe {
+                helper_channel_send(worker, ch, Value::int(i64::try_from(i).unwrap()), 0)
+            };
             worker = w;
             assert_eq!(st, CHANNEL_WAIT_OK);
             if i % 7 == 0 {
@@ -2146,7 +2151,7 @@ fn channel_cancellation_race_stress_zero_lost_items() {
         }
         let (ch_h, ch_p) = value_to_parts(unsafe { (&*worker).get_global(0) });
         unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
-        unsafe { *out = Value::int(TOTAL_ITEMS) };
+        unsafe { *out = Value::int(i64::try_from(TOTAL_ITEMS).unwrap()) };
         worker
     }
 
@@ -2159,9 +2164,27 @@ fn channel_cancellation_race_stress_zero_lost_items() {
         let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
         let ch = unsafe { helper_channel_new(worker, cls_raw, 4) };
         unsafe { (&mut *worker).set_global(0, ch) };
+        for slot in &RECEIVED_SEEN {
+            slot.store(0, Ordering::Release);
+        }
 
-        RECEIVED_SUM.store(0, Ordering::Release);
-        RECEIVED_COUNT.store(0, Ordering::Release);
+        // Deterministic parked-receiver cancellation: park on empty channel, cancel, then
+        // verify a subsequent send/recv is NOT consumed by the cancelled waiter.
+        worker = unsafe { helper_spawn_global(worker, cancellable_receiver, 2) };
+        worker = unsafe { helper_wait_waiters(worker, 0, false, 1) };
+        let (fh, fp) = value_to_parts(unsafe { (&*worker).get_global(2) });
+        assert_eq!(unsafe { baml_rt_future_cancel(worker, fh, fp) }, 1);
+        let (w, cancel_res) = unsafe { helper_await_global(worker, 2) };
+        worker = w;
+        assert_eq!(cancel_res.as_int(), Some(-1));
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(9999), 0) };
+        let (w, st2, got_sentinel) = unsafe { helper_channel_recv(w, (&*w).get_global(0), 0) };
+        worker = w;
+        assert_eq!(
+            (st, st2, got_sentinel.as_int()),
+            (CHANNEL_WAIT_OK, CHANNEL_WAIT_OK, Some(9999))
+        );
 
         // Spawn producer concurrently with waves of receivers that get cancelled mid-flight!
         worker = unsafe { helper_spawn_global(worker, producer_task, 1) };
@@ -2188,19 +2211,22 @@ fn channel_cancellation_race_stress_zero_lost_items() {
                 break;
             }
             assert_eq!(st, CHANNEL_WAIT_OK);
-            RECEIVED_SUM.fetch_add(val.as_int().unwrap(), Ordering::Relaxed);
-            RECEIVED_COUNT.fetch_add(1, Ordering::Relaxed);
+            let v = usize::try_from(val.as_int().unwrap()).unwrap();
+            RECEIVED_SEEN[v].fetch_add(1, Ordering::Relaxed);
         }
 
         let (w, _) = unsafe { helper_await_global(worker, 1) };
         worker = w;
 
-        let expected_sum = TOTAL_ITEMS * (TOTAL_ITEMS + 1) / 2;
-        assert_eq!(
-            RECEIVED_COUNT.load(Ordering::Acquire),
-            usize::try_from(TOTAL_ITEMS).unwrap()
-        );
-        assert_eq!(RECEIVED_SUM.load(Ordering::Acquire), expected_sum);
+        let expected_sum = i64::try_from(TOTAL_ITEMS * (TOTAL_ITEMS + 1) / 2).unwrap();
+        assert_eq!(RECEIVED_SEEN[0].load(Ordering::Acquire), 0);
+        for i in 1..=TOTAL_ITEMS {
+            assert_eq!(
+                RECEIVED_SEEN[i].load(Ordering::Acquire),
+                1,
+                "item {i} must be received exactly once"
+            );
+        }
 
         unsafe { *out = Value::int(expected_sum) };
         worker
@@ -2211,7 +2237,7 @@ fn channel_cancellation_race_stress_zero_lost_items() {
         &CH_CLS_ADDR,
         4,
         root_body,
-        TOTAL_ITEMS * (TOTAL_ITEMS + 1) / 2,
+        i64::try_from(TOTAL_ITEMS * (TOTAL_ITEMS + 1) / 2).unwrap(),
     );
 }
 
@@ -2263,7 +2289,7 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
         let rch = unsafe { helper_channel_new(worker, cls_raw, 0) };
         unsafe { (&mut *worker).set_global(1, rch) };
         worker = unsafe { helper_spawn_global(worker, rendezvous_gc_sender, 2) };
-        worker = unsafe { helper_wait_send_waiters(worker, 1, 1) };
+        worker = unsafe { helper_wait_waiters(worker, 1, true, 1) };
 
         // 3. Create an unreachable channel with a Weak observer to verify Major GC collects it!
         //    Root `dead_ch` across `alloc_string_val` (which may trigger Minor GC under
@@ -2592,7 +2618,7 @@ fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
         for (idx, val) in [(1usize, 1i64), (2, 2), (3, 3)] {
             NEXT_ITEM.store(val, Ordering::Release);
             worker = unsafe { helper_spawn_global(worker, sender_with_item, idx) };
-            worker = unsafe { helper_wait_send_waiters(worker, 0, idx) };
+            worker = unsafe { helper_wait_waiters(worker, 0, true, idx) };
         }
 
         // Cancel middle waiter (2) and await its cancellation.

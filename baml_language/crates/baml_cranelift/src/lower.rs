@@ -5683,8 +5683,8 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Emits `park_bb` for both `channel_send` (`send_val = Some(v)`) and
-    /// `channel_recv*` (`send_val = None`), routing Windows x86-64 cleanly to
-    /// `baml_rt_channel_wait_unsupported` instead of the aborting stub.
+    /// `channel_recv*` (`send_val = None`), routing targets without green-thread
+    /// stack switching cleanly to `baml_rt_channel_wait_unsupported`.
     #[allow(clippy::too_many_arguments)]
     fn emit_channel_park_block(
         &mut self,
@@ -5698,7 +5698,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) {
         self.builder.switch_to_block(park_bb);
         self.builder.seal_block(park_bb);
-        if self.symbols.c_conv == cranelift_codegen::isa::CallConv::WindowsFastcall {
+        if !self.symbols.supports_stack_switch {
             self.call_rt_checked(|r| &r.channel_wait_unsupported, &[RtArg::Mutator], unwind);
             let null_res = self.null_val();
             self.builder

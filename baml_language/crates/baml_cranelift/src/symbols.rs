@@ -438,6 +438,9 @@ impl SymbolDecls {
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledSymbols {
     pub c_conv: CallConv,
+    /// `true` iff `bex2_scheduler::switch` implements green-thread stack switching for this target
+    /// (`aarch64` everywhere, plus non-Windows `x86_64`).
+    pub supports_stack_switch: bool,
     pub runtime: RuntimeFuncs,
 
     /// Internal BAML compiled function IDs, parallel to `reach.funcs`.
@@ -601,6 +604,16 @@ impl CompiledSymbols {
         c_conv: CallConv,
         emit_c_main: bool,
     ) -> EmitResult<Self> {
+        let triple = module.isa().triple();
+        let supports_stack_switch =
+            matches!(
+                triple.architecture,
+                target_lexicon::Architecture::Aarch64(_)
+            ) || (matches!(triple.architecture, target_lexicon::Architecture::X86_64)
+                && !matches!(
+                    triple.operating_system,
+                    target_lexicon::OperatingSystem::Windows
+                ));
         let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
 
         // 1. Internal compiled BAML functions.
@@ -815,6 +828,7 @@ impl CompiledSymbols {
 
         Ok(Self {
             c_conv,
+            supports_stack_switch,
             runtime,
             internal_funcs,
             trampolines,
