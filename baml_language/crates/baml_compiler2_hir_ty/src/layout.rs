@@ -438,6 +438,12 @@ fn source_class_cleanup_method<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: baml_compiler2_hir::loc::ClassLoc<'db>,
 ) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
+    if baml_compiler2_hir::item_data::class_data(db, class)
+        .rust_type
+        .is_some()
+    {
+        return None;
+    }
     let cleanup_head = cleanup_interface_head(db)?;
     let impl_loc = class_in_body_impl_for(db, class, &cleanup_head)?;
     let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);

@@ -194,7 +194,7 @@ reason = "Only emit, baml_db, and baml_linker may depend on baml_linker* crates 
 # crates must not depend on any `bex2_*` runtime implementation crates.
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_*"
-pattern.exclude = ["bex2_heap_types", "bex2_abi", "bex2_tokio_compat"]
+pattern.exclude = ["bex2_heap_types", "bex2_abi", "bex2_tokio_compat", "bex2_blocking"]
 allowed_crates = []
 regular_deps_only = true
 reason = "baml_* crates must not depend on bex2_* runtime implementation crates (use bex2_heap_types or bex2_abi)."
@@ -204,6 +204,12 @@ pattern.select = "bex2_tokio_compat"
 allowed_crates = ["baml_native_rt"]
 regular_deps_only = true
 reason = "Only baml_native_rt (opt-in tokio feature for user rust functions) may depend on bex2_tokio_compat."
+
+[[namespaces.dependency_rules]]
+pattern.select = "bex2_blocking"
+allowed_crates = ["baml_native_rt"]
+regular_deps_only = true
+reason = "Only baml_native_rt (BEP-092 spawn_blocking / CancelFlag) may depend on bex2_blocking."
 
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_abi"
