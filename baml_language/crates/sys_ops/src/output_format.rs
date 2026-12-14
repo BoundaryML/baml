@@ -417,9 +417,8 @@ impl OutputFormatContent {
     /// stays whole: nothing in it can be asked for.
     fn answerable(&self, ty: &SapTy) -> SapTy {
         match ty {
-            SapTy::Union(members) => {
-                let mut flat = Vec::new();
-                baml_type::json_inhabit::flatten_union(members, &mut flat);
+            SapTy::Union(_) => {
+                let flat = ty.union_members();
                 let mut kept: Vec<SapTy> = flat
                     .into_iter()
                     .filter(|member| self.fillable(member))

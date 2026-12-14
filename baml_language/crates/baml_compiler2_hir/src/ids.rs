@@ -1,8 +1,7 @@
 //! Position-independent item identifiers for `compiler2_hir`.
 //!
 //! `LocalItemId<T>` packs a 16-bit name hash and a 16-bit collision index
-//! into 32 bits, following the same scheme as `baml_compiler_hir::ids`.
-//! This is a clean copy — no shared dependency on the old crate.
+//! into 32 bits.
 
 use std::{
     hash::{Hash, Hasher},
