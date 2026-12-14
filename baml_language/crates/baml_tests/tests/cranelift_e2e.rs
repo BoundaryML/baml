@@ -6511,7 +6511,20 @@ function main_test() -> string throws never {
 /// `testing.registry().run_filtered(...)` runner, links a native executable,
 /// and runs it under `BAML_GC_STRESS=1`.
 fn run_baml_src_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&str]) -> String {
-    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src");
+    run_baml_test_suite_from_root("baml_src", suite_name, rel_files, excludes)
+}
+
+fn run_native_baml_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&str]) -> String {
+    run_baml_test_suite_from_root("native_baml_src", suite_name, rel_files, excludes)
+}
+
+fn run_baml_test_suite_from_root(
+    root_dir: &str,
+    suite_name: &str,
+    rel_files: &[&str],
+    excludes: &[&str],
+) -> String {
+    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root_dir);
     let excludes_literal: String = excludes
         .iter()
         .map(|pat| format!("{pat:?}"))
@@ -8504,7 +8517,13 @@ fn e2e_baml_suite_ns_sync() {
 }
 
 #[test]
+fn e2e_baml_suite_ns_sync_channel() {
+    let summary = run_native_baml_test_suite("ns_sync_channel", &["ns_sync/channel.baml"], &[]);
+    eprintln!("ns_sync_channel: {summary}");
+}
+
+#[test]
 fn e2e_baml_suite_ns_spawn() {
-    let summary = run_baml_src_test_suite("ns_spawn", &["ns_spawn/task_id.baml"], &[]);
+    let summary = run_native_baml_test_suite("ns_spawn", &["ns_spawn/task_id.baml"], &[]);
     eprintln!("ns_spawn: {summary}");
 }
