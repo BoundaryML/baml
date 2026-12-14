@@ -2217,6 +2217,9 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<ir::Value, UnsupportedMir> {
         match op {
             Operand::Constant(Constant::Int(n)) => Ok(self.builder.ins().iconst(types::I64, *n)),
+            Operand::Copy(place) | Operand::Move(place) if matches!(place, Place::Field { .. }) => {
+                self.read_field_payload(place, types::I64, unwind)
+            }
             _ => {
                 let v = self.local_or_boxed(op, unwind)?;
                 Ok(self.lowered_i64(v))
@@ -2231,6 +2234,9 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<ir::Value, UnsupportedMir> {
         match op {
             Operand::Constant(Constant::Float(f)) => Ok(self.builder.ins().f64const(*f)),
+            Operand::Copy(place) | Operand::Move(place) if matches!(place, Place::Field { .. }) => {
+                self.read_field_payload(place, types::F64, unwind)
+            }
             _ => {
                 let v = self.local_or_boxed(op, unwind)?;
                 Ok(self.lowered_f64(v))
@@ -2580,6 +2586,28 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(done_bb);
     }
 
+    /// Reads only the payload word of the class field `place`, for a reader
+    /// that already treats the field as a known `int`, `float` or `bool`.
+    /// Such a reader never looks at the header (see `unpack_known_scalar`),
+    /// and an aligned 8-byte load is single-copy atomic, so this yields the
+    /// same payload the 16-byte load would: the payload of some value a writer
+    /// stored, never a torn one. The loaded word is a scalar, not a heap
+    /// pointer, so nothing here is live across a safepoint.
+    fn read_field_payload(
+        &mut self,
+        place: &Place,
+        ty: ir::Type,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<ir::Value, UnsupportedMir> {
+        let Place::Field { base, field } = place else {
+            unreachable!("read_field_payload takes a field place");
+        };
+        self.with_field_addr(base, *field, unwind, |ns, addr| {
+            ns.ins()
+                .load(ty, MemFlagsData::trusted(), addr, off(VALUE_PAYLOAD_OFFSET))
+        })
+    }
+
     /// Inline wait-free fast path for `arr[idx]` on `ObjectLayout::Array` with
     /// non-negative in-bounds `idx`: checks `ObjectHeader::layout == Array`,
     /// snapshots `(len, storage_ptr)` via a single 128-bit atomic load,
@@ -2741,6 +2769,26 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<LoweredVal, UnsupportedMir> {
         let boxed = match rvalue {
+            Rvalue::Use(op @ (Operand::Copy(place) | Operand::Move(place)))
+                if matches!(place, Place::Field { .. }) =>
+            {
+                let dest_local = match dest_place {
+                    Some(Place::Local(l)) => Some(self.local_vars[l.0]),
+                    _ => None,
+                };
+                return match dest_local {
+                    Some(LocalVar::Int(_)) => self
+                        .read_field_payload(place, types::I64, unwind)
+                        .map(LoweredVal::Int),
+                    Some(LocalVar::Bool(_)) => self
+                        .read_field_payload(place, types::I64, unwind)
+                        .map(LoweredVal::Bool),
+                    Some(LocalVar::Float(_)) => self
+                        .read_field_payload(place, types::F64, unwind)
+                        .map(LoweredVal::Float),
+                    _ => self.lower_operand_val(op, unwind),
+                };
+            }
             Rvalue::Use(op) | Rvalue::Narrow(op) | Rvalue::Widen(op) => {
                 return self.lower_operand_val(op, unwind);
             }

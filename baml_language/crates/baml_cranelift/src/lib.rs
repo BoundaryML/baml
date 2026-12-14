@@ -653,13 +653,15 @@ mod tests {
 
             // Inspect emitted CLIF: shared heap fields, cells, tuple slots, and globals
             // MUST use `atomic_load.i128` / `atomic_store` (128-bit), while stack slots MUST
-            // stay plain non-atomic loads/stores.
+            // stay plain non-atomic loads/stores. The exception is a field or tuple slot
+            // read into an `int` local: it loads only the payload word, a plain 8-byte
+            // load.
             let clif = native.clif.as_deref().expect("CLIF emitted");
             let atomic_loads = clif.matches("atomic_load.i128").count();
             let atomic_stores = atomic_store_count(clif);
             assert!(
-                atomic_loads >= 4,
-                "expected >= 4 `atomic_load.i128` (field, cell, tuple, global) for {triple}, got {atomic_loads}\n{clif}"
+                atomic_loads >= 2,
+                "expected >= 2 `atomic_load.i128` (cell, global) for {triple}, got {atomic_loads}\n{clif}"
             );
             assert!(
                 atomic_stores >= 4,
@@ -703,7 +705,7 @@ mod tests {
         }
     }
 
-    /// `aarch64-apple-darwin`: >= 4 relaxed `FEAT_LSE2` loads and stores in
+    /// `aarch64-apple-darwin`: relaxed `FEAT_LSE2` loads and stores in
     /// both the disassembly and the encoded Mach-O words, no `SeqCst` fence.
     fn darwin_lse2_vcode_and_bytes(native: &NativeObject) {
         let disasm = native.disassembly.as_deref().expect("disassembly emitted");
@@ -715,9 +717,11 @@ mod tests {
                 t.starts_with("dmb ishst ; stp ") && t.ends_with(']')
             })
             .count();
+        // The field read goes to an `int` local and loads only the payload word, a
+        // plain `ldr`; the other heap slot reads stay 16-byte `ldp`.
         assert!(
-            lse2_relaxed_loads >= 4,
-            "expected >= 4 relaxed FEAT_LSE2 bare `ldp` loads on aarch64-apple-darwin, got {lse2_relaxed_loads}\n{disasm}"
+            lse2_relaxed_loads >= 3,
+            "expected >= 3 relaxed FEAT_LSE2 bare `ldp` loads on aarch64-apple-darwin, got {lse2_relaxed_loads}\n{disasm}"
         );
         // The class field and tuple field stores write a known `int`, which has
         // nothing to publish. The cell and global stores keep the barrier. The
@@ -764,8 +768,8 @@ mod tests {
             .filter(|w| w[0] == DMB_ISHST && is_stp_zero(w[1]) && w[2] != DMB_ISH)
             .count();
         assert!(
-            encoded_lse2_relaxed_loads >= 4,
-            "expected >= 4 encoded bare `ldp rt1, rt2, [rn]` loads (no dmb ish/ishld) in Mach-O bytes, found {encoded_lse2_relaxed_loads}"
+            encoded_lse2_relaxed_loads >= 3,
+            "expected >= 3 encoded bare `ldp rt1, rt2, [rn]` loads (no dmb ish/ishld) in Mach-O bytes, found {encoded_lse2_relaxed_loads}"
         );
         assert!(
             encoded_lse2_pub_stores >= 2,
@@ -794,9 +798,11 @@ mod tests {
     fn x64_avx(native: &NativeObject) {
         let disasm = native.disassembly.as_deref().expect("disassembly emitted");
         let vmovdqa_count = disasm.matches("vmovdqa ").count();
+        // The `int` field and tuple reads into `int` locals load only the payload word
+        // with a plain 8-byte `mov`.
         assert!(
-            vmovdqa_count >= 8,
-            "expected >= 8 VEX `vmovdqa` instructions (4 loads + 4 stores) on x86_64 +avx, got {vmovdqa_count}\n{disasm}"
+            vmovdqa_count >= 6,
+            "expected >= 6 VEX `vmovdqa` instructions (2 loads + 4 stores) on x86_64 +avx, got {vmovdqa_count}\n{disasm}"
         );
         assert!(
             disasm.contains("vmovq ")
@@ -1222,12 +1228,13 @@ mod tests {
             // Expected atomic_load.i128 sites across the 3 compiled MIR functions:
             // - main: 1 field read + 1 FreshCell(carry_value=true) + 1 BoundMethodObject::receiver = 3
             // - lambda: 1 Place::Capture(0) read = 1
-            // - method: 1 field read = 1
-            // Total >= 5 `atomic_load.i128`!
+            // - method: its field read goes to an `int` local, so it loads only the
+            //   payload word and is not counted
+            // Total >= 4 `atomic_load.i128`!
             let atomic_loads = clif.matches("atomic_load.i128").count();
             assert!(
-                atomic_loads >= 5,
-                "expected >= 5 `atomic_load.i128` (field, FreshCell carry, BoundMethod receiver, Capture, method field) for {triple}, got {atomic_loads}\n{clif}"
+                atomic_loads >= 4,
+                "expected >= 4 `atomic_load.i128` (field, FreshCell carry, BoundMethod receiver, Capture) for {triple}, got {atomic_loads}\n{clif}"
             );
 
             // Expected 128-bit atomic_store sites:
