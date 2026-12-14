@@ -67,10 +67,10 @@ function ToonOutputPlease(input: Input[]) -> string {
 
 However, you should be aware that **we do not recommend this**. TOON is a bad output format.
 ## Limited schema capabilities
-TOON [doesn't actually have a mechanism for describing output schemas](https://docs.boundaryml.com/ref/attributes/description) - it relies on few-shot prompting that describes field names. For the same reason, TOON also can't describe the intended type of an output field.
+TOON doesn't actually have a mechanism for describing output schemas - it relies on few-shot prompting that describes field names. For the same reason, TOON also can't describe the intended type of an output field.
 
 BAML's `{{ ctx.output_format }}`, by contrast, is designed to not only support any schema, but also to make it easy for you to describe your schema in an LLM-friendly way:
-- [`@alias`](https://docs.boundaryml.com/ref/attributes/alias) and [`@description`](https://docs.boundaryml.com/ref/attributes/description) to attach LLM instructions to fields and types;
+- `@alias` and `@description` to attach LLM instructions to fields and types;
 - hoisting for recursive types (e.g. `class Node { child: Node? }`);
 - fields with union types are represented as `or` instead of `|` by default.
 

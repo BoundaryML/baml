@@ -107,6 +107,14 @@ pub mod net {
                     crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
                 >,
             > + ::core::marker::Send;
+            fn local_addr(
+                &self,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<
+                    ::std::string::String,
+                    crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
+                >,
+            > + ::core::marker::Send;
             fn close(
                 &self,
             ) -> impl ::core::future::Future<
@@ -289,6 +297,14 @@ pub mod net {
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
                     Self,
+                    crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
+                >,
+            > + ::core::marker::Send;
+            fn local_addr(
+                &self,
+            ) -> impl ::core::future::Future<
+                Output = ::core::result::Result<
+                    ::std::string::String,
                     crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
                 >,
             > + ::core::marker::Send;

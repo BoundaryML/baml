@@ -5,7 +5,6 @@
 // For this playground, we have setup a few clients for you to use already with some free credits.
 
 client<llm> GPT4 {
-  // Use one of the following: https://docs.boundaryml.com/docs/snippets/clients/providers/openai
   provider openai
   // You can pass in any parameters from the OpenAI Python documentation into the options block.
   options {

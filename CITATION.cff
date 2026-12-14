@@ -26,8 +26,8 @@ keywords:
   - structured-outputs
 references:
   - type: software
-    title: "BAML Documentation"
-    url: "https://docs.boundaryml.com"
+    title: "BAML v0 overview"
+    url: "https://github.com/BoundaryML/baml/blob/canary/README.v0.md"
   - type: software
     title: "BAML Prompt Fiddle"
     url: "https://www.promptfiddle.com"
