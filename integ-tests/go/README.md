@@ -1,8 +1,6 @@
 
 `go mod tidy` - install deps
 
-See also https://docs.boundaryml.com/guide/installation-language/go 
-
   Run all tests in current directory:
   go test
 

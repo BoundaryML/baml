@@ -17,6 +17,9 @@ doctest = false
 [lints]
 workspace = true
 
+[features]
+testing = [  ]
+
 [dependencies]
 baml_artifact = { workspace = true }
 baml_base = { workspace = true }
