@@ -87,6 +87,25 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_11_TcpListener_6_accept(
     }
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_3_net_11_TcpListener_11_local_uaddr(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let this_arc: ::std::sync::Arc<crate::net::TcpListener> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::net::TcpListener as crate::bindings::net::TcpListener::Rust>::local_addr(
+                    &*this_arc,
+                )
+                .await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_3_net_11_TcpListener_5_close(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
@@ -218,6 +237,25 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_UdpSocket_4_bind(
                         .await
                 },
             )
+        })
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_M_4_baml_1_3_net_9_UdpSocket_11_local_uaddr(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let this_arc: ::std::sync::Arc<crate::net::UdpSocket> =
+                __glue::share_rust_class(__glue::arg(argv, 0usize));
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::net::UdpSocket as crate::bindings::net::UdpSocket::Rust>::local_addr(
+                    &*this_arc,
+                )
+                .await
+            })
         })
     }
 }

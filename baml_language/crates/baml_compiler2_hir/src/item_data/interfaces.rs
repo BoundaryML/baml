@@ -92,24 +92,7 @@ pub struct InterfaceMethodSigSourceMap {
     pub param_spans: Vec<TextRange>,
 }
 
-/// Semantic data for one interface. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn interface_data<'db>(
-    db: &'db dyn crate::Db,
-    interface: InterfaceLoc<'db>,
-) -> InterfaceData<'db> {
-    lower(db, interface).0
-}
-
-/// Spans for one interface. Kept separate from [`interface_data`] so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn interface_source_map<'db>(
-    db: &'db dyn crate::Db,
-    interface: InterfaceLoc<'db>,
-) -> InterfaceSourceMap {
-    lower(db, interface).1
-}
+firewall_queries!("one interface": InterfaceLoc => interface_data -> InterfaceData<'db>, interface_source_map -> InterfaceSourceMap);
 
 /// Type refs are allocated in a fixed order (bounds, requires, fields,
 /// associated types, then required methods) so that ids are a pure function of

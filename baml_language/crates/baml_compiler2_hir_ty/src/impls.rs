@@ -107,13 +107,16 @@ fn subject_head_is_implementor(db: &dyn baml_compiler2_hir::Db, ty: &baml_type::
 /// closedness with an `unreachable!`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImplFacts<'db> {
-    pub interface: baml_type::interned::ClosedInterface,
-    pub for_ty_pattern: baml_type::interned::ClosedTy,
-    /// The impl's own generic params with their CONJUNCTIVE bounds (each
-    /// bound an interface reference).
-    pub generic_params: Vec<(ParamTy, Vec<baml_type::interned::ClosedInterface>)>,
-    pub associated_types: Vec<(Name, baml_type::interned::ClosedTy)>,
+    pub header: ImplHeader,
     pub methods: Vec<baml_compiler2_hir::loc::FunctionLoc<'db>>,
+}
+
+impl std::ops::Deref for ImplFacts<'_> {
+    type Target = ImplHeader;
+
+    fn deref(&self) -> &ImplHeader {
+        &self.header
+    }
 }
 
 /// Implement retention safety for query results that own their data and
@@ -433,18 +436,20 @@ pub fn impl_facts<'db>(
     };
 
     let facts = ImplFacts {
-        interface,
-        for_ty_pattern,
-        generic_params: params
-            .into_iter()
-            .zip(param_bounds.iter().map(|bounds| {
-                bounds
-                    .iter()
-                    .map(ClosedInterface::from_constraint)
-                    .collect::<Vec<_>>()
-            }))
-            .collect(),
-        associated_types,
+        header: ImplHeader {
+            interface,
+            for_ty_pattern,
+            generic_params: params
+                .into_iter()
+                .zip(param_bounds.iter().map(|bounds| {
+                    bounds
+                        .iter()
+                        .map(ClosedInterface::from_constraint)
+                        .collect::<Vec<_>>()
+                }))
+                .collect(),
+            associated_types,
+        },
         methods: data.methods.clone(),
     };
     match not_implementor {
@@ -609,12 +614,14 @@ pub(crate) fn is_concrete_receiver(ty: &Ty) -> bool {
 }
 
 /// Resolution-relevant impl facts in a location-free shape shared by source
-/// blocks and mounted export rows. Closed for the same reason as
-/// [`ImplFacts`].
-#[derive(Clone, PartialEq)]
-pub struct MountedImplFacts {
+/// blocks ([`ImplFacts`]) and mounted export rows. Closed for the same
+/// reason as [`ImplFacts`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplHeader {
     pub interface: baml_type::interned::ClosedInterface,
     pub for_ty_pattern: baml_type::interned::ClosedTy,
+    /// The impl's own generic params with their CONJUNCTIVE bounds (each
+    /// bound an interface reference).
     pub generic_params: Vec<(ParamTy, Vec<baml_type::interned::ClosedInterface>)>,
     pub associated_types: Vec<(Name, baml_type::interned::ClosedTy)>,
 }
@@ -636,7 +643,7 @@ pub enum ResolvedImplFacts<'db> {
     /// the memoized candidate entry stays fact-free, as for Source.
     External {
         block: ExternImplLoc<'db>,
-        facts: &'db MountedImplFacts,
+        facts: &'db ImplHeader,
     },
 }
 
@@ -648,32 +655,16 @@ impl<'db> ResolvedImplFacts<'db> {
             Self::External { block, .. } => baml_compiler2_hir::loc::DeclRef::External(*block),
         }
     }
+}
 
-    pub fn interface(&self) -> &baml_type::interned::ClosedInterface {
-        match self {
-            Self::Source { facts, .. } => &facts.interface,
-            Self::External { facts, .. } => &facts.interface,
-        }
-    }
+impl std::ops::Deref for ResolvedImplFacts<'_> {
+    type Target = ImplHeader;
 
-    pub fn for_ty_pattern(&self) -> &baml_type::interned::ClosedTy {
+    /// The header these facts carry, wherever the block is declared.
+    fn deref(&self) -> &ImplHeader {
         match self {
-            Self::Source { facts, .. } => &facts.for_ty_pattern,
-            Self::External { facts, .. } => &facts.for_ty_pattern,
-        }
-    }
-
-    pub fn generic_params(&self) -> &[(ParamTy, Vec<baml_type::interned::ClosedInterface>)] {
-        match self {
-            Self::Source { facts, .. } => &facts.generic_params,
-            Self::External { facts, .. } => &facts.generic_params,
-        }
-    }
-
-    pub fn associated_types(&self) -> &[(Name, baml_type::interned::ClosedTy)] {
-        match self {
-            Self::Source { facts, .. } => &facts.associated_types,
-            Self::External { facts, .. } => &facts.associated_types,
+            Self::Source { facts, .. } => facts,
+            Self::External { facts, .. } => facts,
         }
     }
 }
@@ -710,7 +701,7 @@ impl ResolvedImpl<'_> {
     /// complete spelling.
     pub fn implemented(&self) -> InferInterface {
         self.facts
-            .interface()
+            .interface
             .as_reference()
             .substitute_bindings(&self.bindings)
     }
@@ -789,7 +780,7 @@ impl<'db> ResolvedImpl<'db> {
     /// declaration order: the owner frame of any method the impl provides.
     pub fn realized_frame(&self) -> Vec<Ty> {
         self.facts
-            .generic_params()
+            .generic_params
             .iter()
             .map(|(param, _)| {
                 self.bindings.get(param).cloned().unwrap_or_else(|| {
@@ -860,7 +851,7 @@ pub(crate) fn resolved_pin(
 ) -> Option<Ty> {
     if let Some((_, declared)) = resolved
         .facts
-        .associated_types()
+        .associated_types
         .iter()
         .find(|(name, _)| name == member)
     {
@@ -1167,7 +1158,7 @@ pub fn impls_for_type<'db>(
             //
             // Read off the declared header: realization substitutes into the
             // arguments and never touches the name.
-            provides_concrete_members(lang_roots(db), &resolved.facts.interface().name)
+            provides_concrete_members(lang_roots(db), &resolved.facts.interface.name)
         })
         .collect();
     implementations
@@ -1282,13 +1273,13 @@ fn impls_for_type_cached<'db>(
         // registered lazily as source rows are visited. This memoized query
         // must exhaust every visible package so later fact changes invalidate it.
         for facts in package_impl_candidates(db, package) {
-            let pattern = facts.for_ty_pattern();
+            let pattern = &facts.for_ty_pattern;
             let pattern_has_typevar = pattern.has_typevar();
             if !pattern_has_typevar && !eq_admitted(pattern, &concrete, &eq) {
                 continue;
             }
             let params: Vec<ParamTy> = facts
-                .generic_params()
+                .generic_params
                 .iter()
                 .map(|(param, _)| param.clone())
                 .collect();
@@ -1322,9 +1313,9 @@ fn impls_for_type_cached<'db>(
             // never trip it even when their `ParamTy` identity shadows
             // an impl param's.
             let undetermined = |ty: &Ty| !pattern_fully_bound(ty, &params, &bindings);
-            if facts.interface().generics.iter().any(&undetermined)
+            if facts.interface.generics.iter().any(&undetermined)
                 || facts
-                    .interface()
+                    .interface
                     .associated_types
                     .iter()
                     .any(|(_, ty)| undetermined(ty))
@@ -1377,9 +1368,7 @@ fn package_impl_candidates(
     source.chain(external)
 }
 
-pub(crate) fn exported_impl_facts(
-    row: &crate::package_interface::ExportedImpl,
-) -> MountedImplFacts {
+pub(crate) fn exported_impl_facts(row: &crate::package_interface::ExportedImpl) -> ImplHeader {
     let generic_params = row
         .generic_params
         .iter()
@@ -1395,7 +1384,7 @@ pub(crate) fn exported_impl_facts(
             (param.clone(), bounds)
         })
         .collect();
-    MountedImplFacts {
+    ImplHeader {
         interface: ClosedInterface::from_constraint(&row.interface),
         for_ty_pattern: ClosedTy::from_plain(&row.for_ty_pattern),
         generic_params,
@@ -1895,22 +1884,22 @@ fn match_impl_head(
     interface: &InferInterface,
     eq: &AliasOnlyFacts<'_>,
 ) -> Option<FxHashMap<ParamTy, Ty>> {
-    if facts.interface().name != interface.name
-        || facts.interface().generics.len() != interface.generics.len()
+    if facts.interface.name != interface.name
+        || facts.interface.generics.len() != interface.generics.len()
     {
         return None;
     }
-    let pattern = facts.for_ty_pattern();
+    let pattern = &facts.for_ty_pattern;
     // Bare-blanket guard: `implement<T> I for T` applies only to
     // concrete receivers - never existentials, unions, or vars.
     if let InferTy::TypeVar(param) = pattern.kind()
-        && facts.generic_params().iter().any(|(p, _)| p == param)
+        && facts.generic_params.iter().any(|(p, _)| p == param)
         && !is_concrete_receiver(concrete)
     {
         return None;
     }
     let params: Vec<ParamTy> = facts
-        .generic_params()
+        .generic_params
         .iter()
         .map(|(param, _)| param.clone())
         .collect();
@@ -1918,7 +1907,7 @@ fn match_impl_head(
     if !match_pattern(pattern, concrete, &params, &mut bindings, eq) {
         return None;
     }
-    for (pattern, target) in facts.interface().generics.iter().zip(&interface.generics) {
+    for (pattern, target) in facts.interface.generics.iter().zip(&interface.generics) {
         if !match_pattern(pattern, target, &params, &mut bindings, eq) {
             return None;
         }
@@ -1930,14 +1919,14 @@ fn match_impl_head(
     // fails closed - the request pins something this impl cannot supply.
     for (name, requested) in &interface.associated_types {
         let supplied = match facts
-            .associated_types()
+            .associated_types
             .iter()
             .find(|(declared_name, _)| declared_name == name)
         {
             Some((_, declared)) => Some(declared.as_ty().substitute_bindings(&bindings)),
             None => {
                 let implemented = facts
-                    .interface()
+                    .interface
                     .as_reference()
                     .substitute_bindings(&bindings);
                 realized_assoc_default(db, &implemented, concrete, name)
@@ -2264,7 +2253,7 @@ fn bounds_hold(
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
 ) -> bool {
-    for (param, bounds) in facts.generic_params() {
+    for (param, bounds) in &facts.generic_params {
         let Some(actual) = bindings.get(param) else {
             continue;
         };
@@ -2429,25 +2418,7 @@ fn direct_requires(
             .iter()
             .map(InferInterface::from_constraint)
             .map(|required| {
-                InferInterface::new(
-                    required.name.clone(),
-                    required
-                        .generics
-                        .iter()
-                        .map(|arg| crate::lower::substitute_params(arg, &instantiation))
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                    required
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| {
-                            (
-                                name.clone(),
-                                crate::lower::substitute_params(ty, &instantiation),
-                            )
-                        })
-                        .collect(),
-                )
+                required.map_types(|ty| crate::lower::substitute_params(ty, &instantiation))
             })
             .collect();
     }
@@ -2472,25 +2443,7 @@ fn direct_requires(
                     crate::lower::TypePosition::ConstraintHead,
                 ),
             )))?;
-            Some(InferInterface::new(
-                target.name.clone(),
-                target
-                    .generics
-                    .iter()
-                    .map(|arg| crate::lower::substitute_params(arg, &instantiation))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-                target
-                    .associated_types
-                    .iter()
-                    .map(|(name, ty)| {
-                        (
-                            name.clone(),
-                            crate::lower::substitute_params(ty, &instantiation),
-                        )
-                    })
-                    .collect(),
-            ))
+            Some(target.map_types(|ty| crate::lower::substitute_params(ty, &instantiation)))
         })
         .collect()
 }
