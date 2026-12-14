@@ -4,14 +4,17 @@
 //! Used for:
 //! 1. `//baml:trust_me_bro` inline MIR function bodies ([`parse_mir_body_text`]).
 //! 2. Round-trip parsing of `pretty.rs` (`baml mir` stdout) output
-//!    ([`parse_pretty_function`]).
+//!    (`parse_pretty_function`, test-only).
 
 use baml_base::Name;
 use baml_bcu::mir::{
-    AggregateKind, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallHeapOp, CellId, Constant,
-    IndexKind, InlineHeapOp, IntrinsicOp, Landing, Local, LocalDecl, LogLevel, MirFunctionBody,
-    Operand, OperandKind, Place, RuntimeTy, Rvalue, Statement, StatementKind, SwitchKey,
-    Terminator, TyTemplate, TypeTest, UnaryOp,
+    AggregateKind, BasicBlock, BlockId, CallHeapOp, CellId, Constant, IndexKind, InlineHeapOp,
+    IntrinsicOp, Landing, Local, LocalDecl, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
+    Statement, StatementKind, SwitchKey, Terminator, TyTemplate, TypeTest,
+    text::{
+        binop_from_typed_name, convert_from_name, intrinsic_from_name, trace_hook_from_name,
+        type_tag_from_name, unary_op_from_name,
+    },
 };
 use baml_type::Literal;
 
@@ -28,7 +31,7 @@ pub fn parse_mir_body_text(
     type_param_names: &[String],
 ) -> Result<MirFunctionBody, String> {
     let mut parser = MirParser::new(src, locals, type_param_names);
-    let body = parser.parse_body_until_eof()?;
+    let body = parser.parse_body(false)?;
     Ok(body)
 }
 
@@ -65,7 +68,8 @@ pub fn validate_trust_me_bro_kind(
 
 /// Parse a full `pretty.rs` function dump (`fn name(...) -> RetTy { ... }`)
 /// into a [`MirFunctionBody`].
-pub fn parse_pretty_function(src: &str) -> Result<MirFunctionBody, String> {
+#[cfg(test)]
+pub(crate) fn parse_pretty_function(src: &str) -> Result<MirFunctionBody, String> {
     let mut parser = MirParser::new(src, Vec::new(), &[]);
     parser.skip_ws_and_comments();
     parser.expect_keyword("fn")?;
@@ -108,7 +112,7 @@ pub fn parse_pretty_function(src: &str) -> Result<MirFunctionBody, String> {
         }
     }
     parser.expect_char('{')?;
-    let body = parser.parse_body_until_rbrace()?;
+    let body = parser.parse_body(true)?;
     parser.expect_char('}')?;
     parser.skip_ws_and_comments();
     Ok(body)
@@ -286,40 +290,41 @@ impl<'a> MirParser<'a> {
         }
     }
 
-    fn parse_usize(&mut self) -> Result<usize, String> {
-        self.skip_ws_and_comments();
+    /// The ASCII digits at the cursor, consumed.
+    fn digits(&mut self) -> &'a str {
         let start = self.pos;
-        while let Some(b) = self.peek_byte() {
-            if b.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
+        while self.peek_byte().is_some_and(|b| b.is_ascii_digit()) {
+            self.pos += 1;
         }
-        if self.pos == start {
-            return Err(self.err("expected unsigned integer"));
+        &self.src[start..self.pos]
+    }
+
+    /// The number spelled from `start` through the digits at the cursor.
+    fn number<T: std::str::FromStr>(
+        &mut self,
+        start: usize,
+        missing: &str,
+        invalid: &str,
+    ) -> Result<T, String>
+    where
+        T::Err: std::fmt::Display,
+    {
+        if self.digits().is_empty() {
+            return Err(self.err(missing));
         }
         self.src[start..self.pos]
-            .parse::<usize>()
-            .map_err(|e| self.err(format!("invalid integer: {e}")))
+            .parse()
+            .map_err(|e| self.err(format!("{invalid}: {e}")))
+    }
+
+    fn parse_usize(&mut self) -> Result<usize, String> {
+        self.skip_ws_and_comments();
+        self.number(self.pos, "expected unsigned integer", "invalid integer")
     }
 
     fn parse_u32(&mut self) -> Result<u32, String> {
         self.skip_ws_and_comments();
-        let start = self.pos;
-        while let Some(b) = self.peek_byte() {
-            if b.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        if self.pos == start {
-            return Err(self.err("expected u32 integer"));
-        }
-        self.src[start..self.pos]
-            .parse::<u32>()
-            .map_err(|e| self.err(format!("invalid u32: {e}")))
+        self.number(self.pos, "expected u32 integer", "invalid u32")
     }
 
     fn parse_i64(&mut self) -> Result<i64, String> {
@@ -328,20 +333,7 @@ impl<'a> MirParser<'a> {
         if self.peek_byte() == Some(b'-') {
             self.pos += 1;
         }
-        let digit_start = self.pos;
-        while let Some(b) = self.peek_byte() {
-            if b.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        if self.pos == digit_start {
-            return Err(self.err("expected signed integer"));
-        }
-        self.src[start..self.pos]
-            .parse::<i64>()
-            .map_err(|e| self.err(format!("invalid i64: {e}")))
+        self.number(start, "expected signed integer", "invalid i64")
     }
 
     fn parse_local(&mut self) -> Result<Local, String> {
@@ -350,20 +342,11 @@ impl<'a> MirParser<'a> {
             return Err(self.err("expected local `_N`"));
         }
         self.pos += 1;
-        let start = self.pos;
-        while let Some(b) = self.peek_byte() {
-            if b.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        if self.pos == start {
-            return Err(self.err("expected local index after `_`"));
-        }
-        let idx = self.src[start..self.pos]
-            .parse::<usize>()
-            .map_err(|e| self.err(format!("invalid local index: {e}")))?;
+        let idx = self.number(
+            self.pos,
+            "expected local index after `_`",
+            "invalid local index",
+        )?;
         self.ensure_local(idx);
         Ok(Local(idx))
     }
@@ -388,30 +371,17 @@ impl<'a> MirParser<'a> {
             return Err(self.err("expected block id `bbN`"));
         }
         self.pos += 2;
-        let start = self.pos;
-        while let Some(b) = self.peek_byte() {
-            if b.is_ascii_digit() {
-                self.pos += 1;
-            } else {
-                break;
-            }
-        }
-        if self.pos == start {
-            return Err(self.err("expected block number after `bb`"));
-        }
-        let idx = self.src[start..self.pos]
-            .parse::<usize>()
-            .map_err(|e| self.err(format!("invalid block id: {e}")))?;
+        let idx = self.number(
+            self.pos,
+            "expected block number after `bb`",
+            "invalid block id",
+        )?;
         Ok(BlockId(idx))
     }
 
-    fn parse_body_until_eof(&mut self) -> Result<MirFunctionBody, String> {
-        let blocks = self.parse_locals_and_blocks(false)?;
-        self.finish_body(blocks)
-    }
-
-    fn parse_body_until_rbrace(&mut self) -> Result<MirFunctionBody, String> {
-        let blocks = self.parse_locals_and_blocks(true)?;
+    /// A body running to end of input, or to the `}` closing it.
+    fn parse_body(&mut self, until_rbrace: bool) -> Result<MirFunctionBody, String> {
+        let blocks = self.parse_locals_and_blocks(until_rbrace)?;
         self.finish_body(blocks)
     }
 
@@ -695,14 +665,8 @@ impl<'a> MirParser<'a> {
             } else if self.eat_keyword("builtin_trace_hook") {
                 self.expect_char('(')?;
                 let ident = self.parse_ident()?;
-                let mode = match ident {
-                    "Hidden" | "hidden" => BuiltinTraceHook::Hidden,
-                    "Timing" | "timing" => BuiltinTraceHook::Timing,
-                    "Span" | "span" => BuiltinTraceHook::Span,
-                    "Rich" | "rich" => BuiltinTraceHook::Rich,
-                    "EmptySpan" | "empty_span" => BuiltinTraceHook::EmptySpan,
-                    other => return Err(self.err(format!("unknown builtin trace hook `{other}`"))),
-                };
+                let mode = trace_hook_from_name(ident)
+                    .ok_or_else(|| self.err(format!("unknown builtin trace hook `{ident}`")))?;
                 self.expect_char(')')?;
                 self.expect_char(';')?;
                 bb.statements.push(Statement {
@@ -714,14 +678,8 @@ impl<'a> MirParser<'a> {
                 });
             } else if self.eat_keyword("intrinsic") {
                 let op_name = self.parse_ident()?;
-                let op = match op_name {
-                    "apply_trace_hook" => IntrinsicOp::ApplyTraceHook,
-                    "log_info" => IntrinsicOp::Log(LogLevel::Info),
-                    "log_debug" => IntrinsicOp::Log(LogLevel::Debug),
-                    "log_warn" => IntrinsicOp::Log(LogLevel::Warn),
-                    "log_error" => IntrinsicOp::Log(LogLevel::Error),
-                    other => return Err(self.err(format!("unknown intrinsic `{other}`"))),
-                };
+                let op = intrinsic_from_name(op_name)
+                    .ok_or_else(|| self.err(format!("unknown intrinsic `{op_name}`")))?;
                 let args = self.parse_paren_operands()?;
                 self.expect_char(';')?;
                 bb.statements.push(Statement {
@@ -962,47 +920,34 @@ impl<'a> MirParser<'a> {
     /// named-parameter labels (`name: `) may appear.
     fn parse_paren_call_args(&mut self) -> Result<Vec<Operand>, String> {
         self.expect_char('(')?;
-        let mut out = Vec::new();
-        self.skip_ws_and_comments();
-        if self.eat_char(')') {
-            return Ok(out);
-        }
-        loop {
-            self.skip_ws_and_comments();
-            // Skip optional `param_name: ` prefix.
-            let saved = self.pos;
-            if self.parse_ident().is_ok() {
-                self.skip_ws_and_comments();
-                if self.eat_char(':') {
-                    // Confirmed label — keep advancing.
-                } else {
-                    self.pos = saved;
-                }
-            } else {
-                self.pos = saved;
+        self.comma_list(')', |p| {
+            // Skip an optional `param_name: ` prefix.
+            p.skip_ws_and_comments();
+            let saved = p.pos;
+            if !(p.parse_ident().is_ok() && p.eat_char(':')) {
+                p.pos = saved;
             }
-            out.push(self.parse_operand()?);
-            if self.eat_char(',') {
-                self.skip_ws_and_comments();
-                if self.eat_char(')') {
-                    break;
-                }
-            } else {
-                self.expect_char(')')?;
-                break;
-            }
-        }
-        Ok(out)
+            p.parse_operand()
+        })
     }
 
     fn parse_operand_list_until(&mut self, close: char) -> Result<Vec<Operand>, String> {
+        self.comma_list(close, Self::parse_operand)
+    }
+
+    /// Items separated by `,` up to `close`; a trailing comma is allowed.
+    fn comma_list<T>(
+        &mut self,
+        close: char,
+        mut item: impl FnMut(&mut Self) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
         let mut out = Vec::new();
         self.skip_ws_and_comments();
         if self.eat_char(close) {
             return Ok(out);
         }
         loop {
-            out.push(self.parse_operand()?);
+            out.push(item(self)?);
             if self.eat_char(',') {
                 self.skip_ws_and_comments();
                 if self.eat_char(close) {
@@ -1033,25 +978,11 @@ impl<'a> MirParser<'a> {
 
         // Map literal: `{ k: v, ... }: map<K, V>`
         if self.eat_char('{') {
-            let mut entries = Vec::new();
-            self.skip_ws_and_comments();
-            if !self.eat_char('}') {
-                loop {
-                    let k = self.parse_operand()?;
-                    self.expect_char(':')?;
-                    let v = self.parse_operand()?;
-                    entries.push((k, v));
-                    if self.eat_char(',') {
-                        self.skip_ws_and_comments();
-                        if self.eat_char('}') {
-                            break;
-                        }
-                    } else {
-                        self.expect_char('}')?;
-                        break;
-                    }
-                }
-            }
+            let entries = self.comma_list('}', |p| {
+                let k = p.parse_operand()?;
+                p.expect_char(':')?;
+                Ok((k, p.parse_operand()?))
+            })?;
             self.expect_char(':')?;
             let ty = self.parse_ty_template()?;
             let (k_ty, v_ty) = match ty {
@@ -1202,22 +1133,7 @@ impl<'a> MirParser<'a> {
         }
         if self.eat_keyword("tuple") {
             self.expect_char('(')?;
-            let mut element_templates = Vec::new();
-            self.skip_ws_and_comments();
-            if !self.eat_char(')') {
-                loop {
-                    element_templates.push(self.parse_ty_template()?);
-                    if self.eat_char(',') {
-                        self.skip_ws_and_comments();
-                        if self.eat_char(')') {
-                            break;
-                        }
-                    } else {
-                        self.expect_char(')')?;
-                        break;
-                    }
-                }
-            }
+            let element_templates = self.comma_list(')', Self::parse_ty_template)?;
             self.expect_char('{')?;
             let fields = self.parse_operand_list_until('}')?;
             return Ok(Rvalue::Aggregate {
@@ -1236,7 +1152,7 @@ impl<'a> MirParser<'a> {
         // Check typed binary ops, unary ops, and conversions by peeking the leading identifier.
         let saved = self.pos;
         if let Ok(ident) = self.parse_ident() {
-            if let Some((kind, op)) = parse_typed_binop(ident) {
+            if let Some((kind, op)) = binop_from_typed_name(ident) {
                 let left = self.parse_operand()?;
                 self.expect_char(',')?;
                 let right = self.parse_operand()?;
@@ -1247,11 +1163,11 @@ impl<'a> MirParser<'a> {
                     right,
                 });
             }
-            if let Some(op) = parse_typed_unaryop(ident) {
+            if let Some(op) = unary_op_from_name(ident) {
                 let operand = self.parse_operand()?;
                 return Ok(Rvalue::UnaryOp { op, operand });
             }
-            if let Some((from, to)) = parse_convert_op(ident) {
+            if let Some((from, to)) = convert_from_name(ident) {
                 let operand = self.parse_operand()?;
                 return Ok(Rvalue::Convert { from, to, operand });
             }
@@ -1264,7 +1180,6 @@ impl<'a> MirParser<'a> {
     }
 
     fn parse_type_tag(&mut self) -> Result<i64, String> {
-        use baml_type::typetag as t;
         self.skip_ws_and_comments();
         if self
             .peek_byte()
@@ -1273,24 +1188,7 @@ impl<'a> MirParser<'a> {
             return self.parse_i64();
         }
         let name = self.parse_ident()?;
-        Ok(match name {
-            "INT" => t::INT,
-            "STRING" => t::STRING,
-            "BOOL" => t::BOOL,
-            "NULL" => t::NULL,
-            "FLOAT" => t::FLOAT,
-            "ENUM" => t::ENUM,
-            "LIST" => t::LIST,
-            "MAP" => t::MAP,
-            "FUNCTION" => t::FUNCTION,
-            "FUTURE" => t::FUTURE,
-            "TYPE" => t::TYPE,
-            "UINT8ARRAY" => t::UINT8ARRAY,
-            "BIGINT" => t::BIGINT,
-            "PANIC" => t::PANIC,
-            "TUPLE" => t::TUPLE,
-            other => return Err(self.err(format!("unknown type tag `{other}`"))),
-        })
+        type_tag_from_name(name).ok_or_else(|| self.err(format!("unknown type tag `{name}`")))
     }
 
     fn parse_operand(&mut self) -> Result<Operand, String> {
@@ -1684,22 +1582,7 @@ impl<'a> MirParser<'a> {
             TyTemplate::TypeArgRef(idx)
         } else if self.peek_byte() == Some(b'(') {
             self.pos += 1;
-            let mut elems = Vec::new();
-            self.skip_ws_and_comments();
-            if !self.eat_char(')') {
-                loop {
-                    elems.push(self.parse_ty_template()?);
-                    if self.eat_char(',') {
-                        self.skip_ws_and_comments();
-                        if self.eat_char(')') {
-                            break;
-                        }
-                    } else {
-                        self.expect_char(')')?;
-                        break;
-                    }
-                }
-            }
+            let mut elems = self.comma_list(')', Self::parse_ty_template)?;
             if elems.len() == 1 {
                 elems.pop().expect("len == 1")
             } else {
@@ -1818,93 +1701,6 @@ impl<'a> MirParser<'a> {
             self.pos += 1;
         }
     }
-}
-
-fn parse_typed_binop(name: &str) -> Option<(OperandKind, BinOp)> {
-    use OperandKind::{Bigint, Bool, Float, Int, String};
-    Some(match name {
-        "int_add" => (Int, BinOp::Add),
-        "int_sub" => (Int, BinOp::Sub),
-        "int_mul" => (Int, BinOp::Mul),
-        "int_div" => (Int, BinOp::Div),
-        "int_rem" => (Int, BinOp::Mod),
-        "int_and" => (Int, BinOp::BitAnd),
-        "int_or" => (Int, BinOp::BitOr),
-        "int_xor" => (Int, BinOp::BitXor),
-        "int_shl" => (Int, BinOp::Shl),
-        "int_shr" => (Int, BinOp::Shr),
-        "int_eq" => (Int, BinOp::Eq),
-        "int_ne" => (Int, BinOp::Ne),
-        "int_lt" => (Int, BinOp::Lt),
-        "int_le" => (Int, BinOp::Le),
-        "int_gt" => (Int, BinOp::Gt),
-        "int_ge" => (Int, BinOp::Ge),
-        "float_add" => (Float, BinOp::Add),
-        "float_sub" => (Float, BinOp::Sub),
-        "float_mul" => (Float, BinOp::Mul),
-        "float_div" => (Float, BinOp::Div),
-        "float_rem" => (Float, BinOp::Mod),
-        "float_eq" => (Float, BinOp::Eq),
-        "float_ne" => (Float, BinOp::Ne),
-        "float_lt" => (Float, BinOp::Lt),
-        "float_le" => (Float, BinOp::Le),
-        "float_gt" => (Float, BinOp::Gt),
-        "float_ge" => (Float, BinOp::Ge),
-        "bigint_add" => (Bigint, BinOp::Add),
-        "bigint_sub" => (Bigint, BinOp::Sub),
-        "bigint_mul" => (Bigint, BinOp::Mul),
-        "bigint_div" => (Bigint, BinOp::Div),
-        "bigint_rem" => (Bigint, BinOp::Mod),
-        "bigint_and" => (Bigint, BinOp::BitAnd),
-        "bigint_or" => (Bigint, BinOp::BitOr),
-        "bigint_xor" => (Bigint, BinOp::BitXor),
-        "bigint_shl" => (Bigint, BinOp::Shl),
-        "bigint_shr" => (Bigint, BinOp::Shr),
-        "bigint_eq" => (Bigint, BinOp::Eq),
-        "bigint_ne" => (Bigint, BinOp::Ne),
-        "bigint_lt" => (Bigint, BinOp::Lt),
-        "bigint_le" => (Bigint, BinOp::Le),
-        "bigint_gt" => (Bigint, BinOp::Gt),
-        "bigint_ge" => (Bigint, BinOp::Ge),
-        "string_concat" => (String, BinOp::Add),
-        "string_eq" => (String, BinOp::Eq),
-        "string_ne" => (String, BinOp::Ne),
-        "string_lt" => (String, BinOp::Lt),
-        "string_le" => (String, BinOp::Le),
-        "string_gt" => (String, BinOp::Gt),
-        "string_ge" => (String, BinOp::Ge),
-        "bool_eq" => (Bool, BinOp::Eq),
-        "bool_ne" => (Bool, BinOp::Ne),
-        _ => return None,
-    })
-}
-
-fn parse_typed_unaryop(name: &str) -> Option<UnaryOp> {
-    Some(match name {
-        "bool_not" => UnaryOp::Not,
-        "int_neg" => UnaryOp::Neg(OperandKind::Int),
-        "float_neg" => UnaryOp::Neg(OperandKind::Float),
-        "bigint_neg" => UnaryOp::Neg(OperandKind::Bigint),
-        "truthy" => UnaryOp::Truthy,
-        "float_abs" => UnaryOp::FloatAbs,
-        "float_sqrt" => UnaryOp::FloatSqrt,
-        "float_floor" => UnaryOp::FloatFloor,
-        "float_ceil" => UnaryOp::FloatCeil,
-        "float_trunc" => UnaryOp::FloatTrunc,
-        "float_trunc_to_int" => UnaryOp::FloatTruncToInt,
-        "int_clz" => UnaryOp::IntClz,
-        "int_ctz" => UnaryOp::IntCtz,
-        "int_popcnt" => UnaryOp::IntPopcnt,
-        _ => return None,
-    })
-}
-
-fn parse_convert_op(name: &str) -> Option<(OperandKind, OperandKind)> {
-    Some(match name {
-        "int_to_float" => (OperandKind::Int, OperandKind::Float),
-        "int_to_bigint" => (OperandKind::Int, OperandKind::Bigint),
-        _ => return None,
-    })
 }
 
 #[cfg(test)]

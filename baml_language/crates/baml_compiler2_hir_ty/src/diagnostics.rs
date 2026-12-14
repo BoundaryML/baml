@@ -781,6 +781,9 @@ pub enum TirTypeError {
     },
     /// The special `self` receiver cannot declare a default.
     SelfParamDefault,
+    /// A `self` parameter on a function that no class, interface or
+    /// `implements` block owns: there is no receiver type for it to take.
+    SelfParamOutsideMethod,
     /// A default expression referenced a later parameter from the same signature.
     DefaultParamForwardReference {
         param: Name,
@@ -1297,6 +1300,10 @@ pub enum TirTypeError {
         /// True when the interface carries `//baml:in_class_only` (as opposed to
         /// only declaring fields).
         in_class_only: bool,
+    },
+    /// A `rust class` directly declares `implements baml.Cleanup` (E0196).
+    RustClassImplementsCleanup {
+        class_name: Name,
     },
     /// An `implements` block provides a method the interface neither requires nor
     /// declares as a default — so it overrides nothing. Impl conformance (E0115).
@@ -2271,6 +2278,13 @@ impl TirTypeError {
                 TirTypeError::SelfParamDefault => {
                     write!(f, "`self` cannot have a default value")
                 }
+                TirTypeError::SelfParamOutsideMethod => {
+                    write!(
+                        f,
+                        "`self` is the receiver of a method; this function is not declared in a \
+                         class, interface or `implements` block"
+                    )
+                }
                 TirTypeError::DefaultParamForwardReference { param, referenced } => {
                     write!(
                         f,
@@ -2983,6 +2997,12 @@ impl TirTypeError {
                         )
                     }
                 }
+                TirTypeError::RustClassImplementsCleanup { class_name } => write!(
+                    f,
+                    "rust class `{class_name}` cannot implement `baml.Cleanup`; use Rust `Drop` \
+                     for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
+                     in an ordinary `class` for an async finalizer",
+                ),
                 TirTypeError::UnknownInterfaceMember { interface, member } => {
                     write!(
                         f,
