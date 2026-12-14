@@ -409,13 +409,25 @@ define_heap_ops! {
         pure               SemaphoreActiveCount    = semaphore_active_count(sem);
         pure               SemaphoreQueuedCount    = semaphore_queued_count(sem);
         pure               SyncAdmitted            = sync_admitted(permit);
+        pure               ChannelIsClosed         = channel_is_closed(ch);
+        pure               ChannelLen              = channel_len(ch);
+        pure               ChannelCapacity         = channel_capacity(ch);
+        pure               TaskIdEq                = task_id_eq(lhs, rhs);
         alloc              CancelTokenNew          = cancel_token_new();
         alloc              CancelTokenAny          = cancel_token_any(tokens);
         alloc              SyncHeld                = sync_held(key);
+        alloc              ChannelNew              = channel_new(capacity, elem_ty);
+        alloc              TaskIdCurrent           = task_id_current();
+        alloc              TaskIdHash              = task_id_hash(id);
+        alloc              TaskIdToString          = task_id_to_string(id);
         in_place_mut       FutureCancel            = future_cancel(fut);
         in_place_mut       CancelTokenCancel       = cancel_token_cancel(tok);
         in_place_mut       PermitRelease           = permit_release(permit);
         in_place_mut       SyncExit                = sync_exit(key);
+        in_place_mut       ChannelClose            = channel_close(ch);
+        in_place_mut       ChannelTrySend          = channel_try_send(ch, val);
+        in_place_mut       ChannelTryRecv          = channel_try_recv(ch);
+        in_place_mut       ChannelLastStatus       = channel_last_status();
         in_place_mut_alloc SyncEnter               = sync_enter(key);
         in_place_mut_alloc SemaphoreAdmit          = semaphore_admit(sem);
         fallible           SemaphoreNew            = semaphore_new(capacity);
@@ -424,6 +436,8 @@ define_heap_ops! {
         suspend            AwaitAny                = await_any(futures);
         suspend            SyncWait                = sync_wait(ticket);
         suspend            SyncWaitPermit          = sync_wait_permit(permit);
+        suspend            ChannelSend             = channel_send(ch, val, timeout_ns);
+        suspend            ChannelRecv             = channel_recv(ch, timeout_ns);
     }
 
     group Runtime {

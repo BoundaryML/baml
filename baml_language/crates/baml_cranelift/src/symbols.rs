@@ -174,6 +174,7 @@ pub(crate) struct RuntimeFuncs {
     pub collect_garbage: RuntimeCallSpec,
     pub sync_atomic_wait: RuntimeCallSpec,
     pub semaphore_wait_permit: RuntimeCallSpec,
+    pub channel_wait: RuntimeCallSpec,
 
     pub future_cancel: RuntimeCallSpec,
     pub future_state: RuntimeCallSpec,
@@ -195,6 +196,21 @@ pub(crate) struct RuntimeFuncs {
     pub sync_held: RuntimeCallSpec,
     pub sync_enter: RuntimeCallSpec,
     pub sync_exit: RuntimeCallSpec,
+
+    pub channel_new: RuntimeCallSpec,
+    pub channel_try_send_fast: RuntimeCallSpec,
+    pub channel_try_recv_fast: RuntimeCallSpec,
+    pub channel_close: RuntimeCallSpec,
+    pub channel_is_closed: RuntimeCallSpec,
+    pub channel_len: RuntimeCallSpec,
+    pub channel_capacity: RuntimeCallSpec,
+    pub channel_deadline_ns: RuntimeCallSpec,
+    pub channel_last_status: RuntimeCallSpec,
+
+    pub task_id_current: RuntimeCallSpec,
+    pub task_id_eq: RuntimeCallSpec,
+    pub task_id_hash: RuntimeCallSpec,
+    pub task_id_to_string: RuntimeCallSpec,
 
     /// Optional BEP-092 async C-ABI hooks exported by `bex2_runtime/src/native_abi.rs`.
     pub native_abi: Option<NativeAbiRuntimeFuncs>,
@@ -296,6 +312,14 @@ impl RuntimeFuncs {
             c_conv,
             "baml_rt_semaphore_wait_permit",
             &[p, p, p],
+            &[p, p],
+            false,
+        )?;
+        let channel_wait = decl_raw(
+            module,
+            c_conv,
+            "baml_rt_channel_wait",
+            &[p, p, p, p, p],
             &[p, p],
             false,
         )?;
@@ -645,6 +669,7 @@ impl RuntimeFuncs {
             collect_garbage,
             sync_atomic_wait,
             semaphore_wait_permit,
+            channel_wait,
 
             future_cancel: decl("baml_rt_future_cancel", &[p, p, p], Some(i8_t), false)?,
             future_state: decl("baml_rt_future_state", &[p, p, p, p, p], None, false)?,
@@ -686,6 +711,31 @@ impl RuntimeFuncs {
             sync_held: decl("baml_rt_sync_held", &[p, p, p, p], None, true)?,
             sync_enter: decl("baml_rt_sync_enter", &[p, p, p, p], None, true)?,
             sync_exit: decl("baml_rt_sync_exit", &[p, p, p], None, false)?,
+
+            channel_new: decl("baml_rt_channel_new", &[p, p, p, p, p, p], None, true)?,
+            channel_try_send_fast: decl(
+                "baml_rt_channel_try_send_fast",
+                &[p, p, p, p, p],
+                Some(p),
+                false,
+            )?,
+            channel_try_recv_fast: decl(
+                "baml_rt_channel_try_recv_fast",
+                &[p, p, p, p],
+                Some(p),
+                false,
+            )?,
+            channel_close: decl("baml_rt_channel_close", &[p, p, p], None, false)?,
+            channel_is_closed: decl("baml_rt_channel_is_closed", &[p, p], Some(i8_t), false)?,
+            channel_len: decl("baml_rt_channel_len", &[p, p], Some(p), false)?,
+            channel_capacity: decl("baml_rt_channel_capacity", &[p, p, p], None, false)?,
+            channel_deadline_ns: decl("baml_rt_channel_deadline_ns", &[p, p], Some(p), false)?,
+            channel_last_status: decl("baml_rt_channel_last_status", &[p], Some(p), false)?,
+
+            task_id_current: decl("baml_rt_task_id_current", &[p, p, p], None, true)?,
+            task_id_eq: decl("baml_rt_task_id_eq", &[p, p, p, p], Some(i8_t), false)?,
+            task_id_hash: decl("baml_rt_task_id_hash", &[p, p, p, p], None, true)?,
+            task_id_to_string: decl("baml_rt_task_id_to_string", &[p, p, p, p], None, true)?,
 
             native_abi,
         })
@@ -795,6 +845,10 @@ impl RuntimeFuncs {
             &self.semaphore_admit,
             &self.sync_held,
             &self.sync_enter,
+            &self.channel_new,
+            &self.task_id_current,
+            &self.task_id_hash,
+            &self.task_id_to_string,
         ];
         all.into_iter()
             .filter(|s| s.anchor_func_id.is_some())
@@ -834,6 +888,15 @@ impl RuntimeFuncs {
             &self.semaphore_admitted,
             &self.permit_release,
             &self.sync_exit,
+            &self.channel_try_send_fast,
+            &self.channel_try_recv_fast,
+            &self.channel_close,
+            &self.channel_is_closed,
+            &self.channel_len,
+            &self.channel_capacity,
+            &self.channel_deadline_ns,
+            &self.channel_last_status,
+            &self.task_id_eq,
         ];
         non_safepoint_specs
             .into_iter()

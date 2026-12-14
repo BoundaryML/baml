@@ -1190,6 +1190,7 @@ mod tests {
             type_id: TypeId::of::<AtomicUsize>,
             drop_fn: drop_counter,
             clone_fn: None,
+            visit_roots: None,
         };
 
         let drops = AtomicUsize::new(0);

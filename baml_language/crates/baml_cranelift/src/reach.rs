@@ -186,8 +186,10 @@ pub(crate) struct ConcurrencyTypes {
     pub plan_class: Option<TypeDefId>,
     pub future_state_enum: Option<TypeDefId>,
     pub cancel_token_class: Option<TypeDefId>,
+    pub task_id_class: Option<TypeDefId>,
     pub semaphore_class: Option<TypeDefId>,
     pub permit_class: Option<TypeDefId>,
+    pub channel_class: Option<TypeDefId>,
 }
 
 /// BCU-identity table of all 23 well-known `baml.*` classes and `baml.ops.Ordering`
@@ -1391,8 +1393,10 @@ fn discover_concurrency_types(program: &LinkedMirProgram) -> ConcurrencyTypes {
                 (["spawn"], "Plan") => found.plan_class = Some(tid),
                 (["future"], "State") => found.future_state_enum = Some(tid),
                 (["spawn"], "CancelToken") => found.cancel_token_class = Some(tid),
+                (["spawn"], "TaskId") => found.task_id_class = Some(tid),
                 (["sync"], "Semaphore") => found.semaphore_class = Some(tid),
                 (["sync"], "Permit") => found.permit_class = Some(tid),
+                (["sync"], "Channel") => found.channel_class = Some(tid),
                 _ => {}
             }
         }
@@ -2719,11 +2723,25 @@ impl<'a> ReachState<'a> {
                 | PureHeapOp::SemaphoreCapacity
                 | PureHeapOp::SemaphoreActiveCount
                 | PureHeapOp::SemaphoreQueuedCount
-                | PureHeapOp::SyncAdmitted => {}
+                | PureHeapOp::SyncAdmitted
+                | PureHeapOp::ChannelIsClosed
+                | PureHeapOp::ChannelLen
+                | PureHeapOp::ChannelCapacity
+                | PureHeapOp::TaskIdEq => {}
             },
             InlineHeapOp::Alloc(sub) => match sub {
                 AllocHeapOp::CancelTokenNew | AllocHeapOp::CancelTokenAny => {
                     if let Some(tid) = self.concurrency_types.cancel_token_class {
+                        self.enqueue_type(tid);
+                    }
+                }
+                AllocHeapOp::ChannelNew => {
+                    if let Some(tid) = self.concurrency_types.channel_class {
+                        self.enqueue_type(tid);
+                    }
+                }
+                AllocHeapOp::TaskIdCurrent => {
+                    if let Some(tid) = self.concurrency_types.task_id_class {
                         self.enqueue_type(tid);
                     }
                 }
@@ -2740,7 +2758,9 @@ impl<'a> ReachState<'a> {
                 | AllocHeapOp::BytesSlice
                 | AllocHeapOp::BytesToString
                 | AllocHeapOp::SyncHeld
-                | AllocHeapOp::DeepCopy => {}
+                | AllocHeapOp::DeepCopy
+                | AllocHeapOp::TaskIdHash
+                | AllocHeapOp::TaskIdToString => {}
             },
             InlineHeapOp::InPlaceMut(sub) => match sub {
                 InPlaceMutHeapOp::PreserveErrorContext
@@ -2753,6 +2773,10 @@ impl<'a> ReachState<'a> {
                 | InPlaceMutHeapOp::CancelTokenCancel
                 | InPlaceMutHeapOp::PermitRelease
                 | InPlaceMutHeapOp::SyncExit
+                | InPlaceMutHeapOp::ChannelClose
+                | InPlaceMutHeapOp::ChannelTrySend
+                | InPlaceMutHeapOp::ChannelTryRecv
+                | InPlaceMutHeapOp::ChannelLastStatus
                 | InPlaceMutHeapOp::CleanupBegin => {}
             },
             InlineHeapOp::InPlaceMutAlloc(sub) => match sub {
@@ -2844,6 +2868,8 @@ impl<'a> ReachState<'a> {
                 SuspendHeapOp::SysSleep
                 | SuspendHeapOp::SyncWait
                 | SuspendHeapOp::SyncWaitPermit
+                | SuspendHeapOp::ChannelSend
+                | SuspendHeapOp::ChannelRecv
                 | SuspendHeapOp::AwaitAny
                 | SuspendHeapOp::TaskReport
                 | SuspendHeapOp::TaskStack
@@ -3163,6 +3189,10 @@ impl<'a> ReachState<'a> {
                 .concurrency_types
                 .cancel_token_class
                 .filter(|t| self.seen_types.contains(t)),
+            task_id_class: self
+                .concurrency_types
+                .task_id_class
+                .filter(|t| self.seen_types.contains(t)),
             semaphore_class: self
                 .concurrency_types
                 .semaphore_class
@@ -3170,6 +3200,10 @@ impl<'a> ReachState<'a> {
             permit_class: self
                 .concurrency_types
                 .permit_class
+                .filter(|t| self.seen_types.contains(t)),
+            channel_class: self
+                .concurrency_types
+                .channel_class
                 .filter(|t| self.seen_types.contains(t)),
         };
 

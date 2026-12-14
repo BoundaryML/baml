@@ -9277,3 +9277,15 @@ function main_test() -> string throws never {
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "int|float|string::bool|string");
 }
+
+#[test]
+fn e2e_baml_suite_ns_sync() {
+    let summary = run_baml_src_test_suite("ns_sync", &["ns_sync/sync.baml"], &[]);
+    eprintln!("ns_sync: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_ns_spawn() {
+    let summary = run_baml_src_test_suite("ns_spawn", &["ns_spawn/task_id.baml"], &[]);
+    eprintln!("ns_spawn: {summary}");
+}

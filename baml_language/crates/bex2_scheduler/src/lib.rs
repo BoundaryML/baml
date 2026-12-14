@@ -48,7 +48,7 @@ use bex2_abi::{
 };
 use bex2_heap_types::{
     ArrayObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR, FUTURE_READY,
-    ObjectLayout, ThinPtr, Value,
+    ObjectLayout, ThinPtr, TypeObject, Value,
 };
 pub use deque::{ChaseLevDeque, DEQUE_CAPACITY};
 pub use future::{
@@ -90,23 +90,26 @@ pub use stack::{
     task_stack_usable_bytes,
 };
 pub use switch::{
-    baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_collect_garbage,
-    baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
+    baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
+    baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
     baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
 };
 pub use sync::{
-    AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
-    CancelTokenInner, FinishCancelOutcome, PaddedChildShard, PermitDropGuard, PermitHandle,
-    PermitHold, SemaphoreCoordinator, SemaphoreInner, extract_atomic_key_ids, instance_identity_id,
+    AtomicLockTable, AtomicWaitTicket, BeginRecvResult, BeginSendResult, CANCEL_INLINE_MAX,
+    CANCEL_SHARD_COUNT, CancelNode, CancelTokenInner, ChannelInner, ChannelWaitStatus,
+    ChannelWaiter, FinishCancelOutcome, PaddedChildShard, PermitDropGuard, PermitHandle,
+    PermitHold, SemaphoreCoordinator, SemaphoreInner, TaskIdInner, TryRecvOutcome, TrySendOutcome,
+    WaiterPollResult, extract_atomic_key_ids, instance_identity_id,
     snapshot_array_len_and_storage,
 };
 pub use task::{
-    ActiveWait, BexTask, BexTaskHandle, BexTaskRef, BexTaskSlab, LOCAL_TASK_CACHE_BATCH,
-    LOCAL_TASK_CACHE_CAP, MAX_TASK_SLAB_CHUNKS, NET_WAIT_CLOSED, NET_WAIT_READY,
-    NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT,
-    PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_COLLECT_GARBAGE,
-    PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
+    ActiveWait, BexTask, BexTaskHandle, BexTaskRef, BexTaskSlab, CHANNEL_WAIT_CLOSED,
+    CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_BATCH, LOCAL_TASK_CACHE_CAP,
+    MAX_TASK_SLAB_CHUNKS, NET_WAIT_CLOSED, NET_WAIT_READY, NET_WAIT_TIMED_OUT, NativeFutureHandle,
+    NativeFutureTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY,
+    PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE,
+    PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
     PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_SPAWN_PLAN, PARK_OP_SPAWN_SIMPLE, PARK_OP_YIELD,
     RUN_ITEM_TAG_NATIVE_FUTURE, RunItem, SWITCH_FRAME_SIZE, SwitchFrame, TASK_DEAD, TASK_FREE,
     TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, TASKS_PER_SLAB,
@@ -781,5 +784,291 @@ pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: usize
         for (t, g) in wakes {
             sched.wake_task(t, g);
         }
+    }
+}
+
+// ── baml.sync.Channel<T> methods ────────────────────────────────────────────
+
+/// Extracts `ThinPtr<TypeObject>` from a `type` `Value`.
+#[inline]
+fn extract_type_object_ptr(val: Value) -> Option<ThinPtr<TypeObject>> {
+    if unsafe { value_layout(val) } != Some(ObjectLayout::Type) {
+        return None;
+    }
+    let raw = value_as_raw_ptr(val);
+    NonNull::new(raw.cast()).map(|nn| unsafe { ThinPtr::from_addr(nn) })
+}
+
+#[inline]
+fn set_task_channel_status(worker: *mut OSWorker, status: u8) {
+    if !worker.is_null() {
+        let task_ptr = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
+        if !task_ptr.is_null() {
+            unsafe { (*task_ptr).channel_status = status };
+        }
+    }
+}
+
+/// Allocates a `Channel<T>` (`capacity < 0` = unbounded, `capacity >= 0` = bounded/rendezvous).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_new(
+    worker: *mut OSWorker,
+    channel_cls: *const u8,
+    capacity: i64,
+    ty_hdr: usize,
+    ty_pay: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let type_args = [extract_type_object_ptr(value_from_parts(ty_hdr, ty_pay))
+        .unwrap_or(w.sentinels().unknown_type)];
+    let ch = if capacity < 0 {
+        ChannelInner::unbounded()
+    } else {
+        ChannelInner::bounded(usize::try_from(capacity).unwrap_or(usize::MAX))
+    };
+    let inst = w.alloc_rust_arc_traced(raw_class_ptr(channel_cls), ch, &type_args);
+    if !out.is_null() {
+        unsafe { *out = inst };
+    }
+}
+
+/// Non-suspending send attempt (`0` = sent, `1` = full/would-block, `2` = closed).
+/// Runs directly on the task stack without switching to `scheduler_sp`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
+    worker: *mut OSWorker,
+    ch_hdr: usize,
+    ch_pay: usize,
+    val_hdr: usize,
+    val_pay: usize,
+) -> i64 {
+    let w = unsafe { &*worker };
+    let Some(ch) = extract_rust_handle_arc::<ChannelInner>(value_from_parts(ch_hdr, ch_pay)) else {
+        return i64::from(CHANNEL_WAIT_CLOSED);
+    };
+    let val = value_from_parts(val_hdr, val_pay);
+    match ch.try_send(val) {
+        TrySendOutcome::Sent {
+            wake,
+            stored_in_channel,
+        } => {
+            if let Some(sched) = Scheduler::from_worker(w) {
+                if stored_in_channel {
+                    sched.mark_channel_dirty_if_nursery(&ch, val);
+                }
+                if let Some((wt, wg)) = wake {
+                    sched.wake_task(wt, wg);
+                }
+            }
+            i64::from(CHANNEL_WAIT_OK)
+        }
+        TrySendOutcome::Full => i64::from(CHANNEL_WAIT_TIMED_OUT),
+        TrySendOutcome::Closed => i64::from(CHANNEL_WAIT_CLOSED),
+    }
+}
+
+/// Non-suspending receive attempt (`0` = received into `*out`, `1` = empty/would-block,
+/// `2` = closed). Also records the status in `current_task.channel_status`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
+    worker: *mut OSWorker,
+    ch_hdr: usize,
+    ch_pay: usize,
+    out: *mut Value,
+) -> i64 {
+    let w = unsafe { &*worker };
+    let Some(ch) = extract_rust_handle_arc::<ChannelInner>(value_from_parts(ch_hdr, ch_pay)) else {
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        set_task_channel_status(worker, CHANNEL_WAIT_CLOSED);
+        return i64::from(CHANNEL_WAIT_CLOSED);
+    };
+    let (status, val) = match ch.try_recv() {
+        TryRecvOutcome::Received {
+            value,
+            wake,
+            refilled_val,
+        } => {
+            if let Some(sched) = Scheduler::from_worker(w) {
+                if let Some(rv) = refilled_val {
+                    sched.mark_channel_dirty_if_nursery(&ch, rv);
+                }
+                if let Some((wt, wg)) = wake {
+                    sched.wake_task(wt, wg);
+                }
+            }
+            (CHANNEL_WAIT_OK, value)
+        }
+        TryRecvOutcome::Empty => (CHANNEL_WAIT_TIMED_OUT, Value::NULL),
+        TryRecvOutcome::Closed => (CHANNEL_WAIT_CLOSED, Value::NULL),
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+    set_task_channel_status(worker, status);
+    i64::from(status)
+}
+
+/// `Channel.close(self) -> void throws never`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_close(
+    worker: *mut OSWorker,
+    ch_hdr: usize,
+    ch_pay: usize,
+) {
+    let w = unsafe { &*worker };
+    let Some(ch) = extract_rust_handle_arc::<ChannelInner>(value_from_parts(ch_hdr, ch_pay)) else {
+        return;
+    };
+    let wakes = ch.close();
+    if let Some(sched) = Scheduler::from_worker(w) {
+        for (wt, wg) in wakes {
+            sched.wake_task(wt, wg);
+        }
+    }
+}
+
+/// `Channel.is_closed(self) -> bool throws never`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_is_closed(ch_hdr: usize, ch_pay: usize) -> u8 {
+    extract_rust_handle_arc::<ChannelInner>(value_from_parts(ch_hdr, ch_pay))
+        .map_or(1, |ch| u8::from(ch.is_closed()))
+}
+
+/// `Channel.len(self) -> int throws never`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_len(ch_hdr: usize, ch_pay: usize) -> i64 {
+    extract_rust_handle_arc::<ChannelInner>(value_from_parts(ch_hdr, ch_pay))
+        .map_or(0, |ch| ch.len() as i64)
+}
+
+/// `Channel.capacity(self) -> int? throws never`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_capacity(
+    ch_hdr: usize,
+    ch_pay: usize,
+    out: *mut Value,
+) {
+    let res = match extract_rust_handle_arc::<ChannelInner>(value_from_parts(ch_hdr, ch_pay))
+        .and_then(|ch| ch.capacity())
+    {
+        Some(cap) => Value::int(cap as i64),
+        None => Value::NULL,
+    };
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
+}
+
+/// Computes the monotonic deadline (ns) from an optional `bigint` nanosecond timeout:
+/// `null` -> `u64::MAX` (infinite wait), `<= 0` -> `0` (non-positive), `> 0` -> `now + ns`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_deadline_ns(ns_hdr: usize, ns_pay: usize) -> u64 {
+    let val = value_from_parts(ns_hdr, ns_pay);
+    if val.is_null() {
+        return u64::MAX;
+    }
+    let delay_ns = extract_delay_nanos(val);
+    if delay_ns == 0 {
+        return 0;
+    }
+    if delay_ns == u64::MAX {
+        return u64::MAX;
+    }
+    monotonic_now_ns().saturating_add(delay_ns).max(1)
+}
+
+/// Reads and clears the status (`0 = OK`, `1 = TIMED_OUT/EMPTY`, `2 = CLOSED`) recorded
+/// in `current_task.channel_status`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_last_status(worker: *mut OSWorker) -> i64 {
+    if worker.is_null() {
+        return i64::from(CHANNEL_WAIT_OK);
+    }
+    let task_ptr = unsafe { (*worker).0.ext.current_task.cast::<BexTask>() };
+    if task_ptr.is_null() {
+        return i64::from(CHANNEL_WAIT_OK);
+    }
+    let status = unsafe { (*task_ptr).channel_status };
+    unsafe { (*task_ptr).channel_status = 0 };
+    i64::from(status)
+}
+
+// ── baml.spawn.TaskId methods ───────────────────────────────────────────────
+
+/// `TaskId.current() -> TaskId throws never` (lazy monotonic `u64`, cloneable for `deep_copy`).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_task_id_current(
+    worker: *mut OSWorker,
+    task_id_cls: *const u8,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let task_ptr = w.ext.current_task.cast::<BexTask>();
+    let id = if let Some(sched) = Scheduler::from_worker(w) {
+        // SAFETY: `task_ptr` is the currently executing `BexTask` on `worker`.
+        unsafe { sched.current_task_id(task_ptr) }
+    } else {
+        1
+    };
+    let inst = w.alloc_rust_handle_cloneable(raw_class_ptr(task_id_cls), TaskIdInner(id));
+    if !out.is_null() {
+        unsafe { *out = inst };
+    }
+}
+
+/// `TaskId.eq(self, other: TaskId) -> bool throws never`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_task_id_eq(
+    a_hdr: usize,
+    a_pay: usize,
+    b_hdr: usize,
+    b_pay: usize,
+) -> u8 {
+    let a = extract_rust_handle_arc::<TaskIdInner>(value_from_parts(a_hdr, a_pay));
+    let b = extract_rust_handle_arc::<TaskIdInner>(value_from_parts(b_hdr, b_pay));
+    u8::from(match (a, b) {
+        (Some(x), Some(y)) => x.0 == y.0,
+        _ => false,
+    })
+}
+
+/// `TaskId._hash_bytes(self) -> uint8array` (domain-tagged LE bytes of the inner `u64`).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_task_id_hash(
+    worker: *mut OSWorker,
+    id_hdr: usize,
+    id_pay: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let id = extract_rust_handle_arc::<TaskIdInner>(value_from_parts(id_hdr, id_pay))
+        .map_or(0, |t| t.0);
+    let mut buf = [0u8; 16];
+    buf[..8].copy_from_slice(b"TaskId\0\0");
+    buf[8..].copy_from_slice(&id.to_le_bytes());
+    let bytes_val = w.alloc_bytes_val(&buf);
+    if !out.is_null() {
+        unsafe { *out = bytes_val };
+    }
+}
+
+/// `TaskId.to_string(self) -> string throws never` (renders `"TaskId(<n>)"`).
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_task_id_to_string(
+    worker: *mut OSWorker,
+    id_hdr: usize,
+    id_pay: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let id = extract_rust_handle_arc::<TaskIdInner>(value_from_parts(id_hdr, id_pay))
+        .map_or(0, |t| t.0);
+    let text = format!("TaskId({id})");
+    let s = w.alloc_string_val(&text);
+    if !out.is_null() {
+        unsafe { *out = s };
     }
 }

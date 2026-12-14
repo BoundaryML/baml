@@ -971,6 +971,24 @@ impl OSWorker {
         unsafe { rust_instance_to_value(ri) }
     }
 
+    /// Allocates a `RustInstanceObject` owning a GC-traced `Arc<T>` stored directly
+    /// via `Arc::into_raw` + [`bex2_heap_types::arc_payload_vtable_traced`] with
+    /// reified `type_args`, returned as a [`Value`].
+    pub fn alloc_rust_arc_traced<T: bex2_heap_types::TraceRustPayload>(
+        &mut self,
+        class: Option<ThinPtr<ClassObject>>,
+        arc: Arc<T>,
+        type_args: &[ThinPtr<TypeObject>],
+    ) -> Value {
+        let cls = class.unwrap_or_else(|| self.ext.runtime.anonymous_rust_class());
+        let raw = Arc::into_raw(arc).cast_mut().cast::<c_void>();
+        let payload = unsafe {
+            RustInstanceData::new(raw, Some(bex2_heap_types::arc_payload_vtable_traced::<T>()))
+        };
+        let ri = unsafe { self.alloc_rust_instance(cls, payload, type_args) };
+        unsafe { rust_instance_to_value(ri) }
+    }
+
     /// Allocates a `RustInstanceObject` owning `value` inside a single `Arc<T>`
     /// (dropped post-STW via `entomb()` when unreachable), returned as a [`Value`].
     pub fn alloc_rust_handle<T: Send + Sync + 'static>(

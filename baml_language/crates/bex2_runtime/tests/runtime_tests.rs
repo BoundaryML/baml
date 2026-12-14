@@ -626,6 +626,7 @@ static COUNT_OWNED_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
     type_id: std::any::TypeId::of::<()>,
     drop_fn: count_owned_drop,
     clone_fn: None,
+    visit_roots: None,
 };
 
 #[test]
@@ -2563,6 +2564,7 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
         type_id: std::any::TypeId::of::<()>,
         drop_fn: drop_elem,
         clone_fn: None,
+        visit_roots: None,
     };
 
     POPPED_DROPS.store(0, Ordering::SeqCst);
@@ -2751,6 +2753,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         type_id: std::any::TypeId::of::<u64>,
         drop_fn: drop_u64,
         clone_fn: None,
+        visit_roots: None,
     };
 
     let m = meta();

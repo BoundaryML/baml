@@ -10,7 +10,8 @@ use std::{
 };
 
 use crate::{
-    ClassObject, ObjectHeader, ObjectTail, SharedValue, ThinAccess, ThinPtr, TypeObject, TypeTag,
+    ClassObject, ObjectHeader, ObjectTail, RootVisitor, SharedValue, ThinAccess, ThinPtr,
+    TypeObject, TypeTag,
 };
 
 #[derive(ThinAccess)]
@@ -83,12 +84,15 @@ unsafe impl ObjectTail for RustInstanceObject {
 /// Static vtable describing the Rust payload owned by a [`RustInstanceObject`].
 ///
 /// Carries runtime type identity (`type_id`), post-STW drop glue (`drop_fn`),
-/// and optional value-forking glue (`clone_fn`) for `baml.deep_copy`.
+/// optional value-forking glue (`clone_fn`) for `baml.deep_copy`, and optional
+/// Stop-The-World GC root tracing glue (`visit_roots`) for payloads that hold
+/// GC-managed [`crate::Value`]s (e.g., `baml.sync.Channel<T>`).
 #[repr(C)]
 pub struct RustPayloadVTable {
     pub type_id: fn() -> TypeId,
     pub drop_fn: unsafe extern "C" fn(*mut c_void),
     pub clone_fn: Option<unsafe extern "C" fn(*const c_void) -> *mut c_void>,
+    pub visit_roots: Option<unsafe fn(*mut c_void, &mut dyn RootVisitor)>,
 }
 
 /// Type-erased, vtable-typed payload stored inline in [`RustInstanceObject`].
@@ -148,6 +152,7 @@ impl<T: Send + Sync + 'static> ArcPayloadVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_arc,
         clone_fn: None,
+        visit_roots: None,
     };
 }
 
@@ -168,6 +173,38 @@ impl<T: Clone + Send + Sync + 'static> ArcPayloadCloneableVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
         clone_fn: Some(Self::clone_arc),
+        visit_roots: None,
+    };
+}
+
+/// Trait implemented by `Arc<T>` payloads stored inside [`RustInstanceObject`]
+/// that own GC-managed [`crate::Value`] slots and must participate in STW GC.
+pub trait TraceRustPayload: Send + Sync + 'static {
+    /// Visits every GC-managed [`crate::Value`] slot owned by `self` during STW GC.
+    ///
+    /// # Safety
+    /// Called exclusively during Stop-The-World GC while all mutators are paused.
+    #[expect(unsafe_code)]
+    unsafe fn visit_roots(&self, visitor: &mut dyn RootVisitor);
+}
+
+struct ArcPayloadTracedVTableStorage<T>(PhantomData<T>);
+
+impl<T: TraceRustPayload> ArcPayloadTracedVTableStorage<T> {
+    #[expect(unsafe_code)]
+    unsafe fn visit_arc(ptr: *mut c_void, visitor: &mut dyn RootVisitor) {
+        if !ptr.is_null() {
+            // SAFETY: `ptr` points to a live `T` produced by `Arc::<T>::into_raw`
+            // and STW GC holds exclusive world ownership.
+            unsafe { (&*ptr.cast::<T>()).visit_roots(visitor) };
+        }
+    }
+
+    const VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: TypeId::of::<T>,
+        drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
+        clone_fn: None,
+        visit_roots: Some(Self::visit_arc),
     };
 }
 
@@ -185,6 +222,14 @@ pub const fn arc_payload_vtable<T: Send + Sync + 'static>() -> &'static RustPayl
 pub const fn arc_payload_vtable_cloneable<T: Clone + Send + Sync + 'static>()
 -> &'static RustPayloadVTable {
     &ArcPayloadCloneableVTableStorage::<T>::VTABLE
+}
+
+/// Returns a `'static` [`RustPayloadVTable`] for a GC-traced payload stored as
+/// `Arc::into_raw(arc).cast_mut().cast::<c_void>()`, with `clone_fn: None`
+/// (shared handle under `baml.deep_copy`) and `visit_roots: Some(...)`.
+#[inline]
+pub const fn arc_payload_vtable_traced<T: TraceRustPayload>() -> &'static RustPayloadVTable {
+    &ArcPayloadTracedVTableStorage::<T>::VTABLE
 }
 
 // SAFETY: callers of `RustInstanceData::new` guarantee the payload is safe to
