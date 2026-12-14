@@ -11,10 +11,9 @@ use std::{
 use baml_base::{ClaimedIdentity, Name, RustPayloadKind};
 use baml_type::{
     BuiltinKind, DefaultCompilerHead, FunctionParamTy, Head, Interface, ParamTy, Ty, WireName,
-    wire::{Digest, Locator},
+    wire::Locator,
 };
 use indexmap::IndexMap;
-use sha2::Digest as _;
 
 /// The version every interface this compiler exports is stamped with.
 pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
@@ -50,28 +49,9 @@ pub struct BcuMeta {
     pub rows: PackageInterface<WireName>,
 }
 
+artifact_methods!(BcuMeta, PackageInterface, ".bmeta");
+
 impl BcuMeta {
-    /// Wrap this `.bmeta` payload in a versioned, integrity-checked
-    /// [`baml_artifact`] envelope.
-    pub fn encode_artifact(&self) -> Result<Vec<u8>, baml_artifact::Error> {
-        baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, self)
-    }
-
-    /// Validate and decode a `.bmeta` payload from a versioned
-    /// [`baml_artifact`] envelope.
-    pub fn decode_artifact(bytes: &[u8]) -> Result<Self, baml_artifact::Error> {
-        baml_artifact::decode(baml_artifact::ArtifactKind::PackageInterface, bytes)
-    }
-
-    /// SHA-256 digest over the canonical Borsh payload of this [`BcuMeta`].
-    ///
-    /// Matches [`baml_artifact::payload_digest`] on [`Self::encode_artifact`].
-    pub fn payload_digest(&self) -> Digest {
-        let bytes =
-            borsh::to_vec(self).unwrap_or_else(|_| unreachable!("a BcuMeta always serializes"));
-        sha2::Sha256::digest(&bytes).into()
-    }
-
     /// Render a deterministic, sigil-free, human-readable text view of this
     /// `.bmeta` artifact using plain BAML syntax.
     pub fn format_text(&self) -> String {
@@ -149,67 +129,7 @@ impl<N: Head> PackageInterface<N> {
         &self,
         f: &mut impl FnMut(&N) -> Result<M, E>,
     ) -> Result<PackageInterface<M>, E> {
-        Ok(PackageInterface {
-            types: self
-                .types
-                .iter()
-                .map(|(ns, items)| {
-                    Ok((
-                        ns.clone(),
-                        items
-                            .iter()
-                            .map(|(name, ty)| Ok((name.clone(), ty.try_map_heads(f)?)))
-                            .collect::<Result<IndexMap<_, _>, E>>()?,
-                    ))
-                })
-                .collect::<Result<IndexMap<_, _>, E>>()?,
-            functions: self
-                .functions
-                .iter()
-                .map(|(ns, items)| {
-                    Ok((
-                        ns.clone(),
-                        items
-                            .iter()
-                            .map(|(name, function)| Ok((name.clone(), function.try_map_heads(f)?)))
-                            .collect::<Result<IndexMap<_, _>, E>>()?,
-                    ))
-                })
-                .collect::<Result<IndexMap<_, _>, E>>()?,
-            values: self
-                .values
-                .iter()
-                .map(|(ns, items)| {
-                    Ok((
-                        ns.clone(),
-                        items
-                            .iter()
-                            .map(|(name, value)| Ok((name.clone(), value.try_map_heads(f)?)))
-                            .collect::<Result<IndexMap<_, _>, E>>()?,
-                    ))
-                })
-                .collect::<Result<IndexMap<_, _>, E>>()?,
-            throw_sets: self.throw_sets.try_map_heads(f)?,
-            namespaces: self.namespaces.clone(),
-            impls: self
-                .impls
-                .iter()
-                .map(|row| row.try_map_heads(f))
-                .collect::<Result<Vec<_>, E>>()?,
-            reexports: self
-                .reexports
-                .iter()
-                .map(|(ns, items)| {
-                    Ok((
-                        ns.clone(),
-                        items
-                            .iter()
-                            .map(|(name, reexport)| Ok((name.clone(), reexport.try_map_heads(f)?)))
-                            .collect::<Result<IndexMap<_, _>, E>>()?,
-                    ))
-                })
-                .collect::<Result<IndexMap<_, _>, E>>()?,
-        })
+        MapHeads::try_map_heads(self, f)
     }
 
     /// Look up a type by explicit namespace and item name.
@@ -242,17 +162,17 @@ pub enum ReExport<N: Head = DefaultCompilerHead> {
     Function(N),
 }
 
-impl<N: Head> ReExport<N> {
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ReExport<M>, E> {
+impl<N: Head, M: Head> MapHeads<N, M> for ReExport<N> {
+    type Out = ReExport<M>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<ReExport<M>, E> {
         Ok(match self {
             Self::Type(of) => ReExport::Type(f(of)?),
             Self::Function(of) => ReExport::Function(f(of)?),
         })
     }
+}
 
+impl<N: Head> ReExport<N> {
     /// The declaration named, whichever kind.
     pub fn of(&self) -> &N {
         match self {
@@ -261,44 +181,114 @@ impl<N: Head> ReExport<N> {
     }
 }
 
-fn try_map_interfaces<N: Head, M: Head, E>(
-    interfaces: &[Interface<N>],
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<Vec<Interface<M>>, E> {
-    interfaces
-        .iter()
-        .map(|interface| interface.try_map_heads(f))
-        .collect()
+/// Head mapping over everything an interface row holds: the one operation
+/// that moves rows between the database's root-headed form and the wire's
+/// slot-headed form. Every field is mapped in declaration order, so the
+/// first head `f` rejects is the first in that order.
+trait MapHeads<N: Head, M: Head> {
+    type Out;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E>;
 }
 
-fn try_map_bounds<N: Head, M: Head, E>(
-    bounds: &[Vec<Interface<N>>],
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<Vec<Vec<Interface<M>>>, E> {
-    bounds
-        .iter()
-        .map(|bounds| try_map_interfaces(bounds, f))
-        .collect()
+/// [`MapHeads`] for the `baml_type` family members a row holds.
+macro_rules! map_heads_by_family {
+    ($($ty:ident),*) => {$(
+        impl<N: Head, M: Head> MapHeads<N, M> for $ty<N> {
+            type Out = $ty<M>;
+            fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<$ty<M>, E> {
+                $ty::try_map_heads(self, f)
+            }
+        }
+    )*};
 }
 
-fn try_map_fields<N: Head, M: Head, E>(
-    fields: &[(Name, Ty<N>, ExportedFieldAttrs)],
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<Vec<(Name, Ty<M>, ExportedFieldAttrs)>, E> {
-    fields
-        .iter()
-        .map(|(name, ty, attrs)| Ok((name.clone(), ty.try_map_heads(f)?, attrs.clone())))
-        .collect()
+map_heads_by_family!(Ty, Interface, FunctionParamTy);
+
+/// [`MapHeads`] for a row struct: `mapped` fields in declaration order,
+/// `cloned` fields copied.
+macro_rules! map_heads_by_fields {
+    ($ty:ident { $($mapped:ident),* ; $($cloned:ident),* }) => {
+        impl<N: Head, M: Head> MapHeads<N, M> for $ty<N> {
+            type Out = $ty<M>;
+            fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<$ty<M>, E> {
+                Ok($ty {
+                    $($mapped: MapHeads::try_map_heads(&self.$mapped, f)?,)*
+                    $($cloned: self.$cloned.clone(),)*
+                })
+            }
+        }
+    };
 }
 
-fn try_map_functions<N: Head, M: Head, E>(
-    functions: &[ExportedFunction<N>],
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<Vec<ExportedFunction<M>>, E> {
-    functions
-        .iter()
-        .map(|function| function.try_map_heads(f))
-        .collect()
+map_heads_by_fields!(PackageInterface { types, functions, values, throw_sets, impls, reexports; namespaces });
+map_heads_by_fields!(ExportedAssociatedType { bound, default; name });
+map_heads_by_fields!(ExportedImpl {
+    interface, for_ty_pattern, param_bounds, associated_types, origin, methods;
+    generic_params, field_links
+});
+map_heads_by_fields!(ExportedValue { ty; name });
+map_heads_by_fields!(ExportedFunction {
+    params, return_type, callable_throws, generic_param_bounds, target;
+    name, generic_params, builtin_kind, linkability
+});
+map_heads_by_fields!(FunctionThrowSets { direct, transitive; });
+
+impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for Vec<T> {
+    type Out = Vec<T::Out>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
+        self.iter().map(|item| item.try_map_heads(f)).collect()
+    }
+}
+
+impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for Option<T> {
+    type Out = Option<T::Out>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
+        self.as_ref().map(|item| item.try_map_heads(f)).transpose()
+    }
+}
+
+impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for BTreeSet<T>
+where
+    T::Out: Ord,
+{
+    type Out = BTreeSet<T::Out>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
+        self.iter().map(|item| item.try_map_heads(f)).collect()
+    }
+}
+
+impl<N: Head, M: Head, K: Clone + std::hash::Hash + Eq, T: MapHeads<N, M>> MapHeads<N, M>
+    for IndexMap<K, T>
+{
+    type Out = IndexMap<K, T::Out>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
+        self.iter()
+            .map(|(key, item)| Ok((key.clone(), item.try_map_heads(f)?)))
+            .collect()
+    }
+}
+
+impl<N: Head, M: Head, K: Clone + Ord, T: MapHeads<N, M>> MapHeads<N, M> for BTreeMap<K, T> {
+    type Out = BTreeMap<K, T::Out>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
+        self.iter()
+            .map(|(key, item)| Ok((key.clone(), item.try_map_heads(f)?)))
+            .collect()
+    }
+}
+
+impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for (Name, T) {
+    type Out = (Name, T::Out);
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
+        Ok((self.0.clone(), self.1.try_map_heads(f)?))
+    }
+}
+
+impl<N: Head, M: Head, T: MapHeads<N, M>> MapHeads<N, M> for (Name, T, ExportedFieldAttrs) {
+    type Out = (Name, T::Out, ExportedFieldAttrs);
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
+        Ok((self.0.clone(), self.1.try_map_heads(f)?, self.2.clone()))
+    }
 }
 
 /// What an exported class holds: its fields, or Rust-owned state in their
@@ -321,13 +311,13 @@ impl<N: Head> ExportedClassBody<N> {
             Self::RustType(_) => &[],
         }
     }
+}
 
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedClassBody<M>, E> {
+impl<N: Head, M: Head> MapHeads<N, M> for ExportedClassBody<N> {
+    type Out = ExportedClassBody<M>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
         Ok(match self {
-            Self::Fields(fields) => ExportedClassBody::Fields(try_map_fields(fields, f)?),
+            Self::Fields(fields) => ExportedClassBody::Fields(fields.try_map_heads(f)?),
             Self::RustType(kind) => ExportedClassBody::RustType(*kind),
         })
     }
@@ -370,11 +360,9 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
     },
 }
 
-impl<N: Head> ExportedType<N> {
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedType<M>, E> {
+impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
+    type Out = ExportedType<M>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
         Ok(match self {
             Self::Class {
                 qtn,
@@ -386,9 +374,9 @@ impl<N: Head> ExportedType<N> {
             } => ExportedType::Class {
                 qtn: f(qtn)?,
                 body: body.try_map_heads(f)?,
-                methods: try_map_functions(methods, f)?,
+                methods: methods.try_map_heads(f)?,
                 generic_params: generic_params.clone(),
-                generic_param_bounds: try_map_bounds(generic_param_bounds, f)?,
+                generic_param_bounds: generic_param_bounds.try_map_heads(f)?,
                 is_panic: *is_panic,
             },
             Self::Enum { qtn, variants } => ExportedType::Enum {
@@ -414,20 +402,19 @@ impl<N: Head> ExportedType<N> {
                 qtn: f(qtn)?,
                 self_param: self_param.clone(),
                 generic_params: generic_params.clone(),
-                param_bounds: try_map_bounds(param_bounds, f)?,
-                requires: try_map_interfaces(requires, f)?,
-                associated_types: associated_types
-                    .iter()
-                    .map(|assoc| assoc.try_map_heads(f))
-                    .collect::<Result<Vec<_>, E>>()?,
-                fields: try_map_fields(fields, f)?,
-                required_methods: try_map_functions(required_methods, f)?,
-                default_methods: try_map_functions(default_methods, f)?,
+                param_bounds: param_bounds.try_map_heads(f)?,
+                requires: requires.try_map_heads(f)?,
+                associated_types: associated_types.try_map_heads(f)?,
+                fields: fields.try_map_heads(f)?,
+                required_methods: required_methods.try_map_heads(f)?,
+                default_methods: default_methods.try_map_heads(f)?,
                 in_class_only: *in_class_only,
             },
         })
     }
+}
 
+impl<N: Head> ExportedType<N> {
     /// Convert to a [`Ty`] (for type resolution results).
     pub fn to_ty(&self) -> Ty<N> {
         match self {
@@ -467,27 +454,6 @@ pub struct ExportedAssociatedType<N: Head = DefaultCompilerHead> {
     pub default: Option<Ty<N>>,
 }
 
-impl<N: Head> ExportedAssociatedType<N> {
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedAssociatedType<M>, E> {
-        Ok(ExportedAssociatedType {
-            name: self.name.clone(),
-            bound: self
-                .bound
-                .as_ref()
-                .map(|bound| bound.try_map_heads(f))
-                .transpose()?,
-            default: self
-                .default
-                .as_ref()
-                .map(|default| default.try_map_heads(f))
-                .transpose()?,
-        })
-    }
-}
-
 /// A location-free implementation block. All types are lowered over
 /// `generic_params`; matching binds those rigid parameters exactly as the
 /// source registry binds an `ImplFacts` row.
@@ -508,25 +474,7 @@ impl<N: Head> ExportedImpl<N> {
         &self,
         f: &mut impl FnMut(&N) -> Result<M, E>,
     ) -> Result<ExportedImpl<M>, E> {
-        Ok(ExportedImpl {
-            interface: self.interface.try_map_heads(f)?,
-            for_ty_pattern: self.for_ty_pattern.try_map_heads(f)?,
-            generic_params: self.generic_params.clone(),
-            param_bounds: try_map_bounds(&self.param_bounds, f)?,
-            associated_types: self
-                .associated_types
-                .iter()
-                .map(|(name, ty)| Ok((name.clone(), ty.try_map_heads(f)?)))
-                .collect::<Result<Vec<_>, E>>()?,
-            field_links: self.field_links.clone(),
-            origin: match &self.origin {
-                ExportedImplOrigin::InBodyClass { class_qtn } => ExportedImplOrigin::InBodyClass {
-                    class_qtn: f(class_qtn)?,
-                },
-                ExportedImplOrigin::OutOfBody => ExportedImplOrigin::OutOfBody,
-            },
-            methods: try_map_functions(&self.methods, f)?,
-        })
+        MapHeads::try_map_heads(self, f)
     }
 }
 
@@ -538,6 +486,18 @@ pub enum ExportedImplOrigin<N: Head = DefaultCompilerHead> {
     OutOfBody,
 }
 
+impl<N: Head, M: Head> MapHeads<N, M> for ExportedImplOrigin<N> {
+    type Out = ExportedImplOrigin<M>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
+        Ok(match self {
+            Self::InBodyClass { class_qtn } => ExportedImplOrigin::InBodyClass {
+                class_qtn: f(class_qtn)?,
+            },
+            Self::OutOfBody => ExportedImplOrigin::OutOfBody,
+        })
+    }
+}
+
 /// A top-level global variable exported from a package. Only its type crosses
 /// the boundary; its value lives in the slot the exporting package's `$init`
 /// fills, which a consumer imports by path.
@@ -547,18 +507,6 @@ pub struct ExportedValue<N: Head = DefaultCompilerHead> {
     /// The type every reader sees: the annotation, or the initializer's
     /// widened type.
     pub ty: Ty<N>,
-}
-
-impl<N: Head> ExportedValue<N> {
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedValue<M>, E> {
-        Ok(ExportedValue {
-            name: self.name.clone(),
-            ty: self.ty.try_map_heads(f)?,
-        })
-    }
 }
 
 /// A function exported from a package (free function or method).
@@ -577,29 +525,6 @@ pub struct ExportedFunction<N: Head = DefaultCompilerHead> {
     pub linkability: ExternalLinkability,
 }
 
-impl<N: Head> ExportedFunction<N> {
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExportedFunction<M>, E> {
-        Ok(ExportedFunction {
-            name: self.name.clone(),
-            params: self
-                .params
-                .iter()
-                .map(|param| param.try_map_heads(f))
-                .collect::<Result<Vec<_>, E>>()?,
-            return_type: self.return_type.try_map_heads(f)?,
-            callable_throws: self.callable_throws.try_map_heads(f)?,
-            generic_params: self.generic_params.clone(),
-            generic_param_bounds: try_map_bounds(&self.generic_param_bounds, f)?,
-            builtin_kind: self.builtin_kind,
-            target: self.target.try_map_heads(f)?,
-            linkability: self.linkability,
-        })
-    }
-}
-
 /// The stable, source-location-free identity of a callable exported across a
 /// package boundary. These names are exactly the material MIR needs to build
 /// its linked item reference; consumers must never fabricate a `FunctionLoc`
@@ -615,14 +540,9 @@ pub enum ExternalCallTarget<N: Head = DefaultCompilerHead> {
     Interface { interface: N, method: Name },
 }
 
-impl<N: Head> ExternalCallTarget<N> {
-    /// This target with every head replaced by what `f` resolves it to: the
-    /// one operation that moves a target between the database's root-headed
-    /// form and the wire's slot-headed form.
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<ExternalCallTarget<M>, E> {
+impl<N: Head, M: Head> MapHeads<N, M> for ExternalCallTarget<N> {
+    type Out = ExternalCallTarget<M>;
+    fn try_map_heads<E>(&self, f: &mut impl FnMut(&N) -> Result<M, E>) -> Result<Self::Out, E> {
         Ok(match self {
             Self::Free { function } => ExternalCallTarget::Free {
                 function: f(function)?,
@@ -670,36 +590,9 @@ impl<N: Head> Default for FunctionThrowSets<N> {
 }
 
 impl<N: Head> FunctionThrowSets<N> {
-    pub fn try_map_heads<M: Head, E>(
-        &self,
-        f: &mut impl FnMut(&N) -> Result<M, E>,
-    ) -> Result<FunctionThrowSets<M>, E> {
-        Ok(FunctionThrowSets {
-            direct: try_map_throw_sets(&self.direct, f)?,
-            transitive: try_map_throw_sets(&self.transitive, f)?,
-        })
-    }
-
     pub fn transitive_for(&self, key: &Name) -> Option<&BTreeSet<ThrowFact<N>>> {
         self.transitive.get(key)
     }
-}
-
-fn try_map_throw_sets<N: Head, M: Head, E>(
-    sets: &BTreeMap<Name, BTreeSet<ThrowFact<N>>>,
-    f: &mut impl FnMut(&N) -> Result<M, E>,
-) -> Result<BTreeMap<Name, BTreeSet<ThrowFact<M>>>, E> {
-    sets.iter()
-        .map(|(key, facts)| {
-            Ok((
-                key.clone(),
-                facts
-                    .iter()
-                    .map(|fact| fact.try_map_heads(f))
-                    .collect::<Result<BTreeSet<_>, E>>()?,
-            ))
-        })
-        .collect()
 }
 
 /// Build the throw-set lookup key for a function given its namespace path
