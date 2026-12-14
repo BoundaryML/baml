@@ -1076,7 +1076,7 @@ impl TestArgs {
             globals: Vec::new(),
         };
         let pack_mode = baml_cranelift::PackMode::Single {
-            func_index: 0,
+            func: driver_target.func_id,
             display_name: driver_target.display_name,
         };
         let Some(exe) = crate::pack_command::compile_temp_native_exe(

@@ -9,8 +9,8 @@
 //! let mut builder = MirBuilder::new(FunctionOwner::Function(func_loc), 1);
 //!
 //! // Declare return place and parameter
-//! let ret = builder.declare_local(Some("_return".into()), RuntimeTy::Int, None);
-//! let param = builder.declare_local(Some("x".into()), RuntimeTy::Int, None);
+//! let ret = builder.declare_local(Some("_return".into()), RuntimeTy::Int);
+//! let param = builder.declare_local(Some("x".into()), RuntimeTy::Int);
 //!
 //! // Create blocks
 //! let entry = builder.create_block();
@@ -123,17 +123,12 @@ impl MirBuilder {
     /// - `_0` is the return place
     /// - `_1..=_n` are parameters (where n = arity)
     /// - `_n+1...` are user locals and temporaries
-    pub(crate) fn declare_local(
-        &mut self,
-        name: Option<Name>,
-        ty: RuntimeTy,
-        span: Option<BcuSpan>,
-    ) -> Local {
+    pub(crate) fn declare_local(&mut self, name: Option<Name>, ty: RuntimeTy) -> Local {
         let id = Local(self.locals.len());
         self.locals.push(LocalDecl {
             name,
             ty,
-            span,
+            span: None,
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
@@ -147,7 +142,7 @@ impl MirBuilder {
     /// value the body reads by the parameter's name is another local, which
     /// the default prologue writes.
     pub(crate) fn declare_maybe_omitted(&mut self, ty: RuntimeTy) -> Local {
-        let id = self.declare_local(None, ty, None);
+        let id = self.declare_local(None, ty);
         self.locals[id.0].maybe_omitted = true;
         id
     }
@@ -160,17 +155,12 @@ impl MirBuilder {
     /// cell. Emit the initializing store after this, never before. A
     /// parameter (`_1..=_n`) is celled by the frame preamble instead, since the
     /// caller has already written its value into the slot.
-    pub(crate) fn declare_captured_local(
-        &mut self,
-        name: Option<Name>,
-        ty: RuntimeTy,
-        span: Option<BcuSpan>,
-    ) -> Local {
+    pub(crate) fn declare_captured_local(&mut self, name: Option<Name>, ty: RuntimeTy) -> Local {
         let local = Local(self.locals.len());
         self.locals.push(LocalDecl {
             name,
             ty,
-            span,
+            span: None,
             scope_span: None,
             is_captured: true,
             maybe_omitted: false,
@@ -190,7 +180,7 @@ impl MirBuilder {
 
     /// Allocate a temporary (unnamed local).
     pub(crate) fn temp(&mut self, ty: RuntimeTy) -> Local {
-        self.declare_local(None, ty, None)
+        self.declare_local(None, ty)
     }
 
     /// Allocate a temporary declared `ty`, the type the program gives the
@@ -765,24 +755,18 @@ impl MirBuilder {
         };
 
         MirFunction {
-            arity: self.arity,
-            span: self.span,
-            kind: MirFunctionKind::Bytecode(MirFunctionBody {
-                blocks: self.blocks,
-                entry: BlockId(0),
-                locals: self.locals,
-                captures: self.captures,
-            }),
-            lambdas: vec![],
             synthetic,
-            scoped_type_params: Vec::new(),
-            layout,
-            signature: None,
-            origin: FunctionOrigin::default(),
-            body_meta: None,
-            trace_passthrough: false,
-            has_trace_hook: false,
-            inline_scopes: Vec::new(),
+            ..bare_function(
+                self.arity,
+                self.span,
+                MirFunctionKind::Bytecode(MirFunctionBody {
+                    blocks: self.blocks,
+                    entry: BlockId(0),
+                    locals: self.locals,
+                    captures: self.captures,
+                }),
+                layout,
+            )
         }
     }
 
@@ -814,5 +798,30 @@ impl MirBuilder {
             self.current_handling,
             self.shield_depth,
         );
+    }
+}
+
+/// A function of `kind` with nothing else on it: no children, signature,
+/// metadata or inline scopes yet.
+pub(crate) fn bare_function(
+    arity: usize,
+    span: Option<BcuSpan>,
+    kind: MirFunctionKind,
+    layout: baml_type::CallLayout,
+) -> MirFunction {
+    MirFunction {
+        arity,
+        span,
+        kind,
+        lambdas: Vec::new(),
+        synthetic: None,
+        scoped_type_params: Vec::new(),
+        layout,
+        signature: None,
+        origin: FunctionOrigin::default(),
+        body_meta: None,
+        trace_passthrough: false,
+        has_trace_hook: false,
+        inline_scopes: Vec::new(),
     }
 }

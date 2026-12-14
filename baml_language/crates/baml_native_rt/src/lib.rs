@@ -2817,12 +2817,6 @@ pub mod __glue {
             unsafe { type_optional(ctx, inner) }
         }
     }
-    unsafe impl<T: __ToRawVal> __IntoThrownRawVal for Option<T> {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
     unsafe impl<T: __AsyncToRawVal> __AsyncToRawVal for Option<T> {
         #[inline]
         unsafe fn async_to_raw(self, ctx: *mut BamlCtx, op_ptr: *mut c_void) -> RawVal {
@@ -2864,12 +2858,6 @@ pub mod __glue {
             unsafe { type_list(ctx, inner) }
         }
     }
-    unsafe impl<T: __ToRawVal> __IntoThrownRawVal for Vec<T> {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
     unsafe impl<A: __FromRawVal> __FromRawVal for (A,) {
         unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2886,12 +2874,6 @@ pub mod __glue {
         }
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_tuple(ctx, &[A::baml_type(ctx)]) }
-        }
-    }
-    unsafe impl<A: __ToRawVal> __IntoThrownRawVal for (A,) {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
         }
     }
 
@@ -2926,12 +2908,6 @@ pub mod __glue {
             unsafe { type_tuple(ctx, &[get_root_raw(ctx, st0), get_root_raw(ctx, st1)]) }
         }
     }
-    unsafe impl<A: __ToRawVal, B: __ToRawVal> __IntoThrownRawVal for (A, B) {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
     unsafe impl<M: ?Sized> __ToRawVal for Root<'_, M> {
         #[inline]
@@ -2941,11 +2917,25 @@ pub mod __glue {
             out
         }
     }
-    unsafe impl<M: ?Sized> __IntoThrownRawVal for Root<'_, M> {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
+
+    /// `__IntoThrownRawVal` for generic types whose value never throws and
+    /// converts through `__ToRawVal::to_raw`.
+    macro_rules! via_to_raw {
+        ($([$($g:tt)*] $ty:ty;)*) => {$(
+            unsafe impl<$($g)*> __IntoThrownRawVal for $ty {
+                #[inline]
+                unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+                    (unsafe { self.to_raw(ctx) }, false)
+                }
+            }
+        )*};
+    }
+    via_to_raw! {
+        [T: __ToRawVal] Option<T>;
+        [T: __ToRawVal] Vec<T>;
+        [A: __ToRawVal] (A,);
+        [A: __ToRawVal, B: __ToRawVal] (A, B);
+        [M: ?Sized] Root<'_, M>;
     }
 
     unsafe impl __ToRawVal for Type<'_> {

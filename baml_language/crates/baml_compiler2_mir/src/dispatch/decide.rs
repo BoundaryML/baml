@@ -276,7 +276,7 @@ fn resolve_interface_method<'db>(
             // only for the realizations that satisfy the bound.
             let unbounded_explicit = resolved
                 .facts
-                .generic_params()
+                .generic_params
                 .iter()
                 .filter(|(_, bounds)| !bounds.is_empty())
                 .all(|(param, _)| {

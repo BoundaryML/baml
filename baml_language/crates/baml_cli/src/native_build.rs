@@ -432,6 +432,7 @@ pub(crate) fn build_native_artifact(
         config.target_triple,
         output_kind,
         config.profile == NativeBuildProfile::Release,
+        native_link::LinkSymbols::Strip,
     )?;
 
     let size_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);

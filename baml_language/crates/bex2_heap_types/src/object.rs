@@ -67,13 +67,6 @@ impl ObjectHeader {
         }
     }
 
-    pub const fn with_flags(layout: ObjectLayout, flags: ObjectHeaderFlags) -> Self {
-        Self {
-            layout,
-            flags: AtomicObjectHeaderFlags::new(flags),
-        }
-    }
-
     pub fn flags(&self) -> ObjectHeaderFlags {
         self.flags.load(Ordering::Relaxed)
     }
@@ -221,10 +214,6 @@ impl AtomicObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.load(ordering))
     }
 
-    pub fn store(&self, flags: ObjectHeaderFlags, ordering: Ordering) {
-        self.0.store(flags.bits(), ordering);
-    }
-
     pub fn fetch_or(&self, flags: ObjectHeaderFlags, ordering: Ordering) -> ObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.fetch_or(flags.bits(), ordering))
     }
@@ -235,7 +224,6 @@ impl AtomicObjectHeaderFlags {
 }
 
 impl<'h> crate::Ref<'h, Object> {
-    #[inline]
     #[expect(unsafe_code)]
     pub const fn header(self) -> &'h ObjectHeader {
         let addr: ::core::ptr::NonNull<ObjectHeader> = self.addr().cast();
@@ -267,11 +255,6 @@ impl crate::Mut<'_, Object> {
     #[inline]
     pub const fn layout(&self) -> ObjectLayout {
         self.header().layout
-    }
-
-    #[inline]
-    pub fn flags(&self) -> ObjectHeaderFlags {
-        self.header().flags()
     }
 }
 
@@ -1196,7 +1179,6 @@ mod tests {
             type_id: TypeId::of::<AtomicUsize>,
             drop_fn: drop_counter,
             clone_fn: None,
-            visit_roots: None,
         };
 
         let drops = AtomicUsize::new(0);

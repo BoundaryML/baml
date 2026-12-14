@@ -699,29 +699,7 @@ test "smoke_test" {
 
     // Ensure every function in the fixture type-checks cleanly before lowering.
     for (label, root) in [("core", pkg_c), ("lib", pkg_b), ("app", app)] {
-        for &file in root.files(&db) {
-            for &func in file_functions(&db, file) {
-                if is_required_interface_method(&db, func) {
-                    continue;
-                }
-                let infer = baml_compiler2_hir_ty::infer::infer_body(
-                    &db,
-                    baml_compiler2_hir::body::BodyOwnerId::Function(func),
-                );
-                let errs: Vec<_> = infer
-                    .diagnostics
-                    .iter()
-                    .filter(|d| {
-                        d.severity == baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error
-                    })
-                    .collect();
-                assert!(
-                    errs.is_empty(),
-                    "[{label}] function `{}` has type errors: {errs:#?}",
-                    function_data(&db, func).name
-                );
-            }
-        }
+        assert_no_type_errors(&db, &format!("[{label}] "), root.files(&db));
     }
 
     // Verify all 3 packages at both OptLevel::Zero and OptLevel::Two.
@@ -1142,29 +1120,7 @@ function fn_{n}(a: int, b: int) -> int {{
     }
 
     // Confirm no type errors before lowering.
-    for &file in app.files(&db) {
-        for &func in file_functions(&db, file) {
-            if is_required_interface_method(&db, func) {
-                continue;
-            }
-            let infer = baml_compiler2_hir_ty::infer::infer_body(
-                &db,
-                baml_compiler2_hir::body::BodyOwnerId::Function(func),
-            );
-            let errs: Vec<_> = infer
-                .diagnostics
-                .iter()
-                .filter(|d| {
-                    d.severity == baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error
-                })
-                .collect();
-            assert!(
-                errs.is_empty(),
-                "function `{}` has type errors: {errs:#?}",
-                function_data(&db, func).name
-            );
-        }
-    }
+    assert_no_type_errors(&db, "", app.files(&db));
 
     // Verify O0 & O2 local lowering: serial == parallel (byte-identical payload digest).
     for opt in [OptLevel::Zero, OptLevel::Two] {
@@ -1473,8 +1429,11 @@ rust "std_fs" class File {
     assert_eq!(method_crate("_stat").as_deref(), Some("std_fs_extra"));
 }
 
-fn assert_no_type_errors(db: &BridgeTestDb, file: SourceFile) {
-    for &func in file_functions(db, file) {
+/// Every function of `files` type-checks; failures name the function after
+/// `label`.
+fn assert_no_type_errors(db: &BridgeTestDb, label: &str, files: &[SourceFile]) {
+    let funcs = files.iter().flat_map(|&file| file_functions(db, file));
+    for &func in funcs {
         if is_required_interface_method(db, func) {
             continue;
         }
@@ -1489,19 +1448,36 @@ fn assert_no_type_errors(db: &BridgeTestDb, file: SourceFile) {
             .collect();
         assert!(
             errs.is_empty(),
-            "function `{}` has type errors: {errs:#?}",
+            "{label}function `{}` has type errors: {errs:#?}",
             function_data(db, func).name
         );
     }
 }
 
+/// The package `/{name}` holding `/{name}/main.baml` with `src` type-checks
+/// and lowers at O0.
+fn assert_lowers_cleanly(name: &str, src: &str) {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let pkg = db.add_package(
+        format!("/{name}"),
+        SourceRootKind::Workspace,
+        Some(name),
+        vec![],
+    );
+    let file = db.add_file(pkg, format!("/{name}/main.baml"), src);
+    assert_no_type_errors(&db, "", &[file]);
+    let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
+    assert!(
+        bcu.is_ok(),
+        "expected O0 lowering to succeed, got {:?}",
+        bcu.as_ref().err()
+    );
+}
+
 #[test]
 fn nb132_for_empty_condition_lowers_cleanly() {
-    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-    let pkg = db.add_package("/nb132", SourceRootKind::Workspace, Some("nb132"), vec![]);
-    let file = db.add_file(
-        pkg,
-        "/nb132/main.baml",
+    assert_lowers_cleanly(
+        "nb132",
         r#"
 function main() -> int {
     let n = 0;
@@ -1515,22 +1491,12 @@ function main() -> int {
 }
 "#,
     );
-    assert_no_type_errors(&db, file);
-    let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
-    assert!(
-        bcu.is_ok(),
-        "expected O0 lowering to succeed, got {:?}",
-        bcu.as_ref().err()
-    );
 }
 
 #[test]
 fn nb133_interface_default_nested_field_assign_lowers_cleanly() {
-    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-    let pkg = db.add_package("/nb133", SourceRootKind::Workspace, Some("nb133"), vec![]);
-    let file = db.add_file(
-        pkg,
-        "/nb133/main.baml",
+    assert_lowers_cleanly(
+        "nb133",
         r#"
 class Var { x: int }
 interface HasOut {
@@ -1548,22 +1514,12 @@ function main() -> int {
 }
 "#,
     );
-    assert_no_type_errors(&db, file);
-    let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
-    assert!(
-        bcu.is_ok(),
-        "expected O0 lowering to succeed, got {:?}",
-        bcu.as_ref().err()
-    );
 }
 
 #[test]
 fn nb134_never_call_narrows_like_return() {
-    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-    let pkg = db.add_package("/nb134", SourceRootKind::Workspace, Some("nb134"), vec![]);
-    let file = db.add_file(
-        pkg,
-        "/nb134/main.baml",
+    assert_lowers_cleanly(
+        "nb134",
         r#"
 function pick(xs: int[][]) -> int {
     let x = xs.pop();
@@ -1576,13 +1532,6 @@ function main() -> int {
     pick([[1, 2, 3]])
 }
 "#,
-    );
-    assert_no_type_errors(&db, file);
-    let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
-    assert!(
-        bcu.is_ok(),
-        "expected O0 lowering to succeed, got {:?}",
-        bcu.as_ref().err()
     );
 }
 
@@ -1615,9 +1564,7 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
         "/app/main.baml",
         "function run(n: int) -> int throws never { lib1.helper1(n) + lib2.helper2(n) }\n",
     );
-    for f in [lib1_file, lib2_file, app_file] {
-        assert_no_type_errors(&db, f);
-    }
+    assert_no_type_errors(&db, "", &[lib1_file, lib2_file, app_file]);
 
     let o2 = lower_package(&db, app, OptLevel::Two)
         .as_ref()
@@ -1672,7 +1619,7 @@ fn o2_reports_two_packages_with_one_interface_instead_of_panicking() {
         "/app/app.baml",
         "function run() -> int { let token = mid.make(); token.value }\n",
     );
-    assert_no_type_errors(&db, app_file);
+    assert_no_type_errors(&db, "", &[app_file]);
 
     let error = lower_package(&db, app, OptLevel::Two)
         .as_ref()
@@ -1735,9 +1682,7 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
             }
         };
         let app_file = db.add_file(app, "/app/app.baml", app_src);
-        for f in [d_file, b_file, c_file, app_file] {
-            assert_no_type_errors(&db, f);
-        }
+        assert_no_type_errors(&db, "", &[d_file, b_file, c_file, app_file]);
         (db, d, d_file, b, b_file, c_file, app)
     };
 
