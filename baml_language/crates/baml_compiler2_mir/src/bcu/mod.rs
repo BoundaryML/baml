@@ -36,9 +36,7 @@ use baml_compiler2_hir_ty::{
 use baml_type::DeclName;
 pub use intern::ModuleInterner;
 pub use lookup::{BcuLookup, ResolvedFunc};
-pub use lower::{
-    func_id_for_function, func_id_for_global_init, lower_package, lower_package_local,
-};
+pub use lower::{func_id_for_function, lower_package, lower_package_local};
 pub(crate) use remap::remap_mir_body;
 pub use resolve::{BcuResolveError, BcuResolver};
 use rustc_hash::FxHashSet;

@@ -255,22 +255,40 @@ impl AttributeCarrier for EnumAttrs {
     }
 }
 
-/// A class field or enum variant as the serialized-key check sees it.
+/// A class field or enum variant as the serialized-key checks see it.
 pub(crate) struct SerializedMember<'a> {
     pub(crate) name: &'a Name,
     pub(crate) name_span: TextRange,
     pub(crate) alias: Option<&'a str>,
     pub(crate) skip: bool,
+    pub(crate) json_rename: Option<&'a str>,
+    /// Whether the member has a JSON key of its own: a field holding the
+    /// object's keys (`@json.flatten`, `@json.fallback`) has none.
+    pub(crate) has_json_key: bool,
 }
 
-/// A member's JSON key where it isn't its declared name: its `@json.rename`,
-/// else, under aliased names, its `@alias`.
-pub(crate) fn json_key<'a>(
-    rename: Option<&'a str>,
-    alias: Option<&'a str>,
-    aliased: bool,
-) -> Option<&'a str> {
-    rename.or(alias.filter(|_| aliased))
+/// Reject a class's or enum's colliding keys: the schema's, and, when any
+/// member renames its JSON key, JSON's under declared names and under
+/// aliased ones. A member's JSON key where it isn't its declared name is its
+/// `@json.rename`, else, under aliased names, its `@alias`.
+pub(crate) fn check_member_keys(
+    members: &[SerializedMember<'_>],
+    container: SerializedKeyContainer,
+    diagnostics: &mut Vec<Hir2Diagnostic>,
+) {
+    let schema = members
+        .iter()
+        .map(|m| (m.name, m.name_span, m.alias, m.skip));
+    check_serialized_keys(schema, container, diagnostics);
+    if members.iter().any(|m| m.json_rename.is_some()) {
+        for aliased in [false, true] {
+            let json = members.iter().filter(|m| m.has_json_key).map(|m| {
+                let key = m.json_rename.or(m.alias.filter(|_| aliased));
+                (m.name, m.name_span, key, aliased && m.skip)
+            });
+            check_serialized_keys(json, container, diagnostics);
+        }
+    }
 }
 
 /// Reject a class or enum whose members don't all serialize to distinct
@@ -288,23 +306,21 @@ pub(crate) fn json_key<'a>(
 /// Repeated identical names are already reported by the duplicate-definition
 /// checks, so this fires only when at least two *distinct* member names share
 /// a key. A `@skip`ped member has no key.
-pub(crate) fn check_serialized_keys<'a>(
-    members: impl Iterator<Item = SerializedMember<'a>>,
+fn check_serialized_keys<'a>(
+    members: impl Iterator<Item = (&'a Name, TextRange, Option<&'a str>, bool)>,
     container: SerializedKeyContainer,
     diagnostics: &mut Vec<Hir2Diagnostic>,
 ) {
     let mut buckets: FxHashMap<String, Vec<(Name, TextRange)>> = FxHashMap::default();
-    for member in members {
-        if member.skip {
+    for (name, name_span, alias, skip) in members {
+        if skip {
             continue;
         }
-        let key = member
-            .alias
-            .map_or_else(|| member.name.as_str().to_string(), str::to_string);
+        let key = alias.map_or_else(|| name.as_str().to_string(), str::to_string);
         buckets
             .entry(key)
             .or_default()
-            .push((member.name.clone(), member.name_span));
+            .push((name.clone(), name_span));
     }
 
     for (key, members) in buckets {

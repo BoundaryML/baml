@@ -37,18 +37,7 @@ pub struct EnumSourceMap {
     pub variant_name_spans: Vec<TextRange>,
 }
 
-/// Semantic data for one enum. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn enum_data<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> EnumData {
-    lower(db, item).0
-}
-
-/// Spans for one enum. Kept separate from [`enum_data`] so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn enum_source_map<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> EnumSourceMap {
-    lower(db, item).1
-}
+firewall_queries!("one enum": EnumLoc => enum_data -> EnumData, enum_source_map -> EnumSourceMap);
 
 fn lower<'db>(db: &'db dyn crate::Db, item: EnumLoc<'db>) -> (EnumData, EnumSourceMap) {
     let file = item.file(db);
