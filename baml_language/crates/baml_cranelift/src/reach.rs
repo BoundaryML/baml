@@ -190,6 +190,8 @@ pub(crate) struct ConcurrencyTypes {
     pub semaphore_class: Option<TypeDefId>,
     pub permit_class: Option<TypeDefId>,
     pub channel_class: Option<TypeDefId>,
+    pub recv_empty_class: Option<TypeDefId>,
+    pub recv_closed_class: Option<TypeDefId>,
 }
 
 /// BCU-identity table of all 23 well-known `baml.*` classes and `baml.ops.Ordering`
@@ -1397,6 +1399,8 @@ fn discover_concurrency_types(program: &LinkedMirProgram) -> ConcurrencyTypes {
                 (["sync"], "Semaphore") => found.semaphore_class = Some(tid),
                 (["sync"], "Permit") => found.permit_class = Some(tid),
                 (["sync"], "Channel") => found.channel_class = Some(tid),
+                (["sync"], "_RecvEmpty") => found.recv_empty_class = Some(tid),
+                (["sync"], "_RecvClosed") => found.recv_closed_class = Some(tid),
                 _ => {}
             }
         }
@@ -2775,13 +2779,19 @@ impl<'a> ReachState<'a> {
                 | InPlaceMutHeapOp::SyncExit
                 | InPlaceMutHeapOp::ChannelClose
                 | InPlaceMutHeapOp::ChannelTrySend
-                | InPlaceMutHeapOp::ChannelTryRecv
-                | InPlaceMutHeapOp::ChannelLastStatus
                 | InPlaceMutHeapOp::CleanupBegin => {}
             },
             InlineHeapOp::InPlaceMutAlloc(sub) => match sub {
                 InPlaceMutAllocHeapOp::SemaphoreAdmit => {
                     if let Some(tid) = self.concurrency_types.permit_class {
+                        self.enqueue_type(tid);
+                    }
+                }
+                InPlaceMutAllocHeapOp::ChannelTryRecv => {
+                    if let Some(tid) = self.concurrency_types.recv_empty_class {
+                        self.enqueue_type(tid);
+                    }
+                    if let Some(tid) = self.concurrency_types.recv_closed_class {
                         self.enqueue_type(tid);
                     }
                 }
@@ -2865,11 +2875,18 @@ impl<'a> ReachState<'a> {
                 SuspendHeapOp::CallHostValue => {
                     self.register_raw_bytes(sub.name().as_bytes());
                 }
+                SuspendHeapOp::ChannelRecv => {
+                    if let Some(tid) = self.concurrency_types.recv_empty_class {
+                        self.enqueue_type(tid);
+                    }
+                    if let Some(tid) = self.concurrency_types.recv_closed_class {
+                        self.enqueue_type(tid);
+                    }
+                }
                 SuspendHeapOp::SysSleep
                 | SuspendHeapOp::SyncWait
                 | SuspendHeapOp::SyncWaitPermit
                 | SuspendHeapOp::ChannelSend
-                | SuspendHeapOp::ChannelRecv
                 | SuspendHeapOp::AwaitAny
                 | SuspendHeapOp::TaskReport
                 | SuspendHeapOp::TaskStack
@@ -3204,6 +3221,14 @@ impl<'a> ReachState<'a> {
             channel_class: self
                 .concurrency_types
                 .channel_class
+                .filter(|t| self.seen_types.contains(t)),
+            recv_empty_class: self
+                .concurrency_types
+                .recv_empty_class
+                .filter(|t| self.seen_types.contains(t)),
+            recv_closed_class: self
+                .concurrency_types
+                .recv_closed_class
                 .filter(|t| self.seen_types.contains(t)),
         };
 

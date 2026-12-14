@@ -985,14 +985,25 @@ impl BexScheduler {
     }
 
     /// Records `ch` in the Minor-GC dirty-channel set whenever a Nursery object
-    /// `Value` is stored into `ch` (lock-free fast path once already dirty).
+    /// `Value` is stored into `ch` (lock-free fast path once already dirty, zero
+    /// `Arc` refcount traffic unless transitioning `0 -> 2`).
     #[inline]
-    pub fn mark_channel_dirty_if_nursery(&self, ch: &Arc<ChannelInner>, val: Value) {
+    pub fn mark_channel_dirty_if_nursery(&self, ch: &ChannelInner, val: Value) {
         if let Some(obj) = val.as_ptr()
             && self.runtime.heap.in_nursery(obj.addr().as_ptr() as usize)
             && ch.gc_nursery_dirty.swap(2, Ordering::AcqRel) == 0
         {
-            self.dirty_channels.lock().unwrap().push(Arc::downgrade(ch));
+            // SAFETY: `ChannelInner` is always owned by an `Arc<ChannelInner>`
+            // (`ChannelInner::bounded` / `unbounded`), and caller holds it live.
+            let raw: *const ChannelInner = ch;
+            let arc = unsafe {
+                Arc::increment_strong_count(raw);
+                Arc::from_raw(raw)
+            };
+            self.dirty_channels
+                .lock()
+                .unwrap()
+                .push(Arc::downgrade(&arc));
         }
     }
 
@@ -3906,10 +3917,14 @@ impl BexScheduler {
                         if let Some(h) = timer {
                             let _ = self.cancel_timer(h);
                         }
-                        t.channel_status = CHANNEL_WAIT_OK;
+                        t.park_arg = usize::from(CHANNEL_WAIT_OK);
                         // SAFETY: `task` has a valid `SwitchFrame`.
                         unsafe {
-                            t.set_switch_frame_result(if is_send { Value::NULL } else { value });
+                            t.set_switch_frame_result(if is_send {
+                                Value::int(i64::from(CHANNEL_WAIT_OK))
+                            } else {
+                                value
+                            });
                         }
                         WaitResolution::Resume
                     }
@@ -3917,9 +3932,15 @@ impl BexScheduler {
                         if let Some(h) = timer {
                             let _ = self.cancel_timer(h);
                         }
-                        t.channel_status = CHANNEL_WAIT_CLOSED;
+                        t.park_arg = usize::from(CHANNEL_WAIT_CLOSED);
                         // SAFETY: `task` has a valid `SwitchFrame`.
-                        unsafe { t.set_switch_frame_result(Value::NULL) };
+                        unsafe {
+                            t.set_switch_frame_result(if is_send {
+                                Value::int(i64::from(CHANNEL_WAIT_CLOSED))
+                            } else {
+                                Value::NULL
+                            });
+                        }
                         WaitResolution::Resume
                     }
                     WaiterPollResult::Withdrawn {
@@ -3936,12 +3957,18 @@ impl BexScheduler {
                             self.wake_task(wt, wg);
                         }
                         if cancelled {
-                            t.channel_status = CHANNEL_WAIT_OK;
+                            t.park_arg = usize::from(CHANNEL_WAIT_OK);
                             Self::set_task_cancelled_exception(worker, task);
                         } else {
-                            t.channel_status = CHANNEL_WAIT_TIMED_OUT;
+                            t.park_arg = usize::from(CHANNEL_WAIT_TIMED_OUT);
                             // SAFETY: `task` has a valid `SwitchFrame`.
-                            unsafe { t.set_switch_frame_result(Value::NULL) };
+                            unsafe {
+                                t.set_switch_frame_result(if is_send {
+                                    Value::int(i64::from(CHANNEL_WAIT_TIMED_OUT))
+                                } else {
+                                    Value::NULL
+                                });
+                            }
                         }
                         WaitResolution::Resume
                     }
@@ -5000,8 +5027,14 @@ impl BexScheduler {
 
         // Extract `Arc<ChannelInner>` immediately before any possible allocation/GC.
         let Some(channel) = (unsafe { extract_channel_from_raw(ch_raw) }) else {
-            t.channel_status = CHANNEL_WAIT_CLOSED;
-            unsafe { t.set_switch_frame_result(Value::NULL) };
+            t.park_arg = usize::from(CHANNEL_WAIT_CLOSED);
+            unsafe {
+                t.set_switch_frame_result(if is_send {
+                    Value::int(i64::from(CHANNEL_WAIT_CLOSED))
+                } else {
+                    Value::NULL
+                });
+            }
             return StepNext::ContinueSameTask;
         };
 
@@ -5009,7 +5042,7 @@ impl BexScheduler {
         // and an available item/slot still succeeds without suspending.
         if deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns {
             if is_send {
-                match channel.try_send(send_val) {
+                let st = match channel.try_send(send_val) {
                     TrySendOutcome::Sent {
                         wake,
                         stored_in_channel,
@@ -5020,16 +5053,13 @@ impl BexScheduler {
                         if let Some((wt, wg)) = wake {
                             self.wake_task(wt, wg);
                         }
-                        t.channel_status = CHANNEL_WAIT_OK;
+                        CHANNEL_WAIT_OK
                     }
-                    TrySendOutcome::Closed => {
-                        t.channel_status = CHANNEL_WAIT_CLOSED;
-                    }
-                    TrySendOutcome::Full => {
-                        t.channel_status = CHANNEL_WAIT_TIMED_OUT;
-                    }
-                }
-                unsafe { t.set_switch_frame_result(Value::NULL) };
+                    TrySendOutcome::Closed => CHANNEL_WAIT_CLOSED,
+                    TrySendOutcome::Full => CHANNEL_WAIT_TIMED_OUT,
+                };
+                t.park_arg = usize::from(st);
+                unsafe { t.set_switch_frame_result(Value::int(i64::from(st))) };
             } else {
                 match channel.try_recv() {
                     TryRecvOutcome::Received {
@@ -5043,15 +5073,15 @@ impl BexScheduler {
                         if let Some((wt, wg)) = wake {
                             self.wake_task(wt, wg);
                         }
-                        t.channel_status = CHANNEL_WAIT_OK;
+                        t.park_arg = usize::from(CHANNEL_WAIT_OK);
                         unsafe { t.set_switch_frame_result(value) };
                     }
                     TryRecvOutcome::Closed => {
-                        t.channel_status = CHANNEL_WAIT_CLOSED;
+                        t.park_arg = usize::from(CHANNEL_WAIT_CLOSED);
                         unsafe { t.set_switch_frame_result(Value::NULL) };
                     }
                     TryRecvOutcome::Empty => {
-                        t.channel_status = CHANNEL_WAIT_TIMED_OUT;
+                        t.park_arg = usize::from(CHANNEL_WAIT_TIMED_OUT);
                         unsafe { t.set_switch_frame_result(Value::NULL) };
                     }
                 }
@@ -5061,7 +5091,7 @@ impl BexScheduler {
 
         // Parking is a cancellation checkpoint.
         if !shielded && t.is_cancelled() {
-            t.channel_status = CHANNEL_WAIT_OK;
+            t.park_arg = usize::from(CHANNEL_WAIT_OK);
             Self::set_task_cancelled_exception(worker, task);
             return StepNext::ContinueSameTask;
         }
@@ -5084,14 +5114,16 @@ impl BexScheduler {
                     if let Some((wt, wg)) = wake {
                         self.wake_task(wt, wg);
                     }
-                    t.channel_status = CHANNEL_WAIT_OK;
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
+                    t.park_arg = usize::from(CHANNEL_WAIT_OK);
+                    unsafe { t.set_switch_frame_result(Value::int(i64::from(CHANNEL_WAIT_OK))) };
                     return StepNext::ContinueSameTask;
                 }
                 BeginSendResult::Closed => {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    t.channel_status = CHANNEL_WAIT_CLOSED;
-                    unsafe { t.set_switch_frame_result(Value::NULL) };
+                    t.park_arg = usize::from(CHANNEL_WAIT_CLOSED);
+                    unsafe {
+                        t.set_switch_frame_result(Value::int(i64::from(CHANNEL_WAIT_CLOSED)));
+                    }
                     return StepNext::ContinueSameTask;
                 }
                 BeginSendResult::Parked(w) => {
@@ -5113,13 +5145,13 @@ impl BexScheduler {
                     if let Some((wt, wg)) = wake {
                         self.wake_task(wt, wg);
                     }
-                    t.channel_status = CHANNEL_WAIT_OK;
+                    t.park_arg = usize::from(CHANNEL_WAIT_OK);
                     unsafe { t.set_switch_frame_result(value) };
                     return StepNext::ContinueSameTask;
                 }
                 BeginRecvResult::Closed => {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    t.channel_status = CHANNEL_WAIT_CLOSED;
+                    t.park_arg = usize::from(CHANNEL_WAIT_CLOSED);
                     unsafe { t.set_switch_frame_result(Value::NULL) };
                     return StepNext::ContinueSameTask;
                 }
@@ -5597,6 +5629,36 @@ pub unsafe extern "C" fn baml_rt_drop_native_future_handle(handle: *mut c_void) 
 // ============================================================================
 // Value Extraction Helpers (RustInstanceObject, Semaphore[], CancelToken[], BigInt)
 // ============================================================================
+
+/// Borrows `&T` directly out of a [`RustInstanceObject`] without touching
+/// `Arc` reference counts.
+///
+/// # Safety
+/// The caller must guarantee `val` stays live (no GC that could collect `val`)
+/// for the lifetime `'a` of the returned reference.
+#[inline]
+pub unsafe fn extract_rust_handle_ref<'a, T: Send + Sync + 'static>(
+    val: Value,
+    expected_vtable: &'static bex2_heap_types::RustPayloadVTable,
+) -> Option<&'a T> {
+    if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
+        return None;
+    }
+    let obj = val.as_ptr()?;
+    // SAFETY: Verified `ObjectLayout::RustInstance`.
+    let ri = unsafe { obj.cast::<RustInstanceObject>().as_ref() };
+    let payload = ri.payload();
+    let vtable = payload.vtable()?;
+    if !ptr::eq(vtable, expected_vtable) && (vtable.type_id)() != std::any::TypeId::of::<T>() {
+        return None;
+    }
+    let raw = payload.data().cast::<T>().cast_const();
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees `val` remains live for `'a`.
+    Some(unsafe { &*raw })
+}
 
 /// Extracts a cloned `Arc<T>` stored directly inside a [`RustInstanceObject`]
 /// (created via [`OSWorker::alloc_rust_arc`] or [`OSWorker::alloc_rust_handle`]),

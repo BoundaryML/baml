@@ -426,10 +426,9 @@ define_heap_ops! {
         in_place_mut       SyncExit                = sync_exit(key);
         in_place_mut       ChannelClose            = channel_close(ch);
         in_place_mut       ChannelTrySend          = channel_try_send(ch, val);
-        in_place_mut       ChannelTryRecv          = channel_try_recv(ch);
-        in_place_mut       ChannelLastStatus       = channel_last_status();
         in_place_mut_alloc SyncEnter               = sync_enter(key);
         in_place_mut_alloc SemaphoreAdmit          = semaphore_admit(sem);
+        in_place_mut_alloc ChannelTryRecv          = channel_try_recv(ch);
         fallible           SemaphoreNew            = semaphore_new(capacity);
         suspend            TaskReport              = task_report(fut);
         suspend            TaskStack               = task_stack(fut);

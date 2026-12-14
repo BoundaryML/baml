@@ -72,10 +72,7 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
             }
             InPlaceMutHeapOp::PermitRelease => (BuiltinKind::Vm, "baml.sync.Permit.release"),
             InPlaceMutHeapOp::SyncExit => (BuiltinKind::Vm, "baml.sync._exit"),
-            InPlaceMutHeapOp::ChannelClose
-            | InPlaceMutHeapOp::ChannelTrySend
-            | InPlaceMutHeapOp::ChannelTryRecv
-            | InPlaceMutHeapOp::ChannelLastStatus => return None,
+            InPlaceMutHeapOp::ChannelClose | InPlaceMutHeapOp::ChannelTrySend => return None,
             InPlaceMutHeapOp::CleanupBegin => (BuiltinKind::Vm, "baml._cleanup_begin"),
             InPlaceMutHeapOp::PreserveErrorContext => (
                 BuiltinKind::Vm,
@@ -88,6 +85,7 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
             InPlaceMutAllocHeapOp::SemaphoreAdmit => {
                 (BuiltinKind::Vm, "baml.sync.Semaphore._admit")
             }
+            InPlaceMutAllocHeapOp::ChannelTryRecv => return None,
         },
     })
 }

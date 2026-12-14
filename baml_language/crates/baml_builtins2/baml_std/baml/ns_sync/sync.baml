@@ -476,13 +476,15 @@ rust "baml_runtime" class Channel<T> {
     /// `ChannelClosed` once the channel is closed and all buffered items have
     /// been drained.
     function recv(self) -> T throws ChannelClosed {
-        let val = self._recv_raw(null);
-        if (_channel_last_status() == 2) {
-            throw ChannelClosed {
+        match (self._recv_raw(null)) {
+            _RecvClosed => throw ChannelClosed {
                 message: "channel is closed",
-            };
+            },
+            _RecvEmpty => throw ChannelClosed {
+                message: "channel is closed",
+            },
+            let val: T => val,
         }
-        val
     }
 
     /// Attempts to receive the next item without suspending.
@@ -496,19 +498,15 @@ rust "baml_runtime" class Channel<T> {
     /// - `ChannelEmpty` if the channel is open and no item is immediately
     ///   available.
     function try_recv(self) -> T throws ChannelEmpty | ChannelClosed {
-        let val = self._try_recv_raw();
-        let st = _channel_last_status();
-        if (st == 2) {
-            throw ChannelClosed {
+        match (self._try_recv_raw()) {
+            _RecvClosed => throw ChannelClosed {
                 message: "channel is closed",
-            };
-        }
-        if (st == 1) {
-            throw ChannelEmpty {
+            },
+            _RecvEmpty => throw ChannelEmpty {
                 message: "channel is empty",
-            };
+            },
+            let val: T => val,
         }
-        val
     }
 
     /// Receives the next item from the channel, waiting at most `timeout`.
@@ -525,21 +523,17 @@ rust "baml_runtime" class Channel<T> {
     function recv_timeout(self, timeout: root.time.Duration) -> T
         throws root.errors.Timeout | ChannelClosed
     {
-        let val = self._recv_raw(timeout.to_nanoseconds());
-        let st = _channel_last_status();
-        if (st == 2) {
-            throw ChannelClosed {
+        match (self._recv_raw(timeout.to_nanoseconds())) {
+            _RecvClosed => throw ChannelClosed {
                 message: "channel is closed",
-            };
-        }
-        if (st == 1) {
-            throw root.errors.Timeout {
+            },
+            _RecvEmpty => throw root.errors.Timeout {
                 message: "channel recv timed out",
                 duration: timeout,
                 timeout_type: "channel_recv",
-            };
+            },
+            let val: T => val,
         }
-        val
     }
 
     /// Closes the channel (idempotent).
@@ -616,9 +610,9 @@ rust "baml_runtime" class Channel<T> {
         `
     }
 
-    /// (internal) Non-suspending recv storing status in task `channel_status`.
+    /// (internal) Non-suspending recv returning `T`, `_RecvEmpty`, or `_RecvClosed`.
     //baml:trust_me_bro
-    function _try_recv_raw(self) -> T throws never {
+    function _try_recv_raw(self) -> T | _RecvEmpty | _RecvClosed throws never {
         `
             bb0: {
                 _0 = heap.channel_try_recv(copy _1);
@@ -641,10 +635,10 @@ rust "baml_runtime" class Channel<T> {
         `
     }
 
-    /// (internal) Suspending recv storing status in task `channel_status`.
+    /// (internal) Suspending recv returning `T`, `_RecvEmpty` (timed out), or `_RecvClosed`.
     //baml:effects Suspend
     //baml:trust_me_bro(suspend)
-    function _recv_raw(self, timeout_ns: bigint?) -> T throws never {
+    function _recv_raw(self, timeout_ns: bigint?) -> T | _RecvEmpty | _RecvClosed throws never {
         `
             bb0: {
                 _0 = do_not_use_heap_call channel_recv(copy _1, copy _2) -> [bb1];
@@ -669,8 +663,10 @@ rust "baml_runtime" class Channel<T> {
         type Error = never;
 
         function next(self) -> T | root.iter.Done throws never {
-            self.recv() catch (_) {
-                ChannelClosed => root.iter.Done {},
+            match (self._recv_raw(null)) {
+                _RecvClosed => root.iter.Done {},
+                _RecvEmpty => root.iter.Done {},
+                let val: T => val,
             }
         }
     }
@@ -689,13 +685,8 @@ function _channel_new<T>(capacity: int) -> Channel<T> throws never {
     `
 }
 
-/// (internal) Reads and clears the last channel receive status on this task.
-//baml:trust_me_bro
-function _channel_last_status() -> int throws never {
-    `
-        bb0: {
-            _0 = heap.channel_last_status();
-            return;
-        }
-    `
-}
+/// (internal) Sentinel returned by raw channel receive ops when open and empty / timed out.
+class _RecvEmpty {}
+
+/// (internal) Sentinel returned by raw channel receive ops when closed and drained.
+class _RecvClosed {}

@@ -93,7 +93,8 @@ pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
 pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
 pub const PARK_OP_CHANNEL_WAIT: u32 = 15;
 
-/// Return statuses written into `BexTask::channel_status` by channel ops.
+/// Return statuses written into `BexTask::park_arg` for recv waits (and returned
+/// directly as `Value::int(status)` for send waits).
 pub const CHANNEL_WAIT_OK: u8 = 0;
 pub const CHANNEL_WAIT_TIMED_OUT: u8 = 1;
 pub const CHANNEL_WAIT_CLOSED: u8 = 2;
@@ -1135,9 +1136,6 @@ pub struct BexTask {
     pub slab_index: u32,
     /// Lazily assigned unique monotonic `baml.spawn.TaskId` (`0` = unassigned, reset on slab reuse).
     pub task_id: AtomicU64,
-    /// Dedicated status byte (`CHANNEL_WAIT_*`) for the last channel op on this task
-    /// (unaffected by preemption/migration/other park ops).
-    pub channel_status: u8,
     /// Set to `true` when an external BEP-092 async waker wakes this task.
     pub io_notified: AtomicBool,
     /// `true` once `enter_task` has run at least once (for cancel-before-start semantics).
@@ -1270,7 +1268,6 @@ impl BexTask {
             state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
             slab_index,
             task_id: AtomicU64::new(0),
-            channel_status: 0,
             io_notified: AtomicBool::new(false),
             has_started: false,
             has_switch_frame: false,
@@ -1441,7 +1438,6 @@ impl BexTask {
         self.boot_type_arg_count = 0;
         self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
         self.task_id.store(0, Ordering::Relaxed);
-        self.channel_status = 0;
         self.io_notified.store(false, Ordering::Relaxed);
         self.has_started = false;
         self.has_switch_frame = false;
@@ -1586,7 +1582,6 @@ impl BexTaskSlab {
         unsafe {
             (*task_ptr).next_free = ptr::null_mut();
             (*task_ptr).task_id.store(0, Ordering::Relaxed);
-            (*task_ptr).channel_status = 0;
             let (_, prev_gen) = (*task_ptr).state_and_gen(Ordering::Relaxed);
             let next_gen = prev_gen.wrapping_add(1).max(1);
             (*task_ptr).cancel.activate(next_gen);
