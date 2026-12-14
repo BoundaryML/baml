@@ -680,15 +680,6 @@ impl EffectTags {
     pub const IO: Self = Self(
         ((1 << EffectTag::ALL.len()) - 1) & !EffectTag::Suspend.bit() & !EffectTag::RustIo.bit(),
     );
-    /// Inputs that can differ between two runs of the same source.
-    pub const NONDETERMINISTIC: Self = Self(
-        EffectTag::Env.bit()
-            | EffectTag::Clock.bit()
-            | EffectTag::Random.bit()
-            | EffectTag::Net.bit()
-            | EffectTag::Process.bit(),
-    );
-
     #[must_use]
     pub const fn with(self, tag: EffectTag) -> Self {
         Self(self.0 | tag.bit())
@@ -701,10 +692,6 @@ impl EffectTags {
     #[must_use]
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
-    }
-
-    pub const fn intersects(self, other: Self) -> bool {
-        self.0 & other.0 != 0
     }
 
     pub const fn is_empty(self) -> bool {

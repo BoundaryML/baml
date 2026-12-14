@@ -31,6 +31,7 @@ baml_mir_linker = { workspace = true }
 baml_parser = { workspace = true }
 baml_query_btel = { workspace = true }
 baml_release = { workspace = true }
+baml_rust_workspace = { workspace = true }
 baml_sdkgen_types = { workspace = true }
 baml_test_impact = { workspace = true }
 baml_version = { workspace = true }

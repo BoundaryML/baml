@@ -30,12 +30,7 @@ pub struct Facts<'db> {
 
 impl<'db> Facts<'db> {
     pub fn new(db: &'db dyn baml_compiler2_hir::Db) -> Facts<'db> {
-        Facts {
-            db,
-            bounds: rustc_hash::FxHashMap::default(),
-            alias_defs: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
-            enum_variants: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
-        }
+        Facts::with_bounds(db, rustc_hash::FxHashMap::default())
     }
 
     pub fn with_bounds(
@@ -50,9 +45,22 @@ impl<'db> Facts<'db> {
         }
     }
 
+    /// `ty` with a top-level alias chain followed to its target, at most
+    /// `fuel` steps (a cyclic or unknown alias stays as written).
+    pub(crate) fn unfold_alias(&self, mut ty: Ty, fuel: usize) -> Ty {
+        for _ in 0..fuel {
+            let Ty::TypeAlias(name) = &ty else { break };
+            match self.alias_def(name) {
+                Some(target) => ty = target,
+                None => break,
+            }
+        }
+        ty
+    }
+
     /// Bound one more rigid parameter: a body's `let type T extends I = …`
     /// binding, which enters the env where its statement runs.
-    pub(crate) fn add_bounds(&mut self, param: ParamTy, bounds: Vec<Interface>) {
+    pub fn add_bounds(&mut self, param: ParamTy, bounds: Vec<Interface>) {
         self.bounds.insert(param, bounds);
     }
 
