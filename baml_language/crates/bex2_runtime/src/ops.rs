@@ -8875,10 +8875,21 @@ pub(crate) unsafe fn dispatch_binary_op_fast(
     DispatchBinaryFast::Done(Value::NULL)
 }
 
+/// The most frame type arguments a [`baml_rt_eval_type_template`] result is cached for.
+const CACHED_TYPE_ARGS: usize = 8;
+/// The most results a worker caches; past it the cache starts over.
+const TYPE_TEMPLATE_CACHE_LIMIT: usize = 4096;
+
 /// Evaluates a compound parametric `TyTemplate<TypeHead>` (containing `TypeArgRef`
 /// or `AssociatedTypeProjection`) at `ty_idx` against the caller frame's
-/// `type_args[0..ntypeargs]` using `baml_type::TyTemplate::substitute`, allocating
-/// the resulting [`TypeObject`] on the GC heap and writing it to `*out`.
+/// `type_args[0..ntypeargs]` using `baml_type::TyTemplate::substitute`, interning
+/// the resulting [`TypeObject`] and writing it to `*out`.
+///
+/// The result depends only on the program's template and the types the
+/// arguments are, and interning gives one `TypeObject` per type, so the worker
+/// caches it by the program, the template's index and the arguments' addresses
+/// (see `WorkerRuntimeHeader::type_template_cache`) and returns the same
+/// object again.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_eval_type_template(
     worker: *mut OSWorker,
@@ -8888,6 +8899,23 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
+    let mut key = [0usize; 2 + CACHED_TYPE_ARGS];
+    key[0] = w.runtime().static_program() as usize;
+    key[1] = ty_idx;
+    let cacheable = ntypeargs <= CACHED_TYPE_ARGS
+        && (ntypeargs == 0 || !type_args_ptr.is_null())
+        && (0..ntypeargs).all(|i| {
+            let arg = crate::reflect::type_val_to_ptr(unsafe { *type_args_ptr.add(i) });
+            arg.map(|ptr| key[2 + i] = ptr.addr().as_ptr() as usize)
+                .is_some()
+        });
+    let key = &key[..2 + ntypeargs];
+    if cacheable && let Some(&ty) = w.ext.type_template_cache.get(key) {
+        if !out.is_null() {
+            unsafe { *out = type_obj_val(ty) };
+        }
+        return;
+    }
     let mut bound = Vec::with_capacity(ntypeargs);
     if !type_args_ptr.is_null() {
         for i in 0..ntypeargs {
@@ -8906,8 +8934,15 @@ pub unsafe extern "C" fn baml_rt_eval_type_template(
                 .map(|p| unsafe { p.as_ref().ty.clone() })
         })
         .unwrap_or(RealizedTy::Unknown);
-    let val = crate::reflect::alloc_type_val(w, realized);
+    let ty = w.alloc_type(None, realized);
+    if cacheable {
+        let cache = &mut w.ext.type_template_cache;
+        if cache.len() >= TYPE_TEMPLATE_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(key.into(), ty);
+    }
     if !out.is_null() {
-        unsafe { *out = val };
+        unsafe { *out = type_obj_val(ty) };
     }
 }
