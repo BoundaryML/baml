@@ -1026,7 +1026,7 @@ fn runtime_to_template(
 /// Explicitly ignores `Place::Field` because class field declarations carry
 /// unsubstituted class `TypeVar`s that do not live in the enclosing function's
 /// `type_param_names`. Shared by reachability and lowering
-/// (`eval_dest_list_elem_type_val`) so both always agree.
+/// (`FuncLowerer::dest_list_elem_template`) so both always agree.
 pub(crate) fn dest_list_elem_template(
     body: &MirFunctionBody,
     destination: &Place,

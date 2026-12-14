@@ -14,9 +14,9 @@ pub use bex2_heap::{
     checked_align_up_16,
 };
 use bex2_heap_types::{
-    ArrayObject, BoundMethodObject, BytesObject, CellObject, ClosureObject, EnumVariantObject,
-    FutureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, ObjectHeader,
-    RawFunctionObject, RustInstanceObject, TupleObject, TupleSlot, Value,
+    ArrayObject, ArrayStorageObject, BoundMethodObject, BytesObject, CellObject, ClosureObject,
+    EnumVariantObject, FutureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject,
+    ObjectHeader, RawFunctionObject, RustInstanceObject, TupleObject, TupleSlot, Value,
 };
 
 /// Byte size of a uniform [`Value`] slot.
@@ -74,12 +74,19 @@ const _: () = assert!(ENUM_VARIANT_INDEX_OFFSET == 4);
 // ArrayObject & ArrayStorageObject
 // ============================================================================
 
+pub const ARRAY_TY_OFFSET: usize = offset_of!(ArrayObject, ty);
 pub const ARRAY_LEN_OFFSET: usize = offset_of!(ArrayObject, len);
 pub const ARRAY_PTR_OFFSET: usize = offset_of!(ArrayObject, ptr);
+pub const ARRAY_SIZE: usize = size_of::<ArrayObject>();
 
+const _: () = assert!(ARRAY_TY_OFFSET == 8);
 const _: () = assert!(ARRAY_LEN_OFFSET == 16);
 const _: () = assert!(ARRAY_PTR_OFFSET == 24);
+const _: () = assert!(ARRAY_SIZE == 32);
 
+pub const ARRAY_STORAGE_CAPACITY_OFFSET: usize = offset_of!(ArrayStorageObject, capacity);
+
+const _: () = assert!(ARRAY_STORAGE_CAPACITY_OFFSET == 8);
 const _: () = assert!(ARRAY_STORAGE_DATA_OFFSET == 16);
 
 // ============================================================================
