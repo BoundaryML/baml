@@ -426,11 +426,13 @@ namespace baml.url:
   class Ipv4 { methods: [] }
   class Ipv6 { methods: [address] }
   class Origin { methods: [is_tuple, is_opaque, scheme, host, host_str, port, _to_string, _eq, _hash_key] }
-  class Url { methods: [join, to_file_path, scheme, username, password, host, host_str, domain, port, port_or_known_default, origin, path, path_segments, query, query_pairs, query_param, fragment, cannot_be_a_base, as_str, with_scheme, with_username, with_password, with_host, with_port, with_path, with_query, with_query_pairs, append_query_pair, with_fragment, _eq, _cmp] }
+  class Url { methods: [join, to_file_path, scheme, username, password, host, host_str, domain, port, port_or_known_default, origin, path, path_segments, query, query_pairs, query_param, fragment, cannot_be_a_base, as_str, with_scheme, with_username, with_password, with_host, with_port, with_path, with_query, with_query_pairs, append_query_pair, with_fragment] }
+  function _cmp_ints
   function _format_ipv6
-  function _is_valid
+  function _hash_ints
+  function _host_to_str
   function _parse
-  function _try_parse
+  function _parse_for_decode
   function form_urldecode
   function form_urlencode
   function from_file_path
@@ -445,7 +447,6 @@ namespace baml.ws:
   class CloseEvent { methods: [] }
   class WebSocket { methods: [send, next, close] }
   function _connect
-  function _render_url_single
   function connect
 namespace baml.yaml:
   class ParseError { methods: [] }

@@ -40,44 +40,6 @@ pub extern "C" fn __baml_rust_F_4_baml_1_3_url_7__uparse(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_3_url_12__utry_uparse(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let mut gc = __glue::enter_gc(ctx);
-            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
-            let val_1 = __glue::root_opt(&mut gc, __glue::arg(argv, 1usize));
-            let res =
-                <crate::Natives as crate::bindings::url::Rust>::_try_parse(&mut gc, val_0, val_1);
-            __glue::finish_gc_sync(ctx, out, res);
-            drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_4_baml_1_3_url_11__uis_uvalid(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let mut gc = __glue::enter_gc(ctx);
-            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
-            let val_1 = __glue::root_opt(&mut gc, __glue::arg(argv, 1usize));
-            let res =
-                <crate::Natives as crate::bindings::url::Rust>::_is_valid(&mut gc, val_0, val_1);
-            __glue::finish_gc_sync(ctx, out, res);
-            drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_3_url_11_parse_uhost(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
@@ -271,25 +233,6 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_9_is_utuple(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_10_is_uopaque(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let this_arc: ::std::sync::Arc<crate::url::Origin> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let res = {
-                let _native = __glue::NativeGuard::enter(ctx);
-                <crate::url::Origin as crate::bindings::url::Origin::Rust>::is_opaque(&*this_arc)
-            };
-            __glue::write_owned(ctx, out, res);
-        });
-    }
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_6_scheme(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
@@ -325,25 +268,6 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_4_host(
             );
             __glue::finish_gc_sync(ctx, out, res);
             drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_9_host_ustr(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let this_arc: ::std::sync::Arc<crate::url::Origin> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let res = {
-                let _native = __glue::NativeGuard::enter(ctx);
-                <crate::url::Origin as crate::bindings::url::Origin::Rust>::host_str(&*this_arc)
-            };
-            __glue::write_owned(ctx, out, res);
         });
     }
 }
@@ -422,27 +346,6 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_6_Origin_11__uhash_ukey(
                 <crate::url::Origin as crate::bindings::url::Origin::Rust>::_hash_key(&*this_arc)
             };
             __glue::write_owned(ctx, out, res);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_4_join(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let mut gc = __glue::enter_gc(ctx);
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
-            let res = <crate::url::Url as crate::bindings::url::Url::Rust>::join(
-                &*this_arc, &mut gc, val_0,
-            );
-            __glue::finish_gc_sync(ctx, out, res);
-            drop(gc);
         });
     }
 }
@@ -539,44 +442,6 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_4_host(
                 <crate::url::Url as crate::bindings::url::Url::Rust>::host(&*this_arc, &mut gc);
             __glue::finish_gc_sync(ctx, out, res);
             drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_9_host_ustr(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let res = {
-                let _native = __glue::NativeGuard::enter(ctx);
-                <crate::url::Url as crate::bindings::url::Url::Rust>::host_str(&*this_arc)
-            };
-            __glue::write_owned(ctx, out, res);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_6_domain(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let res = {
-                let _native = __glue::NativeGuard::enter(ctx);
-                <crate::url::Url as crate::bindings::url::Url::Rust>::domain(&*this_arc)
-            };
-            __glue::write_owned(ctx, out, res);
         });
     }
 }
@@ -691,48 +556,6 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_5_query(
             let res = {
                 let _native = __glue::NativeGuard::enter(ctx);
                 <crate::url::Url as crate::bindings::url::Url::Rust>::query(&*this_arc)
-            };
-            __glue::write_owned(ctx, out, res);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_12_query_upairs(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let res = {
-                let _native = __glue::NativeGuard::enter(ctx);
-                <crate::url::Url as crate::bindings::url::Url::Rust>::query_pairs(&*this_arc)
-            };
-            __glue::write_owned(ctx, out, res);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_12_query_uparam(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let val_0: ::baml_native_rt::SmallStr =
-                __glue::snapshot_small_str(__glue::arg(argv, 1usize));
-            let res = {
-                let _native = __glue::NativeGuard::enter(ctx);
-                <crate::url::Url as crate::bindings::url::Url::Rust>::query_param(
-                    &*this_arc, &*val_0,
-                )
             };
             __glue::write_owned(ctx, out, res);
         });
@@ -943,49 +766,6 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_11_with_uquery(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_18_with_uquery_upairs(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let mut gc = __glue::enter_gc(ctx);
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
-            let res = <crate::url::Url as crate::bindings::url::Url::Rust>::with_query_pairs(
-                &*this_arc, &mut gc, val_0,
-            );
-            __glue::finish_gc_sync(ctx, out, res);
-            drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_19_append_uquery_upair(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let mut gc = __glue::enter_gc(ctx);
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
-            let val_1 = __glue::root(&mut gc, __glue::arg(argv, 2usize));
-            let res = <crate::url::Url as crate::bindings::url::Url::Rust>::append_query_pair(
-                &*this_arc, &mut gc, val_0, val_1,
-            );
-            __glue::finish_gc_sync(ctx, out, res);
-            drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_14_with_ufragment(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
@@ -999,48 +779,6 @@ pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_14_with_ufragment(
                 __glue::share_rust_class(__glue::arg(argv, 0usize));
             let val_0 = __glue::root_opt(&mut gc, __glue::arg(argv, 1usize));
             let res = <crate::url::Url as crate::bindings::url::Url::Rust>::with_fragment(
-                &*this_arc, &mut gc, val_0,
-            );
-            __glue::finish_gc_sync(ctx, out, res);
-            drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_4__ueq(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let mut gc = __glue::enter_gc(ctx);
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
-            let res = <crate::url::Url as crate::bindings::url::Url::Rust>::_eq(
-                &*this_arc, &mut gc, val_0,
-            );
-            __glue::finish_gc_sync(ctx, out, res);
-            drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_1_3_url_3_Url_5__ucmp(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let mut gc = __glue::enter_gc(ctx);
-            let this_arc: ::std::sync::Arc<crate::url::Url> =
-                __glue::share_rust_class(__glue::arg(argv, 0usize));
-            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
-            let res = <crate::url::Url as crate::bindings::url::Url::Rust>::_cmp(
                 &*this_arc, &mut gc, val_0,
             );
             __glue::finish_gc_sync(ctx, out, res);

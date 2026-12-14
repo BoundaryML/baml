@@ -169,25 +169,6 @@ pub mod url {
                 crate::bindings::__rt::Root<'s, crate::bindings::url::Error::Instance>,
             >,
         >;
-        fn _try_parse<'s>(
-            gc: &mut crate::bindings::__rt::Gc<'s>,
-            input: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-            base: ::core::option::Option<
-                crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
-            >,
-        ) -> ::core::result::Result<
-            ::core::option::Option<
-                crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
-            >,
-            crate::bindings::Panic<'s>,
-        >;
-        fn _is_valid<'s>(
-            gc: &mut crate::bindings::__rt::Gc<'s>,
-            input: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-            base: ::core::option::Option<
-                crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
-            >,
-        ) -> ::core::result::Result<bool, crate::bindings::Panic<'s>>;
         fn parse_host<'s>(
             gc: &mut crate::bindings::__rt::Gc<'s>,
             input: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
@@ -234,7 +215,6 @@ pub mod url {
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
             fn is_tuple(&self) -> bool;
-            fn is_opaque(&self) -> bool;
             fn scheme(&self) -> ::core::option::Option<::std::string::String>;
             fn host<'s>(
                 &self,
@@ -243,7 +223,6 @@ pub mod url {
                 ::core::option::Option<crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>>,
                 crate::bindings::Panic<'s>,
             >;
-            fn host_str(&self) -> ::core::option::Option<::std::string::String>;
             fn port(&self) -> ::core::option::Option<i64>;
             fn _to_string(&self) -> ::std::string::String;
             fn _eq<'s>(
@@ -259,17 +238,6 @@ pub mod url {
         pub trait Rust:
             ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static
         {
-            fn join<'s>(
-                &self,
-                gc: &mut crate::bindings::__rt::Gc<'s>,
-                input: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-            ) -> ::core::result::Result<
-                crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
-                crate::bindings::GcThrow<
-                    's,
-                    crate::bindings::__rt::Root<'s, crate::bindings::url::Error::Instance>,
-                >,
-            >;
             fn to_file_path<'s>(
                 &self,
                 gc: &mut crate::bindings::__rt::Gc<'s>,
@@ -290,8 +258,6 @@ pub mod url {
                 ::core::option::Option<crate::bindings::__rt::Root<'s, crate::bindings::__rt::Any>>,
                 crate::bindings::Panic<'s>,
             >;
-            fn host_str(&self) -> ::core::option::Option<::std::string::String>;
-            fn domain(&self) -> ::core::option::Option<::std::string::String>;
             fn port(&self) -> ::core::option::Option<i64>;
             fn port_or_known_default(&self) -> ::core::option::Option<i64>;
             fn origin<'s>(
@@ -306,10 +272,6 @@ pub mod url {
                 &self,
             ) -> ::core::option::Option<::std::vec::Vec<::std::string::String>>;
             fn query(&self) -> ::core::option::Option<::std::string::String>;
-            fn query_pairs(
-                &self,
-            ) -> ::std::vec::Vec<(::std::string::String, ::std::string::String)>;
-            fn query_param(&self, name: &str) -> ::core::option::Option<::std::string::String>;
             fn fragment(&self) -> ::core::option::Option<::std::string::String>;
             fn cannot_be_a_base(&self) -> bool;
             fn as_str(&self) -> ::std::string::String;
@@ -393,29 +355,6 @@ pub mod url {
                 crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
                 crate::bindings::Panic<'s>,
             >;
-            fn with_query_pairs<'s>(
-                &self,
-                gc: &mut crate::bindings::__rt::Gc<'s>,
-                pairs: crate::bindings::__rt::Root<
-                    's,
-                    crate::bindings::__rt::Array<(
-                        crate::bindings::__rt::Str,
-                        crate::bindings::__rt::Str,
-                    )>,
-                >,
-            ) -> ::core::result::Result<
-                crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
-                crate::bindings::Panic<'s>,
-            >;
-            fn append_query_pair<'s>(
-                &self,
-                gc: &mut crate::bindings::__rt::Gc<'s>,
-                key: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-                value: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-            ) -> ::core::result::Result<
-                crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
-                crate::bindings::Panic<'s>,
-            >;
             fn with_fragment<'s>(
                 &self,
                 gc: &mut crate::bindings::__rt::Gc<'s>,
@@ -426,16 +365,6 @@ pub mod url {
                 crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
                 crate::bindings::Panic<'s>,
             >;
-            fn _eq<'s>(
-                &self,
-                gc: &mut crate::bindings::__rt::Gc<'s>,
-                other: crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
-            ) -> ::core::result::Result<bool, crate::bindings::Panic<'s>>;
-            fn _cmp<'s>(
-                &self,
-                gc: &mut crate::bindings::__rt::Gc<'s>,
-                other: crate::bindings::__rt::Root<'s, crate::bindings::url::Url::Instance>,
-            ) -> ::core::result::Result<crate::bindings::ops::Ordering, crate::bindings::Panic<'s>>;
         }
     }
 }

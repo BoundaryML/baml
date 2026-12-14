@@ -59,17 +59,17 @@ use crate::{
         compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
         finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value,
         format_value_depth, format_value_fast, hash_structural_depth_fast, hash_structural_fast,
-        hash_value_depth_fast, hash_value_fast, is_default_hasher, lock_container_rooted,
-        lookup_class_hook, map_capacity_locked, map_collect_locked_candidates,
-        map_collect_seqlock_candidates_rooted, map_finish_get_or_insert_locked,
-        map_finish_remove_locked, map_finish_set_locked, map_get_fast, map_get_or_insert_fast,
-        map_get_or_null_fast, map_has_fast, map_init_empty_locked, map_lookup_seqlock_fast,
-        map_probe_locked, map_rehash_locked, map_remove_fast, map_set, map_set_fast,
-        new_default_hasher_via_class, ordering_from_baml_value, ordering_to_baml_value,
-        push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_interface_method,
-        resolve_virtual_trampoline, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
-        splitmix64, unlock_container, unwrap_cells, value_eq_depth_fast, value_eq_fast,
-        write_default_hasher_via_class,
+        hash_value_depth_fast, hash_value_fast, instance_class_ref, is_default_hasher,
+        lock_container_rooted, lookup_class_hook, map_capacity_locked,
+        map_collect_locked_candidates, map_collect_seqlock_candidates_rooted,
+        map_finish_get_or_insert_locked, map_finish_remove_locked, map_finish_set_locked,
+        map_get_fast, map_get_or_insert_fast, map_get_or_null_fast, map_has_fast,
+        map_init_empty_locked, map_lookup_seqlock_fast, map_probe_locked, map_rehash_locked,
+        map_remove_fast, map_set, map_set_fast, new_default_hasher_via_class,
+        ordering_from_baml_value, ordering_to_baml_value, push_framed_hash_bytes, read_inst_slot,
+        read_str, resolve_custom_interface_method, resolve_virtual_trampoline,
+        snapshot_array_len_and_storage, snapshot_map_entries_rooted, splitmix64, unlock_container,
+        unwrap_cells, value_eq_depth_fast, value_eq_fast, write_default_hasher_via_class,
     },
 };
 
@@ -960,12 +960,7 @@ impl FormatDriver {
                         }
                     }
                     Some(ObjectLayout::RustInstance) => {
-                        let inst = unsafe {
-                            ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
-                                value_as_raw_ptr(val).cast(),
-                            ))
-                        };
-                        let cls_ref = unsafe { inst.as_ref().class().as_ref() };
+                        let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
                         self.active.push(r_val);
                         if !skip_hook
                             && let Some(to_str_fn) =
@@ -3975,11 +3970,7 @@ impl JsonEncodeDriver {
                 });
             }
             Some(ObjectLayout::RustInstance) => {
-                let raw = value_as_raw_ptr(val);
-                let inst = unsafe {
-                    ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-                };
-                let cls_ref = unsafe { inst.as_ref().class().as_ref() };
+                let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
                 if !task.opts.skip_top_custom_hook
                     && let Some(to_json_fn) = lookup_class_hook(w, cls_ref, HookKind::ToJson)
                 {
@@ -4495,26 +4486,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     let val = w.get_root(r_val);
     w.pop_roots_to(mark);
     // Single-step tail call when top-level `val` has `$hook.to_string`!
-    let top_cls_ref = match unsafe { value_layout(val) } {
-        Some(ObjectLayout::Instance) => {
-            let inst = unsafe {
-                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(val).cast(),
-                ))
-            };
-            Some(unsafe { inst.as_ref().class().as_ref() })
-        }
-        Some(ObjectLayout::RustInstance) => {
-            let inst = unsafe {
-                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
-                    value_as_raw_ptr(val).cast(),
-                ))
-            };
-            Some(unsafe { inst.as_ref().class().as_ref() })
-        }
-        _ => None,
-    };
-    if let Some(cls_ref) = top_cls_ref
+    if let Some(cls_ref) = unsafe { instance_class_ref(val) }
         && let Some(to_str_fn) = lookup_class_hook(w, cls_ref, HookKind::ToString)
     {
         return step.write_tail_call(

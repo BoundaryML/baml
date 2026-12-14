@@ -1430,62 +1430,18 @@ test "unreachable test using unimplemented builtin" {
 fn test_native_baml_url_suite_and_tree_shaking() {
     let built = ensure_native_built();
 
-    // 1. Run a real `baml test --native` suite exercising `baml.url` end-to-end.
+    // 1. Smoke-test `baml test --native` with `baml.url` end-to-end (full API matrix lives in `cranelift_e2e.rs`).
     let project = tempfile::tempdir().unwrap();
     common::write_project(
         project.path(),
         r#"
-test "url_parse_and_join" {
-    let base = baml.url.parse("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
-    assert.equal(base.to_string(), "https://example.com/docs/v1/guide.html");
-    let api = base.join("../v2/items")
-        .append_query_pair("tag", "a&b")
-        .append_query_pair("limit", "25");
-    assert.equal(api.as_str(), "https://example.com/docs/v2/items?tag=a%26b&limit=25");
-    assert.equal(base.origin() == api.origin(), true);
-}
-
-test "url_idna_ipv4_ipv6_and_origins" {
-    let idn = baml.url.parse("https://MÜNCHEN.de");
-    assert.equal(idn.domain(), "xn--mnchen-3ya.de");
-    let v4 = baml.url.parse("http://127.1/");
-    assert.equal(v4.host_str(), "127.0.0.1");
-    let v6 = baml.url.parse("http://[2001:0db8:0000:0000::1]/");
-    assert.equal(v6.host_str(), "[2001:db8::1]");
-    let f1 = baml.url.parse("file:///tmp/a").origin();
-    let f2 = baml.url.parse("file:///tmp/a").origin();
-    assert.equal(f1.is_opaque(), true);
-    assert.equal(f1.to_string(), "null");
-    assert.equal(f1 == f1, true);
-    assert.equal(f1 == f2, false);
-}
-
-test "url_setters_map_sort_json_and_codecs" {
-    let u = baml.url.parse("https://b.example.com/old?k=1#frag");
-    let u2 = u.with_host("a.example.com").with_path("/new").with_query_pairs([]).with_fragment(null);
-    assert.equal(u.as_str(), "https://b.example.com/old?k=1#frag");
-    assert.equal(u2.as_str(), "https://a.example.com/new");
-    assert.equal(u2.query(), null);
-
-    let m: map<baml.url.Url, string> = {};
-    m[u2] = "hit";
-    assert.equal(m.get(baml.url.parse("HTTPS://A.EXAMPLE.COM:443/new")), "hit");
-
-    let list: baml.url.Url[] = [u, u2];
-    list.sort();
-    assert.equal(list[0], u2);
-    assert.equal(list[1], u);
-
-    let encoded = baml.json.stringify(u2);
-    assert.equal(encoded, "\"https://a.example.com/new\"");
-    let decoded = baml.json.decode<baml.url.Url>(encoded);
-    assert.equal(decoded, u2);
-
-    let req = baml.http.Request.from_url(u2);
-    assert.equal(req.url, "https://a.example.com/new");
-
-    assert.equal(baml.url.form_urlencode([("a", "1 2")]), "a=1+2");
-    assert.equal(baml.url.form_urldecode("a=1+2"), [("a", "1 2")]);
+test "url_smoke" {
+    let api = baml.url.parse("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html")
+        .join("../v2/items")
+        .append_query_pair("tag", "a&b");
+    assert.equal(api.as_str(), "https://example.com/docs/v2/items?tag=a%26b");
+    assert.equal(baml.json.decode<baml.url.Url>(baml.json.stringify(api)), api);
+    assert.equal(baml.http.Request.from_url(api).url, api.as_str());
 }
 "#,
     );
@@ -1509,15 +1465,7 @@ test "url_setters_map_sort_json_and_codecs" {
         String::from_utf8_lossy(&test_out.stderr),
     );
     let stdout = String::from_utf8_lossy(&test_out.stdout);
-    assert!(stdout.contains("PASS root::url_parse_and_join"), "{stdout}");
-    assert!(
-        stdout.contains("PASS root::url_idna_ipv4_ipv6_and_origins"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("PASS root::url_setters_map_sort_json_and_codecs"),
-        "{stdout}"
-    );
+    assert!(stdout.contains("PASS root::url_smoke"), "{stdout}");
 
     // 2. Verify a plain-string `baml.http.Request.from_url` packed binary does NOT link `std_url`.
     let plain_proj = tempfile::tempdir().unwrap();
