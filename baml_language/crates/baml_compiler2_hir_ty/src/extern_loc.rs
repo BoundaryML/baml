@@ -38,7 +38,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     callable::{ExternalCallTarget, FunctionSignatureTy},
-    impls::{MountedImplFacts, ResolvedImplFacts},
+    impls::ImplHeader,
     package_interface::{
         ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs, ExportedFunction,
         ExportedImpl, ExportedType, package_interface,
@@ -569,30 +569,20 @@ impl ImplIdentity {
     }
 }
 
-/// The identity of a resolved impl, from whichever lane its facts came.
-pub fn impl_identity(facts: &ResolvedImplFacts<'_>) -> ImplIdentity {
-    impl_identity_of(
-        facts.interface(),
-        facts.for_ty_pattern(),
-        facts.generic_params(),
-    )
-}
-
 /// The identity of an exported impl row: the same canonicalization as
 /// [`impl_identity`], over the row's facts.
 pub fn exported_impl_identity(row: &ExportedImpl) -> ImplIdentity {
-    let facts = crate::impls::exported_impl_facts(row);
-    impl_identity_of(
-        &facts.interface,
-        &facts.for_ty_pattern,
-        &facts.generic_params,
-    )
+    impl_identity(&crate::impls::exported_impl_facts(row))
 }
 
-fn impl_identity_of(
-    interface: &ClosedInterface,
-    for_ty_pattern: &ClosedTy,
-    generic_params: &[(ParamTy, Vec<ClosedInterface>)],
+/// The identity of a resolved impl header, from whichever lane it came.
+pub fn impl_identity(
+    ImplHeader {
+        interface,
+        for_ty_pattern,
+        generic_params,
+        ..
+    }: &ImplHeader,
 ) -> ImplIdentity {
     debug_assert!(
         interface.associated_types.is_empty(),
@@ -939,7 +929,7 @@ pub fn extern_impl_row<'db>(
 pub fn extern_impl_facts<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ExternImplLoc<'db>,
-) -> MountedImplFacts {
+) -> ImplHeader {
     crate::impls::exported_impl_facts(extern_impl_row(db, block))
 }
 

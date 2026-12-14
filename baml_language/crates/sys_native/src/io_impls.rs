@@ -2173,6 +2173,19 @@ impl TcpListenerResource for NetTcpListenerHandle {
         })
     }
 
+    fn local_addr(self: Arc<Self>) -> OpOutput<String> {
+        OpOutput::async_op(async move {
+            let guard = self.0.lock().await;
+            let inner = guard.as_ref().ok_or_else(|| VmBamlError::Io {
+                message: "TcpListener is closed".to_string(),
+            })?;
+            let addr = inner.local_addr().map_err(|e| VmBamlError::Io {
+                message: format!("Failed to read the listener's address: {e}"),
+            })?;
+            Ok(addr.to_string())
+        })
+    }
+
     fn close(self: Arc<Self>) -> OpOutput<()> {
         OpOutput::async_op(async move {
             // Drop the listener out of the shared handle; subsequent accepts on
@@ -2223,6 +2236,19 @@ impl NetUdpSocketHandle {
 }
 
 impl UdpSocketResource for NetUdpSocketHandle {
+    fn local_addr(self: Arc<Self>) -> OpOutput<String> {
+        OpOutput::async_op(async move {
+            let addr = self
+                .open()
+                .await?
+                .local_addr()
+                .map_err(|e| VmBamlError::Io {
+                    message: format!("Failed to read the socket's address: {e}"),
+                })?;
+            Ok(addr.to_string())
+        })
+    }
+
     fn _send_to(
         self: Arc<Self>,
         data: Vec<u8>,
