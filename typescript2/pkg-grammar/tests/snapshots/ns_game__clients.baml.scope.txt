@@ -1,4 +1,4 @@
-1:1-90       "// Learn more about clients at https://docs.boundaryml.com/docs/snippets/clients/overview" source.baml comment.line.double-slash.baml
+1:1-15       "// LLM clients"   source.baml comment.line.double-slash.baml
 3:1-9        "function"         source.baml meta.function.baml keyword.declaration.function.baml
 3:10-13      "add"              source.baml meta.function.baml entity.name.function.baml
 3:13-14      "("                source.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml
@@ -238,7 +238,7 @@
 106:1-45     "//     // No API key needed for local Ollama" source.baml comment.line.double-slash.baml
 107:1-7      "//   }"           source.baml comment.line.double-slash.baml
 108:1-5      "// }"             source.baml comment.line.double-slash.baml
-110:1-65     "// https://docs.boundaryml.com/docs/snippets/clients/round-robin" source.baml comment.line.double-slash.baml
+110:1-22     "// Round-robin client" source.baml comment.line.double-slash.baml
 111:1-7      "client"           source.baml meta.client.baml keyword.declaration.client.baml
 111:7-8      "<"                source.baml meta.client.baml punctuation.definition.type-parameters.begin.baml
 111:8-11     "llm"              source.baml meta.client.baml support.type.client.baml
@@ -264,7 +264,7 @@
 116:5-6      "}"                source.baml meta.client.baml meta.config.block.baml meta.field.config.baml meta.config.block.baml punctuation.definition.block.end.baml
 116:6-7      ","                source.baml meta.client.baml meta.config.block.baml punctuation.separator.comma.baml
 117:1-2      "}"                source.baml meta.client.baml meta.config.block.baml punctuation.definition.block.end.baml
-119:1-62     "// https://docs.boundaryml.com/docs/snippets/clients/fallback" source.baml comment.line.double-slash.baml
+119:1-19     "// Fallback client" source.baml comment.line.double-slash.baml
 120:1-7      "client"           source.baml meta.client.baml keyword.declaration.client.baml
 120:7-8      "<"                source.baml meta.client.baml punctuation.definition.type-parameters.begin.baml
 120:8-11     "llm"              source.baml meta.client.baml support.type.client.baml
@@ -290,7 +290,7 @@
 125:5-6      "}"                source.baml meta.client.baml meta.config.block.baml meta.field.config.baml meta.config.block.baml punctuation.definition.block.end.baml
 125:6-7      ","                source.baml meta.client.baml meta.config.block.baml punctuation.separator.comma.baml
 126:1-2      "}"                source.baml meta.client.baml meta.config.block.baml punctuation.definition.block.end.baml
-128:1-59     "// https://docs.boundaryml.com/docs/snippets/clients/retry" source.baml comment.line.double-slash.baml
+128:1-16     "// Retry policy"  source.baml comment.line.double-slash.baml
 129:1-13     "retry_policy"     source.baml meta.retry-policy.baml keyword.declaration.retry-policy.baml
 129:14-22    "Constant"         source.baml meta.retry-policy.baml entity.name.retry-policy.baml
 129:23-24    "{"                source.baml meta.retry-policy.baml meta.config.block.baml punctuation.definition.block.begin.baml

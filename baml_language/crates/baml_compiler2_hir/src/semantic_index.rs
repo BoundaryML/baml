@@ -53,7 +53,7 @@ pub enum PathResolution {
     Item(PathHead),
 }
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::{
     contributions::FileSymbolContributions,
@@ -222,8 +222,6 @@ pub(crate) fn visible_binding_at_in_scopes(
 pub struct SemanticIndexExtra {
     pub diagnostics: Vec<Hir2Diagnostic>,
     pub lowering_diagnostics: Vec<LoweringDiagnostic>,
-    pub invalid_pattern_bindings: FxHashMap<(FileScopeId, PatId), FxHashSet<Name>>,
-    pub invalid_pattern_binding_scopes: FxHashMap<(TextRange, PatId), FileScopeId>,
 }
 
 // ── FileSemanticIndex ────────────────────────────────────────────────────────
@@ -287,9 +285,6 @@ pub struct FileSemanticIndex<'db> {
     /// `lambda_scope_for*` span matches tie consumers to source maps;
     /// type inference must not depend on spans).
     pub lambda_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
-
-    /// Environment variable references (`env.X`) found in this file's expression bodies.
-    pub env_var_refs: Vec<baml_compiler2_ast::EnvVarRef>,
 }
 
 // ── Salsa retention safety ────────────────────────────────────────────────
