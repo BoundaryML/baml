@@ -10,7 +10,6 @@ BAML is a domain-specific language for building type-safe LLM prompts as functio
 - Automatic JSON parsing and validation
 - Jinja-based prompt templating
 - Multi-language code generation (Python, TypeScript, Go, Ruby)
-- More docs at docs.boundaryml.com
 
 The workflow is: Define BAML files → Run `baml-cli generate` → Import generated client in your code.
 </Overview>
@@ -563,7 +562,7 @@ const result = await b.DescribeImage(Image.fromBase64("image/png", base64String)
 
 ## Providers and Clients
 
-BAML supports many LLM providers. For detailed configuration of any provider, search the docs at `docs.boundaryml.com` for the provider name.
+BAML supports many LLM providers.
 
 ### Supported Providers
 
@@ -592,8 +591,6 @@ These providers use OpenAI's API format. Use `provider openai-generic` with thei
 | Hugging Face | `https://api-inference.huggingface.co/v1` |
 | LM Studio | `http://localhost:1234/v1` |
 | vLLM | `http://localhost:8000/v1` |
-
-For the full list, see: https://docs.boundaryml.com/ref/llm-client
 
 ### Shorthand vs Named Clients
 
@@ -1228,19 +1225,6 @@ Note: Using the same name as a BAML-defined client overwrites it for that call.
 8. **Avoid confidence levels** - Don't add confidence scores to extraction schemas
 9. **Use composition over inheritance** - Nest classes instead of inheriting
 10. **Dedent all declarations** - Keep class/enum/function definitions at the root level
-
-## Documentation
-
-For detailed documentation on any feature, visit: **https://docs.boundaryml.com**
-
-Key documentation pages:
-- Providers: `docs.boundaryml.com/ref/llm-client`
-- React/Next.js: `docs.boundaryml.com/guide/framework-integration/react-next-js`
-- TypeBuilder: `docs.boundaryml.com/ref/baml-client/typebuilder`
-- ClientRegistry: `docs.boundaryml.com/guide/baml-advanced/client-registry`
-- Dynamic Types: `docs.boundaryml.com/guide/baml-advanced/dynamic-runtime-types`
-- Prompt Syntax: `docs.boundaryml.com/ref/prompt-syntax/what-is-jinja`
-- Streaming: `docs.boundaryml.com/guide/baml-basics/streaming`
 
 ## File Organization
 
