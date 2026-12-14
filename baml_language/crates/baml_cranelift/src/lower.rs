@@ -2596,6 +2596,28 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(done_bb);
     }
 
+    /// The payload word to write for `val` into the class field `place`, when
+    /// the field is declared exactly `int`, `float` or `bool` and `val` is that
+    /// scalar unboxed. Such a field holds a value of its declared type from
+    /// construction on, so its header word never changes, and writing the
+    /// payload alone leaves the same 16 bytes as writing the whole value. An
+    /// aligned 8-byte store is single-copy atomic, so a concurrent 16-byte
+    /// reader sees either the old value or the new one.
+    fn scalar_field_payload(&mut self, place: &Place, val: LoweredVal) -> Option<ir::Value> {
+        match (self.static_place_ty(place)?, val) {
+            (RuntimeTy::Int, LoweredVal::Int(n)) => Some(n),
+            (RuntimeTy::Float, LoweredVal::Float(f)) => Some(f),
+            (RuntimeTy::Bool, LoweredVal::Bool(b)) => {
+                if self.builder.func.dfg.value_type(b) == types::I64 {
+                    Some(b)
+                } else {
+                    Some(self.builder.ins().uextend(types::I64, b))
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Reads only the payload word of the class field `place`, for a reader
     /// that already treats the field as a known `int`, `float` or `bool`.
     /// Such a reader never looks at the header (see `unpack_known_scalar`),
@@ -2731,6 +2753,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.store_cell_value(*cell, val)
             }
             Place::Field { base, field } => {
+                if let Some(payload) = self.scalar_field_payload(place, val) {
+                    return self.with_field_addr(base, *field, unwind, |ns, addr| {
+                        ns.ins().store(
+                            MemFlagsData::trusted(),
+                            payload,
+                            addr,
+                            off(VALUE_PAYLOAD_OFFSET),
+                        );
+                    });
+                }
                 let may_be_object = matches!(val, LoweredVal::Boxed(_));
                 let val = self.box_lowered_val(val);
                 self.with_field_addr(base, *field, unwind, |ns, addr| {
