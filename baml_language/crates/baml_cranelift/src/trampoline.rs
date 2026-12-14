@@ -33,7 +33,7 @@ use crate::{
     rodata::RuntimeTable,
     symbols::{
         CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, program_init_sig,
-        trampoline_sig,
+        safepoint_slow_sig, trampoline_sig,
     },
 };
 
@@ -486,6 +486,56 @@ pub(crate) fn build_anchor_stub(
             builder.switch_to_block(unanchored_bb);
             builder.seal_block(unanchored_bb);
             builder.ins().trap(ir::TrapCode::unwrap_user(1));
+        },
+    )
+}
+
+/// Builds a `PreserveAll` safepoint stub `stub(mutator)`: enters the
+/// requested safepoint through the anchored `target` (`safepoint_poll` or
+/// `safepoint_or_overflow`), then yields when `target` returns nonzero. The
+/// yield runs after the anchor stub has returned, so no Rust frame is on the
+/// task stack when it parks. Callers keep their registers across the stub; GC
+/// values are already spilled to stack-mapped slots at the call site like at
+/// any other safepoint, and the frame walker steps over this frame through its
+/// frame record. A stack overflow raised by `target` is left pending for the
+/// caller's exception check.
+pub(crate) fn build_safepoint_slow(
+    stub: CraneliftFuncId,
+    target: &RuntimeCallSpec,
+    symbols: &CompiledSymbols,
+    fb_ctx: &mut FunctionBuilderContext,
+    frontend_config: TargetFrontendConfig,
+) -> ir::Function {
+    define_stub(
+        stub,
+        safepoint_slow_sig(),
+        fb_ctx,
+        frontend_config,
+        |func| {
+            let decls = &symbols.decls;
+            (
+                decls.import_func_in_func(target.call_target(), func),
+                decls.import_func_in_func(symbols.runtime.yield_task.call_target(), func),
+            )
+        },
+        |builder, params, (poll_ref, yield_ref)| {
+            let yield_bb = builder.create_block();
+            let done_bb = builder.create_block();
+            builder.set_cold_block(yield_bb);
+            let call = builder.ins().call(poll_ref, params);
+            let should_yield = builder.inst_results(call)[0];
+            builder
+                .ins()
+                .brif(should_yield, yield_bb, &[], done_bb, &[]);
+
+            builder.switch_to_block(yield_bb);
+            builder.seal_block(yield_bb);
+            builder.ins().call(yield_ref, &[]);
+            builder.ins().jump(done_bb, &[]);
+
+            builder.switch_to_block(done_bb);
+            builder.seal_block(done_bb);
+            builder.ins().return_(&[]);
         },
     )
 }

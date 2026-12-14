@@ -464,6 +464,14 @@ pub(crate) struct CompiledSymbols {
 
     /// Exported `baml_program_init` function.
     pub program_init_fn: CraneliftFuncId,
+    /// Local `PreserveAll` stub that loop back edges call when a safepoint is
+    /// requested: it calls `safepoint_poll` and yields if asked to. Because it
+    /// clobbers no register, a loop's values stay in registers across it.
+    pub safepoint_poll_slow: CraneliftFuncId,
+    /// Local `PreserveAll` stub that function prologues call when the stack
+    /// limit check trips: it calls `safepoint_or_overflow` and yields if asked
+    /// to, so arguments stay in their registers across it.
+    pub safepoint_or_overflow_slow: CraneliftFuncId,
     /// Exported C `main` entrypoint and imported `baml_rt_main` target, emitted
     /// only for standalone packed executables (`pack.is_some()`).
     pub c_main_fn: Option<(CraneliftFuncId, CraneliftFuncId)>,
@@ -518,6 +526,13 @@ pub(crate) fn trampoline_sig(c_conv: CallConv) -> Signature {
 /// C-ABI signature for `CleanupFn`: `(mutator: *mut c_void, obj: *mut u8)`.
 pub(crate) fn cleanup_hook_sig(c_conv: CallConv) -> Signature {
     c_sig(c_conv, &[types::I64; 2], &[])
+}
+
+/// `fn(mutator)` with every register preserved, for
+/// [`CompiledSymbols::safepoint_poll_slow`] and
+/// [`CompiledSymbols::safepoint_or_overflow_slow`].
+pub(crate) fn safepoint_slow_sig() -> Signature {
+    c_sig(CallConv::PreserveAll, &[types::I64], &[])
 }
 
 /// C-ABI signature for `baml_program_init`: `(mutator: *mut c_void)`.
@@ -767,6 +782,16 @@ impl CompiledSymbols {
         let init_sig = program_init_sig(c_conv);
         let program_init_fn =
             module.declare_function(PROGRAM_INIT_SYMBOL, Linkage::Export, &init_sig)?;
+        let safepoint_poll_slow = module.declare_function(
+            "__baml_safepoint_poll_slow",
+            Linkage::Local,
+            &safepoint_slow_sig(),
+        )?;
+        let safepoint_or_overflow_slow = module.declare_function(
+            "__baml_safepoint_or_overflow_slow",
+            Linkage::Local,
+            &safepoint_slow_sig(),
+        )?;
         let c_main_fn = if emit_c_main {
             let rt_sig = rt_main_sig(c_conv);
             let rt_main_id = module.declare_function("baml_rt_main", Linkage::Import, &rt_sig)?;
@@ -816,6 +841,8 @@ impl CompiledSymbols {
             class_hook_funcs,
             bep092_rust_funcs,
             program_init_fn,
+            safepoint_poll_slow,
+            safepoint_or_overflow_slow,
             c_main_fn,
             export_table_data,
             pack_dispatch_data,

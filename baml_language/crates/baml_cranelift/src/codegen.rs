@@ -43,6 +43,7 @@ enum CompileJob<'a> {
     AnchorStub(&'a RuntimeCallSpec),
     CleanupHook(CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
+    SafepointSlow(&'a RuntimeCallSpec),
     CMain { rt_main: CraneliftFuncId },
 }
 
@@ -299,6 +300,19 @@ pub(crate) fn compile_program_with_isa_overrides(
         weight: 5,
         job: CompileJob::ProgramInit,
     });
+    for (stub, target) in [
+        (symbols.safepoint_poll_slow, &symbols.runtime.safepoint_poll),
+        (
+            symbols.safepoint_or_overflow_slow,
+            &symbols.runtime.safepoint_or_overflow,
+        ),
+    ] {
+        jobs.push(ScheduledJob {
+            cl_func_id: stub,
+            weight: 1,
+            job: CompileJob::SafepointSlow(target),
+        });
+    }
     if let Some((main_fn, rt_main)) = symbols.c_main_fn {
         jobs.push(ScheduledJob {
             cl_func_id: main_fn,
@@ -381,6 +395,13 @@ pub(crate) fn compile_program_with_isa_overrides(
                     CompileJob::ProgramInit => {
                         trampoline::build_program_init(&reach, &symbols, fb_ctx, frontend_config)
                     }
+                    CompileJob::SafepointSlow(target) => trampoline::build_safepoint_slow(
+                        sched.cl_func_id,
+                        target,
+                        &symbols,
+                        fb_ctx,
+                        frontend_config,
+                    ),
                     &CompileJob::CMain { rt_main } => trampoline::build_c_main(
                         sched.cl_func_id,
                         rt_main,
