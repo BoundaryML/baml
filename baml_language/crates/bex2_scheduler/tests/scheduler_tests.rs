@@ -45,11 +45,11 @@ use bex2_scheduler::{
     TelemetryHooks, alloc_rust_task_closure, baml_rt_channel_capacity, baml_rt_channel_close,
     baml_rt_channel_is_closed, baml_rt_channel_last_status, baml_rt_channel_len,
     baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
-    baml_rt_channel_wait, baml_rt_future_cancel, baml_rt_semaphore_admit,
-    baml_rt_semaphore_new, baml_rt_semaphore_wait_permit, baml_rt_task_id_current,
-    baml_rt_task_id_eq, baml_rt_task_id_hash, baml_rt_task_id_to_string, extract_rust_handle_arc,
-    monotonic_now_ns, semaphore_permit, task_await_future, task_io_wait, task_sleep_ns,
-    task_spawn_simple, task_yield, wake_task_from_io,
+    baml_rt_channel_wait, baml_rt_future_cancel, baml_rt_semaphore_admit, baml_rt_semaphore_new,
+    baml_rt_semaphore_wait_permit, baml_rt_task_id_current, baml_rt_task_id_eq,
+    baml_rt_task_id_hash, baml_rt_task_id_to_string, extract_rust_handle_arc, monotonic_now_ns,
+    semaphore_permit, task_await_future, task_io_wait, task_sleep_ns, task_spawn_simple,
+    task_yield, wake_task_from_io,
 };
 
 struct TestClassBox {
@@ -1879,7 +1879,8 @@ fn channel_bounded_unbounded_rendezvous_fifo_and_backpressure() {
         loop {
             let ch = unsafe { (&*worker).get_global(1) };
             let (ch_h, ch_p) = value_to_parts(ch);
-            let st = unsafe { baml_rt_channel_try_recv_fast(worker, ch_h, ch_p, &raw mut received) };
+            let st =
+                unsafe { baml_rt_channel_try_recv_fast(worker, ch_h, ch_p, &raw mut received) };
             if st == i64::from(CHANNEL_WAIT_OK) {
                 break;
             }
@@ -2335,7 +2336,10 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
             worker = w;
             assert_eq!(st, CHANNEL_WAIT_OK);
             let expected = format!("buffered-nursery-item-{i}-with-long-heap-string-payload");
-            assert_eq!(unsafe { bex2_heap::read_string_str(val) }, Some(expected.as_str()));
+            assert_eq!(
+                unsafe { bex2_heap::read_string_str(val) },
+                Some(expected.as_str())
+            );
         }
 
         // 6. Receive and verify the parked rendezvous sender's string survived Minor + Major GC!
@@ -2418,10 +2422,9 @@ fn task_id_monotonic_stable_across_yield_and_never_reused_across_slab_recycling(
             baml_rt_task_id_hash(worker, h1, p1, &raw mut hash1);
             baml_rt_task_id_hash(worker, h2, p2, &raw mut hash2);
         }
-        assert_eq!(
-            unsafe { bex2_heap::read_string_bytes(hash1) },
-            unsafe { bex2_heap::read_string_bytes(hash2) }
-        );
+        assert_eq!(unsafe { bex2_heap::read_string_bytes(hash1) }, unsafe {
+            bex2_heap::read_string_bytes(hash2)
+        });
 
         let mut str_val = Value::NULL;
         unsafe { baml_rt_task_id_to_string(worker, h1, p1, &raw mut str_val) };

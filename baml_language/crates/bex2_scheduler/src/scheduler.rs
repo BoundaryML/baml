@@ -457,6 +457,9 @@ impl WorkerLocalCaches {
 struct WorkerSlot {
     /// Single-slot LIFO fast path holding a tagged [`RunItem`] raw pointer.
     next_run_item: AtomicPtr<u8>,
+    /// Monotonic counter incremented by the owning worker on every `enqueue_run_item`
+    /// into `next_run_item` so stealers can detect active local handoffs without ABA.
+    next_run_seq: AtomicU64,
     /// 256-slot single-CAS batch work-stealing deque holding tagged [`RunItem`]s.
     deque: ChaseLevDeque<u8>,
     /// Local 4-ary timer min-heap (uncontended when armed/polled by owning `OSWorker`).
@@ -485,6 +488,7 @@ impl WorkerSlot {
     fn new(slot: usize) -> Self {
         Self {
             next_run_item: AtomicPtr::new(ptr::null_mut()),
+            next_run_seq: AtomicU64::new(0),
             deque: ChaseLevDeque::new(),
             timers: Mutex::new(TimerHeap::new()),
             next_deadline_ns: AtomicU64::new(u64::MAX),
@@ -993,18 +997,23 @@ impl BexScheduler {
             && self.runtime.heap.in_nursery(obj.addr().as_ptr() as usize)
             && ch.gc_nursery_dirty.swap(2, Ordering::AcqRel) == 0
         {
-            // SAFETY: `ChannelInner` is always owned by an `Arc<ChannelInner>`
-            // (`ChannelInner::bounded` / `unbounded`), and caller holds it live.
-            let raw: *const ChannelInner = ch;
-            let arc = unsafe {
-                Arc::increment_strong_count(raw);
-                Arc::from_raw(raw)
-            };
-            self.dirty_channels
-                .lock()
-                .unwrap()
-                .push(Arc::downgrade(&arc));
+            self.register_dirty_channel(ch);
         }
+    }
+
+    #[cold]
+    fn register_dirty_channel(&self, ch: &ChannelInner) {
+        // SAFETY: `ChannelInner` is always owned by an `Arc<ChannelInner>`
+        // (`ChannelInner::bounded` / `unbounded`), and caller holds it live.
+        let raw: *const ChannelInner = ch;
+        let arc = unsafe {
+            Arc::increment_strong_count(raw);
+            Arc::from_raw(raw)
+        };
+        self.dirty_channels
+            .lock()
+            .unwrap()
+            .push(Arc::downgrade(&arc));
     }
 
     /// Scans Minor-GC dirty channels during STW GC (and clears the dirty list on
@@ -2117,6 +2126,8 @@ impl BexScheduler {
             return;
         }
         if let Some(ws) = self.workers.get(slot) {
+            let next_seq = ws.next_run_seq.load(Ordering::Relaxed).wrapping_add(1);
+            ws.next_run_seq.store(next_seq, Ordering::Relaxed);
             let displaced = ws.next_run_item.swap(item.into_raw(), Ordering::AcqRel);
             if let Some(disp_item) = RunItem::from_raw(displaced)
                 && let Err(overflow) = ws.deque.push_bottom(disp_item.into_raw())
@@ -2398,13 +2409,16 @@ impl BexScheduler {
                 *is_searching = true;
             } else {
                 // Searching budget (`max(1, N/2)`) is full: do one quick steal pass without spinning.
-                return self.steal_once(slot);
+                return self.steal_once(slot, true);
             }
         }
 
         // Searching worker: 4 randomized steal rounds across peer deques + timer heaps.
+        // Only steal peer `next_run_item` on the final round (`round == 3`) so a task
+        // woken right before its peer parks stays cache-hot on the same OSWorker while
+        // CPU-bound single-task spawns are still stolen within ~150-300 ns.
         for round in 0..4usize {
-            if let Some(item) = self.steal_once(slot) {
+            if let Some(item) = self.steal_once(slot, round == 3) {
                 return Some(item);
             }
             // Check global queue, external timers, and non-blocking I/O between rounds.
@@ -2436,7 +2450,7 @@ impl BexScheduler {
         None
     }
 
-    fn steal_once(&self, slot: usize) -> Option<RunItem> {
+    fn steal_once(&self, slot: usize, steal_runnext: bool) -> Option<RunItem> {
         let n = self.workers.len();
         if n <= 1 {
             return None;
@@ -2470,11 +2484,33 @@ impl BexScheduler {
             {
                 return Some(item);
             }
-            // Also check peer's single-slot `next_run_item`.
-            if let Some(rn) =
-                RunItem::from_raw(victim.next_run_item.swap(ptr::null_mut(), Ordering::AcqRel))
-            {
-                return Some(rn);
+            // On the final steal round, check peer's single-slot `next_run_item`.
+            // Wait ~2.5 us without touching shared cache lines, then verify `next_run_seq`
+            // is unchanged before stealing: tight channel handoffs / producer-consumer
+            // ping-pong stay cache-hot on `victim` (zero ABA), while a genuinely CPU-bound
+            // `victim` still yields its untouched `next_run_item` within ~2.5 us.
+            if steal_runnext {
+                let candidate = victim.next_run_item.load(Ordering::Acquire);
+                if !candidate.is_null() {
+                    let seq0 = victim.next_run_seq.load(Ordering::Acquire);
+                    for _ in 0..256 {
+                        core::hint::spin_loop();
+                    }
+                    if victim.next_run_seq.load(Ordering::Acquire) == seq0
+                        && victim
+                            .next_run_item
+                            .compare_exchange(
+                                candidate,
+                                ptr::null_mut(),
+                                Ordering::AcqRel,
+                                Ordering::Relaxed,
+                            )
+                            .is_ok()
+                        && let Some(rn) = RunItem::from_raw(candidate)
+                    {
+                        return Some(rn);
+                    }
+                }
             }
         }
         None
@@ -3917,6 +3953,7 @@ impl BexScheduler {
                         if let Some(h) = timer {
                             let _ = self.cancel_timer(h);
                         }
+                        t.cached_channel_waiter = Some(waiter);
                         t.park_arg = usize::from(CHANNEL_WAIT_OK);
                         // SAFETY: `task` has a valid `SwitchFrame`.
                         unsafe {
@@ -3932,6 +3969,7 @@ impl BexScheduler {
                         if let Some(h) = timer {
                             let _ = self.cancel_timer(h);
                         }
+                        t.cached_channel_waiter = Some(waiter);
                         t.park_arg = usize::from(CHANNEL_WAIT_CLOSED);
                         // SAFETY: `task` has a valid `SwitchFrame`.
                         unsafe {
@@ -3956,6 +3994,7 @@ impl BexScheduler {
                         if let Some((wt, wg)) = forwarded_wake {
                             self.wake_task(wt, wg);
                         }
+                        t.cached_channel_waiter = Some(waiter);
                         if cancelled {
                             t.park_arg = usize::from(CHANNEL_WAIT_OK);
                             Self::set_task_cancelled_exception(worker, task);
@@ -3988,15 +4027,16 @@ impl BexScheduler {
                         } else {
                             None
                         };
+                        let waiter_ptr = Arc::as_ptr(&waiter);
                         t.active_wait = ActiveWait::ChannelWait {
-                            channel: Arc::clone(&channel),
-                            waiter: Arc::clone(&waiter),
+                            channel,
+                            waiter,
                             is_send,
                             deadline_ns,
                             timer: armed_timer,
                             shielded,
                         };
-                        if waiter.is_done()
+                        if unsafe { (*waiter_ptr).is_done() }
                             || (!shielded && t.is_cancelled())
                             || (deadline_ns != 0
                                 && deadline_ns != u64::MAX
@@ -5102,7 +5142,7 @@ impl BexScheduler {
         t.set_state(TASK_PARKING, Ordering::SeqCst);
 
         let waiter = if is_send {
-            match channel.begin_send_wait(send_val, task, task_gen) {
+            match channel.begin_send_wait(send_val, task, task_gen, &mut t.cached_channel_waiter) {
                 BeginSendResult::Sent {
                     wake,
                     stored_in_channel,
@@ -5132,7 +5172,7 @@ impl BexScheduler {
                 }
             }
         } else {
-            match channel.begin_recv_wait(task, task_gen) {
+            match channel.begin_recv_wait(task, task_gen, &mut t.cached_channel_waiter) {
                 BeginRecvResult::Received {
                     value,
                     wake,
@@ -5165,16 +5205,17 @@ impl BexScheduler {
             None
         };
 
+        let waiter_ptr = Arc::as_ptr(&waiter);
         t.active_wait = ActiveWait::ChannelWait {
-            channel: Arc::clone(&channel),
-            waiter: Arc::clone(&waiter),
+            channel,
+            waiter,
             is_send,
             deadline_ns,
             timer,
             shielded,
         };
 
-        if waiter.is_done()
+        if unsafe { (*waiter_ptr).is_done() }
             || (!shielded && t.is_cancelled())
             || (deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns)
         {
@@ -5641,10 +5682,10 @@ pub unsafe fn extract_rust_handle_ref<'a, T: Send + Sync + 'static>(
     val: Value,
     expected_vtable: &'static bex2_heap_types::RustPayloadVTable,
 ) -> Option<&'a T> {
-    if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
+    let obj = val.as_ptr()?;
+    if unsafe { obj.as_ref() }.layout() != ObjectLayout::RustInstance {
         return None;
     }
-    let obj = val.as_ptr()?;
     // SAFETY: Verified `ObjectLayout::RustInstance`.
     let ri = unsafe { obj.cast::<RustInstanceObject>().as_ref() };
     let payload = ri.payload();
@@ -5664,10 +5705,10 @@ pub unsafe fn extract_rust_handle_ref<'a, T: Send + Sync + 'static>(
 /// (created via [`OSWorker::alloc_rust_arc`] or [`OSWorker::alloc_rust_handle`]),
 /// type-checking against the payload's [`bex2_heap_types::RustPayloadVTable`].
 pub fn extract_rust_handle_arc<T: Send + Sync + 'static>(val: Value) -> Option<Arc<T>> {
-    if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
+    let obj = val.as_ptr()?;
+    if unsafe { obj.as_ref() }.layout() != ObjectLayout::RustInstance {
         return None;
     }
-    let obj = val.as_ptr()?;
     // SAFETY: Verified `ObjectLayout::RustInstance`.
     let ri = unsafe { obj.cast::<RustInstanceObject>().as_ref() };
     let payload = ri.payload();

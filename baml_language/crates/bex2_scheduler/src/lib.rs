@@ -80,9 +80,9 @@ pub use scheduler::{
     baml_rt_nf_waker_drop, baml_rt_nf_waker_wake, baml_rt_nf_waker_wake_by_ref,
     baml_rt_spawn_native_future, baml_rt_spawn_native_future_on_gate, current_scheduler,
     extract_delay_nanos, extract_permit_hold, extract_rust_handle_arc, extract_rust_handle_ref,
-    get_or_init_io_poller,
-    io_poller_state, monotonic_now_ns, register_io_poller, register_io_poller_raw,
-    register_native_async_ops, register_net_wait_ops, wake_bex_task_global, wake_task_from_io,
+    get_or_init_io_poller, io_poller_state, monotonic_now_ns, register_io_poller,
+    register_io_poller_raw, register_native_async_ops, register_net_wait_ops, wake_bex_task_global,
+    wake_task_from_io,
 };
 pub use stack::{
     BexStackArena, BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE,
@@ -101,8 +101,7 @@ pub use sync::{
     CANCEL_SHARD_COUNT, CancelNode, CancelTokenInner, ChannelInner, ChannelWaitStatus,
     ChannelWaiter, FinishCancelOutcome, PaddedChildShard, PermitDropGuard, PermitHandle,
     PermitHold, SemaphoreCoordinator, SemaphoreInner, TaskIdInner, TryRecvOutcome, TrySendOutcome,
-    WaiterPollResult, extract_atomic_key_ids, instance_identity_id,
-    snapshot_array_len_and_storage,
+    WaiterPollResult, extract_atomic_key_ids, instance_identity_id, snapshot_array_len_and_storage,
 };
 pub use task::{
     ActiveWait, BexTask, BexTaskHandle, BexTaskRef, BexTaskSlab, CHANNEL_WAIT_CLOSED,
@@ -866,12 +865,14 @@ pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
             wake,
             stored_in_channel,
         } => {
-            if let Some(sched) = Scheduler::from_worker(w) {
-                if stored_in_channel {
-                    sched.mark_channel_dirty_if_nursery(ch, val);
-                }
-                if let Some((wt, wg)) = wake {
-                    sched.wake_task(wt, wg);
+            if (stored_in_channel && val.is_object()) || wake.is_some() {
+                if let Some(sched) = Scheduler::from_worker(w) {
+                    if stored_in_channel && val.is_object() {
+                        sched.mark_channel_dirty_if_nursery(ch, val);
+                    }
+                    if let Some((wt, wg)) = wake {
+                        sched.wake_task(wt, wg);
+                    }
                 }
             }
             i64::from(CHANNEL_WAIT_OK)
@@ -903,8 +904,13 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
             wake,
             refilled_val,
         } => {
-            if let Some(sched) = Scheduler::from_worker(w) {
-                if let Some(rv) = refilled_val {
+            let needs_dirty = refilled_val.is_some_and(Value::is_object);
+            if (needs_dirty || wake.is_some())
+                && let Some(sched) = Scheduler::from_worker(w)
+            {
+                if let Some(rv) = refilled_val
+                    && rv.is_object()
+                {
                     sched.mark_channel_dirty_if_nursery(ch, rv);
                 }
                 if let Some((wt, wg)) = wake {
@@ -955,11 +961,7 @@ pub unsafe extern "C" fn baml_rt_channel_len(ch_hdr: usize, ch_pay: usize) -> i6
 
 /// `Channel.capacity(self) -> int? throws never`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_channel_capacity(
-    ch_hdr: usize,
-    ch_pay: usize,
-    out: *mut Value,
-) {
+pub unsafe extern "C" fn baml_rt_channel_capacity(ch_hdr: usize, ch_pay: usize, out: *mut Value) {
     let res = match unsafe { borrow_channel(ch_hdr, ch_pay) }.and_then(ChannelInner::capacity) {
         Some(cap) => Value::int(cap as i64),
         None => Value::NULL,

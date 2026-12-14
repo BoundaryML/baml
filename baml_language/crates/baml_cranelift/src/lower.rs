@@ -7643,7 +7643,8 @@ impl<'a> FuncLowerer<'a, '_> {
         let merge_bb = self.builder.create_block();
         self.builder.set_cold_block(slow_bb);
         self.builder.set_cold_block(park_bb);
-        let merge_res = GcVal::from_existing(self.builder.append_block_param(merge_bb, types::I128));
+        let merge_res =
+            GcVal::from_existing(self.builder.append_block_param(merge_bb, types::I128));
         self.builder
             .declare_value_needs_stack_map(merge_res.as_tracked_i128());
 
@@ -7705,13 +7706,9 @@ impl<'a> FuncLowerer<'a, '_> {
             let err_status_param = self.builder.append_block_param(sentinel_bb, types::I64);
 
             let is_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, fast_status, 0);
-            self.builder.ins().brif(
-                is_ok,
-                merge_bb,
-                &[fast_val.as_block_arg()],
-                not_ok_bb,
-                &[],
-            );
+            self.builder
+                .ins()
+                .brif(is_ok, merge_bb, &[fast_val.as_block_arg()], not_ok_bb, &[]);
 
             self.builder.switch_to_block(not_ok_bb);
             let is_closed = self.builder.ins().icmp_imm_s(IntCC::Equal, fast_status, 2);

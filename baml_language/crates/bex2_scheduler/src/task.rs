@@ -30,9 +30,7 @@ use crate::{
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
     stack::BexTaskStack,
-    sync::{
-        AtomicWaitTicket, CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner,
-    },
+    sync::{AtomicWaitTicket, CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
 };
 
 // ============================================================================
@@ -1194,6 +1192,8 @@ pub struct BexTask {
     pub atomic_lock_depth: u32,
     /// Active wait registration while parked.
     pub active_wait: ActiveWait,
+    /// Reusable per-task [`ChannelWaiter`] cache eliminating `Arc::new` allocation per channel park.
+    pub cached_channel_waiter: Option<Arc<ChannelWaiter>>,
     /// Intrusive head of active BEP-092 `NativeAsyncOp`s owning `AsyncRoot` slots for this task
     /// (unconditionally GC-traced in Step 1 of `visit_single_task_roots`, `NB-85`).
     pub active_async_op: *mut c_void,
@@ -1295,6 +1295,7 @@ impl BexTask {
             held_semaphores: Vec::new(),
             atomic_lock_depth: 0,
             active_wait: ActiveWait::None,
+            cached_channel_waiter: None,
             active_async_op: ptr::null_mut(),
             next_free: ptr::null_mut(),
         }
@@ -1463,6 +1464,7 @@ impl BexTask {
         self.held_semaphores.clear();
         self.atomic_lock_depth = 0;
         self.active_wait = ActiveWait::None;
+        self.cached_channel_waiter = None;
         self.active_async_op = ptr::null_mut();
     }
 }

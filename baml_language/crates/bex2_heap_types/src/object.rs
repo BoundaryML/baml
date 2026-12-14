@@ -235,6 +235,7 @@ impl AtomicObjectHeaderFlags {
 }
 
 impl<'h> crate::Ref<'h, Object> {
+    #[inline]
     #[expect(unsafe_code)]
     pub const fn header(self) -> &'h ObjectHeader {
         let addr: ::core::ptr::NonNull<ObjectHeader> = self.addr().cast();
@@ -244,15 +245,18 @@ impl<'h> crate::Ref<'h, Object> {
         unsafe { addr.as_ref() }
     }
 
+    #[inline]
     pub const fn layout(self) -> ObjectLayout {
         self.header().layout
     }
 
+    #[inline]
     pub fn flags(self) -> ObjectHeaderFlags {
         self.header().flags()
     }
 }
 impl crate::Mut<'_, Object> {
+    #[inline]
     #[expect(unsafe_code)]
     pub const fn header(&self) -> &ObjectHeader {
         let addr: ::core::ptr::NonNull<ObjectHeader> = self.addr().cast();
@@ -260,10 +264,12 @@ impl crate::Mut<'_, Object> {
         unsafe { addr.as_ref() }
     }
 
+    #[inline]
     pub const fn layout(&self) -> ObjectLayout {
         self.header().layout
     }
 
+    #[inline]
     pub fn flags(&self) -> ObjectHeaderFlags {
         self.header().flags()
     }

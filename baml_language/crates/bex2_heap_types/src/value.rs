@@ -59,22 +59,27 @@ impl Value {
     pub const NULL: Self = Self::null();
     pub const OMITTED: Self = Self::omitted();
 
+    #[inline]
     pub const fn null() -> Self {
         Self::of(TruncatedTypeTag::NULL, 0)
     }
 
+    #[inline]
     pub const fn omitted() -> Self {
         Self::of(TruncatedTypeTag::OMITTED, 0)
     }
 
+    #[inline]
     pub const fn boolean(value: bool) -> Self {
         Self::of(TruncatedTypeTag::BOOL, value as u64)
     }
 
+    #[inline]
     pub const fn int(value: i64) -> Self {
         Self::of(TruncatedTypeTag::INT, value.cast_unsigned())
     }
 
+    #[inline]
     pub const fn float(value: f64) -> Self {
         Self::of(TruncatedTypeTag::FLOAT, value.to_bits())
     }
@@ -85,6 +90,7 @@ impl Value {
     ///
     /// `type_tag` is the tag of what `object` points at, and not that of a
     /// value that holds no pointer.
+    #[inline]
     #[expect(unsafe_code)]
     pub unsafe fn object(type_tag: TruncatedTypeTag, object: ThinPtr<Object>) -> Self {
         // Exposed, because the address is a plain word from here on: compiled
@@ -93,52 +99,63 @@ impl Value {
         Self::of(type_tag, object.addr().as_ptr().expose_provenance() as u64)
     }
 
+    #[inline]
     pub const fn header(self) -> ValueHeader {
         self.header
     }
 
+    #[inline]
     pub const fn type_tag(self) -> TruncatedTypeTag {
         self.header.type_tag
     }
 
+    #[inline]
     pub const fn is_object(self) -> bool {
         self.header.type_tag.is_object()
     }
 
+    #[inline]
     pub const fn is_panic(self) -> bool {
         self.header.flags.contains(ValueHeaderFlags::IS_PANIC)
     }
 
+    #[inline]
     #[must_use]
     pub const fn with_panic(mut self) -> Self {
         self.header.flags = self.header.flags.union(ValueHeaderFlags::IS_PANIC);
         self
     }
 
+    #[inline]
     pub fn is_null(self) -> bool {
         self.header.type_tag == TruncatedTypeTag::NULL
     }
 
+    #[inline]
     pub fn is_omitted(self) -> bool {
         self.header.type_tag == TruncatedTypeTag::OMITTED
     }
 
     /// `None` if this is not a `bool`.
+    #[inline]
     pub fn as_boolean(self) -> Option<bool> {
         (self.header.type_tag == TruncatedTypeTag::BOOL).then_some(self.payload != 0)
     }
 
     /// `None` if this is not an `int`.
+    #[inline]
     pub fn as_int(self) -> Option<i64> {
         (self.header.type_tag == TruncatedTypeTag::INT).then_some(self.payload.cast_signed())
     }
 
     /// `None` if this is not a `float`.
+    #[inline]
     pub fn as_float(self) -> Option<f64> {
         (self.header.type_tag == TruncatedTypeTag::FLOAT).then_some(f64::from_bits(self.payload))
     }
 
     /// The object this value points at, or `None` if it is an immediate.
+    #[inline]
     #[expect(unsafe_code)]
     pub fn as_ptr(self) -> Option<ThinPtr<Object>> {
         // SAFETY: a `Value` whose tag is not an immediate was made by
@@ -153,6 +170,7 @@ impl Value {
     ///
     /// This was made by [`Self::object`], or by compiled code as a value that
     /// points at an object.
+    #[inline]
     #[expect(unsafe_code)]
     pub unsafe fn as_object(self) -> ThinPtr<Object> {
         let address = usize::try_from(self.payload)
@@ -174,6 +192,7 @@ impl Value {
         u64::from_ne_bytes(header)
     };
 
+    #[inline]
     const fn of(type_tag: TruncatedTypeTag, payload: u64) -> Self {
         Self {
             header: ValueHeader {
@@ -187,6 +206,7 @@ impl Value {
     }
 
     /// The header word, then the payload word.
+    #[inline]
     #[expect(unsafe_code)]
     pub const fn to_words(self) -> [u64; 2] {
         // SAFETY: a value is sixteen bytes with no padding, and both of its
@@ -197,6 +217,7 @@ impl Value {
     /// # Safety
     ///
     /// The header is one a value of the payload's kind has.
+    #[inline]
     #[expect(unsafe_code)]
     pub const unsafe fn from_words(words: [u64; 2]) -> Self {
         // SAFETY: every bit pattern is a header and a payload; that the two
