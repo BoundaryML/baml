@@ -16,7 +16,8 @@ pub use bex2_heap::{
 use bex2_heap_types::{
     ArrayObject, BoundMethodObject, BytesObject, CellObject, ClosureObject, EnumVariantObject,
     FutureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, ObjectHeader,
-    RawFunctionObject, RustInstanceObject, TupleObject, TupleSlot, Value,
+    RawFunctionObject, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
+    TupleObject, TupleSlot, Value,
 };
 
 /// Byte size of a uniform [`Value`] slot.
@@ -99,6 +100,20 @@ pub const MAP_INDEX_SLOT_COUNT_OFFSET: usize = offset_of!(MapIndexObject, slot_c
 
 const _: () = assert!(MAP_INDEX_SLOT_COUNT_OFFSET == 8);
 const _: () = assert!(MAP_INDEX_SLOTS_OFFSET == 16);
+
+// ============================================================================
+// String Layouts (SmallString, String, StringSlice)
+// ============================================================================
+
+pub const SMALL_STRING_LEN_OFFSET: usize = offset_of!(SmallStringObject, len);
+pub const SMALL_STRING_SIZE: usize = size_of::<SmallStringObject>();
+pub const STRING_BYTE_LEN_OFFSET: usize = offset_of!(StringObject, byte_len);
+pub const STRING_SLICE_BYTE_LEN_OFFSET: usize = offset_of!(StringSliceObject, byte_len);
+
+const _: () = assert!(SMALL_STRING_LEN_OFFSET == 2);
+const _: () = assert!(SMALL_STRING_SIZE == 32);
+const _: () = assert!(STRING_BYTE_LEN_OFFSET == 8);
+const _: () = assert!(STRING_SLICE_BYTE_LEN_OFFSET == 8);
 
 // ============================================================================
 // Bytes, Cell, Future, Tuple, BigInt
