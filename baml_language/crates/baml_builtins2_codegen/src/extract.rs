@@ -1146,11 +1146,11 @@ mod tests {
         assert_eq!(array_reverse.vm_usage, VmUsage::None);
         assert_eq!(regex_escape.vm_usage, VmUsage::None);
 
-        let string_split = vm_builtins
+        let string_index_of = vm_builtins
             .iter()
-            .find(|b| b.path == "baml.String.split")
-            .expect("missing String.split");
-        assert_eq!(string_split.vm_usage, VmUsage::None);
+            .find(|b| b.path == "baml.String.index_of")
+            .expect("missing String.index_of");
+        assert_eq!(string_index_of.vm_usage, VmUsage::None);
     }
 
     #[test]

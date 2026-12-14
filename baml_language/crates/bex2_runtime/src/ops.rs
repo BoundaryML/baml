@@ -994,51 +994,98 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
             .map_or(s.len() - byte_start, |(idx, _)| idx);
         (byte_start, byte_start + rel_end)
     };
-    let byte_len = byte_end - byte_start;
+    unsafe { alloc_string_range(w, val, s, byte_start, byte_end, char_len) }
+}
 
-    if byte_len <= SmallStringObject::MAX_LEN {
-        let mut buf = [0u8; SmallStringObject::MAX_LEN];
-        buf[..byte_len].copy_from_slice(&s.as_bytes()[byte_start..byte_end]);
-        let sub = std::str::from_utf8(&buf[..byte_len]).unwrap_or("");
-        return w.alloc_string_val(sub);
+/// The bytes `start..end` of the string `val`, whose text is `s` and which
+/// hold `char_len` characters: `val` itself when that is all of it (strings
+/// are immutable), a copy when they fit a `SmallStringObject`, otherwise a
+/// `StringSliceObject` sharing `val`'s text. `start..end` lies on character
+/// boundaries of `s`.
+unsafe fn alloc_string_range(
+    w: &mut OSWorker,
+    val: Value,
+    s: &str,
+    start: usize,
+    end: usize,
+    char_len: usize,
+) -> Value {
+    if start == 0 && end == s.len() {
+        return val;
     }
-
-    match unsafe { value_layout(val) } {
+    let piece = &s[start..end];
+    if piece.len() <= SmallStringObject::MAX_LEN {
+        return w.alloc_string_val(piece);
+    }
+    let shared = match unsafe { value_layout(val) } {
         Some(ObjectLayout::String) => {
             let p = value_as_raw_ptr(val).cast::<StringObject>();
-            if let Some(shared) = unsafe { (*p).text.clone() }
-                && let (Ok(off_u32), Ok(len_u32), Ok(char_u32)) = (
-                    u32::try_from(byte_start),
-                    u32::try_from(byte_len),
-                    u32::try_from(char_len),
-                )
-            {
-                return w.alloc_string_slice_val(shared, off_u32, len_u32, char_u32);
-            }
-            let owned = s[byte_start..byte_end].to_owned();
-            w.alloc_string_val(&owned)
+            unsafe { (*p).text.clone() }.map(|text| (text, start))
         }
         Some(ObjectLayout::StringSlice) => {
             let p = value_as_raw_ptr(val).cast::<StringSliceObject>();
-            let base_off = unsafe { (*p).offset as usize };
-            let abs_start = base_off.saturating_add(byte_start);
-            if let Some(shared) = unsafe { (*p).text.clone() }
-                && let (Ok(off_u32), Ok(len_u32), Ok(char_u32)) = (
-                    u32::try_from(abs_start),
-                    u32::try_from(byte_len),
-                    u32::try_from(char_len),
-                )
-            {
-                return w.alloc_string_slice_val(shared, off_u32, len_u32, char_u32);
-            }
-            let owned = s[byte_start..byte_end].to_owned();
-            w.alloc_string_val(&owned)
+            let base = unsafe { (*p).offset as usize };
+            unsafe { (*p).text.clone() }.map(|text| (text, base + start))
         }
-        _ => {
-            let owned = s[byte_start..byte_end].to_owned();
-            w.alloc_string_val(&owned)
+        _ => None,
+    };
+    if let Some((text, offset)) = shared
+        && let (Ok(offset), Ok(byte_len), Ok(char_len)) = (
+            u32::try_from(offset),
+            u32::try_from(piece.len()),
+            u32::try_from(char_len),
+        )
+    {
+        return w.alloc_string_slice_val(text, offset, byte_len, char_len);
+    }
+    w.alloc_string_parts_val(&[piece], char_len)
+}
+
+/// Allocates the bytes `start..end` of the string `val`, sharing its text
+/// where it can (see `alloc_string_range`). A non-string is `""`.
+///
+/// # Panics
+/// When `start..end` is not a range of `val` on character boundaries.
+pub unsafe fn alloc_substring(w: &mut OSWorker, val: Value, start: usize, end: usize) -> Value {
+    let Some((s, char_count)) = (unsafe { read_str_and_char_len(val) }) else {
+        return w.alloc_string_val("");
+    };
+    let piece = s
+        .get(start..end)
+        .expect("substring bounds lie on character boundaries");
+    // Every piece of an ASCII string is ASCII.
+    let char_len = if char_count == s.len() {
+        piece.len()
+    } else {
+        piece.chars().count()
+    };
+    unsafe { alloc_string_range(w, val, s, start, end, char_len) }
+}
+
+/// Allocates a `string[]` of the byte ranges `bounds` of the string `val`,
+/// each as [`alloc_substring`] makes it.
+pub unsafe fn alloc_substrings(w: &mut OSWorker, val: Value, bounds: &[[usize; 2]]) -> Value {
+    let str_ty = w.sentinels().string_type;
+    let mark = w.root_mark();
+    let r_str = w.push_root(val);
+    let arr_val = w.alloc_array_val(bounds.len(), str_ty);
+    let r_arr = w.push_root(arr_val);
+    for (i, &[start, end]) in bounds.iter().enumerate() {
+        let piece = unsafe { alloc_substring(w, w.get_root(r_str), start, end) };
+        let arr_obj = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
+        let st_ptr = unsafe { (*arr_obj).ptr };
+        let dst = unsafe { array_storage_data_ptr(st_ptr.addr().as_ptr().cast::<u8>()) };
+        w.heap()
+            .store_slot(w.no_gc(), unsafe { &*dst.add(i) }, piece);
+        // Publish `len = i + 1` before the next allocation so a collection
+        // scans every element stored so far (the array is not shared yet).
+        unsafe {
+            (*arr_obj).len = (i + 1) as u64;
         }
     }
+    let out = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    out
 }
 
 /// Splits a BAML string into an array of single-character `SmallStringObject`s in O(N).
