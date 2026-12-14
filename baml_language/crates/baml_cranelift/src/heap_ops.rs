@@ -3,10 +3,11 @@
 //! the declarations each op needs from it.
 
 use baml_bcu::mir::{CallHeapOp, InlineHeapOp};
+use bex2_abi::{MAP_READ_LEAF_GET, MAP_READ_LEAF_HAS, MAP_READ_LEAF_INDEX};
 
 use crate::{
     reach::NamedType,
-    symbols::{RuntimeCallSpec, RuntimeFuncs},
+    symbols::{Rt, RuntimeCallSpec, RuntimeFuncs, ret},
 };
 
 /// One argument of a runtime helper call, lowered in [`Phase`] order.
@@ -100,14 +101,24 @@ pub(crate) enum ReachHint {
     JsonErrors,
 }
 
+/// A non-safepoint helper called before a [`Lowering::Rt`] helper: a non-zero
+/// status means it wrote the op's result through its trailing `out`; `0`
+/// means the op still has to run through the `Rt` helper.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LeafFirst {
+    pub(crate) rt: fn(&RuntimeFuncs) -> &Rt<ret::StatusOut>,
+    pub(crate) args: &'static [Opnd],
+}
+
 /// How one heap op is lowered.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Lowering {
-    /// A call to a `baml_rt_*` helper.
+    /// A call to a `baml_rt_*` helper, after `leaf` when there is one.
     Rt {
         rt: fn(&RuntimeFuncs) -> &RuntimeCallSpec,
         args: &'static [Opnd],
         hint: Option<ReachHint>,
+        leaf: Option<LeafFirst>,
     },
     /// The inline wait-free `array_at` fast path.
     ArrayAtFast,
@@ -128,11 +139,23 @@ macro_rules! lowering {
     ($name:ident [unimplemented]) => {
         Lowering::Unimplemented(stringify!($name))
     };
+    ($name:ident [$leaf:ident($($larg:expr),*) else [$rt:ident($($arg:expr),*)]]) => {
+        Lowering::Rt {
+            rt: |r| &r.$rt,
+            args: &[$($arg),*],
+            hint: None,
+            leaf: Some(LeafFirst {
+                rt: |r| &r.$leaf,
+                args: &[$($larg),*],
+            }),
+        }
+    };
     ($name:ident [$rt:ident($($arg:expr),*) $(+ $hint:ident)?]) => {
         Lowering::Rt {
             rt: |r| &r.$rt,
             args: &[$($arg),*],
             hint: None $(.or(Some(ReachHint::$hint)))?,
+            leaf: None,
         }
     };
 }

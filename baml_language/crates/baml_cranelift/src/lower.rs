@@ -113,6 +113,8 @@ enum Called {
     Val(LoweredVal),
     /// A `TrampolineFn` pointer and the `PreparedCallArgs` slot it reads.
     Prepared(ir::Value, ir::StackSlot),
+    /// An `I8` status and the `Value` slot written only when it is non-zero.
+    Status(ir::Value, ir::StackSlot),
 }
 
 /// The Rust type a call to a helper with return-shape marker `Self` yields.
@@ -144,6 +146,7 @@ rt_vals! {
     Pair: GcVal = Called::Val(LoweredVal::Boxed(v)) => v;
     Out: GcVal = Called::Val(LoweredVal::Boxed(v)) => v;
     Resumable: GcVal = Called::Val(LoweredVal::Boxed(v)) => v;
+    StatusOut: (ir::Value, ir::StackSlot) = Called::Status(s, slot) => (s, slot);
     Prepared: (ir::Value, ir::StackSlot) = Called::Prepared(p, slot) => (p, slot);
 }
 
@@ -515,7 +518,7 @@ mod gc_guard {
             .store(mem, zero, addr, off(VALUE_PAYLOAD_OFFSET));
     }
 
-    fn load_out(builder: &mut FunctionBuilder<'_>, slot: ir::StackSlot) -> GcVal {
+    pub(super) fn load_out(builder: &mut FunctionBuilder<'_>, slot: ir::StackSlot) -> GcVal {
         let addr = builder.ins().stack_addr(types::I64, slot, 0);
         load_value_at(builder, addr, 0)
     }
@@ -698,6 +701,14 @@ mod gc_guard {
                     Called::Val(LoweredVal::Boxed(load_out(self.builder, slot)))
                 }
                 RtRet::Resumable => Called::Val(LoweredVal::Boxed(self.resumable_loop(fref, args))),
+                RtRet::StatusOut => {
+                    // Not zeroed: read only on a non-zero status, and nothing scans it.
+                    let slot = value_array_slot(self.builder, 1);
+                    let mut raw = expand_rt_args(self.builder, args);
+                    raw.push(self.builder.ins().stack_addr(types::I64, slot, 0));
+                    let call = self.builder.ins().call(fref, &raw);
+                    Called::Status(self.builder.inst_results(call)[0], slot)
+                }
                 RtRet::Prepared => {
                     let slot = super::explicit_slot(self.builder, PREPARED_CALL_ARGS_SIZE, 3);
                     let mut raw = expand_rt_args(self.builder, args);
@@ -1471,7 +1482,9 @@ impl<'a> FuncLowerer<'a, '_> {
         match called {
             Called::Val(v) => self.box_lowered_val(v),
             Called::Void => self.null_val(),
-            Called::Prepared(..) => unreachable!("a prepared call has no value"),
+            Called::Prepared(..) | Called::Status(..) => {
+                unreachable!("a prepared or status call has no value")
+            }
         }
     }
 
@@ -5455,7 +5468,9 @@ impl<'a> FuncLowerer<'a, '_> {
         args: &[GcVal],
     ) -> Result<(), UnsupportedMir> {
         let required = match lowering {
-            Lowering::Rt { args, .. } => Opnd::required_args(args),
+            Lowering::Rt { args, leaf, .. } => {
+                Opnd::required_args(args).max(leaf.map_or(0, |leaf| Opnd::required_args(leaf.args)))
+            }
             Lowering::ArrayAtFast => 2,
             Lowering::Unimplemented(_) => 0,
         };
@@ -5483,8 +5498,8 @@ impl<'a> FuncLowerer<'a, '_> {
         dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
-        let (rt, opnds) = match lowering {
-            Lowering::Rt { rt, args, .. } => (rt, args),
+        let (rt, opnds, leaf) = match lowering {
+            Lowering::Rt { rt, args, leaf, .. } => (rt, args, leaf),
             Lowering::ArrayAtFast => {
                 let idx = self.unpack_known_scalar(args[1]);
                 return Ok(self.emit_array_at_fast(args[0], idx));
@@ -5493,6 +5508,58 @@ impl<'a> FuncLowerer<'a, '_> {
                 return Ok(self.emit_unimplemented_native_stdlib(name, unwind));
             }
         };
+
+        // The leaf never throws, so only the cold `rt` path checks for an exception.
+        let merge = match leaf {
+            Some(leaf) => {
+                let leaf_args = self.heap_rt_args(leaf.args, type_args, args, dest_place)?;
+                let (done, out_slot) = self.call_rt(leaf.rt, &leaf_args);
+                let fast_bb = self.builder.create_block();
+                let slow_bb = self.builder.create_block();
+                let merge_bb = self.builder.create_block();
+                self.builder.set_cold_block(slow_bb);
+                let res = self.append_gc_block_param(merge_bb);
+                self.builder.ins().brif(done, fast_bb, &[], slow_bb, &[]);
+
+                self.builder.switch_to_block(fast_bb);
+                let fast = gc_guard::load_out(self.builder, out_slot);
+                self.builder.ins().jump(merge_bb, &[fast.as_block_arg()]);
+
+                self.builder.switch_to_block(slow_bb);
+                Some((merge_bb, res))
+            }
+            None => None,
+        };
+
+        let rt_args = self.heap_rt_args(opnds, type_args, args, dest_place)?;
+        let spec = rt(&self.symbols.runtime);
+        let called = self.call_rt_spec(spec, &rt_args);
+        if spec.ret == RtRet::Resumable {
+            self.emit_exception_check(unwind);
+        }
+        if check == ExcCheck::BeforeBox {
+            self.emit_exception_check(unwind);
+        }
+        let val = self.box_called(called);
+        if check == ExcCheck::AfterBox {
+            self.emit_exception_check(unwind);
+        }
+        if let Some((merge_bb, res)) = merge {
+            self.builder.ins().jump(merge_bb, &[val.as_block_arg()]);
+            self.builder.switch_to_block(merge_bb);
+            return Ok(res);
+        }
+        Ok(val)
+    }
+
+    /// Evaluates a heap op's [`Opnd`]s into runtime-call arguments, phase by phase.
+    fn heap_rt_args(
+        &mut self,
+        opnds: &[Opnd],
+        type_args: &[GcVal],
+        args: &[GcVal],
+        dest_place: Option<&Place>,
+    ) -> Result<Vec<RtArg<'static>>, UnsupportedMir> {
         let mut rt_args = vec![RtArg::Mutator; opnds.len()];
         let mut consts: Vec<(i64, ir::Value)> = Vec::new();
         for phase in Opnd::PHASES {
@@ -5577,20 +5644,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
             }
         }
-
-        let spec = rt(&self.symbols.runtime);
-        let called = self.call_rt_spec(spec, &rt_args);
-        if spec.ret == RtRet::Resumable {
-            self.emit_exception_check(unwind);
-        }
-        if check == ExcCheck::BeforeBox {
-            self.emit_exception_check(unwind);
-        }
-        let val = self.box_called(called);
-        if check == ExcCheck::AfterBox {
-            self.emit_exception_check(unwind);
-        }
-        Ok(val)
+        Ok(rt_args)
     }
 
     /// Lowers a direct call to a BEP-092 `rust function` (bare scalar C ABI,

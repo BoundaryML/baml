@@ -1777,12 +1777,15 @@ impl<'a> ReachState<'a> {
 
     /// Registers the declarations the lowering of a heap op loads or names.
     fn visit_heap_op(&mut self, lowering: Lowering) {
-        let (args, hint) = match lowering {
-            Lowering::Rt { args, hint, .. } => (args, hint),
+        let (args, hint, leaf) = match lowering {
+            Lowering::Rt {
+                args, hint, leaf, ..
+            } => (args, hint, leaf),
             Lowering::ArrayAtFast => return,
             Lowering::Unimplemented(name) => return self.register_raw_bytes(name.as_bytes()),
         };
-        for &arg in args {
+        let leaf_args = leaf.map_or(&[][..], |leaf| leaf.args);
+        for &arg in args.iter().chain(leaf_args) {
             match arg {
                 Opnd::Class(ty) | Opnd::Enum(ty) => self.enqueue_types(self.lang.named(ty)),
                 Opnd::OrderingEnum => {

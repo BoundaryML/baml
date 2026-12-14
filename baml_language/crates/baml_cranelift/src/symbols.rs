@@ -93,6 +93,9 @@ pub(crate) enum RtRet {
     /// A `*_start` step: an `I8` status, with the step written through a
     /// trailing `*mut HookStepOut`.
     Resumable,
+    /// An `I8` status, with a `Value` written through a trailing `out: *mut
+    /// Value` only when it is non-zero.
+    StatusOut,
     /// A `TrampolineFn` pointer, with its arguments written through a trailing
     /// `*mut PreparedCallArgs`.
     Prepared,
@@ -101,7 +104,7 @@ pub(crate) enum RtRet {
 impl RtRet {
     const fn trailing_params(self) -> &'static [ir::Type] {
         match self {
-            Self::Out | Self::Resumable | Self::Prepared => &[P],
+            Self::Out | Self::Resumable | Self::StatusOut | Self::Prepared => &[P],
             Self::Void | Self::Int | Self::Bool | Self::WordBool | Self::Float | Self::Pair => &[],
         }
     }
@@ -110,7 +113,7 @@ impl RtRet {
         match self {
             Self::Void | Self::Out => &[],
             Self::Int | Self::WordBool | Self::Prepared => &[P],
-            Self::Bool | Self::Resumable => &[types::I8],
+            Self::Bool | Self::Resumable | Self::StatusOut => &[types::I8],
             Self::Float => &[types::F64],
             Self::Pair => &[P, P],
         }
@@ -126,7 +129,7 @@ pub(crate) mod ret {
         )*};
     }
     markers!(
-        Void, Int, Bool, WordBool, Float, Pair, Out, Resumable, Prepared
+        Void, Int, Bool, WordBool, Float, Pair, Out, Resumable, StatusOut, Prepared
     );
 }
 
@@ -302,6 +305,10 @@ runtime_funcs! {
     map_get: Anchored "baml_rt_map_get_start" [P, P, P, P, P] -> Resumable;
     map_set: Anchored "baml_rt_map_set_start" [P, P, P, P, P, P, P] -> Resumable;
     map_remove: Anchored "baml_rt_map_remove_start" [P, P, P, P, P] -> Resumable;
+    // Non-safepoint `int`/string-key fast paths, tried before the `_start` ops.
+    map_read_leaf: Leaf "baml_rt_map_read_leaf" [P, P, P, P, P] -> StatusOut;
+    map_set_leaf: Leaf "baml_rt_map_set_leaf" [P, P, P, P, P, P, P] -> StatusOut;
+    map_remove_leaf: Leaf "baml_rt_map_remove_leaf" [P, P, P, P, P] -> StatusOut;
     map_clear: Anchored "baml_rt_map_clear" [P, P, P] -> Void;
     map_entries: Anchored "baml_rt_map_entries" [P, P, P] -> Out;
     map_entry_at: Anchored "baml_rt_map_entry_at" [P, P, P, P] -> Out;

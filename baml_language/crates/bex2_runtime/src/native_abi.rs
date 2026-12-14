@@ -730,8 +730,10 @@ pub unsafe extern "C" fn baml_native_rt_map_remove(
         w.pop_roots_to(mark);
         return 0;
     }
-    let Ok(probe_res) = (unsafe { crate::ops::map_probe_locked(w, obj, w.get_root(r_key), hash) })
-    else {
+    let key = w.get_root(r_key);
+    let Ok(probe_res) = (unsafe {
+        crate::ops::map_probe_locked(obj, hash, |e| crate::ops::value_eq_no_gc(w, e, key))
+    }) else {
         unsafe { crate::ops::unlock_container(obj) };
         w.pop_roots_to(mark);
         return 0;

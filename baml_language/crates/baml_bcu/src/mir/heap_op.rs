@@ -43,7 +43,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 /// Variant order within a tier is the Borsh discriminant. The `[lowering]`
 /// column is interpreted only by `baml_cranelift::heap_ops`: a `baml_rt_*`
 /// helper `field(operands)` (whose `runtime_funcs!` row declares what it
-/// returns), or a special case.
+/// returns), `leaf(operands) else [field(operands)]` (a non-safepoint `leaf`
+/// helper tried first, `field` only when it declines), or a special case.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! heap_op_table {
@@ -125,11 +126,11 @@ macro_rules! heap_op_table {
                 ArraySplice = array_splice(arr, start, count, replace) => [array_splice(M, V(0), I(1), I(2), V(3))];
                 ArrayJoin = array_join(arr, sep) escape LEAKS_CONTENTS => [array_join(M, V(0), V(1))];
                 ArrayPrimitiveSort = array_primitive_sort(arr) => [array_primitive_sort(M, V(0))];
-                MapHas = map_has(map, key) escape KEY_LOOKUP => [map_has(M, V(0), V(1))];
-                MapGet = map_get(map, key) escape KEY_ELEMENT => [map_get_or_null(M, V(0), V(1))];
-                MapIndex = map_index(map, key) escape KEY_ELEMENT => [map_get(M, V(0), V(1))];
-                MapSet = map_set(map, key, value) escape KEY_STORE => [map_set(M, V(0), V(1), V(2))];
-                MapDelete = map_delete(map, key) escape KEY_ELEMENT => [map_remove(M, V(0), V(1))];
+                MapHas = map_has(map, key) escape KEY_LOOKUP => [map_read_leaf(V(0), V(1), K(MAP_READ_LEAF_HAS as i64)) else [map_has(M, V(0), V(1))]];
+                MapGet = map_get(map, key) escape KEY_ELEMENT => [map_read_leaf(V(0), V(1), K(MAP_READ_LEAF_GET as i64)) else [map_get_or_null(M, V(0), V(1))]];
+                MapIndex = map_index(map, key) escape KEY_ELEMENT => [map_read_leaf(V(0), V(1), K(MAP_READ_LEAF_INDEX as i64)) else [map_get(M, V(0), V(1))]];
+                MapSet = map_set(map, key, value) escape KEY_STORE => [map_set_leaf(M, V(0), V(1), V(2)) else [map_set(M, V(0), V(1), V(2))]];
+                MapDelete = map_delete(map, key) escape KEY_ELEMENT => [map_remove_leaf(M, V(0), V(1)) else [map_remove(M, V(0), V(1))]];
                 MapGetOrInsert = map_get_or_insert(map, key, default) escape KEY_STORE => [map_get_or_insert(M, V(0), V(1), V(2))];
                 BytesZeroes = bytes_zeroes(size) => [bytes_zeroes(M, I(0))];
                 JsonDecode = json_decode<T>(input, opts) => [json_parse(M, V(0), IOr0(1), TypeArg) + JsonErrors];
