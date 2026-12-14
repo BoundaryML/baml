@@ -258,7 +258,7 @@ pub(crate) fn build_native_artifact(
     let options = CompileOptions {
         opt_level: crate::project_session::CLI_OPT_LEVEL,
         profile: RuntimeProfile::Release,
-        emit_clif: false,
+        emit_clif: baml_env::has_var("BAML_NATIVE_DUMP_CLIF"),
         emit_disassembly: false,
     };
     let cranelift_target = TargetTriple(config.target_triple.to_string());
@@ -411,6 +411,10 @@ pub(crate) fn build_native_artifact(
         });
         (native_obj_res?, runtime_lib, extras_res?)
     };
+
+    if let Some(clif) = &native_obj.clif {
+        fs::write(output_path.with_extension("clif"), clif)?;
+    }
 
     let std_libs = native_link::resolve_std_libs(
         native_obj.needed_rust_crates.iter().map(String::as_str),
