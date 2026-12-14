@@ -661,7 +661,10 @@ pub(super) fn thread_decided_type_tests(body: &mut MirFunctionBody) -> bool {
             continue;
         };
         let read = negated.unwrap_or(*condition);
-        let written_once = |local: Local| uses[local.0] == 1 && defs[local.0] == 1;
+        // `Return` reads the return slot `_0` without counting as a use, so a
+        // flag in `_0` may be read again after the branch: a jump past the
+        // test would leave that read with no write.
+        let written_once = |local: Local| local.0 != 0 && uses[local.0] == 1 && defs[local.0] == 1;
         if *flag != read
             || !written_once(*flag)
             || !written_once(*condition)
