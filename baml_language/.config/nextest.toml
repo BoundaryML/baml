@@ -26,6 +26,13 @@ java-gradle-serial = { max-threads = 1 }
 # test (sole writer to the shared obj) and the generics compile-negative
 # matrix (isolated via --artifacts-path).
 typescript-web-workers = { max-threads = 1 }
+# Each `baml pack` in a test reads the whole debug pack host (~800 MiB with
+# debuginfo) into memory and writes an equally large binary, peaking near
+# 2.8 GiB RSS. At full parallelism on the 32 GiB CI runner, ~16 of them at once
+# exhaust memory and the kernel kills `baml pack` children ("pack failed: None").
+# Cap every test that packs: the pack-heavy binaries whole, plus the
+# individual tests elsewhere that run `baml pack`.
+baml-pack = { max-threads = 6 }
 
 # These tests use a private four-worker Rayon pool for independent compiler
 # databases. Reserve matching slots instead of treating them as single-core.
@@ -33,6 +40,17 @@ typescript-web-workers = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = 'package(=baml_tests) & test(/^type_spec::fixtures::(conforming_fixtures|bounded_pool_preserves_order_and_results)$/)'
 threads-required = 4
+
+[[profile.default.overrides]]
+filter = '''
+package(=baml_cli) & (
+  binary(=pack_e2e) | binary(=pack_native_e2e) | binary(=embedded_telemetry_e2e)
+  | (binary(=telemetry_recording_e2e) & test(/^packed_/))
+  | (binary(=signal_e2e) & test(=pack_signal_cancels_main_and_runs_defer))
+  | (binary(=signal_forwarding_e2e) & test(/^(packed_run_|wrapper_)/))
+  | (binary(=boundary_telemetry_e2e) & test(=standalone_binary_reports_initial_refusal_after_a_fast_main))
+)'''
+test-group = 'baml-pack'
 
 [[profile.default.overrides]]
 filter = 'package(=sdk_test_rust)'

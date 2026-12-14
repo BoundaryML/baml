@@ -2,6 +2,7 @@
 
 use std::{
     io::{self, Write},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -230,6 +231,13 @@ pub struct TestArgs {
     #[arg(long, hide = true)]
     fail_fast_ratio: Option<f64>,
 
+    /// Compile and run tests natively via Cranelift (AOT) instead of the VM.
+    #[arg(long, help_heading = "Build options")]
+    native: bool,
+
+    #[command(flatten)]
+    native_flags: crate::pack_command::NativeBuildFlags,
+
     #[command(flatten)]
     shutdown: crate::shutdown::ShutdownArgs,
 }
@@ -257,6 +265,8 @@ impl FailFast {
 
 #[derive(Debug)]
 struct TestInvocation {
+    native: bool,
+    native_flags: crate::pack_command::NativeBuildFlags,
     list: bool,
     /// The revision to compare with: `--since`, else `HEAD` unless `--all`
     /// or there is none.
@@ -295,40 +305,35 @@ pub(crate) struct TestOutputOverrides {
 }
 
 impl TestOutputOverrides {
-    pub(crate) fn from_cli_matches(
+    fn from_matches_where(
         matches: &clap::ArgMatches,
         output: crate::output::OutputArgs,
+        keep: impl Fn(clap::parser::ValueSource) -> bool,
     ) -> Self {
-        let explicitly_set = |id| {
-            matches
-                .value_source(id)
-                .is_some_and(|source| source != clap::parser::ValueSource::DefaultValue)
-        };
+        let include = |id| matches.value_source(id).is_some_and(&keep);
         Self {
-            preset: explicitly_set("preset").then_some(output.preset),
-            color: explicitly_set("color").then_some(output.color).flatten(),
-            hyperlinks: explicitly_set("hyperlinks")
-                .then_some(output.hyperlinks)
-                .flatten(),
-            diagnostic_format: explicitly_set("diagnostic_format")
+            preset: include("preset").then_some(output.preset),
+            color: include("color").then_some(output.color).flatten(),
+            hyperlinks: include("hyperlinks").then_some(output.hyperlinks).flatten(),
+            diagnostic_format: include("diagnostic_format")
                 .then_some(output.diagnostic_format)
                 .flatten(),
         }
     }
 
+    pub(crate) fn from_cli_matches(
+        matches: &clap::ArgMatches,
+        output: crate::output::OutputArgs,
+    ) -> Self {
+        Self::from_matches_where(matches, output, |source| {
+            source != clap::parser::ValueSource::DefaultValue
+        })
+    }
+
     fn from_profile_matches(matches: &clap::ArgMatches, output: crate::output::OutputArgs) -> Self {
-        let supplied =
-            |id| matches.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
-        Self {
-            preset: supplied("preset").then_some(output.preset),
-            color: supplied("color").then_some(output.color).flatten(),
-            hyperlinks: supplied("hyperlinks")
-                .then_some(output.hyperlinks)
-                .flatten(),
-            diagnostic_format: supplied("diagnostic_format")
-                .then_some(output.diagnostic_format)
-                .flatten(),
-        }
+        Self::from_matches_where(matches, output, |source| {
+            source == clap::parser::ValueSource::CommandLine
+        })
     }
 
     fn apply_to(self, output: &mut crate::output::OutputArgs) {
@@ -580,6 +585,13 @@ impl TestArgs {
             }
         };
 
+        if invocation.native {
+            drop(world);
+            drop(diagnostics);
+            return self
+                .execute_native(cx, session, invocation, impact, ranking, &reporter, report);
+        }
+
         // 3. Compile + engine + runtime
         let mut program = world
             .compile(crate::project_session::CLI_OPT_LEVEL)
@@ -601,26 +613,7 @@ impl TestArgs {
             )
             .context("failed to create engine")?,
         );
-        let priorities = match ranking.map(std::thread::JoinHandle::join) {
-            None => Vec::new(),
-            Some(Ok(Ok(priorities))) => priorities,
-            // Ranking only orders the run: an error (a revision missing from
-            // the checkout, say) must not stop it.
-            Some(Ok(Err(e))) => {
-                reporter.warning(format_args!(
-                    "test prioritization failed: {e:#}; running tests in registration order"
-                ));
-                Vec::new()
-            }
-            Some(Err(_)) => {
-                warn_analysis_panicked(
-                    &reporter,
-                    "test prioritization",
-                    "running tests in registration order",
-                );
-                Vec::new()
-            }
-        };
+        let priorities = join_priorities(ranking, &reporter);
         let unhandled_spawn_failures = Arc::new(AtomicUsize::new(0));
         let unhandled_spawn_failures_for_handler = Arc::clone(&unhandled_spawn_failures);
         engine.set_unhandled_spawn_error_handler(Some(Arc::new(move |report| {
@@ -685,45 +678,25 @@ impl TestArgs {
         };
 
         // Narrow the registry to the tests the change can affect.
-        let impact = impact.and_then(|thread| match thread.join() {
-            Ok(result) => Some(result),
-            Err(_) => {
-                warn_analysis_panicked(&reporter, "test impact analysis", "running every test");
-                // The fallback promises every test, so the default cutoff
-                // must not skip any.
-                if !invocation.fail_fast_explicit {
-                    run_ctx.fail_fast = FailFast::Off;
-                }
-                None
+        let selected_impact = match resolve_impact_selection(
+            impact,
+            &mut run_ctx.fail_fast,
+            invocation.fail_fast_explicit,
+            &reporter,
+            registry.is_some(),
+        ) {
+            Ok(selected) => selected,
+            Err(()) => {
+                finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
+                return Ok(crate::ExitCode::Failure);
             }
-        });
-        if let Some(impact) = impact {
-            match impact {
-                Ok(impact) => {
-                    if let Some(reg) = &registry {
-                        match apply_impact(&run_ctx, &reporter, reg, &impact) {
-                            Ok(false) if !invocation.fail_fast_explicit => {
-                                run_ctx.fail_fast = FailFast::Off;
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                crate::reporter::print_error(format_args!("{e}"));
-                                finish_engine(
-                                    &run_ctx,
-                                    &reporter,
-                                    bex_engine::ProcessStatus::Error,
-                                );
-                                return Ok(crate::ExitCode::Failure);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    crate::reporter::print_anyhow_error(&e);
-                    finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
-                    return Ok(crate::ExitCode::Failure);
-                }
-            }
+        };
+        if let (Some(reg), Some(selected)) = (&registry, &selected_impact)
+            && let Err(e) = retain_registry_sites(&run_ctx, reg, selected)
+        {
+            crate::reporter::print_error(format_args!("{e}"));
+            finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
+            return Ok(crate::ExitCode::Failure);
         }
 
         // 5. List mode
@@ -793,57 +766,13 @@ impl TestArgs {
             command_failed = true;
             summary.outcome = "fail".to_owned();
         }
-        // No flat report was read: nothing ran, or the run itself failed.
-        if summary.outcome.is_empty() {
-            summary.outcome = if command_failed { "fail" } else { "pass" }.to_owned();
-        }
-        let TestSummary {
-            passed,
-            failed,
-            tolerated,
-            skipped,
-            skipped_unknown,
-            total,
-            ..
-        } = summary;
-        report.summary = Some(summary);
-        attach_priorities(report, &priorities);
-
-        // Tests that were selected but all skipped still report as skipped.
-        if total == 0 && skipped == 0 && !skipped_unknown {
-            reporter.finish("Finished", "no tests selected");
-            return Ok(crate::ExitCode::Success);
-        }
-
-        let line = if command_failed && tolerated > 0 {
-            format!(
-                "{passed} passed, {failed} failed, {tolerated} tolerated {}, {total} total",
-                pluralize(tolerated, "failure", "failures")
-            )
-        } else if !command_failed && tolerated > 0 {
-            format!(
-                "aggregate passed — {passed} passed, {tolerated} tolerated {}, {total} total",
-                pluralize(tolerated, "failure", "failures")
-            )
-        } else {
-            format!("{passed} passed, {failed} failed, {total} total")
-        };
-        let line = if skipped_unknown {
-            format!("{line}, skipped count unavailable")
-        } else if skipped > 0 {
-            format!("{line}, {skipped} skipped")
-        } else {
-            line
-        };
-        if command_failed {
-            // `reporter.finish` styles success — print as an error so the
-            // bold-red `Error:` carries the visual weight of "tests failed".
-            crate::reporter::print_error(format_args!("test failures: {line}"));
-            Ok(crate::ExitCode::Failure)
-        } else {
-            reporter.finish("Finished", line);
-            Ok(crate::ExitCode::Success)
-        }
+        Ok(finalize_test_report(
+            summary,
+            command_failed,
+            &priorities,
+            &reporter,
+            report,
+        ))
     }
 
     fn resolve_invocation(
@@ -950,7 +879,20 @@ impl TestArgs {
             FailFast::Off
         });
 
+        let native = self.native || profile_args.as_ref().is_some_and(|p| p.test.native);
+        let native_flags = crate::pack_command::NativeBuildFlags {
+            allow_todo: self.native_flags.allow_todo
+                || profile_args
+                    .as_ref()
+                    .is_some_and(|p| p.test.native_flags.allow_todo),
+            runtime_lib: self.native_flags.runtime_lib.clone(),
+            std_lib_dir: self.native_flags.std_lib_dir.clone(),
+        };
+        native_flags.validate(native)?;
+
         let invocation = TestInvocation {
+            native,
+            native_flags,
             // Boolean flags compose naturally. Future value-taking scalar test
             // options should use clap value-source tracking so an explicit CLI
             // value overrides the profile value.
@@ -1047,6 +989,534 @@ impl TestArgs {
             output,
         }))
     }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn execute_native(
+        &self,
+        _cx: &CommandContext,
+        mut session: crate::project_session::ProjectSession,
+        invocation: TestInvocation,
+        impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
+        ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
+        reporter: &Reporter,
+        report: &mut TestReport,
+    ) -> Result<ExitCode> {
+        // 1. Collect `--since` priorities and impact selection before synthesizing
+        //    the native test driver so both are baked directly into the driver call.
+        let priorities = join_priorities(ranking, reporter);
+        let mut fail_fast = invocation.fail_fast;
+        let Ok(selected_impact) = resolve_impact_selection(
+            impact,
+            &mut fail_fast,
+            invocation.fail_fast_explicit,
+            reporter,
+            true,
+        ) else {
+            return Ok(ExitCode::Failure);
+        };
+
+        let max_concurrency = resolved_max_concurrency(self.max_concurrency);
+        let test_timeout_ms = resolved_test_timeout_ms(self.test_timeout);
+
+        // 2. Synthesize pure-delimiter-framed native test driver (never uses
+        //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
+        let framing = NativeTestFraming::fresh();
+        let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.files);
+        let driver_source = render_native_test_driver(
+            &driver_fn_name,
+            &framing,
+            &invocation,
+            selected_impact
+                .as_ref()
+                .map(|s| (s.sites.as_slice(), s.known.as_deref())),
+            &priorities,
+            max_concurrency,
+            test_timeout_ms,
+            fail_fast,
+        );
+        let occupied: Vec<PathBuf> = session
+            .resolved
+            .files
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        let driver_path = synthetic_test_driver_path(session.root(), &occupied);
+        session
+            .db
+            .add_or_update_file_in(session.package, &driver_path, &driver_source);
+
+        // 3. Re-check with synthetic driver and lower to linked MIR.
+        reporter.spin("Checking", "BAML sources");
+        let linked = {
+            let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
+            let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
+                Ok(world) => world,
+                Err(refused) => {
+                    let rendered = crate::check_command::render_project_diagnostics(
+                        &session.db,
+                        refused.errors(),
+                    );
+                    eprintln!("{rendered}");
+                    return Ok(ExitCode::Failure);
+                }
+            };
+            world
+                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?
+        };
+
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
+            .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
+
+        // 4. Build native test runner executable into a tempdir (Dev profile).
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![driver_target.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let pack_mode = baml_cranelift::PackMode::Single {
+            func: driver_target.func_id,
+            display_name: driver_target.display_name,
+        };
+        let Some(exe) = crate::pack_command::compile_temp_native_exe(
+            "baml-test-native-",
+            "baml_test_native",
+            &session.db,
+            session.package,
+            &linked,
+            &roots,
+            &pack_mode,
+            &invocation.native_flags,
+            reporter,
+        )?
+        else {
+            return Ok(ExitCode::Usage);
+        };
+
+        // 5. Run child test binary streaming stdout line-by-line so unstructured
+        //    program prints never corrupt structured CLI output or buffer
+        //    unbounded stdout in memory.
+        reporter.spin(
+            if invocation.list {
+                "Discovering"
+            } else {
+                "Running"
+            },
+            "tests",
+        );
+        let exe_display = exe.path.display().to_string();
+        let mut child = std::process::Command::new(&exe.path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .spawn()
+            .with_context(|| format!("failed to execute native test binary {exe_display}"))?;
+        let stdout = child.stdout.take().expect("piped native test stdout");
+        let mut reader = std::io::BufReader::new(stdout);
+        let read_res = framing.read_payload_from(&mut reader);
+        drop(reader);
+        let status = child
+            .wait()
+            .with_context(|| format!("failed waiting for native test binary {exe_display}"))?;
+        drop(exe);
+        let framed = read_res.with_context(|| {
+            format!("failed to read output from native test binary {exe_display}")
+        })?;
+
+        let Some(payload) = framed else {
+            let reason = if status.success() {
+                "native test runner exited without emitting a test report".to_string()
+            } else {
+                format!(
+                    "native test runner crashed or exited abnormally ({status}) without emitting a test report"
+                )
+            };
+            crate::reporter::print_error(&reason);
+            record_runner_crash(report, reason);
+            return Ok(ExitCode::Failure);
+        };
+
+        if !status.success() {
+            let reason =
+                format!("native test runner exited with status {status} after emitting output");
+            crate::reporter::print_error(&reason);
+            record_runner_crash(report, reason);
+            return Ok(ExitCode::Failure);
+        }
+
+        if invocation.list {
+            let tests = parse_native_list_payload(&payload, &framing)?;
+            let status = list_tests(reporter, tests, report);
+            attach_priorities(report, &priorities);
+            return Ok(status);
+        }
+
+        let flat = parse_native_flat_report_payload(&payload, &framing)?;
+        let mut summary = TestSummary::default();
+        let command_failed = consume_flat_report(flat, report, &mut summary);
+        Ok(finalize_test_report(
+            summary,
+            command_failed,
+            &priorities,
+            reporter,
+            report,
+        ))
+    }
+}
+
+const NATIVE_TEST_DRIVER_FN: &str = "__baml_native_test_driver__";
+
+/// Per-run collision-free delimiter framing for the native test driver.
+#[derive(Debug, Clone)]
+struct NativeTestFraming {
+    begin_tag: String,
+    end_tag: String,
+    record_sep: String,
+    field_sep: String,
+}
+
+impl NativeTestFraming {
+    fn fresh() -> Self {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        Self {
+            begin_tag: format!("__BAML_NT_BEGIN_{nonce}__"),
+            end_tag: format!("__BAML_NT_END_{nonce}__"),
+            record_sep: format!("__BAML_NT_REC_{nonce}__"),
+            field_sep: format!("__BAML_NT_FLD_{nonce}__"),
+        }
+    }
+
+    fn read_payload_from<R: std::io::BufRead>(
+        &self,
+        reader: &mut R,
+    ) -> std::io::Result<Option<String>> {
+        let mut line_buf = Vec::new();
+        let mut captured = String::new();
+        // 0 = before begin marker, 1 = capturing inside markers, 2 = completed
+        let mut state = 0u8;
+
+        loop {
+            line_buf.clear();
+            let n = reader.read_until(b'\n', &mut line_buf)?;
+            if n == 0 {
+                break;
+            }
+            if state == 2 {
+                // Drain remaining stdout without retaining it so the child exits cleanly.
+                continue;
+            }
+            let line = String::from_utf8_lossy(&line_buf);
+            if state == 0 {
+                if let Some((_, after_begin)) = line.split_once(&self.begin_tag) {
+                    if let Some((payload, _)) = after_begin.split_once(&self.end_tag) {
+                        captured.push_str(payload);
+                        state = 2;
+                    } else {
+                        captured.push_str(after_begin);
+                        state = 1;
+                    }
+                }
+            } else if let Some((before_end, _)) = line.split_once(&self.end_tag) {
+                captured.push_str(before_end);
+                state = 2;
+            } else {
+                captured.push_str(&line);
+            }
+        }
+
+        if state == 2 {
+            Ok(Some(captured))
+        } else {
+            Ok(None)
+        }
+    }
+
+    #[cfg(test)]
+    fn extract_payload<'a>(&self, stdout: &'a str) -> Option<&'a str> {
+        let (_, after_begin) = stdout.split_once(&self.begin_tag)?;
+        let (payload, _) = after_begin.split_once(&self.end_tag)?;
+        Some(payload)
+    }
+}
+
+fn synthetic_test_driver_fn_name(sources: &[(PathBuf, String)]) -> String {
+    let mut suffix = 0usize;
+    loop {
+        let candidate = match suffix {
+            0 => NATIVE_TEST_DRIVER_FN.to_string(),
+            n => format!("{NATIVE_TEST_DRIVER_FN}{n}"),
+        };
+        if !sources.iter().any(|(_, text)| text.contains(&candidate)) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn record_runner_crash(report: &mut TestReport, reason: String) {
+    report.summary = Some(TestSummary {
+        outcome: "fail".to_string(),
+        passed: 0,
+        failed: 1,
+        tolerated: 0,
+        skipped: 0,
+        skipped_unknown: false,
+        total: 1,
+        messages: vec![reason],
+    });
+}
+
+fn synthetic_test_driver_path(root: &Path, occupied: &[PathBuf]) -> PathBuf {
+    let mut suffix = 0usize;
+    loop {
+        let filename = match suffix {
+            0 => "__baml_native_test_driver__.baml".to_string(),
+            n => format!("__baml_native_test_driver_{n}__.baml"),
+        };
+        let candidate = root.join(filename);
+        if !occupied.iter().any(|p| p == &candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn baml_float_literal(value: f64) -> String {
+    let finite = if value.is_finite() { value } else { 0.0 };
+    let rendered = format!("{finite:?}");
+    if rendered.contains('.') || rendered.contains('e') || rendered.contains('E') {
+        rendered
+    } else {
+        format!("{rendered}.0")
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_native_test_driver(
+    driver_fn_name: &str,
+    framing: &NativeTestFraming,
+    invocation: &TestInvocation,
+    retain_sites: Option<(&[String], Option<&[String]>)>,
+    priorities: &[(String, f64)],
+    max_concurrency: i64,
+    test_timeout_ms: i64,
+    fail_fast: FailFast,
+) -> String {
+    use std::fmt::Write as _;
+
+    fn json_str(s: &str) -> String {
+        serde_json::to_string(s).expect("string serializes")
+    }
+    fn json_strs(items: &[String]) -> String {
+        serde_json::to_string(items).expect("string slice serializes")
+    }
+    let prio_names: Vec<String> = priorities.iter().map(|(id, _)| id.clone()).collect();
+    let prio_vals: Vec<String> = priorities
+        .iter()
+        .map(|&(_, p)| baml_float_literal(p))
+        .collect();
+
+    let retain_block = match retain_sites {
+        Some((sites, known)) => {
+            let known_lit = known.map_or_else(|| "null".to_string(), json_strs);
+            format!(
+                "    let __sites: string[] = {};\n    let __known: string[]? = {known_lit};\n    reg.retain_sites(__sites, __known);\n",
+                json_strs(sites),
+            )
+        }
+        None => String::new(),
+    };
+
+    let body = if invocation.list {
+        "\
+    let __ranked = reg.list_filtered_ranked(__p_inc, __p_exc, __c_inc, __c_exc, __prio_names, __prio_vals);
+    let __names = __ranked.0;
+    let __prios = __ranked.1;
+    for (let __name in __names) {
+        let __p_str = match (__prios.get(__name)) {
+            let __v: float => `${__v}`,
+            null => \"\",
+        };
+        __out.push(`L${__fsep}${__name}${__fsep}${__p_str}`);
+    }\n"
+            .to_string()
+    } else {
+        let mut loops = String::new();
+        for (tag, names_field, ms_field) in [
+            ("P", "passed_names", "passed_ms"),
+            ("T", "tolerated_names", "tolerated_ms"),
+            ("F", "failed_names", "failed_ms"),
+        ] {
+            let _ = write!(
+                loops,
+                "\
+    let __i_{tag} = 0;
+    while (__i_{tag} < __flat.{names_field}.length()) {{
+        let __n = __flat.{names_field}[__i_{tag}];
+        let __ms = if (__i_{tag} < __flat.{ms_field}.length()) {{ `${{__flat.{ms_field}[__i_{tag}]}}` }} else {{ \"\" }};
+        __out.push(`{tag}${{__fsep}}${{__n}}${{__fsep}}${{__ms}}`);
+        __i_{tag} = __i_{tag} + 1;
+    }}\n"
+            );
+        }
+        format!(
+            "\
+    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, __prio_names, __prio_vals, {}, {});
+    __out.push(`S${{__fsep}}${{__flat.outcome}}${{__fsep}}${{__flat.passed}}${{__fsep}}${{__flat.failed}}${{__fsep}}${{__flat.tolerated}}${{__fsep}}${{__flat.total}}${{__fsep}}${{__flat.skipped_names_known}}`);
+{loops}    for (let __sk in __flat.skipped_names) {{
+        __out.push(`K${{__fsep}}${{__sk}}`);
+    }}
+    for (let __msg in __flat.messages) {{
+        __out.push(`M${{__fsep}}${{__msg}}`);
+    }}
+    for (let (let __pk, let __pv) in __flat.priorities.entries()) {{
+        __out.push(`R${{__fsep}}${{__pk}}${{__fsep}}${{__pv}}`);
+    }}\n",
+            json_str(fail_fast.as_str()),
+            baml_float_literal(invocation.fail_fast_ratio),
+        )
+    };
+
+    format!(
+        "\
+function {driver_fn_name}() -> string {{
+    let reg = testing.registry();
+{retain_block}    let __p_inc: string[] = {};
+    let __p_exc: string[] = {};
+    let __c_inc: string[] = {};
+    let __c_exc: string[] = {};
+    let __prio_names: string[] = {};
+    let __prio_vals: float[] = [{}];
+    let __fsep: string = {};
+    let __rsep: string = {};
+    let __out: string[] = [];
+    __out.push({});
+{body}    __out.push({});
+    __out.join(__rsep)
+}}
+",
+        json_strs(&invocation.profile_include),
+        json_strs(&invocation.profile_exclude),
+        json_strs(&invocation.cli_include),
+        json_strs(&invocation.cli_exclude),
+        json_strs(&prio_names),
+        prio_vals.join(", "),
+        json_str(&framing.field_sep),
+        json_str(&framing.record_sep),
+        json_str(&framing.begin_tag),
+        json_str(&framing.end_tag),
+    )
+}
+
+fn parse_native_list_payload(
+    payload: &str,
+    framing: &NativeTestFraming,
+) -> Result<Vec<TestResult>> {
+    let mut results = Vec::new();
+    for record in payload.split(&framing.record_sep) {
+        if record.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = record.split(&framing.field_sep).collect();
+        if fields.first().copied() != Some("L") || fields.len() < 3 {
+            anyhow::bail!("malformed native test list record");
+        }
+        let priority = if fields[2].is_empty() {
+            None
+        } else {
+            fields[2].parse::<f64>().ok()
+        };
+        results.push(TestResult {
+            id: fields[1].to_string(),
+            status: None,
+            duration_ms: None,
+            priority,
+        });
+    }
+    Ok(results)
+}
+
+fn parse_native_flat_report_payload(
+    payload: &str,
+    framing: &NativeTestFraming,
+) -> Result<FlatReport> {
+    let mut outcome: Option<String> = None;
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut tolerated = 0usize;
+    let mut total = 0usize;
+    let mut skipped_unknown = false;
+    let mut passed_names = Vec::new();
+    let mut failed_names = Vec::new();
+    let mut tolerated_names = Vec::new();
+    let mut skipped_names = Vec::new();
+    let mut passed_ms = Vec::new();
+    let mut failed_ms = Vec::new();
+    let mut tolerated_ms = Vec::new();
+    let mut messages = Vec::new();
+    let mut priorities = std::collections::HashMap::new();
+
+    for record in payload.split(&framing.record_sep) {
+        if record.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = record.split(&framing.field_sep).collect();
+        match fields.first().copied() {
+            Some("S") if fields.len() >= 7 => {
+                outcome = Some(fields[1].to_string());
+                passed = fields[2].parse().context("invalid passed count")?;
+                failed = fields[3].parse().context("invalid failed count")?;
+                tolerated = fields[4].parse().context("invalid tolerated count")?;
+                total = fields[5].parse().context("invalid total count")?;
+                let skipped_known = fields[6] == "true";
+                skipped_unknown = !skipped_known;
+            }
+            Some("P" | "T" | "F") if fields.len() >= 3 => {
+                let (names, ms_list) = match fields[0] {
+                    "P" => (&mut passed_names, &mut passed_ms),
+                    "T" => (&mut tolerated_names, &mut tolerated_ms),
+                    "F" => (&mut failed_names, &mut failed_ms),
+                    _ => unreachable!(),
+                };
+                names.push(fields[1].to_string());
+                if let Ok(ms) = fields[2].parse::<i64>() {
+                    ms_list.push(ms);
+                }
+            }
+            Some("K") if fields.len() >= 2 => {
+                skipped_names.push(fields[1].to_string());
+            }
+            Some("M") if fields.len() >= 2 => {
+                messages.push(fields[1].to_string());
+            }
+            Some("R") if fields.len() >= 3 => {
+                if let Ok(v) = fields[2].parse::<f64>() {
+                    priorities.insert(fields[1].to_string(), v);
+                }
+            }
+            _ => anyhow::bail!("malformed native test report record"),
+        }
+    }
+
+    let outcome = outcome.ok_or_else(|| anyhow!("missing summary record in native test report"))?;
+    Ok(FlatReport {
+        outcome,
+        skipped_names,
+        skipped_unknown,
+        passed,
+        failed,
+        tolerated,
+        total,
+        passed_names,
+        failed_names,
+        tolerated_names,
+        passed_ms,
+        failed_ms,
+        tolerated_ms,
+        messages,
+        priorities,
+    })
 }
 
 /// Record each test's `--since` priority in the report, for tools that replay
@@ -1159,18 +1629,105 @@ fn change_priorities(
     ))
 }
 
-fn run_filtered_report(
-    ctx: &RunCtx,
-    registry: &BexExternalValue,
-    invocation: &TestInvocation,
-) -> Result<BexExternalValue> {
-    let (call_ctx, logs) = ctx.call_context(CallId::next());
+#[allow(clippy::type_complexity)]
+fn join_priorities(
+    ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
+    reporter: &Reporter,
+) -> Vec<(String, f64)> {
+    match ranking.map(std::thread::JoinHandle::join) {
+        None => Vec::new(),
+        Some(Ok(Ok(priorities))) => priorities,
+        // Ranking only orders the run: an error (a revision missing from
+        // the checkout, say) must not stop it.
+        Some(Ok(Err(e))) => {
+            reporter.warning(format_args!(
+                "test prioritization failed: {e:#}; running tests in registration order"
+            ));
+            Vec::new()
+        }
+        Some(Err(_)) => {
+            warn_analysis_panicked(
+                reporter,
+                "test prioritization",
+                "running tests in registration order",
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Join the background impact-analysis thread, render its selection note or
+/// fallback warnings, adjust `fail_fast` on fallback, and return the narrowed
+/// selection (or `Err(())` when impact analysis itself failed).
+fn resolve_impact_selection(
+    impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
+    fail_fast: &mut FailFast,
+    fail_fast_explicit: bool,
+    reporter: &Reporter,
+    emit_selection: bool,
+) -> std::result::Result<Option<baml_test_impact::SelectedTests>, ()> {
+    let Some(thread) = impact else {
+        return Ok(None);
+    };
+    let impact = match thread.join() {
+        Ok(Ok(impact)) => impact,
+        Ok(Err(e)) => {
+            crate::reporter::print_anyhow_error(&e);
+            return Err(());
+        }
+        Err(_) => {
+            warn_analysis_panicked(reporter, "test impact analysis", "running every test");
+            // The fallback promises every test, so the default cutoff
+            // must not skip any.
+            if !fail_fast_explicit {
+                *fail_fast = FailFast::Off;
+            }
+            return Ok(None);
+        }
+    };
+    if !emit_selection {
+        return Ok(None);
+    }
+    match impact.selection {
+        baml_test_impact::Selection::All { reasons } => {
+            for reason in reasons {
+                reporter.warning(format_args!(
+                    "running every test, since changes since `{}` cannot be narrowed: {reason}",
+                    impact.rev
+                ));
+            }
+            if !fail_fast_explicit {
+                *fail_fast = FailFast::Off;
+            }
+            Ok(None)
+        }
+        baml_test_impact::Selection::Some(selected) => {
+            crate::reporter::print_note(format_args!(
+                "Selected {} of {} test declarations affected by changes since `{}`{}{}; `baml test --all` runs every test",
+                selected.sites.len(),
+                selected.total,
+                impact.rev,
+                reason_breakdown(&selected.reasons),
+                impact
+                    .assumptions
+                    .describe()
+                    .map_or_else(String::new, |note| format!(", {note}")),
+            ));
+            if let Some(warning) = avoidable_selection(&selected, &impact.assumptions) {
+                reporter.warning(warning);
+            }
+            Ok(Some(selected))
+        }
+    }
+}
+
+fn resolved_max_concurrency(max_concurrency: Option<u32>) -> i64 {
     // Cap concurrently RUNNING test bodies, by default at twice the core
     // count. The runner admits a leaf only when a slot is free, so a
     // five-thousand-test corpus holds ~2N live VM threads instead of five
     // thousand, which keeps per-thread GC costs bounded and keeps wall-clock
     // timing assertions meaningful under full-corpus load.
-    let max_concurrency = ctx.max_concurrency.map_or_else(
+    max_concurrency.map_or_else(
         || {
             i64::try_from(
                 std::thread::available_parallelism().map_or(8, std::num::NonZero::get) * 2,
@@ -1178,11 +1735,84 @@ fn run_filtered_report(
             .unwrap_or(16)
         },
         i64::from,
-    );
+    )
+}
+
+fn resolved_test_timeout_ms(timeout: crate::optional_duration::OptionalDuration) -> i64 {
     // The stdlib treats a non-positive timeout as "no deadline".
-    let test_timeout_ms = ctx.test_timeout.0.map_or(0, |limit| {
+    timeout.0.map_or(0, |limit| {
         i64::try_from(limit.as_millis()).unwrap_or(i64::MAX).max(1)
-    });
+    })
+}
+
+fn finalize_test_report(
+    mut summary: TestSummary,
+    command_failed: bool,
+    priorities: &[(String, f64)],
+    reporter: &Reporter,
+    report: &mut TestReport,
+) -> ExitCode {
+    // No flat report was read: nothing ran, or the run itself failed.
+    if summary.outcome.is_empty() {
+        summary.outcome = if command_failed { "fail" } else { "pass" }.to_owned();
+    }
+    let TestSummary {
+        passed,
+        failed,
+        tolerated,
+        skipped,
+        skipped_unknown,
+        total,
+        ..
+    } = summary;
+    report.summary = Some(summary);
+    attach_priorities(report, priorities);
+
+    // Tests that were selected but all skipped still report as skipped.
+    if total == 0 && skipped == 0 && !skipped_unknown {
+        reporter.finish("Finished", "no tests selected");
+        return ExitCode::Success;
+    }
+
+    let line = if command_failed && tolerated > 0 {
+        format!(
+            "{passed} passed, {failed} failed, {tolerated} tolerated {}, {total} total",
+            pluralize(tolerated, "failure", "failures")
+        )
+    } else if !command_failed && tolerated > 0 {
+        format!(
+            "aggregate passed — {passed} passed, {tolerated} tolerated {}, {total} total",
+            pluralize(tolerated, "failure", "failures")
+        )
+    } else {
+        format!("{passed} passed, {failed} failed, {total} total")
+    };
+    let line = if skipped_unknown {
+        format!("{line}, skipped count unavailable")
+    } else if skipped > 0 {
+        format!("{line}, {skipped} skipped")
+    } else {
+        line
+    };
+    if command_failed {
+        // `reporter.finish` styles success — print as an error so the
+        // bold-red `Error:` carries the visual weight of "tests failed".
+        crate::reporter::print_error(format_args!("test failures: {line}"));
+        ExitCode::Failure
+    } else {
+        reporter.finish("Finished", line);
+        ExitCode::Success
+    }
+}
+
+fn run_filtered_report(
+    ctx: &RunCtx,
+    registry: &BexExternalValue,
+    invocation: &TestInvocation,
+) -> Result<BexExternalValue> {
+    let (call_ctx, logs) = ctx.call_context(CallId::next());
+    let max_concurrency = resolved_max_concurrency(ctx.max_concurrency);
+    let test_timeout_ms = resolved_test_timeout_ms(ctx.test_timeout);
     let [priority_names, priority_values] = priority_arguments(ctx.priorities);
     let result = ctx.block_on_with_logs(
         ctx.engine.call_function(
@@ -1208,39 +1838,12 @@ fn run_filtered_report(
     result.map_err(|e| anyhow!("run_filtered failed: {e}"))
 }
 
-/// Report `impact`'s selection and, when it narrows, keep only the selected
-/// tests in the registry.
-fn apply_impact(
+/// Keep only the impact-selected test sites in the live VM registry.
+fn retain_registry_sites(
     ctx: &RunCtx,
-    reporter: &Reporter,
     registry: &BexExternalValue,
-    impact: &crate::since::Impact,
-) -> Result<bool> {
-    let rev = &impact.rev;
-    let selected = match &impact.selection {
-        baml_test_impact::Selection::All { reasons } => {
-            for reason in reasons {
-                reporter.warning(format_args!(
-                    "running every test, since changes since `{rev}` cannot be narrowed: {reason}"
-                ));
-            }
-            return Ok(false);
-        }
-        baml_test_impact::Selection::Some(selected) => selected,
-    };
-    crate::reporter::print_note(format_args!(
-        "Selected {} of {} test declarations affected by changes since `{rev}`{}{}; `baml test --all` runs every test",
-        selected.sites.len(),
-        selected.total,
-        reason_breakdown(&selected.reasons),
-        impact
-            .assumptions
-            .describe()
-            .map_or_else(String::new, |note| format!(", {note}")),
-    ));
-    if let Some(warning) = avoidable_selection(selected, &impact.assumptions) {
-        reporter.warning(warning);
-    }
+    selected: &baml_test_impact::SelectedTests,
+) -> Result<()> {
     let call_ctx = FunctionCallContextBuilder::new(CallId::next())
         .with_cancel_token(ctx.cancel.clone())
         .build();
@@ -1259,7 +1862,7 @@ fn apply_impact(
             true,
         ))
         .map_err(|e| anyhow!("retain_sites failed: {e}"))?;
-    Ok(true)
+    Ok(())
 }
 
 /// How many selected tests each kind of reason accounts for, as
@@ -1531,66 +2134,31 @@ fn parse_flat_report(value: &BexExternalValue) -> Option<FlatReport> {
     let BexExternalValue::Instance { fields, .. } = unwrap_union(value) else {
         return None;
     };
-    let outcome = fields
-        .get("outcome")
-        .and_then(|v| as_string(unwrap_union(v)))?
-        .to_string();
+    let strs = |k| fields.get(k).map(string_array_values).unwrap_or_default();
+    let ints = |k| fields.get(k).map(int_array_values).unwrap_or_default();
     // Counts are always present in a well-formed FlatTestReport; treat a missing
     // one as an FFI contract break (parse fails -> reported, not silently zeroed).
-    let passed = fields.get("passed").and_then(as_usize)?;
-    let failed = fields.get("failed").and_then(as_usize)?;
-    let tolerated = fields.get("tolerated").and_then(as_usize)?;
-    let total = fields.get("total").and_then(as_usize)?;
-    let passed_names = fields
-        .get("passed_names")
-        .map(string_array_values)
-        .unwrap_or_default();
-    let failed_names = fields
-        .get("failed_names")
-        .map(string_array_values)
-        .unwrap_or_default();
-    let tolerated_names = fields
-        .get("tolerated_names")
-        .map(string_array_values)
-        .unwrap_or_default();
-    let passed_ms = fields
-        .get("passed_ms")
-        .map(int_array_values)
-        .unwrap_or_default();
-    let failed_ms = fields
-        .get("failed_ms")
-        .map(int_array_values)
-        .unwrap_or_default();
-    let tolerated_ms = fields
-        .get("tolerated_ms")
-        .map(int_array_values)
-        .unwrap_or_default();
-    let messages = fields
-        .get("messages")
-        .map(string_array_values)
-        .unwrap_or_default();
-    let skipped_names = fields
-        .get("skipped_names")
-        .map(string_array_values)
-        .unwrap_or_default();
     Some(FlatReport {
-        skipped_names,
+        outcome: fields
+            .get("outcome")
+            .and_then(|v| as_string(unwrap_union(v)))?
+            .to_string(),
+        passed: fields.get("passed").and_then(as_usize)?,
+        failed: fields.get("failed").and_then(as_usize)?,
+        tolerated: fields.get("tolerated").and_then(as_usize)?,
+        total: fields.get("total").and_then(as_usize)?,
+        passed_names: strs("passed_names"),
+        failed_names: strs("failed_names"),
+        tolerated_names: strs("tolerated_names"),
+        passed_ms: ints("passed_ms"),
+        failed_ms: ints("failed_ms"),
+        tolerated_ms: ints("tolerated_ms"),
+        messages: strs("messages"),
+        skipped_names: strs("skipped_names"),
         skipped_unknown: matches!(
             fields.get("skipped_names_known").map(unwrap_union),
             Some(BexExternalValue::Bool(false))
         ),
-        outcome,
-        passed,
-        failed,
-        tolerated,
-        total,
-        passed_names,
-        failed_names,
-        tolerated_names,
-        passed_ms,
-        failed_ms,
-        tolerated_ms,
-        messages,
         priorities: fields
             .get("priorities")
             .map(float_map_values)
@@ -2037,5 +2605,115 @@ args = ["--color", "never", "--log", "warn"]
             Some(crate::output::ColorChoice::Always)
         );
         assert_eq!(invocation.logs, LogFilter::Debug);
+    }
+
+    #[test]
+    fn native_test_driver_wires_since_impact_and_priorities_without_replace() {
+        let framing = NativeTestFraming::fresh();
+        let invocation = TestInvocation {
+            native: true,
+            native_flags: crate::pack_command::NativeBuildFlags::default(),
+            list: false,
+            since: Some("HEAD".to_string()),
+            narrow: true,
+            fail_fast: FailFast::Tiered,
+            fail_fast_explicit: false,
+            fail_fast_ratio: 0.5,
+            assumptions: baml_test_impact::Assumptions::default(),
+            no_prioritization: false,
+            profile_include: vec!["root::suite::*".to_string()],
+            profile_exclude: vec!["slow".to_string()],
+            cli_include: vec!["fast".to_string()],
+            cli_exclude: vec![],
+            output: crate::output::OutputArgs::default(),
+            logs: LogFilter::Info,
+        };
+        let sites = vec!["main.baml:10".to_string()];
+        let known = vec!["main.baml:10".to_string(), "main.baml:20".to_string()];
+        let priorities = vec![("root::suite::fast".to_string(), 0.9)];
+
+        let src = render_native_test_driver(
+            NATIVE_TEST_DRIVER_FN,
+            &framing,
+            &invocation,
+            Some((sites.as_slice(), Some(known.as_slice()))),
+            &priorities,
+            4,
+            30_000,
+            FailFast::Tiered,
+        );
+        assert!(src.contains("reg.retain_sites(__sites, __known)"), "{src}");
+        assert!(src.contains("\"main.baml:10\""), "{src}");
+        assert!(src.contains("\"root::suite::fast\""), "{src}");
+        assert!(src.contains("0.9"), "{src}");
+        assert!(
+            !src.contains("replace"),
+            "native test driver must never pull in std_regex via string.replace:\n{src}"
+        );
+    }
+
+    #[test]
+    fn native_test_framing_parses_report_and_ignores_unstructured_stdout() {
+        let framing = NativeTestFraming::fresh();
+        let r = &framing.record_sep;
+        let f = &framing.field_sep;
+        let stdout = format!(
+            "unstructured print: {{\"hello\": \"world\"}}\n\
+             {}{r}S{f}fail{f}1{f}1{f}0{f}2{f}true{r}P{f}root::a{f}5{r}F{f}root::b{f}12{r}M{f}line1\n\"quoted\"\tline2{r}R{f}root::b{f}0.75{r}{}",
+            framing.begin_tag, framing.end_tag
+        );
+        let payload = framing.extract_payload(&stdout).expect("framed payload");
+        let flat = parse_native_flat_report_payload(payload, &framing).unwrap();
+        assert_eq!(flat.outcome, "fail");
+        assert_eq!(flat.passed, 1);
+        assert_eq!(flat.failed, 1);
+        assert_eq!(flat.total, 2);
+        assert_eq!(flat.passed_names, vec!["root::a"]);
+        assert_eq!(flat.passed_ms, vec![5]);
+        assert_eq!(flat.failed_names, vec!["root::b"]);
+        assert_eq!(flat.failed_ms, vec![12]);
+        assert_eq!(flat.messages, vec!["line1\n\"quoted\"\tline2"]);
+        assert_eq!(flat.priorities.get("root::b"), Some(&0.75));
+
+        // Streaming reader extracts the exact same framed payload while discarding unrelated lines.
+        let mut cursor = std::io::Cursor::new(stdout.as_bytes());
+        let streamed = framing.read_payload_from(&mut cursor).unwrap().unwrap();
+        assert_eq!(streamed, payload);
+
+        // Missing framing reports a crash/failure (never an empty green report).
+        assert!(framing.extract_payload("panicked before report").is_none());
+        let mut bad_cursor = std::io::Cursor::new(b"panicked before report\n".as_slice());
+        assert!(
+            framing
+                .read_payload_from(&mut bad_cursor)
+                .unwrap()
+                .is_none()
+        );
+        let mut crashed = TestReport::default();
+        record_runner_crash(&mut crashed, "runner crashed".to_string());
+        let summary = crashed.summary.expect("crash summary");
+        assert_eq!(summary.outcome, "fail");
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.total, 1);
+    }
+
+    #[test]
+    fn synthetic_test_driver_fn_name_avoids_user_collisions() {
+        let clean = vec![(
+            PathBuf::from("main.baml"),
+            "function main() -> int { 1 }".into(),
+        )];
+        assert_eq!(synthetic_test_driver_fn_name(&clean), NATIVE_TEST_DRIVER_FN);
+
+        let colliding = vec![(
+            PathBuf::from("main.baml"),
+            "function __baml_native_test_driver__() -> int { 1 }\n\
+             function __baml_native_test_driver__1() -> int { 2 }"
+                .into(),
+        )];
+        assert_eq!(
+            synthetic_test_driver_fn_name(&colliding),
+            format!("{NATIVE_TEST_DRIVER_FN}2")
+        );
     }
 }

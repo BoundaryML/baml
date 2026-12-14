@@ -1,8 +1,7 @@
-//! Expression bodies: a typed [`Block`] → `ExprBody` + `AstSourceMap`, in the
-//! same arenas the rowan lowering fills. The arenas, the source map and the
-//! desugaring helpers are `LoweringContext`'s; this module reads the typed
-//! tree into them. Allocation order is the rowan lowering's — children in
-//! source order, then the parent — so the two bodies compare equal id for id.
+//! Expression bodies: a typed [`Block`] → `ExprBody` + `AstSourceMap`. The
+//! arenas, the source map and the desugaring helpers are `LoweringContext`'s;
+//! this module reads the typed tree into them. Allocation order is children
+//! in source order, then the parent.
 
 use baml_base::{Literal, Name, num_lit};
 use baml_syntax::{
@@ -73,8 +72,8 @@ pub(super) fn block_body(
     for &stmt in v.tree.list(stmts) {
         stmts_out.extend(statement(ctx, v, stmt));
     }
-    // A diverging tail (`return x`, `throw e`, `break`, `continue`) is the
-    // statement it is in the rowan lowering: the block has no value.
+    // A diverging tail (`return x`, `throw e`, `break`, `continue`) is a
+    // statement: the block has no value.
     let tail_expr = match tail {
         Some(AnyExpr::Return(id)) => {
             let expr = *v.node(id);
@@ -295,12 +294,7 @@ fn nested_test_register_call(
         let collector_param = Param {
             name: Name::new("testset"),
             type_expr: Some(
-                TypeExprKind::Path {
-                    path: baml_base::compiler_path!(testing.TestCollector),
-                    generic_args: vec![],
-                    associated_type_bindings: vec![],
-                }
-                .at(span),
+                TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector)).at(span),
             ),
             default: None,
             span,
@@ -410,7 +404,7 @@ pub(super) fn warn_const_introducer(
 }
 
 /// `target = value` or `target op= value`. The statement spans the
-/// assignment, not its `;`, as the rowan lowering spans it.
+/// assignment, not its `;`.
 pub(super) fn assignment(ctx: &mut LoweringContext, v: View<'_>, id: Id<AssignStmt>) -> StmtId {
     let node = *v.node(id);
     let op = match node.op.op() {
@@ -495,7 +489,7 @@ fn for_stmt(ctx: &mut LoweringContext, v: View<'_>, id: Id<baml_syntax::nodes::F
 }
 
 /// `for (let i = 0; cond; step) { body }` as `{ let i = 0; while cond { body }
-/// after { step } }`, as the rowan lowering desugars it.
+/// after { step } }`.
 fn c_style_for(
     ctx: &mut LoweringContext,
     v: View<'_>,
@@ -868,8 +862,8 @@ fn expression_in_chain(ctx: &mut LoweringContext, v: View<'_>, expr: AnyExpr) ->
                     AnyMapMember::Entry(entry) => {
                         let entry = *v.node(entry);
                         let key = expression(ctx, v, entry.key);
-                        // An entry with no value is not one, as in the rowan
-                        // lowering (the parser reported it).
+                        // An entry with no value is not one (the parser
+                        // reported it).
                         let value = expression(ctx, v, entry.value.ok()?);
                         Some(MapExprMember::entry(key, value))
                     }
@@ -998,7 +992,7 @@ fn literal_token(
     }
 }
 
-/// `"…"`, `r"…"`, `b"…"`, each decoded as the rowan lowering decoded it.
+/// `"…"`, `r"…"`, `b"…"`, each decoded.
 fn string_literal(ctx: &mut LoweringContext, v: View<'_>, id: Id<StringLit>) -> ExprId {
     let token = v.node(id).token.idx;
     let text = v.text(token);
@@ -1339,8 +1333,8 @@ fn lambda_expr(ctx: &mut LoweringContext, v: View<'_>, id: Id<LambdaExpr>) -> Ex
 }
 
 /// A parameter list, with its defaults in their own arena. A parameter with
-/// no name is reported and dropped; its default is still lowered, as the
-/// rowan lowering did, so the defaults arena reads the same.
+/// no name is reported and dropped; its default is still lowered into the
+/// defaults arena.
 pub(crate) fn lower_params(
     v: View<'_>,
     params: Id<ParamList>,
@@ -1762,7 +1756,7 @@ fn match_expr(
             ctx.alloc_match_arm(arm, arm_span)
         })
         .collect();
-    // A match with no scrutinee has it nowhere (as in the rowan lowering).
+    // A match with no scrutinee has it nowhere.
     let scrutinee =
         scrutinee.unwrap_or_else(|| ctx.alloc_expr(Expr::Missing, TextRange::default()));
     ctx.alloc_expr(
