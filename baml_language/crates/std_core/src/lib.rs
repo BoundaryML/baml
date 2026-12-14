@@ -695,15 +695,6 @@ impl crate::bindings::String::Rust for Natives {
         Ok(replace_literal(gc, this, &search, &replacement, 1))
     }
 
-    fn _replace_all_literal<'s>(
-        gc: &mut Gc<'s>,
-        this: Root<'s, Str>,
-        search: Root<'s, Str>,
-        replacement: Root<'s, Str>,
-    ) -> Result<Root<'s, Str>, Panic<'s>> {
-        Ok(replace_literal(gc, this, &search, &replacement, usize::MAX))
-    }
-
     fn is_numeric(this: &str) -> bool {
         this.chars().all(char::is_numeric)
     }

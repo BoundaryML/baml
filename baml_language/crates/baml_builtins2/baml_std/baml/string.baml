@@ -500,12 +500,17 @@ class String {
 
     /// (internal) `replace_all` restricted to a literal search and a literal replacement.
     /// Called from `baml.regex._replace`, which owns the dispatch.
-    //rust:gc
-    rust "std_core" function _replace_all_literal(
-        self,
-        search: string,
-        replacement: string,
-    ) -> string throws never
+    //baml:trust_me_bro
+    function _replace_all_literal(self, search: string, replacement: string) -> string
+        throws never
+    {
+        `
+            bb0: {
+                _0 = heap.string_replace_all(copy _1, copy _2, copy _3);
+                return;
+            }
+        `
+    }
 
     // ─── Unicode-aware character-class predicates ─────────────────────────────
     //

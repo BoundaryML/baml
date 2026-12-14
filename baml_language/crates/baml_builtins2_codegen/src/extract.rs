@@ -672,7 +672,8 @@ fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, 
         | "baml.sync.Semaphore._admit"
         | "baml.sync.Permit.release"
         | "baml.sync._admitted"
-        | "baml.Map._entries" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, false)),
+        | "baml.Map._entries"
+        | "baml.String._replace_all_literal" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, false)),
 
         // Legacy VM natives without directives (`VmUsage::None`, `may_yield = false`).
         "baml.Array.at"

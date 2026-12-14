@@ -264,6 +264,7 @@ runtime_funcs! {
     string_len: Leaf "baml_rt_string_len" [P, P] -> Int;
     string_byte_len: Leaf "baml_rt_string_byte_len" [P, P] -> Int;
     string_slice: Anchored "baml_rt_string_slice" [P, P, P, P, P] -> Out;
+    string_replace_all: Anchored "baml_rt_string_replace_all" [P, P, P, P, P, P, P] -> Out;
     string_chars: Anchored "baml_rt_string_chars" [P, P, P] -> Out;
     string_eq: Leaf "baml_rt_string_eq" [P, P, P, P] -> Bool;
     string_cmp: Leaf "baml_rt_string_cmp" [P, P, P, P] -> Int;

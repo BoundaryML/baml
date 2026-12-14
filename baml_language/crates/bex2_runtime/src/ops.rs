@@ -998,6 +998,58 @@ pub unsafe fn string_slice(w: &mut OSWorker, val: Value, start: i64, end: i64) -
     unsafe { alloc_string_range(w, val, s, byte_start, byte_end, char_len) }
 }
 
+/// `s.replace_all(search, replacement)` for a literal `search`: `s` itself
+/// when `search` does not occur in it, otherwise one new string of the text
+/// between the matches with `replacement` in place of each. Matches are
+/// found left to right without overlapping; an empty `search` matches at
+/// every character boundary, as `str::replace` does.
+pub unsafe fn string_replace_all(
+    w: &mut OSWorker,
+    s: Value,
+    search: Value,
+    replacement: Value,
+) -> Value {
+    let (Some(text), Some(pattern)) = (unsafe { read_str(s) }, unsafe { read_str(search) }) else {
+        return w.alloc_string_val("");
+    };
+    let first = match *pattern.as_bytes() {
+        [] => Some(0),
+        [byte] => memchr::memchr(byte, text.as_bytes()),
+        _ => memchr::memmem::find(text.as_bytes(), pattern.as_bytes()),
+    };
+    let Some(first) = first else {
+        return s;
+    };
+    let (Some((_, text_chars)), Some((with, with_chars))) =
+        (unsafe { read_str_and_char_len(s) }, unsafe {
+            read_str_and_char_len(replacement)
+        })
+    else {
+        return w.alloc_string_val("");
+    };
+    let mut parts = StrParts::new();
+    let mut last = 0;
+    let mut matches = 0;
+    let mut take = |at: usize| {
+        parts.push(&text[last..at]);
+        parts.push(with);
+        last = at + pattern.len();
+        matches += 1;
+    };
+    if pattern.is_empty() {
+        text.match_indices("").for_each(|(at, _)| take(at));
+    } else {
+        memchr::memmem::find_iter(&text.as_bytes()[first..], pattern.as_bytes())
+            .for_each(|at| take(first + at));
+    }
+    parts.push(&text[last..]);
+    let pattern_chars = pattern.chars().count();
+    let char_len = text_chars - matches * pattern_chars + matches * with_chars;
+    // `parts` point into `s` and `replacement`; the one allocation that can
+    // collect happens after they are copied.
+    w.alloc_string_parts_val(parts.as_slice(), char_len)
+}
+
 /// The bytes `start..end` of the string `val`, whose text is `s` and which
 /// hold `char_len` characters: `val` itself when that is all of it (strings
 /// are immutable), a copy when they fit a `SmallStringObject`, otherwise a
@@ -5271,6 +5323,32 @@ pub unsafe extern "C" fn baml_rt_string_slice(
     out: *mut Value,
 ) {
     let val = unsafe { string_slice(&mut *worker, value_from_parts(val_hdr, val_pay), start, end) };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// `s.replace_all(search, replacement)` for a literal `search`, into `out`.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn baml_rt_string_replace_all(
+    worker: *mut OSWorker,
+    s_hdr: usize,
+    s_pay: usize,
+    search_hdr: usize,
+    search_pay: usize,
+    replacement_hdr: usize,
+    replacement_pay: usize,
+    out: *mut Value,
+) {
+    let val = unsafe {
+        string_replace_all(
+            &mut *worker,
+            value_from_parts(s_hdr, s_pay),
+            value_from_parts(search_hdr, search_pay),
+            value_from_parts(replacement_hdr, replacement_pay),
+        )
+    };
     if !out.is_null() {
         unsafe { *out = val };
     }

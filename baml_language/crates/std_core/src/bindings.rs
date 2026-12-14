@@ -185,15 +185,6 @@ pub mod String {
             crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
             crate::bindings::Panic<'s>,
         >;
-        fn _replace_all_literal<'s>(
-            gc: &mut crate::bindings::__rt::Gc<'s>,
-            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-            search: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-            replacement: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-        ) -> ::core::result::Result<
-            crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
-            crate::bindings::Panic<'s>,
-        >;
         fn is_numeric(this: &str) -> bool;
         fn is_alphabetic(this: &str) -> bool;
         fn is_alphanumeric(this: &str) -> bool;

@@ -649,27 +649,6 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_18__ureplace_uliteral(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_4_baml_0_6_String_23__ureplace_uall_uliteral(
-    ctx: *mut BamlCtx,
-    argv: *const RawVal,
-    out: *mut RawVal,
-) {
-    __glue::verify_abi_link();
-    unsafe {
-        __glue::catch_sync(ctx, out, || {
-            let mut gc = __glue::enter_gc(ctx);
-            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
-            let val_1 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
-            let val_2 = __glue::root(&mut gc, __glue::arg(argv, 2usize));
-            let res = <crate::Natives as crate::bindings::String::Rust>::_replace_all_literal(
-                &mut gc, val_0, val_1, val_2,
-            );
-            __glue::finish_gc_sync(ctx, out, res);
-            drop(gc);
-        });
-    }
-}
-#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_4_baml_0_6_String_11_is_unumeric(
     ctx: *mut BamlCtx,
     argv: *const RawVal,

@@ -1380,6 +1380,7 @@ dependencies = [
  "bex2_scheduler",
  "borsh",
  "libc",
+ "memchr",
  "num-bigint",
  "serde_json",
 ]
