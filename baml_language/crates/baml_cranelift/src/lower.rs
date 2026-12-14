@@ -3591,10 +3591,10 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Val(rv),
                     ],
                 );
-                // Only division and shifts can raise.
+                // Multiplication (size limit), division, and shifts can raise.
                 if matches!(
                     op_tag,
-                    BigintOp::Div | BigintOp::Mod | BigintOp::Shl | BigintOp::Shr
+                    BigintOp::Mul | BigintOp::Div | BigintOp::Mod | BigintOp::Shl | BigintOp::Shr
                 ) {
                     self.emit_exception_check(unwind);
                 }

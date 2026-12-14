@@ -3515,12 +3515,14 @@ fn rvalue_can_throw(rvalue: &Rvalue) -> bool {
             if operand_has_index(left) || operand_has_index(right) {
                 return true;
             }
+            // Bigint multiplication raises `AllocFailure` when the product
+            // would exceed the size limit; integer multiplication wraps.
             matches!(
                 (kind, op),
                 (
                     OperandKind::Int | OperandKind::Bigint,
                     BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr,
-                )
+                ) | (OperandKind::Bigint, BinOp::Mul)
             )
         }
 

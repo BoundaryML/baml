@@ -2314,7 +2314,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
                 (
                     OperandKind::Int | OperandKind::Bigint,
                     BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr,
-                )
+                ) | (OperandKind::Bigint, BinOp::Mul)
             ),
             _ => false,
         };

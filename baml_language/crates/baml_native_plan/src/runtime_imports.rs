@@ -368,8 +368,8 @@ runtime_imports! {
 
     BigintFromI64 = "baml_rt_bigint_from_i64" (Ptr, I64, Ptr) -> (), GC, Always;
     BigintFromLeBytes = "baml_rt_bigint_from_le_bytes" (Ptr, Ptr, Usize, Ptr) -> (), GC, Always;
-    /// Throws only for division, remainder, and shifts; the native backend
-    /// tests for an exception only after those operators.
+    /// Throws only for multiplication, division, remainder, and shifts; the
+    /// backends test for an exception only after those operators.
     BigintBinop = "baml_rt_bigint_binop" (Ptr, I32, Value, Value, Ptr) -> (), GC_THROW, Always;
     BigintCmp = "baml_rt_bigint_cmp" (Value, Value) -> (I64), NONE, Always;
     BigintNeg = "baml_rt_bigint_neg" (Ptr, Value, Ptr) -> (), GC, Always;
