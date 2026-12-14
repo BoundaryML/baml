@@ -62,6 +62,27 @@ pub(crate) fn lookup_class_hook(
     unsafe { lookup_class_hook_ptr(cls, name) }
 }
 
+/// Returns the class descriptor for either a BAML `Instance` or a native
+/// `RustInstance`, or `None` for any other value layout.
+#[inline]
+pub(crate) unsafe fn instance_class_ref<'a>(val: Value) -> Option<Ref<'a, ClassObject>> {
+    let raw = value_as_raw_ptr(val);
+    match unsafe { value_layout(val) } {
+        Some(ObjectLayout::Instance) => {
+            let inst =
+                unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            Some(unsafe { inst.as_ref().class().as_ref() })
+        }
+        Some(ObjectLayout::RustInstance) => {
+            let inst = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+            };
+            Some(unsafe { inst.as_ref().class().as_ref() })
+        }
+        _ => None,
+    }
+}
+
 /// Maximum structural recursion depth for equality, formatting, and hashing (cycle guard).
 pub const MAX_RECURSION_DEPTH: usize = 128;
 
@@ -1200,12 +1221,7 @@ pub(crate) unsafe fn format_value_depth(
             Ok(take_format_leaf(depth, budget, ty_obj.ty.to_string()))
         }
         ObjectLayout::RustInstance => {
-            let raw = value_as_raw_ptr(val);
-            let inst = unsafe {
-                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            };
-            let inst_ref = unsafe { inst.as_ref() };
-            let cls_ref = unsafe { inst_ref.class().as_ref() };
+            let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
             if !skip_top_hook && lookup_class_hook(worker, cls_ref, HookKind::ToString).is_some() {
                 return Err(NeedsResumable);
             }
