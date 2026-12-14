@@ -250,7 +250,6 @@ runtime_funcs! {
     init_static_metadata: Leaf "baml_rt_init_static_metadata" [P, P, P, P, P, P] -> Void;
     alloc: Anchored "baml_rt_alloc" [P, P] -> Int;
     alloc_instance: Anchored "baml_rt_alloc_instance" [P, P] -> Out;
-    alloc_string: Anchored "baml_rt_alloc_string" [P, P, P] -> Out;
     alloc_array: Anchored "baml_rt_alloc_array" [P, P, P] -> Out;
     alloc_map: Anchored "baml_rt_alloc_map" [P, P, P, P] -> Out;
     alloc_tuple: Anchored "baml_rt_alloc_tuple" [P, P, P, P] -> Out;
@@ -261,6 +260,7 @@ runtime_funcs! {
     safepoint_poll: Anchored "baml_rt_safepoint_poll" [P] -> Bool;
     driver_resume: Anchored "baml_rt_driver_resume" [P, P, P, P, P, P, P, P] -> Bool;
     string_concat: Anchored "baml_rt_string_concat" [P, P, P, P, P] -> Out;
+    string_concat_n: Anchored "baml_rt_string_concat_n" [P, P, P] -> Out;
     string_len: Leaf "baml_rt_string_len" [P, P] -> Int;
     string_byte_len: Leaf "baml_rt_string_byte_len" [P, P] -> Int;
     string_slice: Anchored "baml_rt_string_slice" [P, P, P, P, P] -> Out;

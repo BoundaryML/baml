@@ -801,26 +801,76 @@ pub(crate) const fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Concatenates two BAML strings into a newly allocated `SmallStringObject` (<= 29B)
-/// or `StringObject` (> 29B).
+/// Concatenates two BAML strings. A non-string counts as empty. When one side
+/// is an empty string the result is the other string itself (strings are
+/// immutable); otherwise both are copied once into one new string.
 pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
-    let sa = unsafe { read_str(a).unwrap_or("") };
-    let sb = unsafe { read_str(b).unwrap_or("") };
-    let total = sa
-        .len()
-        .checked_add(sb.len())
-        .expect("string length overflow");
-    if total <= SmallStringObject::MAX_LEN {
-        let mut buf = [0u8; SmallStringObject::MAX_LEN];
-        buf[..sa.len()].copy_from_slice(sa.as_bytes());
-        buf[sa.len()..total].copy_from_slice(sb.as_bytes());
-        let combined = std::str::from_utf8(&buf[..total]).unwrap_or("");
-        return w.alloc_string_val(combined);
+    let a_str = unsafe { read_str_and_char_len(a) };
+    let b_str = unsafe { read_str_and_char_len(b) };
+    match (a_str, b_str) {
+        (Some(_), Some(("", _))) => a,
+        (Some(("", _)), Some(_)) => b,
+        _ => {
+            let (sa, na) = a_str.unwrap_or(("", 0));
+            let (sb, nb) = b_str.unwrap_or(("", 0));
+            w.alloc_string_parts_val(&[sa, sb], na + nb)
+        }
     }
-    let mut combined = String::with_capacity(total);
-    combined.push_str(sa);
-    combined.push_str(sb);
-    w.alloc_string_val(&combined)
+}
+
+/// Concatenates BAML strings left to right, copying each part once into one
+/// new string. A non-string part counts as empty.
+pub unsafe fn string_concat_n(w: &mut OSWorker, vals: &[Value]) -> Value {
+    let mut parts = StrParts::new();
+    let mut char_len = 0usize;
+    for &val in vals {
+        if let Some((s, n)) = unsafe { read_str_and_char_len(val) } {
+            parts.push(s);
+            char_len += n;
+        }
+    }
+    w.alloc_string_parts_val(parts.as_slice(), char_len)
+}
+
+/// How many parts of one join [`StrParts`] keeps on the stack.
+const STR_PARTS_INLINE: usize = 32;
+
+/// Borrowed string parts for one join: the first [`STR_PARTS_INLINE`] on the
+/// stack, the rest on the heap.
+struct StrParts<'a> {
+    inline: [&'a str; STR_PARTS_INLINE],
+    len: usize,
+    spill: Vec<&'a str>,
+}
+
+impl<'a> StrParts<'a> {
+    fn new() -> Self {
+        Self {
+            inline: [""; STR_PARTS_INLINE],
+            len: 0,
+            spill: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, part: &'a str) {
+        if self.len < STR_PARTS_INLINE {
+            self.inline[self.len] = part;
+        } else {
+            if self.spill.is_empty() {
+                self.spill.extend_from_slice(&self.inline);
+            }
+            self.spill.push(part);
+        }
+        self.len += 1;
+    }
+
+    fn as_slice(&self) -> &[&'a str] {
+        if self.len <= STR_PARTS_INLINE {
+            &self.inline[..self.len]
+        } else {
+            &self.spill
+        }
+    }
 }
 
 /// Reads a `SMOL_STRING`, `STRING`, or `STRING_SLICE` value as `(&str, char_count)`,
@@ -1909,6 +1959,9 @@ pub(crate) unsafe fn array_join_fast(
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
         return Ok(w.alloc_string_val(""));
     }
+    if let Some(joined) = unsafe { array_join_strings(w, arr, sep) } {
+        return Ok(joined);
+    }
     let mark = w.root_mark();
     let r_arr = w.push_root(arr);
     let r_sep = w.push_root(sep);
@@ -1939,6 +1992,31 @@ pub(crate) unsafe fn array_join_fast(
 
     w.pop_roots_to(mark);
     Ok(w.alloc_string_val(&out))
+}
+
+/// Joins `arr` with `sep` when every element is a string, copying each once,
+/// or `None` when one is not. A string renders as itself, so this is what
+/// formatting each element would give.
+///
+/// The parts point into the heap, and nothing allocates until all are copied.
+unsafe fn array_join_strings(w: &mut OSWorker, arr: Value, sep: Value) -> Option<Value> {
+    let (sep_str, sep_chars) = unsafe { read_str_and_char_len(sep) }.unwrap_or(("", 0));
+    let obj = value_as_raw_ptr(arr).cast::<ArrayObject>();
+    let (len, st) = unsafe { snapshot_array_len_and_storage(obj) };
+    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+    let mut parts = StrParts::new();
+    let mut char_len = 0usize;
+    for i in 0..len {
+        let elem = unsafe { (*data.add(i)).get_relaxed() };
+        let (s, n) = unsafe { read_str_and_char_len(elem) }?;
+        if i > 0 {
+            parts.push(sep_str);
+            char_len += sep_chars;
+        }
+        parts.push(s);
+        char_len += n;
+    }
+    Some(w.alloc_string_parts_val(parts.as_slice(), char_len))
 }
 
 /// Joins an array's elements into a string separated by `sep` (non-hooked fast path).
@@ -5015,6 +5093,25 @@ pub unsafe extern "C" fn baml_rt_string_concat(
             value_from_parts(b_hdr, b_pay),
         )
     };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Concatenates the `len` strings at `vals` left to right into `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_string_concat_n(
+    worker: *mut OSWorker,
+    vals: *const Value,
+    len: usize,
+    out: *mut Value,
+) {
+    let vals = if len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(vals, len) }
+    };
+    let val = unsafe { string_concat_n(&mut *worker, vals) };
     if !out.is_null() {
         unsafe { *out = val };
     }
