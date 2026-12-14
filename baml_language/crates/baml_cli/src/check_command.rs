@@ -26,6 +26,11 @@ Examples:
 pub struct CheckArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    /// Also verify native (Cranelift AOT) lowerability without writing any files
+    /// or invoking Cargo.
+    #[arg(long, help_heading = "Build options")]
+    pub native: bool,
 }
 
 impl Command for CheckArgs {
@@ -55,8 +60,25 @@ impl Command for CheckArgs {
         }
 
         // Every diagnostic is rendered above; the world's check is the verdict.
-        if CheckedWorld::check(&diagnostics, package).is_err() {
+        let Ok(world) = CheckedWorld::check(&diagnostics, package) else {
             return Ok(Outcome::new((), ExitCode::Failure));
+        };
+
+        if self.native {
+            reporter.spin("Checking", format!("{file_count} file(s) (native)"));
+            let linked = match world.compile_linked_mir(crate::project_session::CLI_OPT_LEVEL) {
+                Ok(linked) => linked,
+                Err(err) => {
+                    crate::reporter::print_error(format_args!("native check failed: {err}"));
+                    return Ok(Outcome::new((), ExitCode::Failure));
+                }
+            };
+            if let Err(err) = crate::native_build::check_native_readonly(db, package, &linked) {
+                crate::reporter::print_error(format_args!("{err}"));
+                return Ok(Outcome::new((), ExitCode::Failure));
+            }
+            reporter.finish("Finished", format!("checked {file_count} file(s) (native)"));
+            return Ok(Outcome::ok(()));
         }
 
         reporter.finish("Finished", format!("checked {file_count} file(s)"));

@@ -445,6 +445,7 @@ dependencies = [
  "baml_parser",
  "baml_query_btel",
  "baml_release",
+ "baml_rust_workspace",
  "baml_sdkgen_types",
  "baml_test_impact",
  "baml_tests",
@@ -919,11 +920,13 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_type",
  "bex2_abi",
+ "bex2_blocking",
  "bex2_heap",
  "bex2_heap_types",
  "bex2_runtime",
  "bex2_scheduler",
  "bex2_tokio_compat",
+ "serde",
  "tokio",
 ]
 

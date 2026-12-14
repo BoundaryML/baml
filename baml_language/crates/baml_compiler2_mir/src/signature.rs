@@ -576,11 +576,7 @@ fn compute_function_metadata<'db>(
         throws_type,
         docstring: func.docstring.clone(),
         display_type_params,
-        type_param_names: baml_type::RuntimeGenericLayout::new(&frame_params)
-            .params()
-            .iter()
-            .map(|param| param.name().to_string())
-            .collect(),
+        type_param_names: crate::lower::frame_type_param_names(&frame_params),
         generic_param_bounds: runtime_generic_param_bounds,
         display_param_types,
         display_return_type,
