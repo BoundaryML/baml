@@ -1456,7 +1456,9 @@ fn collect_minor_stw(
             .into_iter()
             .map(DeferredDrop::BytesArc),
     );
-    if !deferred_drops.is_empty() {
+    if deferred_drops.is_empty() {
+        heap.return_deferred_drop_buffer(deferred_drops);
+    } else {
         outcome.pending_entombs.push(PendingEntombs {
             drops: deferred_drops,
         });
@@ -2092,7 +2094,9 @@ fn collect_major_stw(
             .into_iter()
             .map(DeferredDrop::BytesArc),
     );
-    if !deferred_drops.is_empty() {
+    if deferred_drops.is_empty() {
+        heap.return_deferred_drop_buffer(deferred_drops);
+    } else {
         outcome.pending_entombs.push(PendingEntombs {
             drops: deferred_drops,
         });
