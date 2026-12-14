@@ -12,6 +12,9 @@ license.workspace = true
 [lib]
 crate-type = [ "rlib", "staticlib" ]
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [lints]
 workspace = true
 
@@ -23,4 +26,4 @@ tar = { workspace = true }
 zip = { workspace = true, default-features = false, features = [ "deflate" ] }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

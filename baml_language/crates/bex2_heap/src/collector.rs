@@ -18,7 +18,6 @@ use std::{
     ffi::c_void,
     ptr::{self, NonNull},
     sync::{OnceLock, atomic::Ordering},
-    time::Instant,
 };
 
 #[cfg(feature = "checks")]
@@ -50,11 +49,7 @@ const _: () = assert!(std::mem::size_of::<Option<ThinPtr<Object>>>() == WORD_SIZ
 
 fn gc_stats_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("BAML_GC_STATS")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
-    })
+    *ENABLED.get_or_init(|| crate::clock::env_flag("BAML_GC_STATS"))
 }
 
 /// Requested Stop-The-World collection scope.
@@ -390,7 +385,7 @@ pub fn collect_stop_the_world_with_mode(
     needed: usize,
     mode: GcMode,
 ) -> CollectOutcome {
-    let t0 = Instant::now();
+    let t0 = crate::clock::monotonic_ns();
 
     let mut outcome = match mode {
         GcMode::Minor => {
@@ -422,8 +417,7 @@ pub fn collect_stop_the_world_with_mode(
         }
     };
 
-    #[allow(clippy::cast_possible_truncation)]
-    let pause_ns = t0.elapsed().as_nanos() as u64;
+    let pause_ns = crate::clock::monotonic_ns().saturating_sub(t0);
     outcome.pause_ns = pause_ns;
 
     if gc_stats_enabled() {
@@ -487,6 +481,7 @@ pub unsafe fn walk_compiled_segment(
     }
 }
 
+#[cfg(not(stackless))]
 unsafe fn walk_stack_with(
     maps: &StackMaps,
     anchor_head: *const AnchorSegment,
@@ -496,14 +491,14 @@ unsafe fn walk_stack_with(
     while !seg.is_null() {
         let (stop_fp, sp, pc, fp) = unsafe {
             (
-                (*seg).stop_fp,
-                (*seg).anchor_sp,
-                (*seg).anchor_pc,
-                (*seg).anchor_fp,
+                (*seg).stop_fp.get(),
+                (*seg).anchor_sp.get(),
+                (*seg).anchor_pc.get(),
+                (*seg).anchor_fp.get(),
             )
         };
         unsafe { walk_compiled_segment(maps, sp, pc, fp, stop_fp, visitor) };
-        seg = unsafe { (*seg).prev.cast_const() };
+        seg = unsafe { (*seg).prev.get().cast_const() };
     }
 }
 
@@ -546,7 +541,20 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
     // 2. Every registered Mutator's stack anchors, root_values, external_roots, and Ext roots.
     for mutator in roots.mutators {
         set_gc_root_origin("mutator_stack");
-        unsafe { walk_stack_with(roots.stack_maps, mutator.anchor_head, visitor) };
+        #[cfg(not(stackless))]
+        unsafe {
+            walk_stack_with(roots.stack_maps, mutator.anchor_head, visitor);
+        }
+        // The stackless model has no anchors or return-address stack maps:
+        // compiled frames live on task stacks in linear memory and are
+        // described by the site table.
+        #[cfg(stackless)]
+        if let Some(running_stack) = crate::frames::running_stack_fn() {
+            unsafe {
+                let stack = running_stack(mutator.ext_ptr);
+                crate::frames::walk_frame_stack(stack.top_fp, stack.stack_base, visitor);
+            }
+        }
 
         set_gc_root_origin("mutator_root_values");
         if !mutator.root_values_ptr.is_null() {

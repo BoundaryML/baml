@@ -105,10 +105,10 @@ fn write_call_args(
     );
     let (args, type_args) = buf.split_at(args.len());
     PreparedCallArgs {
-        args: args.as_ptr(),
-        arg_count: args.len(),
-        type_args: type_args.as_ptr(),
-        type_arg_count: type_args.len(),
+        args: bex2_heap_types::Word64::new(args.as_ptr()),
+        arg_count: args.len() as u64,
+        type_args: bex2_heap_types::Word64::new(type_args.as_ptr()),
+        type_arg_count: type_args.len() as u64,
     }
 }
 
@@ -556,10 +556,10 @@ pub unsafe extern "C" fn reflect_signature(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_call_any_prepare(
     worker: *mut OSWorker,
-    f_hdr: usize,
-    f_pay: usize,
-    args_hdr: usize,
-    args_pay: usize,
+    f_hdr: u64,
+    f_pay: u64,
+    args_hdr: u64,
+    args_pay: u64,
     out: *mut PreparedCallArgs,
 ) -> *const u8 {
     let w = unsafe { &mut *worker };
@@ -693,10 +693,10 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_call_any_check_ret(
     worker: *mut OSWorker,
-    ret_hdr: usize,
-    ret_pay: usize,
-    expected_hdr: usize,
-    expected_pay: usize,
+    ret_hdr: u64,
+    ret_pay: u64,
+    expected_hdr: u64,
+    expected_pay: u64,
 ) {
     let w = unsafe { &mut *worker };
     let ret_val = value_from_parts(ret_hdr, ret_pay);
@@ -795,8 +795,8 @@ fn decode_call_layout(bytes: &[u8]) -> Option<CallLayout> {
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn baml_rt_call_value_prepare(
     worker: *mut OSWorker,
-    callee_hdr: usize,
-    callee_pay: usize,
+    callee_hdr: u64,
+    callee_pay: u64,
     args_ptr: *const Value,
     argc: usize,
     layout_ptr: *const u8,
@@ -927,9 +927,9 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_callable_type_args(
     worker: *mut OSWorker,
-    callee_hdr: usize,
-    callee_pay: usize,
-    out_len: *mut usize,
+    callee_hdr: u64,
+    callee_pay: u64,
+    out_len: *mut u64,
 ) -> *const Value {
     let w = unsafe { &mut *worker };
     let callee_val = value_from_parts(callee_hdr, callee_pay);
@@ -950,7 +950,7 @@ pub unsafe extern "C" fn baml_rt_callable_type_args(
         _ => write_call_args(w, &[], &[]),
     };
     unsafe { *out_len = prepared.type_arg_count };
-    prepared.type_args
+    prepared.type_args.get()
 }
 
 /// Resolves `Rvalue::MakeVirtualFunction`: looks up the implementation of
@@ -959,8 +959,8 @@ pub unsafe extern "C" fn baml_rt_callable_type_args(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_make_virtual_func(
     worker: *mut OSWorker,
-    self_ty_hdr: usize,
-    self_ty_pay: usize,
+    self_ty_hdr: u64,
+    self_ty_pay: u64,
     iface_ptr_raw: *const std::ffi::c_void,
     iface_args_ptr: *const Value,
     n_iface_args: usize,
@@ -1082,10 +1082,10 @@ fn receiver_type_args(w: &OSWorker, receiver: Value) -> Vec<RealizedTy<TypeHead>
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_satisfies_bound(
     worker: *mut OSWorker,
-    ty_hdr: usize,
-    ty_pay: usize,
-    bound_hdr: usize,
-    bound_pay: usize,
+    ty_hdr: u64,
+    ty_pay: u64,
+    bound_hdr: u64,
+    bound_pay: u64,
 ) -> u8 {
     let w = unsafe { &*worker };
     let ty_val = value_from_parts(ty_hdr, ty_pay);
@@ -1111,8 +1111,8 @@ pub unsafe extern "C" fn baml_rt_satisfies_bound(
 pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     worker: *mut OSWorker,
     raw_fn_ptr: *const RawFunctionObject,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     ta_ptr: *const Value,
     nta: usize,
     use_receiver_tas: u8,
@@ -1189,8 +1189,8 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
     worker: *mut OSWorker,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     iface_ptr_raw: *const std::ffi::c_void,
     iface_args_ptr: *const Value,
     n_iface_args: usize,
@@ -1297,8 +1297,8 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_specialize_callable(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     ta_ptr: *const Value,
     nta: usize,
     out: *mut Value,

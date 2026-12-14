@@ -1,0 +1,36 @@
+[package]
+name = "baml_wasm"
+version = { workspace = true }
+publish = false
+authors = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+documentation = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+description = "WebAssembly code generator core: function IR, frame planning, suspension, structuring, and module encoding"
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_bcu = { workspace = true }
+baml_mir_linker = { workspace = true }
+baml_native_plan = { workspace = true }
+baml_type = { workspace = true }
+bex2_abi = { workspace = true }
+bex2_heap_types = { workspace = true }
+borsh = { workspace = true }
+rustc-demangle = { workspace = true }
+rustc-hash = { workspace = true }
+thiserror = { workspace = true }
+wasm-encoder = { workspace = true, features = [ "wasmparser" ] }
+wasmparser = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = true

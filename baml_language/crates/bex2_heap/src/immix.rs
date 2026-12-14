@@ -416,10 +416,12 @@ impl ImmixSpace {
     fn commit_chunk(&mut self, va: &HeapVaLayout, cards: &CardTable) {
         let max_blocks = (self.old_end - self.old_base) >> IMMIX_BLOCK_SHIFT;
         let cur = self.blocks.len();
-        assert!(
-            cur < max_blocks,
-            "bex2 Old-Gen Immix virtual address space exhausted ({max_blocks} blocks)"
-        );
+        if cur >= max_blocks {
+            crate::va_arena::heap_exhausted(
+                "old generation",
+                format_args!("{max_blocks} blocks in use"),
+            );
+        }
         let add = self.chunk_blocks.min(max_blocks - cur);
         let chunk_start = self.old_base + cur * IMMIX_BLOCK_SIZE;
         let chunk_len = add * IMMIX_BLOCK_SIZE;

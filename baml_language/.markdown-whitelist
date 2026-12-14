@@ -10,6 +10,9 @@ RELEASING.md
 # Environment variable reference
 ENV_VARS.md
 
+# WebAssembly backend architecture
+WASM_BACKEND.md
+
 # Test documentation
 crates/baml_tests/BENCHMARKS.md
 crates/baml_tests/NATIVE_BAML_TEST_MIGRATION_SURVEY.md

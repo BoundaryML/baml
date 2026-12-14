@@ -22,12 +22,14 @@ use bex2_heap_types::{
     FUTURE_ERROR, FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout,
     RustInstanceData, RustPayloadVTable, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
+// TODO(wasm-on-canary): stackless `call0` (Rust calling back into BAML).
 use bex2_scheduler::{
     BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
-    alloc_rust_task_closure, future_mark_observed, future_status, get_or_init_io_poller,
-    io_poller_state, register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
-    task_await_future,
+    future_mark_observed, future_status, get_or_init_io_poller, io_poller_state,
+    register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
 };
+#[cfg(not(stackless))]
+use bex2_scheduler::{alloc_rust_task_closure, task_await_future};
 
 use crate::static_materialize::{
     MaterializedProgram, MaterializedWellKnown, materialize_static_metadata,
@@ -1143,7 +1145,7 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
     let owner_head: *mut *mut c_void = if !task.is_null() {
         unsafe { &raw mut (*task).active_async_op }
     } else {
-        &raw mut w.ext.active_async_op
+        (&raw mut w.ext.active_async_op).cast::<*mut c_void>()
     };
     let prev_op = unsafe { *owner_head };
     let op = Box::new(NativeAsyncOp {
@@ -1511,6 +1513,7 @@ impl Drop for Call0WakeCallback {
     }
 }
 
+#[cfg(not(stackless))]
 /// Shielded watcher task that parks on a `call0` child `FutureObject` via
 /// `task_await_future` and fires the Rust `Waker` callback once it settles.
 unsafe extern "C" fn call0_watcher_trampoline(
@@ -1560,6 +1563,7 @@ unsafe extern "C" fn call0_watcher_trampoline(
     w_next
 }
 
+#[cfg(not(stackless))]
 /// Spawns a 0-arg BAML callable rooted at `func_slot` inside `op_ptr`, storing
 /// the resulting `FutureObject` in `op_ptr.roots`, writing its slot to `out_fut_slot`,
 /// and wiring event-driven wakeup via `(wake_fn, drop_fn, wake_ctx)` when it settles.

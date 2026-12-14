@@ -5531,7 +5531,7 @@ fn e2e_static_metadata_fidelity_from_real_baml() {
 
     use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
-    use bex2_heap_types::{Object, TypeHead, Value};
+    use bex2_heap_types::{Object, TypeHead, Value, Word64};
 
     let src = r#"
 /// A generic box container.
@@ -5693,24 +5693,24 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     }
     let fn_ptrs = vec![dummy_fn as *const u8; fn_ptr_count];
     let tables = StaticRuntimeTables {
-        classes_ptr: ptr::null_mut(),
+        classes_ptr: Word64::new(ptr::null_mut()),
         class_count: 0,
-        enums_ptr: ptr::null_mut(),
+        enums_ptr: Word64::new(ptr::null_mut()),
         enum_count: 0,
-        variants_ptr: ptr::null_mut(),
+        variants_ptr: Word64::new(ptr::null_mut()),
         variant_count: 0,
-        interfaces_ptr: ptr::null_mut(),
+        interfaces_ptr: Word64::new(ptr::null_mut()),
         interface_count: 0,
-        types_ptr: ptr::null_mut(),
+        types_ptr: Word64::new(ptr::null_mut()),
         type_count: 0,
-        funcs_ptr: ptr::null_mut(),
+        funcs_ptr: Word64::new(ptr::null_mut()),
         func_count: 0,
-        strings_ptr: ptr::null_mut(),
+        strings_ptr: Word64::new(ptr::null_mut()),
         string_count: 0,
-        export_type_patches_ptr: ptr::null(),
+        export_type_patches_ptr: Word64::new(ptr::null()),
         export_type_patch_count: 0,
-        class_symbol_slots_ptr: ptr::null(),
-        enum_symbol_slots_ptr: ptr::null(),
+        class_symbol_slots_ptr: Word64::new(ptr::null()),
+        enum_symbol_slots_ptr: Word64::new(ptr::null()),
     };
 
     let program = unsafe {

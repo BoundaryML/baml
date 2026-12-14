@@ -23,4 +23,4 @@ num-bigint = { workspace = true }
 time = { workspace = true, features = [ "formatting", "macros", "parsing" ] }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

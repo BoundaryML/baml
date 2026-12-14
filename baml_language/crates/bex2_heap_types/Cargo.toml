@@ -14,7 +14,7 @@ license = { workspace = true }
 doctest = false
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true
 
 [lints]
 workspace = true

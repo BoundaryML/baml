@@ -5,7 +5,7 @@ use baml_type::TyTemplate;
 use crate::{
     CellObject, ClassObject, ImplRuleObject, InterfaceBound, InterfaceObject, LocalName,
     ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess, ThinArc, ThinPtr,
-    TypeHead, TypeObject, Value, arena::ArenaList,
+    TypeHead, TypeObject, Value, Word64, arena::ArenaList,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,11 +24,12 @@ impl CalleeLayout {
     }
 }
 
-/// The address of compiled code that a call jumps to. Never a heap address,
-/// so the collector leaves it alone.
+/// The address of compiled code that a call jumps to (on wasm, a function
+/// table index, which is never zero). Never a heap address, so the collector
+/// leaves it alone. Stored in 8 bytes on every target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct EntryPoint(NonNull<u8>);
+pub struct EntryPoint(Word64<NonNull<u8>>);
 
 // SAFETY: an `EntryPoint` is the address of compiled code, which is immutable
 // and shared across worker threads.
@@ -45,11 +46,11 @@ impl EntryPoint {
     /// convention of the callable object that holds it.
     #[expect(unsafe_code)]
     pub const unsafe fn from_ptr(ptr: NonNull<u8>) -> Self {
-        Self(ptr)
+        Self(Word64::new(ptr))
     }
 
     pub const fn as_ptr(self) -> NonNull<u8> {
-        self.0
+        self.0.get()
     }
 }
 

@@ -12,6 +12,9 @@ license.workspace = true
 [lib]
 crate-type = [ "rlib", "staticlib" ]
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [lints]
 workspace = true
 
@@ -19,7 +22,9 @@ workspace = true
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 regex = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 walkdir = { workspace = true }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

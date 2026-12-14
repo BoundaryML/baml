@@ -168,6 +168,27 @@ impl<'db> CheckedWorld<'db> {
         compile_program_linked_mir(self.db, self.root, opt)
     }
 
+    /// The database the world was checked in.
+    pub fn db(&self) -> &'db ProjectDatabase {
+        self.db
+    }
+
+    /// The packages [`Self::compile_linked_mir`] links, in program order, each
+    /// with a copy of its interface (`.bmeta` shape) and O0 module (`.bcu`
+    /// shape).
+    ///
+    /// # Errors
+    ///
+    /// [`CompileProgramError`]: a package that fails to lower, or a served
+    /// package with no source.
+    pub fn program_packages(
+        &self,
+    ) -> Result<ProgramPackages<(BcuMeta, BcuModule)>, CompileProgramError> {
+        program_packages(self.db, self.root, |_, meta, module| {
+            Ok((meta.clone(), module.clone()))
+        })
+    }
+
     /// The world's packages as [`Self::compile_linked_mir`] links them, each
     /// with its `.bmeta` and `.bcu` encoded to artifact bytes; link them with
     /// [`SerializedProgram::decode_and_link`].

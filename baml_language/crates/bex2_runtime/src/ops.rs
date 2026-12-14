@@ -146,6 +146,19 @@ pub(crate) const fn unpack_map_slot(slot: u64) -> (u32, usize) {
 // Safepoint-Aware Container Lock Helpers (ObjectHeaderFlags::LOCKED)
 // ============================================================================
 
+/// Called where a container lock or seqlock read found a writer in progress.
+/// The stackless scheduler runs one worker and never switches tasks while a
+/// container lock is held, so there this means a lock was leaked and the loop
+/// would spin forever.
+#[inline]
+#[allow(clippy::assertions_on_constants)]
+fn debug_assert_not_contended() {
+    debug_assert!(
+        !cfg!(stackless),
+        "container lock contended under the single-worker stackless scheduler"
+    );
+}
+
 /// Acquires `ObjectHeaderFlags::LOCKED` on the rooted container at `root_idx`
 /// using TTAS backoff, polling safepoints under contention (reloading the
 /// possibly GC-relocated root address on each retry).
@@ -163,6 +176,7 @@ pub(crate) unsafe fn lock_container_rooted<T>(worker: &mut OSWorker, root_idx: u
             fence(Ordering::SeqCst);
             return obj.cast::<T>();
         }
+        debug_assert_not_contended();
         spins = spins.wrapping_add(1);
         if spins < 16 {
             std::hint::spin_loop();
@@ -1775,17 +1789,33 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
             };
             let v = w.get_root(r_val);
             let new_len = cur_len + 1;
-            let no_gc = w.no_gc();
+            // The new storage is reachable only from this worker's roots
+            // until the publication below, so the copy is plain stores: no
+            // other thread can read a slot of it before then, and the
+            // publication store orders every slot before the new pointer.
+            // Each copied value is the one read from the old storage, so a
+            // reader that finds an object through the new storage also sees
+            // that object's initialization, as it did through the old one.
+            // Storage outside the nursery has clean cards unless something
+            // dirtied them, so the copied range is dirtied once when any
+            // slot holds an object, which covers every card the per-slot
+            // barrier would have dirtied.
             unsafe {
                 let dst = array_storage_data_ptr(prealloc_raw);
+                let mut has_object = v.is_object();
                 if cur_len > 0 {
                     let src = array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>());
                     for i in 0..cur_len {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+                        let x = (*src.add(i)).get_relaxed();
+                        has_object |= x.is_object();
+                        (*dst.add(i)).as_ptr().write(x);
                     }
                 }
-                w.heap().store_slot(no_gc, &*dst.add(cur_len), v);
+                (*dst.add(cur_len)).as_ptr().write(v);
+                if has_object && !w.heap().in_nursery(dst as usize) {
+                    w.heap()
+                        .dirty_card_range(dst as usize, new_len * size_of::<Value>());
+                }
                 publish_array_len_and_storage(w, obj, new_len, prealloc);
                 unlock_container(obj);
             }
@@ -1886,13 +1916,20 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
         let actual_len = cur_len.saturating_sub(s).min(slice_len);
         let dst_st = unsafe { (*dst_arr).ptr };
         if actual_len > 0 {
-            let no_gc = w.no_gc();
+            // `out` is unpublished: no other thread can read its storage until
+            // the value is stored somewhere, so the copy is plain stores, and
+            // the publication store below orders them before the length.
+            // Storage outside the nursery (a large slice) has clean cards, so
+            // the copied range is dirtied once.
             unsafe {
                 let src = array_storage_data_ptr(src_st.addr().as_ptr().cast::<u8>()).add(s);
                 let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
                 for i in 0..actual_len {
+                    (*dst.add(i)).as_ptr().write((*src.add(i)).get_relaxed());
+                }
+                if !w.heap().in_nursery(dst as usize) {
                     w.heap()
-                        .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+                        .dirty_card_range(dst as usize, actual_len * size_of::<Value>());
                 }
                 publish_array_len_and_storage(w, dst_arr, actual_len, dst_st);
             }
@@ -2449,6 +2486,7 @@ pub(crate) unsafe fn snapshot_map_entries_rooted(
         let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
         let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
         if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
+            debug_assert_not_contended();
             spins = spins.wrapping_add(1);
             if spins < 16 {
                 std::hint::spin_loop();
@@ -2466,6 +2504,7 @@ pub(crate) unsafe fn snapshot_map_entries_rooted(
         if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
             return out;
         }
+        debug_assert_not_contended();
         spins = spins.wrapping_add(1);
         if spins < 16 {
             std::hint::spin_loop();
@@ -2491,6 +2530,7 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
         let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
         let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
         if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
+            debug_assert_not_contended();
             spins = spins.wrapping_add(1);
             if spins < 16 {
                 std::hint::spin_loop();
@@ -2508,6 +2548,7 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
         if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
             return (candidates, e1);
         }
+        debug_assert_not_contended();
         spins = spins.wrapping_add(1);
         if spins < 16 {
             std::hint::spin_loop();
@@ -2534,6 +2575,7 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
         let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
         let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
         if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
+            debug_assert_not_contended();
             spins = spins.wrapping_add(1);
             if spins < 16 {
                 std::hint::spin_loop();
@@ -2560,6 +2602,7 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
             }
         }
 
+        debug_assert_not_contended();
         spins = spins.wrapping_add(1);
         if spins < 16 {
             std::hint::spin_loop();
@@ -5216,10 +5259,10 @@ pub unsafe fn virtual_field_set(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_concat(
     worker: *mut OSWorker,
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe {
@@ -5236,13 +5279,13 @@ pub unsafe extern "C" fn baml_rt_string_concat(
 
 /// Returns the UTF-8 character count of a BAML string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_string_len(val_hdr: usize, val_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_string_len(val_hdr: u64, val_pay: u64) -> i64 {
     unsafe { string_len(value_from_parts(val_hdr, val_pay)) }
 }
 
 /// Returns the UTF-8 byte length of a BAML string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_string_byte_len(val_hdr: usize, val_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_string_byte_len(val_hdr: u64, val_pay: u64) -> i64 {
     unsafe { string_byte_len(value_from_parts(val_hdr, val_pay)) }
 }
 
@@ -5250,8 +5293,8 @@ pub unsafe extern "C" fn baml_rt_string_byte_len(val_hdr: usize, val_pay: usize)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_slice(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     start: i64,
     end: i64,
     out: *mut Value,
@@ -5266,8 +5309,8 @@ pub unsafe extern "C" fn baml_rt_string_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_chars(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe { string_chars(&mut *worker, value_from_parts(val_hdr, val_pay)) };
@@ -5278,12 +5321,7 @@ pub unsafe extern "C" fn baml_rt_string_chars(
 
 /// Compares two BAML strings for UTF-8 byte equality.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_string_eq(
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
-) -> bool {
+pub unsafe extern "C" fn baml_rt_string_eq(a_hdr: u64, a_pay: u64, b_hdr: u64, b_pay: u64) -> bool {
     unsafe {
         string_eq(
             value_from_parts(a_hdr, a_pay),
@@ -5294,12 +5332,7 @@ pub unsafe extern "C" fn baml_rt_string_eq(
 
 /// Lexicographically compares two BAML strings, returning `-1` (`a < b`), `0` (`==`), or `1` (`>`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_string_cmp(
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
-) -> i64 {
+pub unsafe extern "C" fn baml_rt_string_cmp(a_hdr: u64, a_pay: u64, b_hdr: u64, b_pay: u64) -> i64 {
     let sa = unsafe { read_str(value_from_parts(a_hdr, a_pay)) }.unwrap_or("");
     let sb = unsafe { read_str(value_from_parts(b_hdr, b_pay)) }.unwrap_or("");
     match sa.cmp(sb) {
@@ -5311,7 +5344,7 @@ pub unsafe extern "C" fn baml_rt_string_cmp(
 
 /// Returns the length of an `ArrayObject`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: usize, arr_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: u64, arr_pay: u64) -> i64 {
     unsafe { array_len(value_from_parts(arr_hdr, arr_pay)) }
 }
 
@@ -5319,8 +5352,8 @@ pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: usize, arr_pay: usize) -> i6
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_get(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     index: i64,
     out: *mut Value,
 ) {
@@ -5334,11 +5367,11 @@ pub unsafe extern "C" fn baml_rt_array_get(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_set(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     index: i64,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
 ) {
     unsafe {
         array_set(
@@ -5354,10 +5387,10 @@ pub unsafe extern "C" fn baml_rt_array_set(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_push(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
-    val_hdr: usize,
-    val_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
+    val_hdr: u64,
+    val_pay: u64,
 ) -> i64 {
     unsafe {
         array_push(
@@ -5392,8 +5425,8 @@ pub unsafe extern "C" fn baml_rt_task_stack(worker: *mut OSWorker) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_pop(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe { array_pop(&mut *worker, value_from_parts(arr_hdr, arr_pay)) };
@@ -5404,11 +5437,7 @@ pub unsafe extern "C" fn baml_rt_array_pop(
 
 /// Clears all elements from an array (`len = 0`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_array_clear(
-    worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
-) {
+pub unsafe extern "C" fn baml_rt_array_clear(worker: *mut OSWorker, arr_hdr: u64, arr_pay: u64) {
     unsafe {
         array_clear(&mut *worker, value_from_parts(arr_hdr, arr_pay));
     }
@@ -5418,8 +5447,8 @@ pub unsafe extern "C" fn baml_rt_array_clear(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_slice(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     start: i64,
     end: i64,
     out: *mut Value,
@@ -5434,8 +5463,8 @@ pub unsafe extern "C" fn baml_rt_array_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_reverse(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe { array_reverse(&mut *worker, value_from_parts(arr_hdr, arr_pay)) };
@@ -5448,10 +5477,10 @@ pub unsafe extern "C" fn baml_rt_array_reverse(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_concat(
     worker: *mut OSWorker,
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe {
@@ -5523,7 +5552,7 @@ pub unsafe fn is_truthy(mut val: Value) -> bool {
 
 /// Leaf non-allocating runtime truthiness check (`UnaryOp::Truthy` / `UnaryOp::Not`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_is_truthy(val_hdr: usize, val_pay: usize) -> u8 {
+pub unsafe extern "C" fn baml_rt_is_truthy(val_hdr: u64, val_pay: u64) -> u8 {
     u8::from(unsafe { is_truthy(value_from_parts(val_hdr, val_pay)) })
 }
 
@@ -5531,8 +5560,8 @@ pub unsafe extern "C" fn baml_rt_is_truthy(val_hdr: usize, val_pay: usize) -> u8
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_is_type(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     ty: *const TypeObject,
 ) -> bool {
     unsafe { is_type(&mut *worker, value_from_parts(val_hdr, val_pay), ty) }
@@ -5545,9 +5574,9 @@ pub unsafe extern "C" fn baml_rt_is_type(
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn baml_rt_virtual_resolve(
     worker: *mut OSWorker,
-    recv_hdr: usize,
-    recv_pay: usize,
-    iface: Option<ThinPtr<InterfaceObject>>,
+    recv_hdr: u64,
+    recv_pay: u64,
+    iface: *const u8,
     iface_type_args: *const Value,
     n_iface_args: usize,
     method_idx: u32,
@@ -5555,6 +5584,8 @@ pub unsafe extern "C" fn baml_rt_virtual_resolve(
     type_arg_cap: usize,
     out_n_frame: *mut usize,
 ) -> *const c_void {
+    // SAFETY: compiled code passes a live `InterfaceObject` or null.
+    let iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(iface) };
     unsafe {
         resolve_virtual_trampoline(
             &mut *worker,
@@ -5574,12 +5605,14 @@ pub unsafe extern "C" fn baml_rt_virtual_resolve(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_virtual_field_get(
     worker: *mut OSWorker,
-    recv_hdr: usize,
-    recv_pay: usize,
-    iface: Option<ThinPtr<InterfaceObject>>,
+    recv_hdr: u64,
+    recv_pay: u64,
+    iface: *const u8,
     field_idx: u32,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `InterfaceObject` or null.
+    let iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(iface) };
     let val = unsafe {
         virtual_field_get(
             &mut *worker,
@@ -5597,13 +5630,15 @@ pub unsafe extern "C" fn baml_rt_virtual_field_get(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_virtual_field_set(
     worker: *mut OSWorker,
-    recv_hdr: usize,
-    recv_pay: usize,
-    iface: Option<ThinPtr<InterfaceObject>>,
+    recv_hdr: u64,
+    recv_pay: u64,
+    iface: *const u8,
     field_idx: u32,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
 ) {
+    // SAFETY: compiled code passes a live `InterfaceObject` or null.
+    let iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(iface) };
     unsafe {
         virtual_field_set(
             &mut *worker,
@@ -5623,7 +5658,7 @@ pub unsafe extern "C" fn baml_rt_virtual_field_set(
 /// `baml.errors.Context` (retargeting any active `preserve_error_context` transfer
 /// or chaining onto `worker.ext.handling_ctx`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_throw(worker: *mut OSWorker, val_hdr: usize, val_pay: usize) {
+pub unsafe extern "C" fn baml_rt_throw(worker: *mut OSWorker, val_hdr: u64, val_pay: u64) {
     unsafe { (*worker).raise_exception(value_from_parts(val_hdr, val_pay)) };
 }
 
@@ -5631,10 +5666,10 @@ pub unsafe extern "C" fn baml_rt_throw(worker: *mut OSWorker, val_hdr: usize, va
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_rethrow(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
-    ctx_hdr: usize,
-    ctx_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
+    ctx_hdr: u64,
+    ctx_pay: u64,
 ) {
     unsafe {
         (*worker).rethrow_exception(
@@ -5718,8 +5753,8 @@ pub(crate) unsafe fn format_stack_trace_value(trace_val: Value) -> String {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_stack_trace_to_string(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -5909,7 +5944,17 @@ pub(crate) unsafe fn eval_bigint_op(
     let res = match op {
         BigintOp::Add => a + b,
         BigintOp::Sub => a - b,
-        BigintOp::Mul => a * b,
+        BigintOp::Mul => {
+            // `bits(a * b) <= bits(a) + bits(b)`: refuse before materializing a
+            // product over `MAX_BIGINT_BITS` (as the VM does).
+            if a.bits().saturating_add(b.bits()) > baml_type::MAX_BIGINT_BITS {
+                w.throw_panic(RtPanic::AllocFailure(
+                    "bigint mul: result would exceed the bigint size limit",
+                ));
+                return Value::NULL;
+            }
+            a * b
+        }
         BigintOp::Div => {
             if b == zero {
                 let dividend = if lhs.as_int().is_some() {
@@ -5944,7 +5989,21 @@ pub(crate) unsafe fn eval_bigint_op(
                 )));
                 return Value::NULL;
             }
-            let sh = usize::try_from(&b).unwrap_or(usize::MAX);
+            // A count that does not fit in `u64`, or a result over
+            // `MAX_BIGINT_BITS`, is refused before shifting (as the VM does).
+            // Shifting first would allocate the whole result, which aborts
+            // the process when memory runs out.
+            let within_limit = u64::try_from(&b).ok().and_then(|sh| {
+                (a.bits().saturating_add(sh) <= baml_type::MAX_BIGINT_BITS)
+                    .then(|| usize::try_from(sh).ok())
+                    .flatten()
+            });
+            let Some(sh) = within_limit else {
+                w.throw_panic(RtPanic::AllocFailure(
+                    "bigint shl: result would exceed the bigint size limit",
+                ));
+                return Value::NULL;
+            };
             a << sh
         }
         BigintOp::Shr => {
@@ -6028,10 +6087,10 @@ pub unsafe extern "C" fn baml_rt_bigint_from_le_bytes(
 pub unsafe extern "C" fn baml_rt_bigint_binop(
     worker: *mut OSWorker,
     op: u32,
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
+    lhs_hdr: u64,
+    lhs_pay: u64,
+    rhs_hdr: u64,
+    rhs_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6053,10 +6112,10 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
 /// Compares two `BigInt` values without allocating, returning `-1` (`lhs < rhs`), `0` (`==`), or `1` (`>`).
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_rt_bigint_cmp(
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
+    lhs_hdr: u64,
+    lhs_pay: u64,
+    rhs_hdr: u64,
+    rhs_pay: u64,
 ) -> i64 {
     let mut sa = [0u64; 1];
     let mut sb = [0u64; 1];
@@ -6085,8 +6144,8 @@ pub extern "C" fn baml_rt_bigint_cmp(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bigint_neg(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6159,10 +6218,10 @@ pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_concat(
     worker: *mut OSWorker,
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6199,8 +6258,8 @@ fn clamp_slice_index(idx: i64, len: usize) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_slice(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     start: i64,
     end: i64,
     out: *mut Value,
@@ -6226,8 +6285,8 @@ pub unsafe extern "C" fn baml_rt_bytes_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_to_utf8(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6244,8 +6303,8 @@ pub unsafe extern "C" fn baml_rt_string_to_utf8(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_from_utf8(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6271,8 +6330,8 @@ pub unsafe extern "C" fn baml_rt_string_from_utf8(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6811,6 +6870,7 @@ pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
         let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
         let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
         if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
+            debug_assert_not_contended();
             spins = spins.wrapping_add(1);
             if spins < 16 {
                 std::hint::spin_loop();
@@ -6834,6 +6894,7 @@ pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
                 MapEntryAtOutcome::Retry => {}
             }
         }
+        debug_assert_not_contended();
         spins = spins.wrapping_add(1);
         if spins < 16 {
             std::hint::spin_loop();
@@ -7636,11 +7697,13 @@ unsafe fn deep_copy_rehash_map(
 pub unsafe extern "C" fn baml_rt_array_filled(
     worker: *mut OSWorker,
     len: i64,
-    val_hdr: usize,
-    val_pay: usize,
-    elem_ty: Option<ThinPtr<TypeObject>>,
+    val_hdr: u64,
+    val_pay: u64,
+    elem_ty: *const u8,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `TypeObject` or null.
+    let elem_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(elem_ty) };
     let w = unsafe { &mut *worker };
     let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let res = unsafe { array_filled(w, len, value_from_parts(val_hdr, val_pay), ty) };
@@ -7653,8 +7716,8 @@ pub unsafe extern "C" fn baml_rt_array_filled(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_remove_at(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     index: i64,
     out: *mut Value,
 ) {
@@ -7669,10 +7732,10 @@ pub unsafe extern "C" fn baml_rt_array_remove_at(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_insert(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
-    item_hdr: usize,
-    item_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
+    item_hdr: u64,
+    item_pay: u64,
     index: i64,
 ) -> i64 {
     unsafe {
@@ -7690,12 +7753,12 @@ pub unsafe extern "C" fn baml_rt_array_insert(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_splice(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     start: i64,
     count: i64,
-    replace_hdr: usize,
-    replace_pay: usize,
+    replace_hdr: u64,
+    replace_pay: u64,
 ) {
     unsafe {
         array_splice(
@@ -7710,7 +7773,7 @@ pub unsafe extern "C" fn baml_rt_array_splice(
 
 /// Clears all entries from a `MapObject` (`len = 0`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: usize, map_pay: usize) {
+pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: u64, map_pay: u64) {
     unsafe { map_clear(&mut *worker, value_from_parts(map_hdr, map_pay)) };
 }
 
@@ -7718,8 +7781,8 @@ pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: usize
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_entries(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
     out: *mut Value,
 ) {
     let res = unsafe { map_entries(&mut *worker, value_from_parts(map_hdr, map_pay)) };
@@ -7732,8 +7795,8 @@ pub unsafe extern "C" fn baml_rt_map_entries(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_entry_at(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
     index: i64,
     out: *mut Value,
 ) {
@@ -7745,11 +7808,7 @@ pub unsafe extern "C" fn baml_rt_map_entry_at(
 
 /// Sorts a [`BytesObject`] (`uint8array`) in place, ascending.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_bytes_sort(
-    worker: *mut OSWorker,
-    bytes_hdr: usize,
-    bytes_pay: usize,
-) {
+pub unsafe extern "C" fn baml_rt_bytes_sort(worker: *mut OSWorker, bytes_hdr: u64, bytes_pay: u64) {
     unsafe { bytes_sort(&mut *worker, value_from_parts(bytes_hdr, bytes_pay)) };
 }
 
@@ -7757,8 +7816,8 @@ pub unsafe extern "C" fn baml_rt_bytes_sort(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_deep_copy(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     out: *mut Value,
 ) {
     let res = unsafe { deep_copy(&mut *worker, value_from_parts(val_hdr, val_pay)) };
@@ -7771,7 +7830,7 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
 /// returns `1` iff this call transitioned the flag from unset to set (BEP-042 /
 /// BEP-093 run-once `baml.Cleanup` finalizer guard).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: usize, obj_pay: usize) -> u64 {
+pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
     let val = value_from_parts(obj_hdr, obj_pay);
     let Some(obj) = val.as_ptr() else {
         return 1;
@@ -7782,7 +7841,7 @@ pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: usize, obj_pay: usize) -
 /// Returns `1` iff `arr` is empty or its first element is a primitive sortable
 /// domain (`int`, `float`, `bool`, `bigint`, or `string`), `0` otherwise.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: usize, arr_pay: usize) -> u64 {
+pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: u64, arr_pay: u64) -> u64 {
     let val = value_from_parts(arr_hdr, arr_pay);
     if unsafe { value_layout(val) } != Some(ObjectLayout::Array) {
         return 0;
@@ -7827,10 +7886,10 @@ pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: usize, arr_pay: usi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_preserve_error_context(
     worker: *mut OSWorker,
-    src_hdr: usize,
-    src_pay: usize,
-    dst_hdr: usize,
-    dst_pay: usize,
+    src_hdr: u64,
+    src_pay: u64,
+    dst_hdr: u64,
+    dst_pay: u64,
 ) {
     if worker.is_null() {
         return;
@@ -7873,8 +7932,8 @@ enum PrimitiveSortDomain {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_primitive_sort(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };

@@ -4,6 +4,10 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 #[cfg(test)]
 mod test_backing {
     impl ::baml_native_rt::RustClassBacking for crate::glob::Glob {
@@ -11,13 +15,7 @@ mod test_backing {
     }
 }
 
-use std::{
-    future::Future,
-    path::PathBuf,
-    pin::Pin,
-    sync::{Arc, Mutex, PoisonError},
-    task::{Context, Poll, Waker},
-};
+use std::{future::Future, sync::Arc};
 
 use regex::Regex;
 
@@ -35,43 +33,6 @@ pub mod glob {
     use super::GlobPattern;
 
     pub struct Glob(pub(crate) Arc<GlobPattern>);
-}
-
-struct BlockingFuture<T> {
-    state: Arc<Mutex<(Option<T>, Option<Waker>)>>,
-}
-
-impl<T: Send + 'static> BlockingFuture<T> {
-    fn spawn(work: impl FnOnce() -> T + Send + 'static) -> Self {
-        let state: Arc<Mutex<(Option<T>, Option<Waker>)>> = Arc::new(Mutex::new((None, None)));
-        let shared = Arc::clone(&state);
-        std::thread::spawn(move || {
-            let result = work();
-            let waker = {
-                let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.0 = Some(result);
-                guard.1.take()
-            };
-            if let Some(waker) = waker {
-                waker.wake();
-            }
-        });
-        Self { state }
-    }
-}
-
-impl<T> Future for BlockingFuture<T> {
-    type Output = T;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(val) = guard.0.take() {
-            Poll::Ready(val)
-        } else {
-            guard.1 = Some(cx.waker().clone());
-            Poll::Pending
-        }
-    }
 }
 
 impl crate::bindings::glob::Rust for Natives {
@@ -121,7 +82,7 @@ impl crate::bindings::glob::Glob::Rust for crate::glob::Glob {
         });
 
         let pattern = Arc::clone(&self.0);
-        match BlockingFuture::spawn(move || run_scan(&pattern, &cfg)).await {
+        match scan_paths(pattern, cfg).await {
             Ok(paths) => Ok(cx.with_gc(|gc| gc.alloc_async(paths))),
             Err(message) => Err(AsyncGcThrow::Error(
                 cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
@@ -327,6 +288,7 @@ fn push_regex_literal(re: &mut String, c: char) {
 }
 
 #[allow(clippy::struct_excessive_bools)]
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 struct ScanConfig {
     cwd: String,
     dot: bool,
@@ -336,69 +298,236 @@ struct ScanConfig {
     only_files: bool,
 }
 
-fn run_scan(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, String> {
-    let cwd_path = PathBuf::from(&cfg.cwd);
-    let abs_cwd = if cwd_path.is_absolute() {
-        cwd_path
-    } else {
-        std::env::current_dir()
-            .map_err(|e| format!("Failed to get cwd: {e}"))?
-            .join(cwd_path)
+// The operating system backs the exported natives on native targets and the
+// virtual file system backs them on wasm. Native test builds compile both.
+#[cfg(not(target_family = "wasm"))]
+use os::scan_paths;
+#[cfg(target_family = "wasm")]
+use vfs::scan_paths;
+
+/// Walks the operating system's file system on a helper thread.
+#[cfg(not(target_family = "wasm"))]
+mod os {
+    use std::{
+        future::Future,
+        path::PathBuf,
+        pin::Pin,
+        sync::{Arc, Mutex, PoisonError},
+        task::{Context, Poll, Waker},
     };
 
-    let dot = cfg.dot;
-    let walker = walkdir::WalkDir::new(&abs_cwd)
-        .follow_links(cfg.follow_symlinks)
-        .into_iter()
-        .filter_entry(move |entry| {
-            dot || entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
-        });
+    use super::{GlobPattern, ScanConfig};
 
-    let mut results = Vec::new();
-    for entry in walker {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                let is_broken_symlink = e
-                    .io_error()
-                    .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::NotFound)
-                    && e.path()
-                        .and_then(|p| std::fs::symlink_metadata(p).ok())
-                        .is_some_and(|m| m.file_type().is_symlink());
+    pub(crate) async fn scan_paths(
+        pattern: Arc<GlobPattern>,
+        cfg: ScanConfig,
+    ) -> Result<Vec<String>, String> {
+        BlockingFuture::spawn(move || run_scan(&pattern, &cfg)).await
+    }
 
-                if is_broken_symlink {
-                    if cfg.throw_on_broken {
-                        return Err(format!("Broken symlink: {e}"));
-                    }
-                    continue;
+    struct BlockingFuture<T> {
+        state: Arc<Mutex<(Option<T>, Option<Waker>)>>,
+    }
+
+    impl<T: Send + 'static> BlockingFuture<T> {
+        fn spawn(work: impl FnOnce() -> T + Send + 'static) -> Self {
+            let state: Arc<Mutex<(Option<T>, Option<Waker>)>> = Arc::new(Mutex::new((None, None)));
+            let shared = Arc::clone(&state);
+            std::thread::spawn(move || {
+                let result = work();
+                let waker = {
+                    let mut guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    guard.0 = Some(result);
+                    guard.1.take()
+                };
+                if let Some(waker) = waker {
+                    waker.wake();
                 }
-                return Err(format!("Walk error: {e}"));
-            }
-        };
-
-        // Skip the root itself.
-        if entry.depth() == 0 {
-            continue;
-        }
-
-        let ft = entry.file_type();
-        if cfg.only_files && !ft.is_file() {
-            continue;
-        }
-
-        let rel = entry.path().strip_prefix(&abs_cwd).unwrap_or(entry.path());
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        let abs_str = entry.path().to_string_lossy().replace('\\', "/");
-
-        if !pattern.is_match_entry(&rel_str, &abs_str) {
-            continue;
-        }
-
-        if cfg.absolute {
-            results.push(abs_str);
-        } else {
-            results.push(rel_str);
+            });
+            Self { state }
         }
     }
-    Ok(results)
+
+    impl<T> Future for BlockingFuture<T> {
+        type Output = T;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(val) = guard.0.take() {
+                Poll::Ready(val)
+            } else {
+                guard.1 = Some(cx.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+
+    pub(crate) fn run_scan(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, String> {
+        let cwd_path = PathBuf::from(&cfg.cwd);
+        let abs_cwd = if cwd_path.is_absolute() {
+            cwd_path
+        } else {
+            std::env::current_dir()
+                .map_err(|e| format!("Failed to get cwd: {e}"))?
+                .join(cwd_path)
+        };
+
+        let dot = cfg.dot;
+        let walker = walkdir::WalkDir::new(&abs_cwd)
+            .follow_links(cfg.follow_symlinks)
+            .into_iter()
+            .filter_entry(move |entry| {
+                dot || entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
+            });
+
+        let mut results = Vec::new();
+        for entry in walker {
+            let entry = match entry {
+                Ok(e) => e,
+                Err(e) => {
+                    let is_broken_symlink = e
+                        .io_error()
+                        .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::NotFound)
+                        && e.path()
+                            .and_then(|p| std::fs::symlink_metadata(p).ok())
+                            .is_some_and(|m| m.file_type().is_symlink());
+
+                    if is_broken_symlink {
+                        if cfg.throw_on_broken {
+                            return Err(format!("Broken symlink: {e}"));
+                        }
+                        continue;
+                    }
+                    return Err(format!("Walk error: {e}"));
+                }
+            };
+
+            // Skip the root itself.
+            if entry.depth() == 0 {
+                continue;
+            }
+
+            let ft = entry.file_type();
+            if cfg.only_files && !ft.is_file() {
+                continue;
+            }
+
+            let rel = entry.path().strip_prefix(&abs_cwd).unwrap_or(entry.path());
+            let rel_str = rel.to_string_lossy().replace('\\', "/");
+            let abs_str = entry.path().to_string_lossy().replace('\\', "/");
+
+            if !pattern.is_match_entry(&rel_str, &abs_str) {
+                continue;
+            }
+
+            if cfg.absolute {
+                results.push(abs_str);
+            } else {
+                results.push(rel_str);
+            }
+        }
+        Ok(results)
+    }
 }
+
+/// Walks the virtual file system (`baml_native_rt::vfs`). Completes on the
+/// first poll.
+#[cfg(any(test, target_family = "wasm"))]
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod vfs {
+    use std::sync::Arc;
+
+    use baml_native_rt::vfs::{self, FileType, Vfs};
+
+    use super::{GlobPattern, ScanConfig};
+
+    #[allow(clippy::unused_async)]
+    pub(crate) async fn scan_paths(
+        pattern: Arc<GlobPattern>,
+        cfg: ScanConfig,
+    ) -> Result<Vec<String>, String> {
+        run_scan(&vfs::global(), &pattern, &cfg)
+    }
+
+    /// Same results as the walkdir-based scan: entries in pre-order, the root
+    /// itself excluded, dot entries (and everything under them) skipped
+    /// unless `cfg.dot`. Entries within a directory come in name order.
+    pub(crate) fn run_scan(
+        v: &Vfs,
+        pattern: &GlobPattern,
+        cfg: &ScanConfig,
+    ) -> Result<Vec<String>, String> {
+        let abs_cwd = v
+            .absolute(&cfg.cwd)
+            .map_err(|e| format!("Failed to get cwd: {e}"))?;
+        let meta = v
+            .metadata(&abs_cwd)
+            .map_err(|e| format!("Walk error: IO error for operation on {abs_cwd}: {e}"))?;
+        let mut results = Vec::new();
+        if meta.is_dir() {
+            walk(v, &abs_cwd, "", pattern, cfg, &mut results)?;
+        }
+        Ok(results)
+    }
+
+    /// Pre-order walk with an explicit stack, so that a deep tree cannot
+    /// overflow the call stack.
+    fn walk(
+        v: &Vfs,
+        dir_abs: &str,
+        dir_rel: &str,
+        pattern: &GlobPattern,
+        cfg: &ScanConfig,
+        results: &mut Vec<String>,
+    ) -> Result<(), String> {
+        // Entries still to visit, `(abs, rel, is_dir)`, the next one last.
+        let mut pending: Vec<(String, String, bool)> = Vec::new();
+        let push_dir = |pending: &mut Vec<(String, String, bool)>,
+                        dir_abs: &str,
+                        dir_rel: &str|
+         -> Result<(), String> {
+            let entries = v
+                .read_dir(dir_abs)
+                .map_err(|e| format!("Walk error: IO error for operation on {dir_abs}: {e}"))?;
+            for entry in entries.into_iter().rev() {
+                if !cfg.dot && entry.name.starts_with('.') {
+                    continue;
+                }
+                let abs = if dir_abs.ends_with('/') {
+                    format!("{dir_abs}{}", entry.name)
+                } else {
+                    format!("{dir_abs}/{}", entry.name)
+                };
+                let rel = if dir_rel.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{dir_rel}/{}", entry.name)
+                };
+                pending.push((abs, rel, entry.file_type == FileType::Dir));
+            }
+            Ok(())
+        };
+        push_dir(&mut pending, dir_abs, dir_rel)?;
+        while let Some((abs, rel, is_dir)) = pending.pop() {
+            if !(cfg.only_files && is_dir) && pattern.is_match_entry(&rel, &abs) {
+                results.push(if cfg.absolute {
+                    abs.clone()
+                } else {
+                    rel.clone()
+                });
+            }
+            if is_dir {
+                push_dir(&mut pending, &abs, &rel)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "adversarial_tests.rs"]
+mod adversarial_tests;

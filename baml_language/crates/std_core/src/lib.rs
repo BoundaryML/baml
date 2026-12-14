@@ -106,9 +106,38 @@ impl crate::bindings::path::Rust for Natives {
     }
 
     async fn is_absolute(path: String) -> bool {
-        Path::new(&path).is_absolute()
+        path_is_absolute(&path)
     }
 
+    #[cfg(target_family = "wasm")]
+    async fn _absolute(
+        path: String,
+        base: Option<String>,
+    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
+        use baml_native_rt::host;
+
+        let env = |key| {
+            host::env_get(key).map_err(|e| {
+                crate::bindings::OwnedThrow::Error(crate::bindings::errors::Io::Owned {
+                    message: e.to_string(),
+                })
+            })
+        };
+        let home = match env("HOME")? {
+            Some(bytes) => Some(bytes),
+            None => env("USERPROFILE")?,
+        }
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+        let cwd = baml_native_rt::vfs::global().cwd();
+        Ok(web_path::absolute(
+            &path,
+            base.as_deref(),
+            &cwd,
+            home.as_deref(),
+        ))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     async fn _absolute(
         path: String,
         base: Option<String>,
@@ -138,6 +167,64 @@ impl crate::bindings::path::Rust for Natives {
             }
             .into()
         })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn path_is_absolute(path: &str) -> bool {
+    Path::new(path).is_absolute()
+}
+
+/// `std::path` on wasm32-unknown-unknown does not treat `/` as a root, so
+/// paths on wasm are handled as strings with POSIX rules.
+#[cfg(target_family = "wasm")]
+fn path_is_absolute(path: &str) -> bool {
+    path.starts_with('/')
+}
+
+/// String-based `baml.path` helpers with the POSIX semantics of the native
+/// build, for the wasm runtime where the working directory is the VFS's.
+#[cfg(any(target_family = "wasm", test))]
+mod web_path {
+    /// Matches `std::path::absolute(base.join(path))` on POSIX: `~` expands
+    /// to `home`, `.` components and repeated slashes are removed, `..`
+    /// components and a trailing slash are kept. A relative `base` is taken
+    /// relative to `cwd`.
+    pub(crate) fn absolute(
+        path: &str,
+        base: Option<&str>,
+        cwd: &str,
+        home: Option<&str>,
+    ) -> String {
+        let expanded = match (home, path.strip_prefix('~')) {
+            // As `home.join(path.strip_prefix("~"))`: the remainder loses its
+            // trailing slash, and an empty remainder adds one to `home`.
+            (Some(home), Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
+                format!("{home}/{}", rest.trim_matches('/'))
+            }
+            _ => path.to_string(),
+        };
+        let mut full = String::new();
+        if !expanded.starts_with('/') {
+            let base = base.unwrap_or(cwd);
+            if !base.starts_with('/') {
+                full.push_str(cwd);
+                full.push('/');
+            }
+            full.push_str(base);
+            full.push('/');
+        }
+        full.push_str(&expanded);
+
+        let mut out = String::new();
+        for component in full.split('/').filter(|c| !c.is_empty() && *c != ".") {
+            out.push('/');
+            out.push_str(component);
+        }
+        if out.is_empty() || full.ends_with('/') {
+            out.push('/');
+        }
+        out
     }
 }
 
@@ -905,5 +992,49 @@ mod tests {
         assert_eq!(<Natives as BytesRust>::from_base64("aGk=").unwrap(), b"hi");
         assert_eq!(<Natives as IntRust>::parse("-42").unwrap(), -42);
         assert!((<Natives as FloatRust>::signum(f64::NAN) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn web_path_absolute_matches_std_on_posix() {
+        use std::path::{Path, PathBuf};
+
+        let cwd = "/work/dir";
+        let home = "/home/u";
+        let cases: &[(&str, Option<&str>)] = &[
+            ("a/b", None),
+            ("./a/./b/", None),
+            ("../x", None),
+            ("/abs//p/./q/..", None),
+            ("/", None),
+            (".", None),
+            ("", Some("/base")),
+            ("x", Some("/base/")),
+            ("x", Some("rel/base")),
+            ("~", None),
+            ("~/docs/", None),
+            ("~/", None),
+            ("~//a//", None),
+            ("~user/x", None),
+            ("/a/b/", Some("/ignored")),
+        ];
+        for &(path, base) in cases {
+            let base_dir = PathBuf::from(cwd).join(base.unwrap_or(cwd));
+            let mut expanded = PathBuf::from(path);
+            if expanded == Path::new("~") || expanded.starts_with("~/") {
+                expanded =
+                    PathBuf::from(home).join(expanded.strip_prefix("~").unwrap_or(Path::new("")));
+            }
+            let expected = std::path::absolute(base_dir.join(expanded)).unwrap();
+            assert_eq!(
+                crate::web_path::absolute(path, base, cwd, Some(home)),
+                expected.to_str().unwrap(),
+                "path {path:?} base {base:?}"
+            );
+        }
+        assert_eq!(
+            crate::web_path::absolute("~/x", None, cwd, None),
+            "/work/dir/~/x"
+        );
     }
 }

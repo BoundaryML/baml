@@ -57,7 +57,8 @@ pub struct WaiterNode {
     pub index_or_gen: u64,
 }
 
-const _: () = assert!(size_of::<WaiterNode>() == 32);
+// Two pointer-sized fields: 32 bytes on 64-bit targets, 24 on wasm32.
+const _: () = assert!(size_of::<WaiterNode>() == 16 + 2 * size_of::<usize>());
 const _: () = assert!(align_of::<WaiterNode>() >= 8);
 
 // SAFETY: `WaiterNode` fields are initialized before publication via Release/SeqCst
@@ -377,6 +378,28 @@ pub unsafe fn future_mark_observed(future: *const FutureObject) {
 /// an already-settled future's payload.
 const FUTURE_FLAG_SETTLING: u64 = FutureFlags::SETTLING.bits();
 
+/// [`FutureObject::flags`] bits 16..64 hold the future's settlement sequence
+/// number: a process-wide counter value taken when the future settles, so
+/// that `await_any` can report the future that settled first when it finds
+/// several already settled. `0` means unknown (not settled through
+/// [`future_settle_with_release`]).
+const FUTURE_SETTLE_SEQ_SHIFT: u32 = 16;
+
+static FUTURE_SETTLE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The settlement sequence number of a settled `future` (see
+/// `FUTURE_SETTLE_SEQ_SHIFT`); smaller numbers settled earlier, `0` is
+/// unknown.
+///
+/// # Safety
+/// `future` must be a valid `FutureObject` whose settled state the caller has
+/// observed with `future_status`.
+#[inline]
+pub unsafe fn future_settle_seq(future: *const FutureObject) -> u64 {
+    // SAFETY: forwarded from the caller.
+    unsafe { (*future).flags.load(Ordering::Acquire) >> FUTURE_SETTLE_SEQ_SHIFT }
+}
+
 /// Reads `(status, value, context)` from a settled [`FutureObject`].
 ///
 /// # Safety
@@ -457,6 +480,14 @@ pub unsafe fn future_settle_with_release(
     if (prev_flags & FUTURE_FLAG_SETTLING) != 0 {
         return false;
     }
+    // Stamp the settlement order before publishing the terminal state.
+    let seq = FUTURE_SETTLE_SEQ.fetch_add(1, Ordering::Relaxed) & ((1 << 48) - 1);
+    // SAFETY: as above.
+    unsafe {
+        (*future)
+            .flags
+            .fetch_or(seq << FUTURE_SETTLE_SEQ_SHIFT, Ordering::AcqRel);
+    }
 
     // Sole writer of `value` and `trace`: publish both BEFORE transitioning `state`
     // (readers SeqCst/Acquire-load `state`) and dirty `future`'s cards for the
@@ -489,7 +520,7 @@ pub unsafe fn future_settle_with_release(
 
     // Detach task handle now that the future is terminal.
     // SAFETY: `future` is valid; Release synchronizes with `cancel_future`'s Acquire load.
-    unsafe { (*future).task.store(ptr::null_mut(), Ordering::Release) };
+    unsafe { (*future).task.store(0, Ordering::Release) };
 
     let mut cur = waiter_head;
     while cur != 0 {

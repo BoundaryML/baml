@@ -25,11 +25,11 @@ use bex2_heap_types::{
     ArenaList, ArenaMap, ArrayObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
     CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
     FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapObject,
-    Object, ObjectLayout, OpaqueBexTask, PackageArena, PackageKind, PackageObject,
-    RawFunctionObject, RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData,
-    RustInstanceObject, RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject,
-    StringObject, StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject,
-    TruncatedTypeTag, TupleObject, TypeObject, TypeTag, Value, write_header,
+    Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
+    RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
+    RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject, StringObject,
+    StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
+    TupleObject, TypeObject, TypeTag, Value, write_header,
 };
 
 /// Test helper: dummy non-null `EntryPoint` (never called in heap tests).
@@ -941,7 +941,7 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     let r_rf = mutator.push_root(val_obj(rf));
 
     // 4. Future (64B) with task pointer, value, and trace.
-    let fake_task = 0xDEAD_BEE0usize as *mut OpaqueBexTask;
+    let fake_task: u64 = 0xDEAD_BEE0;
     let fut = mutator.alloc_future(fake_task);
     let r_fut = mutator.push_root(val_obj(fut));
     let fut_res = mutator.alloc_string("future-result-012345678901234567890");

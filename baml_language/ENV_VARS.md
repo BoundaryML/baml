@@ -48,6 +48,9 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 | `BAML_UNSAFE_COMPILATION` | Boolean, off by default. On, it makes an internal compiler error about wrong MIR a warning, and runs the program anyway. The function it names can return a wrong result or crash. Unlike the other booleans, a bad value leaves it off. |
 | `BAML_GC_GROWTH` | How much the heap may grow between collections, as a multiple of the data that survived the last one: `0.25` to `1000`, at most two decimals. Default `4`. See [Memory](#memory). |
 | `BAML_GC_MIN_GROWTH` | The least the heap may grow between collections, and before the first: a size such as `4MiB` (`B`, `KiB`, `MiB`, `GiB`; a bare number is bytes), at least `1MiB`. Default `8MiB`. See [Memory](#memory). |
+| `BAML_WASM_RUNTIME` | The wasm runtime module that `baml pack --wasm` links programs into: a `.wasm` file, or a directory holding `<flavour>/runtime.relocs.wasm` or `<flavour>/runtime.wasm`. `--wasm-runtime` takes precedence. Without either, `baml pack --wasm` looks in `wasm-runtime/<flavour>/` next to `baml-cli` and in its parent directory. |
+| `BAML_WASM_MOUNT` | For a program packed with `baml pack --wasm` and run with `node <name>.mjs`: host directories to copy into the program's in-memory file system at the same paths, separated by `:` (`;` on Windows). The program's changes under them are written back when it exits. Without it the program sees an empty file system. |
+| `BAML_MAX_HEAP_BYTES` | For a program packed with `baml pack --wasm` and run with `node <name>.mjs`: the heap limit in bytes. |
 
 ## Memory
 
