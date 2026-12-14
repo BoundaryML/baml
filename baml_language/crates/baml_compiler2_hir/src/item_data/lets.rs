@@ -37,22 +37,8 @@ pub struct LetSourceMap {
     pub type_refs: TypeRefSourceMap,
 }
 
-/// Semantic data for one `let` binding. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn let_data<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> LetData {
-    lower(db, binding).0
-}
+firewall_queries!("one `let` binding": LetLoc => let_data -> LetData, let_source_map -> LetSourceMap);
 
-/// Spans for one `let` binding. Kept separate from [`let_data`] so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn let_source_map<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> LetSourceMap {
-    lower(db, binding).1
-}
-
-/// The `*_data` and `*_source_map` queries each call this and keep one half;
-/// it is deterministic, so the `TypeRefId`s the data half hands out validly
-/// index the source map's arena.
 fn lower<'db>(db: &'db dyn crate::Db, binding: LetLoc<'db>) -> (LetData, LetSourceMap) {
     let item_tree = crate::file_item_tree(db, binding.file(db));
     let data = &item_tree[binding.id(db)];

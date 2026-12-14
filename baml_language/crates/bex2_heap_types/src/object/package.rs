@@ -66,11 +66,6 @@ impl PackageObject {
             metadata,
         }
     }
-
-    /// Where the declarations of the package and their lists are.
-    pub const fn arena(&self) -> ThinPtr<PackageArena> {
-        self.arena
-    }
 }
 
 #[repr(C)]

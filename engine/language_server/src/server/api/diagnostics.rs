@@ -469,16 +469,16 @@ pub fn not_in_baml_src_diagnostic(file_url: &Url) -> lsp_types::PublishDiagnosti
     );
 
     lsp_types::PublishDiagnosticsParams {
-                        uri: file_url.clone(),
-                        diagnostics: vec![lsp_types::Diagnostic::new(
+        uri: file_url.clone(),
+        diagnostics: vec![lsp_types::Diagnostic::new(
             range,
             Some(lsp_types::DiagnosticSeverity::ERROR),
             None,
             None,
-            "BAML files must be placed in a baml_src/ directory, see https://docs.boundaryml.com/guide/introduction/baml_src.".to_string(),
+            "BAML files must be placed in a baml_src/ directory.".to_string(),
             None,
             None,
         )],
-                        version: None,
-                    }
+        version: None,
+    }
 }
