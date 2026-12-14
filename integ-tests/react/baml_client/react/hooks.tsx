@@ -70,7 +70,7 @@ export type HookInput<FunctionName extends FunctionNames = FunctionNames, Option
   stream?: Options['stream']
   onStreamData?: Options['stream'] extends false ? never : (response?: StreamDataType<FunctionName>) => void
   onFinalData?: (response?: FinalDataType<FunctionName>) => void
-  onData?: (response?: Options['stream'] extends false ? FinalDataType<FunctionName> : FinalDataType<FunctionName> | StreamDataType<FunctionName>) => void
+  onData?: (response?: Options['stream'] extends false ? FinalDataType<FunctionName> : StreamDataType<FunctionName>) => void
   onError?: (error: BamlErrors) => void
 }
 
@@ -85,7 +85,7 @@ export type HookStatus<Options extends { stream?: boolean } = { stream?: true }>
  * Return type for BAML React hooks.
  */
 export type HookOutput<FunctionName extends FunctionNames = FunctionNames, Options extends { stream?: boolean } = { stream?: true }> = {
-  data?: Options['stream'] extends false ? FinalDataType<FunctionName> : FinalDataType<FunctionName> | StreamDataType<FunctionName>
+  data?: Options['stream'] extends false ? FinalDataType<FunctionName> : StreamDataType<FunctionName>
   finalData?: FinalDataType<FunctionName>
   streamData?: Options['stream'] extends false ? never : StreamDataType<FunctionName>
   isLoading: boolean
@@ -10854,6 +10854,106 @@ export function useTestOpenAIShorthand(
     return useBamlAction(action, props)
   } else {
     return useBamlAction(action, props as HookInput<'TestOpenAIShorthand', { stream: false }>)
+  }
+}
+/**
+ * A specialized hook for the TestOpenAITranscription BAML function that supports both streaming and non‑streaming responses.
+ *
+ * **Input Types:**
+ *
+ * - audio: Audio
+ *
+ *
+ * **Return Type:**
+ * - **Non‑streaming:** string
+ * - **Streaming Partial:** string
+ * - **Streaming Final:** string
+ *
+ * **Usage Patterns:**
+ * 1. **Non‑streaming (Default)**
+ *    - Best for quick responses and simple UI updates.
+ * 2. **Streaming**
+ *    - Ideal for long‑running operations or real‑time feedback.
+ *
+ * **Edge Cases:**
+ * - Ensure robust error handling via `onError`.
+ * - Handle cases where partial data may be incomplete or missing.
+ *
+ * @example
+ * ```tsx
+ * // Basic non‑streaming usage:
+ * const { data, error, isLoading, mutate } = useTestOpenAITranscription({ stream: false});
+ *
+ * // Streaming usage:
+ * const { data, streamData, isLoading, error, mutate } = useTestOpenAITranscription({
+ *   stream: true | undefined,
+ *   onStreamData: (partial) => console.log('Partial update:', partial),
+ *   onFinalData: (final) => console.log('Final result:', final),
+ *   onError: (err) => console.error('Error:', err),
+ * });
+ * ```
+ */
+export function useTestOpenAITranscription(props: HookInput<'TestOpenAITranscription', { stream: false }>): HookOutput<'TestOpenAITranscription', { stream: false }>
+export function useTestOpenAITranscription(props?: HookInput<'TestOpenAITranscription', { stream?: true }>): HookOutput<'TestOpenAITranscription', { stream: true }>
+export function useTestOpenAITranscription(
+  props: HookInput<'TestOpenAITranscription', { stream?: boolean }> = {},
+): HookOutput<'TestOpenAITranscription', { stream: true }> | HookOutput<'TestOpenAITranscription', { stream: false }> {
+  let action: ServerAction = Actions.TestOpenAITranscription;
+  if (isStreamingProps(props)) {
+    action = StreamingActions.TestOpenAITranscription;
+    return useBamlAction(action, props)
+  } else {
+    return useBamlAction(action, props as HookInput<'TestOpenAITranscription', { stream: false }>)
+  }
+}
+/**
+ * A specialized hook for the TestOpenAITranscriptionMultipartChat BAML function that supports both streaming and non‑streaming responses.
+ *
+ * **Input Types:**
+ *
+ * - audio: Audio
+ *
+ *
+ * **Return Type:**
+ * - **Non‑streaming:** string
+ * - **Streaming Partial:** string
+ * - **Streaming Final:** string
+ *
+ * **Usage Patterns:**
+ * 1. **Non‑streaming (Default)**
+ *    - Best for quick responses and simple UI updates.
+ * 2. **Streaming**
+ *    - Ideal for long‑running operations or real‑time feedback.
+ *
+ * **Edge Cases:**
+ * - Ensure robust error handling via `onError`.
+ * - Handle cases where partial data may be incomplete or missing.
+ *
+ * @example
+ * ```tsx
+ * // Basic non‑streaming usage:
+ * const { data, error, isLoading, mutate } = useTestOpenAITranscriptionMultipartChat({ stream: false});
+ *
+ * // Streaming usage:
+ * const { data, streamData, isLoading, error, mutate } = useTestOpenAITranscriptionMultipartChat({
+ *   stream: true | undefined,
+ *   onStreamData: (partial) => console.log('Partial update:', partial),
+ *   onFinalData: (final) => console.log('Final result:', final),
+ *   onError: (err) => console.error('Error:', err),
+ * });
+ * ```
+ */
+export function useTestOpenAITranscriptionMultipartChat(props: HookInput<'TestOpenAITranscriptionMultipartChat', { stream: false }>): HookOutput<'TestOpenAITranscriptionMultipartChat', { stream: false }>
+export function useTestOpenAITranscriptionMultipartChat(props?: HookInput<'TestOpenAITranscriptionMultipartChat', { stream?: true }>): HookOutput<'TestOpenAITranscriptionMultipartChat', { stream: true }>
+export function useTestOpenAITranscriptionMultipartChat(
+  props: HookInput<'TestOpenAITranscriptionMultipartChat', { stream?: boolean }> = {},
+): HookOutput<'TestOpenAITranscriptionMultipartChat', { stream: true }> | HookOutput<'TestOpenAITranscriptionMultipartChat', { stream: false }> {
+  let action: ServerAction = Actions.TestOpenAITranscriptionMultipartChat;
+  if (isStreamingProps(props)) {
+    action = StreamingActions.TestOpenAITranscriptionMultipartChat;
+    return useBamlAction(action, props)
+  } else {
+    return useBamlAction(action, props as HookInput<'TestOpenAITranscriptionMultipartChat', { stream: false }>)
   }
 }
 /**

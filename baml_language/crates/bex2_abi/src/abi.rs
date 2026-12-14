@@ -1,0 +1,682 @@
+//! C-ABI runtime structures, linker symbols, export tables, `baml pack`
+//! dispatch tables, exception unwind tables, class hook signatures, and
+//! open-world [`Value`] / [`ObjectLayout`] helpers.
+
+use core::{
+    ffi::c_void,
+    mem::{offset_of, size_of},
+    ptr,
+};
+
+pub use bex2_heap::{
+    ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
+    ANCHOR_SEGMENT_SIZE, ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, AnchorSegment,
+    ROOT_IS_VALUE, STACK_MAP_VALUE, instance_alloc_size, instance_to_value, rust_instance_to_value,
+    truncate_class_tag, truncate_enum_tag,
+};
+use bex2_heap_types::{
+    ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, Ref, RustInstanceObject,
+    SmallStringObject, StringObject, StringSliceObject, ThinPtr, TruncatedTypeTag, TypeObject,
+    Value, ValueHeaderFlags,
+};
+
+// ============================================================================
+// Exported Linker Symbols
+// ============================================================================
+
+/// Exported symbol name for the [`ExportTable`] descriptor.
+pub const EXPORT_TABLE_SYMBOL: &str = "baml_export_table";
+
+/// Exported symbol name for the [`PackDispatch`] descriptor.
+pub const PACK_DISPATCH_SYMBOL: &str = "baml_pack_dispatch";
+
+/// Exported symbol name for the GC stack-maps table.
+pub const STACK_MAPS_SYMBOL: &str = "baml_stack_maps";
+
+/// Exported symbol name for the exception [`UnwindTable`].
+pub const UNWIND_TABLE_SYMBOL: &str = "baml_unwind_table";
+
+/// Exported symbol name for the program's global `$init` routine.
+pub const PROGRAM_INIT_SYMBOL: &str = "baml_program_init";
+
+/// Exported symbol name for the program's global slot count (`usize`).
+pub const GLOBAL_COUNT_SYMBOL: &str = "baml_global_count";
+
+/// Exported symbol name for the Borsh-encoded [`crate::StaticProgramMetadata`] blob.
+pub const STATIC_META_SYMBOL: &str = "__baml_static_meta";
+
+/// Exported symbol name for the table of compiled function pointers referenced by static metadata.
+pub const STATIC_FN_PTRS_SYMBOL: &str = "__baml_static_fn_ptrs";
+
+/// Exported symbol name for the writable [`crate::StaticRuntimeTables`] struct.
+pub const STATIC_TABLES_SYMBOL: &str = "__baml_static_tables";
+
+// ============================================================================
+// ABI Versions & Pack Modes
+// ============================================================================
+
+/// Current ABI version written into [`ExportTable::version`].
+pub const EXPORT_TABLE_VERSION: u32 = 1;
+
+/// `PackDispatch::mode` for library builds (no CLI entry point).
+pub const PACK_MODE_LIBRARY: u32 = 0;
+
+/// `PackDispatch::mode` for single-target packed executables (`targets[0]`).
+pub const PACK_MODE_SINGLE: u32 = 1;
+
+/// `PackDispatch::mode` for multi-subcommand packed executables (`argv[1]` selects target).
+pub const PACK_MODE_SUBCOMMANDS: u32 = 2;
+
+/// Pending state sentinel in [`bex2_heap_types::FutureObject::state`] when no waiters are queued.
+pub const FUTURE_PENDING: u64 = 0;
+
+// ============================================================================
+// Entry-Point & Class Hook Function Signatures
+// ============================================================================
+
+/// Uniform C-ABI out-pointer trampoline for every exported and virtually
+/// dispatched BAML function.
+pub type TrampolineFn = unsafe extern "C" fn(
+    worker: *mut c_void,
+    args: *const Value,
+    arg_count: usize,
+    out: *mut Value,
+    type_args: *const Value,
+    type_arg_count: usize,
+);
+
+/// Program global initialization routine called once before invoking user entrypoints.
+pub type ProgramInitFn = unsafe extern "C" fn(worker: *mut c_void);
+
+/// Compiled C-ABI cleanup hook adapter (`ClassObject::cleanup`).
+pub type CleanupFn = unsafe extern "C" fn(worker: *mut c_void, instance_ptr: *mut u8);
+
+/// Status returned by resumable runtime helpers (`baml_rt_*_start` and
+/// `baml_rt_driver_resume`) indicating whether execution finished or needs a
+/// zero-Rust-frame `call_indirect` to a BAML [`TrampolineFn`].
+pub const HOOK_STEP_DONE: u8 = 0;
+pub const HOOK_STEP_CALL: u8 = 1;
+pub const HOOK_STEP_TAIL_CALL: u8 = 2;
+
+/// Step output written by resumable runtime helpers (`baml_rt_*_start` /
+/// `baml_rt_driver_resume`) into a caller-allocated 112-byte stack slot.
+///
+/// Every non-immediate field (`state_or_result`, `roots`, `type_args_arr`) is
+/// loaded into Cranelift GC-tracked `I128` SSA locals across `call_indirect`
+/// so Cheney copying GC updates pointers in place with zero Rust frames on the
+/// task stack.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct HookStepOut {
+    /// Final result `Value` when `HOOK_STEP_DONE`, or GC-rooted `RustInstanceObject`
+    /// owning the resumable driver state when `HOOK_STEP_CALL` (`Value::NULL` for `TAIL_CALL`).
+    pub state_or_result: Value,
+    /// GC-rooted `ArrayObject` holding live heap roots referenced by the driver state.
+    pub roots: Value,
+    /// Compiled [`TrampolineFn`] entry point to invoke via `call_indirect`.
+    pub fn_ptr: *const c_void,
+    /// Number of value arguments populated in `args` (`0..=2`).
+    pub argc: u64,
+    /// Inline value argument buffer passed as `args` (`&step.args[0]`) to [`TrampolineFn`].
+    pub args: [Value; 2],
+    /// Number of type arguments in `type_args_arr` (`0` means pass null).
+    pub type_arg_count: u64,
+    /// Alignment padding before `type_args_arr`.
+    pub pad: u64,
+    /// GC-rooted `ArrayObject` of `TypeObject` `Value`s when `type_arg_count > 0`.
+    pub type_args_arr: Value,
+}
+
+impl HookStepOut {
+    /// Zeroed step buffer (`HOOK_STEP_DONE` with `Value::NULL` result).
+    pub const ZERO: Self = Self {
+        state_or_result: Value::NULL,
+        roots: Value::NULL,
+        fn_ptr: ptr::null(),
+        argc: 0,
+        args: [Value::NULL; 2],
+        type_arg_count: 0,
+        pad: 0,
+        type_args_arr: Value::NULL,
+    };
+
+    /// Populates `self` as a completed step returning `result` and returns [`HOOK_STEP_DONE`].
+    #[inline]
+    pub fn write_done(&mut self, result: Value) -> u8 {
+        *self = Self {
+            state_or_result: result,
+            ..Self::ZERO
+        };
+        HOOK_STEP_DONE
+    }
+
+    /// Populates `self` as a single-step tail call (zero driver state) and returns [`HOOK_STEP_TAIL_CALL`].
+    #[inline]
+    pub fn write_tail_call(
+        &mut self,
+        fn_ptr: *const c_void,
+        args: [Value; 2],
+        argc: usize,
+        type_args_arr: Value,
+        type_arg_count: usize,
+    ) -> u8 {
+        self.write_call(
+            Value::NULL,
+            Value::NULL,
+            fn_ptr,
+            args,
+            argc,
+            type_args_arr,
+            type_arg_count,
+        );
+        HOOK_STEP_TAIL_CALL
+    }
+
+    /// Populates `self` as a resumable hook call and returns [`HOOK_STEP_CALL`].
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_call(
+        &mut self,
+        state: Value,
+        roots: Value,
+        fn_ptr: *const c_void,
+        args: [Value; 2],
+        argc: usize,
+        type_args_arr: Value,
+        type_arg_count: usize,
+    ) -> u8 {
+        *self = Self {
+            state_or_result: state,
+            roots,
+            fn_ptr,
+            argc: argc as u64,
+            args,
+            type_arg_count: type_arg_count as u64,
+            pad: 0,
+            type_args_arr,
+        };
+        HOOK_STEP_CALL
+    }
+}
+
+pub const HOOK_STEP_OUT_SIZE: usize = size_of::<HookStepOut>();
+pub const HOOK_STEP_STATE_OR_RESULT_OFFSET: usize = offset_of!(HookStepOut, state_or_result);
+pub const HOOK_STEP_ROOTS_OFFSET: usize = offset_of!(HookStepOut, roots);
+pub const HOOK_STEP_FN_PTR_OFFSET: usize = offset_of!(HookStepOut, fn_ptr);
+pub const HOOK_STEP_ARGC_OFFSET: usize = offset_of!(HookStepOut, argc);
+pub const HOOK_STEP_ARGS_OFFSET: usize = offset_of!(HookStepOut, args);
+pub const HOOK_STEP_TYPE_ARG_COUNT_OFFSET: usize = offset_of!(HookStepOut, type_arg_count);
+pub const HOOK_STEP_TYPE_ARGS_ARR_OFFSET: usize = offset_of!(HookStepOut, type_args_arr);
+
+const _: () = {
+    assert!(HOOK_STEP_OUT_SIZE == 112);
+    assert!(core::mem::align_of::<HookStepOut>() == 16);
+    assert!(HOOK_STEP_STATE_OR_RESULT_OFFSET == 0);
+    assert!(HOOK_STEP_ROOTS_OFFSET == 16);
+    assert!(HOOK_STEP_FN_PTR_OFFSET == 32);
+    assert!(HOOK_STEP_ARGC_OFFSET == 40);
+    assert!(HOOK_STEP_ARGS_OFFSET == 48);
+    assert!(HOOK_STEP_TYPE_ARG_COUNT_OFFSET == 80);
+    assert!(HOOK_STEP_TYPE_ARGS_ARR_OFFSET == 96);
+};
+
+/// Argument slices of a prepared indirect call, filled by `baml_rt_call_any_prepare`
+/// and `baml_rt_call_value_prepare` for compiled code to pass to a [`TrampolineFn`].
+///
+/// Both slices point into [`crate::WorkerRuntimeHeader::call_args`].
+#[repr(C)]
+pub struct PreparedCallArgs {
+    pub args: *const Value,
+    pub arg_count: usize,
+    pub type_args: *const Value,
+    pub type_arg_count: usize,
+}
+
+pub const PREPARED_CALL_ARGS_SIZE: usize = size_of::<PreparedCallArgs>();
+pub const PREPARED_CALL_ARGS_ARGS_OFFSET: usize = offset_of!(PreparedCallArgs, args);
+pub const PREPARED_CALL_ARGS_ARG_COUNT_OFFSET: usize = offset_of!(PreparedCallArgs, arg_count);
+pub const PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET: usize = offset_of!(PreparedCallArgs, type_args);
+pub const PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET: usize =
+    offset_of!(PreparedCallArgs, type_arg_count);
+
+/// Reserved method names in [`ClassObject::methods`] for compiled C-ABI hook adapters.
+///
+/// All non-cleanup hooks share the uniform [`TrampolineFn`] calling convention.
+pub const CLASS_HOOK_FROM_JSON: &str = "$hook.from_json";
+pub const CLASS_HOOK_TO_JSON: &str = "$hook.to_json";
+pub const CLASS_HOOK_EQ: &str = "$hook.eq";
+pub const CLASS_HOOK_HASH: &str = "$hook.hash";
+pub const CLASS_HOOK_TO_STRING: &str = "$hook.to_string";
+pub const CLASS_HOOK_CLEANUP: &str = "$hook.cleanup";
+
+/// Looks up a compiled C-ABI hook entry point by reserved method name in
+/// `cls.methods()`, returning its raw non-null code pointer.
+///
+/// # Safety
+/// `cls` must live in a valid, live [`bex2_heap_types::PackageArena`].
+#[inline]
+pub unsafe fn lookup_class_hook_ptr(cls: Ref<'_, ClassObject>, name: &str) -> Option<*const u8> {
+    let methods = unsafe { cls.methods().as_slice_unchecked() };
+    for (mname, fn_ptr) in methods {
+        if &**mname == name {
+            return Some(unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() });
+        }
+    }
+    None
+}
+
+/// Looks up the compiled [`CleanupFn`] hook at `method_idx` in `cls.methods()`.
+#[inline]
+pub unsafe fn lookup_class_cleanup(
+    cls: Ref<'_, ClassObject>,
+    method_idx: u32,
+) -> Option<CleanupFn> {
+    let methods = unsafe { cls.methods().as_slice_unchecked() };
+    let (_, fn_ptr) = methods.get(method_idx as usize)?;
+    let p = unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() };
+    Some(unsafe { core::mem::transmute::<*const u8, CleanupFn>(p) })
+}
+
+// ============================================================================
+// Open-World TruncatedTypeTag Builtin Tags & Value Helpers
+// ============================================================================
+
+/// Builtin heap object [`TruncatedTypeTag`]s (`> TAG_OMITTED (4)` and `< CLASS_BASE (100)`).
+///
+/// Used when constructing [`Value`]s for built-in heap layouts. Runtime type
+/// inspection always dispatches on `val.is_object()` + [`bex2_heap_types::ObjectHeader::layout`]
+/// (and `InstanceObject::type_tag` / `EnumVariantObject::type_tag` for nominal types).
+pub const TAG_OBJ_STRING: TruncatedTypeTag = TruncatedTypeTag::from_raw(7);
+pub const TAG_OBJ_ARRAY: TruncatedTypeTag = TruncatedTypeTag::from_raw(8);
+pub const TAG_OBJ_MAP: TruncatedTypeTag = TruncatedTypeTag::from_raw(9);
+pub const TAG_OBJ_BYTES: TruncatedTypeTag = TruncatedTypeTag::from_raw(10);
+pub const TAG_OBJ_BIGINT: TruncatedTypeTag = TruncatedTypeTag::from_raw(11);
+pub const TAG_OBJ_TUPLE: TruncatedTypeTag = TruncatedTypeTag::from_raw(12);
+pub const TAG_OBJ_FUTURE: TruncatedTypeTag = TruncatedTypeTag::from_raw(13);
+pub const TAG_OBJ_FUNCTION: TruncatedTypeTag = TruncatedTypeTag::from_raw(14);
+pub const TAG_OBJ_TYPE: TruncatedTypeTag = TruncatedTypeTag::from_raw(15);
+pub const TAG_OBJ_CELL: TruncatedTypeTag = TruncatedTypeTag::from_raw(16);
+pub const TAG_OBJ_GENERIC: TruncatedTypeTag = TruncatedTypeTag::from_raw(17);
+
+/// Bitmask of the 32-bit [`TruncatedTypeTag`] inside the 64-bit `Value` header word.
+pub const TYPE_ID_MASK: u64 = 0xFFFF_FFFF;
+const _: () =
+    assert!((Value::int(0).to_words()[0] & TYPE_ID_MASK) == TruncatedTypeTag::INT.raw() as u64);
+const _: () = assert!((Value::NULL.with_panic().to_words()[0] & TYPE_ID_MASK) == 0);
+
+/// Bitmask of [`ValueHeaderFlags::IS_PANIC`] inside the 64-bit `Value` header word.
+pub const PANIC_BIT: u64 = (ValueHeaderFlags::IS_PANIC.bits() as u64) << 56;
+const _: () = assert!(Value::NULL.with_panic().to_words()[0] == PANIC_BIT);
+
+/// Reconstructs a [`Value`] from its `(header, payload)` register pair.
+#[inline]
+pub const fn value_from_parts(header: usize, payload: usize) -> Value {
+    unsafe { Value::from_words([header as u64, payload as u64]) }
+}
+
+/// Splits a [`Value`] into its `(header, payload)` register pair.
+#[inline]
+#[allow(clippy::cast_possible_truncation)]
+pub const fn value_to_parts(val: Value) -> (usize, usize) {
+    let [h, p] = val.to_words();
+    (h as usize, p as usize)
+}
+
+/// Returns the raw 64-bit payload word of `val`.
+#[inline]
+pub const fn value_raw_payload(val: Value) -> u64 {
+    val.to_words()[1]
+}
+
+/// Returns the raw object pointer of `val`, or null if `val` is an immediate.
+#[inline]
+pub fn value_as_raw_ptr(val: Value) -> *mut u8 {
+    val.as_ptr()
+        .map_or(ptr::null_mut(), |p| p.addr().as_ptr().cast::<u8>())
+}
+
+/// Returns the [`ObjectLayout`] of `val` if it points to a live heap object, or
+/// `None` if `val` is an immediate (`null`, `bool`, `int`, `float`, `omitted`).
+///
+/// # Safety
+/// If `val.is_object()`, its payload must point to a live heap object.
+#[inline]
+pub unsafe fn value_layout(val: Value) -> Option<ObjectLayout> {
+    let obj = val.as_ptr()?;
+    Some(unsafe { obj.as_ref().layout() })
+}
+
+/// Wraps a live [`EnumVariantObject`] pointer into a [`Value`] with its
+/// truncated enum tag.
+#[inline]
+pub unsafe fn enum_variant_to_value(ev: ThinPtr<EnumVariantObject>) -> Value {
+    let tag = truncate_enum_tag(unsafe { ev.as_ref().type_tag });
+    unsafe { Value::object(tag, ev.cast::<Object>()) }
+}
+
+/// Wraps ANY live [`ThinPtr<Object>`] into a [`Value`] by inspecting its
+/// [`bex2_heap_types::ObjectHeader::layout`] and applying the appropriate [`TruncatedTypeTag`]
+/// (and `IS_PANIC` for panic-class instances).
+#[inline]
+pub unsafe fn object_to_value(obj: ThinPtr<Object>) -> Value {
+    let layout = unsafe { obj.as_ref().layout() };
+    match layout {
+        ObjectLayout::Instance => unsafe { instance_to_value(obj.cast::<InstanceObject>()) },
+        ObjectLayout::RustInstance => unsafe {
+            rust_instance_to_value(obj.cast::<RustInstanceObject>())
+        },
+        ObjectLayout::EnumVariant => unsafe {
+            enum_variant_to_value(obj.cast::<EnumVariantObject>())
+        },
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => unsafe {
+            Value::object(TAG_OBJ_STRING, obj)
+        },
+        ObjectLayout::Array => unsafe { Value::object(TAG_OBJ_ARRAY, obj) },
+        ObjectLayout::Map => unsafe { Value::object(TAG_OBJ_MAP, obj) },
+        ObjectLayout::Bytes => unsafe { Value::object(TAG_OBJ_BYTES, obj) },
+        ObjectLayout::BigInt => unsafe { Value::object(TAG_OBJ_BIGINT, obj) },
+        ObjectLayout::Tuple => unsafe { Value::object(TAG_OBJ_TUPLE, obj) },
+        ObjectLayout::Future => unsafe { Value::object(TAG_OBJ_FUTURE, obj) },
+        ObjectLayout::RawFunction
+        | ObjectLayout::RealizedFunction
+        | ObjectLayout::Closure
+        | ObjectLayout::BoundMethod
+        | ObjectLayout::HostClosure => unsafe { Value::object(TAG_OBJ_FUNCTION, obj) },
+        ObjectLayout::Type => unsafe { Value::object(TAG_OBJ_TYPE, obj) },
+        ObjectLayout::Cell => unsafe { Value::object(TAG_OBJ_CELL, obj) },
+        _ => unsafe { Value::object(TAG_OBJ_GENERIC, obj) },
+    }
+}
+
+/// Non-zero 32-bit FNV-1a hash (maps hash `0` to `1` so `0` always denotes empty/unset).
+#[inline]
+pub const fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    let mut i = 0;
+    while i < bytes.len() {
+        h ^= bytes[i] as u32;
+        h = h.wrapping_mul(0x0100_0193);
+        i += 1;
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Returns a raw pointer to the first [`bex2_heap_types::SharedValue`] slot of an [`bex2_heap_types::ArrayStorageObject`].
+#[inline]
+pub const unsafe fn array_storage_data_ptr(raw: *mut u8) -> *mut bex2_heap_types::SharedValue {
+    unsafe { raw.add(bex2_heap::ARRAY_STORAGE_DATA_OFFSET).cast() }
+}
+
+/// Lifetime-bound [`bex2_heap::NoGc`] view of an [`bex2_heap_types::ArrayStorageObject`]'s
+/// element slice (`0..len`). Because the returned slice borrows `'h` from `NoGc<'h>`,
+/// Rust's borrow checker forbids calling any `&mut Mutator` allocator or GC while
+/// this slice is live.
+#[inline]
+pub unsafe fn array_storage_data(
+    _no_gc: bex2_heap::NoGc<'_>,
+    raw: *const u8,
+    len: usize,
+) -> &[bex2_heap_types::SharedValue] {
+    let ptr = unsafe { raw.add(bex2_heap::ARRAY_STORAGE_DATA_OFFSET).cast() };
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+}
+
+/// Returns a raw pointer to the first [`bex2_heap_types::SharedValue`] slot of an [`InstanceObject`].
+#[inline]
+pub const unsafe fn instance_slots_ptr(raw: *mut u8) -> *mut bex2_heap_types::SharedValue {
+    unsafe { raw.add(bex2_heap::INSTANCE_SLOTS_OFFSET).cast() }
+}
+
+/// Lifetime-bound [`bex2_heap::NoGc`] view of an [`InstanceObject`]'s `[type_args ++ fields]`
+/// slot slice. Holding this slice statically prevents any allocation or GC on the mutator.
+#[inline]
+pub unsafe fn instance_slots(
+    _no_gc: bex2_heap::NoGc<'_>,
+    raw: *const u8,
+) -> &[bex2_heap_types::SharedValue] {
+    let inst = unsafe {
+        ThinPtr::<InstanceObject>::from_addr(ptr::NonNull::new_unchecked(raw.cast_mut().cast()))
+            .as_ref()
+    };
+    let total = usize::from(*inst.type_args()) + usize::from(*inst.fields());
+    let ptr = unsafe { raw.add(bex2_heap::INSTANCE_SLOTS_OFFSET).cast() };
+    unsafe { std::slice::from_raw_parts(ptr, total) }
+}
+
+/// Returns a raw pointer to the first [`bex2_heap_types::MapRecord`] of a [`bex2_heap_types::MapEntriesObject`].
+#[inline]
+pub const unsafe fn map_entries_records_ptr(raw: *mut u8) -> *mut bex2_heap_types::MapRecord {
+    unsafe { raw.add(bex2_heap::MAP_ENTRIES_RECORDS_OFFSET).cast() }
+}
+
+/// Lifetime-bound [`bex2_heap::NoGc`] view of a [`bex2_heap_types::MapEntriesObject`]'s
+/// record slice (`0..len`). Holding this slice statically prevents any allocation or GC.
+#[inline]
+pub unsafe fn map_entries_records(
+    _no_gc: bex2_heap::NoGc<'_>,
+    raw: *const u8,
+    len: usize,
+) -> &[bex2_heap_types::MapRecord] {
+    let ptr = unsafe { raw.add(bex2_heap::MAP_ENTRIES_RECORDS_OFFSET).cast() };
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+}
+
+/// Returns a raw pointer to the first `u64` slot of a [`bex2_heap_types::MapIndexObject`].
+#[inline]
+pub const unsafe fn map_index_slots_ptr(raw: *mut u8) -> *mut u64 {
+    unsafe { raw.add(bex2_heap::MAP_INDEX_SLOTS_OFFSET).cast() }
+}
+
+/// Returns a raw pointer to the trailing `[u32; capacity]` hash array of a [`bex2_heap_types::MapEntriesObject`].
+#[inline]
+pub const unsafe fn map_entries_hashes_ptr_raw(raw: *mut u8, capacity: usize) -> *mut u32 {
+    unsafe {
+        raw.add(bex2_heap::map_entries_hashes_offset(capacity))
+            .cast()
+    }
+}
+
+/// Returns a raw pointer to the first [`bex2_heap_types::TupleSlot`] of a [`bex2_heap_types::TupleObject`].
+#[inline]
+pub const unsafe fn tuple_data_ptr(raw: *mut u8) -> *mut bex2_heap_types::TupleSlot {
+    unsafe { raw.add(bex2_heap::TUPLE_DATA_OFFSET).cast() }
+}
+
+/// Returns a raw pointer to the first `u64` limb of a [`bex2_heap_types::BigIntObject`].
+#[inline]
+pub const unsafe fn bigint_limbs_ptr(raw: *mut u8) -> *mut u64 {
+    unsafe { raw.add(bex2_heap::BIGINT_LIMBS_OFFSET).cast() }
+}
+
+/// Returns a raw pointer to the first [`bex2_heap_types::ClosureCapture`] of a [`bex2_heap_types::ClosureObject`].
+#[inline]
+pub const unsafe fn closure_captures_ptr(raw: *mut u8) -> *mut bex2_heap_types::ClosureCapture {
+    unsafe { raw.add(bex2_heap::CLOSURE_CAPTURES_OFFSET).cast() }
+}
+
+/// Returns a raw pointer to the first type-arg slot of a [`bex2_heap_types::BoundMethodObject`].
+#[inline]
+pub const unsafe fn bound_method_type_args_ptr(raw: *mut u8) -> *mut ThinPtr<TypeObject> {
+    unsafe { raw.add(bex2_heap::BOUND_METHOD_TYPE_ARGS_OFFSET).cast() }
+}
+
+/// Reads the UTF-8 `&str` of a [`SmallStringObject`].
+#[inline]
+pub fn small_string_as_str(s: &SmallStringObject) -> &str {
+    let len = usize::from(s.len).min(SmallStringObject::MAX_LEN);
+    unsafe { core::str::from_utf8_unchecked(&s.text[..len]) }
+}
+
+/// Reads the UTF-8 `&str` of a [`StringObject`].
+#[inline]
+pub fn string_object_as_str(s: &StringObject) -> &str {
+    s.text.as_deref().unwrap_or("")
+}
+
+/// Reads the UTF-8 `&str` of a [`StringSliceObject`].
+#[inline]
+pub fn string_slice_as_str(ss: &StringSliceObject) -> &str {
+    let full = ss.text.as_deref().unwrap_or("");
+    let start = ss.offset as usize;
+    let end = start.saturating_add(ss.byte_len as usize);
+    full.get(start..end).unwrap_or("")
+}
+
+// ============================================================================
+// Export Table, Pack Dispatch & Unwind Table
+// ============================================================================
+
+/// Descriptor for a single parameter of an [`ExportedFunc`].
+#[repr(C)]
+#[expect(clippy::pub_underscore_fields)]
+pub struct ExportedParam {
+    pub name_ptr: *const u8,
+    pub name_len: usize,
+    pub ty: *const TypeObject,
+    /// `1` if the parameter has a default expression and accepts `Value::OMITTED`.
+    pub has_default: u8,
+    pub _pad: [u8; 7],
+}
+
+// SAFETY: export tables are immutable after startup initialization.
+unsafe impl Sync for ExportedParam {}
+
+/// Descriptor for a single exported BAML function.
+#[repr(C)]
+pub struct ExportedFunc {
+    pub name_ptr: *const u8,
+    pub name_len: usize,
+    pub doc_ptr: *const u8,
+    pub doc_len: usize,
+    pub trampoline: TrampolineFn,
+    pub params_ptr: *const ExportedParam,
+    pub param_count: usize,
+    pub return_ty: *const TypeObject,
+}
+
+// SAFETY: export tables are immutable after startup initialization.
+unsafe impl Sync for ExportedFunc {}
+
+/// Descriptor for a named exported BAML type.
+#[repr(C)]
+pub struct ExportedType {
+    pub name_ptr: *const u8,
+    pub name_len: usize,
+    pub ty: *const TypeObject,
+}
+
+// SAFETY: export tables are immutable after startup initialization.
+unsafe impl Sync for ExportedType {}
+
+/// Descriptor for a program global slot.
+#[repr(C)]
+pub struct ExportedGlobal {
+    pub name_ptr: *const u8,
+    pub name_len: usize,
+    pub slot_index: usize,
+    pub ty: *const TypeObject,
+}
+
+// SAFETY: export tables are immutable after startup initialization.
+unsafe impl Sync for ExportedGlobal {}
+
+/// Root export table emitted under [`EXPORT_TABLE_SYMBOL`].
+#[repr(C)]
+#[expect(clippy::pub_underscore_fields)]
+pub struct ExportTable {
+    pub version: u32,
+    pub _pad: u32,
+    pub funcs_ptr: *const ExportedFunc,
+    pub func_count: usize,
+    pub types_ptr: *const ExportedType,
+    pub type_count: usize,
+    pub globals_ptr: *const ExportedGlobal,
+    pub global_count: usize,
+}
+
+// SAFETY: export tables are immutable after startup initialization.
+unsafe impl Sync for ExportTable {}
+
+/// Mapping from a CLI subcommand name to an index in [`ExportTable::funcs_ptr`].
+#[repr(C)]
+pub struct PackTarget {
+    pub subcommand_ptr: *const u8,
+    pub subcommand_len: usize,
+    pub func_index: usize,
+}
+
+// SAFETY: pack dispatch tables live in read-only static memory.
+unsafe impl Sync for PackTarget {}
+
+/// Dispatch metadata emitted under [`PACK_DISPATCH_SYMBOL`] for packed executables.
+#[repr(C)]
+#[expect(clippy::pub_underscore_fields)]
+pub struct PackDispatch {
+    /// One of [`PACK_MODE_LIBRARY`], [`PACK_MODE_SINGLE`], or [`PACK_MODE_SUBCOMMANDS`].
+    pub mode: u32,
+    pub _pad: u32,
+    pub program_name_ptr: *const u8,
+    pub program_name_len: usize,
+    pub targets_ptr: *const PackTarget,
+    pub target_count: usize,
+}
+
+// SAFETY: pack dispatch tables live in read-only static memory.
+unsafe impl Sync for PackDispatch {}
+
+/// Single call-site exception handler entry in [`UnwindTable`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnwindEntry {
+    /// Return address immediately following a potentially-throwing call site.
+    pub call_ret_pc: usize,
+    /// Landing-pad address inside the same function.
+    pub handler_pc: usize,
+}
+
+/// Sorted call-site unwind table emitted under [`UNWIND_TABLE_SYMBOL`].
+#[repr(C)]
+pub struct UnwindTable {
+    pub entries_ptr: *const UnwindEntry,
+    pub entry_count: usize,
+}
+
+// SAFETY: unwind tables live in read-only static memory.
+unsafe impl Sync for UnwindTable {}
+
+/// Binary arithmetic / bitwise operator tag shared between `baml_cranelift`
+/// and `bex2_runtime` (`baml_rt_bigint_binop` & `dispatch_binary_op_fast`).
+#[repr(u8)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BigintOp {
+    Add = 0,
+    Sub = 1,
+    Mul = 2,
+    Div = 3,
+    Mod = 4,
+    BitAnd = 5,
+    BitOr = 6,
+    BitXor = 7,
+    Shl = 8,
+    Shr = 9,
+}
+
+impl BigintOp {
+    /// Converts a raw ABI opcode tag to [`BigintOp`], or `None` if out of range.
+    #[inline]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Add),
+            1 => Some(Self::Sub),
+            2 => Some(Self::Mul),
+            3 => Some(Self::Div),
+            4 => Some(Self::Mod),
+            5 => Some(Self::BitAnd),
+            6 => Some(Self::BitOr),
+            7 => Some(Self::BitXor),
+            8 => Some(Self::Shl),
+            9 => Some(Self::Shr),
+            _ => None,
+        }
+    }
+}

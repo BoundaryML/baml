@@ -10,9 +10,9 @@
 # Two responsibilities, split by tool:
 #
 #   1. `uv sync` per fixture turns each generated/ dir into a real
-#      `.venv/` with pytest/pydantic/etc. installed and baml_core
+#      `.venv/` with pytest/pydantic/etc. installed and baml_bridge
 #      editable-linked. Every fixture's editable link resolves to the
-#      same shared `sdks/python/src/baml_core/baml_py.abi3.so`.
+#      same shared `sdks/python/src/baml_bridge/baml_py.abi3.so`.
 #
 #   2. `maturin develop` (once) rebuilds that shared `.so` from the
 #      current Rust sources. We target `sdks/python`'s own `.venv` —
@@ -22,7 +22,7 @@
 #      valid, so cargo's incremental cache hits and steady-state
 #      rebuilds are ~7s.
 #
-# Why not `uv sync --reinstall-package baml_core` (the old approach)?
+# Why not `uv sync --reinstall-package baml_bridge` (the old approach)?
 # That was strictly slower, ~70s EVERY run even when nothing changed.
 # uv builds the editable wheel in an isolated env with an *ephemeral*
 # interpreter at a fresh `target/uv-cache/builds-v0/.tmpXXXX/bin/python`
@@ -41,7 +41,7 @@
 # Rust sources behind the editable install — so step 2 owns rebuilds.
 # Re-run after bridge_python Rust changes or after adding a new fixture.
 #
-# This mirrors the typescript_node crate's setup.sh: install/native-
+# This mirrors the TypeScript crate's setup.sh: install/native-
 # build lives here, OUT of build.rs, so `cargo check`/`cargo doc`
 # succeed without uv installed and the heavy work only fires when a
 # python sdk-test is actually selected.
@@ -53,8 +53,13 @@ cd "$(dirname "$0")"  # baml_language/sdk_tests/crates/python_pydantic2
 WORKSPACE_ROOT="$(cd ../../.. && pwd)"
 SDK_PY="$WORKSPACE_ROOT/sdks/python"
 
+# Generate each fixture's baml_sdk/ and pyproject.toml first: nothing else
+# produces them, and every `uv sync` below needs that pyproject.
+echo "==> sdk_test_codegen python_pydantic2 (generate fixture SDKs)"
+(cd "$WORKSPACE_ROOT" && cargo run --quiet -p sdk_test_codegen -- python_pydantic2)
+
 # Shared uv cache under target/, matching the UV_CACHE_DIR the emitted
-# tests thread through (run_test_cmd / CACHE_ENV_VAR in harness_setup).
+# tests thread through (run_test_cmd / CACHE_ENV_VAR in codegen).
 export UV_CACHE_DIR="$WORKSPACE_ROOT/target/uv-cache"
 mkdir -p "$UV_CACHE_DIR"
 
@@ -63,7 +68,7 @@ mkdir -p "$UV_CACHE_DIR"
 uv_bin="uv"
 command -v uv >/dev/null 2>&1 || uv_bin="$(mise which uv)"
 
-# 1. Ensure each fixture venv exists, deps are installed, and baml_core
+# 1. Ensure each fixture venv exists, deps are installed, and baml_bridge
 #    is editable-linked. Plain `uv sync` (no --reinstall): on a fresh
 #    checkout this builds the editable wheel once; afterward it's a
 #    no-op. The shared .so it points at is (re)built by step 2.
@@ -73,17 +78,17 @@ for fixture_dir in */generated; do
     (cd "$fixture_dir" && "$uv_bin" sync)
 done
 
-# 2. Rebuild the shared baml_core extension incrementally via maturin.
+# 2. Rebuild the shared baml_bridge extension incrementally via maturin.
 #    The build venv is `sdks/python/.venv` — uv's default project venv,
 #    at a stable path (see the --reinstall-package note above for why
 #    that matters). abi3 wheels are interpreter-version-agnostic, so
 #    any >=3.10 works. `sdks/python/pyproject.toml` owns the maturin
 #    version constraint; the sync below installs dev tools without
-#    installing/building baml_core (`maturin develop` does that).
+#    installing/building baml_bridge (`maturin develop` does that).
 SDK_PY_VENV="$SDK_PY/.venv"
 echo "==> uv sync (dev) in $SDK_PY"
 (cd "$SDK_PY" && UV_PROJECT_ENVIRONMENT="$SDK_PY_VENV" "$uv_bin" sync --group dev --no-install-project)
-echo "==> maturin develop (shared baml_core extension)"
+echo "==> maturin develop (shared baml_bridge extension)"
 (cd "$SDK_PY" && VIRTUAL_ENV="$SDK_PY_VENV" "$SDK_PY_VENV/bin/maturin" develop)
 
 # Per-run breadcrumb for the in-test guard. nextest reads $NEXTEST_ENV
@@ -92,7 +97,7 @@ echo "==> maturin develop (shared baml_core extension)"
 # this script ran *this* run. Plain `cargo test` has no $NEXTEST_ENV,
 # so the var stays unset and the guard fails with a helpful message.
 # Keep the var name in sync with SETUP_ENV_VAR in
-# harness_setup/src/python_pydantic2.rs.
+# codegen/src/python_pydantic2.rs.
 if [[ -n "${NEXTEST_ENV:-}" ]]; then
     echo "SDK_TEST_PYTHON_PYDANTIC2_SETUP=1" >> "$NEXTEST_ENV"
 fi

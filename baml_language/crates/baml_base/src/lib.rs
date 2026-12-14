@@ -2,28 +2,32 @@
 //!
 //! This crate has NO dependencies on other compiler crates to avoid circular dependencies.
 
-pub mod attr;
 pub mod core_types;
-pub mod debug_log;
 pub mod dedent;
 pub mod escape;
 pub mod files;
+pub mod lang;
+pub mod language;
+pub mod line_index;
+pub mod num_lit;
+pub mod package_order;
 pub mod qualified_name;
 
 // Re-export everything for convenience
-pub use attr::*;
 pub use core_types::*;
-pub use debug_log::{DebugMessage, drain_debug_log, has_debug_messages};
 pub use files::*;
+pub use lang::*;
+pub use language::*;
 pub use qualified_name::{BAML_STD_PREFIX, Namespace, QualifiedName};
 
-/// Package name for the BAML standard library / builtins.
-pub const BAML_PACKAGE: &str = "baml";
+/// The method name of the `baml.Cleanup` finalizer interface (BEP-042 / BEP-093).
+pub const CLEANUP_METHOD: &str = "cleanup";
 
-/// Namespace within the `baml` package that contains panic classes.
-pub const PANICS_NAMESPACE: &str = "panics";
+/// The `baml.Cleanup` finalizer interface language item (BEP-093). Any class
+/// declaring an in-body `implements baml.Cleanup { function cleanup(self) -> void throws never { ... } }`
+/// registers that `cleanup` method as its run-once destructor and GC finalizer.
+pub const CLEANUP_INTERFACE: LangItem = lang_item!(Baml: Cleanup);
 
-/// Check whether a (package, namespace) pair refers to the `baml.panics` namespace.
-pub fn is_panic_namespace(package: &str, namespace: &[Name]) -> bool {
-    package == BAML_PACKAGE && namespace.len() == 1 && namespace[0].as_str() == PANICS_NAMESPACE
-}
+/// The `baml.panics.Panic` marker interface language item. Any class declaring
+/// an in-body `implements baml.panics.Panic {}` is a panic class.
+pub const PANIC_INTERFACE: LangItem = lang_item!(Baml: panics.Panic);

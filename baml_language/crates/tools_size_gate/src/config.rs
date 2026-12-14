@@ -4,7 +4,9 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
+
+use crate::human_size;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct Config {
@@ -197,13 +199,16 @@ impl ArtifactConfig {
 pub(crate) struct Policy {
     /// Maximum allowed on-disk file bytes (absolute ceiling). This is the
     /// primary gate — the actual size a user installs/ships.
+    #[serde(default, deserialize_with = "deserialize_optional_size")]
     pub max_file_bytes: Option<u64>,
 
     /// Maximum allowed gzip bytes (absolute ceiling). Optional secondary
     /// gate; gzip is recorded and displayed for visibility either way.
+    #[serde(default, deserialize_with = "deserialize_optional_size")]
     pub max_gzip_bytes: Option<u64>,
 
     /// Maximum allowed stripped file bytes (absolute ceiling).
+    #[serde(default, deserialize_with = "deserialize_optional_size")]
     pub max_stripped_bytes: Option<u64>,
 
     /// Maximum allowed file-size delta in bytes vs baseline.
@@ -212,6 +217,21 @@ pub(crate) struct Policy {
     /// Maximum allowed file-size growth percentage vs baseline
     /// (e.g., 3.0 = 3%).
     pub max_delta_pct: Option<f64>,
+}
+
+fn deserialize_optional_size<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer)?
+        .map(|value| parse_size(&value).map_err(de::Error::custom))
+        .transpose()
+}
+
+fn parse_size(value: &str) -> Result<u64> {
+    human_size::parse(value)
+        .map_err(anyhow::Error::msg)
+        .with_context(|| format!("invalid size threshold `{value}`"))
 }
 
 impl Config {

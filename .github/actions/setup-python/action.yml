@@ -19,14 +19,14 @@ runs:
   using: "composite"
   steps:
     - name: Setup Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v7
       with:
         python-version: ${{ inputs.python-version }}
         # cache: ${{ inputs.cache == 'true' && 'pip' || '' }}
 
     - name: Setup uv
       if: inputs.use-uv == 'true'
-      uses: astral-sh/setup-uv@v5
+      uses: astral-sh/setup-uv@v8.1.0
       # with:
       # enable-cache: ${{ inputs.cache }}
       # cache-dependency-glob: |
@@ -44,7 +44,7 @@ runs:
       run: |
         # Install maturin as a global tool (needed for building Python language client)
         echo "Installing maturin..."
-        uv tool install maturin
+        uv tool install maturin==1.16.0
 
         if [ -f "integ-tests/python/pyproject.toml" ]; then
           echo "Installing Python dependencies from integ-tests/python..."
@@ -52,7 +52,7 @@ runs:
           uv sync --dev
 
           # Install ruff as a global tool so it's available in PATH
-          uv tool install ruff
+          uv tool install ruff==0.15.22
 
           cd - > /dev/null
           echo "Python dependencies installed successfully"

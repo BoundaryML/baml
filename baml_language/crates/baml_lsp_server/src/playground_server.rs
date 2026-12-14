@@ -2,17 +2,16 @@
 //!
 //! Two modes controlled by environment variables:
 //!
-//! **Dev mode** (`BAML_PLAYGROUND_DEV_PORT` is set):
+//! **Dev mode** (`DEV_BAML_PLAYGROUND_PORT` is set):
 //!   Reverse-proxies all non-API requests to a local Vite dev server.
 //!
-//! **Prod mode** (`BAML_PLAYGROUND_DIR` is set):
+//! **Prod mode** (`DEV_BAML_PLAYGROUND_DIR` is set):
 //!   Serves pre-built static assets with SPA fallback.
 
 use std::{
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use axum::{
@@ -29,22 +28,21 @@ use axum::{
 };
 use base64::Engine as _;
 use bex_events::{
-    history::{
-        HistoryObserverRegistration, HistoryStore, HistoryValueReadResult,
-        register_history_observer,
-    },
+    history::{HistoryStore, HistoryValueReadResult},
     run::{
-        AttachRootTraceResult, BoundaryId, CancellationState, CapturedValueRole,
-        DiagnosticSeverity, ExecutionRequest, HostCallId, InMemoryRunStore, ProjectGeneration,
-        ProjectId, RequestId, RunCursor, RunCursorExpiredReason, RunDiagnostic, RunError,
-        RunErrorClass, RunFilter, RunKind, RunOutcome, RunPatch, RunResult, RunSubscription,
-        RunTarget, RunVisibilityFilter, StartedHostRun,
+        BoundaryId, CancellationState, DiagnosticSeverity, ExecutionRequest, HostCallId,
+        InMemoryRunStore, ProjectGeneration, ProjectId, RequestId, RunCursor,
+        RunCursorExpiredReason, RunDiagnostic, RunError, RunErrorClass, RunFilter, RunKind,
+        RunOutcome, RunSubscription, RunTarget, RunVisibilityFilter, StartedHostRun,
+        presentation::{
+            capture_loss_message, error_outcome, log_loss_diagnostic_patch,
+            root_value_success_outcome_with_value,
+        },
     },
     value::{
         ByteValueArtifactSink, CaptureLossKind, CaptureLossReason, CaptureLossRecord,
         DEFAULT_NATIVE_LIVE_VALUE_CACHE_BYTES, LiveValueBody, LiveValueCache, LiveValueLookup,
-        LogEventRecord, ValueCapture, ValueCaptureKind, ValueCodec, ValueIdAllocator, ValueRef,
-        ValueWriter,
+        LogEventRecord, ValueCodec, ValueIdAllocator, ValueRef, ValueWriter,
     },
 };
 use bex_project::{is_cancelled_engine_error, is_cancelled_runtime_error};
@@ -54,9 +52,17 @@ use tokio::{net::TcpListener, sync::broadcast};
 use crate::{
     playground_env::PlaygroundEnvState,
     playground_io::PlaygroundIoState,
-    playground_runs::{patch_to_wire, run_summary_to_wire, run_to_wire},
+    playground_notify::PlaygroundNotification,
+    playground_runs::{
+        overlay_function_name_for_target, patch_to_wire, run_summary_to_wire, run_to_wire,
+    },
+    playground_seam::{PlaygroundSeam, PlaygroundSourceFile},
     playground_ws::{RunListFilter, RunListKind, RunListVisibility, WsInMessage, WsOutMessage},
 };
+
+#[derive(Debug, thiserror::Error)]
+#[error("Playground server requires either DEV_BAML_PLAYGROUND_PORT or DEV_BAML_PLAYGROUND_DIR")]
+pub struct PlaygroundNotConfigured;
 
 fn to_ws_text(msg: &WsOutMessage) -> Option<AxumWsMsg> {
     match serde_json::to_string(msg) {
@@ -116,52 +122,6 @@ fn broadcast_started_host_run(
     }
 }
 
-fn broadcast_root_trace_attachment(
-    broadcast_tx: &broadcast::Sender<WsOutMessage>,
-    run_store: &InMemoryRunStore,
-    history_store: &HistoryStore,
-    boundary_id: BoundaryId,
-    entry_call_ref: bex_events::ids::CallRef,
-    label: &str,
-) {
-    if let Err(err) = history_store.attach_root_trace(boundary_id, entry_call_ref) {
-        tracing::warn!(
-            "History root trace attachment failed for {}: {err}",
-            boundary_id.to_wire_string()
-        );
-    }
-    match run_store.attach_root_trace(boundary_id, entry_call_ref) {
-        AttachRootTraceResult::Attached { patches } => {
-            for patch in patches {
-                broadcast_run_patch(broadcast_tx, &patch);
-            }
-        }
-        AttachRootTraceResult::AlreadyAttached => {}
-        AttachRootTraceResult::RunMissing => {
-            tracing::warn!(
-                "RunStore missing {label}run {}",
-                boundary_id.to_wire_string()
-            );
-        }
-        AttachRootTraceResult::Conflict { existing } => {
-            tracing::warn!(
-                "RunStore {label}root trace conflict for {}: existing {}",
-                boundary_id.to_wire_string(),
-                existing.encode()
-            );
-        }
-    }
-}
-
-fn flush_native_profile_events_before_trace_attach(boundary_id: BoundaryId) {
-    if !bex_events::prof::flush_and_join(Duration::from_secs(1)) {
-        tracing::warn!(
-            "Timed out flushing native profile events before trace attachment for {}",
-            boundary_id.to_wire_string()
-        );
-    }
-}
-
 fn engine_error_outcome_with_ref(
     err: &bex_project::EngineError,
     value_ref: Option<ValueRef>,
@@ -217,8 +177,8 @@ impl FunctionRunClient {
         self.request_id
     }
 
-    fn run_started_request_id(self) -> Option<u64> {
-        Some(self.request_id)
+    fn run_started_request_id(self) -> u64 {
+        self.request_id
     }
 
     fn error(self, code: &'static str, message: String) -> WsOutMessage {
@@ -405,20 +365,12 @@ fn runtime_error_outcome_with_ref(
     err: &bex_project::RuntimeError,
     value_ref: Option<ValueRef>,
 ) -> RunOutcome {
-    if is_cancelled_runtime_error(err) {
-        let now = epoch_ms();
-        return RunOutcome::Cancelled(CancellationState {
-            requested_at_ms: now,
-            completed_at_ms: Some(now),
-            reason: Some(format!("{err}")),
-        });
-    }
-    RunOutcome::Failed(RunError {
-        class: runtime_error_class(err),
-        message: format!("{err}"),
-        details: None,
+    error_outcome(
+        format!("{err}"),
+        runtime_error_class(err),
         value_ref,
-    })
+        is_cancelled_runtime_error(err).then(epoch_ms),
+    )
 }
 
 /// Find an available TCP port starting from `base_port`.
@@ -436,6 +388,29 @@ pub async fn pick_port(base_port: u16, max_attempts: u16) -> anyhow::Result<(Tcp
         base_port,
         base_port + max_attempts
     )
+}
+
+/// Resolve the given env var names against `lookup`, keeping only those set.
+/// Pure so tests never have to mutate the process environment.
+fn collect_referenced_env_vars(
+    names: &[String],
+    lookup: impl Fn(&str) -> Option<String>,
+) -> std::collections::HashMap<String, String> {
+    names
+        .iter()
+        .filter_map(|n| lookup(n).map(|v| (n.clone(), v)))
+        .collect()
+}
+
+/// Bind exactly `port` on loopback, with an actionable error when taken.
+pub async fn bind_exact_port(port: u16) -> anyhow::Result<TcpListener> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpListener::bind(addr).await.map_err(|e| {
+        anyhow::anyhow!(
+            "Could not bind playground port {port}: {e}. Another process may be \
+             using it; pass a different --port or omit it to auto-pick from 4265."
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -456,46 +431,56 @@ const DISK_CHANGE_NOTIFICATION: &str = "baml/fileChangedOnDisk";
 
 #[derive(Clone)]
 struct WsState {
-    bex: Arc<dyn bex_project::BexLsp>,
+    /// The one boundary onto the database and the engines.
+    seam: Arc<PlaygroundSeam>,
     broadcast_tx: broadcast::Sender<WsOutMessage>,
     env_state: Arc<PlaygroundEnvState>,
     io_state: Arc<PlaygroundIoState>,
     run_store: Arc<InMemoryRunStore>,
     history_store: Arc<HistoryStore>,
-    _history_observer_registration: Arc<HistoryObserverRegistration>,
     value_store: LiveValueStore,
-    /// LSP output (responses + publishDiagnostics) destined for `/api/lsp`.
-    lsp_out_tx: broadcast::Sender<lsp_server::Message>,
+    /// Broadcast LSP output (root-dispatcher notifications, disk-change
+    /// pushes) destined for `/api/lsp`. Responses never travel here: they are
+    /// routed per-session by the ingress runtime.
+    lsp_out_tx: broadcast::Sender<crate::OutboundFrame>,
+    /// Process-owned ingress runtime shared with the stdio transport.
+    lsp_runtime: Arc<crate::lsp_runtime::LspRuntime>,
     /// What the browser currently has per file (for disk-watcher echo avoidance).
     doc_mirror: DocMirror,
     /// Workspace roots that browser-mode LSP saves are allowed to write under.
-    workspace_roots: Arc<Vec<PathBuf>>,
+    workspace_roots: Arc<[PathBuf]>,
+    /// Target of the most recent `OpenPlayground`; replayed to a page when it
+    /// requests state so a freshly opened / reconnected window navigates there.
+    current_open_target: crate::playground_sender::SharedOpenTarget,
+    /// Recording reads for the telemetry tab, one open index per project.
+    telemetry: Arc<crate::playground_btel::PlaygroundTelemetry>,
 }
 
 type LiveValueStore = Arc<Mutex<LiveValueCache>>;
 
-#[derive(Default)]
-struct RootValueRefs {
-    output: Option<ValueRef>,
-    error: Option<ValueRef>,
+/// The completed run's value, inlined as artifact-safe outbound bytes so the
+/// client has something to render — without it a test report (the pass/fail
+/// verdict and its error messages) or a function result completes as a bare
+/// "succeeded" with an empty pane. An encode failure degrades to `None`
+/// (status still reaches the client) rather than failing the run.
+fn inline_result_value(value: &bex_project::BexExternalValue) -> Option<Vec<u8>> {
+    match bridge_ctypes::artifact_safe_outbound_bytes(value) {
+        Ok(bytes) => Some(bytes),
+        Err(err) => {
+            tracing::warn!("failed to encode a run result for inline display: {err}");
+            None
+        }
+    }
 }
 
-fn root_value_success_outcome(value_ref: Option<ValueRef>, renderer_hint: &str) -> RunOutcome {
-    RunOutcome::Succeeded(RunResult {
-        value_ref,
-        renderer_hint: Some(renderer_hint.to_string()),
-        supporting_payload_ids: Vec::new(),
-    })
-}
-
-fn drain_captured_values_and_broadcast(
+fn drain_logs_and_broadcast(
     broadcast_tx: &broadcast::Sender<WsOutMessage>,
     run_store: &InMemoryRunStore,
     history_store: &HistoryStore,
     value_store: &LiveValueStore,
     boundary_id: BoundaryId,
-    producer: &bex_project::TraceCaptureProducer,
-) -> RootValueRefs {
+    logger: &bex_project::TraceLogger,
+) {
     let mut fallback_writer = match ValueWriter::new_with_id_allocator(
         ByteValueArtifactSink::new(),
         boundary_id,
@@ -503,100 +488,20 @@ fn drain_captured_values_and_broadcast(
     ) {
         Ok(writer) => writer,
         Err(err) => {
-            broadcast_value_capture_diagnostic(broadcast_tx, run_store, boundary_id, err);
-            return RootValueRefs::default();
+            broadcast_log_diagnostic(broadcast_tx, run_store, boundary_id, err);
+            return;
         }
     };
-    let mut history_errors = Vec::new();
-    let report = producer.drain_to_value_recorder_report(|draft, body| {
-        if let Some(log) = &draft.log {
-            let event = LogEventRecord {
-                call: draft.call,
-                level: log.level.clone(),
-                source: log.source.clone(),
-                timestamp_ms: log.timestamp_ms,
-                message_preview: log.message_preview.clone(),
-            };
-            match history_store.append_log_body(
-                draft.boundary_id,
-                event.clone(),
-                ValueCodec::BamlOutboundValue,
-                body.clone(),
-            ) {
-                Ok(outcome) => Ok(outcome),
-                Err(err) => {
-                    history_errors.push(err.to_string());
-                    fallback_writer.append_log_body(ValueCodec::BamlOutboundValue, body, event)
-                }
-            }
-        } else {
-            let capture = ValueCapture {
-                kind: value_capture_kind_from_bex(draft.kind),
-                call: draft.call,
-            };
-            match history_store.append_value_body(
-                draft.boundary_id,
-                capture.clone(),
-                ValueCodec::BamlOutboundValue,
-                body.clone(),
-            ) {
-                Ok(outcome) => Ok(outcome),
-                Err(err) => {
-                    history_errors.push(err.to_string());
-                    fallback_writer.append_body_with_capture(
-                        ValueCodec::BamlOutboundValue,
-                        body,
-                        Some(capture),
-                    )
-                }
-            }
-        }
-    });
+    let report = logger.drain_encoded_logs();
     for failure in &report.failures {
-        broadcast_value_capture_diagnostic(
+        broadcast_log_diagnostic(
             broadcast_tx,
             run_store,
             failure.boundary_id,
-            format!(
-                "{} capture failed: {}",
-                value_capture_kind_from_bex(failure.kind).as_wire_str(),
-                failure.diagnostic
-            ),
+            format!("log capture failed: {}", failure.diagnostic),
         );
     }
-    let encoded_values = report.encoded;
-    for err in history_errors {
-        broadcast_value_capture_diagnostic(
-            broadcast_tx,
-            run_store,
-            boundary_id,
-            format!("history value persistence failed; retained live bytes only: {err}"),
-        );
-    }
-    let stats = producer.stats();
-    if stats.skipped_value_queue_full > 0 {
-        append_capture_loss_record(
-            history_store,
-            boundary_id,
-            CaptureLossKind::Value,
-            stats.skipped_value_queue_full,
-        )
-        .unwrap_or_else(|err| {
-            broadcast_value_capture_diagnostic(
-                broadcast_tx,
-                run_store,
-                boundary_id,
-                format!("history capture-loss persistence failed: {err}"),
-            );
-        });
-        broadcast_value_capture_loss_diagnostic(
-            broadcast_tx,
-            run_store,
-            boundary_id,
-            "value",
-            stats.skipped_value_queue_full,
-        );
-    }
+    let stats = logger.stats();
     if stats.skipped_log_queue_full > 0 {
         append_capture_loss_record(
             history_store,
@@ -605,14 +510,14 @@ fn drain_captured_values_and_broadcast(
             stats.skipped_log_queue_full,
         )
         .unwrap_or_else(|err| {
-            broadcast_value_capture_diagnostic(
+            broadcast_log_diagnostic(
                 broadcast_tx,
                 run_store,
                 boundary_id,
                 format!("history capture-loss persistence failed: {err}"),
             );
         });
-        broadcast_value_capture_loss_diagnostic(
+        broadcast_log_loss_diagnostic(
             broadcast_tx,
             run_store,
             boundary_id,
@@ -621,9 +526,42 @@ fn drain_captured_values_and_broadcast(
         );
     }
 
-    let mut refs = RootValueRefs::default();
-    for encoded in encoded_values {
-        let value_ref = encoded.value_ref;
+    for encoded in report.logs {
+        let event = LogEventRecord {
+            call: encoded.call,
+            level: Some(encoded.metadata.level.as_str().to_owned()),
+            source: encoded.metadata.source.clone(),
+            timestamp_ms: encoded.metadata.timestamp_ms,
+            message_preview: encoded.metadata.message_preview.clone(),
+        };
+        let outcome = match history_store.append_log_body(
+            encoded.boundary_id,
+            event.clone(),
+            ValueCodec::BamlOutboundValue,
+            encoded.body.clone(),
+        ) {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                broadcast_log_diagnostic(
+                    broadcast_tx,
+                    run_store,
+                    encoded.boundary_id,
+                    format!("history log persistence failed; retained live bytes only: {err}"),
+                );
+                match fallback_writer.append_log_body(
+                    ValueCodec::BamlOutboundValue,
+                    encoded.body.clone(),
+                    event,
+                ) {
+                    Ok(outcome) => outcome,
+                    Err(err) => {
+                        broadcast_log_diagnostic(broadcast_tx, run_store, encoded.boundary_id, err);
+                        continue;
+                    }
+                }
+            }
+        };
+        let value_ref = outcome.value_ref;
         if let Ok(mut store) = value_store.lock() {
             let insert = store.insert(
                 encoded.boundary_id,
@@ -634,83 +572,23 @@ fn drain_captured_values_and_broadcast(
                 },
             );
             if let Some(diagnostic) = insert.diagnostic {
-                broadcast_value_capture_diagnostic(
-                    broadcast_tx,
-                    run_store,
-                    encoded.boundary_id,
-                    diagnostic,
-                );
+                broadcast_log_diagnostic(broadcast_tx, run_store, encoded.boundary_id, diagnostic);
             }
         }
 
-        if let Some(log) = encoded.log {
-            if let Some(patch) = run_store.ingest_log_value_ref(
-                encoded.boundary_id,
-                encoded.call,
-                log.level,
-                log.message_preview
-                    .clone()
-                    .unwrap_or_else(|| "captured log".to_string()),
-                log.source,
-                Some(value_ref),
-            ) {
-                broadcast_run_patch(broadcast_tx, &patch);
-            }
-            continue;
-        }
-
-        match encoded.kind {
-            bex_project::CaptureKind::RootInput => {
-                if let Some(patch) =
-                    run_store.ingest_root_input_value_ref(encoded.boundary_id, Some(value_ref))
-                {
-                    broadcast_run_patch(broadcast_tx, &patch);
-                }
-            }
-            bex_project::CaptureKind::RootOutput => {
-                refs.output = Some(value_ref);
-            }
-            bex_project::CaptureKind::RootError => {
-                refs.error = Some(value_ref);
-            }
-            bex_project::CaptureKind::CallInput => {
-                if let Some(patch) = run_store.ingest_call_value_ref(
-                    encoded.boundary_id,
-                    encoded.call,
-                    CapturedValueRole::CallInput,
-                    Some("inputs".to_string()),
-                    Some(value_ref),
-                ) {
-                    broadcast_run_patch(broadcast_tx, &patch);
-                }
-            }
-            bex_project::CaptureKind::CallOutput => {
-                if let Some(patch) = run_store.ingest_call_value_ref(
-                    encoded.boundary_id,
-                    encoded.call,
-                    CapturedValueRole::CallOutput,
-                    Some("output".to_string()),
-                    Some(value_ref),
-                ) {
-                    broadcast_run_patch(broadcast_tx, &patch);
-                }
-            }
-            bex_project::CaptureKind::CallError => {
-                if let Some(patch) = run_store.ingest_call_value_ref(
-                    encoded.boundary_id,
-                    encoded.call,
-                    CapturedValueRole::CallError,
-                    Some("error".to_string()),
-                    Some(value_ref),
-                ) {
-                    broadcast_run_patch(broadcast_tx, &patch);
-                }
-            }
-            bex_project::CaptureKind::LogBody => {}
+        if let Some(patch) = run_store.ingest_log_value_ref(
+            encoded.boundary_id,
+            Some(encoded.metadata.level.as_str().to_owned()),
+            encoded
+                .metadata
+                .message_preview
+                .unwrap_or_else(|| "captured log".to_string()),
+            encoded.metadata.source,
+            Some(value_ref),
+        ) {
+            broadcast_run_patch(broadcast_tx, &patch);
         }
     }
-
-    refs
 }
 
 fn append_capture_loss_record(
@@ -732,19 +610,7 @@ fn append_capture_loss_record(
     )
 }
 
-fn value_capture_kind_from_bex(kind: bex_project::CaptureKind) -> ValueCaptureKind {
-    match kind {
-        bex_project::CaptureKind::RootInput => ValueCaptureKind::RootInput,
-        bex_project::CaptureKind::RootOutput => ValueCaptureKind::RootOutput,
-        bex_project::CaptureKind::RootError => ValueCaptureKind::RootError,
-        bex_project::CaptureKind::LogBody => ValueCaptureKind::LogBody,
-        bex_project::CaptureKind::CallOutput => ValueCaptureKind::CallOutput,
-        bex_project::CaptureKind::CallError => ValueCaptureKind::CallError,
-        bex_project::CaptureKind::CallInput => ValueCaptureKind::CallInput,
-    }
-}
-
-fn broadcast_value_capture_diagnostic(
+fn broadcast_log_diagnostic(
     broadcast_tx: &broadcast::Sender<WsOutMessage>,
     run_store: &InMemoryRunStore,
     boundary_id: BoundaryId,
@@ -754,9 +620,8 @@ fn broadcast_value_capture_diagnostic(
         boundary_id,
         RunDiagnostic {
             severity: DiagnosticSeverity::Warning,
-            code: Some("valueCaptureFailed".to_string()),
-            message: format!("Failed to retain captured value bytes: {err}"),
-            call_node_id: None,
+            code: Some("logCaptureFailed".to_string()),
+            message: format!("Failed to retain captured log bytes: {err}"),
             payload_id: None,
         },
     ) {
@@ -764,82 +629,65 @@ fn broadcast_value_capture_diagnostic(
     }
 }
 
-fn broadcast_value_capture_loss_diagnostic(
+fn broadcast_log_loss_diagnostic(
     broadcast_tx: &broadcast::Sender<WsOutMessage>,
     run_store: &InMemoryRunStore,
     boundary_id: BoundaryId,
     capture_kind: &str,
     skipped: u64,
 ) {
-    if let Some(patch) =
-        value_capture_loss_diagnostic_patch(run_store, boundary_id, capture_kind, skipped)
-    {
+    if let Some(patch) = log_loss_diagnostic_patch(run_store, boundary_id, capture_kind, skipped) {
         broadcast_run_patch(broadcast_tx, &patch);
     }
 }
 
-fn value_capture_loss_diagnostic_patch(
-    run_store: &InMemoryRunStore,
-    boundary_id: BoundaryId,
-    capture_kind: &str,
-    skipped: u64,
-) -> Option<RunPatch> {
-    run_store.add_diagnostic(
-        boundary_id,
-        RunDiagnostic {
-            severity: DiagnosticSeverity::Warning,
-            code: Some("valueCaptureLoss".to_string()),
-            message: capture_loss_message(capture_kind, skipped),
-            call_node_id: None,
-            payload_id: None,
-        },
-    )
-}
-
-fn capture_loss_message(capture_kind: &str, skipped: u64) -> String {
-    format!(
-        "Skipped {skipped} captured {capture_kind} value(s) because the trace capture queue was full"
-    )
-}
-
-#[derive(Clone, Debug)]
-struct PlaygroundAccessGuard {
-    allowed_origins: Arc<Vec<String>>,
-}
+#[derive(Clone, Copy, Debug)]
+struct PlaygroundAccessGuard;
 
 impl PlaygroundAccessGuard {
-    fn for_listener_addr(addr: SocketAddr) -> Self {
-        let port = addr.port();
-        Self {
-            allowed_origins: Arc::new(vec![
-                format!("http://localhost:{port}"),
-                format!("http://127.0.0.1:{port}"),
-                format!("http://[::1]:{port}"),
-            ]),
-        }
-    }
-
-    fn is_allowed_origin(&self, origin: Option<&HeaderValue>) -> bool {
+    fn is_allowed_origin(origin: Option<&HeaderValue>) -> bool {
         let Some(origin) = origin else {
             return true;
         };
         let Ok(origin) = origin.to_str() else {
             return false;
         };
-        self.allowed_origins
-            .iter()
-            .any(|allowed| origin.eq_ignore_ascii_case(allowed))
-            || is_vscode_webview_origin(origin)
+        is_loopback_origin(origin) || is_vscode_webview_origin(origin)
     }
 
-    fn cors_origin(&self, origin: Option<&HeaderValue>) -> Option<HeaderValue> {
+    fn cors_origin(origin: Option<&HeaderValue>) -> Option<HeaderValue> {
         let origin = origin?;
-        if self.is_allowed_origin(Some(origin)) {
+        if Self::is_allowed_origin(Some(origin)) {
             Some(origin.clone())
         } else {
             None
         }
     }
+}
+
+/// True when `origin` is an http(s) origin whose host is loopback
+/// (`localhost`, a 127.0.0.0/8 address, or `[::1]`), on any port.
+///
+/// Through an `ssh -L` tunnel the page's origin is the local tunnel endpoint:
+/// loopback host, arbitrary port. The host, not the port, is the trust signal;
+/// a hostile web page's fetch/WS still carries its real remote origin -> denied.
+fn is_loopback_origin(origin: &str) -> bool {
+    let Ok(uri) = origin.parse::<Uri>() else {
+        return false;
+    };
+    if !matches!(uri.scheme_str(), Some("http" | "https")) {
+        return false;
+    }
+    let Some(host) = uri.host() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn is_vscode_webview_origin(origin: &str) -> bool {
@@ -871,49 +719,40 @@ struct SourceFilesQuery {
 #[serde(rename_all = "camelCase")]
 struct SourceFilesResponse {
     project: String,
-    files: Vec<bex_project::PlaygroundSourceFile>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UpdateSourceFileRequest {
-    project: String,
-    path: String,
-    content: String,
-}
-
-#[derive(Debug, serde::Serialize)]
-struct UpdateSourceFileResponse {
-    ok: bool,
+    files: Vec<PlaygroundSourceFile>,
 }
 
 /// Start the playground server on the given listener.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     listener: TcpListener,
-    bex: Arc<dyn bex_project::BexLsp>,
+    seam: Arc<PlaygroundSeam>,
     broadcast_tx: broadcast::Sender<WsOutMessage>,
     env_state: Arc<PlaygroundEnvState>,
     io_state: Arc<PlaygroundIoState>,
     run_store: Arc<InMemoryRunStore>,
     playground_dir_override: Option<PathBuf>,
-    lsp_out_tx: broadcast::Sender<lsp_server::Message>,
+    lsp_out_tx: broadcast::Sender<crate::OutboundFrame>,
+    lsp_runtime: Arc<crate::lsp_runtime::LspRuntime>,
     doc_mirror: DocMirror,
     workspace_roots: Vec<PathBuf>,
+    current_open_target: crate::playground_sender::SharedOpenTarget,
 ) -> anyhow::Result<()> {
     let local_addr = listener.local_addr()?;
-    let access_guard = PlaygroundAccessGuard::for_listener_addr(local_addr);
+    let access_guard = PlaygroundAccessGuard;
     let app = build_router(
-        bex,
+        seam,
         broadcast_tx,
         env_state,
         io_state,
         run_store,
         playground_dir_override,
         lsp_out_tx,
+        lsp_runtime,
         doc_mirror,
-        Arc::new(workspace_roots),
+        workspace_roots.into(),
         access_guard,
+        current_open_target,
     )?;
 
     tracing::info!("Playground: http://localhost:{}", local_addr.port());
@@ -925,43 +764,44 @@ pub async fn run(
 
 #[allow(clippy::too_many_arguments)]
 fn build_router(
-    bex: Arc<dyn bex_project::BexLsp>,
+    seam: Arc<PlaygroundSeam>,
     broadcast_tx: broadcast::Sender<WsOutMessage>,
     env_state: Arc<PlaygroundEnvState>,
     io_state: Arc<PlaygroundIoState>,
     run_store: Arc<InMemoryRunStore>,
     playground_dir_override: Option<PathBuf>,
-    lsp_out_tx: broadcast::Sender<lsp_server::Message>,
+    lsp_out_tx: broadcast::Sender<crate::OutboundFrame>,
+    lsp_runtime: Arc<crate::lsp_runtime::LspRuntime>,
     doc_mirror: DocMirror,
-    workspace_roots: Arc<Vec<PathBuf>>,
+    workspace_roots: Arc<[PathBuf]>,
     access_guard: PlaygroundAccessGuard,
+    current_open_target: crate::playground_sender::SharedOpenTarget,
 ) -> anyhow::Result<Router> {
     let value_store = Arc::new(Mutex::new(LiveValueCache::with_max_bytes(
         DEFAULT_NATIVE_LIVE_VALUE_CACHE_BYTES,
     )));
-    let history_store = Arc::new(HistoryStore::new((*workspace_roots).clone()));
-    let history_observer_registration = Arc::new(register_history_observer(history_store.clone()));
+    let history_store = Arc::new(HistoryStore::new(workspace_roots.to_vec()));
+    let telemetry = Arc::new(crate::playground_btel::PlaygroundTelemetry::default());
     let ws_state = WsState {
-        bex,
+        seam,
         broadcast_tx,
         env_state,
         io_state,
         run_store,
         history_store,
-        _history_observer_registration: history_observer_registration,
         value_store,
         lsp_out_tx,
+        lsp_runtime,
         doc_mirror,
         workspace_roots,
+        current_open_target,
+        telemetry,
     };
 
     let api = Router::new()
         .route("/api/ws", get(playground_ws_handler))
         .route("/api/lsp", get(lsp_ws_handler))
-        .route(
-            "/api/source-files",
-            get(source_files_handler).put(update_source_file_handler),
-        )
+        .route("/api/source-files", get(source_files_handler))
         .with_state(ws_state)
         .layer(middleware::from_fn_with_state(
             access_guard,
@@ -971,19 +811,17 @@ fn build_router(
     let fallback = if let Some(dir) = playground_dir_override {
         tracing::info!("Playground: serving static files from {}", dir.display());
         static_router(dir.to_string_lossy().into_owned())
-    } else if let Ok(dev_port) = std::env::var("BAML_PLAYGROUND_DEV_PORT") {
+    } else if let Some(dev_port) = baml_env::raw_var("DEV_BAML_PLAYGROUND_PORT") {
         let dev_port: u16 = dev_port
             .parse()
-            .map_err(|e| anyhow::anyhow!("Invalid BAML_PLAYGROUND_DEV_PORT: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("Invalid DEV_BAML_PLAYGROUND_PORT: {e}"))?;
         tracing::info!("Playground: dev proxy -> http://localhost:{dev_port}");
         dev_proxy_router(format!("http://localhost:{dev_port}"))
-    } else if let Ok(dir) = std::env::var("BAML_PLAYGROUND_DIR") {
+    } else if let Some(dir) = baml_env::raw_var("DEV_BAML_PLAYGROUND_DIR") {
         tracing::info!("Playground: serving static files from {dir}");
         static_router(dir)
     } else {
-        anyhow::bail!(
-            "Playground server requires either BAML_PLAYGROUND_DEV_PORT or BAML_PLAYGROUND_DIR"
-        )
+        return Err(PlaygroundNotConfigured.into());
     };
 
     Ok(api.fallback_service(fallback))
@@ -1021,29 +859,29 @@ async fn lsp_ws_handler(State(state): State<WsState>, ws: WebSocketUpgrade) -> R
     ws.on_upgrade(move |socket| lsp_ws_session(socket, state))
 }
 
-/// Serialize an `lsp_server::Message` as a JSON-RPC text frame (adds the
-/// `jsonrpc` field that `lsp_server` only writes via its stdio framing).
-fn lsp_message_to_ws_text(msg: &lsp_server::Message) -> Option<AxumWsMsg> {
-    let mut value = match serde_json::to_value(msg) {
-        Ok(v) => v,
+/// One pre-serialized outbound frame as a WS text message. The bytes already
+/// carry the `jsonrpc` member (see `crate::serialize_jsonrpc_message`).
+fn frame_to_ws_text(frame: &crate::OutboundFrame) -> Option<AxumWsMsg> {
+    match std::str::from_utf8(frame.bytes()) {
+        Ok(text) => Some(AxumWsMsg::Text(text.to_string().into())),
         Err(e) => {
-            tracing::error!("LSP WS: failed to serialize message: {e}");
-            return None;
-        }
-    };
-    if let Some(obj) = value.as_object_mut() {
-        obj.insert(
-            "jsonrpc".to_string(),
-            serde_json::Value::String("2.0".to_string()),
-        );
-    }
-    match serde_json::to_string(&value) {
-        Ok(text) => Some(AxumWsMsg::Text(text.into())),
-        Err(e) => {
-            tracing::error!("LSP WS: failed to stringify message: {e}");
+            tracing::error!("LSP WS: outbound frame is not UTF-8: {e}");
             None
         }
     }
+}
+
+/// A browser session that cannot drain within this deadline is
+/// deterministically closed; slow readers cannot grow an unbounded
+/// writer queue).
+async fn send_lsp_ws_message(
+    sink: &mut futures::stream::SplitSink<WebSocket, AxumWsMsg>,
+    message: AxumWsMsg,
+) -> bool {
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(message)).await,
+        Ok(Ok(()))
+    )
 }
 
 async fn lsp_ws_session(socket: WebSocket, state: WsState) {
@@ -1051,34 +889,69 @@ async fn lsp_ws_session(socket: WebSocket, state: WsState) {
     let (mut sink, mut stream) = socket.split();
     let mut lsp_rx = state.lsp_out_tx.subscribe();
 
-    // Dispatch `bex` LSP work (which can recompile the project on every keystroke
-    // via didChange) on a DEDICATED thread instead of the async WS task. Calling
-    // the synchronous, CPU-heavy `bex.handle_*` inline would block this task's
-    // select! — so a save (and its disk write-through) would queue behind the
-    // backlog of didChange recompiles and only land once the user stops typing.
-    // The thread processes messages in order; the WS loop stays responsive.
-    let (dispatch_tx, dispatch_rx) = std::sync::mpsc::channel::<lsp_server::Message>();
-    let bex = state.bex.clone();
-    let _dispatch_thread = std::thread::Builder::new()
-        .name("lsp-ws-dispatch".into())
-        .spawn(move || {
-            while let Ok(msg) = dispatch_rx.recv() {
-                match msg {
-                    lsp_server::Message::Request(req) => bex.handle_request(req),
-                    lsp_server::Message::Notification(notif) => bex.handle_notification(notif),
-                    lsp_server::Message::Response(_) => {}
-                }
+    // The session's response channel: the ingress runtime orders responses
+    // (and session-scoped notifications) into this bounded, budgeted queue;
+    // the WS loop forwards them. Saturation is backpressure — the runtime
+    // retries with the response still reserved — never loss.
+    let (response_tx, mut response_rx) = tokio::sync::mpsc::channel(256);
+    let response_budget = crate::OutboundBudget::new();
+    let response_sink_budget = response_budget.clone();
+    let response_sink: crate::lsp_runtime::Sink = Arc::new(move |message| {
+        let frame = match response_sink_budget.try_message(&message) {
+            Ok(frame) => frame,
+            Err(crate::OutboundReserveError::Saturated) => {
+                return crate::lsp_runtime::SinkDelivery::Saturated;
             }
+            Err(
+                crate::OutboundReserveError::Oversized | crate::OutboundReserveError::Serialization,
+            ) => return crate::lsp_runtime::SinkDelivery::Oversized,
+        };
+        match response_tx.try_send(frame) {
+            Ok(()) => crate::lsp_runtime::SinkDelivery::Sent,
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                crate::lsp_runtime::SinkDelivery::Saturated
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                crate::lsp_runtime::SinkDelivery::Closed
+            }
+        }
+    });
+    // Browser takeover closes the superseded socket through this signal.
+    let (close_tx, mut close_rx) = tokio::sync::watch::channel(false);
+    let close_endpoint: crate::lsp_runtime::Close = Arc::new(move || {
+        let _ = close_tx.send(true);
+    });
+    // Latest full text per document URI, captured from applied didOpen/
+    // didChange so didSave can write it through to disk. The hook runs on the
+    // dispatch worker strictly after the mutation was accepted, so persisted
+    // bytes always correspond to an applied overlay.
+    let pending_text = Arc::new(std::sync::Mutex::new(std::collections::HashMap::<
+        String,
+        String,
+    >::new()));
+    let hook_pending_text = pending_text.clone();
+    let hook_doc_mirror = state.doc_mirror.clone();
+    let hook_workspace_roots = state.workspace_roots.clone();
+    let after_notification: crate::lsp_runtime::NotificationHook =
+        Arc::new(move |state, _session, notification| {
+            let Ok(mut pending_text) = hook_pending_text.lock() else {
+                return;
+            };
+            track_and_persist_lsp_notification(
+                state,
+                notification,
+                &mut pending_text,
+                &hook_doc_mirror,
+                &hook_workspace_roots,
+            );
         });
-
-    // Latest full text per document URI, captured from didOpen/didChange so we
-    // can write it through to disk on didSave. Disk writes happen ONLY on an
-    // explicit save (Cmd+S → didSave) — never on didChange — so the browser and
-    // any other editor (e.g. VS Code) don't race to write the same file. The
-    // disk watcher still pushes external edits to the browser live; applying one
-    // fires a didChange that is NOT written back, so there's no edit loop.
-    let mut pending_text: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
+    let opened = state.lsp_runtime.open_session(
+        crate::lsp_ingress::TransportKind::Browser,
+        response_sink,
+        close_endpoint,
+        Some(after_notification),
+    );
+    let session_id = opened.session_id;
 
     loop {
         tokio::select! {
@@ -1088,11 +961,9 @@ async fn lsp_ws_session(socket: WebSocket, state: WsState) {
                         let text_str: &str = &text;
                         handle_lsp_client_text(
                             text_str,
-                            &dispatch_tx,
-                            &state.doc_mirror,
-                            &state.workspace_roots,
+                            &state.lsp_runtime,
+                            session_id,
                             &mut sink,
-                            &mut pending_text,
                         ).await;
                     }
                     Some(Ok(AxumWsMsg::Close(_))) | None => break,
@@ -1101,83 +972,100 @@ async fn lsp_ws_session(socket: WebSocket, state: WsState) {
             }
             out_msg = lsp_rx.recv() => {
                 match out_msg {
-                    Ok(msg) => {
-                        if let Some(ws_msg) = lsp_message_to_ws_text(&msg)
-                            && sink.send(ws_msg).await.is_err()
+                    // Responses are per-session (routed via `response_rx`);
+                    // a lossy broadcast is not a response transport.
+                    Ok(frame) if !frame.is_response() => {
+                        if let Some(ws_msg) = frame_to_ws_text(&frame)
+                            && !send_lsp_ws_message(&mut sink, ws_msg).await
                         {
                             break;
                         }
                     }
+                    Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(n)) => {
+                        // Overflow closes only this session; the process and
+                        // other sessions continue.
                         tracing::warn!("LSP WS: broadcast lagged by {n} messages");
+                        break;
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            response = response_rx.recv() => {
+                match response {
+                    Some(frame) => {
+                        if let Some(ws_msg) = frame_to_ws_text(&frame)
+                            && !send_lsp_ws_message(&mut sink, ws_msg).await
+                        {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+            changed = close_rx.changed() => {
+                if changed.is_err() || *close_rx.borrow() {
+                    break;
                 }
             }
         }
     }
 
-    // Dropping `dispatch_tx` ends the dispatch thread (its recv() returns Err).
-    drop(dispatch_tx);
+    state.lsp_runtime.close_session(session_id);
     tracing::debug!("LSP WS session ended");
 }
 
 async fn handle_lsp_client_text(
     text: &str,
-    dispatch_tx: &std::sync::mpsc::Sender<lsp_server::Message>,
-    doc_mirror: &DocMirror,
-    workspace_roots: &[PathBuf],
+    runtime: &Arc<crate::lsp_runtime::LspRuntime>,
+    session_id: crate::lsp_ingress::SessionId,
     sink: &mut futures::stream::SplitSink<WebSocket, AxumWsMsg>,
-    pending_text: &mut std::collections::HashMap<String, String>,
 ) {
-    let msg = match serde_json::from_str::<lsp_server::Message>(text) {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::warn!("LSP WS: invalid JSON-RPC message: {e}");
+    // Malformed JSON and invalid envelopes get the same null-ID protocol
+    // errors the stdio transport produces, keeping traces transport-identical.
+    let value = match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => value,
+        Err(error) => {
+            tracing::warn!("LSP WS: malformed JSON: {error}");
+            let parse_error = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": serde_json::Value::Null,
+                "error": { "code": -32700, "message": format!("Parse error: {error}") },
+            });
+            let _ =
+                send_lsp_ws_message(sink, AxumWsMsg::Text(parse_error.to_string().into())).await;
             return;
         }
     };
-
-    match msg {
-        lsp_server::Message::Request(req) => {
-            // Mirror the stdio loop: answer `shutdown` directly without
-            // dispatching it into BexLsp.
-            if req.method == "shutdown" {
-                let response = lsp_server::Response {
-                    id: req.id,
-                    result: Some(serde_json::Value::Null),
-                    error: None,
-                };
-                if let Some(ws_msg) =
-                    lsp_message_to_ws_text(&lsp_server::Message::Response(response))
-                {
-                    let _ = sink.send(ws_msg).await;
-                }
-                return;
-            }
-            let _ = dispatch_tx.send(lsp_server::Message::Request(req));
+    let msg = match crate::decode_lsp_message(value) {
+        Ok(message) => message,
+        Err(error) => {
+            let invalid_request = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": serde_json::Value::Null,
+                "error": { "code": -32600, "message": error },
+            });
+            let _ = send_lsp_ws_message(sink, AxumWsMsg::Text(invalid_request.to_string().into()))
+                .await;
+            return;
         }
-        lsp_server::Message::Notification(notif) => {
-            if notif.method == "exit" {
-                return;
+    };
+    loop {
+        match runtime.submit(session_id, msg.clone()) {
+            crate::lsp_runtime::SubmitResult::Accepted
+            | crate::lsp_runtime::SubmitResult::Dropped
+            | crate::lsp_runtime::SubmitResult::Exited { .. }
+            | crate::lsp_runtime::SubmitResult::Closed => break,
+            crate::lsp_runtime::SubmitResult::Backpressure => {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
             }
-            // Capture the latest text and, on an explicit save (didSave), write
-            // it through to disk RIGHT HERE on the WS read loop — not the dispatch
-            // thread — so the save is immediate and independent of the recompile
-            // backlog. didChange never writes to disk. BexLsp still sees the
-            // notification (via the dispatch thread) for live diagnostics.
-            track_and_persist_lsp_notification(&notif, pending_text, doc_mirror, workspace_roots);
-            let _ = dispatch_tx.send(lsp_server::Message::Notification(notif));
-        }
-        lsp_server::Message::Response(_) => {
-            // Responses to server-initiated requests; the stdio loop ignores
-            // these as well.
         }
     }
 }
 
 /// Track the latest document text and, on save, write it through to disk.
 fn track_and_persist_lsp_notification(
+    state: &baml_lsp::GlobalState,
     notif: &lsp_server::Notification,
     pending_text: &mut std::collections::HashMap<String, String>,
     doc_mirror: &DocMirror,
@@ -1202,19 +1090,19 @@ fn track_and_persist_lsp_notification(
             }
         }
         "textDocument/didChange" => {
-            // FULL sync mode: a single change event carries the whole document.
-            if let (Some(uri), Some(text)) = (
-                uri,
-                notif
-                    .params
-                    .pointer("/contentChanges/0/text")
-                    .and_then(serde_json::Value::as_str),
-            ) {
-                pending_text.insert(uri.to_string(), text.to_string());
-                // Record what the browser now has so the disk watcher won't bounce
-                // the user's own save back as an "external" change. NB: no disk
-                // write here — edits persist only on an explicit save (didSave).
-                update_doc_mirror(doc_mirror, uri, text);
+            // The hook runs on the owner *after* the mutation was applied, so
+            // the state holds the authoritative post-edit text — which is what
+            // save must write and what the disk watcher compares against. That
+            // also makes ranged (INCREMENTAL) edits a non-issue here: the
+            // protocol layer already folded them.
+            if let (Some(uri), Some(path)) = (uri, uri.and_then(uri_to_path)) {
+                let Some(text) = state.file_text(&path) else {
+                    return;
+                };
+                // NB: no disk write here — edits persist only on an explicit
+                // save (didSave).
+                pending_text.insert(uri.to_string(), text.clone());
+                update_doc_mirror(doc_mirror, uri, &text);
             }
         }
         "textDocument/didSave" => {
@@ -1302,6 +1190,12 @@ fn uri_to_canonical_path(uri: &str) -> Option<PathBuf> {
     Some(std::fs::canonicalize(&path).unwrap_or(path))
 }
 
+/// Resolve a `file://` URI to a plain filesystem path (the database key
+/// form; it canonicalizes paths itself).
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    lsp_types::Url::parse(uri).ok()?.to_file_path().ok()
+}
+
 /// Record the content the browser now has for `uri` (used for echo avoidance).
 fn update_doc_mirror(doc_mirror: &DocMirror, uri: &str, text: &str) {
     if let Some(path) = uri_to_canonical_path(uri)
@@ -1311,21 +1205,33 @@ fn update_doc_mirror(doc_mirror: &DocMirror, uri: &str, text: &str) {
     }
 }
 
-/// Watch `roots` for external `.baml` edits and push them to the browser editor
-/// over `/api/lsp` (as a `baml/fileChangedOnDisk` notification). Echo avoidance:
-/// a change whose content already matches `doc_mirror` (what the browser has, or
-/// just wrote through) is NOT pushed back. The returned watcher must be kept
-/// alive for as long as watching should continue.
+/// Watch `roots` for external `.baml` edits.
+///
+/// Browser mode has no editor client to send `didChangeWatchedFiles`, so this
+/// is the only path by which a change made outside the playground (another
+/// editor, a formatter, a `git checkout`) reaches the database — and it is
+/// also what tells the browser's own editor model to refresh, as a
+/// `baml/fileChangedOnDisk` notification over `/api/lsp`.
+///
+/// Echo avoidance: a change whose content already matches `doc_mirror` (what
+/// the browser has, or just wrote through) is neither applied nor pushed. The
+/// returned watcher must be kept alive for as long as watching should
+/// continue.
 pub fn spawn_disk_watcher(
     roots: &[PathBuf],
-    lsp_out_tx: broadcast::Sender<lsp_server::Message>,
+    lsp_out_tx: broadcast::Sender<crate::OutboundFrame>,
+    lsp_out_budget: Arc<crate::OutboundBudget>,
     doc_mirror: DocMirror,
+    owner: baml_lsp::OwnerHandle,
 ) -> Option<notify::RecommendedWatcher> {
     use notify::{EventKind, RecursiveMode, Watcher};
 
     let handler = move |res: notify::Result<notify::Event>| {
         let Ok(event) = res else { return };
-        if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
+        if !matches!(
+            event.kind,
+            EventKind::Modify(_) | EventKind::Create(_) | EventKind::Remove(_)
+        ) {
             return;
         }
         for path in event.paths {
@@ -1334,6 +1240,12 @@ pub fn spawn_disk_watcher(
             }
             let canonical = std::fs::canonicalize(&path).unwrap_or(path);
             let Ok(content) = std::fs::read_to_string(&canonical) else {
+                // Gone (or unreadable): drop it from the database unless an
+                // editor buffer still owns the path.
+                apply_disk_removal(&owner, canonical.clone());
+                if let Ok(mut mirror) = doc_mirror.lock() {
+                    mirror.remove(&canonical);
+                }
                 continue;
             };
             {
@@ -1346,6 +1258,7 @@ pub fn spawn_disk_watcher(
                 }
                 mirror.insert(canonical.clone(), content.clone());
             }
+            apply_disk_text(&owner, canonical.clone(), content.clone());
             let Ok(url) = lsp_types::Url::from_file_path(&canonical) else {
                 continue;
             };
@@ -1353,7 +1266,25 @@ pub fn spawn_disk_watcher(
                 method: DISK_CHANGE_NOTIFICATION.to_string(),
                 params: serde_json::json!({ "uri": url.to_string(), "text": content }),
             };
-            let _ = lsp_out_tx.send(lsp_server::Message::Notification(notif));
+            let message = lsp_server::Message::Notification(notif);
+            // Disk pushes are best-effort refresh hints: budget exhaustion
+            // drops the hint (the browser re-reads on save/reload) instead of
+            // growing an unbounded queue.
+            let frame = match lsp_out_budget.try_message(&message) {
+                Ok(frame) => frame,
+                Err(crate::OutboundReserveError::Saturated) => {
+                    tracing::warn!("Disk watcher: LSP outbound byte budget is saturated");
+                    continue;
+                }
+                Err(
+                    crate::OutboundReserveError::Oversized
+                    | crate::OutboundReserveError::Serialization,
+                ) => {
+                    tracing::warn!("Disk watcher: LSP outbound frame is not deliverable");
+                    continue;
+                }
+            };
+            let _ = lsp_out_tx.send(frame);
             tracing::debug!(
                 "Disk watcher: pushed external change for {}",
                 canonical.display()
@@ -1361,7 +1292,7 @@ pub fn spawn_disk_watcher(
         }
     };
 
-    let mut watcher = match notify::recommended_watcher(handler) {
+    let mut watcher: notify::RecommendedWatcher = match notify::recommended_watcher(handler) {
         Ok(w) => w,
         Err(e) => {
             tracing::warn!("Disk watcher: failed to initialize: {e}");
@@ -1377,55 +1308,44 @@ pub fn spawn_disk_watcher(
     Some(watcher)
 }
 
+/// Hand a disk text to the owner. Open documents are skipped: their overlay
+/// is authoritative, and the browser refresh push above already tells the
+/// editor to reconcile. Identical text is skipped too — a mutation batch
+/// always bumps the revision, so applying a no-op would schedule a rebuild
+/// for nothing.
+fn apply_disk_text(owner: &baml_lsp::OwnerHandle, path: PathBuf, text: String) {
+    owner.post(baml_lsp::OwnerEvent::Call(Box::new(move |state| {
+        if state.open_document(&path).is_some() || state.file_text(&path).as_ref() == Some(&text) {
+            return;
+        }
+        let applied = state.apply(vec![baml_lsp::SourceMutation::SetDisk { path, text }]);
+        for (mutation, error) in &applied.rejected {
+            tracing::debug!(?mutation, %error, "disk watcher change not applied");
+        }
+    })));
+}
+
+fn apply_disk_removal(owner: &baml_lsp::OwnerHandle, path: PathBuf) {
+    owner.post(baml_lsp::OwnerEvent::Call(Box::new(move |state| {
+        if state.open_document(&path).is_some() || state.file_text(&path).is_none() {
+            return;
+        }
+        state.apply(vec![baml_lsp::SourceMutation::RemoveFile { path }]);
+    })));
+}
+
 async fn source_files_handler(
     State(state): State<WsState>,
     Query(query): Query<SourceFilesQuery>,
 ) -> Response {
-    match state.bex.playground_source_files(&query.project) {
-        Ok(files) => json_response(
-            StatusCode::OK,
-            &SourceFilesResponse {
-                project: query.project,
-                files,
-            },
-        ),
-        Err(error) => text_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
-}
-
-async fn update_source_file_handler(
-    State(state): State<WsState>,
-    request: Request<Body>,
-) -> Response {
-    let body = match axum::body::to_bytes(request.into_body(), 1024 * 1024).await {
-        Ok(body) => body,
-        Err(error) => {
-            return text_response(
-                StatusCode::BAD_REQUEST,
-                format!("Failed to read request body: {error}"),
-            );
-        }
-    };
-    let request = match serde_json::from_slice::<UpdateSourceFileRequest>(&body) {
-        Ok(request) => request,
-        Err(error) => {
-            return text_response(
-                StatusCode::BAD_REQUEST,
-                format!("Invalid source file update body: {error}"),
-            );
-        }
-    };
-
-    match state
-        .bex
-        .playground_update_source_file(&request.project, &request.path, request.content)
-    {
-        Ok(()) => {
-            state.bex.request_playground_state();
-            json_response(StatusCode::OK, &UpdateSourceFileResponse { ok: true })
-        }
-        Err(error) => text_response(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
-    }
+    let files = state.seam.source_files(&query.project).await;
+    json_response(
+        StatusCode::OK,
+        &SourceFilesResponse {
+            project: query.project,
+            files,
+        },
+    )
 }
 
 fn json_response<T: serde::Serialize>(status: StatusCode, value: &T) -> Response {
@@ -1456,8 +1376,8 @@ async fn playground_ws_session(socket: WebSocket, state: WsState) {
 
     if let Some(hello) = to_ws_text(&WsOutMessage::Hello {
         toolchain_version: baml_version::CANONICAL_VERSION.to_string(),
-        playground_protocol: 2,
-        min_client_playground_protocol: 2,
+        playground_protocol: baml_lsp::PLAYGROUND_PROTOCOL,
+        min_client_playground_protocol: baml_lsp::MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL,
         capabilities: vec![
             "playgroundWebSocket.v2".to_string(),
             "callFunction.v1".to_string(),
@@ -1482,19 +1402,22 @@ async fn playground_ws_session(socket: WebSocket, state: WsState) {
 
     let mut broadcast_rx = state.broadcast_tx.subscribe();
 
-    // Send all process env vars so the UI can display them immediately.
+    // Send the env vars the project actually references (names from BAML
+    // source, values from the server process env). The full process
+    // environment is deliberately NOT sent — it contains unrelated secrets.
+    // Dynamically-computed keys still resolve lazily via the EnvVarRequest
+    // round-trip (playground_env.rs).
     {
-        let vars: std::collections::HashMap<String, String> = std::env::vars().collect();
+        let names = state.seam.env_var_names().await;
+        // Only these keys are worth blocking a run to prompt for; everything
+        // else resolves to unset without stalling. See `playground_env`.
+        state.env_state.set_declared_keys(&names);
+        let vars = collect_referenced_env_vars(&names, baml_env::raw_var);
         if let Some(msg) = to_ws_text(&WsOutMessage::ProcessEnvVars { vars })
             && sink.send(msg).await.is_err()
         {
             return;
         }
-    }
-
-    // Send env var names referenced in BAML source code.
-    {
-        let names = state.bex.all_env_var_names();
         if let Some(msg) = to_ws_text(&WsOutMessage::KnownEnvVarNames { names })
             && sink.send(msg).await.is_err()
         {
@@ -1503,7 +1426,7 @@ async fn playground_ws_session(socket: WebSocket, state: WsState) {
     }
 
     // Send current playground state.
-    state.bex.request_playground_state();
+    state.seam.push_project_state().await;
 
     loop {
         tokio::select! {
@@ -1513,7 +1436,12 @@ async fn playground_ws_session(socket: WebSocket, state: WsState) {
                         let text_str: &str = &text;
                         match serde_json::from_str::<WsInMessage>(text_str) {
                             Ok(msg) => {
-                                handle_ws_in_message(msg, &state, &mut sink).await;
+                                handle_ws_in_message(
+                                    msg,
+                                    &state,
+                                    &mut sink,
+                                )
+                                .await;
                             }
                             Err(e) => {
                                 tracing::warn!("Playground WS: invalid message: {e}");
@@ -1549,69 +1477,68 @@ async fn handle_function_run(
     client: FunctionRunClient,
     project: String,
     target: FunctionRunTarget,
-    args_bytes: String,
+    args: String,
     call_id: sys_types::CallId,
     state: &WsState,
     sink: &mut futures::stream::SplitSink<WebSocket, AxumWsMsg>,
 ) {
-    let decoded = match base64::engine::general_purpose::STANDARD.decode(&args_bytes) {
-        Ok(d) => d,
-        Err(e) => {
-            send_ws(
-                sink,
-                &client.error("invalidBase64", format!("Invalid base64: {e}")),
-            )
-            .await;
-            return;
-        }
-    };
-
-    let kwargs = match bridge_ctypes::playground_run_args_to_bex_values(
-        decoded.as_slice(),
-        &bridge_ctypes::HANDLE_TABLE,
-    ) {
-        Ok(k) => k,
-        Err(e) => {
-            send_ws(
-                sink,
-                &client.error(
-                    "invalidArguments",
-                    format!("Failed to convert arguments: {e}"),
-                ),
-            )
-            .await;
-            return;
-        }
-    };
-
     let broadcast_tx = state.broadcast_tx.clone();
-    let project_generation = state.bex.project_generation(&project).unwrap_or(0);
+    // One coherent launch snapshot: engine + generation captured
+    // in a single transaction, with the overlay control-flow graph pinned
+    // for that generation so overlay spans stay resolvable after later
+    // recompiles. Replaces the racy generation → graph → engine triple-read.
+    let prepared = match state
+        .seam
+        .prepare_function_run(
+            &project,
+            overlay_function_name_for_target(&target.run_target),
+        )
+        .await
+    {
+        Ok(prepared) => prepared,
+        Err(e) => {
+            send_ws(
+                sink,
+                &client.error("projectNotReady", format!("Cannot start run: {e}")),
+            )
+            .await;
+            return;
+        }
+    };
+    let project_generation = prepared.generation;
+    let bex = prepared.engine;
+
+    // The arguments arrive as one JSON object; the engine hydrates each
+    // against the parameter type the function declares.
+    // Boxed: the hydration awaits engine calls, whose futures are large, and
+    // this handler is itself awaited inside the WebSocket loop's future.
+    let kwargs =
+        match Box::pin(
+            bex.json_arguments(&target.call_function_name, &args, |type_args| {
+                bex_project::FunctionCallContextBuilder::new(sys_types::CallId::next())
+                    .with_type_args(type_args)
+                    .build()
+            }),
+        )
+        .await
+        {
+            Ok(kwargs) => kwargs,
+            Err(e) => {
+                send_ws(
+                    sink,
+                    &client.error("invalidArguments", format!("Invalid arguments: {e}")),
+                )
+                .await;
+                return;
+            }
+        };
+
     let fs_path = bex_project::FsPath::from_str(project);
     let boundary_id = BoundaryId::new_random();
-    let value_capture =
-        bex_project::TraceCaptureProducer::new(bex_project::TraceCaptureConfig::enabled(16));
+    let logger = bex_project::TraceLogger::bounded(16);
     let function_call_ctx = bex_project::FunctionCallContextBuilder::new(call_id)
         .with_boundary_id(boundary_id)
-        .with_capture_defaults(bex_project::CaptureDefaults {
-            values_enabled: true,
-            logs_enabled: true,
-        })
-        .with_value_capture(value_capture.clone());
-
-    let bex = match state.bex.get_bex_for_project(&fs_path) {
-        Ok(bex) => bex,
-        Err(e) => {
-            send_ws(
-                sink,
-                &client.error(
-                    "projectMissing",
-                    format!("Failed to get Bex for project: {e}"),
-                ),
-            )
-            .await;
-            return;
-        }
-    };
+        .with_logger(logger.clone());
 
     let run_store = state.run_store.clone();
     let history_store = state.history_store.clone();
@@ -1640,36 +1567,35 @@ async fn handle_function_run(
         &broadcast_tx,
         &run_store,
         &started,
-        client.run_started_request_id(),
+        Some(client.run_started_request_id()),
     );
 
     tokio::spawn(async move {
         let function_name = target.call_function_name;
-        match bex
-            .call_function_with_trace(&function_name, kwargs.into(), function_call_ctx.build())
-            .await
+        match bex_project::Bex::call_function_with_outcome(
+            bex,
+            &function_name,
+            kwargs.into(),
+            function_call_ctx.build(),
+        )
+        .await
         {
             Ok(traced) => {
-                flush_native_profile_events_before_trace_attach(boundary_id);
-                broadcast_root_trace_attachment(
-                    &broadcast_tx,
-                    &run_store,
-                    &history_store,
-                    boundary_id,
-                    traced.entry_call_ref,
-                    "",
-                );
-                let refs = drain_captured_values_and_broadcast(
+                drain_logs_and_broadcast(
                     &broadcast_tx,
                     &run_store,
                     &history_store,
                     &value_store,
                     boundary_id,
-                    &value_capture,
+                    &logger,
                 );
                 let outcome = match traced.value {
-                    Ok(_result) => root_value_success_outcome(refs.output, "baml.outbound.base64"),
-                    Err(e) => runtime_error_outcome_with_ref(&e, refs.error),
+                    Ok(result) => root_value_success_outcome_with_value(
+                        None,
+                        inline_result_value(&result),
+                        "baml.outbound.base64",
+                    ),
+                    Err(e) => runtime_error_outcome_with_ref(&e, None),
                 };
                 complete_run_and_broadcast(
                     &broadcast_tx,
@@ -1680,23 +1606,23 @@ async fn handle_function_run(
                 );
             }
             Err(e) => {
-                let refs = drain_captured_values_and_broadcast(
+                drain_logs_and_broadcast(
                     &broadcast_tx,
                     &run_store,
                     &history_store,
                     &value_store,
                     boundary_id,
-                    &value_capture,
+                    &logger,
                 );
                 complete_run_and_broadcast(
                     &broadcast_tx,
                     &run_store,
                     &history_store,
                     boundary_id,
-                    runtime_error_outcome_with_ref(&e, refs.error),
+                    runtime_error_outcome_with_ref(&e, None),
                 );
             }
-        };
+        }
     });
 }
 
@@ -1709,18 +1635,13 @@ fn handle_test_run(
     state: &WsState,
 ) {
     let boundary_id = BoundaryId::new_random();
-    let value_capture =
-        bex_project::TraceCaptureProducer::new(bex_project::TraceCaptureConfig::enabled(16));
+    let logger = bex_project::TraceLogger::bounded(16);
     let ctx = bex_project::FunctionCallContextBuilder::new(call_id)
         .with_boundary_id(boundary_id)
-        .with_capture_defaults(bex_project::CaptureDefaults {
-            values_enabled: true,
-            logs_enabled: true,
-        })
-        .with_value_capture(value_capture.clone())
+        .with_logger(logger.clone())
         .build();
     let broadcast_tx = state.broadcast_tx.clone();
-    let bex = state.bex.clone();
+    let seam = state.seam.clone();
     let run_store = state.run_store.clone();
     let history_store = state.history_store.clone();
     let value_store = state.value_store.clone();
@@ -1750,35 +1671,30 @@ fn handle_test_run(
         &broadcast_tx,
         &run_store,
         &started,
-        client.run_started_request_id(),
+        Some(client.run_started_request_id()),
     );
 
     tokio::spawn(async move {
-        match bex
+        match seam
             .call_test_function_with_trace(&project, generation, &test_name, ctx)
             .await
         {
             Ok(traced) => {
-                flush_native_profile_events_before_trace_attach(boundary_id);
-                broadcast_root_trace_attachment(
-                    &broadcast_tx,
-                    &run_store,
-                    &history_store,
-                    boundary_id,
-                    traced.entry_call_ref,
-                    "test ",
-                );
-                let refs = drain_captured_values_and_broadcast(
+                drain_logs_and_broadcast(
                     &broadcast_tx,
                     &run_store,
                     &history_store,
                     &value_store,
                     boundary_id,
-                    &value_capture,
+                    &logger,
                 );
                 let outcome = match traced.value {
-                    Ok(_result) => root_value_success_outcome(refs.output, "testReport"),
-                    Err(e) => engine_error_outcome_with_ref(&e, refs.error),
+                    Ok(result) => root_value_success_outcome_with_value(
+                        None,
+                        inline_result_value(&result),
+                        "testReport",
+                    ),
+                    Err(e) => engine_error_outcome_with_ref(&e, None),
                 };
                 complete_run_and_broadcast(
                     &broadcast_tx,
@@ -1789,23 +1705,23 @@ fn handle_test_run(
                 );
             }
             Err(e) => {
-                let refs = drain_captured_values_and_broadcast(
+                drain_logs_and_broadcast(
                     &broadcast_tx,
                     &run_store,
                     &history_store,
                     &value_store,
                     boundary_id,
-                    &value_capture,
+                    &logger,
                 );
                 complete_run_and_broadcast(
                     &broadcast_tx,
                     &run_store,
                     &history_store,
                     boundary_id,
-                    engine_error_outcome_with_ref(&e, refs.error),
+                    engine_error_outcome_with_ref(&e, None),
                 );
             }
-        };
+        }
     });
 }
 
@@ -1819,13 +1735,13 @@ async fn handle_ws_in_message(
             request_id,
             project,
             function_name,
-            args_bytes,
+            args,
         } => {
             handle_function_run(
                 FunctionRunClient { request_id },
                 project,
                 FunctionRunTarget::function(function_name),
-                args_bytes,
+                args,
                 sys_types::CallId::next(),
                 state,
                 sink,
@@ -1839,13 +1755,13 @@ async fn handle_ws_in_message(
             parent_function_name,
             helper,
             function_name,
-            args_bytes,
+            args,
         } => {
             handle_function_run(
                 FunctionRunClient { request_id },
                 project,
                 FunctionRunTarget::preview(parent_function_name, helper, function_name),
-                args_bytes,
+                args,
                 sys_types::CallId::next(),
                 state,
                 sink,
@@ -1864,10 +1780,10 @@ async fn handle_ws_in_message(
                     return;
                 }
             };
-            let project_id = state
+            let run_identity = state
                 .run_store
                 .snapshot(boundary_id)
-                .map(|run| run.request.project_id.0);
+                .map(|run| (run.request.project_id.0, run.request.project_generation.0));
 
             let response = match state.run_store.cancel_run(boundary_id, epoch_ms(), None) {
                 bex_events::run::CancelRunEffect::CancelHostCall {
@@ -1877,11 +1793,21 @@ async fn handle_ws_in_message(
                     broadcast_run_patch(&state.broadcast_tx, &patch);
                     state.io_state.cancel_for_host_call(&host_call_id);
                     state.env_state.cancel_for_host_call(&host_call_id);
-                    match (host_call_id, project_id) {
-                        (HostCallId::Native(call_id), Some(project_id)) => {
-                            let fs_path = bex_project::FsPath::from_str(project_id);
-                            match state.bex.get_bex_for_project(&fs_path) {
-                                Ok(bex) => match bex.cancel_function_call(call_id) {
+                    match (host_call_id, run_identity) {
+                        (HostCallId::Native(call_id), Some((project_id, generation))) => {
+                            // Best-effort cancel: `engine_for_generation`
+                            // resolves only while the run's generation is
+                            // still the installed one (only one engine is
+                            // retained), so a run pinned to a superseded
+                            // engine is not reachable from here — the
+                            // current-engine fallback cannot find its call
+                            // and the run keeps executing. Registration that
+                            // retains superseded run engines is deferred.
+                            match state.seam.engine_for_generation(&project_id, generation) {
+                                Some(bex) => match bex_project::Bex::cancel_function_call(
+                                    bex.as_ref(),
+                                    call_id,
+                                ) {
                                     Ok(()) => WsOutMessage::CommandAck {
                                         request_id,
                                         outcome: "accepted".to_string(),
@@ -1892,10 +1818,13 @@ async fn handle_ws_in_message(
                                         message: format!("{e}"),
                                     },
                                 },
-                                Err(e) => WsOutMessage::CommandError {
+                                None => WsOutMessage::CommandError {
                                     request_id,
                                     code: "projectMissing".to_string(),
-                                    message: format!("{e}"),
+                                    message: format!(
+                                        "the engine generation {generation} this run \
+                                         launched on is no longer installed"
+                                    ),
                                 },
                             }
                         }
@@ -1993,6 +1922,84 @@ async fn handle_ws_in_message(
             }
         }
 
+        WsInMessage::ReadTelemetryMedia { request_id, .. } => {
+            send_ws(
+                sink,
+                &WsOutMessage::CommandError {
+                    code: "mediaUnavailable".to_string(),
+                    message: "Captured media bytes are not served from local recordings yet"
+                        .to_string(),
+                    request_id,
+                },
+            )
+            .await;
+        }
+        WsInMessage::ListExecutions {
+            request_id,
+            project,
+        } => {
+            // Read only what the playground serves now: in an editor, the
+            // projects under the folders it announced.
+            let served = state.seam.workspace_roots().await;
+            // SQLite and CAS reads block: keep them off the async executor.
+            let telemetry = Arc::clone(&state.telemetry);
+            let listed =
+                tokio::task::spawn_blocking(move || telemetry.list_executions(&project, &served))
+                    .await;
+            let message = match listed {
+                Ok(Ok((executions, store_missing))) => WsOutMessage::ExecutionList {
+                    request_id,
+                    executions,
+                    store_missing,
+                },
+                Ok(Err(error)) => WsOutMessage::CommandError {
+                    code: error.code.to_string(),
+                    message: error.message,
+                    request_id,
+                },
+                Err(error) => WsOutMessage::CommandError {
+                    code: "telemetryFailed".to_string(),
+                    message: error.to_string(),
+                    request_id,
+                },
+            };
+            send_ws(sink, &message).await;
+        }
+        WsInMessage::OpenExecution {
+            request_id,
+            project,
+            execution_id,
+        } => {
+            let telemetry = Arc::clone(&state.telemetry);
+            let id = execution_id.clone();
+            // Recorded locations are verified against what the playground
+            // currently has built for this project, never assumed current.
+            let current_source = state.seam.installed_source_snapshot(&project);
+            let served = state.seam.workspace_roots().await;
+            let opened = tokio::task::spawn_blocking(move || {
+                telemetry.open_execution(&project, &served, &id, current_source)
+            })
+            .await;
+            let message = match opened {
+                Ok(Ok(telemetry)) => WsOutMessage::ExecutionTelemetry {
+                    request_id,
+                    execution_id,
+                    telemetry,
+                },
+                Ok(Err(error)) => WsOutMessage::CommandError {
+                    code: error.code.to_string(),
+                    message: error.message,
+                    request_id,
+                },
+                Err(error) => WsOutMessage::CommandError {
+                    code: "telemetryFailed".to_string(),
+                    message: error.to_string(),
+                    request_id,
+                },
+            };
+            send_ws(sink, &message).await;
+        }
+
         WsInMessage::Snapshot {
             request_id,
             boundary_id,
@@ -2004,7 +2011,17 @@ async fn handle_ws_in_message(
                     return;
                 }
             };
-            match state.run_store.snapshot(boundary_id) {
+            // A terminal run may have been evicted from the in-memory store
+            // by the retention policy; rehydrate it from disk history like
+            // OpenHistory does.
+            let snapshot = state.run_store.snapshot(boundary_id).or_else(|| {
+                state.history_store.open(boundary_id).ok().map(|run| {
+                    let snapshot = run.clone();
+                    let _ = state.run_store.insert_replayed_run(run);
+                    snapshot
+                })
+            });
+            match snapshot {
                 Some(snapshot) => {
                     send_ws(
                         sink,
@@ -2181,8 +2198,9 @@ async fn handle_ws_in_message(
             testset_name,
         } => {
             state
-                .bex
-                .expand_test_set(&project, generation, &testset_name);
+                .seam
+                .expand_test_set(&project, generation, &testset_name)
+                .await;
         }
 
         WsInMessage::RespondToInput {
@@ -2198,20 +2216,17 @@ async fn handle_ws_in_message(
                     return;
                 }
             };
-            let input_request_id = match input_request_id.parse::<u64>() {
-                Ok(id) => id,
-                Err(_) => {
-                    send_ws(
-                        sink,
-                        &WsOutMessage::CommandError {
-                            request_id,
-                            code: "invalidInputRequestId".to_string(),
-                            message: format!("Invalid inputRequestId: {input_request_id}"),
-                        },
-                    )
-                    .await;
-                    return;
-                }
+            let Ok(input_request_id) = input_request_id.parse::<u64>() else {
+                send_ws(
+                    sink,
+                    &WsOutMessage::CommandError {
+                        request_id,
+                        code: "invalidInputRequestId".to_string(),
+                        message: format!("Invalid inputRequestId: {input_request_id}"),
+                    },
+                )
+                .await;
+                return;
             };
             let outcome = state
                 .io_state
@@ -2239,20 +2254,17 @@ async fn handle_ws_in_message(
                     return;
                 }
             };
-            let env_request_id = match env_request_id.parse::<u64>() {
-                Ok(id) => id,
-                Err(_) => {
-                    send_ws(
-                        sink,
-                        &WsOutMessage::CommandError {
-                            request_id,
-                            code: "invalidEnvRequestId".to_string(),
-                            message: format!("Invalid envRequestId: {env_request_id}"),
-                        },
-                    )
-                    .await;
-                    return;
-                }
+            let Ok(env_request_id) = env_request_id.parse::<u64>() else {
+                send_ws(
+                    sink,
+                    &WsOutMessage::CommandError {
+                        request_id,
+                        code: "invalidEnvRequestId".to_string(),
+                        message: format!("Invalid envRequestId: {env_request_id}"),
+                    },
+                )
+                .await;
+                return;
             };
             let outcome = state
                 .env_state
@@ -2276,18 +2288,38 @@ async fn handle_ws_in_message(
         }
 
         WsInMessage::RequestState => {
-            state.bex.request_playground_state();
+            state.seam.push_project_state().await;
+            // A page that connected after an OpenPlayground request (a freshly
+            // spawned browser window, or a reconnect) still needs to be told
+            // where to navigate. Replay the last target directly to it.
+            let target = state.current_open_target.lock().unwrap().clone();
+            if let Some(target) = target {
+                let notif = PlaygroundNotification::OpenPlayground {
+                    project: target.project,
+                    function_name: target.function_name,
+                    test_name: target.test_name,
+                    testset_name: target.testset_name,
+                };
+                let json = serde_json::to_value(&notif).unwrap_or_default();
+                let msg = WsOutMessage::PlaygroundNotification { notification: json };
+                if let Some(ws_msg) = to_ws_text(&msg)
+                    && sink.send(ws_msg).await.is_err()
+                {
+                    tracing::warn!("Failed to replay open-playground target");
+                }
+            }
         }
 
         WsInMessage::RequestCollectTests { project } => {
-            state.bex.request_collect_tests(&project);
+            state.seam.collect_tests(Path::new(&project)).await;
         }
 
         WsInMessage::RequestControlFlowGraph {
             project: _,
             function_name,
+            request_id,
         } => {
-            let graph = state.bex.ast_control_flow_graph(&function_name);
+            let graph = state.seam.control_flow_graph(&function_name).await;
             let graph = graph.map(|g| {
                 baml_compiler2_visualization::control_flow::prepare_control_flow_graph_for_visualization(&g)
             });
@@ -2295,6 +2327,7 @@ async fn handle_ws_in_message(
             let msg = WsOutMessage::ControlFlowGraphResult {
                 function_name,
                 graph: graph_json,
+                request_id,
             };
             if let Some(ws_msg) = to_ws_text(&msg)
                 && sink.send(ws_msg).await.is_err()
@@ -2304,7 +2337,7 @@ async fn handle_ws_in_message(
         }
 
         WsInMessage::CursorPosition { file, line, column } => {
-            let ctx = state.bex.playground_cursor_context(&file, line, column);
+            let ctx = state.seam.cursor_context(&file, line, column).await;
             let ctx_json = serde_json::to_value(&ctx).unwrap_or(serde_json::Value::Null);
             let msg = WsOutMessage::CursorContext { context: ctx_json };
             if let Some(ws_msg) = to_ws_text(&msg)
@@ -2329,12 +2362,12 @@ async fn handle_ws_in_message(
 // ---------------------------------------------------------------------------
 
 async fn api_guard_middleware(
-    State(access_guard): State<PlaygroundAccessGuard>,
+    State(_access_guard): State<PlaygroundAccessGuard>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
     let origin = req.headers().get(header::ORIGIN).cloned();
-    if !access_guard.is_allowed_origin(origin.as_ref()) {
+    if !PlaygroundAccessGuard::is_allowed_origin(origin.as_ref()) {
         return text_response(StatusCode::FORBIDDEN, "Forbidden origin".to_string());
     }
 
@@ -2351,21 +2384,17 @@ async fn api_guard_middleware(
             .header(header::EXPIRES, "0")
             .body(Body::empty())
             .unwrap();
-        apply_api_response_headers(&access_guard, origin.as_ref(), &mut response);
+        apply_api_response_headers(origin.as_ref(), &mut response);
         return response;
     }
 
     let mut resp = next.run(req).await;
-    apply_api_response_headers(&access_guard, origin.as_ref(), &mut resp);
+    apply_api_response_headers(origin.as_ref(), &mut resp);
     resp
 }
 
-fn apply_api_response_headers(
-    access_guard: &PlaygroundAccessGuard,
-    origin: Option<&HeaderValue>,
-    resp: &mut Response,
-) {
-    if let Some(origin) = access_guard.cors_origin(origin) {
+fn apply_api_response_headers(origin: Option<&HeaderValue>, resp: &mut Response) {
+    if let Some(origin) = PlaygroundAccessGuard::cors_origin(origin) {
         resp.headers_mut()
             .insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
         resp.headers_mut()
@@ -2472,6 +2501,8 @@ fn ensure_rustls_crypto_provider() {}
 
 /// Proxy a WebSocket upgrade request (e.g. Vite HMR) to the upstream dev server.
 async fn proxy_ws(upstream: String, req: Request<Body>) -> Response {
+    use tokio_tungstenite::tungstenite::Message as TungMsg;
+
     let uri_path_and_query = req
         .uri()
         .path_and_query()
@@ -2508,8 +2539,6 @@ async fn proxy_ws(upstream: String, req: Request<Body>) -> Response {
         let (mut client_sink, mut client_stream) = client_socket.split();
         let (mut upstream_sink, mut upstream_stream) = upstream_ws.split();
 
-        use tokio_tungstenite::tungstenite::Message as TungMsg;
-
         let client_to_upstream = async {
             while let Some(Ok(msg)) = client_stream.next().await {
                 let tung_msg = match msg {
@@ -2539,7 +2568,7 @@ async fn proxy_ws(upstream: String, req: Request<Body>) -> Response {
                         let _ = client_sink.send(AxumWsMsg::Close(None)).await;
                         break;
                     }
-                    _ => continue,
+                    TungMsg::Frame(_) => continue,
                 };
                 if client_sink.send(axum_msg).await.is_err() {
                     break;
@@ -2548,8 +2577,8 @@ async fn proxy_ws(upstream: String, req: Request<Body>) -> Response {
         };
 
         tokio::select! {
-            _ = client_to_upstream => {}
-            _ = upstream_to_client => {}
+            () = client_to_upstream => {}
+            () = upstream_to_client => {}
         }
     })
 }
@@ -2676,8 +2705,8 @@ mod tests {
 
     use bex_events::{
         history::HistoryValueBody,
-        ids::{BexCallId, BexThreadId, EngineId, ProcessEuid},
-        run::{PayloadKind, ProjectId, RunTimeAnchor, TraceCallKey},
+        ids::{BexThreadId, EngineId, ProcessEuid},
+        run::{PayloadKind, ProjectId, RunTimeAnchor, ThreadRef},
     };
     use bex_heap::{BexHeap, HeapPermit as _, HeapPermitManager, Tlab, TlabHolder};
     use bex_vm_types::{RootHaver, Value};
@@ -2700,13 +2729,7 @@ mod tests {
     }
 
     impl RootHaver for EmptyRoots {
-        fn collect_roots(&self, _roots: &mut Vec<bex_vm_types::HeapPtr>) {}
-
-        fn forward_roots(
-            &mut self,
-            _forward: &std::collections::HashMap<bex_vm_types::HeapPtr, bex_vm_types::HeapPtr>,
-        ) {
-        }
+        fn visit_roots(&mut self, _visitor: &mut dyn bex_vm_types::RootVisitor) {}
     }
 
     impl TlabHolder for EmptyRoots {
@@ -2731,12 +2754,11 @@ mod tests {
         }
     }
 
-    fn test_trace_key() -> TraceCallKey {
-        TraceCallKey {
+    fn test_trace_key() -> ThreadRef {
+        ThreadRef {
             process_euid: ProcessEuid([8; 16]),
             engine_id: EngineId(2),
             thread_id: BexThreadId(1),
-            call_id: BexCallId(3),
         }
     }
 
@@ -2844,63 +2866,30 @@ mod tests {
         )));
         let (broadcast_tx, mut broadcast_rx) = broadcast::channel(8);
 
-        let producer =
-            bex_project::TraceCaptureProducer::new(bex_project::TraceCaptureConfig::enabled(0));
-        assert!(
-            producer
-                .capture_with(
-                    boundary_id,
-                    test_trace_key(),
-                    bex_project::CaptureKind::RootInput,
-                    |_| panic!("zero-capacity producer must not copy a value")
-                )
-                .is_err()
-        );
-        assert_eq!(producer.stats().skipped_value_queue_full, 1);
-        let heap = BexHeap::new(Vec::new());
-        let manager = HeapPermitManager::new();
-        let permit = manager
-            .new_permit(EmptyRoots {
-                tlab: Tlab::new(Arc::clone(&heap)),
-            })
-            .await
-            .acquire()
-            .await;
-        producer
-            .capture_with(
-                boundary_id,
-                test_trace_key(),
-                bex_project::CaptureKind::RootOutput,
-                |trace_heap| {
-                    trace_heap.copy_value_from_bex_heap(&heap, permit.proof(), Value::int(7))
-                },
-            )
-            .expect("root output should use reserved capacity");
+        let logger = bex_project::TraceLogger::bounded(0);
+        logger.capture_with(boundary_id, test_trace_key(), |_| {
+            panic!("zero-capacity logger must not copy a value")
+        });
+        assert_eq!(logger.stats().skipped_log_queue_full, 1);
 
-        let refs = drain_captured_values_and_broadcast(
+        drain_logs_and_broadcast(
             &broadcast_tx,
             &run_store,
             &history_store,
             &value_store,
             boundary_id,
-            &producer,
+            &logger,
         );
 
-        let output_ref = refs.output.expect("root output ref should be preserved");
-        assert!(refs.error.is_none());
-        assert!(matches!(
-            value_store.lock().unwrap().get(boundary_id, &output_ref.id),
-            LiveValueLookup::Available(_)
-        ));
         let snapshot = run_store.snapshot(boundary_id).expect("run should exist");
         let diagnostic = snapshot
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.code.as_deref() == Some("valueCaptureLoss"))
+            .find(|diagnostic| diagnostic.code.as_deref() == Some("logCaptureLoss"))
             .expect("capture loss should be recorded live");
         assert_eq!(
             diagnostic.message,
-            "Skipped 1 captured value value(s) because the trace capture queue was full"
+            "Skipped 1 captured log value(s) because the log capture queue was full"
         );
 
         let patch = broadcast_rx
@@ -2912,21 +2901,67 @@ mod tests {
     }
 
     #[test]
-    fn playground_access_guard_accepts_localhost_and_vscode_origins_only() {
-        let guard =
-            PlaygroundAccessGuard::for_listener_addr(SocketAddr::from(([127, 0, 0, 1], 3700)));
-        assert!(guard.is_allowed_origin(None));
-        assert!(guard.is_allowed_origin(Some(&HeaderValue::from_static("http://localhost:3700"))));
-        assert!(
-            guard.is_allowed_origin(Some(&HeaderValue::from_static("vscode-webview://abc123")))
-        );
-        assert!(guard.is_allowed_origin(Some(&HeaderValue::from_static(
-            "https://abc123.vscode-cdn.net"
-        ))));
-        assert!(!guard.is_allowed_origin(Some(&HeaderValue::from_static("https://example.com"))));
-        assert!(!guard.is_allowed_origin(Some(&HeaderValue::from_static(
-            "https://vscode-cdn.net.example.com"
-        ))));
+    fn playground_access_guard_accepts_any_loopback_port_and_vscode_origins() {
+        assert!(PlaygroundAccessGuard::is_allowed_origin(None));
+        for allowed in [
+            "http://localhost:4265",
+            "http://localhost:8000", // ssh -L remapped tunnel port
+            "http://127.0.0.1:9999",
+            "http://[::1]:4000",
+            "https://localhost:8443",
+            "vscode-webview://abc123",
+            "https://abc123.vscode-cdn.net",
+        ] {
+            assert!(
+                PlaygroundAccessGuard::is_allowed_origin(Some(&HeaderValue::from_static(allowed))),
+                "{allowed}"
+            );
+        }
+        for denied in [
+            "https://example.com",
+            "http://localhost.evil.com", // suffix trick
+            "http://10.0.0.5:4265",      // non-loopback IP
+            "http://127.0.0.1.evil.com:4265",
+            "null",
+            "https://vscode-cdn.net.example.com",
+        ] {
+            assert!(
+                !PlaygroundAccessGuard::is_allowed_origin(Some(&HeaderValue::from_static(denied))),
+                "{denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn collect_referenced_env_vars_filters_unset() {
+        let names = vec![
+            "OPENAI_API_KEY".to_string(),
+            "UNSET_VAR".to_string(),
+            "ANTHROPIC_API_KEY".to_string(),
+        ];
+        let vars = collect_referenced_env_vars(&names, |name| match name {
+            "OPENAI_API_KEY" => Some("sk-1".to_string()),
+            "ANTHROPIC_API_KEY" => Some("sk-2".to_string()),
+            _ => None,
+        });
+        assert_eq!(vars.len(), 2);
+        assert_eq!(vars["OPENAI_API_KEY"], "sk-1");
+        assert_eq!(vars["ANTHROPIC_API_KEY"], "sk-2");
+        assert!(!vars.contains_key("UNSET_VAR"));
+    }
+
+    #[tokio::test]
+    async fn bind_exact_port_reports_conflict_with_actionable_error() {
+        let (occupied, port) = pick_port(4265, 100).await.expect("a free port to occupy");
+
+        let err = bind_exact_port(port)
+            .await
+            .expect_err("second bind of the same port should fail");
+        let message = format!("{err}");
+        assert!(message.contains(&port.to_string()), "{message}");
+        assert!(message.contains("--port"), "{message}");
+
+        drop(occupied);
     }
 
     #[test]
@@ -2995,8 +3030,7 @@ mod tests {
         )));
         let (broadcast_tx, mut broadcast_rx) = broadcast::channel(8);
 
-        let producer =
-            bex_project::TraceCaptureProducer::new(bex_project::TraceCaptureConfig::enabled(4));
+        let logger = bex_project::TraceLogger::bounded(4);
         let heap = BexHeap::new(Vec::new());
         let manager = HeapPermitManager::new();
         let permit = manager
@@ -3006,33 +3040,30 @@ mod tests {
             .await
             .acquire()
             .await;
-        producer
-            .capture_log_with(boundary_id, test_trace_key(), |trace_heap| {
-                let snapshot =
-                    trace_heap.copy_value_from_bex_heap(&heap, permit.proof(), Value::int(42));
-                (
-                    bex_project::TraceLogMetadata {
-                        level: Some("info".to_string()),
-                        source: None,
-                        timestamp_ms: 21,
-                        message_preview: Some("hello from log".to_string()),
-                    },
-                    snapshot,
-                )
-            })
-            .unwrap();
+        logger.capture_with(boundary_id, test_trace_key(), |trace_heap| {
+            let snapshot =
+                trace_heap.copy_value_from_bex_heap(&heap, permit.proof(), Value::int(42));
+            (
+                bex_project::TraceLogMetadata {
+                    level: bex_project::LogLevel::Info,
+                    event_name: None,
+                    source: None,
+                    timestamp_ms: 21,
+                    message_preview: Some("hello from log".to_string()),
+                },
+                snapshot,
+            )
+        });
 
-        let refs = drain_captured_values_and_broadcast(
+        drain_logs_and_broadcast(
             &broadcast_tx,
             &run_store,
             &history_store,
             &value_store,
             boundary_id,
-            &producer,
+            &logger,
         );
 
-        assert!(refs.output.is_none());
-        assert!(refs.error.is_none());
         let snapshot = run_store.snapshot(boundary_id).expect("run should exist");
         let payload = snapshot
             .payloads
@@ -3067,5 +3098,206 @@ mod tests {
         assert!(matches!(patch, WsOutMessage::RunPatch { .. }));
 
         let _ = std::fs::remove_dir_all(project);
+    }
+
+    type TestWs = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    /// Send one playground request and return the reply that carries its id.
+    async fn ws_request(ws: &mut TestWs, request: serde_json::Value) -> serde_json::Value {
+        use tokio_tungstenite::tungstenite::Message as TungMsg;
+
+        let request_id = request["requestId"].clone();
+        ws.send(TungMsg::text(request.to_string())).await.unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            while let Some(frame) = ws.next().await {
+                if let TungMsg::Text(text) = frame.unwrap() {
+                    let reply: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    if reply["requestId"] == request_id {
+                        return Some(reply);
+                    }
+                }
+            }
+            None
+        });
+        reply
+            .await
+            .expect("the playground answers")
+            .expect("the socket stays open")
+    }
+
+    /// The editor starts `baml lsp` without `--workspace`, so the playground
+    /// has no folders of its own: only those the editor announces. Telemetry
+    /// reads the projects under them, and still refuses a directory the
+    /// playground does not serve.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn telemetry_reads_projects_under_folders_the_editor_announces() {
+        use baml_lsp::{GlobalState, discovery::NativeFs, executor::Executors};
+
+        use crate::{
+            lsp_ingress::TransportKind,
+            lsp_runtime::{LspRuntime, SinkDelivery, SubmitResult},
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let temp_path = temp.path().canonicalize().unwrap();
+        let workspace = temp_path.join("workspace");
+        std::fs::create_dir_all(workspace.join("baml_src")).unwrap();
+        std::fs::write(
+            workspace.join("baml_src/main.baml"),
+            "class Point {\n    x int\n}\n",
+        )
+        .unwrap();
+        let outside = temp_path.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let assets = temp_path.join("assets");
+        std::fs::create_dir_all(&assets).unwrap();
+
+        // The editor's session announces its folder in `initialize`.
+        let state = GlobalState::with_fs(Executors::native_default(), None, Arc::new(NativeFs));
+        let runtime = LspRuntime::new(state).unwrap();
+        let session = runtime
+            .open_session(
+                TransportKind::Stdio,
+                Arc::new(|_| SinkDelivery::Sent),
+                Arc::new(|| {}),
+                None,
+            )
+            .session_id;
+        let initialize = lsp_server::Message::Request(lsp_server::Request {
+            id: lsp_server::RequestId::from(1),
+            method: "initialize".into(),
+            params: serde_json::json!({
+                "processId": null,
+                "capabilities": {},
+                "workspaceFolders": [{
+                    "uri": lsp_types::Url::from_file_path(&workspace).unwrap(),
+                    "name": "workspace",
+                }],
+            }),
+        });
+        let initialized = lsp_server::Message::Notification(lsp_server::Notification::new(
+            "initialized".into(),
+            serde_json::json!({}),
+        ));
+        for message in [initialize, initialized] {
+            assert!(matches!(
+                runtime.submit(session, message),
+                SubmitResult::Accepted
+            ));
+        }
+
+        // The playground host as `baml lsp` builds it.
+        let (broadcast_tx, _) = broadcast::channel(64);
+        let run_store = Arc::new(InMemoryRunStore::default());
+        let env_state = Arc::new(PlaygroundEnvState::new(
+            broadcast_tx.clone(),
+            run_store.clone(),
+            Arc::default(),
+        ));
+        let io_state = Arc::new(PlaygroundIoState::new(
+            broadcast_tx.clone(),
+            run_store.clone(),
+        ));
+        let platform = Arc::new(crate::PlaygroundPlatform::new(
+            broadcast_tx.clone(),
+            run_store.clone(),
+            env_state.clone(),
+            io_state.clone(),
+        ));
+        let (writer_tx, _writer_rx) = crossbeam_channel::bounded(16);
+        let lsp_sender = Arc::new(crate::native_lsp_sender::NativeLspSender::new(
+            &Arc::new(writer_tx),
+            &crate::OutboundBudget::new(),
+        ));
+        let current_open_target: crate::playground_sender::SharedOpenTarget = Arc::default();
+        let sender = Arc::new(crate::playground_sender::NativePlaygroundSender::new(
+            broadcast_tx.clone(),
+            lsp_sender,
+            0,
+            false,
+            current_open_target.clone(),
+        ));
+        let seam = PlaygroundSeam::new(
+            Arc::clone(&runtime),
+            Arc::default(),
+            sender,
+            env_state.clone(),
+            platform,
+        );
+
+        // The project the playground lists, as the UI picks it.
+        let project = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+            loop {
+                if let Some(project) = seam.workspace_roots().await.into_iter().next() {
+                    return project;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the announced folder's project is discovered");
+
+        let (lsp_out_tx, _) = broadcast::channel(16);
+        let app = build_router(
+            seam,
+            broadcast_tx,
+            env_state,
+            io_state,
+            run_store,
+            Some(assets),
+            lsp_out_tx,
+            runtime,
+            Arc::default(),
+            Arc::from(Vec::new()),
+            PlaygroundAccessGuard,
+            current_open_target,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/api/ws"))
+            .await
+            .unwrap();
+
+        let listed = ws_request(
+            &mut ws,
+            serde_json::json!({ "type": "listExecutions", "requestId": 1, "project": project }),
+        )
+        .await;
+        assert_eq!(listed["type"], "executionList", "{listed}");
+        assert_eq!(listed["storeMissing"], true, "{listed}");
+
+        let opened = ws_request(
+            &mut ws,
+            serde_json::json!({
+                "type": "openExecution",
+                "requestId": 2,
+                "project": project,
+                "executionId": "none",
+            }),
+        )
+        .await;
+        assert_eq!(
+            opened["message"], "no recordings in this project",
+            "{opened}"
+        );
+
+        let refused = ws_request(
+            &mut ws,
+            serde_json::json!({ "type": "listExecutions", "requestId": 3, "project": outside }),
+        )
+        .await;
+        assert_eq!(refused["type"], "commandError", "{refused}");
+        assert_eq!(
+            refused["message"],
+            format!(
+                "{} is not a workspace served by this playground",
+                outside.display()
+            ),
+            "{refused}"
+        );
     }
 }

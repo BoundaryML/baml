@@ -7,8 +7,6 @@
 
 use bex_vm_types::types::Program;
 
-use crate::output::OutputFormat;
-
 /// Name of the embedded section that holds the [`PackEnvelope`] inside a
 /// packaged binary. Read by `baml_pack_host` at startup, written by
 /// `baml_cli::pack_command` at pack time. Both ends reference this
@@ -50,9 +48,9 @@ pub enum PackMode {
 
 /// Wire format embedded into a packaged binary.
 ///
-/// Stable across `baml pack` / `baml-pack-host` versions built from the
-/// same source tree. Version-skew is the author's responsibility; a
-/// binary packed by `baml pack` ships its own host.
+/// Wrapped in a `baml_artifact::ArtifactKind::PackedProgram` envelope at the
+/// CLI/host boundary, so a host built with a different format or canary
+/// fingerprint rejects it before Borsh decodes this type.
 #[derive(Clone, Debug, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct PackEnvelope {
     /// The compiled BAML program.
@@ -65,6 +63,13 @@ pub struct PackEnvelope {
     /// exactly one element; in [`PackMode::Subcommand`] one or more.
     pub targets: Vec<TargetEntry>,
 
-    /// Output serialization format, baked in at pack time.
-    pub output_format: OutputFormat,
+    /// Recording defaults and the runtime overrides permitted by the publisher.
+    pub telemetry: btel_settings::artifact::ArtifactTelemetry,
+
+    /// The heap collection policy from `[pack.gc]` and the environment
+    /// variables that may override it.
+    pub gc: crate::PackGc,
+
+    /// The variable the `log.*` filter is read from.
+    pub log: crate::PackLog,
 }

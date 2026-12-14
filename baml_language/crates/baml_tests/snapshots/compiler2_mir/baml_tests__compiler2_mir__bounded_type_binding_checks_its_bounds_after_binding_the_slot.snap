@@ -1,0 +1,84 @@
+---
+source: crates/baml_tests/src/compiler2_mir/mod.rs
+---
+fn user.erase() -> string {
+    // Locals:
+    let _0: string // _0 // return
+
+    bb0: {
+        _0 = const "ok";
+        return;
+    }
+}
+
+fn user.checked(t: reflect.Type) -> bool {
+    // Locals:
+    let _0: bool // _0 // return
+    let _1: reflect.Type // t // param
+    let _2: reflect.Type
+    let _3: bool
+    let _4: bool
+    let _5: null | Bound // annotated
+    let _6: bool
+    let _7: bool
+    let _8: null | Bound
+
+    bb0: {
+        bind_type(0 as 1, copy _1);
+        _2 = load_type(#0);
+        _3 = satisfies_bound(copy _2, user.Named);
+        branch copy _3 -> [bb1, bb2];
+    }
+
+    bb1: {
+        _4 = satisfies_bound(copy _2, user.Tagged);
+        branch copy _4 -> [bb3, bb2];
+    }
+
+    bb2: {
+        _0 = const false;
+        return;
+    }
+
+    bb3: {
+        _5 = widen const null; // null -> null | Bound
+        goto -> bb4;
+    }
+
+    bb4: {
+        _8 = copy _5;
+        _7 = is_type(copy _8, null);
+        _6 = copy _7;
+        goto -> bb5;
+    }
+
+    bb5: {
+        _0 = copy _6;
+        return;
+    }
+}
+
+fn user.guarded(t: reflect.Type) -> bool {
+    // Locals:
+    let _0: bool // _0 // return
+    let _1: reflect.Type // t // param
+    let _2: reflect.Type
+    let _3: bool
+
+    bb0: {
+        bind_type(0 as 1, copy _1);
+        _2 = load_type(#0);
+        _3 = satisfies_bound(copy _2, user.Named);
+        branch copy _3 -> [bb2, bb1];
+    }
+
+    bb1: {
+        _0 = const false;
+        return;
+    }
+
+    bb2: {
+        _0 = const true;
+        return;
+    }
+}

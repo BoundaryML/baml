@@ -8,44 +8,56 @@
 //! thread. The closure reaches native code as a rooted [`Handle`]; it is never
 //! serialized.
 //!
+//! An HTTP/1.1 WebSocket handshake (RFC 6455) is routed to the separate
+//! `websocket` closure instead. That one returns either a `Response` refusing
+//! the upgrade or a `WsAccept` callable; accepting hands hyper's upgraded IO to
+//! `tokio_tungstenite` and registers it as a `baml.ws.WebSocket`, so a served
+//! socket and a `baml.ws.connect` socket are the same BAML value.
+//!
 //! Also hosts the `TlsConfig.new` / `Response.new` constructors and the unified
 //! [`HttpBody`] used by both client (`fetch`/`send`) and server responses.
 
 use std::{
-    any::Any,
     convert::Infallible,
     pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
 
+use bex_external_types::{BexExternalAdt, TaggedHeapHandleKind};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited, StreamBody, combinators::BoxBody};
+use http_body_util::{
+    BodyExt, Full, LengthLimitError, Limited, StreamBody, combinators::UnsyncBoxBody,
+};
 use hyper::{
     Request as HyperRequest, Response as HyperResponse,
     body::{Frame, Incoming},
-    header::{HeaderName, HeaderValue},
+    header::{
+        CONNECTION, HeaderMap, HeaderName, HeaderValue, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY,
+        SEC_WEBSOCKET_VERSION, UPGRADE,
+    },
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use indexmap::IndexMap;
 use sys_ops::io::{SysOpOutput, VmBamlError, owned};
-use sys_types::{AsBexExternalValue, BexExternalValue, CancellationToken, Handle, VmSpawner};
+use sys_types::{
+    AsBexExternalValue, BexExternalValue, CancellationToken, FromOpValue, Handle, OpOutput,
+    OpValue, VmInternalError, VmRustFnError, VmSpawner,
+    http::{ListenerUnavailable, ServerState, StreamTake, TlsKeys},
+    network::{NetworkCarrier, NetworkContext},
+    resource::HttpBodyResource,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
 };
-use tokio_rustls::{
-    TlsAcceptor,
-    rustls::{
-        self,
-        pki_types::{CertificateDer, PrivateKeyDer},
-    },
+use tokio_rustls::{TlsAcceptor, rustls};
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{handshake::derive_accept_key, protocol::Role},
 };
 
 // `timeout_from_nanos` lives in `io_impls` (always compiled) since the net
@@ -53,16 +65,23 @@ use tokio_rustls::{
 // HTTP server's own timeout fields.
 use crate::io_impls::timeout_from_nanos;
 
-/// The response body carried by `baml.http.Response._body`.
+/// The body of a `baml.http.Response` (its `_body`).
 ///
-/// A client response (from `fetch`/`send`) holds a lazy `reqwest` body; a
+/// A client response (from `fetch`/`send`) shares a native buffered reader; a
 /// server response built with `Response.new` holds buffered bytes. Keeping both
-/// behind one `$rust_type` lets `Response.text()`/`bytes()` and the server's
-/// response writer accept either — including proxying a fetched response
-/// straight back out of a handler.
+/// behind one kind lets `Response.text()`/`bytes()` and the server's response
+/// writer accept either — including proxying a fetched response straight back
+/// out of a handler.
 pub(crate) enum HttpBody {
-    /// A streaming client response body, consumed at most once.
-    Client(tokio::sync::Mutex<Option<reqwest::Response>>),
+    /// A streaming client response body, consumed at most once, with the
+    /// deadlines its request runs under (they keep running while it is read),
+    /// and the traced request it belongs to.
+    Client {
+        /// Dropped first: when the response is collected unread, the reader
+        /// that owns the transfer hears of it before the body goes.
+        carrier: Option<NetworkCarrier>,
+        body: crate::http_client_body::ClientBody,
+    },
     /// A fully-buffered body.
     Bytes(Bytes),
     /// A server response body written incrementally by the handler via
@@ -71,32 +90,85 @@ pub(crate) enum HttpBody {
 }
 
 /// Backs an [`HttpBody::Streaming`] body. The `sender` side is driven by
-/// `Response.write`/`end`; the `receiver` side is taken once by the response
-/// writer ([`wire_response`]) and drained by hyper as chunked frames. The
+/// `Response.write`/`end`; the `receiver` side is taken, once, by the response
+/// writer ([`wire_response`], through `take_stream`) and drained as chunked
+/// frames. Only the writer then holds it, so a client that hangs up drops it
+/// and the next `write` fails. The
 /// channel is bounded at one in-flight chunk so `write` backpressures until the
 /// previous chunk has been handed to the connection — giving real-time streaming
 /// rather than a buffer that flushes all at once.
 pub(crate) struct StreamingBody {
     sender: tokio::sync::Mutex<Option<tokio::sync::mpsc::Sender<Bytes>>>,
-    receiver: tokio::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Bytes>>>,
+    receiver: std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<Bytes>>>,
+}
+
+impl HttpBodyResource for HttpBody {
+    fn text(self: Arc<Self>) -> OpOutput<String> {
+        OpOutput::async_op(async move { Ok(self.read_text().await?) })
+    }
+
+    fn bytes(self: Arc<Self>) -> OpOutput<Vec<u8>> {
+        OpOutput::async_op(async move { Ok(self.read_bytes().await?.to_vec()) })
+    }
+
+    fn write(self: Arc<Self>, data: Vec<u8>) -> OpOutput<()> {
+        OpOutput::async_op(async move { Ok(self.write_chunk(data).await?) })
+    }
+
+    fn end(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move { Ok(self.end_stream().await?) })
+    }
+
+    fn take_stream(&self) -> StreamTake {
+        let HttpBody::Streaming(stream) = self else {
+            return StreamTake::Whole;
+        };
+        // A poisoned slot still holds the receiver or its absence.
+        let taken = stream
+            .receiver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        taken.map_or(StreamTake::Taken, StreamTake::Chunks)
+    }
+
+    fn measure(&self, meter: &mut sys_types::Meter) {
+        match self {
+            // Include eager prefix allocation and any received overflow.
+            HttpBody::Client { body, .. } => meter.bytes(body.retained()),
+            HttpBody::Streaming(_) => {}
+            HttpBody::Bytes(bytes) => meter.bytes(bytes.len()),
+        }
+    }
+
+    fn network(&self) -> Option<&NetworkContext> {
+        match self {
+            HttpBody::Client { carrier, .. } => carrier.as_ref().map(NetworkCarrier::network),
+            HttpBody::Bytes(_) | HttpBody::Streaming(_) => None,
+        }
+    }
 }
 
 impl HttpBody {
     /// Wrap a freshly received client response.
-    pub(crate) fn client(response: reqwest::Response) -> Arc<dyn Any + Send + Sync> {
-        Arc::new(HttpBody::Client(tokio::sync::Mutex::new(Some(response))))
+    pub(crate) fn client(
+        response: reqwest::Response,
+        timeouts: crate::io_impls::HttpTimeoutOptions,
+        network: Option<NetworkContext>,
+        readers: &sys_types::http_readers::HttpReaders,
+    ) -> Arc<Self> {
+        Arc::new(HttpBody::Client {
+            carrier: network.clone().map(NetworkCarrier::new),
+            body: crate::http_client_body::ClientBody::new(response, timeouts, network, readers),
+        })
     }
 
     /// Consume the body and return it as bytes (reading the network if needed).
+    /// A client body read off the network is queued on its request's span.
     pub(crate) async fn read_bytes(&self) -> Result<Bytes, VmBamlError> {
         match self {
             HttpBody::Bytes(b) => Ok(b.clone()),
-            HttpBody::Client(slot) => {
-                let resp = Self::take_client(slot)?;
-                resp.bytes().await.map_err(|e| VmBamlError::Io {
-                    message: format!("failed to read response body: {e}"),
-                })
-            }
+            HttpBody::Client { body, .. } => body.read().await,
             HttpBody::Streaming(_) => Err(VmBamlError::Io {
                 message: "a streaming response body cannot be read with bytes()/text(); \
                           it is written with write()/end()"
@@ -144,19 +216,20 @@ impl HttpBody {
         Ok(())
     }
 
-    /// Consume the body and decode it as text. For a client response this honors
-    /// the `Content-Type` charset (via `reqwest`); buffered bytes are UTF-8.
+    /// Consume the body and decode it as text. Client responses use lossy UTF-8
+    /// decoding, as `reqwest`'s `text()` does without its `charset` feature;
+    /// buffered bytes require valid UTF-8.
     pub(crate) async fn read_text(&self) -> Result<String, VmBamlError> {
         match self {
-            // `text()` declares `throws Io`, so a decode failure maps to `Io`.
+            // Decode failures remain `Io`; a client request deadline can also
+            // elapse while the lazy response body is being consumed.
             HttpBody::Bytes(b) => String::from_utf8(b.to_vec()).map_err(|e| VmBamlError::Io {
                 message: format!("Invalid UTF-8 in response body: {e}"),
             }),
-            HttpBody::Client(slot) => {
-                let resp = Self::take_client(slot)?;
-                resp.text().await.map_err(|e| VmBamlError::Io {
-                    message: format!("failed to read response body: {e}"),
-                })
+            HttpBody::Client { .. } => {
+                // Read the bytes once, so the span records them as they came.
+                let bytes = self.read_bytes().await?;
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
             }
             HttpBody::Streaming(_) => Err(VmBamlError::Io {
                 message: "a streaming response body cannot be read with bytes()/text(); \
@@ -165,36 +238,17 @@ impl HttpBody {
             }),
         }
     }
-
-    fn take_client(
-        slot: &tokio::sync::Mutex<Option<reqwest::Response>>,
-    ) -> Result<reqwest::Response, VmBamlError> {
-        slot.try_lock()
-            .ok()
-            .and_then(|mut guard| guard.take())
-            // Both callers (`text()`/`bytes()`) declare `throws root.errors.Io`,
-            // so a double-consume surfaces as `Io` to stay catchable in-contract.
-            .ok_or_else(|| VmBamlError::Io {
-                message: "Response body has already been consumed".to_string(),
-            })
-    }
-}
-
-/// Downcast a `$rust_type` body field to [`HttpBody`].
-pub(crate) fn downcast_body(
-    body: &Arc<dyn Any + Send + Sync>,
-) -> Result<Arc<HttpBody>, VmBamlError> {
-    body.clone()
-        .downcast::<HttpBody>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "invalid HTTP response body handle".to_string(),
-        })
 }
 
 /// The response body type written to the wire. Boxed so a handler's response
 /// can be either fully buffered ([`Full`]) or incrementally streamed
 /// ([`StreamBody`], for [`HttpBody::Streaming`]).
-type WireBody = BoxBody<Bytes, Infallible>;
+type WireBody = UnsyncBoxBody<Bytes, Infallible>;
+
+/// A connection's `max_connections` slot, shared with the request service so a
+/// WebSocket upgrade can take it over from the HTTP connection that carried the
+/// handshake. Empty once taken, or once the connection has ended.
+type ConnPermit = Arc<std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>>;
 
 /// A plaintext or TLS connection, unified so hyper can serve either.
 enum MaybeTlsStream {
@@ -242,30 +296,18 @@ impl AsyncWrite for MaybeTlsStream {
     }
 }
 
-/// Build a `tokio_rustls` acceptor from a parsed `TlsConfig` and the server's
-/// protocol flags (which drive ALPN advertisement).
+/// Build a `tokio_rustls` acceptor from a `TlsConfig`'s parsed keys and the
+/// server's protocol flags (which drive ALPN advertisement).
 fn build_acceptor(
-    cfg: owned::http::TlsConfig,
+    keys: &TlsKeys,
+    allow_tls1_2: bool,
     allow_http1: bool,
     allow_http2: bool,
-) -> Result<TlsAcceptor, VmBamlError> {
+) -> Result<TlsAcceptor, VmRustFnError> {
     crate::ensure_rustls_crypto_provider();
 
-    let certs = cfg
-        ._certificate
-        .downcast::<Vec<CertificateDer<'static>>>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "invalid TLS certificate handle".to_string(),
-        })?;
-    let key = cfg
-        ._private_key
-        .downcast::<PrivateKeyDer<'static>>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "invalid TLS private key handle".to_string(),
-        })?;
-
     let tls13_only: [&'static rustls::SupportedProtocolVersion; 1] = [&rustls::version::TLS13];
-    let versions: &[&rustls::SupportedProtocolVersion] = if cfg.allow_tls1_2 {
+    let versions: &[&rustls::SupportedProtocolVersion] = if allow_tls1_2 {
         rustls::ALL_VERSIONS
     } else {
         &tls13_only
@@ -273,7 +315,7 @@ fn build_acceptor(
 
     let mut server_config = rustls::ServerConfig::builder_with_protocol_versions(versions)
         .with_no_client_auth()
-        .with_single_cert(certs.as_ref().clone(), key.clone_key())
+        .with_single_cert(keys.certificates().to_vec(), keys.private_key().clone_key())
         .map_err(|e| VmBamlError::Io {
             message: format!("invalid TLS configuration: {e}"),
         })?;
@@ -291,40 +333,70 @@ fn build_acceptor(
     Ok(TlsAcceptor::from(Arc::new(server_config)))
 }
 
-/// Backing state for `baml.http.Server._state`: the bound listener plus a flag
-/// enforcing one active `serve` at a time. The listener lives here (rather than
-/// as a `serve` local) so cancelling a serve keeps the socket bound and the port
-/// held, letting the same `Server` be served again. The port is released only
-/// when the `Server` (and any in-flight serve) is dropped.
-struct ServerState {
-    listener: TcpListener,
-    serving: AtomicBool,
+/// A serve's hold on its server's listener: taken out of the `ServerState`
+/// for as long as the serve runs, and returned when it ends — including a
+/// cancellation, which drops the serve's future — so the port stays bound and
+/// the same `Server` can be served again.
+struct ListenerLease {
+    state: Arc<ServerState>,
+    listener: Option<TcpListener>,
 }
 
-fn downcast_server_state(server: &owned::http::Server) -> Result<Arc<ServerState>, VmBamlError> {
-    server
-        ._state
-        .clone()
-        .downcast::<ServerState>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "invalid HTTP server handle".to_string(),
+impl ListenerLease {
+    /// Take `state`'s listener; an `Io` error if the server has none to give.
+    fn take(state: Arc<ServerState>) -> Result<Self, VmRustFnError> {
+        let listener = state
+            .take_listener()
+            .map_err(|unavailable| VmBamlError::Io {
+                message: match unavailable {
+                    ListenerUnavailable::Serving => "server is already serving".to_string(),
+                    ListenerUnavailable::Lost => {
+                        "server lost its listener after an earlier serve; bind a new one"
+                            .to_string()
+                    }
+                },
+            })?;
+        let listener = match TcpListener::from_std(listener) {
+            Ok(listener) => listener,
+            Err(e) => {
+                state.lose_listener();
+                return Err(VmBamlError::Io {
+                    message: format!("failed to resume the server's listener: {e}"),
+                }
+                .into());
+            }
+        };
+        Ok(Self {
+            state,
+            listener: Some(listener),
         })
+    }
+
+    fn listener(&self) -> &TcpListener {
+        self.listener
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("the lease holds its listener until it drops"))
+    }
 }
 
-/// Clears a [`ServerState`]'s "serving" flag when dropped, so cancelling a serve
-/// (which drops its future) releases the slot for a future `serve` on the same
-/// `Server`.
-struct ServingGuard(Arc<ServerState>);
-
-impl Drop for ServingGuard {
+impl Drop for ListenerLease {
     fn drop(&mut self) {
-        self.0.serving.store(false, Ordering::Release);
+        let Some(listener) = self.listener.take() else {
+            return;
+        };
+        match listener.into_std() {
+            Ok(listener) => self.state.return_listener(listener),
+            Err(e) => {
+                tracing::warn!("could not keep the server's listener after a serve: {e}");
+                self.state.lose_listener();
+            }
+        }
     }
 }
 
 /// Backs `Server.bind`: bind a TCP listener and return a `Server` carrying it.
 /// The resolved local address (with the OS-assigned port for `":0"`) is stored
-/// in `Server.addr`.
+/// by `Server.addr()`.
 pub(crate) fn bind(addr: String) -> SysOpOutput<owned::http::Server> {
     SysOpOutput::async_op(async move {
         let listener = TcpListener::bind(&addr)
@@ -335,13 +407,12 @@ pub(crate) fn bind(addr: String) -> SysOpOutput<owned::http::Server> {
         let bound = listener.local_addr().map_err(|e| VmBamlError::Io {
             message: format!("failed to read bound address for '{addr}': {e}"),
         })?;
-        let state: Arc<dyn Any + Send + Sync> = Arc::new(ServerState {
-            listener,
-            serving: AtomicBool::new(false),
-        });
+        let listener = listener.into_std().map_err(|e| VmBamlError::Io {
+            message: format!("failed to hold the listener bound to '{addr}': {e}"),
+        })?;
         Ok(owned::http::Server {
-            addr: bound.to_string(),
-            _state: state,
+            _addr: bound.to_string(),
+            _state: Arc::new(ServerState::new(listener)),
         })
     })
 }
@@ -354,9 +425,12 @@ pub(crate) fn bind(addr: String) -> SysOpOutput<owned::http::Server> {
 /// stays bound (it lives in the `Server`), so the port is retained for a restart.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn serve(
-    server: owned::http::Server,
+    state: Arc<ServerState>,
     handler: Handle,
-    tls_config: Option<owned::http::TlsConfig>,
+    websocket: Handle,
+    tls_keys: Option<Arc<TlsKeys>>,
+    allow_tls1_2: bool,
+    tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
     allow_http1: bool,
     allow_http2: bool,
     max_body_size: i64,
@@ -373,7 +447,6 @@ pub(crate) fn serve(
             .into());
         }
 
-        let state = downcast_server_state(&server)?;
         // Negative → 0 (reject any body); too-large-for-usize (32-bit) → uncapped.
         let max_body_size = usize::try_from(max_body_size.max(0)).unwrap_or(usize::MAX);
         // At least one slot; clamp to the semaphore's permit ceiling.
@@ -382,30 +455,17 @@ pub(crate) fn serve(
             .min(Semaphore::MAX_PERMITS);
         let header_read_timeout = timeout_from_nanos(&header_read_timeout_nanos);
 
-        // One active serve per `Server`. The CAS claims the slot; the guard
-        // releases it when this future ends — including a cancellation-drop — so
-        // the same `Server` can be served again afterward.
-        if state
-            .serving
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Err(VmBamlError::Io {
-                message: "server is already serving".to_string(),
-            }
-            .into());
-        }
-        let _serving_guard = ServingGuard(Arc::clone(&state));
+        // One active serve per `Server`: the lease holds the listener until
+        // this future ends — including a cancellation-drop — and then hands it
+        // back, so the same `Server` can be served again afterward.
+        let lease = ListenerLease::take(state)?;
 
         // Each TLS connection inherits its handshake timeout from the config.
-        let acceptor = match tls_config {
-            Some(cfg) => {
-                let handshake_timeout = timeout_from_nanos(&cfg._handshake_timeout_nanos);
-                Some((
-                    build_acceptor(cfg, allow_http1, allow_http2)?,
-                    handshake_timeout,
-                ))
-            }
+        let acceptor = match tls_keys {
+            Some(keys) => Some((
+                build_acceptor(&keys, allow_tls1_2, allow_http1, allow_http2)?,
+                timeout_from_nanos(&tls_handshake_timeout_nanos),
+            )),
             None => None,
         };
 
@@ -418,7 +478,7 @@ pub(crate) fn serve(
         let mut accept_backoff_ms: u64 = 0;
         loop {
             let accepted = tokio::select! {
-                result = state.listener.accept() => result,
+                result = lease.listener().accept() => result,
                 // Reap finished connections so the set doesn't grow unbounded;
                 // only polled when there is something to reap.
                 Some(_) = conns.join_next(), if !conns.is_empty() => continue,
@@ -451,11 +511,15 @@ pub(crate) fn serve(
 
             let acceptor = acceptor.clone();
             let handler = handler.clone();
+            let websocket = websocket.clone();
             let spawner = Arc::clone(&spawner);
             let cancel = cancel.clone();
             conns.spawn(async move {
-                // Held for the connection's lifetime; dropping it frees the slot.
-                let _permit = permit;
+                // Held for the connection's lifetime; dropping it frees the
+                // slot. A WebSocket upgrade takes it over (see
+                // `handle_websocket`) so a socket that outlives its HTTP
+                // connection keeps counting against `max_connections`.
+                let permit = Arc::new(std::sync::Mutex::new(Some(permit)));
                 let stream = match acceptor {
                     Some((acceptor, handshake_timeout)) => {
                         let handshake = acceptor.accept(stream);
@@ -478,11 +542,22 @@ pub(crate) fn serve(
                 let io = TokioIo::new(stream);
                 let service = service_fn(move |req: HyperRequest<Incoming>| {
                     let handler = handler.clone();
+                    let websocket = websocket.clone();
                     let spawner = Arc::clone(&spawner);
                     let cancel = cancel.child_token();
+                    let permit = Arc::clone(&permit);
                     async move {
                         Ok::<_, Infallible>(
-                            handle_request(req, handler, spawner, cancel, max_body_size).await,
+                            handle_request(
+                                req,
+                                handler,
+                                websocket,
+                                spawner,
+                                cancel,
+                                max_body_size,
+                                permit,
+                            )
+                            .await,
                         )
                     }
                 });
@@ -496,6 +571,11 @@ pub(crate) fn serve(
 /// Serve a single connection with the protocol(s) the server allows. Both
 /// allowed → negotiate automatically (ALPN for TLS, prefix sniffing for
 /// cleartext); otherwise pin to the single allowed protocol.
+///
+/// The HTTP/1 paths are bound with upgrades enabled, without which
+/// `hyper::upgrade::on` never resolves and a WebSocket handshake would answer
+/// `101` and then hang. HTTP/2 has no such mode: it carries WebSocket over
+/// extended CONNECT (RFC 8441), which this server does not implement.
 async fn serve_connection<S>(
     io: TokioIo<MaybeTlsStream>,
     service: S,
@@ -520,13 +600,13 @@ async fn serve_connection<S>(
                 .timer(TokioTimer::new())
                 .header_read_timeout(t);
         }
-        let _ = builder.serve_connection(io, service).await;
+        let _ = builder.serve_connection_with_upgrades(io, service).await;
     } else if allow_http1 {
         let mut builder = hyper::server::conn::http1::Builder::new();
         if let Some(t) = header_read_timeout {
             builder.timer(TokioTimer::new()).header_read_timeout(t);
         }
-        let _ = builder.serve_connection(io, service).await;
+        let _ = builder.serve_connection(io, service).with_upgrades().await;
     } else if allow_http2 {
         let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
             .serve_connection(io, service)
@@ -540,10 +620,16 @@ async fn serve_connection<S>(
 async fn handle_request(
     req: HyperRequest<Incoming>,
     handler: Handle,
+    websocket: Handle,
     spawner: Arc<dyn VmSpawner>,
     cancel: CancellationToken,
     max_body_size: usize,
+    conn_permit: ConnPermit,
 ) -> HyperResponse<WireBody> {
+    if let Some(key) = websocket_key(&req) {
+        return handle_websocket(req, key, websocket, spawner, cancel, conn_permit).await;
+    }
+
     let request = match to_baml_request(req, max_body_size).await {
         Ok(request) => request,
         Err(BadRequest::TooLarge) => return status_response(413, "payload too large"),
@@ -551,7 +637,11 @@ async fn handle_request(
     };
 
     match spawner
-        .spawn_with_callable(handler, vec![request.into_bex_external_value()], cancel)
+        .spawn_with_callable(
+            handler,
+            vec![request.into_bex_external_value().into()],
+            cancel,
+        )
         .await
     {
         Ok(response) => match wire_response(response).await {
@@ -572,7 +662,203 @@ async fn handle_request(
     }
 }
 
-/// Why a request couldn't be turned into a BAML `Request`.
+// ============================================================================
+// WebSocket upgrades
+// ============================================================================
+
+/// The `Sec-WebSocket-Key` of an RFC 6455 upgrade handshake, or `None` if `req`
+/// is an ordinary request.
+///
+/// Every condition is required by §4.1, and only all of them together separate
+/// an upgrade from a plain `GET` — so a request that merely looks websocket-ish
+/// falls through to the normal `handler` rather than being refused. HTTP/2
+/// carries WebSocket over extended CONNECT (RFC 8441) instead, which this
+/// server does not implement; the `HTTP_11` check is what excludes it.
+fn websocket_key(req: &HyperRequest<Incoming>) -> Option<HeaderValue> {
+    if req.method() != hyper::Method::GET || req.version() != hyper::Version::HTTP_11 {
+        return None;
+    }
+    if !header_has_token(req.headers(), &CONNECTION, "upgrade")
+        || !header_has_token(req.headers(), &UPGRADE, "websocket")
+    {
+        return None;
+    }
+    // 13 is the only version this (and every current) implementation speaks.
+    if req
+        .headers()
+        .get(SEC_WEBSOCKET_VERSION)
+        .map(HeaderValue::as_bytes)
+        != Some(b"13")
+    {
+        return None;
+    }
+    req.headers().get(SEC_WEBSOCKET_KEY).cloned()
+}
+
+/// Whether any comma-separated token of header `name` equals `token`, ignoring
+/// case. Both `Connection` and `Upgrade` are token lists (`keep-alive, Upgrade`),
+/// and either may also be split across repeated header fields.
+fn header_has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool {
+    headers.get_all(name).iter().any(|value| {
+        value.to_str().is_ok_and(|value| {
+            value
+                .split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case(token))
+        })
+    })
+}
+
+/// What a `websocket` handler decided.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One short-lived local per handshake, moved straight into the \
+              matching branch; boxing would add an allocation to the refuse \
+              path to shrink a value that is never stored."
+)]
+enum WsOutcome {
+    /// Complete the handshake and run this `WsAccept` with the socket.
+    Accept(Handle),
+    /// Refuse the upgrade and serve this `Response` instead.
+    Refuse(OpValue),
+}
+
+/// Classify a `websocket` handler's `Response | WsAccept` return.
+///
+/// The arms are told apart by the handle's trusted role: a callable crosses as
+/// a rooted `TaggedHeapHandle` of kind `Callable` — the same handle
+/// `spawn_with_callable` consumes, so the accept callback can be invoked later
+/// without re-entering the heap. Anything else is the `Response` arm and is
+/// validated by [`wire_response`], which reports a malformed one as a 500
+/// rather than guessing.
+fn websocket_outcome(value: OpValue) -> WsOutcome {
+    let OpValue::External(value) = value else {
+        return WsOutcome::Refuse(value);
+    };
+    // A union-typed return arrives wrapped in its union metadata.
+    let value = match value {
+        BexExternalValue::Union { value, .. } => *value,
+        value => value,
+    };
+    match value {
+        BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
+            kind: TaggedHeapHandleKind::Callable,
+            heap_handle,
+            ..
+        }) => WsOutcome::Accept(heap_handle),
+        value => WsOutcome::Refuse(OpValue::External(value)),
+    }
+}
+
+/// Serve a WebSocket upgrade: run the BAML `websocket` handler, then either
+/// refuse with the `Response` it returned or complete the handshake and hand
+/// the connected socket to its `WsAccept`.
+async fn handle_websocket(
+    mut req: HyperRequest<Incoming>,
+    key: HeaderValue,
+    websocket: Handle,
+    spawner: Arc<dyn VmSpawner>,
+    cancel: CancellationToken,
+    conn_permit: ConnPermit,
+) -> HyperResponse<WireBody> {
+    // A handshake carries no body (RFC 6455 §4.1), and reading one would
+    // consume the stream the upgrade needs, so the handler sees the usual
+    // `ServerRequest` shape with an empty body.
+    let request = owned::http::ServerRequest {
+        method: req.method().as_str().to_string(),
+        url: req.uri().to_string(),
+        headers: collect_headers(req.headers()),
+        body: String::new(),
+    };
+
+    // Same isolation as an ordinary request: one failed handshake never stops
+    // the server. See `handle_request` for why this logs at `debug`.
+    let Ok(outcome) = Arc::clone(&spawner)
+        .spawn_with_callable(
+            websocket,
+            vec![request.into_bex_external_value().into()],
+            cancel.clone(),
+        )
+        .await
+    else {
+        tracing::debug!("WebSocket handler failed (threw, panicked, or was cancelled)");
+        return status_response(500, "websocket handler failed");
+    };
+
+    let accept = match websocket_outcome(outcome) {
+        WsOutcome::Accept(accept) => accept,
+        WsOutcome::Refuse(response) => {
+            return match wire_response(response).await {
+                Ok(resp) => resp,
+                Err(e) => {
+                    tracing::warn!("WebSocket handler returned an invalid response: {e}");
+                    status_response(500, "websocket handler returned an invalid response")
+                }
+            };
+        }
+    };
+
+    // Registered before the response is handed back: hyper resolves this only
+    // once the 101 has been written and the connection released to us.
+    let upgraded = hyper::upgrade::on(&mut req);
+    let handler_cancel = cancel.child_token();
+    // Taken over from the HTTP connection, whose task ends at the upgrade: the
+    // socket, not the exchange that created it, is what occupies the slot.
+    let permit = conn_permit
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    tokio::spawn(async move {
+        let _permit = permit;
+        // The socket outlives the request, so it is bounded by the serve's
+        // cancellation rather than by hyper — without this a shut-down server
+        // would leave its sockets running.
+        tokio::select! {
+            () = cancel.cancelled() => {}
+            () = run_websocket(upgraded, accept, spawner, handler_cancel) => {}
+        }
+    });
+
+    HyperResponse::builder()
+        .status(101)
+        .header(CONNECTION, "Upgrade")
+        .header(UPGRADE, "websocket")
+        .header(SEC_WEBSOCKET_ACCEPT, derive_accept_key(key.as_bytes()))
+        .body(Full::new(Bytes::new()).boxed_unsync())
+        .unwrap_or_else(|_| status_response(500, "could not build the upgrade response"))
+}
+
+/// Complete the upgrade and run the BAML `WsAccept` handler with the connected
+/// socket, which it owns: the connection is hung up once it returns.
+async fn run_websocket(
+    upgraded: hyper::upgrade::OnUpgrade,
+    accept: Handle,
+    spawner: Arc<dyn VmSpawner>,
+    cancel: CancellationToken,
+) {
+    use futures::StreamExt;
+
+    // The client can still disappear between the 101 and the handover.
+    let Ok(upgraded) = upgraded.await else {
+        return;
+    };
+    let stream = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
+    let (sink, source) = stream.split();
+    let socket = crate::ws::WebSocketHandle::new(Box::new(sink), Box::new(source));
+
+    let _ = spawner
+        .spawn_with_callable(
+            accept,
+            vec![OpValue::from(Arc::clone(&socket) as owned::ws::WebSocket)],
+            cancel,
+        )
+        .await;
+
+    // The handler is done with the connection whether it returned or failed,
+    // however long the instance it was handed lives on.
+    socket.hangup().await;
+}
+
+/// Why a request couldn't be turned into a BAML `ServerRequest`.
 enum BadRequest {
     /// The body exceeded `max_body_size` → 413.
     TooLarge,
@@ -580,36 +866,17 @@ enum BadRequest {
     Malformed,
 }
 
-/// Convert a hyper request into the BAML `Request` shape, capping the buffered
+/// Convert a hyper request into the BAML `ServerRequest` shape, capping the buffered
 /// body at `max_body_size` bytes. The body is decoded lossily as UTF-8 to match
-/// `Request.body: string`.
+/// `ServerRequest.body: string`.
 async fn to_baml_request(
     req: HyperRequest<Incoming>,
     max_body_size: usize,
-) -> Result<owned::http::Request, BadRequest> {
+) -> Result<owned::http::ServerRequest, BadRequest> {
     let (parts, body) = req.into_parts();
     let method = parts.method.as_str().to_string();
     let url = parts.uri.to_string();
-    // `headers` is `map<string,string>`, but a header name may repeat. Fold
-    // repeated values with ", " (RFC 7230 §3.2.2) — except `Cookie`, which folds
-    // with "; " (RFC 6265 §5.4); HTTP/2 in particular may split it across fields.
-    // Keeping every value means multiple `X-Forwarded-For` / `Via` aren't lost.
-    let mut headers: IndexMap<String, String> = IndexMap::new();
-    for (name, value) in &parts.headers {
-        let value = String::from_utf8_lossy(value.as_bytes());
-        let sep = if name == hyper::header::COOKIE {
-            "; "
-        } else {
-            ", "
-        };
-        headers
-            .entry(name.as_str().to_string())
-            .and_modify(|existing| {
-                existing.push_str(sep);
-                existing.push_str(&value);
-            })
-            .or_insert_with(|| value.into_owned());
-    }
+    let headers = collect_headers(&parts.headers);
     // `Limited` stops reading past the cap, so an oversized (or unbounded
     // chunked) body can't force unbounded allocation: a length overflow is a
     // 413, any other read error a 400.
@@ -622,12 +889,38 @@ async fn to_baml_request(
     };
     let body = String::from_utf8_lossy(&body_bytes).into_owned();
 
-    Ok(owned::http::Request {
+    Ok(owned::http::ServerRequest {
         method,
         url,
         headers,
         body,
     })
+}
+
+/// Fold hyper's headers into the `map<string, string>` shape of `ServerRequest.headers`.
+///
+/// A header name may repeat, so repeated values are joined with ", " (RFC 7230
+/// §3.2.2) — except `Cookie`, which joins with "; " (RFC 6265 §5.4); HTTP/2 in
+/// particular may split it across fields. Keeping every value means multiple
+/// `X-Forwarded-For` / `Via` aren't lost.
+fn collect_headers(headers: &HeaderMap) -> IndexMap<String, String> {
+    let mut collected: IndexMap<String, String> = IndexMap::new();
+    for (name, value) in headers {
+        let value = String::from_utf8_lossy(value.as_bytes());
+        let sep = if name == hyper::header::COOKIE {
+            "; "
+        } else {
+            ", "
+        };
+        collected
+            .entry(name.as_str().to_string())
+            .and_modify(|existing| {
+                existing.push_str(sep);
+                existing.push_str(&value);
+            })
+            .or_insert_with(|| value.into_owned());
+    }
+    collected
 }
 
 /// Response headers a handler must not set, because hyper owns message framing
@@ -650,12 +943,16 @@ fn is_reserved_response_header(name: &HeaderName) -> bool {
     )
 }
 
-/// Turn the handler's `Response` (a `BexExternalValue`) into a hyper response.
-async fn wire_response(value: BexExternalValue) -> Result<HyperResponse<WireBody>, VmBamlError> {
-    let response =
-        owned::http::Response::from_external(value).map_err(|e| VmBamlError::DevOther {
-            message: format!("handler returned an invalid Response: {e}"),
-        })?;
+/// Turn the handler's `Response`, in the runtime's own form, into a hyper
+/// response.
+async fn wire_response(value: OpValue) -> Result<HyperResponse<WireBody>, VmRustFnError> {
+    // The handler's return type is `baml.http.Response`, so a value that does
+    // not decode as one is an engine/bridge inconsistency, not a handler error.
+    let response = owned::http::Response::from_op_value(value).map_err(|e| {
+        VmInternalError::BridgeFailure {
+            message: format!("HTTP handler return value did not decode as a Response: {e}"),
+        }
+    })?;
     // A status outside the valid HTTP range (or u16) is a handler bug; fail
     // closed with 500 rather than silently serving 200.
     let status = u16::try_from(response.status_code)
@@ -664,29 +961,33 @@ async fn wire_response(value: BexExternalValue) -> Result<HyperResponse<WireBody
         .unwrap_or(500);
 
     // A streaming response (`Response.new_streaming`) hands the body to hyper as
-    // a frame stream drained from the `write`/`end` channel; everything else
-    // is fully buffered. hyper frames a frame-stream body with chunked
-    // transfer-encoding and flushes each frame, so partial writes reach the
-    // client incrementally.
-    let body_handle = downcast_body(&response._body)?;
-    let wire_body = match &*body_handle {
-        HttpBody::Streaming(s) => {
-            let rx = s
-                .receiver
-                .lock()
-                .await
-                .take()
-                .ok_or_else(|| VmBamlError::Io {
-                    message: "streaming response body has already been served".to_string(),
-                })?;
+    // a frame stream drained chunk by chunk as the handler writes it;
+    // everything else is fully buffered. hyper frames a frame-stream body with
+    // chunked transfer-encoding and flushes each frame, so partial writes reach
+    // the client incrementally.
+    // The frame stream owns only the receiver: a client hanging up drops it,
+    // which the handler's next `write` reports, and a body dropped without
+    // `end` closes the stream.
+    let body = response._body;
+    let wire_body = match body.take_stream() {
+        StreamTake::Chunks(rx) => {
             let frames = futures::stream::unfold(rx, |mut rx| async move {
                 rx.recv()
                     .await
                     .map(|chunk| (Ok::<_, Infallible>(Frame::data(chunk)), rx))
             });
-            StreamBody::new(frames).boxed()
+            StreamBody::new(frames).boxed_unsync()
         }
-        _ => Full::new(body_handle.read_bytes().await?).boxed(),
+        StreamTake::Taken => {
+            return Err(VmBamlError::Io {
+                message: "streaming response body has already been served".to_string(),
+            }
+            .into());
+        }
+        // A fetched response proxied back out still records its body.
+        StreamTake::Whole => {
+            Full::new(Bytes::from(HttpBodyResource::bytes(body).resolve().await?)).boxed_unsync()
+        }
     };
 
     let mut builder = HyperResponse::builder().status(status);
@@ -715,8 +1016,8 @@ fn status_response(status: u16, message: &str) -> HyperResponse<WireBody> {
     HyperResponse::builder()
         .status(status)
         .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Full::new(Bytes::copy_from_slice(message.as_bytes())).boxed())
-        .unwrap_or_else(|_| HyperResponse::new(Full::new(Bytes::new()).boxed()))
+        .body(Full::new(Bytes::copy_from_slice(message.as_bytes())).boxed_unsync())
+        .unwrap_or_else(|_| HyperResponse::new(Full::new(Bytes::new()).boxed_unsync()))
 }
 
 // ============================================================================
@@ -762,8 +1063,7 @@ pub(crate) fn tls_config_new(
 
     SysOpOutput::ok(owned::http::TlsConfig {
         allow_tls1_2,
-        _certificate: Arc::new(certs) as Arc<dyn Any + Send + Sync>,
-        _private_key: Arc::new(key) as Arc<dyn Any + Send + Sync>,
+        _keys: Arc::new(TlsKeys::new(certs, key)),
         _handshake_timeout_nanos: handshake_timeout_nanos,
     })
 }
@@ -778,7 +1078,7 @@ pub(crate) fn build_response(
         status_code,
         headers,
         url: String::new(),
-        _body: Arc::new(HttpBody::Bytes(Bytes::from(body))) as Arc<dyn Any + Send + Sync>,
+        _body: Arc::new(HttpBody::Bytes(Bytes::from(body))),
     }
 }
 
@@ -796,7 +1096,7 @@ pub(crate) fn build_streaming_response(
         url: String::new(),
         _body: Arc::new(HttpBody::Streaming(StreamingBody {
             sender: tokio::sync::Mutex::new(Some(tx)),
-            receiver: tokio::sync::Mutex::new(Some(rx)),
-        })) as Arc<dyn Any + Send + Sync>,
+            receiver: std::sync::Mutex::new(Some(rx)),
+        })),
     }
 }

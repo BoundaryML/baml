@@ -203,7 +203,7 @@ impl Deployer {
                         &project_resp
                             .projects
                             .iter()
-                            .map(|p| format!("Deploy to existing project {}", &p.project_fqn))
+                            .map(|p| format!("Deploy to existing project {}", p.project_fqn))
                             .collect::<Vec<_>>(),
                     )
                     .default(0)
@@ -375,8 +375,6 @@ Next steps:
     https://dashboard.boundaryml.com/projects/{project_id}/api-keys
 
     3. Call your functions!
-
-Read the docs to learn more: https://docs.boundaryml.com/cloud
         "#
         );
 

@@ -12,11 +12,11 @@
 //! This module provides a vector wrapper that needs specific types to index
 //! into it, thus solving the problem mentioned above at compile time.
 
-use std::{cell::UnsafeCell, collections::HashMap, marker::PhantomData, sync::Arc};
+use std::{cell::UnsafeCell, marker::PhantomData, sync::Arc};
 
 use borsh::{BorshDeserialize, BorshSerialize};
 
-use crate::{HeapPtr, Object, PermitProof, RootHaver, Value};
+use crate::{Object, PermitProof, RootHaver, RootVisitor, Value};
 
 // Marker types for different pool kinds
 
@@ -35,6 +35,12 @@ pub struct ObjectKind;
 /// Generic index type that forces a subtype during compilation.
 #[derive(Clone, Copy)]
 pub struct Index<K>(pub(crate) usize, PhantomData<K>);
+
+impl<K> Default for Index<K> {
+    fn default() -> Self {
+        Self(0, PhantomData)
+    }
+}
 
 impl<K> BorshSerialize for Index<K> {
     fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
@@ -230,15 +236,6 @@ where
     }
 }
 
-impl<T, K> Pool<T, K> {
-    pub fn drain<R>(&mut self, range: R) -> std::vec::Drain<'_, T>
-    where
-        R: std::ops::RangeBounds<Index<K>>,
-    {
-        self.0.drain(Index::usize_range(range))
-    }
-}
-
 impl<T, K> std::iter::IntoIterator for Pool<T, K> {
     type Item = T;
     type IntoIter = <Vec<T> as IntoIterator>::IntoIter;
@@ -273,7 +270,7 @@ pub type ObjectPool = Pool<Object, ObjectKind>;
 ///
 /// Wraps an `Arc<UnsafeCell<Box<[Value]>>>` so every VM holds a cheap
 /// refcounted view, and so the GC can rewrite `Value::object(HeapPtr)`
-/// entries in place after an object move (via `RootHaver::forward_roots`)
+/// entries in place after an object move (via `RootHaverExt::forward_roots`)
 /// without re-broadcasting a new `Arc` to every VM.
 ///
 /// # Why this exists
@@ -292,9 +289,9 @@ pub type ObjectPool = Pool<Object, ObjectKind>;
 /// - Reads ([`Self::get`], [`Self::as_slice`]) require the caller to hold an
 ///   active heap permit. While any permit is active, GC cannot park, so
 ///   `forward_roots` cannot be running.
-/// - [`RootHaver::collect_roots`] / [`RootHaver::forward_roots`] are only
-///   called by the GC while every permit is parked — so the `&mut` view they
-///   take through the [`UnsafeCell`] cannot alias any reader.
+/// - The root walks ([`RootHaverExt`](crate::RootHaverExt)) are only run by
+///   the GC while every permit is parked — so the `&mut` view they take
+///   through the [`UnsafeCell`] cannot alias any reader.
 ///
 /// The "caller holds a permit for the slice's lifetime" obligation is
 /// **not** enforced by the type system: `SharedGlobals` is `Send + Sync +
@@ -354,31 +351,11 @@ impl SharedGlobals {
         }
     }
 
-    /// Number of globals in the pool.
-    ///
-    /// Requires a [`PermitProof`] witnessing that an active heap permit
-    /// is held — this excludes GC's `forward_roots` (the only writer
-    /// against `inner.values`) for the duration of the read.
-    pub fn len(&self, _proof: PermitProof<'_>) -> usize {
-        // SAFETY: `_proof` is the runtime witness that no `forward_roots`
-        // can run concurrently. Explicit `&*` produces a `&Box<[Value]>`
-        // so `.len()` doesn't autoref a raw pointer.
-        #[allow(unsafe_code, reason = "UnsafeCell projection gated by `_proof`")]
-        unsafe {
-            (&*self.inner.values.get()).len()
-        }
-    }
-
-    /// Whether the pool is empty.
-    ///
-    /// See [`Self::len`] for the permit-proof requirement.
-    pub fn is_empty(&self, proof: PermitProof<'_>) -> bool {
-        self.len(proof) == 0
-    }
-
     /// Read a global by index.
     ///
-    /// Requires a [`PermitProof`]; see [`Self::len`].
+    /// Requires a [`PermitProof`] witnessing that an active heap permit
+    /// is held. This excludes GC's `forward_roots` (the only writer
+    /// against `inner.values`) for the duration of the read.
     ///
     /// # Panics
     ///
@@ -418,29 +395,16 @@ impl SharedGlobals {
 }
 
 impl RootHaver for SharedGlobals {
-    fn collect_roots(&self, roots: &mut Vec<HeapPtr>) {
-        // SAFETY: GC parks every active permit before calling this, so no
-        // reader is observing the slice concurrently.
-        let slice = unsafe { &*self.inner.values.get() };
-        for value in slice {
-            if let Some(ptr) = value.as_object_ptr() {
-                roots.push(ptr);
-            }
-        }
-    }
-
-    fn forward_roots(&mut self, roots: &HashMap<HeapPtr, HeapPtr>) {
-        // SAFETY: GC parks every active permit before calling this; `&mut self`
-        // additionally proves there is no concurrent reader of the
-        // `SharedGlobals` permit-cell value on this thread.
-        let slice = unsafe { &mut *self.inner.values.get() };
-        for value in slice.iter_mut() {
-            if let Some(ptr) = value.as_object_ptr()
-                && let Some(&new) = roots.get(&ptr)
-            {
-                *value = Value::object(new);
-            }
-        }
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self { inner } = self;
+        // SAFETY: only the collector walks these roots, while its `HeapGuard`
+        // has parked every permit, so no `as_slice` borrow is live.
+        // BUG: nothing enforces that. `SharedGlobals` is `Clone` and this
+        // method is safe, so any clone's owner can walk the roots while
+        // another thread reads the slice; only the collector's holder should
+        // be able to.
+        let slice = unsafe { &mut *inner.values.get() };
+        slice.visit_roots(visitor);
     }
 }
 
@@ -469,27 +433,6 @@ pub enum VmGlobals {
 }
 
 impl VmGlobals {
-    /// Number of globals in the view.
-    ///
-    /// `proof` is consumed for the `Shared` variant (where it gates a
-    /// safe read against the `UnsafeCell`-backed `SharedGlobals`); the
-    /// `Owned` variant ignores it. Taking the proof unconditionally
-    /// keeps the API symmetric across variants and matches how
-    /// post-`$init` VM operations always have access to one.
-    pub fn len(&self, proof: PermitProof<'_>) -> usize {
-        match self {
-            Self::Owned(pool) => pool.len(),
-            Self::Shared(globals) => globals.len(proof),
-        }
-    }
-
-    /// Whether the view is empty.
-    ///
-    /// See [`Self::len`] for the `proof` parameter.
-    pub fn is_empty(&self, proof: PermitProof<'_>) -> bool {
-        self.len(proof) == 0
-    }
-
     /// Read a global by index. `Value` is `Copy` so this returns by value.
     ///
     /// # Panics
@@ -533,10 +476,32 @@ pub type StackIndex = Index<StackKind>;
 pub type GlobalIndex = Index<GlobalKind>;
 
 #[cfg(feature = "heap_debug")]
-#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ObjectIndex {
     raw: usize,
     epoch: u32,
+}
+
+// The borsh wire format must be identical with and without `heap_debug`, so
+// a serialized `Program` (e.g. pack envelope) written by one build
+// is readable by the other — e.g. `baml pack` run from a heap_debug build
+// embeds into a non-heap_debug `baml-pack-host`. `epoch` is a runtime GC-debug
+// tag: every `ObjectIndex` that reaches a serialized payload is a compile-time
+// pool index created via `from_raw` (epoch 0); live epochs exist only inside
+// the heap debugger and never cross serialization. So serialize `raw` alone,
+// exactly matching `Index<ObjectKind>`'s impl below, and rehydrate epoch 0.
+#[cfg(feature = "heap_debug")]
+impl BorshSerialize for ObjectIndex {
+    fn serialize<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
+        BorshSerialize::serialize(&self.raw, writer)
+    }
+}
+
+#[cfg(feature = "heap_debug")]
+impl BorshDeserialize for ObjectIndex {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        usize::deserialize_reader(reader).map(|raw| Self { raw, epoch: 0 })
+    }
 }
 
 #[cfg(feature = "heap_debug")]
@@ -545,20 +510,12 @@ impl ObjectIndex {
         Self { raw, epoch: 0 }
     }
 
-    pub fn from_raw_epoch(raw: usize, epoch: u32) -> Self {
-        Self { raw, epoch }
-    }
-
     pub fn into_raw(self) -> usize {
         self.raw
     }
 
     pub fn raw(self) -> usize {
         self.raw
-    }
-
-    pub fn epoch(self) -> u32 {
-        self.epoch
     }
 }
 
@@ -607,24 +564,14 @@ impl<T> std::ops::IndexMut<ObjectIndex> for Pool<T, ObjectKind> {
 pub type ObjectIndex = Index<ObjectKind>;
 
 #[cfg(not(feature = "heap_debug"))]
-impl Index<ObjectKind> {
-    pub fn from_raw_epoch(raw: usize, _epoch: u32) -> Self {
-        Self::from_raw(raw)
-    }
-
-    pub fn epoch(self) -> u32 {
-        0
-    }
-}
-
 #[cfg(test)]
 mod shared_globals_tests {
     use super::*;
-    use crate::HeapPtr;
+    use crate::{HeapPtr, RootHaverExt};
 
     fn fake_ptr(addr: usize) -> HeapPtr {
         // SAFETY: tests never deref the pointer; we only inspect it as a
-        // raw `HeapPtr` through `RootHaver::collect_roots` /
+        // raw `HeapPtr` through `RootHaverExt::collect_roots` /
         // `forward_roots`. The address need not be a valid heap slot.
         #[cfg(feature = "heap_debug")]
         unsafe {
@@ -642,7 +589,7 @@ mod shared_globals_tests {
         let p2 = fake_ptr(0x2000);
         // Float is now Object-boxed; substitute another non-object scalar (Int)
         // to keep the test's intent ("non-Object values are NOT collected as roots").
-        let globals = SharedGlobals::from_vec(vec![
+        let mut globals = SharedGlobals::from_vec(vec![
             Value::int(1),
             Value::object(p1),
             Value::int(99),
@@ -675,10 +622,13 @@ mod shared_globals_tests {
             Value::object(stable),
         ]);
 
-        let mut forwarding = HashMap::new();
+        let mut forwarding = std::collections::HashMap::new();
         forwarding.insert(old1, new1);
         forwarding.insert(old2, new2);
-        globals.forward_roots(&forwarding);
+        globals.forward_roots(&mut crate::ForwardRoots::new(
+            &forwarding,
+            &crate::NothingCollected,
+        ));
 
         // Take a fresh `as_slice()` view; the in-place rewrite must be
         // visible through the *same* `Arc<UnsafeCell<...>>` that any
@@ -705,9 +655,12 @@ mod shared_globals_tests {
         let original = SharedGlobals::from_vec(vec![Value::object(old)]);
         let mut held_by_holder = original.clone();
 
-        let mut forwarding = HashMap::new();
+        let mut forwarding = std::collections::HashMap::new();
         forwarding.insert(old, new);
-        held_by_holder.forward_roots(&forwarding);
+        held_by_holder.forward_roots(&mut crate::ForwardRoots::new(
+            &forwarding,
+            &crate::NothingCollected,
+        ));
 
         // The engine-side clone (`original`) must see the rewrite.
         // SAFETY: single-threaded test; no concurrent `forward_roots`.

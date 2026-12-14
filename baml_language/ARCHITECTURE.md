@@ -11,19 +11,17 @@
 1. [Pipeline Overview](#pipeline-overview)
 2. [The Cardinal Rule: Upstream Over Downstream](#the-cardinal-rule-upstream-over-downstream)
 3. [Layer-by-Layer Reference](#layer-by-layer-reference)
-   - [Parser (Lexer + CST)](#parser-lexer--cst)
-   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
+   - [Parser (Lexer + Syntax Tree)](#parser-lexer--syntax-tree)
+not   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
    - [HIR (High-level Intermediate Representation)](#hir-high-level-intermediate-representation)
-   - [PPIR (Post-Process IR / Stream Type Expansion)](#ppir-post-process-ir--stream-type-expansion)
    - [TIR (Typed Intermediate Representation)](#tir-typed-intermediate-representation)
    - [MIR (Mid-level Intermediate Representation)](#mir-mid-level-intermediate-representation)
    - [Emit (Bytecode Generation)](#emit-bytecode-generation)
 4. [Query-Based Architecture (Salsa)](#query-based-architecture-salsa)
 5. [Packages and Name Resolution](#packages-and-name-resolution)
 6. [Scopes](#scopes)
-7. [CST-to-AST Desugaring: Detailed Examples](#cst-to-ast-desugaring-detailed-examples)
+7. [Syntax-to-AST Desugaring: Detailed Examples](#syntax-to-ast-desugaring-detailed-examples)
    - [Companion Functions](#companion-functions)
-   - [Client Desugaring](#client-desugaring)
    - [Lambda Expression Bodies](#lambda-expression-bodies)
 8. [Global Let Bindings and Initialization Order](#global-let-bindings-and-initialization-order)
 9. [The Type System: Key Concepts](#the-type-system-key-concepts)
@@ -56,19 +54,15 @@ Source Text
  [Lexer] ──> Tokens
     |
     v
- [Parser] ──> CST (Concrete Syntax Tree)
+ [Parser] ──> Syntax tree (typed, lossless)
     |
-    |  ← transformation: CST → AST
+    |  ← transformation: syntax tree → AST
     v
   AST (Abstract Syntax Tree)
     |
     |  ← query layer (no transformation)
     v
   HIR (names, scopes)
-    |
-    |  ← expansion: synthesizes stream types, feeds back into HIR
-    v
-  PPIR (stream type expansion)
     |
     |  ← query layer (no transformation)
     v
@@ -83,7 +77,7 @@ Source Text
   Emit (bytecode for BexVM)
 ```
 
-**Critical distinction:** The stages above the AST (Parser, CST→AST lowering) are about *producing* the AST. The stages below it (HIR, PPIR, TIR) are about *answering questions* about the AST. They do not produce new syntax trees. The MIR is the second transformation — it converts human-friendly BAML into a machine-friendly control flow graph. The Emit stage is the third transformation — it compiles MIR to bytecode.
+**Critical distinction:** The stages above the AST (Parser, syntax-tree→AST lowering) are about *producing* the AST. The stages below it (HIR, TIR) are about *answering questions* about the AST. They do not produce new syntax trees. The MIR is the second transformation — it converts human-friendly BAML into a machine-friendly control flow graph. The Emit stage is the third transformation — it compiles MIR to bytecode.
 
 This is fundamentally different from the compiler1 architecture, which was a strict linear pipeline where each layer copied and enriched the previous layer's data. In compiler2, each layer is a **query on top of the AST** (at least until MIR), which gives us Salsa-powered incremental compilation for free.
 
@@ -108,26 +102,27 @@ When deciding where to implement a feature, always ask: **what is the earliest l
 
 ## Layer-by-Layer Reference
 
-### Parser (Lexer + CST)
+### Parser (Lexer + Syntax Tree)
 
-**Crate:** `baml_compiler_lexer`, `baml_compiler_parser`, `baml_compiler_syntax`
+**Crate:** `baml_syntax` (token table, lexer, node definitions, tree storage), `baml_syntax_macros` (the derives behind them), `baml_parser` (the hand-written parser and its Salsa queries)
 
 **Responsibility:** Grammar only. The parser answers the question *"is this syntactically valid BAML?"* It knows about keywords, punctuation, delimiters, and the structural grammar of the language. It makes no semantic decisions.
 
 **What lives here:**
-- Token definitions (keywords, operators, punctuation)
-- Grammar rules for all syntactic constructs
-- Error-tolerant parsing (the parser produces a tree even for malformed input)
-- The distinction between LLM function bodies, regular function bodies, and config blocks
+- The token table: one `TokenKind` enum that is both the Logos lexer and the vocabulary every other layer names tokens by
+- Node definitions: one Rust struct per construct (`FunctionDef`, `BinaryExpr`, …) and one `Any*` enum per choice point (`AnyExpr`, `AnyItem`, …); a node's fields are its children, in source order
+- Grammar rules for all syntactic constructs, including the structure of backtick templates and the distinction between LLM function bodies and expression bodies
+- Error-tolerant parsing: a required child that is absent is `Err(Missing)`, text the grammar cannot place is a `Bogus` variant of the enclosing `Any*` union, and both always come with a diagnostic
+- Late syntax checks that need no names or types (string escapes, directive placement, `test` outside a `testset`)
 
 **What does NOT live here:**
 - Any understanding of what names mean
 - Any understanding of types
 - Any semantic validation
 
-The parser produces a **CST** (Concrete Syntax Tree), which is a lossless, error-tolerant representation of the source text. It uses a green/red tree architecture (similar to rust-analyzer's `rowan`).
+The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canonical token array (trivia included, so the text is recoverable byte for byte) plus one arena per node type, indexed by `Id<T>`. Nodes hold token indices and child ids, never text; comments and whitespace are never node fields. `///` doc lines and `//baml:` directives *are* syntax, owned by the declaration they precede. In an error-free parse every token is owned by exactly one node and no `Missing`/`Bogus` exists. The formatter prints this tree directly.
 
-**Key Salsa query:** `syntax_tree(db, file) -> CST`
+**Key Salsa queries:** `typed_tree(db, file) -> Arc<FileTree>`, `typed_parse_errors(db, file) -> Arc<[ParseError]>`; `tree_index(db, file)` adds parent and token-owner links for IDE navigation.
 
 ---
 
@@ -135,24 +130,23 @@ The parser produces a **CST** (Concrete Syntax Tree), which is a lossless, error
 
 **Crate:** `baml_compiler2_ast`
 
-**Responsibility:** Desugaring. The AST takes the CST and produces a well-formed, semantically-oriented syntax tree. This is where most features live.
+**Responsibility:** Desugaring. The AST takes the syntax tree and produces a well-formed, semantically-oriented tree. This is where most features live.
 
 **What lives here:**
-- **Companion function expansion** — LLM functions are expanded into the base function plus generated companions (`render_prompt`, `build_request`, `parse`).
-- **Client desugaring** — `client<llm>` blocks are desugared into a top-level `Let` binding (the `Client` object) plus an optional `$new` companion function (the `PrimitiveClient` constructor).
-- **Lambda expression body extraction** — Lambda bodies are lifted into their own scope-addressable units for downstream analysis.
+- **Companion function expansion** — LLM functions are expanded into the base function plus generated companions (`@spec`, `@render_prompt`, `@build_request`, `@parse`, `@stream`).
+- **Lambda expression bodies** — A lambda's body is lowered into the enclosing function's arena and referenced by `ExprId`; the lambda gets its own scope, not its own arena.
 - **LLM function normalization** — There is no concept of "LLM function" downstream. LLM functions become regular functions with declarative metadata attached.
 - **Type expression lowering** — Source-level type syntax is converted to `TypeExpr` nodes.
-- **Config item lowering** — Config block syntax (used in clients, generators, etc.) is lowered to AST expressions.
+- **Config item lowering** — The parser preserves removed configuration items so lowering can report migration diagnostics.
 
 **What does NOT live here:**
 - Anything that requires knowing the *name* of something (that's HIR).
 - Anything that requires knowing the *type* of something (that's TIR).
-- Anything that requires knowing whether something is a class, enum, or alias (that might be PPIR or TIR).
+- Anything that requires knowing whether something is a class, enum, or alias (that's TIR).
 
-**Key design principle:** One CST node can produce *multiple* AST nodes. For example, a single `client<llm> MyClient { ... }` definition produces two AST items: a `Let` and a `Function`. Conversely, some CST constructs collapse or transform substantially. The AST is the **final syntactic form** of the program.
+A single LLM function can lower to the function and its generated companions. The AST is the final syntactic form of the program.
 
-**The AST is a pure structural lowering.** It uses no Salsa queries. It does not validate names or detect duplicates. It simply converts CST shapes into AST shapes.
+**The AST is a pure structural lowering.** It uses no Salsa queries. It does not validate names or detect duplicates. It simply converts syntax-tree shapes into AST shapes, matching exhaustively over the `Any*` unions so a new node kind is a compile error until it is lowered.
 
 ---
 
@@ -169,6 +163,8 @@ The parser produces a **CST** (Concrete Syntax Tree), which is a lossless, error
 - **Shadowing rules** — The HIR decides where shadowing is allowed (e.g., a match arm variable may shadow a function parameter).
 - **Lambda capture analysis** — Which variables a lambda captures is determined here. You don't need to know the type to know *what* is captured, only what names are in scope.
 - **Package and namespace aggregation** — Cross-file symbol merging happens here.
+- **Item tree + type-reference arena** — A span-free `ItemTree` (items keyed by position-independent `LocalItemId`) with a parallel `ItemTreeSourceMap`, plus a flat span-free `TypeRef` arena that replaces inline `ast::TypeExpr`. `ItemTreeBuilder` constructs both together and records the item↔scope and method→owner indices. This is the substrate the firewall queries front.
+- **The canonical item layer** — the per-item **firewall queries** (`item_data`: enumeration + `*_data` + `*_source_map`) that front the item tree. Downstream layers read items **only** through them: `file_item_tree` is `pub(crate)`, so no downstream crate can reach the raw tree (see [Salsa Early Cutoff](#salsa-early-cutoff-how-edits-stay-local)).
 
 **What does NOT live here:**
 - Node transformations. The HIR should NOT construct new AST nodes. If you find yourself doing that, the work belongs in the AST layer.
@@ -180,30 +176,7 @@ The parser produces a **CST** (Concrete Syntax Tree), which is a lossless, error
 - `file_semantic_index(db, file)` — Per-file scope tree with all bindings
 - `namespace_items(db, namespace_id)` — Items contributed to a namespace
 - `package_items(db, package_id)` — Package-level symbol table (merges all namespaces)
-
----
-
-### PPIR (Post-Process IR / Stream Type Expansion)
-
-**Crate:** `baml_compiler2_ppir`
-
-**Responsibility:** Stream type generation. This layer exists because streaming types require type-aware code generation that cannot be done in the AST layer but must happen before the TIR.
-
-**Why this must be its own layer:**
-- To decide how to expand a streaming type, you need to know whether a type expression refers to a class, an enum, a union, or a type alias. Different kinds produce different stream expansions.
-- You cannot answer those questions in the AST layer because the AST does not have name resolution.
-- You cannot defer this to the TIR because the TIR needs the stream types to already exist in order to type-check streaming code.
-- The PPIR does not perform the full type inference that the TIR does. It performs a narrow, purpose-specific form of type classification sufficient for stream expansion.
-
-**What lives here:**
-- Synthesis of `*$stream` variants for classes and type aliases
-- Stream expansion logic (`stream_expand`, `expand_partial`)
-- SAP (streaming attribute propagation) attributes
-- Canonical queries that merge original items with synthetic stream items
-
-**How it works:** The PPIR generates synthetic AST items (the stream variants) and feeds them **back into the HIR**. This means the flow is actually: HIR → PPIR → back to HIR (with expanded symbols) → TIR. The TIR then consumes the enriched HIR index that includes both original and stream-expanded items.
-
-**Key Salsa query:** `ppir_expansion_items(db, file)` — Synthetic stream items per file
+- Firewall queries (`item_data`) — enumeration (`file_classes` / `file_functions` / …), lookup (`class_data` / `function_data` / …), and spans (`class_source_map` / …)
 
 ---
 
@@ -236,7 +209,7 @@ The parser produces a **CST** (Concrete Syntax Tree), which is a lossless, error
 5. This recursively resolves until a leaf type is reached.
 
 **Key Salsa queries:**
-- `infer_scope_types(db, scope_id)` — Per-scope type inference. This is the main query. It returns types for a single scope, NOT a monolithic per-function result. This gives fine-grained incrementality: editing a lambda body only recomputes that lambda's types, not the enclosing function's.
+- `infer_scope_types(db, scope_id)` — Per-scope type inference. This is the main query. It returns types for a single scope, NOT a monolithic per-function result. Note that a lambda body is *not* independently incremental: it lives in the enclosing function's `ExprBody`, so editing it invalidates that function's body query and hence its inference.
 - `resolve_name_at(db, file, offset, name)` — On-demand name resolution with type information.
 
 ---
@@ -293,18 +266,17 @@ The compiler2 uses the [Salsa](https://salsa-rs.github.io/salsa/) incremental co
 
 ```
 salsa::Database
-  └─ baml_workspace::Db        (project root, file list)
-      └─ baml_compiler_parser::Db  (syntax_tree query)
-          └─ baml_compiler2_hir::Db  (file_semantic_index, namespace_items, package_items)
-              └─ baml_compiler2_ppir::Db  (ppir_expansion_items, canonical queries)
-                  └─ baml_compiler2_tir::Db  (infer_scope_types, resolve_name_at)
-                      └─ baml_compiler2_mir::Db
-                          └─ baml_compiler2_emit::Db
+  └─ baml_base                 (source roots: path, package, kind, files)
+      └─ baml_parser::Db            (typed_tree, typed_parse_errors)
+          └─ baml_compiler2_hir::Db  (file_semantic_index, namespace_items, package_items, item_data)
+              └─ baml_compiler2_tir::Db  (infer_scope_types, resolve_name_at)
+                  └─ baml_compiler2_mir::Db
+                      └─ baml_compiler2_emit::Db
 ```
 
 The design goal: **before the AST, produce the AST. After the AST, answer questions about the AST.** The only layers that do production (create new data structures) are:
-1. Parser → CST
-2. CST → AST (including PPIR feeding synthetic items back)
+1. Parser → syntax tree
+2. Syntax tree → AST (including companion synthesis)
 3. AST → MIR
 4. MIR → bytecode
 
@@ -361,7 +333,7 @@ Project (root)
   └─ Package
       └─ Namespace (can be nested, can span multiple files)
           └─ File
-              └─ Top-level items: Function, Class, Enum, TypeAlias, Item (client/test/etc.), Let
+              └─ Top-level items: Function, Class, Enum, TypeAlias, Item (test/etc.), Let
                   └─ Block (curly-brace blocks with let bindings)
                       └─ Lambda
                       └─ MatchArm (pattern bindings visible to arm body and guard)
@@ -385,72 +357,127 @@ Shadowing rules are scope-kind-dependent. For example, a match arm can shadow a 
 
 ---
 
-## CST-to-AST Desugaring: Detailed Examples
+## Syntax-to-AST Desugaring: Detailed Examples
 
 ### Companion Functions
 
-When the AST layer encounters an LLM function, it expands it into the original function plus up to three **companion functions**:
+When the AST layer encounters an LLM function, it expands it into the original function plus up to five **companion functions**:
 
 | Companion | Name Pattern | Parameters | Return Type | Purpose |
 |---|---|---|---|---|
-| `render_prompt` | `FuncName$render_prompt` | Same as parent | `baml.llm.PromptAst` | Renders the prompt AST |
-| `build_request` | `FuncName$build_request` | Same as parent | `baml.http.Request` | Builds the HTTP request |
-| `parse` | `FuncName$parse` | `json: string` | Same as parent | Parses the JSON response |
+| `spec` | `FuncName@spec` | Same as parent | `ai.FunctionSpec<Out>` | The bound, unrun spec |
+| `render_prompt` | `FuncName@render_prompt` | Same as parent | `ai.Prompt` | Renders the prompt |
+| `build_request` | `FuncName@build_request` | Parent's, plus its `client` override | `baml.http.Request` | Builds the provider request without sending it |
+| `parse` | `FuncName@parse` | `json: string` | Same as parent | Parses an existing reply |
+| `stream` | `FuncName@stream` | Parent's, with `client` narrowed to `ai.stream.StreamingClient?` | `ai.stream.Stream<Out>` | One-turn streaming; not generated for functions that can hold tools |
 
 **Implementation** (`baml_compiler2_ast/src/companions.rs`):
 
-Companion expanders are pure functions of type `fn(&FunctionDef) -> Option<FunctionDef>`, stored in a const array `COMPANIONS`. Each expander inspects the function's `declarative_meta` — if it's an LLM function, it produces a companion; otherwise, it returns `None`.
+Companion expanders are pure functions that return `Option<FunctionDef>`, run by `expand_companions`. Each expander inspects the function's `declarative_meta` — if it's an LLM function, it produces a companion; otherwise, it returns `None`.
 
 Companion functions are **complete, self-contained AST items**. They flow through HIR → TIR → MIR → emit with zero special-casing. Downstream layers have no idea they were generated.
 
-**Implication for duplicate name detection:** If you have two LLM functions `Foo` and `Foo` (a duplicate), each produces four AST items (itself + three companions). All eight items will trigger duplicate-name errors in the HIR. To prevent cascading duplicate errors, the HIR must be aware that companion-derived errors should not produce additional diagnostics beyond the root duplicate.
-
-### Client Desugaring
-
-A `client<llm>` block desugars into **two AST items**:
-
-1. **A top-level `Let` binding** — Creates a `Client` object (defined in `baml_std`) with:
-   - `name: string` — the client's name
-   - `client_type: ClientType` — `Primitive`, `Fallback`, or `RoundRobin`
-   - `sub_clients: Client[]` — for composite clients, references to sub-clients (as `Expr::Path` references enabling TIR name validation and topological dependency ordering)
-   - `retry: RetryPolicy?` — optional retry policy (also an `Expr::Path` reference)
-   - `counter: int` — for round-robin clients, the starting index
-
-2. **An optional `$new` companion function** (primitive clients only) — A function `ClientName$new` that constructs a `PrimitiveClient` from the provider and options. This function is called at runtime to create the actual LLM-capable client.
-
-**There is no `Client` type in the AST or compiler type system.** The `Client` and `PrimitiveClient` types are regular structs defined in the BAML standard library (`baml_std/baml/ns_llm/llm_types.baml`). The compiler synthesizes constructor expressions that instantiate these standard library types. This means client type-checking happens for free through the normal TIR — no special type-checking code is needed for clients.
-
-**How `Client` resolves to `PrimitiveClient` at runtime:**
-1. The `Client` object has a `get_constructor()` method that returns a Rust function pointer.
-2. This function pointer is looked up by the client's name at runtime and returns a closure that constructs a `PrimitiveClient`.
-3. The `PrimitiveClient` is the actual object that can render prompts, build requests, and parse responses.
-4. The `PrimitiveClient` is constructed every time an LLM function is called (no caching currently — this is a known optimization opportunity).
-
-**What about expressions in client definitions?** Because clients desugar to regular AST expressions, users can use arbitrary expressions in client option values. For example, a variable reference as the model name works automatically. The config block syntax uses colon-delimited key-value pairs which are parsed as a special form in the CST and lowered to expressions in the AST.
+**Implication for duplicate name detection:** If you have two LLM functions `Foo` and `Foo` (a duplicate), each produces six AST items (itself + five companions). All twelve items will trigger duplicate-name errors in the HIR. To prevent cascading duplicate errors, the HIR must be aware that companion-derived errors should not produce additional diagnostics beyond the root duplicate.
 
 ### Lambda Expression Bodies
 
-Lambda bodies are extracted into their own scope-addressable AST units during CST→AST lowering. This is necessary because:
-- Lambdas need their own scope for per-scope incremental inference.
-- Capture analysis (which happens in HIR) needs each lambda to be a distinct scope.
+A lambda's body is lowered into the **enclosing function's** `ExprBody`, and the
+lambda holds an `ExprId` pointing at it — the same shape as rust-analyzer's
+`Expr::Closure { body: ExprId }`. One arena per function (or top-level `let`),
+never one per lambda.
+
+Lambdas still get their own `ScopeKind::Lambda` scope, because both of the
+reasons they need one are about *scopes*, not arenas:
+- per-scope incremental inference,
+- capture analysis in HIR, which needs each lambda to be a distinct scope.
+
+Scopes and arenas are therefore orthogonal. Two consequences worth knowing:
+- An `ExprId` is unambiguous within a function but **not** within a file, so
+  file-level maps key on `ExprMetadataKey` (arena owner + id), which is rustc's
+  `HirId { owner, local_id }`.
+- Analyses that must not attribute a lambda's behaviour to its definer — effect
+  (`throws`) inference, call-graph edges — cannot scan the arena flatly, because
+  a lambda's expressions are siblings of the function's own. They walk
+  structurally via `ExprBody::reachable_excluding_lambdas`.
 
 ---
 
-## Global Let Bindings and Initialization Order
+## Global Variables and Initialization Order
 
-BAML has a special challenge: names can be referenced across files. This means global variables (like clients) have cross-file dependencies that must be resolved in a specific order.
+A top-level `const` is a **global variable**: `const NAME = value;` or
+`const NAME: Type = value;` at file scope. A top-level `let` is an error
+(`TopLevelLetIntroducer`): `let` declares a reassignable binding, which only a
+body has. It still lowers as the global it names, so its readers resolve
+instead of cascading errors. A client value can be initialized in a `const` and
+used by an LLM function’s `client:` field.
 
-### How it works
+### Semantics
 
-1. **Collection:** Every package's top-level `Let` bindings are collected.
-2. **Topological sort of packages:** Packages are sorted by their dependency graph (e.g., `baml` before `user`).
-3. **Topological sort of lets within each package:** Within each package, `Let` bindings are topologically sorted by their dependency edges (derived from `Expr::Path` references in their initializers). If a cyclic dependency is detected, the compiler emits an error.
-4. **Init function compilation:** For each package, a `$init` function is compiled that evaluates the `Let` bindings in topological order, storing each result in a global slot.
-5. **Package init order:** The VM receives a `package_init_order` list and calls each package's `$init` function in order during startup.
+- **One name, optionally annotated.** Destructuring, `_`, alias chains, and
+  `const … else` are refused at file scope (`InvalidTopLevelLet`). The
+  binding's type is its annotation, which the initializer is checked against;
+  without one it is the initializer's type, widened like any binding site
+  (`baml_compiler2_hir_ty::globals::global_value_type`).
+- **Scoping.** Globals live in the value namespace of their file's namespace,
+  alongside functions (E0011 on a duplicate). A bare name reaches
+  the file's own namespace; elsewhere it is written in full, like any item:
+  `root.ns.NAME`, or `dep.ns.NAME` from another package. Locals, parameters,
+  and lambda parameters shadow globals. A type's statics and enum variants win
+  over a global root (`float.nan` stays the static even beside a global named
+  `float`). A global named like a package is an item of its namespace, so it
+  shadows that package there, as any item does (#4543). `root` cannot name a
+  global (E0176).
+- **Immutable binding, shared contents.** `$init` writes each global once; the
+  binding cannot be reassigned (E0179), but what it holds is an ordinary heap
+  value shared by every call in the engine — `G.field = v` and `G.push(x)`
+  are visible to every later reader.
+- **Evaluated once, at startup.** Initializers run in the package's `$init`,
+  on a path that cannot suspend. io (E0163), `spawn`/`await` (E0182), and
+  `return` (E0180) are refused where the initializer is written; a throw
+  nothing catches is a warning (E0183), since it stops the program from
+  starting.
 
-This is exactly how Go handles global variable initialization: topological sort across the dependency graph, then evaluate in order.
+### Initialization order
 
-**Important:** Top-level `let` is **not** available in user-facing syntax (the lexer disallows it). It exists only in the AST layer for compiler-generated constructs like client desugaring.
+1. **Packages:** the linker orders packages by their dependency graph (`baml`
+   before `user`); `Program::init_order` lists the packages with an `$init`,
+   and the engine runs them in that order at startup.
+2. **Globals within a package:** Go's rule. A global depends on another of the
+   same package when its initializer refers to it — lexically, lambda bodies
+   included — or refers to a function (or method, or parameter default) whose
+   body does, transitively. References come from inference's resolution
+   tables (`InferenceResult::global_roots`, member resolutions), never from
+   spellings, so a shadowing local is not an edge and a qualified `root.ns.x`
+   is.
+   Independent globals run in source order (file path, then position). A
+   cycle is E0181, reported once at its first global. See
+   `baml_compiler2_hir_ty::globals`.
+3. **`$init`:** one helper per global, named
+   `$init_let.<package>.<namespace…>.<name>`, then
+   a `StoreGlobal` into its slot; after every package's `$init` the engine
+   freezes the slots into `SharedGlobals`.
+
+What the static analysis cannot see — a global read through a virtual call or
+a function value — is caught at runtime: during `$init` the VM tracks the
+global slots still pending (`BexVm::pending_globals`) and reports a read of
+one by name instead of reading the placeholder.
+
+### Across packages
+
+A package's interface exports its globals with their types
+(`PackageInterface::values`), so a consumer of a package served from its
+interface — a mounted package — reads
+`dep.NAME` as an import of the slot the defining package's `$init` filled.
+
+### Reflection
+
+`reflect.Package.globals()` lists a package's global variables by package-local name with their
+current values, read from the package's own slot table (`Package::globals`'
+`DeclPath::Let` entries). `get_global<T>` / `find_global<T>` look one up by
+name and check the value against `T` as `reflect.Class.get<T>` checks a field.
+A lookup reads a global as `LoadGlobal` does: during `$init`, one whose
+initializer has not run is `GlobalReadBeforeInit` (`BexVm::global_is_pending`),
+and `globals()` leaves it out.
 
 ---
 
@@ -465,19 +492,17 @@ When you write `let x = 42`, you don't want `x` to have type `literal 42` — yo
 - If a variable is explicitly typed as a literal type (e.g., `let x: 42 = 42`), the literal is already bound to a regular literal type and does not widen.
 - Widening also applies when collecting into containers: an array of fresh literals becomes an array of the widened type.
 
-### Unknown, Missing, and Error Types
+### `Unknown`, `Error`, and `Infer`
 
-The TIR uses three distinct "failure" types internally:
+Three `Ty` variants are easy to confuse. Only two of them are failure states:
 
 | Type | Meaning |
 |---|---|
-| `BuiltinUnknown` | A type that genuinely represents "unknown" in user code (e.g., a function parameter typed as `unknown`). |
-| `Missing` | The type checker could not determine the type — this represents a **typing hole** and is almost certainly a bug if encountered unexpectedly. |
-| `Error` | A type error was detected and recorded. |
+| `Unknown` | The **top type** — the user-denotable `unknown` keyword, `T <: unknown` for all `T`. Not a failure: a parameter typed `unknown` is well-typed. |
+| `Error` | The error-recovery sentinel: a hard type error was already reported here, so downstream checks suppress rather than cascade. Compiler-only — it has no `RuntimeTy`, and reaching runtime lowering with one is a compiler bug. |
+| `Infer` | An inference hole (written `_`) or an inference variable. Compiler-only; every one must be filled or reported before finalize. |
 
-**Known serialization issue:** The snapshot printer currently renders all three of `Missing`, `Error`, and `BuiltinUnknown` as the string `unknown`. This is a serialization bug (not a representation bug). Internally they are distinct. When debugging, if you see `unknown` in snapshot output, investigate which variant it actually is.
-
-**Debugging heuristic:** In snapshot test output, search for `unknown`. If the code has no compilation errors, every `unknown` should correspond to a genuine `BuiltinUnknown` (e.g., from a standard library function that intentionally accepts `unknown`). Any unexpected `unknown` is a bug that needs investigation.
+**Debugging heuristic:** a program with no compile errors carries no `Error`: the checked world is the only road to emit, code generation probes what it lowers in debug builds, and the runtime conversion refuses the sentinel, so an `Error` past the checker is a checker bug surfacing loudly, never a silent `unknown`. Every `unknown` in a clean program's MIR is a real top type, or a callback's implicit effect parameter, which MIR still erases to `unknown` (`runtime_ready_ty`).
 
 ---
 
@@ -495,7 +520,7 @@ By keeping three distinct AST forms, each loop variant can produce type errors t
 
 ## Span Preservation
 
-When performing CST→AST desugaring, **you must preserve span information** on every generated node. Every synthesized AST node must carry the source span of the CST construct it was derived from.
+When performing syntax-to-AST desugaring, **you must preserve span information** on every generated node. Every synthesized AST node must carry the source span of the syntax construct it was derived from. Node spans in the syntax tree cover significant tokens only, so they are already trimmed of surrounding comments and whitespace.
 
 If you fail to do this:
 - Error messages will point to the wrong location (or no location).
@@ -511,7 +536,7 @@ If you fail to do this:
 **Crate:** `baml_builtins2`
 **Source:** `baml_builtins2/baml_std/baml/`
 
-The BAML standard library is written in BAML itself (with some Rust-backed builtins marked with `$rust_type` and `$rust_io_function`). It defines core types, container types, LLM infrastructure, HTTP types, error types, math/string/net utilities, and more.
+The BAML standard library is written in BAML itself (with Rust-backed classes tagged `@@rust_type` and Rust-backed functions marked `$rust_function` or `$rust_io_function`). It defines core types, container types, LLM infrastructure, HTTP types, error types, math/string/net utilities, and more.
 
 **Key files:**
 - `core.baml` — Core types
@@ -569,9 +594,18 @@ baml_test! {
 
 ## Rules for Adding Spans to Data Structures
 
-**Do not add `TextRange` or span fields to your data structures.** There is a dedicated mechanism for associating spans with nodes. If you add `TextRange` directly to a data structure, you break Salsa incrementality for everything downstream — a change to whitespace (which changes spans but not semantics) will unnecessarily invalidate all dependent queries.
+**The load-bearing invariant: anything a memoized, `PartialEq`-compared query *returns* must be span-free.** Salsa only overwrites a memoized value when the new one is *not* `Eq` to the old, so a span inside a query result is a trap either way:
 
-Use expression IDs and the span lookup infrastructure instead. If you're unsure how to associate span information with a new construct, ask before implementing.
+- If the span is inside `PartialEq`, a whitespace edit makes the value compare unequal and **destroys early cutoff** for everything downstream.
+- If the span is *ignored* by `PartialEq` (as `ast::TypeExpr` does with its own `span`), the value compares equal, Salsa keeps the old memo, and the query **serves a stale span forever**.
+
+Concretely:
+
+- **Do not add `TextRange`/span fields to data that flows out of a tracked query.** Type references use the span-free `TypeRef` arena (ids into a per-item store), not `ast::TypeExpr`. Attributes use the span-free `item_tree::Attribute`, not `ast::RawAttribute` (whose `PartialEq` *includes* its span — a subtle transitive leak through any `TypeExpr`).
+- **Spans live in a parallel `*_source_map` query**, keyed by the same id (`LocalItemId` / `TypeRefId`), never inline with the data.
+- The one place spans may remain inline is the coarse `no_eq` index (`file_semantic_index` and its `ItemTree`): because that query is `no_eq` it is always recomputed, so its spans are always fresh — never stale. Everything *fronting* it (the firewall `*_data` queries) must be span-free.
+
+If you're unsure how to associate span information with a new construct, ask before implementing.
 
 ---
 
@@ -625,7 +659,7 @@ For `if (x != null) { ... } else { ... }`:
 
 ### TypeScript features present vs absent
 
-**Present:** fresh/regular literal types, `never` as bottom, `unknown` as top, structural typing, union types, `void`, equirecursive recursive types, control-flow narrowing, bidirectional checking.
+**Present:** fresh/regular literal types, `never` as bottom, `unknown` as top, structural typing, union types, `void` (a spelling of the unit type `null`, not a distinct type), equirecursive recursive types, control-flow narrowing, bidirectional checking.
 
 **Absent:** intersection types, conditional types (`T extends U ? A : B`), mapped types, `infer` keyword, discriminated union contextual decomposition (checking against a union doesn't pick a member to check against — it synthesizes and subtype-checks).
 
@@ -713,22 +747,27 @@ The Salsa query model has one critical optimization beyond basic memoization: **
 
 ### How it works in practice
 
-Every item is physically split into **two** tracked queries: one for semantic data (span-free), one for source maps (spans only). For example, `function_signature` returns names and `TypeExpr`s with no `TextRange`, while `function_signature_source_map` returns only spans. The type checker reads the semantic query but never the source map query.
+The item tree is produced by a single coarse query, `file_semantic_index`, marked `no_eq` — it always reports "changed", so its spans are always fresh but it provides no cutoff itself. In front of it sit fine-grained **firewall queries** (in `baml_compiler2_hir::item_data`), one family per item kind:
 
-Items are keyed by **position-independent IDs** — a hash of the item's name, not its position in the file. Adding a blank line before `function Greet(...)` doesn't change the hash of `"Greet"`, so the Salsa query key stays the same and cached results survive.
+- *Enumeration* — `file_classes(file)` / `file_functions(file)` / … return a `Vec` of interned `*Loc` handles (a `ClassLoc` carries its own file plus a position-independent `LocalItemId`).
+- *Lookup* — `class_data(ClassLoc)` / `function_data(FunctionLoc)` / … return **span-free** semantic data. Type references inside them are ids into a per-item `TypeRef` arena — a flat, span-free replacement for `ast::TypeExpr` — never `TextRange`s.
+- *Spans* — `class_source_map(ClassLoc)` / `function_source_map(FunctionLoc)` / … are separate queries holding the spans, keyed by the same `*Loc`. The type checker reads the data query; only diagnostics read the source-map query.
+
+Because the `*_data` queries are tracked and `PartialEq`-compared, a whitespace or comment edit that shifts spans but not semantics leaves them **byte-identical** → `PartialEq` returns `true` → anything depending on a `*_data` query cuts off. **This is why the data must be span-free** (see [Rules for Adding Spans](#rules-for-adding-spans-to-data-structures)): a span inside a `PartialEq`-compared result would either destroy the cutoff or, if `PartialEq` ignored it, serve a *stale* span forever.
+
+Items are keyed by **position-independent IDs** — `LocalItemId` is a hash of the item's name plus a collision index, not its position in the file. Adding a blank line before `function Greet(...)` doesn't change the hash of `"Greet"`, so the `FunctionLoc` key stays the same and cached results survive.
 
 ### Concrete trace: adding a comment to a file
 
 User adds `// comment` to `file_a.baml`. File B is untouched.
 
 1. `file_a.text` is marked changed.
-2. `file_semantic_index(file_a)` re-runs (it's marked `no_eq`, so always reports "changed").
-3. `namespace_items(user_root)` re-runs — re-collects contributions from all files. But the result is identical: same names, same definition handles. Its `PartialEq` returns `true`. **Early cutoff fires.**
-4. `package_items` — NOT re-run (its dependency didn't change).
-5. `infer_scope_types` for any scope — NOT re-run.
-6. `file_semantic_index(file_b)` — NOT re-run (its input `file_b.text` is unchanged).
+2. `file_semantic_index(file_a)` re-runs (`no_eq` — always "changed"); its spans are refreshed.
+3. Each per-item firewall query for `file_a` (`class_data`, `function_data`, …) re-runs but **early-cuts**: the semantic data is identical, so its `PartialEq` returns `true`. Its `*_source_map` twin re-runs and *does* change (new spans) — correctly, since positions moved.
+4. `namespace_items(user_root)` re-runs and early-cuts when the name set is unchanged. (Exception: a file already holding a *duplicate-name* conflict currently carries a `name_span` in the conflict record, so a cosmetic edit there loses cutoff — a known gap being closed.)
+5. `file_semantic_index(file_b)` — NOT re-run (its input `file_b.text` is unchanged), so nothing about file B recomputes.
 
-Result: a comment addition re-runs the lexer and HIR for that one file, then stops. A whitespace edit shifts spans but leaves `TypeExpr` trees identical → `function_signature` early-cuts → type inference stays cached.
+**Status / caveat.** The **item layer** is fully behind the firewall: every consumer (TIR, MIR, emit, LSP, project, CLI, tests) reads items through the `item_data` queries, and the raw door (`file_item_tree`) is `pub(crate)`. The remaining red edge is the **scope tree**: `infer_scope_types` (and the LSP scope walkers) still read the coarse `no_eq` `file_semantic_index` directly for scopes/bindings, and therefore re-run on *any* edit to their file today. Realizing end-to-end cutoff (a comment edit not re-running type inference) requires fronting the scope tree with the same kind of fine-grained queries (`scope_owner`/`function_scope` exist; the per-scope data queries do not yet). The incremental tests in `baml_tests` pin what actually holds today, and one of them (`comment_edit_does_not_reexecute_type_inference`) is deliberately `#[ignore]`d precisely because inference still reads the coarse index.
 
 ---
 
@@ -765,7 +804,7 @@ The test infrastructure generates one snapshot per pipeline phase per test proje
 | Phase | Name | What it snapshots |
 |---|---|---|
 | `01` | lexer | Token stream |
-| `02` | parser | CST + parse errors |
+| `02` | parser | Syntax tree dump + parse errors |
 | `03` | hir | Scope tree, item tree, symbol contributions |
 | `04` | tir | Typed expressions, resolved names |
 | `04_5` | mir | Control flow graphs |
@@ -797,13 +836,12 @@ Separate from snapshot tests, there are targeted incremental tests that verify S
 
 When implementing a new feature, walk through these questions in order:
 
-1. **Does it change the grammar?** → Parser (lexer/CST).
+1. **Does it change the grammar?** → Parser (token table, node definitions, grammar).
 2. **Does it introduce a new syntactic form that desugars to existing constructs?** → AST layer.
 3. **Does it need to know the name of something?** → It needs HIR, but the *implementation* might still live in the AST with the HIR providing the answer via queries.
 4. **Does it need to know the type of something?** → TIR.
-5. **Does it need to expand types before type-checking (e.g., stream types)?** → PPIR.
-6. **Does it change the control flow representation?** → MIR (with strong justification).
-7. **Does it change bytecode emission?** → Emit (very rare).
+5. **Does it change the control flow representation?** → MIR (with strong justification).
+6. **Does it change bytecode emission?** → Emit (very rare).
 
 **When in doubt:** put it in the AST layer. Most features live there. The AST is the workhorse of the compiler.
 
@@ -815,10 +853,9 @@ When implementing a new feature, walk through these questions in order:
 
 | Layer | Crate | Transforms? | Salsa Queries? | Can construct new nodes? |
 |---|---|---|---|---|
-| Parser/CST | `baml_compiler_parser` | Yes (text → CST) | `syntax_tree` | Yes |
-| AST | `baml_compiler2_ast` | Yes (CST → AST) | No (pure function) | Yes |
+| Parser | `baml_syntax`, `baml_parser` | Yes (text → syntax tree) | `typed_tree`, `typed_parse_errors` | Yes |
+| AST | `baml_compiler2_ast` | Yes (syntax tree → AST) | No (pure function) | Yes |
 | HIR | `baml_compiler2_hir` | No | `file_semantic_index`, `namespace_items`, `package_items` | No |
-| PPIR | `baml_compiler2_ppir` | Yes (synthesizes stream types, feeds back to HIR) | `ppir_expansion_items` | Yes (synthetic stream items only) |
 | TIR | `baml_compiler2_tir` | No | `infer_scope_types`, `resolve_name_at` | No |
 | MIR | `baml_compiler2_mir` | Yes (AST → CFG) | `lower_function`, `lower_let_body` | Yes |
-| Emit | `baml_compiler2_emit` | Yes (MIR → bytecode) | `generate_project_bytecode` | Yes (bytecode) |
+| Emit | `baml_compiler2_emit` | Yes (MIR → bytecode) | `emit_package` | Yes (bytecode) |

@@ -1,18 +1,31 @@
 /// Which pipeline a builtin belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinPipeline {
-    /// `$rust_function` — synchronous, runs inline in VM.
+    /// A `rust function` that runs inline in the VM.
     Vm,
-    /// `$rust_io_function` — asynchronous, dispatched via engine.
+    /// A `//rust:async` `rust function` without `//rust:gc`: asynchronous,
+    /// dispatched via the engine.
     Io,
 }
 
-/// A single extracted `$rust_function` or `$rust_io_function` builtin.
+/// A single extracted `rust function`.
 pub struct NativeBuiltin {
-    /// Dotted path: e.g. `"baml.Array.length"`, `"baml.deep_copy"`, `"baml.math.trunc"`
+    /// Dotted path: e.g. `"baml.Array.length"`, `"baml.deep_copy"`, `"baml.sys.argv"`
     pub path: String,
+    /// The declaring namespace (no package, no class): `"fs"` for
+    /// `baml.fs.File.read`, `""` for a top-level class or item.
+    /// Carried STRUCTURALLY from extraction — the `path` alone cannot be
+    /// split, because an impl-block class segment embeds the interface
+    /// target as the native key spells it — a written `root.` as the
+    /// package's fixed name — which may itself be dotted
+    /// (`baml.io.Read$for$File`).
+    pub namespace: String,
+    /// The full class segment (`Class` or `{iface}$for${Class}`) for a
+    /// method; `None` for a free item. Same structural-carry rationale as
+    /// [`Self::namespace`].
+    pub class_segment: Option<String>,
     /// Rust function name derived from path (dots → underscores, lowercased):
-    /// e.g. `"baml_array_length"`, `"baml_deep_copy"`, `"baml_math_trunc"`
+    /// e.g. `"baml_array_length"`, `"baml_deep_copy"`, `"baml_sys_argv"`
     pub fn_name: String,
     /// Non-self/receiver parameters only.
     pub params: Vec<Param>,
@@ -21,25 +34,17 @@ pub struct NativeBuiltin {
     pub generics: Vec<String>,
     /// None for free functions; Some for methods with a `self` receiver.
     pub receiver: Option<Receiver>,
-    /// How the method uses the VM parameter, determined by `//baml:vm` or `//baml:mut_vm`
-    /// directives. Mutually exclusive with `ReceiverType::MutSelf` (enforced at extraction time).
+    /// How the method uses the VM parameter: `//rust:gc` takes it mutably.
     pub vm_usage: VmUsage,
     /// When true, the trait method returns `NativeCallResult` directly instead of
-    /// `Result<T, VmRustFnError>`. Set by `//baml:may_yield` directive.
+    /// `Result<T, VmRustFnError>`. Set by `//rust:gc` with `//rust:async`.
     pub may_yield: bool,
-    /// When true, the builtin is treated as fallible (the trait method returns
-    /// `Result<T, VmRustFnError>`) even if it declares `throws never`. Set by the
-    /// `//baml:fallible` directive — for builtins that can raise a *panic*
-    /// (e.g. `AllocFailure`) rather than a catchable `throws` error.
-    pub fallible: bool,
     /// Which pipeline this builtin belongs to.
     pub pipeline: BuiltinPipeline,
-    /// The `throws` clause:
-    /// - `None` — no clause declared (a compiler error for builtins).
-    /// - `Some([])` — `throws never`: declares the builtin throws nothing.
-    /// - `Some([cats])` — error categories, e.g. `["Io", "Timeout"]`; the
-    ///   builtin is fallible.
-    pub throws: Option<Vec<String>>,
+    /// The error categories of the `throws` clause, e.g. `["Io", "Timeout"]`.
+    /// Empty for `throws never` and for an omitted clause, which on a rust
+    /// function means `throws never`.
+    pub throws: Vec<String>,
     /// Virtual path of the `.baml` source file (e.g. `"<builtin>/baml/ns_fs/fs.baml"`).
     pub source_file: String,
 }
@@ -47,10 +52,12 @@ pub struct NativeBuiltin {
 impl NativeBuiltin {
     /// Derive the `SysOp` enum variant name from the path.
     /// `"baml.fs.open"` → `"BamlFsOpen"`, `"baml.fs.File.read"` → `"BamlFsFileRead"`,
-    /// `"baml.env.get"` → `"BamlEnvGet"`, `"baml.llm.render_prompt"` → `"BamlLlmRenderPrompt"`.
+    /// `"baml.env.get"` → `"BamlEnvGet"`, `"ai.Prompt.text"` → `"AiPromptText"`.
+    /// An impl-block method path (`baml.random.Rng$for$SystemRandom.random`)
+    /// treats `$` as a word boundary → `"BamlRandomRngForSystemRandomRandom"`.
     pub fn sys_op_variant_name(&self) -> String {
         self.path
-            .split('.')
+            .split(['.', '$'])
             .flat_map(|segment| {
                 segment.split('_').map(|word| {
                     let mut chars = word.chars();
@@ -69,9 +76,7 @@ impl NativeBuiltin {
 pub enum VmUsage {
     /// No `vm` parameter.
     None,
-    /// Immutable borrow: `vm: &BexVm` (from `//baml:vm`).
-    Ref,
-    /// Mutable borrow: `vm: &mut BexVm` (from `//baml:mut_vm`).
+    /// Mutable borrow: `vm: &mut BexVm` (from `//rust:gc`).
     MutRef,
 }
 
@@ -89,15 +94,32 @@ pub struct Receiver {
     /// (e.g. `"time"`, `"media"`, `""` for a root-level class). Used to build
     /// the `view::<ns>::<Class>` path when the receiver is passed as a view.
     pub namespace: String,
-    /// Whether the class is backed by `Object::Instance` with declared fields
-    /// (i.e. it has a generated `view::` struct). True for classes like
-    /// `time.Instant` / media classes; false for dedicated-variant types
-    /// (`Array`/`Map`/`String`/`Uint8Array`), opaque classes (`Future`), and
-    /// primitives — those keep a type-erased `&Value` receiver.
+    /// Whether the class has a generated `view::` struct: it is backed by
+    /// `Object::Instance` with declared fields (`time.Instant`, the media
+    /// classes) or by `Object::RustInstance` (a `rust class`). False for
+    /// dedicated-variant types (`Array`/`Map`/`String`/`Uint8Array`), opaque
+    /// classes (`Future`), and primitives — those keep a type-erased `&Value`
+    /// receiver.
     pub instance_backed: bool,
+    /// `rust class`: the receiver is an `Object::RustInstance` of this kind.
+    pub rust_type: Option<baml_base::RustPayloadKind>,
     /// Generic type parameters of the class (e.g. `["T"]` for `Array<T>`).
     pub class_generics: Vec<String>,
     pub receiver_type: ReceiverType,
+    /// Whether the receiver may be one of the builtins the glue special-cases
+    /// by class name (the containers, `String`, the numeric companions, the
+    /// media classes). Those all live in the `baml` package, so a same-named
+    /// class of another package (`reflect.Array`, `reflect.Map`) is not one.
+    pub builtin: bool,
+}
+
+impl Receiver {
+    /// The class name builtin-receiver handling matches on: the class name
+    /// when the receiver may be a builtin ([`Self::builtin`]), else `""`,
+    /// which no builtin is called.
+    pub fn builtin_name(&self) -> &str {
+        if self.builtin { &self.class_name } else { "" }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -106,18 +128,12 @@ pub enum ReceiverType {
     /// The receiver is set for dispatch routing but the generated trait method and
     /// glue should not include a receiver parameter.
     Static,
-    /// Instance method: has `&self` parameter.
+    /// Instance method: has a `self` parameter.
     RefSelf,
-    /// Instance method with `//baml:mut_self` annotation.
-    /// Rust binding gets `&mut self` parameter.
-    MutSelf,
 }
 impl ReceiverType {
     pub fn is_static(&self) -> bool {
         matches!(self, Self::Static)
-    }
-    pub fn is_mut(&self) -> bool {
-        matches!(self, Self::MutSelf)
     }
 }
 
@@ -131,18 +147,39 @@ pub enum BamlType {
     Bool,
     Null,
     List(Box<BamlType>),
+    Tuple(Vec<BamlType>),
     Map(Box<BamlType>, Box<BamlType>),
     Optional(Box<BamlType>),
     /// A generic type parameter like `T`, `K`, `V`.
     Generic(String),
     /// `Uint8Array` (binary data) type.
     Uint8Array,
-    /// A named media class: `"Pdf"`, `"Audio"`, `"Image"`, `"Video"`.
-    Media(String),
     /// Some other named type (class reference, path type).
     Named(String),
-    /// A `$rust_type` field — opaque Rust-managed state.
-    RustType,
+    /// A stdlib enum, resolved from the path naming it.
+    Enum(NativeEnum),
+    /// A union that is not `T?` (`"start" | "end"`, `string | ScanOptions`,
+    /// `string | null | Default`), its members in declaration order. Wherever
+    /// no typed enum stands for it, it is erased.
+    Union(Vec<BamlType>),
+    /// A string literal member of a [`Self::Union`].
+    StringLiteral(String),
+}
+
+/// A stdlib enum a builtin's signature names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeEnum {
+    /// Its dotted path: `ai.internal.OutputFormatDefault`.
+    pub path: String,
+    /// Its variants, in declaration order.
+    pub variants: Vec<String>,
+}
+
+impl NativeEnum {
+    /// Its bare name: `OutputFormatDefault`.
+    pub fn name(&self) -> &str {
+        self.path.rsplit('.').next().unwrap_or(&self.path)
+    }
 }
 
 /// A single field of a builtin class.
@@ -165,8 +202,64 @@ pub struct NativeClassDef {
     pub namespace_prefix: String,
     /// Generic type parameters (e.g. `["T"]` for `Array<T>`).
     pub generic_params: Vec<String>,
-    /// Fields in declaration order.
-    pub fields: Vec<NativeClassField>,
+    pub body: NativeClassBody,
     /// Virtual path of the `.baml` source file (e.g. `"<builtin>/baml/ns_fs/fs.baml"`).
     pub source_file: String,
+}
+
+/// What a builtin class holds: fields, or Rust-owned state in their place.
+#[derive(Debug, Clone)]
+pub enum NativeClassBody {
+    /// Fields in declaration order.
+    Fields(Vec<NativeClassField>),
+    /// `rust class`: an `Object::RustInstance` whose payload is of this kind.
+    RustType(baml_base::RustPayloadKind),
+}
+
+impl NativeClassDef {
+    /// The fields, of which a `rust class` has none.
+    pub fn fields(&self) -> &[NativeClassField] {
+        match &self.body {
+            NativeClassBody::Fields(fields) => fields,
+            NativeClassBody::RustType(_) => &[],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The variant scheme treats `.` and `$` alike as word boundaries, so an
+    /// impl-block path camel-cases through its `$for$` segment — the enum
+    /// arms the generated dispatch tables and hand-written glue key on.
+    #[test]
+    fn sys_op_variant_name_splits_on_dots_and_dollars() {
+        let variant = |path: &str| {
+            super::NativeBuiltin {
+                path: path.to_string(),
+                namespace: String::new(),
+                class_segment: None,
+                fn_name: String::new(),
+                params: Vec::new(),
+                return_type: super::BamlType::Null,
+                generics: Vec::new(),
+                receiver: None,
+                vm_usage: super::VmUsage::None,
+                may_yield: false,
+                pipeline: super::BuiltinPipeline::Vm,
+                throws: Vec::new(),
+                source_file: String::new(),
+            }
+            .sys_op_variant_name()
+        };
+        assert_eq!(variant("baml.fs.open"), "BamlFsOpen");
+        assert_eq!(variant("baml.env.get"), "BamlEnvGet");
+        assert_eq!(
+            variant("baml.random.Rng$for$SystemRandom.random"),
+            "BamlRandomRngForSystemRandomRandom"
+        );
+        assert_eq!(
+            variant("baml.fs.baml.io.Read$for$File.read"),
+            "BamlFsBamlIoReadForFileRead"
+        );
+    }
 }

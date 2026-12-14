@@ -49,18 +49,16 @@ jobs:
             rust-target: aarch64-unknown-linux-musl
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup Tools
         uses: ./.github/actions/setup-tools
 
       - name: Setup Node.js
-        uses: ./.github/actions/setup-node
-        with:
-          node-action-version: 'v6'
+        uses: ./.github/actions/engine-setup-node
 
       - name: Setup Rust
-        uses: ./.github/actions/setup-rust
+        uses: ./.github/actions/engine-setup-rust
         with:
           enable-wasm: true
 
@@ -209,7 +207,7 @@ jobs:
           OUTPUT_FILENAME="baml-${{ matrix.code-target }}.vsix"
           echo "Packaging for target: ${{ matrix.code-target }}"
           # Run vsce from the directory containing the extension's package.json
-          npx @vscode/vsce package $PRE_RELEASE_FLAG --target ${{ matrix.code-target }} -o $OUTPUT_FILENAME --no-dependencies
+          npx --no @vscode/vsce package $PRE_RELEASE_FLAG --target ${{ matrix.code-target }} -o $OUTPUT_FILENAME --no-dependencies
           echo "vsix_path=$OUTPUT_FILENAME" >> $GITHUB_OUTPUT
         working-directory: typescript/apps/vscode-ext
 

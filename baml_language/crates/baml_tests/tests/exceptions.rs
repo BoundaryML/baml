@@ -1,14 +1,8 @@
 //! Exception handling tests: catch/throw/panic semantics.
 //!
-//! Progression from simple to complex, covering all catch arm pattern types:
-//!   - Literal value patterns: "string" =>, 42 =>
-//!   - Typed bindings: string =>, MyClass =>
-//!   - Bare type sugar: baml.panics.DivisionByZero =>
-//!   - Wildcard: _ =>
-//!   - User-defined error classes
-//!   - Multi-arm dispatch with mixed pattern types
-//!   - Panics vs user throws
-//!   - Nested, rethrow, sequential
+//! Tests here require Rust-side infrastructure: bytecode patching, insta snapshots of
+//! traceback text, and assertions on host-boundary `EngineError` /
+//! `BexExternalValue` shapes for throws/panics that escape to the host.
 
 use std::sync::Arc;
 
@@ -53,14 +47,13 @@ async fn catch_stale_field_slot_invalid_field_access() {
         .position(|object| {
             matches!(
                 object,
-                Object::Class(class) if class.name.display_name().as_str() == "Short"
+                Object::Class(class) if class.path.name.as_str() == "Short"
             )
         })
         .expect("Short class should exist");
 
-    let oob_idx = program
-        .function_index("user.oob")
-        .expect("user.oob should exist");
+    let oob_idx =
+        baml_tests::engine::function_index(&program, "user.oob").expect("user.oob should exist");
     let Object::Function(func) = program
         .objects
         .get_mut(oob_idx)
@@ -69,15 +62,18 @@ async fn catch_stale_field_slot_invalid_field_access() {
         panic!("user.oob should be a function");
     };
 
-    func.bytecode.instructions = vec![
-        Instruction::AllocInstance {
-            class_obj: ObjectIndex::from_raw(class_idx),
-            ntypeargs: 0,
-        },
-        Instruction::LoadField(1),
-        Instruction::Return,
-    ];
-    func.bytecode.compact = None;
+    // Replacing the instruction stream also invalidates its PC-indexed metadata.
+    func.bytecode = bex_vm_types::Bytecode {
+        instructions: vec![
+            Instruction::AllocInstance {
+                class_obj: ObjectIndex::from_raw(class_idx),
+                ntypeargs: 0,
+            },
+            Instruction::LoadField(1),
+            Instruction::Return,
+        ],
+        ..Default::default()
+    };
 
     let engine = Arc::new(
         BexEngine::new(program, Arc::new(sys_ops::SysOps::native()), Vec::new()).expect("engine"),
@@ -124,7 +120,7 @@ function main() -> int {
       File "test.baml", line 12, in user.main
       File "test.baml", line 8, in user.outer
       File "test.baml", line 3, in user.inner
-    uncaught throw: String("from_closure")
+    uncaught throw: "from_closure"
     "#);
 }
 
@@ -152,103 +148,38 @@ function main() -> int {
       File "test.baml", line 11, in user.main
       File "test.baml", line 7, in user.caller
       File "test.baml", line 3, in user.divider
-    uncaught throw: Instance { class_name: "baml.panics.DivisionByZero", type_args: [], fields: {"dividend": Int(42)} }
+    uncaught throw: baml.panics.DivisionByZero {dividend: 42}
     "#);
+}
+
+/// B-623 regression: an uncaught `throw` of an error instance must surface the
+/// value's readable rendering, not the Rust `Debug` shape (`Instance { class_name,
+/// type_args, fields }`, `QualifiedTypeName`).
+#[tokio::test]
+async fn uncaught_throw_renders_readable_error_not_debug() {
+    let output = baml_test!(
+        r#"
+function main() -> void {
+  throw baml.errors.Io { message: "boom" }
+}
+"#
+    );
+
+    let err = output.result.unwrap_err();
+    let rendered = err.to_string();
+    assert!(
+        rendered.contains(r#"uncaught throw: baml.errors.Io {message: "boom"}"#),
+        "expected readable render, got: {rendered}"
+    );
+    // Must not leak Rust `Debug` internals.
+    for leak in ["Instance {", "QualifiedTypeName", "String(\"boom\")"] {
+        assert!(!rendered.contains(leak), "leaked `{leak}` in: {rendered}");
+    }
 }
 
 // ============================================================================
 // §N+1 — catch (e, stack_trace) binding
 // ============================================================================
-
-#[tokio::test]
-async fn catch_with_stack_trace_binding() {
-    let output = baml_test!(
-        r#"
-function inner() -> string {
-  throw "boom"
-}
-
-function main() -> string {
-  inner() catch (e, st) {
-    _ => { st.to_string() }
-  }
-}
-"#
-    );
-
-    let BexExternalValue::String(st) = output.result.unwrap() else {
-        panic!("expected String variant");
-    };
-    insta::assert_snapshot!(st, @r#"
-    Traceback (most recent call last):
-      File "test.baml", line 7, in user.main
-      File "test.baml", line 3, in user.inner
-    boom
-    "#);
-}
-
-#[tokio::test]
-async fn catch_stack_trace_on_panic() {
-    let output = baml_test!(
-        r#"
-function divider() -> int {
-  42 / 0
-}
-
-function main() -> int | string {
-  divider() catch (e, st) {
-    baml.panics.DivisionByZero => { st.to_string() }
-  }
-}
-"#
-    );
-
-    let result = output.result.unwrap();
-    let st = match result {
-        BexExternalValue::String(s) => s,
-        BexExternalValue::Union { value, .. } => match *value {
-            BexExternalValue::String(s) => s,
-            other => panic!("expected String inside Union, got: {other:?}"),
-        },
-        other => panic!("expected String or Union, got: {other:?}"),
-    };
-    insta::assert_snapshot!(st, @r#"
-    Traceback (most recent call last):
-      File "test.baml", line 7, in user.main
-      File "test.baml", line 3, in user.divider
-    baml.panics.DivisionByZero
-    "#);
-}
-
-// ============================================================================
-// §N+2 — Regression: nested catch routing for cross-frame throws
-// ============================================================================
-
-/// Regression: a throw propagating out of a CALLED function must be caught by
-/// the INNERMOST enclosing `catch`, not the outermost.
-///
-/// Inline `throw`s are lowered as a direct jump to the handler, but a throw
-/// that escapes a callee — or a runtime panic — reaches the caller's exception
-/// table. The VM now selects the innermost covering entry (largest `start_pc`)
-/// rather than the first; previously it picked the outermost and mis-routed.
-///
-/// Here `boom()` throws inside `boom`; the inner `catch (e) { _ => 1 }` handles
-/// it (→ 1). (Paired fix: a same-frame rethrow now syncs the dispatch `pc` to
-/// the handler so the enclosing block aborts instead of falling through — see
-/// the `baml_src/ns_exceptions` wildcard panic-rethrow tests.)
-#[tokio::test]
-async fn nested_catch_inner_catches_callee_throw() {
-    let output = baml_test!(
-        r#"
-function boom() -> void { throw "x" }
-
-function main() -> int {
-  ({ boom(); 0 } catch (e) { _ => 1 }) catch (e2) { _ => 2 }
-}
-"#
-    );
-    assert_eq!(output.result.unwrap(), BexExternalValue::Int(1));
-}
 
 // ============================================================================
 // §N+3 — Regression (B-613): a panic escaping to the host must bypass the
@@ -271,9 +202,9 @@ fn assert_clean_panic(output: &baml_tests::engine::TestOutput, expected_class: &
 /// The canonical B-613 repro: a `StackOverflow` panic unwinds out of a function
 /// whose `throws` clause is a 2+-member union. Before the fix the engine
 /// re-typed the escaping panic against the declared union (via
-/// `find_matching_member`, which never matches a `baml.panics.*` value) and
-/// leaked an internal `EngineError::TypeMismatch` naming `QualifiedTypeName` /
-/// `TyAttr`. It must instead surface the clean `baml.panics.StackOverflow`.
+/// `find_matching_member`, which never matches a panic value) and
+/// leaked an internal `EngineError::TypeMismatch` naming `QualifiedTypeName`.
+/// It must instead surface the clean `baml.panics.StackOverflow`.
 #[tokio::test]
 async fn union_throws_panic_escapes_as_clean_panic() {
     let output = baml_test!(
@@ -356,7 +287,7 @@ function main() -> int {
 /// Guard against over-bypassing: a *genuine* in-contract error (a real
 /// `baml.errors.ParseError` thrown and left uncaught) escaping a 2-member union
 /// `throws` must still get its proper union-metadata wrapping — the panic
-/// bypass only fires for `baml.panics.*` values, not for declared throws.
+/// bypass only fires for panic values (`Class.is_panic`), not for declared throws.
 #[tokio::test]
 async fn genuine_in_contract_throw_still_wrapped_through_union() {
     let output = baml_test!(

@@ -23,6 +23,7 @@ where
     ObjectToPrimitive(Cow<'v, crate::jsonish::Value<'s>>),
     ObjectToMap(Cow<'v, crate::jsonish::Value<'s>>),
     ExtraKey(Cow<'s, str>, Cow<'v, crate::jsonish::Value<'s>>),
+    TupleExtraItem(usize, Cow<'v, crate::jsonish::Value<'s>>),
     StrippedNonAlphaNumeric(Cow<'s, str>),
     SubstringMatch(Cow<'s, str>),
     SingleToArray,
@@ -54,19 +55,17 @@ where
     /// `[(value, count)]`
     StrMatchOneFromMany(Vec<(Cow<'t, str>, usize)>),
 
-    /// When a field is missing (in complete objects) or not yet started (in incomplete objects)
-    /// and has been filled with a default value.
-    ///
-    /// The value used is either [`crate::sap_model::AnnotatedField::class_in_progress_field_missing`]
-    /// or [`crate::sap_model::AnnotatedField::class_completed_field_missing`].
+    /// A complete object omitted a required-but-defaultable field (an array or map) and it was
+    /// filled with [`crate::sap_model::TypeRefDb::missing_default`].
     DefaultFromNoValue,
-    /// When a value is incomplete and the [`crate::sap_model::TypeAnnotations::in_progress`] is set.
-    /// The type of `in_progress` should match the expected type.
+    /// A field's value is incomplete and has no partial parse (its type has none, or the field
+    /// is `@stream.done`), so it holds [`crate::sap_model::TypeRefDb::field_default`] instead.
     ///
     /// Includes the partial value that was present in the input.
-    /// Implies [`Flag::Incomplete`].
     DefaultFromInProgress(Cow<'v, crate::jsonish::Value<'s>>),
+    /// A value that is not `null` was accepted as `null`.
     DefaultButHadValue(Cow<'v, crate::jsonish::Value<'s>>),
+    /// A complete object omitted a nullable field and it was filled with `null`.
     OptionalDefaultFromNoValue,
 
     /// `int` value was converted from a parsed string value
@@ -105,6 +104,8 @@ where
 
     /// Completion state for the top-level node of the value is Incomplete.
     Incomplete,
+    /// An incomplete object has not reached this field yet; it holds
+    /// [`crate::sap_model::TypeRefDb::field_default`].
     Pending,
 }
 
@@ -115,63 +116,6 @@ where
     's: 'v,
 {
     pub flags: Vec<Flag<'s, 'v, 't, N>>,
-}
-
-impl<N: TypeIdent> DeserializerConditions<'_, '_, '_, N> {
-    pub fn explanation(&self) -> Vec<ParsingError> {
-        self.flags
-            .iter()
-            .filter_map(|c| match c {
-                Flag::ObjectFromMarkdown(_) => None,
-                Flag::ObjectFromFixedJson(_) => None,
-                Flag::ArrayItemParseError(_idx, e) => {
-                    // TODO: should idx be recorded?
-                    Some(e.clone())
-                }
-                Flag::ObjectToString(_) => None,
-                Flag::ObjectToPrimitive(_) => None,
-                Flag::ObjectToMap(_) => None,
-                Flag::ExtraKey(_, _) => None,
-                Flag::StrippedNonAlphaNumeric(_) => None,
-                Flag::SubstringMatch(_) => None,
-                Flag::SingleToArray => None,
-                Flag::MapKeyParseError(_idx, e) => {
-                    // Some(format!("Error parsing key {} in map: {}", idx, e))
-                    Some(e.clone())
-                }
-                Flag::MapValueParseError(_key, e) => {
-                    // Some(format!( "Error parsing value for key '{}' in map: {}", key, e))
-                    Some(e.clone())
-                }
-                Flag::OptionalFieldError(_key, e) => {
-                    // Some(format!( "Error parsing value for key '{}' in map: {}", key, e))
-                    Some(e.clone())
-                }
-                Flag::JsonToString(_) => None,
-                Flag::ImpliedKey(_) => None,
-                Flag::InferedObject(_) => None,
-                Flag::FirstMatch(_idx, _) => None,
-                Flag::StrMatchOneFromMany(_matches) => None,
-                Flag::DefaultFromNoValue => None,
-                Flag::DefaultFromInProgress(_) => None,
-                Flag::DefaultButHadValue(_) => None,
-                Flag::OptionalDefaultFromNoValue => None,
-                Flag::StringToInt(_) => None,
-                Flag::StringToBigint(_) => None,
-                Flag::StringToBool(_) => None,
-                Flag::StringToNull(_) => None,
-                Flag::StringToChar(_) => None,
-                Flag::StringToFloat(_) => None,
-                Flag::FloatToInt(_) => None,
-                Flag::FloatToBigint(_) => None,
-                Flag::NoFields(_) => None,
-                Flag::UnionMatch(_idx, _) => None,
-                Flag::DefaultButHadUnparseableValue(e) => Some(e.clone()),
-                Flag::Incomplete => None,
-                Flag::Pending => None,
-            })
-            .collect::<Vec<_>>()
-    }
 }
 
 impl<N: TypeIdent> std::fmt::Debug for DeserializerConditions<'_, '_, '_, N> {
@@ -208,7 +152,7 @@ impl<N: TypeIdent> std::fmt::Display for Flag<'_, '_, '_, N> {
                 write!(f, "Default value")?;
             }
             Flag::DefaultFromInProgress(value) => {
-                write!(f, "Default value from in_progress: {}", value.r#type())?;
+                write!(f, "Default value for incomplete: {}", value.r#type())?;
             }
             Flag::ObjectFromFixedJson(fixes) => {
                 write!(f, "JSON (Fixed {} mistakes)", fixes.len())?;
@@ -237,6 +181,12 @@ impl<N: TypeIdent> std::fmt::Display for Flag<'_, '_, '_, N> {
             }
             Flag::SingleToArray => {
                 write!(f, "Converted a single value to an array")?;
+            }
+            Flag::TupleExtraItem(idx, value) => {
+                write!(f, "Extra tuple item: {idx}")?;
+                writeln!(f, "----RAW----")?;
+                writeln!(f, "{value:#?}")?;
+                writeln!(f, "-----------")?;
             }
             Flag::ExtraKey(key, value) => {
                 write!(f, "Extra key: {key}")?;

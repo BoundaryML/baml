@@ -14,10 +14,18 @@
 //! state and become no-ops.
 
 use bex_heap::TlabHolder;
-use bex_vm_types::types::{FutureRead, Object, Value};
+use bex_vm_types::{
+    ObjectType, RootHaver, RootVisitor,
+    types::{FutureId, FutureRead, FutureType, Object, Value},
+};
 
-use super::{BamlClassFutureFuture, BamlNamespaceFuture, PackageBamlImpl};
-use crate::BexVm;
+use super::{
+    BamlClassFutureFuture, BamlNamespaceFuture, Continuation, NativeCallResult, PackageBamlImpl,
+};
+use crate::{
+    BexVm, VmExecState,
+    errors::{VmInternalError, VmRustFnError},
+};
 
 /// Reach into the receiver to get `&Future`. Returns `None` if the value
 /// isn't actually an `Object::Future` (defensive — the compiler enforces
@@ -34,78 +42,109 @@ fn as_future(value: &Value) -> Option<&bex_vm_types::Future> {
     }
 }
 
+#[allow(clippy::used_underscore_items)]
 impl BamlClassFutureFuture for PackageBamlImpl {
     fn cancel(future: &Value) -> bool {
         let Some(fut) = as_future(future) else {
             return false;
         };
-        // CAS Pending → Cancelled inside settle_cancelled; also fires the
-        // cancel token (so the producer's next await checkpoint observes
-        // it) and the SetOnce (so any current awaiter resumes).
-        fut.settle_cancelled()
+        fut.request_cancel()
     }
 
-    fn is_settled(future: &Value) -> bool {
-        let Some(fut) = as_future(future) else {
-            return false;
-        };
-        !matches!(fut.read(), FutureRead::Pending(_))
+    #[allow(clippy::cast_possible_wrap)]
+    fn _id(future: &Value) -> i64 {
+        as_future(future).map_or(-1, |fut| fut.id().as_usize() as i64)
     }
 
-    fn is_cancelled(future: &Value) -> bool {
+    fn state(vm: &mut BexVm, future: &Value) -> Result<Value, VmRustFnError> {
         let Some(fut) = as_future(future) else {
-            return false;
-        };
-        matches!(fut.read(), FutureRead::Cancelled)
-    }
-
-    fn is_result(future: &Value) -> bool {
-        let Some(fut) = as_future(future) else {
-            return false;
-        };
-        matches!(fut.read(), FutureRead::Ready(_))
-    }
-
-    fn is_error(future: &Value) -> bool {
-        let Some(fut) = as_future(future) else {
-            return false;
-        };
-        // Surface `InternalError` as `is_error()` too — both are "future
-        // failed" from the user's point of view; the user-facing enum
-        // `FutureState` has no separate `InternalError` variant.
-        matches!(
-            fut.read(),
-            FutureRead::Error(_) | FutureRead::InternalError(_) | FutureRead::ErrorPending(_)
-        )
-    }
-
-    fn state(vm: &mut BexVm, future: &Value) -> Value {
-        let Some(fut) = as_future(future) else {
-            return Value::NULL;
+            return Ok(Value::NULL);
         };
         let variant_name = match fut.read() {
             FutureRead::Pending(_) => "Pending",
             FutureRead::Ready(_) => "Ready",
             // Surface InternalError as Error — see is_error.
-            FutureRead::Error(_) | FutureRead::InternalError(_) | FutureRead::ErrorPending(_) => {
-                "Error"
-            }
+            FutureRead::Error(_) | FutureRead::InternalError(_) => "Error",
             FutureRead::Cancelled => "Cancelled",
         };
-        let Some(enm_ptr) = vm.lookup_type_by_fqn("baml.future.FutureState") else {
-            return Value::NULL;
-        };
-        // SAFETY: enm_ptr came from resolved_class_names which holds
-        // compile-time-registered HeapPtrs valid for the program's lifetime.
+        // `baml.future.State` and its variants are the stdlib's own; a miss is
+        // the stdlib and the runtime out of step, not a null state.
+        let enm_ptr = vm.lang_object(crate::lang_items::BAML_FUTURE_STATE);
+        // SAFETY: `enm_ptr` is a compile-time declaration pointer, valid for
+        // the program's lifetime.
         let idx = match unsafe { enm_ptr.get() } {
             Object::Enum(e) => e.variants.iter().position(|v| v.name == variant_name),
             _ => None,
         };
-        match idx {
-            Some(i) => Value::object(vm.alloc_variant(enm_ptr, i)),
-            None => Value::NULL,
-        }
+        let idx = idx.unwrap_or_else(|| {
+            unreachable!("`baml.future.State` declares the variant `{variant_name}`")
+        });
+        Ok(Value::object(vm.alloc_variant(enm_ptr, idx)))
     }
 }
 
-impl BamlNamespaceFuture for PackageBamlImpl {}
+struct AwaitAnyContinuation {
+    futures: Vec<Value>,
+}
+
+impl RootHaver for AwaitAnyContinuation {
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        self.futures.visit_roots(visitor);
+    }
+}
+
+impl Continuation for AwaitAnyContinuation {
+    fn call(self: Box<Self>, vm: &mut BexVm, _value: Value) -> NativeCallResult {
+        poll_await_any(vm, self.futures)
+    }
+}
+
+/// Scan `futures` in order for the first settled future, parking via
+/// `VmExecState::Checkpoint` / `VmExecState::AwaitAny` when appropriate.
+fn poll_await_any(vm: &mut BexVm, futures: Vec<Value>) -> NativeCallResult {
+    let checkpoint_passed = vm.take_checkpoint_passed();
+    let mut pending_ids: Vec<FutureId> = Vec::new();
+    let mut winner: Option<usize> = None;
+
+    for (i, elem) in futures.iter().enumerate() {
+        let fut_ptr = match vm.as_object_ptr(*elem, FutureType::Any.into()) {
+            Ok(p) => p,
+            Err(e) => return NativeCallResult::from(e),
+        };
+        let Object::Future(fut) = vm.get_object(fut_ptr) else {
+            return NativeCallResult::from(VmInternalError::TypeError {
+                expected: FutureType::Any.into(),
+                got: ObjectType::of(vm.get_object(fut_ptr)).into(),
+            });
+        };
+        match fut.read() {
+            FutureRead::Pending(id) => pending_ids.push(id),
+            // Ready / Error / Cancelled / InternalError all count as settled.
+            _ => {
+                winner = Some(i);
+                break;
+            }
+        }
+    }
+
+    match winner {
+        // A settled input ends the wait, not the suspension point: let the
+        // engine deliver the thread's own cancellation first.
+        Some(_) if !checkpoint_passed => NativeCallResult::Park {
+            state: VmExecState::Checkpoint,
+            continuation: Box::new(AwaitAnyContinuation { futures }),
+        },
+        #[allow(clippy::cast_possible_wrap)]
+        Some(i) => NativeCallResult::Done(Value::int(i as i64)),
+        None => NativeCallResult::Park {
+            state: VmExecState::AwaitAny(pending_ids),
+            continuation: Box::new(AwaitAnyContinuation { futures }),
+        },
+    }
+}
+
+impl BamlNamespaceFuture for PackageBamlImpl {
+    fn __await_any(vm: &mut BexVm, futures: &[Value]) -> NativeCallResult {
+        poll_await_any(vm, futures.to_vec())
+    }
+}

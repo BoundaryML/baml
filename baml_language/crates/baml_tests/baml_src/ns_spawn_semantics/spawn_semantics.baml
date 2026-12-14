@@ -7,7 +7,9 @@
 // A test block can only assert a deterministic value, not scheduling/timing.
 // It remains in the Rust file.
 
-function compute() -> int { 42 }
+function compute() -> int {
+    42
+}
 
 function multiple_awaits_on_same_future_return_cached_value_fn() -> int {
     let f = spawn { compute() };
@@ -18,10 +20,12 @@ function multiple_awaits_on_same_future_return_cached_value_fn() -> int {
 }
 
 test "multiple_awaits_on_same_future_return_cached_value" {
-    assert.is_true(baml.deep_equals(multiple_awaits_on_same_future_return_cached_value_fn(), 126))
+    assert.equal(multiple_awaits_on_same_future_return_cached_value_fn(), 126)
 }
 
-function leaf() -> int { 1 }
+function leaf() -> int {
+    1
+}
 
 function mid() -> int {
     let l = spawn { leaf() };
@@ -39,10 +43,10 @@ function three_level_nested_spawn_sum_fn() -> int {
 }
 
 test "three_level_nested_spawn_sum" {
-    assert.is_true(baml.deep_equals(three_level_nested_spawn_sum_fn(), 111))
+    assert.equal(three_level_nested_spawn_sum_fn(), 111)
 }
 
-function spawn_child() -> baml.future.Future<int, null> {
+function spawn_child() -> baml.future.Future<int, never> {
     spawn { 99 }
 }
 
@@ -52,5 +56,15 @@ function function_can_return_future_typed_value_fn() -> int {
 }
 
 test "function_can_return_future_typed_value" {
-    assert.is_true(baml.deep_equals(function_can_return_future_typed_value_fn(), 99))
+    assert.equal(function_can_return_future_typed_value_fn(), 99)
+}
+
+function never_awaited_successful_spawn_returns_cleanly_fn() -> string {
+    let successful = spawn { 42 };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(250));
+    "done"
+}
+
+test "never_awaited_successful_spawn_returns_cleanly" {
+    assert.equal(never_awaited_successful_spawn_returns_cleanly_fn(), "done")
 }

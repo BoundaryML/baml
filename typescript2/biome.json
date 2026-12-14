@@ -1,0 +1,137 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on",
+        "useSortedAttributes": "on",
+        "useSortedKeys": "on",
+        "useSortedProperties": "on"
+      }
+    }
+  },
+  "files": {
+    "ignoreUnknown": false,
+    "includes": [
+      "**",
+      "!dist/**",
+      "!**/dist/**",
+      "!node_modules/**",
+      "!**/node_modules/**",
+      "!**/.next/**",
+      "!app-developer-docs/next-env.d.ts",
+      "!**/.react-email/**",
+      "!**/baml_client/**",
+      "!pkg-grammar/baml.tmLanguage.json",
+      "!app-vscode-ext/syntaxes/baml.tmLanguage.json",
+      "!app-beps/**",
+      "!**/.turbo/**",
+      "!**/*.min.*",
+      "!app-website/public/aiesyd26/**",
+      "!pkg-editor/src/themes/**",
+      "!bun.lock",
+      "!**/.vscode-test/**",
+      "!**/tools/oxlint/anti-slop/**",
+      "!**/build/**",
+      "!**/.git/**",
+      "!**/coverage/**",
+      "!**/.nyc_output/**"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space"
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "semicolons": "always",
+      "trailingCommas": "all"
+    },
+    "globals": ["React"]
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "a11y": {
+        "noStaticElementInteractions": "off"
+      },
+      "correctness": {
+        "noInvalidUseBeforeDeclaration": "off",
+        "noUnusedImports": "error",
+        "noUnusedVariables": {
+          "fix": "none",
+          "level": "warn"
+        },
+        "useExhaustiveDependencies": "warn",
+        "useHookAtTopLevel": "error"
+      },
+      "nursery": {
+        "noNestedComponentDefinitions": "off",
+        "useIndexOf": "error",
+        "useUniqueElementIds": "off"
+      },
+      "recommended": true,
+      "style": {
+        "noCommonJs": "error",
+        "noInferrableTypes": "error",
+        "noNegationElse": "off",
+        "noNestedTernary": "off",
+        "noParameterAssign": "error",
+        "noUnusedTemplateLiteral": "error",
+        "noUselessElse": "error",
+        "useAsConstAssertion": "error",
+        "useAtIndex": "error",
+        "useCollapsedIf": "error",
+        "useDefaultParameterLast": "error",
+        "useEnumInitializers": "error",
+        "useFilenamingConvention": {
+          "level": "error",
+          "options": {
+            "filenameCases": ["kebab-case"],
+            "requireAscii": true
+          }
+        },
+        "useNodejsImportProtocol": "error",
+        "useNumberNamespace": "error",
+        "useSelfClosingElements": "error",
+        "useSingleVarDeclarator": "error"
+      },
+      "suspicious": {
+        "noExplicitAny": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "assist": {
+        "actions": {
+          "source": {
+            "useSortedKeys": "off"
+          }
+        }
+      },
+      "includes": [
+        "pkg-editor/package.json",
+        "pkg-grammar/src/baml.ts",
+        "pkg-grammar-treesitter/grammar.js"
+      ]
+    },
+    {
+      "includes": ["pkg-grammar-treesitter/grammar.js"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noCommonJs": "off"
+          }
+        }
+      }
+    }
+  ],
+  "vcs": {
+    "clientKind": "git",
+    "defaultBranch": "canary",
+    "enabled": true,
+    "useIgnoreFile": true
+  }
+}

@@ -1,0 +1,40 @@
+[package]
+name = "std_ws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib", "staticlib" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_native_rt = { workspace = true }
+bex2_async_io = { workspace = true, features = [ "tls", "proxy" ] }
+std_common_bindings = { workspace = true }
+http = { workspace = true }
+hyper = { workspace = true }
+rustls = { workspace = true, features = [ "aws_lc_rs", "std", "tls12" ] }
+rustls-native-certs = { workspace = true }
+rustls-pki-types = { workspace = true }
+tungstenite = { workspace = true }
+url = { workspace = true }
+webpki-roots = { workspace = true }
+
+[dev-dependencies]
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+bex2_netpoll = { workspace = true }
+bex2_runtime = { workspace = true }
+bex2_scheduler = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

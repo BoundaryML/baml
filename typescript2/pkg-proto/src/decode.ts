@@ -1,34 +1,54 @@
+import { BamlHandleType } from './generated/baml_bridge/cffi/v1/baml_handle';
 import type {
-  BamlOutboundValue as BamlOutboundValueType,
   BamlOutboundMapEntry,
+  BamlOutboundValue as BamlOutboundValueType,
   BamlValueMedia,
   BamlValuePromptAst,
   BamlValuePromptAstSimple,
-} from './generated/baml_core/cffi/v1/baml_outbound';
-import { BamlOutboundValue, MediaTypeEnum } from './generated/baml_core/cffi/v1/baml_outbound';
-import { BamlHandleType } from './generated/baml_core/cffi/v1/baml_handle';
-import type { BamlJsValue, BamlJsClass, BamlJsHandle, BamlJsMedia, BamlJsPromptAst, BamlJsPromptAstSimple, BamlJsPromptAstMessage } from './types';
+} from './generated/baml_bridge/cffi/v1/baml_outbound';
+import {
+  BamlOutboundValue,
+  MediaTypeEnum,
+} from './generated/baml_bridge/cffi/v1/baml_outbound';
+import type {
+  BamlJsClass,
+  BamlJsHandle,
+  BamlJsMedia,
+  BamlJsPromptAst,
+  BamlJsPromptAstMessage,
+  BamlJsPromptAstSimple,
+  BamlJsValue,
+} from './types';
 
-const HANDLE_TYPE_NAMES: Record<number, string> = {
+const HANDLE_TYPE_NAMES: Record<BamlHandleType, string> = {
   [BamlHandleType.HANDLE_UNSPECIFIED]: 'unspecified',
-  [BamlHandleType.UNTAGGED_RUST_DATA]: 'rust_data',
   [BamlHandleType.UNTAGGED_BEX_HEAP]: 'bex_heap',
   [BamlHandleType.FUNCTION_REF]: 'function_ref',
   [BamlHandleType.ADT_MEDIA_IMAGE]: 'image',
   [BamlHandleType.ADT_MEDIA_AUDIO]: 'audio',
   [BamlHandleType.ADT_MEDIA_VIDEO]: 'video',
   [BamlHandleType.ADT_MEDIA_PDF]: 'pdf',
-  [BamlHandleType.ADT_MEDIA_GENERIC]: 'media',
   [BamlHandleType.ADT_PROMPT_AST]: 'prompt_ast',
-  [BamlHandleType.ADT_COLLECTOR]: 'collector',
-  [BamlHandleType.ADT_TYPE]: 'type',
+  [BamlHandleType.ADT_TAGGED_HEAP_HANDLE]: 'tagged_heap_handle',
+  [BamlHandleType.HOST_VALUE_CALLABLE]: 'host_value_callable',
+  [BamlHandleType.HOST_VALUE_OPAQUE]: 'host_value_opaque',
+  [BamlHandleType.ADT_FUNCTION_SPEC]: 'function_spec',
+  [BamlHandleType.ADT_RUNTIME_VALUE]: 'runtime_value',
+  [BamlHandleType.INVOCATION_STATE]: 'invocation_state',
+  [BamlHandleType.TRACE_RESERVATION]: 'trace_reservation',
+  [BamlHandleType.HOST_VALUE_PIN]: 'host_value_pin',
 };
 
 export function handleTypeName(handleType: number): string {
-  return HANDLE_TYPE_NAMES[handleType] ?? `handle(${handleType})`;
+  const names: Partial<Record<number, string>> = HANDLE_TYPE_NAMES;
+  return names[handleType] ?? `handle(${handleType})`;
 }
 
-export type WrapHandleFn<T> = (key: bigint, handleType: number, typeName: string) => T;
+export type WrapHandleFn<T> = (
+  key: bigint,
+  handleType: number,
+  typeName: string,
+) => T;
 
 /**
  * Decode a base-sixteen hex string (the wire format for bigint values and
@@ -65,7 +85,6 @@ const MEDIA_TYPE_NAMES: Record<number, BamlJsMedia['media_type']> = {
   [MediaTypeEnum.AUDIO]: 'audio',
   [MediaTypeEnum.PDF]: 'pdf',
   [MediaTypeEnum.VIDEO]: 'video',
-  [MediaTypeEnum.OTHER]: 'other',
 };
 
 function mediaTypeName(mt: MediaTypeEnum): BamlJsMedia['media_type'] {
@@ -91,9 +110,18 @@ function deserializeMedia(m: BamlValueMedia): BamlJsMedia {
     case 'url':
       return { ...base, content_type: 'url' as const, url: m.value.url };
     case 'base64':
-      return { ...base, content_type: 'base64' as const, base64: m.value.base64 };
-    case 'file':
-      return { ...base, content_type: 'file' as const, file: m.value.file };
+      return {
+        ...base,
+        base64: m.value.base64,
+        content_type: 'base64' as const,
+      };
+    case 'fileContent':
+      return {
+        ...base,
+        base64: m.value.fileContent.base64,
+        content_type: 'base64' as const,
+        name: m.value.fileContent.name,
+      };
     default: {
       const _exhaustive: never = m.value;
       return { ...base, content_type: 'url' as const, url: '' };
@@ -101,42 +129,96 @@ function deserializeMedia(m: BamlValueMedia): BamlJsMedia {
   }
 }
 
-function deserializePromptAstSimple(s: BamlValuePromptAstSimple): BamlJsPromptAstSimple {
-  if (!s.value) return { $baml: { type: '$prompt_ast_simple' }, content_type: 'string', value: '' };
+function deserializePromptAstSimple(
+  s: BamlValuePromptAstSimple,
+): BamlJsPromptAstSimple {
+  if (!s.value)
+    return {
+      $baml: { type: '$prompt_ast_simple' },
+      content_type: 'string',
+      value: '',
+    };
   switch (s.value.$case) {
     case 'string':
-      return { $baml: { type: '$prompt_ast_simple' }, content_type: 'string', value: s.value.string };
+      return {
+        $baml: { type: '$prompt_ast_simple' },
+        content_type: 'string',
+        value: s.value.string,
+      };
     case 'media':
-      return { $baml: { type: '$prompt_ast_simple' }, content_type: 'media', value: deserializeMedia(s.value.media) };
+      return {
+        $baml: { type: '$prompt_ast_simple' },
+        content_type: 'media',
+        value: deserializeMedia(s.value.media),
+      };
     case 'multiple':
-      return { $baml: { type: '$prompt_ast_simple' }, content_type: 'multiple', value: s.value.multiple.items.map(deserializePromptAstSimple) };
+      return {
+        $baml: { type: '$prompt_ast_simple' },
+        content_type: 'multiple',
+        value: s.value.multiple.items.map(deserializePromptAstSimple),
+      };
     default: {
       const _exhaustive: never = s.value;
-      return { $baml: { type: '$prompt_ast_simple' }, content_type: 'string', value: '' };
+      return {
+        $baml: { type: '$prompt_ast_simple' },
+        content_type: 'string',
+        value: '',
+      };
     }
   }
 }
 
 function deserializePromptAst(ast: BamlValuePromptAst): BamlJsPromptAst {
-  if (!ast.value) return { $baml: { type: '$prompt_ast' }, content_type: 'simple', value: { $baml: { type: '$prompt_ast_simple' }, content_type: 'string', value: '' } };
+  if (!ast.value)
+    return {
+      $baml: { type: '$prompt_ast' },
+      content_type: 'simple',
+      value: {
+        $baml: { type: '$prompt_ast_simple' },
+        content_type: 'string',
+        value: '',
+      },
+    };
   switch (ast.value.$case) {
     case 'simple':
-      return { $baml: { type: '$prompt_ast' }, content_type: 'simple', value: deserializePromptAstSimple(ast.value.simple) };
+      return {
+        $baml: { type: '$prompt_ast' },
+        content_type: 'simple',
+        value: deserializePromptAstSimple(ast.value.simple),
+      };
     case 'message': {
       const msg = ast.value.message;
       const message: BamlJsPromptAstMessage = {
         $baml: { type: '$prompt_ast_message' },
-        role: msg.role,
         content: msg.content ? deserializePromptAstSimple(msg.content) : null,
-        ...(msg.metadataAsJson ? { metadata: tryParseJson(msg.metadataAsJson) } : {}),
+        role: msg.role,
+        ...(msg.metadataAsJson
+          ? { metadata: tryParseJson(msg.metadataAsJson) }
+          : {}),
       };
-      return { $baml: { type: '$prompt_ast' }, content_type: 'message', value: message };
+      return {
+        $baml: { type: '$prompt_ast' },
+        content_type: 'message',
+        value: message,
+      };
     }
     case 'multiple':
-      return { $baml: { type: '$prompt_ast' }, content_type: 'multiple', value: ast.value.multiple.items.map(deserializePromptAst) };
+      return {
+        $baml: { type: '$prompt_ast' },
+        content_type: 'multiple',
+        value: ast.value.multiple.items.map(deserializePromptAst),
+      };
     default: {
       const _exhaustive: never = ast.value;
-      return { $baml: { type: '$prompt_ast' }, content_type: 'simple', value: { $baml: { type: '$prompt_ast_simple' }, content_type: 'string', value: '' } };
+      return {
+        $baml: { type: '$prompt_ast' },
+        content_type: 'simple',
+        value: {
+          $baml: { type: '$prompt_ast_simple' },
+          content_type: 'string',
+          value: '',
+        },
+      };
     }
   }
 }
@@ -189,7 +271,9 @@ function deserializeValue<T>(
       return holder.value.enumValue.value;
 
     case 'listValue':
-      return holder.value.listValue.items.map((item) => deserializeValue(item, wrapHandle));
+      return holder.value.listValue.items.map((item) =>
+        deserializeValue(item, wrapHandle),
+      );
 
     case 'mapValue':
       return deserializeMapEntries(holder.value.mapValue.entries, wrapHandle);
@@ -226,7 +310,11 @@ function deserializeValue<T>(
         typeof handle.key === 'bigint' ? handle.key : BigInt(handle.key ?? 0);
       return {
         $baml: { type: '$handle' as const },
-        handle: wrapHandle(key, handle.handleType, handleTypeName(handle.handleType)),
+        handle: wrapHandle(
+          key,
+          handle.handleType,
+          handleTypeName(handle.handleType),
+        ),
       } satisfies BamlJsHandle<T>;
     }
 

@@ -11,7 +11,3 @@ function user.f(u: user.MaybeUser) -> string | null throws never {
     u?.name : string | null
   }
 }
-class user.User$stream {
-  name: string | null
-}
-type user.MaybeUser$stream = user.User$stream | null

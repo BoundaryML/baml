@@ -19,9 +19,9 @@ pub enum WsInMessage {
         project: String,
         #[serde(rename = "functionName")]
         function_name: String,
-        /// Base64-encoded length-delimited `InboundMapEntry` argument bytes.
-        #[serde(rename = "argsBytes")]
-        args_bytes: String,
+        /// The arguments as one JSON object keyed by parameter name; the
+        /// engine hydrates each against its declared type.
+        args: String,
     },
     #[serde(rename = "startPreviewRun")]
     StartPreviewRun {
@@ -33,9 +33,8 @@ pub enum WsInMessage {
         helper: String,
         #[serde(rename = "functionName")]
         function_name: String,
-        /// Base64-encoded length-delimited `InboundMapEntry` argument bytes.
-        #[serde(rename = "argsBytes")]
-        args_bytes: String,
+        /// The arguments as one JSON object keyed by parameter name.
+        args: String,
     },
     #[serde(rename = "cancelRun")]
     CancelRun {
@@ -75,6 +74,33 @@ pub enum WsInMessage {
         #[serde(rename = "requestId")]
         request_id: u64,
         filter: Option<RunListFilter>,
+    },
+    /// Read one captured value's media bytes by content id. Values travel
+    /// with media as a descriptor; this fetches the bytes on demand.
+    #[serde(rename = "readTelemetryMedia")]
+    ReadTelemetryMedia {
+        #[serde(rename = "requestId")]
+        request_id: u64,
+        project: String,
+        cid: String,
+    },
+    /// List executions in the project's `profiles-v1` store. Structure and
+    /// timing live there, not in the run store.
+    #[serde(rename = "listExecutions")]
+    ListExecutions {
+        #[serde(rename = "requestId")]
+        request_id: u64,
+        project: String,
+    },
+    /// Read one execution's threads, calling contexts, retained spans, and
+    /// errors.
+    #[serde(rename = "openExecution")]
+    OpenExecution {
+        #[serde(rename = "requestId")]
+        request_id: u64,
+        project: String,
+        #[serde(rename = "executionId")]
+        execution_id: String,
     },
     #[serde(rename = "openHistory")]
     OpenHistory {
@@ -155,6 +181,8 @@ pub enum WsInMessage {
         project: String,
         #[serde(rename = "functionName")]
         function_name: String,
+        #[serde(rename = "requestId")]
+        request_id: Option<u32>,
     },
     #[serde(rename = "cursorPosition")]
     CursorPosition {
@@ -188,7 +216,7 @@ pub struct RunListFilter {
     pub visibility: Option<RunListVisibility>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RunListKind {
     Function,
@@ -198,7 +226,7 @@ pub enum RunListKind {
     Internal,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RunListVisibility {
     HistoryOnly,
@@ -259,6 +287,31 @@ pub enum WsOutMessage {
         #[serde(rename = "requestId")]
         request_id: u64,
         runs: Vec<serde_json::Value>,
+    },
+    #[serde(rename = "executionList")]
+    ExecutionList {
+        #[serde(rename = "requestId")]
+        request_id: u64,
+        executions: Vec<serde_json::Value>,
+        /// Set when the project has no profile store yet. The client renders
+        /// an empty state, not an error: nothing has run here.
+        #[serde(rename = "storeMissing", skip_serializing_if = "std::ops::Not::not")]
+        store_missing: bool,
+    },
+    #[serde(rename = "telemetryMedia")]
+    TelemetryMedia {
+        #[serde(rename = "requestId")]
+        request_id: u64,
+        cid: String,
+        media: serde_json::Value,
+    },
+    #[serde(rename = "executionTelemetry")]
+    ExecutionTelemetry {
+        #[serde(rename = "requestId")]
+        request_id: u64,
+        #[serde(rename = "executionId")]
+        execution_id: String,
+        telemetry: serde_json::Value,
     },
     #[serde(rename = "runSnapshot")]
     RunSnapshot {
@@ -355,6 +408,8 @@ pub enum WsOutMessage {
         #[serde(rename = "functionName")]
         function_name: String,
         graph: Option<serde_json::Value>,
+        #[serde(rename = "requestId", skip_serializing_if = "Option::is_none")]
+        request_id: Option<u32>,
     },
     #[serde(rename = "cursorContext")]
     CursorContext { context: serde_json::Value },
@@ -401,7 +456,7 @@ mod tests {
             "requestId": 9,
             "project": "/tmp/project",
             "functionName": "Extract",
-            "argsBytes": ""
+            "args": "{}"
         }))
         .unwrap();
         assert!(matches!(
@@ -419,8 +474,8 @@ mod tests {
             "project": "/tmp/project",
             "parentFunctionName": "Extract",
             "helper": "render_prompt",
-            "functionName": "Extract$render_prompt",
-            "argsBytes": ""
+            "functionName": "Extract@render_prompt",
+            "args": "{}"
         }))
         .unwrap();
         assert!(matches!(
@@ -433,7 +488,7 @@ mod tests {
                 ..
             } if parent_function_name == "Extract"
                 && helper == "render_prompt"
-                && function_name == "Extract$render_prompt"
+                && function_name == "Extract@render_prompt"
         ));
 
         let test = serde_json::from_value::<WsInMessage>(json!({

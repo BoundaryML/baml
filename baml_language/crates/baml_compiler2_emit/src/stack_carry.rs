@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use baml_compiler2_mir::{
-    BinOp, Constant, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind, Terminator,
+    AggregateKind, BinOp, Constant, FuncId, Local, MirFunctionBody, Operand, OperandKind, Place,
+    Rvalue, StatementKind, Terminator, TyTemplate, TypeDefId,
 };
-use baml_type::{Literal, RuntimeTy, TyTemplate};
 
 use crate::{
     analysis::{LocalClassification, LocalDefUse, StatementRef, UseLocation},
@@ -42,17 +42,43 @@ pub(super) fn refine_stack_carry_classifications(
     def_use: &HashMap<Local, LocalDefUse>,
     candidates: &HashMap<Local, StackCarryKind>,
     classifications: &mut HashMap<Local, LocalClassification>,
+    predecessors: &HashMap<baml_compiler2_mir::BlockId, Vec<baml_compiler2_mir::BlockId>>,
 ) {
     let mut locals: Vec<Local> = candidates.keys().copied().collect();
     // Deterministic greedy order. Aggregate operands are ordered by their use
     // position so earlier stacked values are activated before later ones.
     locals.sort_by_key(|l| stack_carry_sort_key(*l, body, def_use, candidates));
 
-    for local in locals {
+    let fallback = classifications.clone();
+    for &local in &locals {
         let kind = candidates[&local];
-        let is_safe = is_stack_carry_use_safe(local, kind, body, classifications, def_use);
+        let is_safe =
+            is_stack_carry_use_safe(local, kind, body, classifications, def_use, predecessors);
         if is_safe {
             classifications.insert(local, kind.to_classification());
+        }
+    }
+    // Activating a later candidate changes earlier candidates' stack prefixes.
+    // Recheck the final plan, and propagate any rejection to its dependents.
+    loop {
+        let mut changed = false;
+        for &local in &locals {
+            if classifications[&local] == candidates[&local].to_classification()
+                && !is_stack_carry_use_safe(
+                    local,
+                    candidates[&local],
+                    body,
+                    classifications,
+                    def_use,
+                    predecessors,
+                )
+            {
+                classifications.insert(local, fallback[&local]);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
         }
     }
 }
@@ -65,14 +91,15 @@ fn stack_carry_sort_key(
 ) -> (usize, usize, usize, usize) {
     if candidates.get(&local) == Some(&StackCarryKind::AggregateOperand)
         && let Some(use_loc) = def_use.get(&local).and_then(|du| du.uses.first())
-        && let StatementRef::Statement(stmt_idx) = use_loc.statement_ref
-        && let Some(StatementKind::Assign { value, .. }) = body
-            .block(use_loc.block)
-            .statements
-            .get(stmt_idx)
-            .map(|stmt| &stmt.kind)
-        && let Some(operand_idx) = aggregate_value_operand_index(value, local)
+        && let Some(operands) = crate::analysis::stack_prefix_operands(body, use_loc)
+        && let Some(operand_idx) = operands
+            .iter()
+            .position(|operand| is_operand_local(operand, local))
     {
+        let stmt_idx = match use_loc.statement_ref {
+            StatementRef::Statement(index) => index,
+            StatementRef::Terminator => body.block(use_loc.block).statements.len(),
+        };
         return (0, use_loc.block.0, stmt_idx, operand_idx);
     }
 
@@ -152,6 +179,7 @@ fn is_stack_carry_use_safe(
     body: &MirFunctionBody,
     classifications: &HashMap<Local, LocalClassification>,
     def_use: &HashMap<Local, LocalDefUse>,
+    predecessors: &HashMap<baml_compiler2_mir::BlockId, Vec<baml_compiler2_mir::BlockId>>,
 ) -> bool {
     // `analysis::is_return_phi` already proves stack safety for this shape by
     // requiring only stack-neutral statements between def and `Return`.
@@ -160,64 +188,96 @@ fn is_stack_carry_use_safe(
     }
 
     let du = &def_use[&local];
-    if du.uses.len() != 1 {
+    let [raw_use] = du.uses.as_slice() else {
         return false;
-    }
+    };
 
-    let Some(use_loc) = resolve_effective_use_location(&du.uses[0], body, classifications, def_use)
+    let Some(use_loc) = resolve_effective_use_location(raw_use, body, classifications, def_use)
     else {
         return false;
     };
     let mut sim = StackCarrySim::new();
+    let mut start_statement = 0;
     let mut current_block = match kind {
-        StackCarryKind::PhiLike => use_loc.block,
+        // `is_stack_covered_phi` proves the value is on the stack on entry to
+        // the block holding the local's one use. Virtual forwarding may move
+        // the effective use into a later block; the walk below must then cover
+        // every block from that entry to the use, so that a branch, or another
+        // value carried above this one, in between keeps this local in a slot.
+        StackCarryKind::PhiLike => raw_use.block,
         StackCarryKind::CallResultImmediate | StackCarryKind::AggregateOperand => {
             let Some(def) = &du.def else {
                 return false;
             };
             let def_block = body.block(def.block);
-            match &def_block.terminator {
-                Some(Terminator::Call {
-                    destination,
-                    target,
-                    ..
-                }) => {
-                    if !matches!(destination, Place::Local(l) if *l == local) {
-                        return false;
-                    }
-                    *target
+            if let StatementRef::Statement(index) = def.statement_ref {
+                if kind != StackCarryKind::AggregateOperand {
+                    return false;
                 }
-                Some(Terminator::Await {
-                    destination,
-                    target,
-                    ..
-                }) => {
-                    if !matches!(destination, Place::Local(l) if *l == local) {
-                        return false;
+                start_statement = index + 1;
+                def.block
+            } else {
+                match &def_block.terminator {
+                    Some(
+                        Terminator::Call {
+                            destination,
+                            target,
+                            ..
+                        }
+                        | Terminator::CallValue {
+                            destination,
+                            target,
+                            ..
+                        }
+                        | Terminator::VirtualCall {
+                            destination,
+                            target,
+                            ..
+                        }
+                        | Terminator::HeapCall {
+                            destination,
+                            target,
+                            ..
+                        },
+                    ) => {
+                        if !matches!(destination, Place::Local(l) if *l == local) {
+                            return false;
+                        }
+                        *target
                     }
-                    *target
-                }
-                Some(Terminator::SysOp {
-                    destination,
-                    target,
-                    ..
-                }) => {
-                    if !matches!(destination, Place::Local(l) if *l == local) {
-                        return false;
+                    Some(Terminator::Await {
+                        destination,
+                        target,
+                        ..
+                    }) => {
+                        if !matches!(destination, Place::Local(l) if *l == local) {
+                            return false;
+                        }
+                        *target
                     }
-                    *target
+                    _ => return false,
                 }
-                // `AwaitAny` intentionally omitted: its result is never stack-
-                // carried (it falls through to `return false` here), because
-                // the opcode rewinds + re-executes across the engine suspend
-                // and a carried result does not survive that. See the matching
-                // note in `analysis.rs` (call-result-immediate checks).
-                _ => return false,
             }
         }
         StackCarryKind::ReturnPhi => unreachable!("handled above"),
     };
 
+    let single_entry = |from, to| {
+        to != body.entry
+            && !body.is_handler(to)
+            && predecessors
+                .get(&to)
+                .is_some_and(|preds| preds.as_slice() == [from])
+    };
+    if matches!(
+        kind,
+        StackCarryKind::CallResultImmediate | StackCarryKind::AggregateOperand
+    ) && let Some(def) = &du.def
+        && def.statement_ref == StatementRef::Terminator
+        && !single_entry(def.block, current_block)
+    {
+        return false;
+    }
     let mut visited = HashSet::new();
     loop {
         if !visited.insert(current_block) {
@@ -229,12 +289,14 @@ fn is_stack_carry_use_safe(
         if current_block == use_loc.block {
             match use_loc.statement_ref {
                 StatementRef::Statement(stmt_idx) => {
-                    for stmt in &block.statements[..stmt_idx] {
+                    if start_statement > stmt_idx {
+                        return false;
+                    }
+                    for stmt in &block.statements[start_statement..stmt_idx] {
                         if !simulate_statement_stack(
                             &stmt.kind,
                             &mut sim,
                             local,
-                            body,
                             classifications,
                             def_use,
                         ) {
@@ -249,7 +311,6 @@ fn is_stack_carry_use_safe(
                         &stmt.kind,
                         &mut sim,
                         local,
-                        body,
                         classifications,
                         def_use,
                     ) {
@@ -257,12 +318,11 @@ fn is_stack_carry_use_safe(
                     }
                 }
                 StatementRef::Terminator => {
-                    for stmt in &block.statements {
+                    for stmt in &block.statements[start_statement..] {
                         if !simulate_statement_stack(
                             &stmt.kind,
                             &mut sim,
                             local,
-                            body,
                             classifications,
                             def_use,
                         ) {
@@ -292,29 +352,24 @@ fn is_stack_carry_use_safe(
         // Intermediate blocks on the carried path must be straight-line. Aggregate
         // operand carry can cross later call-like terminators because their
         // results may become later aggregate operands stacked above this one.
-        for stmt in &block.statements {
-            if !simulate_statement_stack(
-                &stmt.kind,
-                &mut sim,
-                local,
-                body,
-                classifications,
-                def_use,
-            ) {
+        for stmt in &block.statements[start_statement..] {
+            if !simulate_statement_stack(&stmt.kind, &mut sim, local, classifications, def_use) {
                 return false;
             }
         }
+        start_statement = 0;
 
         let Some(term) = block.terminator.as_ref() else {
             return false;
         };
 
-        current_block = match term {
+        let next_block = match term {
             Terminator::Goto { target } => *target,
             Terminator::Call { target, .. }
-            | Terminator::SysOp { target, .. }
+            | Terminator::CallValue { target, .. }
+            | Terminator::VirtualCall { target, .. }
+            | Terminator::HeapCall { target, .. }
             | Terminator::Await { target, .. }
-            | Terminator::AwaitAny { target, .. }
                 if kind == StackCarryKind::AggregateOperand =>
             {
                 if !simulate_terminator_stack(term, &mut sim, local, body, classifications, def_use)
@@ -325,6 +380,10 @@ fn is_stack_carry_use_safe(
             }
             _ => return false,
         };
+        if !single_entry(current_block, next_block) {
+            return false;
+        }
+        current_block = next_block;
     }
 }
 
@@ -378,11 +437,13 @@ fn resolve_effective_use_location(
     }
 }
 
+/// Simulate a statement while validating a proposed stack-carried local.
+/// Return false when its stack effects cannot be modeled safely; the caller
+/// then rejects the candidate and retains slot-based storage for that local.
 fn simulate_statement_stack(
     kind: &StatementKind,
     sim: &mut StackCarrySim,
     carried_local: Local,
-    body: &MirFunctionBody,
     classifications: &HashMap<Local, LocalClassification>,
     def_use: &HashMap<Local, LocalDefUse>,
 ) -> bool {
@@ -405,7 +466,6 @@ fn simulate_statement_stack(
                             value,
                             sim,
                             carried_local,
-                            body,
                             classifications,
                             def_use,
                         )
@@ -415,7 +475,6 @@ fn simulate_statement_stack(
                             value,
                             sim,
                             carried_local,
-                            body,
                             classifications,
                             def_use,
                         ) {
@@ -431,20 +490,16 @@ fn simulate_statement_stack(
                     }
                 }
             }
-            Place::Capture(_) => {
-                // StoreCapture: evaluate rvalue (pops 1), no stack-carry interaction.
-                if !simulate_rvalue_pull_stack(
-                    value,
-                    sim,
-                    carried_local,
-                    body,
-                    classifications,
-                    def_use,
-                ) {
+            Place::Deref(_) => {
+                // StoreDeref/StoreCapture: evaluate rvalue (pops 1), no
+                // stack-carry interaction.
+                if !simulate_rvalue_pull_stack(value, sim, carried_local, classifications, def_use)
+                {
                     return false;
                 }
                 sim.pop_n(1)
             }
+            Place::Capture(_) => unreachable!("a bare capture is a pointer nothing stores to"),
             Place::Field { .. } | Place::Index { .. } => {
                 let mut sink = StackCarryPullSink {
                     sim,
@@ -452,9 +507,34 @@ fn simulate_statement_stack(
                     classifications,
                     def_use,
                 };
-                pull_semantics::walk_projection_store(&mut sink, destination, value).is_ok()
+                pull_semantics::walk_projection_store(
+                    &mut sink,
+                    destination,
+                    value,
+                    |sink, value| {
+                        simulate_rvalue_pull_stack(
+                            value,
+                            sink.sim,
+                            carried_local,
+                            classifications,
+                            def_use,
+                        )
+                        .then_some(())
+                        .ok_or(())
+                    },
+                )
+                .is_ok()
             }
         },
+        // Receiver, value and the interface type are pushed then all consumed by the
+        // opcode. Rather than simulate that, opt out of stack carry across it — the
+        // statement is materialized correctly by `emit_statement`.
+        StatementKind::VirtualFieldStore { .. } => false,
+        // The value is pulled, then `StoreGlobal` pops it.
+        StatementKind::StoreGlobal { value, .. } => {
+            simulate_operand_pull_stack(value, sim, carried_local, classifications, def_use)
+                && sim.pop_n(1)
+        }
         StatementKind::Drop(place) => {
             let mut sink = StackCarryPullSink {
                 sim,
@@ -464,22 +544,8 @@ fn simulate_statement_stack(
             };
             pull_semantics::walk_drop_statement(&mut sink, place).is_ok()
         }
-        StatementKind::Unwatch(_)
-        | StatementKind::NotifyBlock { .. }
-        | StatementKind::WatchNotify(_)
-        | StatementKind::FreshCell(_)
-        | StatementKind::VizEnter(_)
-        | StatementKind::VizExit(_)
-        | StatementKind::Intrinsic { .. }
-        | StatementKind::Nop => true,
-        StatementKind::WatchOptions { local, filter } => {
-            let mut sink = StackCarryPullSink {
-                sim,
-                carried_local,
-                classifications,
-                def_use,
-            };
-            pull_semantics::walk_watch_options_statement(&mut sink, *local, None, filter).is_ok()
+        StatementKind::FreshCell { .. } | StatementKind::Intrinsic { .. } | StatementKind::Nop => {
+            true
         }
     }
 }
@@ -501,9 +567,49 @@ fn simulate_terminator_stack(
             }
             sim.pop_n(1)
         }
-        Terminator::Switch { discriminant, .. } => {
-            // All switch strategies pull the discriminant first; that's the carried-use point.
-            simulate_operand_pull_stack(discriminant, sim, carried_local, classifications, def_use)
+        Terminator::NarrowBind { source, .. } => {
+            if !simulate_operand_pull_stack(source, sim, carried_local, classifications, def_use) {
+                return false;
+            }
+            sim.pop_n(1)
+        }
+        Terminator::Switch {
+            discriminant,
+            arms,
+            exhaustive,
+            ..
+        } => {
+            // Simulate the discriminant pull once per pull the chosen emission
+            // strategy actually emits (`switch_discriminant_pulls` is derived
+            // from the same `SwitchStrategy` the emitter dispatches on, so
+            // this simulation and the emitters cannot drift apart). The
+            // single-pull strategies consume the carried value exactly once —
+            // the carried-use point. The if-else chain re-loads the
+            // discriminant per comparison: its second simulated pull finds the
+            // carried value already consumed (`sim.used`) — including when the
+            // carry is reached through a Virtual chain such as
+            // `discriminant(call_result)` — and rejects the candidate, because
+            // the emitted pulls 2..N would pop unrelated stack slots (a crash
+            // when the popped value is type-incompatible, a SILENT wrong arm
+            // when it is compatible). The chain's no-comparison forms (no
+            // arms; a single exhaustive arm) pull zero times, so the carried
+            // value is never consumed and the region-end `sim.used` check
+            // rejects — it would be orphaned on the operand stack. A rejected
+            // discriminant takes its regular slot, which every strategy
+            // re-loads correctly.
+            let pulls = crate::emit::switch_discriminant_pulls(arms, *exhaustive);
+            for _ in 0..pulls {
+                if !simulate_operand_pull_stack(
+                    discriminant,
+                    sim,
+                    carried_local,
+                    classifications,
+                    def_use,
+                ) {
+                    return false;
+                }
+            }
+            true
         }
         Terminator::Return => {
             let mut sink = StackCarryPullSink {
@@ -518,17 +624,53 @@ fn simulate_terminator_stack(
             sim.pop_n(1)
         }
         Terminator::Call {
+            has_trace,
             callee,
             args,
-            runtime_id,
+
+            destination,
+            ..
+        }
+        | Terminator::CallValue {
+            has_trace,
+            callee,
+            args,
             destination,
             ..
         } => {
-            let runtime_id_slots = usize::from(runtime_id.is_some());
-            let direct_call =
-                pull_semantics::resolve_constant_function_name(callee, classifications, def_use)
-                    .is_some();
-            if direct_call {
+            if *has_trace {
+                return false;
+            }
+            // A call whose callee is a function constant pushes only its
+            // arguments; any other pushes the callee after them.
+            let direct = matches!(
+                (term, callee),
+                (
+                    Terminator::Call { .. },
+                    Operand::Constant(Constant::Function(_))
+                )
+            );
+            if args.iter().any(|arg| is_operand_local(arg, carried_local)) {
+                let values = args.iter().collect::<Vec<_>>();
+                let mut trailing = Vec::new();
+                if !direct {
+                    trailing.push(callee);
+                }
+
+                return simulate_stack_consuming_aggregate(
+                    AggregateStackShape {
+                        value_operands: &values,
+                        trailing_operands: &trailing,
+                        total_pops: values.len() + trailing.len(),
+                        extra_pushes_before_alloc: 0,
+                    },
+                    sim,
+                    carried_local,
+                    classifications,
+                    def_use,
+                ) && simulate_store_place_stack(destination, sim, classifications);
+            }
+            if direct {
                 let mut sink = StackCarryPullSink {
                     sim,
                     carried_local,
@@ -538,12 +680,8 @@ fn simulate_terminator_stack(
                 if pull_semantics::walk_call_direct_args(&mut sink, args).is_err() {
                     return false;
                 }
-                if let Some(runtime_id) = runtime_id
-                    && pull_semantics::walk_operand_pull(&mut sink, runtime_id).is_err()
-                {
-                    return false;
-                }
-                if !sim.pop_n(args.len() + runtime_id_slots) {
+
+                if !sim.pop_n(args.len()) {
                     return false;
                 }
             } else {
@@ -553,15 +691,13 @@ fn simulate_terminator_stack(
                     classifications,
                     def_use,
                 };
-                if pull_semantics::walk_call_indirect_operands(&mut sink, callee, args).is_err() {
-                    return false;
-                }
-                if let Some(runtime_id) = runtime_id
-                    && pull_semantics::walk_operand_pull(&mut sink, runtime_id).is_err()
+                if pull_semantics::walk_call_indirect_operands(&mut sink, callee, args, false)
+                    .is_err()
                 {
                     return false;
                 }
-                if !sim.pop_n(args.len() + 1 + runtime_id_slots) {
+
+                if !sim.pop_n(args.len() + 1) {
                     return false;
                 }
             }
@@ -569,11 +705,30 @@ fn simulate_terminator_stack(
             simulate_store_place_stack(destination, sim, classifications)
         }
         Terminator::VirtualCall {
+            has_trace,
             args,
-            runtime_id,
             destination,
             ..
         } => {
+            if *has_trace {
+                return false;
+            }
+            if args.iter().any(|arg| is_operand_local(arg, carried_local)) {
+                let values = args.iter().collect::<Vec<_>>();
+                let trailing = [];
+                return simulate_stack_consuming_aggregate(
+                    AggregateStackShape {
+                        value_operands: &values,
+                        trailing_operands: &trailing,
+                        total_pops: values.len() + trailing.len() + 2,
+                        extra_pushes_before_alloc: 2,
+                    },
+                    sim,
+                    carried_local,
+                    classifications,
+                    def_use,
+                ) && simulate_store_place_stack(destination, sim, classifications);
+            }
             {
                 let mut sink = StackCarryPullSink {
                     sim,
@@ -590,90 +745,25 @@ fn simulate_terminator_stack(
             // plus those two operands and pushes the result.
             sim.push();
             sim.push();
-            let runtime_id_slots = if let Some(runtime_id) = runtime_id {
-                let mut sink = StackCarryPullSink {
-                    sim,
-                    carried_local,
-                    classifications,
-                    def_use,
-                };
-                if pull_semantics::walk_operand_pull(&mut sink, runtime_id).is_err() {
-                    return false;
-                }
-                1
-            } else {
-                0
-            };
-            if !sim.pop_n(args.len() + 2 + runtime_id_slots) {
+
+            if !sim.pop_n(args.len() + 2) {
                 return false;
             }
             sim.push();
             simulate_store_place_stack(destination, sim, classifications)
         }
-        Terminator::SysOp {
-            callee,
-            args,
-            runtime_id,
-            destination,
-            ..
-        } => {
-            if pull_semantics::resolve_constant_function_name(callee, classifications, def_use)
-                .is_none()
-            {
-                return false;
-            }
-
+        Terminator::Spawn { plan, future, .. } => {
             let mut sink = StackCarryPullSink {
                 sim,
                 carried_local,
                 classifications,
                 def_use,
             };
-            if pull_semantics::walk_call_direct_args(&mut sink, args).is_err() {
+            if pull_semantics::walk_operand_pull(&mut sink, plan).is_err() {
                 return false;
             }
-
-            let runtime_id_slots = if let Some(runtime_id) = runtime_id {
-                if pull_semantics::walk_operand_pull(&mut sink, runtime_id).is_err() {
-                    return false;
-                }
-                1
-            } else {
-                0
-            };
-            if !sim.pop_n(args.len() + runtime_id_slots) {
-                return false;
-            }
-            sim.push();
-            simulate_store_place_stack(destination, sim, classifications)
-        }
-        Terminator::Spawn {
-            closure,
-            name,
-            config,
-            future,
-            ..
-        } => {
-            let mut sink = StackCarryPullSink {
-                sim,
-                carried_local,
-                classifications,
-                def_use,
-            };
-            if pull_semantics::walk_operand_pull(&mut sink, closure).is_err() {
-                return false;
-            }
-            if pull_semantics::walk_operand_pull(&mut sink, name).is_err() {
-                return false;
-            }
-            // Config operand is pushed last (null when there is no `with`
-            // clause). Mirror `emit`: always push three, pop three.
-            let null_config = Operand::Constant(Constant::Null);
-            let config_op = config.as_deref().unwrap_or(&null_config);
-            if pull_semantics::walk_operand_pull(&mut sink, config_op).is_err() {
-                return false;
-            }
-            if !sim.pop_n(3) {
+            // `Spawn` pops the plan and pushes the future.
+            if !sim.pop_n(1) {
                 return false;
             }
             sim.push();
@@ -699,29 +789,7 @@ fn simulate_terminator_stack(
             sim.push();
             simulate_store_place_stack(destination, sim, classifications)
         }
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            ..
-        } => {
-            let mut sink = StackCarryPullSink {
-                sim,
-                carried_local,
-                classifications,
-                def_use,
-            };
-            // Push the array operand, then AWAIT_ANY pops it (1) and pushes
-            // the winning index (1).
-            if pull_semantics::walk_operand_pull(&mut sink, futures).is_err() {
-                return false;
-            }
-            if !sim.pop_n(1) {
-                return false;
-            }
-            sim.push();
-            simulate_store_place_stack(destination, sim, classifications)
-        }
-        Terminator::Throw { value } | Terminator::Rethrow { value } => {
+        Terminator::Throw { value } => {
             let mut sink = StackCarryPullSink {
                 sim,
                 carried_local,
@@ -734,37 +802,75 @@ fn simulate_terminator_stack(
             // THROW consumes the thrown value from the stack when unwinding.
             sim.pop_n(1)
         }
-        Terminator::ThrowIfPanic { value, .. } => {
+        Terminator::Rethrow { value, context } => {
             let mut sink = StackCarryPullSink {
                 sim,
                 carried_local,
                 classifications,
                 def_use,
             };
-            if pull_semantics::walk_operand_pull(&mut sink, value).is_err() {
+            if pull_semantics::walk_operand_pull(&mut sink, value).is_err()
+                || pull_semantics::walk_operand_pull(&mut sink, context).is_err()
+            {
                 return false;
             }
-            // ThrowIfPanic loads the value, checks it, and either throws (consuming it)
-            // or continues (consuming it). Either way the stack is clean after.
-            sim.pop_n(1)
+            // RETHROW consumes the value and its context when unwinding.
+            sim.pop_n(2)
         }
-        Terminator::ShortCircuit { operand, .. } => {
-            // ShortCircuit peeks the operand (stays on TOS), then conditionally
-            // keeps or pops+evaluates-rhs. If the carried local is the operand,
-            // the peek consumes its stack-carry lifecycle — the short-circuit
-            // mechanism takes ownership of the value on TOS. If the carried local
-            // was consumed by an earlier statement, the operand pull just adds to
-            // the stack which is fine at block-end.
-            let mut sink = StackCarryPullSink {
-                sim,
-                carried_local,
-                classifications,
-                def_use,
-            };
-            if pull_semantics::walk_operand_pull(&mut sink, operand).is_err() {
+        Terminator::HeapCall {
+            type_args,
+            args,
+            destination,
+            ..
+        } => {
+            if type_args.is_empty() && args.iter().any(|arg| is_operand_local(arg, carried_local)) {
+                let values = args.iter().collect::<Vec<_>>();
+                let trailing = [];
+                return simulate_stack_consuming_aggregate(
+                    AggregateStackShape {
+                        value_operands: &values,
+                        trailing_operands: &trailing,
+                        total_pops: values.len() + trailing.len() + 1,
+                        extra_pushes_before_alloc: 1,
+                    },
+                    sim,
+                    carried_local,
+                    classifications,
+                    def_use,
+                ) && simulate_store_place_stack(destination, sim, classifications);
+            }
+            {
+                let mut sink = StackCarryPullSink {
+                    sim,
+                    carried_local,
+                    classifications,
+                    def_use,
+                };
+                if pull_semantics::walk_call_direct_args(&mut sink, args).is_err() {
+                    return false;
+                }
+                for ty_arg in type_args {
+                    if pull_semantics::walk_operand_pull(&mut sink, ty_arg).is_err() {
+                        return false;
+                    }
+                }
+            }
+            // After value args and type args, emit pushes the builtin function
+            // (`LoadConst`), optionally specializes it with `type_args`
+            // (`MakeGenericFunctionFromValue`), then `CallIndirect` pops the
+            // args plus the callable and pushes the result.
+            sim.push();
+            if !type_args.is_empty() {
+                if !sim.pop_n(type_args.len() + 1) {
+                    return false;
+                }
+                sim.push();
+            }
+            if !sim.pop_n(args.len() + 1) {
                 return false;
             }
-            true
+            sim.push();
+            simulate_store_place_stack(destination, sim, classifications)
         }
     }
 }
@@ -785,8 +891,9 @@ fn simulate_store_place_stack(
                 LocalStoreBehavior::KeepOnStack => true,
             }
         }
-        // Capture stores: pop 1 (same as StoreSlot).
-        Place::Capture(_) => sim.pop_n(1),
+        // Stores through a cell: pop 1 (same as StoreSlot).
+        Place::Deref(_) => sim.pop_n(1),
+        Place::Capture(_) => unreachable!("a bare capture is a pointer nothing stores to"),
         Place::Field { .. } | Place::Index { .. } => false,
     }
 }
@@ -811,24 +918,44 @@ fn simulate_rvalue_pull_stack(
     rvalue: &Rvalue,
     sim: &mut StackCarrySim,
     carried_local: Local,
-    body: &MirFunctionBody,
     classifications: &HashMap<Local, LocalClassification>,
     def_use: &HashMap<Local, LocalDefUse>,
 ) -> bool {
     if let Some(result) =
-        simulate_aggregate_operand_pull_stack(rvalue, sim, carried_local, classifications, def_use)
+        simulate_operand_prefix_pull_stack(rvalue, sim, carried_local, classifications, def_use)
     {
         return result;
+    }
+
+    // Class aggregates containing field-copy operands are emitted incrementally
+    // as `AllocInstance; InitField/InitSpread`, not as the generic
+    // stack-consuming aggregate modeled by `walk_rvalue_pull`. A call result
+    // carried into that sequence would sit below the newly allocated instance,
+    // reversing the `InitField` operands and treating the call result as the
+    // destination object. Reject stack carry for this shape.
+    if matches!(
+        rvalue,
+        Rvalue::Aggregate {
+            kind: AggregateKind::Class { .. },
+            fields,
+        } if fields.iter().any(is_class_field_copy_operand)
+    ) {
+        return false;
     }
 
     // The emitter pulls binary operands left-to-right. If the right operand is
     // a carried call result, pulling a safe commutative left operand first puts
     // the stack in reversed order (`right, left`). Numeric add/mul tolerate
     // that order, so the call result can still avoid a slot round-trip.
-    if let Rvalue::BinaryOp { op, left, right } = rvalue
+    if let Rvalue::BinaryOp {
+        op,
+        kind,
+        left,
+        right,
+    } = rvalue
         && is_operand_local(right, carried_local)
         && !operand_mentions_local(left, carried_local)
-        && is_safe_reversed_commutative_binary(body, *op, left, right)
+        && is_safe_reversed_commutative_binary(*op, *kind)
     {
         if !simulate_operand_pull_stack(left, sim, carried_local, classifications, def_use) {
             return false;
@@ -843,9 +970,15 @@ fn simulate_rvalue_pull_stack(
         return true;
     }
 
-    // MakeBoundMethod: pops receiver (1 value), pushes bound_method (1 value).
-    // Net stack effect: 0 (receiver consumed, bound_method produced).
-    if let Rvalue::MakeBoundMethod { receiver, .. } = rvalue {
+    // MakeBoundMethod over the receiver's frame: pops receiver (1 value),
+    // pushes bound_method (1 value). Net stack effect: 0 (receiver consumed,
+    // bound_method produced).
+    if let Rvalue::MakeBoundMethod {
+        receiver,
+        frame: baml_compiler2_mir::BoundFrame::Receiver,
+        ..
+    } = rvalue
+    {
         let mut sink = StackCarryPullSink {
             sim,
             carried_local,
@@ -862,6 +995,24 @@ fn simulate_rvalue_pull_stack(
         sim.push();
         return true;
     }
+    // MakeVirtualBoundMethod has a variable-arity stack effect (receiver + N method
+    // type args + interface type + method name). Rather than simulate it, opt out of
+    // the stack-carry optimization for it — `walk_rvalue_pull` panics on it, and it is
+    // materialized correctly through `emit_rvalue_pull`.
+    // `VirtualFieldAccess` joins it: `walk_rvalue_pull` panics on both, and both are
+    // materialized correctly through `emit_rvalue_pull`.
+    if matches!(
+        rvalue,
+        Rvalue::MakeBoundMethod {
+            frame: baml_compiler2_mir::BoundFrame::Explicit(_),
+            ..
+        } | Rvalue::MakeVirtualBoundMethod { .. }
+            | Rvalue::MakeVirtualFunction { .. }
+            | Rvalue::VirtualFieldAccess { .. }
+            | Rvalue::Heap { .. }
+    ) {
+        return false;
+    }
     let mut sink = StackCarryPullSink {
         sim,
         carried_local,
@@ -871,7 +1022,9 @@ fn simulate_rvalue_pull_stack(
     pull_semantics::walk_rvalue_pull(&mut sink, rvalue).is_ok()
 }
 
-fn simulate_aggregate_operand_pull_stack(
+/// Validate operand prefixes both at direct evaluations and through inlined
+/// locals. Binary operands already stacked in source order need no reordering.
+fn simulate_operand_prefix_pull_stack(
     rvalue: &Rvalue,
     sim: &mut StackCarrySim,
     carried_local: Local,
@@ -879,7 +1032,31 @@ fn simulate_aggregate_operand_pull_stack(
     def_use: &HashMap<Local, LocalDefUse>,
 ) -> Option<bool> {
     match rvalue {
-        Rvalue::Array(_, elements) => {
+        Rvalue::BinaryOp { left, right, .. }
+            if [left, right].iter().all(|operand| {
+                operand_as_local(operand).is_some_and(|local| {
+                    local == carried_local
+                        || classifications
+                            .get(&local)
+                            .copied()
+                            .is_some_and(is_stack_carried_local)
+                })
+            }) =>
+        {
+            Some(simulate_stack_consuming_aggregate(
+                AggregateStackShape {
+                    value_operands: &[left, right],
+                    trailing_operands: &[],
+                    total_pops: 2,
+                    extra_pushes_before_alloc: 0,
+                },
+                sim,
+                carried_local,
+                classifications,
+                def_use,
+            ))
+        }
+        Rvalue::Array(_, elements) | Rvalue::ConcatStrings(elements) => {
             let values = elements.iter().collect::<Vec<_>>();
             Some(simulate_stack_consuming_aggregate(
                 AggregateStackShape {
@@ -927,6 +1104,24 @@ fn simulate_aggregate_operand_pull_stack(
                     trailing_operands: &[],
                     total_pops: fields.len(),
                     extra_pushes_before_alloc: 0,
+                },
+                sim,
+                carried_local,
+                classifications,
+                def_use,
+            ))
+        }
+        Rvalue::Aggregate {
+            kind: baml_compiler2_mir::AggregateKind::Tuple { .. },
+            fields,
+        } => {
+            let values = fields.iter().collect::<Vec<_>>();
+            Some(simulate_stack_consuming_aggregate(
+                AggregateStackShape {
+                    value_operands: &values,
+                    trailing_operands: &[],
+                    total_pops: fields.len() + 1,
+                    extra_pushes_before_alloc: 1,
                 },
                 sim,
                 carried_local,
@@ -1028,14 +1223,17 @@ fn simulate_stack_consuming_aggregate(
     true
 }
 
+#[cfg(test)]
 fn aggregate_value_operand_index(rvalue: &Rvalue, local: Local) -> Option<usize> {
     let operands: Vec<&Operand> = match rvalue {
-        Rvalue::Array(_, elements) => elements.iter().collect(),
-        // See `simulate_aggregate_operand_pull_stack`: only map values are
+        Rvalue::Array(_, elements) | Rvalue::ConcatStrings(elements) => elements.iter().collect(),
+        // See `simulate_operand_prefix_pull_stack`: only map values are
         // valid stack-carry prefix operands for the current VM stack layout.
         Rvalue::Map(_, _, entries) => entries.iter().map(|(_key, value)| value).collect(),
         Rvalue::Aggregate {
-            kind: baml_compiler2_mir::AggregateKind::Array,
+            kind:
+                baml_compiler2_mir::AggregateKind::Array
+                | baml_compiler2_mir::AggregateKind::Tuple { .. },
             fields,
         } => fields.iter().collect(),
         Rvalue::Aggregate {
@@ -1084,61 +1282,16 @@ fn place_mentions_local(place: &Place, local: Local) -> bool {
     match place {
         Place::Local(l) => *l == local,
         Place::Field { base, .. } => place_mentions_local(base, local),
+        Place::Deref(cell) => cell.local() == Some(local),
         Place::Index { base, index, .. } => *index == local || place_mentions_local(base, local),
         Place::Capture(_) => false,
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NumericKind {
-    Int,
-    Float,
-}
-
-fn is_safe_reversed_commutative_binary(
-    body: &MirFunctionBody,
-    op: BinOp,
-    left: &Operand,
-    right: &Operand,
-) -> bool {
-    match op {
-        BinOp::Add | BinOp::Mul => {
-            let Some(left_kind) = numeric_operand_kind(body, left) else {
-                return false;
-            };
-            let Some(right_kind) = numeric_operand_kind(body, right) else {
-                return false;
-            };
-            left_kind == right_kind
-        }
-        _ => false,
-    }
-}
-
-fn numeric_operand_kind(body: &MirFunctionBody, operand: &Operand) -> Option<NumericKind> {
-    match operand {
-        Operand::Constant(Constant::Int(_)) => Some(NumericKind::Int),
-        Operand::Constant(Constant::Float(_)) => Some(NumericKind::Float),
-        Operand::Copy(place) | Operand::Move(place) => numeric_place_kind(body, place),
-        Operand::Constant(_) => None,
-    }
-}
-
-fn numeric_place_kind(body: &MirFunctionBody, place: &Place) -> Option<NumericKind> {
-    match place {
-        Place::Local(local) => numeric_ty_kind(&body.local(*local).ty),
-        Place::Field { .. } | Place::Index { .. } | Place::Capture(_) => None,
-    }
-}
-
-fn numeric_ty_kind(ty: &RuntimeTy) -> Option<NumericKind> {
-    match ty {
-        RuntimeTy::Int { .. } | RuntimeTy::Literal(Literal::Int(_), _, _) => Some(NumericKind::Int),
-        RuntimeTy::Float { .. } | RuntimeTy::Literal(Literal::Float(_), _, _) => {
-            Some(NumericKind::Float)
-        }
-        _ => None,
-    }
+/// Whether `op` on operands of `kind` gives the same result with its
+/// operands swapped, as numeric add and multiply do.
+fn is_safe_reversed_commutative_binary(op: BinOp, kind: OperandKind) -> bool {
+    matches!(op, BinOp::Add | BinOp::Mul) && matches!(kind, OperandKind::Int | OperandKind::Float)
 }
 
 struct StackCarryPullSink<'a> {
@@ -1150,6 +1303,11 @@ struct StackCarryPullSink<'a> {
 
 impl PullSink for StackCarryPullSink<'_> {
     type Error = ();
+
+    fn trace_hook_settings(&mut self, _with_settings: bool) -> Result<(), Self::Error> {
+        self.sim.push();
+        Ok(())
+    }
 
     fn pull_constant(
         &mut self,
@@ -1181,10 +1339,23 @@ impl PullSink for StackCarryPullSink<'_> {
                     .get(&local)
                     .and_then(|du| du.def.as_ref())
                     .ok_or(())?;
-                if matches!(def.rvalue, Rvalue::MakeBoundMethod { .. }) {
+                // These are materialized only by `emit_rvalue_pull`, which
+                // intercepts them before the shared walker sees them — so
+                // inlining one here would hand `walk_rvalue_pull` an rvalue it
+                // asserts it never receives. Reject instead, which is also the
+                // honest answer: their stack effects are variable-arity and this
+                // simulator does not model them.
+                if matches!(
+                    def.rvalue,
+                    Rvalue::MakeBoundMethod { .. }
+                        | Rvalue::MakeVirtualBoundMethod { .. }
+                        | Rvalue::MakeVirtualFunction { .. }
+                        | Rvalue::VirtualFieldAccess { .. }
+                        | Rvalue::Heap { .. }
+                ) {
                     return Err(());
                 }
-                if let Some(ok) = simulate_aggregate_operand_pull_stack(
+                if let Some(ok) = simulate_operand_prefix_pull_stack(
                     &def.rvalue,
                     self.sim,
                     self.carried_local,
@@ -1209,7 +1380,7 @@ impl PullSink for StackCarryPullSink<'_> {
         }
     }
 
-    fn load_field(&mut self, _field: usize, _name: &str) -> Result<(), Self::Error> {
+    fn load_field(&mut self, _field: usize, _name: &str, _base: &Place) -> Result<(), Self::Error> {
         if !self.sim.pop_n(1) {
             return Err(());
         }
@@ -1217,7 +1388,11 @@ impl PullSink for StackCarryPullSink<'_> {
         Ok(())
     }
 
-    fn load_index(&mut self, _kind: baml_compiler2_mir::IndexKind) -> Result<(), Self::Error> {
+    fn load_index(
+        &mut self,
+        _kind: baml_compiler2_mir::IndexKind,
+        _base: &Place,
+    ) -> Result<(), Self::Error> {
         if !self.sim.pop_n(2) {
             return Err(());
         }
@@ -1225,7 +1400,29 @@ impl PullSink for StackCarryPullSink<'_> {
         Ok(())
     }
 
-    fn binary_op(&mut self, _op: baml_compiler2_mir::BinOp) -> Result<(), Self::Error> {
+    fn binary_op(
+        &mut self,
+        _op: baml_compiler2_mir::BinOp,
+        _kind: OperandKind,
+        _left: &Operand,
+        _right: &Operand,
+    ) -> Result<(), Self::Error> {
+        if !self.sim.pop_n(2) {
+            return Err(());
+        }
+        self.sim.push();
+        Ok(())
+    }
+
+    fn convert(&mut self, _from: OperandKind, _to: OperandKind) -> Result<(), Self::Error> {
+        if !self.sim.pop_n(1) {
+            return Err(());
+        }
+        self.sim.push();
+        Ok(())
+    }
+
+    fn omitted_test(&mut self) -> Result<(), Self::Error> {
         if !self.sim.pop_n(2) {
             return Err(());
         }
@@ -1241,9 +1438,33 @@ impl PullSink for StackCarryPullSink<'_> {
         Ok(())
     }
 
+    fn null_test(&mut self) -> Result<(), Self::Error> {
+        if !self.sim.pop_n(1) {
+            return Err(());
+        }
+        self.sim.push();
+        Ok(())
+    }
+
+    fn concat_strings(&mut self, len: usize) -> Result<(), Self::Error> {
+        if !self.sim.pop_n(len) {
+            return Err(());
+        }
+        self.sim.push();
+        Ok(())
+    }
+
     fn alloc_array(&mut self, _element_ty: &TyTemplate, len: usize) -> Result<(), Self::Error> {
         // `load_type` pushes the element type and `AllocArray` pops it again, so
         // the net stack effect (pop `len`, push the array) is unchanged.
+        if !self.sim.pop_n(len) {
+            return Err(());
+        }
+        self.sim.push();
+        Ok(())
+    }
+
+    fn alloc_tuple(&mut self, _tuple_ty: &TyTemplate, len: usize) -> Result<(), Self::Error> {
         if !self.sim.pop_n(len) {
             return Err(());
         }
@@ -1274,7 +1495,7 @@ impl PullSink for StackCarryPullSink<'_> {
 
     fn alloc_class_instance(
         &mut self,
-        _class_name: &str,
+        _class: TypeDefId,
         ntypeargs: u16,
     ) -> Result<(), Self::Error> {
         // LoadType instructions for type args were already emitted and pushed.
@@ -1290,7 +1511,7 @@ impl PullSink for StackCarryPullSink<'_> {
 
     fn init_class_instance(
         &mut self,
-        _class_name: &str,
+        _class: TypeDefId,
         ntypeargs: u16,
         field_count: usize,
     ) -> Result<(), Self::Error> {
@@ -1306,13 +1527,6 @@ impl PullSink for StackCarryPullSink<'_> {
         if !self.sim.pop_n(1) {
             return Err(());
         }
-        Ok(())
-    }
-
-    fn alloc_enum_variant(&mut self, _enum_name: &str, _variant: &str) -> Result<(), Self::Error> {
-        // Emitter loads variant index constant, then AllocVariant (pop1 push1).
-        // Net stack effect from this aggregate shape is +1.
-        self.sim.push();
         Ok(())
     }
 
@@ -1342,7 +1556,7 @@ impl PullSink for StackCarryPullSink<'_> {
         Ok(())
     }
 
-    fn is_type(&mut self, _ty: &baml_type::TyTemplate) -> Result<(), Self::Error> {
+    fn is_type(&mut self, _test: &baml_compiler2_mir::TypeTest) -> Result<(), Self::Error> {
         // Emitter consumes operand and pushes boolean result.
         if !self.sim.pop_n(1) {
             return Err(());
@@ -1351,8 +1565,31 @@ impl PullSink for StackCarryPullSink<'_> {
         Ok(())
     }
 
-    fn load_type(&mut self, _template: &baml_type::TyTemplate) -> Result<(), Self::Error> {
+    fn is_type_tag(&mut self, _tag: i64) -> Result<(), Self::Error> {
+        // Same stack shape as `is_type`: consume the operand, push the bool.
+        if !self.sim.pop_n(1) {
+            return Err(());
+        }
+        self.sim.push();
+        Ok(())
+    }
+
+    fn load_type(&mut self, _template: &baml_compiler2_mir::TyTemplate) -> Result<(), Self::Error> {
         // LoadType pushes one Object::Type value onto the stack. No operands consumed.
+        self.sim.push();
+        Ok(())
+    }
+
+    fn load_current_package(&mut self) -> Result<(), Self::Error> {
+        self.sim.push();
+        Ok(())
+    }
+
+    fn satisfies_bound(&mut self) -> Result<(), Self::Error> {
+        // Consumes the type and the bound, pushes the bool.
+        if !self.sim.pop_n(2) {
+            return Err(());
+        }
         self.sim.push();
         Ok(())
     }
@@ -1379,7 +1616,7 @@ impl PullSink for StackCarryPullSink<'_> {
 
     fn make_generic_function(
         &mut self,
-        _item: &baml_compiler2_mir::ItemRef,
+        _func: FuncId,
         ntypeargs: usize,
     ) -> Result<(), Self::Error> {
         // Pops `ntypeargs` type-arg values, pushes one generic-function object.
@@ -1400,8 +1637,20 @@ impl PullSink for StackCarryPullSink<'_> {
         Ok(())
     }
 
-    fn load_capture(&mut self, _idx: usize) -> Result<(), Self::Error> {
+    fn load_deref_local(&mut self, _local: Local) -> Result<(), Self::Error> {
+        // LoadDeref pushes one value onto the stack.
+        self.sim.push();
+        Ok(())
+    }
+
+    fn load_capture_value(&mut self, _idx: usize) -> Result<(), Self::Error> {
         // LoadCapture pushes one value onto the stack.
+        self.sim.push();
+        Ok(())
+    }
+
+    fn load_capture_ref(&mut self, _idx: usize) -> Result<(), Self::Error> {
+        // CaptureRef pushes one value onto the stack.
         self.sim.push();
         Ok(())
     }
@@ -1410,13 +1659,18 @@ impl PullSink for StackCarryPullSink<'_> {
         format!("{field_idx}")
     }
 
-    fn class_field_name(&self, _class_name: &str, field_idx: usize) -> String {
+    fn class_field_name(&self, _class: TypeDefId, field_idx: usize) -> String {
         format!("{field_idx}")
     }
 }
 
 impl StackEffectSink for StackCarryPullSink<'_> {
-    fn store_field_value(&mut self, _field: usize, _name: &str) -> Result<(), Self::Error> {
+    fn store_field_value(
+        &mut self,
+        _field: usize,
+        _name: &str,
+        _base: &Place,
+    ) -> Result<(), Self::Error> {
         if !self.sim.pop_n(2) {
             return Err(());
         }
@@ -1426,6 +1680,7 @@ impl StackEffectSink for StackCarryPullSink<'_> {
     fn store_index_value(
         &mut self,
         _kind: baml_compiler2_mir::IndexKind,
+        _base: &Place,
     ) -> Result<(), Self::Error> {
         if !self.sim.pop_n(3) {
             return Err(());
@@ -1439,49 +1694,18 @@ impl StackEffectSink for StackCarryPullSink<'_> {
         }
         Ok(())
     }
-
-    fn push_watch_channel(
-        &mut self,
-        _local: Local,
-        _channel_name: Option<&str>,
-    ) -> Result<(), Self::Error> {
-        self.sim.push();
-        Ok(())
-    }
-
-    fn watch_local(&mut self, _local: Local) -> Result<(), Self::Error> {
-        if !self.sim.pop_n(2) {
-            return Err(());
-        }
-        Ok(())
-    }
-
-    fn store_capture_value(&mut self, _idx: usize) -> Result<(), Self::Error> {
-        // StoreCapture pops one value (the value to store into the capture cell).
-        if !self.sim.pop_n(1) {
-            return Err(());
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use baml_compiler2_mir::{AggregateKind, BasicBlock, LocalDecl, Statement};
-    use baml_type::{TyAttr, TyTemplate};
+    use baml_compiler2_mir::{
+        AggregateKind, BasicBlock, LocalDecl, RealizedTy, RuntimeTy, Statement, TyTemplate,
+    };
 
     use super::*;
 
     fn int_ty() -> RuntimeTy {
-        RuntimeTy::Int {
-            attr: TyAttr::default(),
-        }
-    }
-
-    fn float_ty() -> RuntimeTy {
-        RuntimeTy::Float {
-            attr: TyAttr::default(),
-        }
+        RuntimeTy::Int
     }
 
     fn local_decl(ty: RuntimeTy) -> LocalDecl {
@@ -1490,8 +1714,9 @@ mod tests {
             ty,
             span: None,
             scope_span: None,
-            is_watched: false,
             is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -1503,11 +1728,15 @@ mod tests {
                 terminator: Some(Terminator::Return),
                 span: None,
                 terminator_span: None,
+                unwind: None,
+                handling: None,
+                landing: None,
+                shielded: false,
+                inline: None,
             }],
             entry: baml_compiler2_mir::BlockId(0),
             locals: local_tys.into_iter().map(local_decl).collect(),
-            catch_regions: vec![],
-            viz_nodes: vec![],
+            captures: Vec::new(),
         }
     }
 
@@ -1521,6 +1750,77 @@ mod tests {
     }
 
     #[test]
+    fn inlined_binary_prefix_preserves_both_operand_depths() {
+        use baml_compiler2_mir::BlockId;
+
+        use crate::analysis::{AnalysisResult, OptLevel};
+
+        let left = Local(1);
+        let right = Local(2);
+        let mut body = body_with_locals(vec![int_ty(), int_ty(), int_ty()]);
+        body.blocks[0].statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(left),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(20))),
+            },
+            span: None,
+        });
+        body.blocks[0].terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Null),
+            args: vec![],
+            ntypeargs: 0,
+
+            destination: Place::Local(right),
+            target: BlockId(1),
+            unwind: None,
+        });
+        let mut continuation = BasicBlock::new(BlockId(1));
+        continuation.statements.push(Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::BinaryOp {
+                    op: BinOp::Sub,
+                    kind: OperandKind::Int,
+                    left: Operand::copy_local(left),
+                    right: Operand::copy_local(right),
+                },
+            },
+            span: None,
+        });
+        continuation.terminator = Some(Terminator::Return);
+        body.blocks.push(continuation);
+        let analysis = AnalysisResult::analyze(&body, 0, OptLevel::One);
+        assert_eq!(
+            analysis.classifications[&Local(0)],
+            LocalClassification::Virtual
+        );
+        for (local, expected_depth) in [(left, 1), (right, 0)] {
+            assert_eq!(
+                analysis.classifications[&local],
+                LocalClassification::AggregateOperand
+            );
+            for depth in [0, 1] {
+                let mut sim = StackCarrySim {
+                    depth: Some(depth),
+                    used: false,
+                };
+                assert_eq!(
+                    simulate_operand_pull_stack(
+                        &Operand::copy_local(Local(0)),
+                        &mut sim,
+                        local,
+                        &analysis.classifications,
+                        &analysis.def_use,
+                    ),
+                    depth == expected_depth,
+                    "{local:?} at depth {depth}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn aggregate_stack_carry_accepts_array_value_prefix() {
         let carried = Local(1);
         let sibling = Local(2);
@@ -1530,9 +1830,9 @@ mod tests {
             used: false,
         };
 
-        let ok = simulate_aggregate_operand_pull_stack(
+        let ok = simulate_operand_prefix_pull_stack(
             &Rvalue::Array(
-                TyTemplate::Concrete(RuntimeTy::unknown()),
+                TyTemplate::from(RealizedTy::unknown()),
                 vec![
                     Operand::copy_local(carried),
                     Operand::copy_local(sibling),
@@ -1559,7 +1859,7 @@ mod tests {
             used: false,
         };
 
-        let ok = simulate_aggregate_operand_pull_stack(
+        let ok = simulate_operand_prefix_pull_stack(
             &Rvalue::Aggregate {
                 kind: AggregateKind::Array,
                 fields: vec![Operand::copy_local(sibling), Operand::copy_local(carried)],
@@ -1584,10 +1884,10 @@ mod tests {
             used: false,
         };
 
-        let ok = simulate_aggregate_operand_pull_stack(
+        let ok = simulate_operand_prefix_pull_stack(
             &Rvalue::Map(
-                TyTemplate::Concrete(RuntimeTy::string()),
-                TyTemplate::Concrete(RuntimeTy::unknown()),
+                TyTemplate::from(RealizedTy::string()),
+                TyTemplate::from(RealizedTy::unknown()),
                 vec![
                     (
                         Operand::Constant(Constant::String("a".to_string())),
@@ -1614,8 +1914,8 @@ mod tests {
         let key = Local(1);
         let value = Local(2);
         let rvalue = Rvalue::Map(
-            TyTemplate::Concrete(RuntimeTy::string()),
-            TyTemplate::Concrete(RuntimeTy::unknown()),
+            TyTemplate::from(RealizedTy::string()),
+            TyTemplate::from(RealizedTy::unknown()),
             vec![(Operand::copy_local(key), Operand::copy_local(value))],
         );
 
@@ -1632,9 +1932,9 @@ mod tests {
             used: false,
         };
 
-        let ok = simulate_aggregate_operand_pull_stack(
+        let ok = simulate_operand_prefix_pull_stack(
             &Rvalue::Array(
-                TyTemplate::Concrete(RuntimeTy::unknown()),
+                TyTemplate::from(RealizedTy::unknown()),
                 vec![
                     Operand::copy_local(real_prefix),
                     Operand::copy_local(carried),
@@ -1660,11 +1960,14 @@ mod tests {
             used: false,
         };
 
-        let ok = simulate_aggregate_operand_pull_stack(
+        let ok = simulate_operand_prefix_pull_stack(
             &Rvalue::Aggregate {
                 kind: AggregateKind::Class {
-                    name: "Box".to_string(),
-                    type_arg_templates: vec![TyTemplate::Concrete(int_ty())],
+                    class: TypeDefId::new(0),
+                    finalizable: false,
+                    type_arg_templates: vec![TyTemplate::from(
+                        baml_compiler2_mir::RealizedTy::int(),
+                    )],
                 },
                 fields: vec![Operand::copy_local(sibling), Operand::copy_local(carried)],
             },
@@ -1679,11 +1982,48 @@ mod tests {
     }
 
     #[test]
+    fn tuple_aggregate_stack_carry_accounts_for_trailing_load_type() {
+        let carried = Local(1);
+        let sibling = Local(2);
+        let classifications = stack_carried_classifications([sibling]);
+        let mut sim = StackCarrySim {
+            depth: Some(1),
+            used: false,
+        };
+
+        let ok = simulate_operand_prefix_pull_stack(
+            &Rvalue::Aggregate {
+                kind: AggregateKind::Tuple {
+                    element_templates: vec![
+                        TyTemplate::from(RealizedTy::int()),
+                        TyTemplate::from(RealizedTy::int()),
+                        TyTemplate::from(RealizedTy::int()),
+                    ],
+                },
+                fields: vec![
+                    Operand::copy_local(carried),
+                    Operand::copy_local(sibling),
+                    Operand::Constant(Constant::Int(1)),
+                ],
+            },
+            &mut sim,
+            carried,
+            &classifications,
+            &HashMap::new(),
+        );
+
+        assert_eq!(ok, Some(true));
+        assert!(sim.used);
+        assert_eq!(sim.depth, None);
+    }
+
+    #[test]
     fn class_aggregate_with_field_copy_is_not_modeled_as_init_plan() {
         let carried = Local(1);
         let rvalue = Rvalue::Aggregate {
             kind: AggregateKind::Class {
-                name: "Box".to_string(),
+                class: TypeDefId::new(0),
+                finalizable: false,
                 type_arg_templates: vec![],
             },
             fields: vec![Operand::Copy(Place::Field {
@@ -1694,7 +2034,7 @@ mod tests {
         let mut sim = StackCarrySim::new();
 
         assert_eq!(
-            simulate_aggregate_operand_pull_stack(
+            simulate_operand_prefix_pull_stack(
                 &rvalue,
                 &mut sim,
                 carried,
@@ -1706,39 +2046,69 @@ mod tests {
     }
 
     #[test]
-    fn reversed_commutative_binary_requires_matching_numeric_kinds() {
-        let int_body = body_with_locals(vec![int_ty(), int_ty()]);
-        assert!(is_safe_reversed_commutative_binary(
-            &int_body,
-            BinOp::Add,
-            &Operand::Constant(Constant::Int(1)),
-            &Operand::copy_local(Local(1)),
-        ));
+    fn class_spread_rejects_call_result_immediate_before_incremental_init() {
+        let carried = Local(1);
+        let spread_base = Local(2);
+        let rvalue = Rvalue::Aggregate {
+            kind: AggregateKind::Class {
+                class: TypeDefId::new(0),
+                finalizable: false,
+                type_arg_templates: vec![],
+            },
+            fields: vec![
+                Operand::copy_local(carried),
+                Operand::Copy(Place::Field {
+                    base: Box::new(Place::Local(spread_base)),
+                    field: 1,
+                }),
+            ],
+        };
+        let mut sim = StackCarrySim::new();
 
-        let mixed_body = body_with_locals(vec![int_ty(), float_ty()]);
-        assert!(!is_safe_reversed_commutative_binary(
-            &mixed_body,
+        assert!(!simulate_rvalue_pull_stack(
+            &rvalue,
+            &mut sim,
+            carried,
+            &HashMap::new(),
+            &HashMap::new(),
+        ));
+        assert!(!sim.used);
+    }
+
+    #[test]
+    fn reversed_commutative_binary_requires_a_numeric_kind() {
+        assert!(is_safe_reversed_commutative_binary(
             BinOp::Add,
-            &Operand::Constant(Constant::Int(1)),
-            &Operand::copy_local(Local(1)),
+            OperandKind::Int
+        ));
+        assert!(is_safe_reversed_commutative_binary(
+            BinOp::Mul,
+            OperandKind::Float
+        ));
+        assert!(!is_safe_reversed_commutative_binary(
+            BinOp::Add,
+            OperandKind::String
+        ));
+        assert!(!is_safe_reversed_commutative_binary(
+            BinOp::Sub,
+            OperandKind::Int
         ));
     }
 
     #[test]
     fn rvalue_stack_simulation_accepts_reversed_commutative_call_result() {
-        let body = body_with_locals(vec![int_ty(), int_ty()]);
         let carried = Local(1);
         let mut sim = StackCarrySim::new();
 
         let ok = simulate_rvalue_pull_stack(
             &Rvalue::BinaryOp {
                 op: BinOp::Add,
+                kind: OperandKind::Int,
                 left: Operand::Constant(Constant::Int(1)),
                 right: Operand::copy_local(carried),
             },
             &mut sim,
             carried,
-            &body,
             &HashMap::new(),
             &HashMap::new(),
         );
@@ -1763,7 +2133,7 @@ mod tests {
             def_use: &def_use,
         };
 
-        sink.init_class_instance("Box", 1, 2).unwrap();
+        sink.init_class_instance(TypeDefId::new(0), 1, 2).unwrap();
 
         assert_eq!(sim.depth, Some(2));
     }

@@ -1,8 +1,14 @@
+//! Logs `parking_lot` deadlocks: every 10 s, reports each cycle of blocked
+//! threads with their backtraces.
+//!
+//! Off by default. To debug a hung LSP, build with
+//! `cargo build --release -p baml_cli --features deadlock-watchdog`.
+
 use std::{sync::Once, time::Duration};
 
 static START: Once = Once::new();
 
-pub fn spawn() {
+pub(crate) fn spawn() {
     START.call_once(|| {
         let spawn_result = std::thread::Builder::new()
             .name("baml-lsp-deadlock-watchdog".to_string())

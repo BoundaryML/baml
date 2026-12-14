@@ -23,12 +23,7 @@ impl<T, M> ValueWithMeta<T, M> {
     pub const fn new(value: T, meta: M) -> Self {
         Self { value, meta }
     }
-    pub const fn as_ref(&self) -> ValueWithMeta<&T, &M> {
-        ValueWithMeta {
-            value: &self.value,
-            meta: &self.meta,
-        }
-    }
+
     pub fn map_value<U, F: FnOnce(T) -> U>(self, f: F) -> ValueWithMeta<U, M> {
         ValueWithMeta {
             value: f(self.value),
@@ -53,10 +48,12 @@ pub enum BamlValue<'s, 'v, 't, N: TypeIdent> {
     Null(BamlNull),
     Media(BamlMedia),
     Array(BamlArray<'s, 'v, 't, N>),
+    Tuple(BamlTuple<'s, 'v, 't, N>),
     Map(BamlMap<'s, 'v, 't, N>),
     Enum(BamlEnum<'t, N>),
     Class(BamlClass<'s, 'v, 't, N>),
     StreamState(BamlStreamState<'s, 'v, 't, N>),
+    Shaped(BamlShaped<'s, 'v, 't, N>),
 }
 
 #[derive(Clone, From)]
@@ -115,6 +112,13 @@ where
     pub value: Vec<BamlValueWithFlags<'s, 'v, 't, N>>,
 }
 #[derive(Debug, Clone)]
+pub struct BamlTuple<'s, 'v, 't, N: TypeIdent>
+where
+    's: 'v,
+{
+    pub value: Vec<BamlValueWithFlags<'s, 'v, 't, N>>,
+}
+#[derive(Debug, Clone)]
 pub struct BamlMap<'s, 'v, 't, N: TypeIdent>
 where
     's: 'v,
@@ -134,21 +138,27 @@ where
     pub name: &'t N,
     pub value: IndexMap<&'t str, BamlValueWithFlags<'s, 'v, 't, N>>,
 }
+/// The shape value read for a [`crate::sap_model::ShapedTy`]: the host builds
+/// the value of `name` from `value`.
+#[derive(Debug, Clone)]
+pub struct BamlShaped<'s, 'v, 't, N: TypeIdent>
+where
+    's: 'v,
+{
+    pub name: &'t N,
+    pub value: Box<BamlValueWithFlags<'s, 'v, 't, N>>,
+}
 /// When we parse the value:
 /// - If the value is complete, we return `Complete(value)`.
-/// - If the value's coercer returned `None`, we return `class_in_progress_field_missing`.
-///   For a `StreamState` type, this should always be a `Pending(<value>)`.
-/// - If the value is incomplete, we return `Incomplete(<value>)`.
-///   This means either:
-///   - Value has `in_progress=<value>`, we return `Incomplete(<value>)`
-///   - Value has `in_progress=None`, we return `Incomplete(<partial_value>)`
+/// - If the value is incomplete and has a partial parse, we return `Incomplete(<partial>)`.
+/// - If the input has not reached the value, the field's default
+///   ([`crate::sap_model::TypeRefDb::field_default`]) supplies `Pending(<inner default>)`.
 #[derive(Debug, Clone)]
 pub enum BamlStreamState<'s, 'v, 't, N: TypeIdent>
 where
     's: 'v,
 {
-    /// The value has not yet been started and has been filled by
-    /// [`crate::sap_model::AnnotatedField::class_in_progress_field_missing`]
+    /// The value has not yet been started; holds the inner type's default.
     Pending(Box<BamlValueWithFlags<'s, 'v, 't, N>>),
     Incomplete(Box<BamlValueWithFlags<'s, 'v, 't, N>>),
     Complete(Box<BamlValueWithFlags<'s, 'v, 't, N>>),
@@ -174,10 +184,12 @@ impl<N: TypeIdent> serde::Serialize for BamlValue<'_, '_, '_, N> {
             BamlValue::Null(n) => n.serialize(serializer),
             BamlValue::Media(m) => m.serialize(serializer),
             BamlValue::Array(a) => a.serialize(serializer),
+            BamlValue::Tuple(t) => t.serialize(serializer),
             BamlValue::Map(m) => m.serialize(serializer),
             BamlValue::Enum(e) => e.serialize(serializer),
             BamlValue::Class(c) => c.serialize(serializer),
             BamlValue::StreamState(s) => s.serialize(serializer),
+            BamlValue::Shaped(s) => s.value.value.serialize(serializer),
         }
     }
 }
@@ -226,6 +238,17 @@ impl serde::Serialize for BamlMedia {
 }
 
 impl<N: TypeIdent> serde::Serialize for BamlArray<'_, '_, '_, N> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.value.len()))?;
+        for item in &self.value {
+            seq.serialize_element(&item.value)?;
+        }
+        seq.end()
+    }
+}
+
+impl<N: TypeIdent> serde::Serialize for BamlTuple<'_, '_, '_, N> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let mut seq = serializer.serialize_seq(Some(self.value.len()))?;

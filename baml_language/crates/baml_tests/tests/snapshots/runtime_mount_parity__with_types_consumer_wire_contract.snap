@@ -1,0 +1,15 @@
+---
+source: crates/baml_tests/tests/runtime_mount_parity.rs
+assertion_line: 443
+expression: wire_contract(&artifact.emitted.unit)
+---
+dep @1 transitive, digested
+dep @2 transitive, digested
+dep @3 baml prelude
+import object @1 enum Level
+import object @2 class Minted
+import global @3 default body ToString.to_string
+export object function level_name = Code(2)
+export object function render = Code(5)
+export global function level_name = 0
+export global function render = 1

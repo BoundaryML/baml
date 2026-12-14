@@ -1,3 +1,2 @@
-/// The null type, representing the absence of a value.
-class Null {
-}
+/// The unit type, whose only value is `null`. Also spelled `void`.
+class Null {}

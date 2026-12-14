@@ -1,74 +1,187 @@
-#![allow(clippy::print_stdout, clippy::print_stderr)]
+#![allow(clippy::print_stderr)]
 
-use std::{collections::HashMap, path::PathBuf, sync::LazyLock};
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
-use anyhow::{Context, Result};
-use baml_db::baml_compiler2_hir;
-use baml_lsp2_actions::{ResolvedTarget, SymbolDescription, describe};
-use baml_project::ProjectDatabase;
+use anyhow::Result;
+use baml_db::{ProjectDatabase, SourceRoot, baml_compiler2_hir};
+use baml_ide::{ResolvedTarget, SymbolDescription, describe};
 use clap::Args;
+use serde::Serialize;
 
 use crate::{
-    project_load::load_project_or_default,
+    ExitCode,
+    output::{Command, CommandContext, Outcome, OutputFormat, Report, Style},
     util::{line_number_at_offset, relative_path},
 };
 
-/// Parsed documentation entry for a BAML keyword topic.
-#[derive(serde::Deserialize)]
-struct BamlKeywordDoc {
-    summary: String,
-    #[serde(default)]
-    syntax: Option<String>,
-    #[serde(default)]
-    details: Option<String>,
-}
-
-/// Parsed documentation entry for a TypeScript/JavaScript keyword topic.
-#[derive(serde::Deserialize)]
-struct TsKeywordDoc {
-    message: String,
-    #[serde(default)]
-    see: Option<String>,
-}
-
-static BAML_KEYWORDS: LazyLock<HashMap<String, BamlKeywordDoc>> = LazyLock::new(|| {
-    serde_yaml::from_str(baml_builtins2::BAML_KEYWORDS_YAML)
-        .expect("failed to parse baml_keywords.yaml")
-});
-
-static TS_KEYWORDS: LazyLock<HashMap<String, TsKeywordDoc>> = LazyLock::new(|| {
-    serde_yaml::from_str(baml_builtins2::TS_KEYWORDS_YAML)
-        .expect("failed to parse ts_keywords.yaml")
-});
-
+/// Describe BAML symbols and language concepts.
+///
+/// With no name, lists symbols in the current project. A name can identify a
+/// project symbol, builtin package, namespace, type, member, or BAML keyword.
+/// Builtin documentation works outside a project, so `baml describe baml` is
+/// the entry point for exploring the complete standard library.
 #[derive(Args, Clone, Debug)]
+#[command(after_long_help = "\
+Examples:
+  List project symbols:
+    baml describe
+
+  Describe the standard library:
+    baml describe baml
+
+  Describe a namespace:
+    baml describe baml.json
+
+  Describe a class:
+    baml describe Array
+
+  Describe a method:
+    baml describe String.split
+
+  Describe a keyword:
+    baml describe match
+
+  Search for something by what it does:
+    baml describe --search 'read a file'")]
 pub struct DescribeArgs {
-    /// Symbol name to describe (not required with --symbols)
+    #[command(flatten)]
+    pub compiler: crate::commands::CompilerArgs,
+
+    /// Symbol, namespace, package, or keyword. Omit to list project symbols.
     pub name: Option<String>,
 
-    /// List all symbols in the project
-    #[arg(long)]
-    pub symbols: bool,
+    /// Search names *and* docstrings for NAME, instead of resolving it.
+    ///
+    /// `describe` answers "what is this called"; `--search` answers "what does
+    /// this", which is the question you have when you know the job and not the
+    /// name: `baml describe --search 'read a file'`. Matching is on whole words
+    /// of names and of docstrings, best first, so it finds a symbol whose
+    /// documentation uses your words even when its name does not.
+    #[arg(long, help_heading = "Output options")]
+    pub search: bool,
 
-    /// Project search starting point. Defaults to the current directory.
-    #[arg(long, value_name = "PATH")]
-    pub from: Option<PathBuf>,
-
-    /// Soft line budget for output (default 30)
-    #[arg(long, default_value_t = 30)]
-    pub budget: usize,
-
-    /// Output results as JSON
-    #[arg(long)]
-    pub json: bool,
+    /// How much text to show: search results, listing rows, or lines of one
+    /// description. Defaults to 30, except listings, which are complete.
+    /// `--output-format json` is never cut.
+    ///
+    /// With `--output-format json`, a package name (`root`, `baml`) exports
+    /// the whole package surface as one versioned document. Cross-package
+    /// references are self-describing ids like `T:baml.time.Duration`: the
+    /// prefix is the kind (`T:` type, `V:` value, `M:` method, `F:` field,
+    /// `E:` variant, `A:` associated type).
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u16).range(1..),
+        help_heading = "Output options"
+    )]
+    pub limit: Option<u16>,
 }
 
-/// Find FQNs across the user and builtin packages that are fuzzy-similar to `name`.
+/// Rows or lines shown in text mode when `--limit` is not given.
+const DEFAULT_LIMIT: u16 = 30;
+
+/// What `describe` found. Owns the database so text rendering can highlight
+/// source; JSON is never truncated.
+pub(crate) struct DescribeReport {
+    db: ProjectDatabase,
+    root: PathBuf,
+    limit: Option<usize>,
+    found: Found,
+}
+
+enum Found {
+    Nothing,
+    Search(Vec<baml_ide::SearchHit>),
+    Keyword(String),
+    Listing(Vec<baml_ide::ListingEntry>),
+    /// A whole package's surface, for `--output-format json`.
+    Export(serde_json::Value),
+    One(Box<SymbolDescription>),
+    Many(Vec<SymbolDescription>),
+}
+
+impl Serialize for DescribeReport {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let describe = |desc| description_to_json(&self.db, desc, usize::MAX, &self.root);
+        match &self.found {
+            Found::Nothing => serializer.serialize_unit(),
+            Found::Search(hits) => hits.serialize(serializer),
+            Found::Keyword(name) => render_keyword_json(name).serialize(serializer),
+            Found::Listing(entries) => listing_to_json(entries, &self.root).serialize(serializer),
+            Found::Export(export) => export.serialize(serializer),
+            Found::One(desc) => describe(desc).serialize(serializer),
+            Found::Many(descs) => serializer.collect_seq(descs.iter().map(describe)),
+        }
+    }
+}
+
+impl Report for DescribeReport {
+    /// An unknown name has no description; the suggestions are on stderr.
+    fn is_silent(&self) -> bool {
+        matches!(self.found, Found::Nothing)
+    }
+
+    fn text(&self, mut out: &mut dyn Write, style: &Style) -> io::Result<()> {
+        let limit = self.limit.unwrap_or(usize::from(DEFAULT_LIMIT));
+        match &self.found {
+            Found::Nothing | Found::Export(_) => Ok(()),
+            Found::Search(hits) => {
+                for hit in hits.iter().take(limit) {
+                    let summary = hit
+                        .summary
+                        .as_deref()
+                        .map(|s| format!("  // {s}"))
+                        .unwrap_or_default();
+                    writeln!(out, "{:<16} {:<40}{summary}", hit.kind, hit.path)?;
+                }
+                Ok(())
+            }
+            Found::Keyword(name) => write_keyword(&mut out, style, name),
+            Found::Listing(entries) => {
+                let shown = self.limit.map_or(entries.len(), |n| n.min(entries.len()));
+                write_listing(&mut out, style, &entries[..shown], &self.root)?;
+                if shown < entries.len() {
+                    writeln!(
+                        out,
+                        "... {} more (use `--limit {}` for all)",
+                        entries.len() - shown,
+                        entries.len()
+                    )?;
+                }
+                Ok(())
+            }
+            Found::One(desc) => {
+                write_description(&mut out, style, &self.db, desc, limit, &self.root)
+            }
+            Found::Many(descs) => {
+                for (i, desc) in descs.iter().enumerate() {
+                    if i > 0 {
+                        writeln!(out)?;
+                    }
+                    write_description(&mut out, style, &self.db, desc, limit, &self.root)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Find FQNs across the packages `viewer` can name — its own and the ones it
+/// reaches by name — that are fuzzy-similar to `name`.
 ///
 /// Used to power "did you mean?" hints when a path doesn't resolve. Returns up
 /// to `limit` candidates sorted by Jaro-Winkler similarity (descending).
-pub fn suggest_similar(db: &ProjectDatabase, name: &str, limit: usize) -> Vec<String> {
-    suggest_similar_kinded(db, name, limit)
+pub fn suggest_similar(
+    db: &ProjectDatabase,
+    viewer: SourceRoot,
+    name: &str,
+    limit: usize,
+) -> Vec<String> {
+    suggest_similar_kinded(db, viewer, name, limit)
         .into_iter()
         .map(|(path, _)| path)
         .collect()
@@ -78,21 +191,27 @@ pub fn suggest_similar(db: &ProjectDatabase, name: &str, limit: usize) -> Vec<St
 /// (`None` for namespace/package paths) so callers can color the leaf by kind.
 pub fn suggest_similar_kinded(
     db: &ProjectDatabase,
+    viewer: SourceRoot,
     name: &str,
     limit: usize,
-) -> Vec<(String, Option<baml_lsp2_actions::DefinitionKind>)> {
-    use baml_compiler2_hir::package::{PackageId, package_items};
+) -> Vec<(String, Option<baml_ide::DefinitionKind>)> {
+    use baml_compiler2_hir::package::package_items;
 
-    type Kind = Option<baml_lsp2_actions::DefinitionKind>;
+    type Kind = Option<baml_ide::DefinitionKind>;
     let mut all_paths: Vec<(String, Kind)> = Vec::new();
 
-    // User package: items (kinded) + namespace dotted paths (no kind).
-    let user_pkg = PackageId::new(db, baml_db::Name::new("user"));
-    for entry in baml_lsp2_actions::list_package_items(db, user_pkg) {
+    // A suggestion is a suggestion, so the stdlib's internal helpers stay
+    // out of it — unless the name that failed to resolve reached for one,
+    // which is exactly when suggesting its neighbours helps.
+    let internals = baml_ide::Internals::for_query(name);
+
+    // The viewer's own package: items (kinded) + namespace dotted paths (no
+    // kind).
+    for entry in baml_ide::list_package_items(db, viewer, viewer, internals) {
         all_paths.push((entry.fqn(), Some(entry.kind)));
     }
-    let user_pkg_items = package_items(db, user_pkg);
-    for ns_path in user_pkg_items.namespaces.keys() {
+    let own_items = package_items(db, viewer);
+    for ns_path in own_items.namespaces.keys() {
         if !ns_path.is_empty() {
             all_paths.push((
                 ns_path
@@ -105,11 +224,12 @@ pub fn suggest_similar_kinded(
         }
     }
 
-    // Builtin packages: bare package name + item paths + namespaces.
-    for pkg_name in baml_lsp2_actions::non_user_package_names(db) {
-        all_paths.push((pkg_name.clone(), None));
-        let pkg = PackageId::new(db, baml_db::Name::new(&pkg_name));
-        for entry in baml_lsp2_actions::list_package_items(db, pkg) {
+    // Every package the viewer reaches by name: the name itself + item paths
+    // + namespaces.
+    for dependency in viewer.dependencies(db) {
+        let (pkg_name, pkg) = (&dependency.name, dependency.root);
+        all_paths.push((pkg_name.as_str().to_string(), None));
+        for entry in baml_ide::list_package_items(db, viewer, pkg, internals) {
             all_paths.push((entry.fqn(), Some(entry.kind)));
         }
         let pkg_info = package_items(db, pkg);
@@ -120,7 +240,7 @@ pub fn suggest_similar_kinded(
                     .map(baml_db::Name::as_str)
                     .collect::<Vec<_>>()
                     .join(".");
-                all_paths.push((format!("{pkg_name}.{dotted}"), None));
+                all_paths.push((format!("{}.{dotted}", pkg_name.as_str()), None));
             }
         }
     }
@@ -160,11 +280,11 @@ pub fn suggest_similar_kinded(
 }
 
 /// Print a "Did you mean?" hint for `name` to stderr if any similar paths exist.
-fn print_did_you_mean(db: &ProjectDatabase, name: &str) {
-    let suggestions = suggest_similar_kinded(db, name, 5);
+fn print_did_you_mean(db: &ProjectDatabase, viewer: SourceRoot, name: &str) {
+    let suggestions = suggest_similar_kinded(db, viewer, name, 5);
     if !suggestions.is_empty() {
         eprintln!();
-        eprintln!("Did you mean:");
+        eprintln!("did you mean:");
         // did-you-mean writes to stderr, so use a stderr-bound painter (gets the
         // stderr color decision, never stdout's).
         let painter = crate::paint::Painter::stderr();
@@ -174,19 +294,24 @@ fn print_did_you_mean(db: &ProjectDatabase, name: &str) {
     }
 }
 
-/// Dispatch a name string to a `ResolvedTarget`.
+/// Dispatch a name string to a `ResolvedTarget`, resolving from `viewer` —
+/// the user's package.
 ///
-/// Handles the package-name prefix routing (user vs. builtin packages) and
-/// delegates within-package path resolution to `baml_lsp2_actions::resolve_target`.
+/// Handles the package-name prefix routing (the viewer's own package vs. the
+/// packages it reaches by name) and delegates within-package path resolution
+/// to `baml_ide::resolve_target`.
 ///
-/// - Empty string → `Package(user)`
+/// - Empty string or `"root"` → `Package(viewer)`
 /// - `"baml"` → `Package(baml)`
 /// - `"baml.env"` → `resolve_target(baml_pkg, "env")` → `Namespace`
-/// - `"foo.bar.Baz"` → `resolve_target(user_pkg, "foo.bar.Baz")` → `Item`
-pub fn dispatch<'db>(db: &'db ProjectDatabase, name: &str) -> Option<ResolvedTarget<'db>> {
+/// - `"foo.bar.Baz"` → `resolve_target(viewer, "foo.bar.Baz")` → `Item`
+pub fn dispatch<'db>(
+    db: &'db ProjectDatabase,
+    viewer: SourceRoot,
+    name: &str,
+) -> Option<ResolvedTarget<'db>> {
     if name.is_empty() {
-        let user_pkg = baml_compiler2_hir::package::PackageId::new(db, baml_db::Name::new("user"));
-        return Some(ResolvedTarget::Package(user_pkg));
+        return Some(ResolvedTarget::Package(viewer));
     }
 
     // Lowercase primitive/keyword aliases resolve to their builtin `baml`
@@ -195,69 +320,45 @@ pub fn dispatch<'db>(db: &'db ProjectDatabase, name: &str) -> Option<ResolvedTar
     // `string.length` → `baml.String.length`. Checked before the keyword
     // crosswalk so `baml describe string` shows the class (with its methods),
     // not keyword docs.
-    let (alias_head, alias_rest) = name.split_once('.').unwrap_or((name, ""));
-    if let Some(class_path) = builtin_alias_class_path(alias_head) {
-        let baml_pkg = baml_compiler2_hir::package::PackageId::new(db, baml_db::Name::new("baml"));
-        let target = if alias_rest.is_empty() {
-            class_path.to_string()
-        } else {
-            format!("{class_path}.{alias_rest}")
-        };
-        return baml_lsp2_actions::resolve_target(db, baml_pkg, &target);
+    if let Some(target) = baml_ide::resolve_builtin_type_target(db, name) {
+        return Some(target);
     }
 
     // Check for keyword (BAML or TS/JS crosswalk) before package routing.
-    if BAML_KEYWORDS.contains_key(name) || TS_KEYWORDS.contains_key(name) {
+    if baml_builtins2::has_describe_topic(name) {
         return Some(ResolvedTarget::Keyword(name.to_string()));
     }
 
-    // Force user-package resolution with `root.` prefix.
+    // `root` is the viewer's own package, as it is in source.
+    if name == baml_compiler2_hir::package::ROOT_SEGMENT {
+        return Some(ResolvedTarget::Package(viewer));
+    }
+
+    // Force own-package resolution with the `root.` prefix.
     if let Some(rest) = name.strip_prefix("root.") {
-        let user_pkg = baml_compiler2_hir::package::PackageId::new(db, baml_db::Name::new("user"));
-        return baml_lsp2_actions::resolve_target(db, user_pkg, rest);
+        return baml_ide::resolve_target(db, viewer, rest);
     }
 
     let (first, rest) = name.split_once('.').unwrap_or((name, ""));
 
-    // Builtin package shadows user namespace with same name.
-    let builtin_packages = baml_lsp2_actions::non_user_package_names(db);
-    if builtin_packages.contains(first) {
-        let pkg = baml_compiler2_hir::package::PackageId::new(db, baml_db::Name::new(first));
+    // A package the viewer reaches by name shadows a namespace of its own
+    // spelled the same.
+    if let Some(pkg) =
+        baml_compiler2_hir::package::dependency_named(db, viewer, &baml_db::Name::new(first))
+    {
         return if rest.is_empty() {
             Some(ResolvedTarget::Package(pkg))
         } else {
-            baml_lsp2_actions::resolve_target(db, pkg, rest)
+            baml_ide::resolve_target(db, pkg, rest)
         };
     }
 
-    // User package.
-    let user_pkg = baml_compiler2_hir::package::PackageId::new(db, baml_db::Name::new("user"));
-    if let Some(target) = baml_lsp2_actions::resolve_target(db, user_pkg, name) {
+    // The viewer's own package.
+    if let Some(target) = baml_ide::resolve_target(db, viewer, name) {
         return Some(target);
     }
 
     resolve_unqualified_builtin_member(db, name)
-}
-
-/// Map a lowercase primitive/keyword alias to the path of its builtin `baml`
-/// companion class, relative to the `baml` package. Mirrors the alias set in
-/// `baml_compiler2_tir::ty::PrimitiveType::alias` plus the `json` type alias.
-fn builtin_alias_class_path(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "string" => "String",
-        "int" => "Int",
-        "bigint" => "Bigint",
-        "float" => "Float",
-        "bool" => "Bool",
-        "null" => "Null",
-        "uint8array" => "Uint8Array",
-        "image" => "media.Image",
-        "audio" => "media.Audio",
-        "video" => "media.Video",
-        "pdf" => "media.Pdf",
-        "json" => "json.json",
-        _ => return None,
-    })
 }
 
 /// Resolve `Array.reduce`/`String.split`-style builtin class member lookups.
@@ -272,205 +373,188 @@ fn resolve_unqualified_builtin_member<'db>(
     name: &str,
 ) -> Option<ResolvedTarget<'db>> {
     let (class_name, _) = name.split_once('.')?;
-    let baml_pkg = baml_compiler2_hir::package::PackageId::new(db, baml_db::Name::new("baml"));
+    let baml_pkg = baml_compiler2_hir::package::lang_roots(db).get(baml_db::LangPackage::Baml)?;
     let baml_items = baml_compiler2_hir::package::package_items(db, baml_pkg);
     let root_ns: Vec<baml_db::Name> = Vec::new();
     let class_name = baml_db::Name::new(class_name);
 
     baml_items.lookup_type(&root_ns, &class_name)?;
-    baml_lsp2_actions::resolve_target(db, baml_pkg, name)
+    baml_ide::resolve_target(db, baml_pkg, name)
 }
 
-impl DescribeArgs {
-    /// Run the describe command and return the CLI exit code.
-    pub fn run(&self) -> Result<crate::ExitCode> {
+impl Command for DescribeArgs {
+    type Output = DescribeReport;
+
+    fn run(&self, cx: &CommandContext) -> Result<Outcome<DescribeReport>> {
         // Introspection never requires a `baml.toml`: with no project, we
         // fall back to a stdlib-only "default state" so `baml describe
         // baml.String` works anywhere. An empty user-file set is therefore
-        // expected, not an error — unresolved names still surface through
+        // expected, not an error; unresolved names still surface through
         // the per-target "No symbol found" + did-you-mean paths below.
-        let (db, from, _baml_files) = load_project_or_default(self.from.as_deref())?;
+        let session =
+            crate::project_session::ProjectSession::open_lenient(cx.project_dir.as_deref())?;
+        // Parallel index prime: describe queries the whole-package aggregates,
+        // which otherwise derive serially.
+        session.prime();
+        let (db, package, root) = (session.db, session.package, session.resolved.root);
+        let name = self.name.as_deref().unwrap_or("");
+        let json = cx.format != OutputFormat::Text;
+        let (found, status) = self.find(&db, package, name, json)?;
+        Ok(Outcome::new(
+            DescribeReport {
+                db,
+                root,
+                limit: self.limit.map(usize::from),
+                found,
+            },
+            status,
+        ))
+    }
+}
 
-        // ── --symbols deprecation ───────────────────────────────────────────
-        if self.symbols {
-            eprintln!(
-                "warning: --symbols is deprecated. Use `baml describe` with no arguments instead."
-            );
+impl DescribeArgs {
+    fn find(
+        &self,
+        db: &ProjectDatabase,
+        package: SourceRoot,
+        name: &str,
+        json: bool,
+    ) -> Result<(Found, ExitCode)> {
+        let not_found = || {
+            eprintln!("no symbol found: {name}");
+            print_did_you_mean(db, package, name);
+            Ok((Found::Nothing, ExitCode::Failure))
+        };
+        let found = |found| Ok((found, ExitCode::Success));
+        // A listing is a menu of a package or namespace, so the stdlib's
+        // internal helpers stay out of it, by the same rule every other
+        // surface uses: what the reader wrote decides.
+        let listed_internals = baml_ide::Internals::for_query(name);
+
+        if self.search {
+            // The user's package and every package it reaches by name: the
+            // ones a hit's path can address.
+            let packages: Vec<SourceRoot> = std::iter::once(package)
+                .chain(
+                    package
+                        .dependencies(db)
+                        .iter()
+                        .map(|dependency| dependency.root),
+                )
+                .collect();
+            let limit = match self.limit {
+                Some(limit) => usize::from(limit),
+                None if json => usize::MAX,
+                None => usize::from(DEFAULT_LIMIT),
+            };
+            let hits = baml_ide::search_ranked(db, package, &packages, name, limit);
+            if hits.is_empty() {
+                // Not an error: "nothing does this" is a real answer about the
+                // standard library, and the caller asked a question rather than
+                // named something that should exist. Fall back to the name
+                // suggestions, which are fuzzy where this is literal: a query
+                // for `iterate` matches no docstring, because they all say
+                // "iterator", but it is close enough to a name to be offered.
+                eprintln!("no symbol matches: {name}");
+                print_did_you_mean(db, package, name);
+            }
+            return found(Found::Search(hits));
         }
 
-        let name = self.name.as_deref().unwrap_or("");
-        let target = dispatch(&db, name);
-
-        match target {
-            Some(ResolvedTarget::Keyword(ref kw)) => {
-                if self.json {
-                    let json = render_keyword_json(kw);
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&json)
-                            .context("Failed to serialize keyword output as JSON")?
-                    );
-                } else {
-                    render_keyword(kw);
-                }
-                Ok(crate::ExitCode::Success)
+        match dispatch(db, package, name) {
+            Some(ResolvedTarget::Keyword(keyword)) => found(Found::Keyword(keyword.to_string())),
+            Some(ResolvedTarget::Package(listed)) if json => {
+                let export = baml_ide::export_package(db, package, listed);
+                found(Found::Export(serde_json::to_value(&export)?))
             }
-            Some(ResolvedTarget::Package(pkg)) => {
-                let entries = baml_lsp2_actions::list_package_items(&db, pkg);
+            Some(ResolvedTarget::Package(listed)) => {
+                let entries = baml_ide::list_package_items(db, package, listed, listed_internals);
                 if entries.is_empty() {
-                    eprintln!("No symbols found.");
-                    return Ok(crate::ExitCode::Other);
-                }
-                if self.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&listing_to_json(&db, &entries, &from))
-                            .context("Failed to serialize output as JSON")?
-                    );
-                } else {
-                    render_listing(&entries, &from);
+                    eprintln!("no symbols found");
+                    return Ok((Found::Nothing, ExitCode::Failure));
                 }
                 // Check for name collision: does the user also have an item
-                // matching the package name? Only hint when the resolved package
-                // is a builtin (i.e., the bare name matches a non-user package).
+                // matching the package name? Only hint when the bare name named
+                // a package the user's package reaches, not a user item.
                 let pkg_name = name.split('.').next().unwrap_or(name);
-                let builtin_names = baml_lsp2_actions::non_user_package_names(&db);
-                if builtin_names.contains(pkg_name) {
-                    let user_pkg = baml_compiler2_hir::package::PackageId::new(
-                        &db,
-                        baml_db::Name::new("user"),
+                let names_dependency = baml_compiler2_hir::package::dependency_named(
+                    db,
+                    package,
+                    &baml_db::Name::new(pkg_name),
+                )
+                .is_some();
+                if names_dependency && baml_ide::resolve_target(db, package, pkg_name).is_some() {
+                    eprintln!(
+                        "note: your project also defines `{pkg_name}`. \
+                         Use `baml describe root.{pkg_name}` to see your definition."
                     );
-                    if baml_lsp2_actions::resolve_target(&db, user_pkg, pkg_name).is_some() {
-                        eprintln!();
-                        eprintln!(
-                            "Note: your project also defines `{pkg_name}`. \
-                             Use `baml describe root.{pkg_name}` to see your definition."
-                        );
-                    }
                 }
-                Ok(crate::ExitCode::Success)
+                found(Found::Listing(entries))
             }
-            Some(ResolvedTarget::Namespace { package, ns_path }) => {
-                let entries = baml_lsp2_actions::list_namespace_items(&db, package, &ns_path)
-                    .unwrap_or_default();
+            Some(ResolvedTarget::Namespace {
+                package: listed,
+                ns_path,
+            }) => {
+                let entries =
+                    baml_ide::list_namespace_items(db, package, listed, &ns_path, listed_internals)
+                        .unwrap_or_default();
                 if entries.is_empty() {
-                    eprintln!("No symbols found in namespace.");
-                    return Ok(crate::ExitCode::Other);
+                    eprintln!("no symbols found in namespace");
+                    return Ok((Found::Nothing, ExitCode::Failure));
                 }
-                if self.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&listing_to_json(&db, &entries, &from))
-                            .context("Failed to serialize output as JSON")?
-                    );
-                } else {
-                    render_listing(&entries, &from);
-                }
-                Ok(crate::ExitCode::Success)
+                found(Found::Listing(entries))
             }
             Some(ResolvedTarget::Item(def)) => {
-                let describe_files = baml_compiler2_hir::compiler2_all_files(&db);
-                if let Some(desc) =
-                    baml_lsp2_actions::describe_by_definition(&db, &describe_files, def)
-                {
-                    if self.json {
-                        let json = crate::grep_command::description_to_json(
-                            &db,
-                            &desc,
-                            self.budget,
-                            &from,
-                        );
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&[json])
-                                .context("Failed to serialize output as JSON")?
-                        );
-                    } else {
-                        render_description(&db, &desc, self.budget, &from);
-                    }
-                    Ok(crate::ExitCode::Success)
-                } else {
-                    eprintln!("No symbol found: {name}");
-                    print_did_you_mean(&db, name);
-                    Ok(crate::ExitCode::Other)
+                let files = baml_compiler2_hir::compiler2_all_files(db);
+                match describe::describe_by_definition(db, package, &files, def) {
+                    Some(desc) => found(Found::One(Box::new(desc))),
+                    None => not_found(),
                 }
             }
             Some(ResolvedTarget::Member {
                 parent,
                 member_name,
             }) => {
-                let describe_files = baml_compiler2_hir::compiler2_all_files(&db);
-                if let Some(desc) = baml_lsp2_actions::describe_item_member(
-                    &db,
-                    &describe_files,
+                let files = baml_compiler2_hir::compiler2_all_files(db);
+                let mut descs = describe::describe_item_member(
+                    db,
+                    package,
+                    &files,
                     parent,
                     member_name.as_str(),
-                ) {
-                    if self.json {
-                        let json = crate::grep_command::description_to_json(
-                            &db,
-                            &desc,
-                            self.budget,
-                            &from,
-                        );
-                        println!(
-                            "{}",
-                            serde_json::to_string_pretty(&[json])
-                                .context("Failed to serialize output as JSON")?
-                        );
-                    } else {
-                        render_description(&db, &desc, self.budget, &from);
-                    }
-                    Ok(crate::ExitCode::Success)
-                } else {
-                    eprintln!("No symbol found: {name}");
-                    print_did_you_mean(&db, name);
-                    Ok(crate::ExitCode::Other)
+                );
+                match descs.len() {
+                    0 => not_found(),
+                    1 => found(Found::One(Box::new(descs.remove(0)))),
+                    // Several impls of the class provide a method of this
+                    // name; each description carries its block's head, so
+                    // show them all, exactly like an ambiguous bare name.
+                    _ => found(Found::Many(descs)),
                 }
             }
             None => {
-                // Substring fallback (existing behavior for unresolved names).
-                let describe_files = baml_compiler2_hir::compiler2_all_files(&db);
-                let descriptions = describe(&db, &describe_files, name);
-
-                if descriptions.is_empty() {
-                    eprintln!("No symbol found: {name}");
-                    print_did_you_mean(&db, name);
-                    return Ok(crate::ExitCode::Other);
+                // Exact-name fallback: an unqualified name may live in any
+                // namespace of any package (`Point` declared under
+                // `shapes/`), or be a local (parameter, let binding). Scan
+                // the compiler-visible files and show every match.
+                let files = baml_compiler2_hir::compiler2_all_files(db);
+                let matches = describe::describe(db, package, &files, name);
+                if matches.is_empty() {
+                    return not_found();
                 }
-
-                if self.json {
-                    let budget = self.budget;
-                    let json_output: Vec<serde_json::Value> = descriptions
-                        .iter()
-                        .map(|d| crate::grep_command::description_to_json(&db, d, budget, &from))
-                        .collect();
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&json_output)
-                            .context("Failed to serialize output as JSON")?
-                    );
-                    return Ok(crate::ExitCode::Success);
-                }
-
-                for (i, desc) in descriptions.iter().enumerate() {
-                    if i > 0 {
-                        println!();
-                        println!();
-                    }
-                    render_description(&db, desc, self.budget, &from);
-                }
-
-                Ok(crate::ExitCode::Success)
+                found(Found::Many(matches))
             }
         }
     }
 }
 
 /// Render keyword documentation to a writer.
-pub fn write_keyword(w: &mut impl std::io::Write, name: &str) -> std::io::Result<()> {
-    let painter = crate::paint::Painter::stdout();
-    if let Some(doc) = BAML_KEYWORDS.get(name) {
+pub fn write_keyword(
+    w: &mut impl std::io::Write,
+    painter: &crate::paint::Painter,
+    name: &str,
+) -> std::io::Result<()> {
+    if let Some(doc) = baml_builtins2::language_topic(name) {
         writeln!(w, "{} — {}", painter.keyword(name), doc.summary)?;
         if let Some(ref syntax) = doc.syntax {
             writeln!(w)?;
@@ -483,24 +567,19 @@ pub fn write_keyword(w: &mut impl std::io::Write, name: &str) -> std::io::Result
             writeln!(w)?;
             writeln!(w, "{details}")?;
         }
-    } else if let Some(doc) = TS_KEYWORDS.get(name) {
+    } else if let Some(doc) = baml_builtins2::typescript_crosswalk_topic(name) {
         writeln!(w, "{} — {}", painter.keyword(name), doc.message)?;
         if let Some(ref see) = doc.see {
             writeln!(w)?;
-            writeln!(w, "See: baml describe {}", painter.fragment(see))?;
+            writeln!(w, "see: `baml describe {}`", painter.fragment(see))?;
         }
     }
     Ok(())
 }
 
-/// Render keyword documentation to stdout.
-fn render_keyword(name: &str) {
-    let _ = write_keyword(&mut std::io::stdout(), name);
-}
-
 /// Render keyword documentation as JSON.
 fn render_keyword_json(name: &str) -> serde_json::Value {
-    if let Some(doc) = BAML_KEYWORDS.get(name) {
+    if let Some(doc) = baml_builtins2::language_topic(name) {
         serde_json::json!({
             "type": "keyword",
             "name": name,
@@ -508,7 +587,7 @@ fn render_keyword_json(name: &str) -> serde_json::Value {
             "syntax": doc.syntax,
             "details": doc.details,
         })
-    } else if let Some(doc) = TS_KEYWORDS.get(name) {
+    } else if let Some(doc) = baml_builtins2::typescript_crosswalk_topic(name) {
         serde_json::json!({
             "type": "crosswalk",
             "name": name,
@@ -520,19 +599,17 @@ fn render_keyword_json(name: &str) -> serde_json::Value {
     }
 }
 
-/// Render a SymbolDescription to stdout with budget-based output.
-pub fn render_description(
-    db: &ProjectDatabase,
-    desc: &SymbolDescription,
-    budget: usize,
-    project_root: &std::path::Path,
-) {
-    let _ = write_description(&mut std::io::stdout(), db, desc, budget, project_root);
-}
+// The full-output hint is computed before sections are rendered, so fixed
+// layout groups have explicit costs shared by the planner and renderer.
+const ITEM_HEADER_COST: usize = 1;
+const SECTION_HEADER_COST: usize = 2;
+const CONTAINER_SECTION_COST: usize = 3;
+const LIST_ENTRY_COST: usize = 1;
 
 /// Render a SymbolDescription to a writer with budget-based output.
 pub fn write_description(
     w: &mut impl std::io::Write,
+    painter: &crate::paint::Painter,
     db: &ProjectDatabase,
     desc: &SymbolDescription,
     budget: usize,
@@ -550,17 +627,30 @@ pub fn write_description(
     // The canonical FQN appears in parentheses only when it differs from the
     // bare name (a builtin alias like `string`, or a namespaced/dependency type
     // like `root.ns.Foo`).
-    let kind_str = desc.kind.as_str();
+    let definition_kind = desc.kind.definition_kind();
+    let kind_str = definition_kind.as_str();
     let rel_path = relative_path(&file_path, project_root);
-    let painter = crate::paint::Painter::stdout();
     let colors = painter.enabled();
     let hl = crate::paint::Highlighter::new(db);
     let fqn_part = desc
-        .canonical_fqn
-        .as_deref()
-        .map(|f| format!("  ({})", painter.fqn(f, desc.kind)))
+        .kind
+        .canonical_fqn()
+        .map(|f| format!("  ({})", painter.fqn(f, definition_kind)))
         .unwrap_or_default();
-    let name_display = painter.fqn(&desc.name, desc.kind);
+    // An impl-tier method names the block it belongs to — the one thing that
+    // tells `Duration.mul` for `Multiply<int>` from the one for
+    // `Multiply<bigint>`.
+    let implements_part = desc
+        .kind
+        .implements()
+        .map(|head| {
+            format!(
+                "  ({})",
+                painter.fqn(&format!("implements {head}"), definition_kind)
+            )
+        })
+        .unwrap_or_default();
+    let name_display = painter.fqn(&desc.name, definition_kind);
     let loc = painter.location(
         &file_path,
         &rel_path.display().to_string(),
@@ -569,11 +659,15 @@ pub fn write_description(
 
     writeln!(
         w,
-        "{} {name_display}{fqn_part}  {loc}",
+        "{} {name_display}{fqn_part}{implements_part}  {loc}",
         painter.keyword(kind_str)
     )?;
 
-    let mut lines_used = 1;
+    let mut lines_used = ITEM_HEADER_COST;
+    if let Some(effects) = &desc.effects {
+        writeln!(w, "{} {effects}", painter.dim("effects:"))?;
+        lines_used += 1;
+    }
 
     // ── Body ─────────────────────────────────────────────────────────────────
     // The body slice already includes any leading `///` doc-comments
@@ -582,13 +676,44 @@ pub fn write_description(
     // through `slice_text`). Rendering `desc.docstring` separately
     // would just duplicate the same lines, so leave the docstring
     // surfacing to JSON consumers and let the body show it once.
-    let is_local = matches!(
-        desc.kind,
-        baml_lsp2_actions::DefinitionKind::Parameter | baml_lsp2_actions::DefinitionKind::Binding
-    );
+    let is_local = matches!(desc.kind, baml_ide::SymbolKind::Local { .. });
+    // Interfaces render from the structured member surface (facet-layered),
+    // never from a raw source slice, so the highlighted-slice machinery is
+    // skipped for them.
+    let interface = match &desc.kind {
+        baml_ide::SymbolKind::Interface {
+            members,
+            implementations,
+            ..
+        } => Some((members.as_slice(), implementations.as_slice())),
+        _ => None,
+    };
     let body_lines: Vec<&str> = desc.full_body.lines().collect();
+    let highlighted_body =
+        (colors && interface.is_none()).then(|| hl.range(desc.file, desc.item_range));
+    let highlighted_body_lines = highlighted_body.as_deref().map(trim_blank_edge_lines);
+    let body_line_count = if let Some((members, _)) = interface {
+        interface_full_line_count(desc, members)
+    } else {
+        highlighted_body_lines
+            .as_ref()
+            .map_or(body_lines.len(), Vec::len)
+    };
+    let full_output_budget = minimum_full_output_budget(desc, body_line_count, is_local);
 
-    if !is_local {
+    if let Some((members, implementations)) = interface {
+        writeln!(w)?;
+        let available_for_body = budget.saturating_sub(lines_used);
+        lines_used += write_interface_body(
+            w,
+            painter,
+            desc,
+            members,
+            implementations,
+            available_for_body,
+            full_output_budget,
+        )?;
+    } else if !is_local {
         // The separator blank line is deliberately not counted against the
         // budget: the body's available-line computation predates the section
         // budgeting below and is a documented guarantee (a fields-only class
@@ -597,10 +722,10 @@ pub fn write_description(
         let available_for_body = budget.saturating_sub(lines_used);
 
         // Colored TTY output renders the verbatim definition slice through the
-        // compiler's semantic tokens. Plain output (pipes, JSON, tests) keeps
-        // the existing cleaned/truncated behavior byte-for-byte.
-        if colors {
-            lines_used += write_highlighted_body(w, &hl, desc, available_for_body)?;
+        // compiler's semantic tokens. Plain output (pipes, JSON, tests) uses
+        // the cleaned body representation.
+        if let Some(lines) = highlighted_body_lines.as_deref() {
+            lines_used += write_highlighted_body(w, lines, available_for_body, full_output_budget)?;
         } else {
             let was_truncated = body_lines.len() > available_for_body;
             let shown_body_lines;
@@ -630,10 +755,10 @@ pub fn write_description(
                 writeln!(w)?;
                 writeln!(
                     w,
-                    "[INFO] Showing {shown} of {total} lines. Use --budget {needed} for full output.",
+                    "[INFO] showing {shown} of {total} lines; use `--limit {needed}` for full output",
                     shown = shown_body_lines,
                     total = body_lines.len(),
-                    needed = body_lines.len() + 1,
+                    needed = full_output_budget,
                 )?;
                 lines_used += 2;
             }
@@ -645,34 +770,40 @@ pub fn write_description(
     // budget is soft: section headers are always emitted (so the symbol's
     // surface stays discoverable), entries are never split mid-unit, and
     // anything elided is replaced by an explicit "… <n> more lines" marker.
-    let mut remaining = budget.saturating_sub(lines_used);
+    let mut render_budget =
+        RenderBudget::new(budget.saturating_sub(lines_used), full_output_budget);
 
-    // ── Methods (instance) ───────────────────────────────────────────────────
-    remaining = write_method_section(
-        w,
-        db,
-        &painter,
-        project_root,
-        "methods",
-        &desc.instance_methods,
-        remaining,
-    )?;
-
-    // ── Static methods ───────────────────────────────────────────────────────
-    remaining = write_method_section(
-        w,
-        db,
-        &painter,
-        project_root,
-        "static_methods",
-        &desc.static_methods,
-        remaining,
-    )?;
+    // ── Methods (concrete types) ─────────────────────────────────────────────
+    if let baml_ide::SymbolKind::ConcreteType {
+        instance_methods,
+        static_methods,
+        ..
+    } = &desc.kind
+    {
+        write_method_section(
+            w,
+            db,
+            painter,
+            project_root,
+            "methods",
+            instance_methods,
+            &mut render_budget,
+        )?;
+        write_method_section(
+            w,
+            db,
+            painter,
+            project_root,
+            "static_methods",
+            static_methods,
+            &mut render_budget,
+        )?;
+    }
 
     // ── Container ────────────────────────────────────────────────────────────
     // Always shown in full: it's a single entry and part of the symbol's
     // identity, like the header.
-    if let Some(ref c) = desc.container {
+    if let Some(c) = desc.kind.container() {
         writeln!(w)?;
         writeln!(w, "container:")?;
         let c_abs = c.file.path(db);
@@ -680,24 +811,24 @@ pub fn write_description(
         let c_line = line_number_at_offset(c.file.text(db), c.name_span.start().into());
         write_kind_row(
             w,
-            &painter,
+            painter,
             c.kind,
             &c.name,
             &c_abs,
             &c_path.display().to_string(),
             c_line,
         )?;
-        remaining = remaining.saturating_sub(3);
+        render_budget.consume(CONTAINER_SECTION_COST);
     }
 
     // ── Dependencies ─────────────────────────────────────────────────────────
     if !desc.dependencies.is_empty() {
         writeln!(w)?;
         writeln!(w, "dependencies:")?;
-        remaining = remaining.saturating_sub(2);
+        render_budget.consume(SECTION_HEADER_COST);
         let mut elided = 0usize;
         for dep in &desc.dependencies {
-            if remaining == 0 {
+            if !render_budget.can_start_atomic() {
                 elided += 1;
                 continue;
             }
@@ -706,16 +837,81 @@ pub fn write_description(
             let dep_line = line_number_at_offset(dep.file.text(db), dep.name_span.start().into());
             write_kind_row(
                 w,
-                &painter,
+                painter,
                 dep.kind,
                 &dep.name,
                 &dep_abs,
                 &dep_path.display().to_string(),
                 dep_line,
             )?;
-            remaining -= 1;
+            render_budget.consume(LIST_ENTRY_COST);
         }
-        write_elision_marker(w, elided)?;
+        write_elision_marker(w, elided, render_budget.full_output)?;
+    }
+
+    // ── Implementations ──────────────────────────────────────────────────────
+    // Interfaces: the impl blocks whose head names this interface — the "who
+    // implements it" list, separate from references (which no longer repeat
+    // the head mentions these rows own). Concrete types: every impl that
+    // applies to the type — of the type first, then the blanket/pattern
+    // impls it falls under (rustdoc parity) — each with the methods it
+    // provides listed under it, since those belong to that instantiation and
+    // target; a dependency's precompiled impl has no site.
+    let implementations = kind_implementations(&desc.kind);
+    if !implementations.is_empty() {
+        writeln!(w)?;
+        writeln!(w, "implementations ({}):", implementations.len())?;
+        render_budget.consume(SECTION_HEADER_COST);
+        let mut elided = 0usize;
+        for imp in implementations {
+            if !render_budget.can_start_atomic() {
+                elided += impl_row_cost(imp);
+                continue;
+            }
+            let display = styled_declaration(painter, &imp.display);
+            match &imp.location {
+                Some(location) => {
+                    let imp_abs = location.file.path(db);
+                    let imp_path = relative_path(&imp_abs, project_root);
+                    let imp_line =
+                        line_number_at_offset(location.file.text(db), location.span.start().into());
+                    let loc = painter.location(
+                        &imp_abs,
+                        &imp_path.display().to_string(),
+                        &imp_line.to_string(),
+                    );
+                    writeln!(w, "  {display}  {loc}")?;
+                }
+                None => writeln!(w, "  {display}")?,
+            }
+            render_budget.consume(LIST_ENTRY_COST);
+            // What the impl binds and provides, as its block spells them.
+            let bindings =
+                imp.associated_types
+                    .iter()
+                    .map(|(name, ty)| format!("type {name} = {ty}"))
+                    .chain(imp.field_links.iter().map(|(iface_field, class_field)| {
+                        format!("{iface_field} as {class_field}")
+                    }));
+            for binding in bindings {
+                if !render_budget.can_start_atomic() {
+                    elided += LIST_ENTRY_COST;
+                    continue;
+                }
+                writeln!(w, "    {}", styled_declaration(painter, &binding))?;
+                render_budget.consume(LIST_ENTRY_COST);
+            }
+            for m in &imp.methods {
+                let unit_cost = method_line_cost(m);
+                if !render_budget.can_start_atomic() {
+                    elided += unit_cost;
+                    continue;
+                }
+                write_method_row(w, db, painter, project_root, "    ", m)?;
+                render_budget.consume(unit_cost);
+            }
+        }
+        write_elision_marker(w, elided, render_budget.full_output)?;
     }
 
     // ── References ───────────────────────────────────────────────────────────
@@ -723,10 +919,10 @@ pub fn write_description(
     // tight budget. The header always shows the total count.
     writeln!(w)?;
     writeln!(w, "references ({}):", desc.references.len())?;
-    remaining = remaining.saturating_sub(2);
+    render_budget.consume(SECTION_HEADER_COST);
     let mut elided = 0usize;
     for r in &desc.references {
-        if remaining == 0 {
+        if !render_budget.can_start_atomic() {
             elided += 1;
             continue;
         }
@@ -748,11 +944,246 @@ pub fn write_description(
             &r.line_number.to_string(),
         );
         writeln!(w, "  {loc}  {preview}")?;
-        remaining -= 1;
+        render_budget.consume(LIST_ENTRY_COST);
     }
-    write_elision_marker(w, elided)?;
+    write_elision_marker(w, elided, render_budget.full_output)?;
 
     Ok(())
+}
+
+/// Every line an interface body renders at full disclosure: the item
+/// docstring, the block skeleton (header + one declaration per member +
+/// closing brace), each member docstring, and each defaulted body's extra
+/// lines beyond the declaration it replaces. Shared by the renderer's
+/// truncation report and the full-output budget planner.
+fn interface_full_line_count(
+    desc: &SymbolDescription,
+    members: &[baml_ide::InterfaceMember],
+) -> usize {
+    let doc_lines = doc_line_count(desc.docstring.as_deref());
+    let facets: usize = members
+        .iter()
+        .map(|member| doc_line_count(member.docstring.as_deref()) + member_body_extra_lines(member))
+        .sum();
+    doc_lines + interface_skeleton_lines(desc, members) + facets
+}
+
+/// The always-rendered part of the interface body: header + one declaration
+/// line per member + closing brace. An interface with no structured members
+/// (empty, or a resolver-less fallback) falls back to its shape's line count.
+fn interface_skeleton_lines(
+    desc: &SymbolDescription,
+    members: &[baml_ide::InterfaceMember],
+) -> usize {
+    if members.is_empty() {
+        desc.shape.lines().count()
+    } else {
+        2 + members.len()
+    }
+}
+
+fn doc_line_count(docstring: Option<&str>) -> usize {
+    docstring.map_or(0, |doc| doc.lines().count())
+}
+
+/// A defaulted body's cost beyond the declaration line it replaces.
+fn member_body_extra_lines(member: &baml_ide::InterfaceMember) -> usize {
+    member
+        .body
+        .as_deref()
+        .map_or(0, |body| body.lines().count().saturating_sub(1))
+}
+
+/// Style a one-line declaration that is not parseable on its own — a bare
+/// method signature, an `implement … for …` head — by classifying it with an
+/// empty `{}` body appended and stripping the body back off the styled text.
+/// The fragment highlighter refuses text that does not parse, and these rows
+/// are body-less forms only interface bodies (or nothing) admit; `{}` is
+/// punctuation the classifier never styles, so it survives the round trip
+/// verbatim — including through the plain fallback for a declaration that
+/// still does not parse.
+fn styled_declaration(painter: &crate::paint::Painter, declaration: &str) -> String {
+    let styled = painter.fragment(&format!("{declaration} {{}}"));
+    match styled.strip_suffix(" {}") {
+        Some(bare) => bare.to_string(),
+        None => styled,
+    }
+}
+
+/// The full cost of the sections that OUTRANK a defaulted body's disclosure —
+/// dependencies and implementations; not references, which stay the lowest
+/// priority overall (an interface is a top-level item, so it structurally has
+/// no container section). A body is an interface's least important facet
+/// (the ruling: signature, then docstring, then body), so the body layer
+/// admits only from budget these sections will not consume.
+fn interface_higher_section_cost(
+    desc: &SymbolDescription,
+    implementations: &[baml_ide::ImplRow],
+) -> usize {
+    let mut cost = 0;
+    if !desc.dependencies.is_empty() {
+        cost += SECTION_HEADER_COST + desc.dependencies.len() * LIST_ENTRY_COST;
+    }
+    if !implementations.is_empty() {
+        cost += SECTION_HEADER_COST + implementations.iter().map(impl_row_cost).sum::<usize>();
+    }
+    cost
+}
+
+/// Render an interface body with facet-layered budgeting.
+///
+/// The member ENUMERATION — header, one declaration per member, closing
+/// brace — always renders in full: it is the interface's identity, and a
+/// complete listing is what lets the reader drill into a specific member
+/// instead of paging the whole thing. Docstrings are then admitted while
+/// budget remains — the item's own first, then the members' in declaration
+/// priority order (associated types, fields, required methods, defaulted
+/// methods) — and defaulted bodies last, replacing their `{ ... }`-marked
+/// declaration line. A facet is atomic: it renders whole or not at all (it
+/// may start on the last remaining line and run over, the same rule the
+/// list sections use), so a docstring is never cut mid-sentence.
+///
+/// Colored output classifies the assembled block as ONE fragment — the
+/// reconstruction is a valid interface declaration, where any single line
+/// in isolation is not, and the fragment highlighter refuses text that
+/// does not parse.
+///
+/// Returns the number of lines written (excluding the caller's separator
+/// blank line).
+fn write_interface_body(
+    w: &mut impl std::io::Write,
+    painter: &crate::paint::Painter,
+    desc: &SymbolDescription,
+    members: &[baml_ide::InterfaceMember],
+    implementations: &[baml_ide::ImplRow],
+    available: usize,
+    full_output_budget: usize,
+) -> std::io::Result<usize> {
+    // Facet admission. `remaining` covers only the disclosure layers; the
+    // skeleton is unconditional.
+    let mut remaining = available.saturating_sub(interface_skeleton_lines(desc, members));
+    let admit = |cost: usize, remaining: &mut usize| -> bool {
+        // A zero-cost facet (an absent docstring; a one-line body that costs
+        // nothing over its declaration) is always disclosed.
+        if cost == 0 {
+            return true;
+        }
+        if *remaining == 0 {
+            return false;
+        }
+        *remaining = remaining.saturating_sub(cost);
+        true
+    };
+    let item_doc_admitted = admit(doc_line_count(desc.docstring.as_deref()), &mut remaining);
+    let docs_admitted: Vec<bool> = members
+        .iter()
+        .map(|member| admit(doc_line_count(member.docstring.as_deref()), &mut remaining))
+        .collect();
+    // Bodies are the lowest disclosure layer: they admit only from budget the
+    // higher-ranked sections below the block will not consume, and only when
+    // they fit WHOLE — the `{ ... }`-marked declaration already shows, so an
+    // atomic-start overshoot would buy nothing a drill-in doesn't.
+    let mut body_budget =
+        remaining.saturating_sub(interface_higher_section_cost(desc, implementations));
+    let bodies_admitted: Vec<bool> = members
+        .iter()
+        .map(|member| {
+            let cost = member_body_extra_lines(member);
+            if cost <= body_budget {
+                body_budget -= cost;
+                true
+            } else {
+                false
+            }
+        })
+        .collect();
+
+    // The fragment highlighter refuses text that does not parse, and every
+    // line here is un-parseable in isolation — so the block is assembled
+    // FIRST and classified ONCE: the reconstruction (docstring, header,
+    // member declarations, admitted bodies) is itself a valid interface
+    // declaration. The one non-syntax piece — a defaulted method's `{ ... }`
+    // marker — is held out of the classified text (its bodyless signature is
+    // valid interface syntax) and re-appended per line after styling, which
+    // is safe because no styling run ever crosses a newline.
+    let mut lines: Vec<(String, bool)> = Vec::new();
+    fn push_doc(lines: &mut Vec<(String, bool)>, doc: &str, indent: &str) {
+        for line in doc.lines() {
+            let text = if line.is_empty() {
+                format!("{indent}///")
+            } else {
+                format!("{indent}/// {line}")
+            };
+            lines.push((text, false));
+        }
+    }
+
+    if item_doc_admitted && let Some(doc) = desc.docstring.as_deref() {
+        push_doc(&mut lines, doc, "");
+    }
+
+    if members.is_empty() {
+        // No structured members: the shape (bare header, or a resolver-less
+        // fallback) is the whole block.
+        lines.extend(desc.shape.lines().map(|line| (line.to_string(), false)));
+    } else {
+        // The header line (`interface Foo<T> requires Bar {`) is the shape's
+        // first line; declarations and the close come from the structured
+        // surface, so the two renderings cannot disagree about a member.
+        let header = desc.shape.lines().next().unwrap_or_default();
+        lines.push((header.to_string(), false));
+        for (i, member) in members.iter().enumerate() {
+            if docs_admitted[i]
+                && let Some(doc) = member.docstring.as_deref()
+            {
+                push_doc(&mut lines, doc, "    ");
+            }
+            if bodies_admitted[i]
+                && let Some(body) = member.body.as_deref()
+            {
+                lines.extend(body.lines().map(|line| (line.to_string(), false)));
+            } else if let Some(bare) = member.declaration.strip_suffix(" { ... }") {
+                // Only a defaulted method's declaration carries the marker;
+                // stripping it here is what re-appends it below.
+                lines.push((format!("    {bare}"), true));
+            } else {
+                lines.push((format!("    {}", member.declaration), false));
+            }
+        }
+        lines.push(("}".to_string(), false));
+    }
+
+    let classified = painter.fragment(
+        &lines
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    debug_assert_eq!(
+        classified.split('\n').count(),
+        lines.len().max(1),
+        "fragment styling preserves line structure"
+    );
+    for (styled, (_, marker)) in classified.split('\n').zip(&lines) {
+        if *marker {
+            writeln!(w, "{styled} {{ ... }}")?;
+        } else {
+            writeln!(w, "{styled}")?;
+        }
+    }
+    let mut printed = lines.len();
+
+    let total = interface_full_line_count(desc, members);
+    if printed < total {
+        writeln!(w)?;
+        writeln!(
+            w,
+            "[INFO] showing {printed} of {total} lines; use `--limit {full_output_budget}` for full output",
+        )?;
+        printed += 2;
+    }
+    Ok(printed)
 }
 
 /// Render the definition body with ANSI highlighting (colored-output path).
@@ -762,21 +1193,10 @@ pub fn write_description(
 /// run is never split). Returns the number of output lines consumed.
 fn write_highlighted_body(
     w: &mut impl std::io::Write,
-    hl: &crate::paint::Highlighter,
-    desc: &SymbolDescription,
+    lines: &[&str],
     available_for_body: usize,
+    full_output_budget: usize,
 ) -> std::io::Result<usize> {
-    let colored = hl.range(desc.file, desc.item_range);
-    let all: Vec<&str> = colored.lines().collect();
-    // `item_range` can swallow leading doc-comments/blank lines and trailing
-    // whitespace; trim blank edges so the block starts at the declaration.
-    let first = all.iter().position(|l| !l.trim().is_empty()).unwrap_or(0);
-    let last = all
-        .iter()
-        .rposition(|l| !l.trim().is_empty())
-        .map_or(first, |e| e + 1);
-    let lines = &all[first..last];
-
     if lines.len() <= available_for_body {
         for line in lines {
             writeln!(w, "{line}")?;
@@ -801,19 +1221,183 @@ fn write_highlighted_body(
     writeln!(w)?;
     writeln!(
         w,
-        "[INFO] Showing {} of {} lines. Use --budget {} for full output.",
+        "[INFO] showing {} of {} lines; use `--limit {}` for full output",
         head + tail + 1,
         lines.len(),
-        lines.len() + 1,
+        full_output_budget,
     )?;
     Ok(head + tail + 3)
 }
 
+fn trim_blank_edge_lines(text: &str) -> Vec<&str> {
+    let all: Vec<&str> = text.lines().collect();
+    let first = all
+        .iter()
+        .position(|line| !line.trim().is_empty())
+        .unwrap_or(0);
+    let last = all
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(first, |end| end + 1);
+    all[first..last].to_vec()
+}
+
+/// Tracks the minimum starting budget needed to render every guarded unit.
+///
+/// Soft overhead is always printed, even after the budget is exhausted, so it
+/// only advances `consumed`. A required block must fit in full. An atomic unit
+/// may start whenever one line remains, even when its full cost is larger.
+#[derive(Default)]
+struct BudgetRequirement {
+    consumed: usize,
+    minimum: usize,
+}
+
+struct RenderBudget {
+    remaining: usize,
+    full_output: usize,
+}
+
+impl RenderBudget {
+    fn new(remaining: usize, full_output: usize) -> Self {
+        Self {
+            remaining,
+            full_output,
+        }
+    }
+
+    fn consume(&mut self, cost: usize) {
+        self.remaining = self.remaining.saturating_sub(cost);
+    }
+
+    fn can_start_atomic(&self) -> bool {
+        self.remaining > 0
+    }
+}
+
+impl BudgetRequirement {
+    fn add_soft_overhead(&mut self, cost: usize) {
+        self.consumed = self.consumed.saturating_add(cost);
+    }
+
+    fn add_required(&mut self, cost: usize) {
+        self.add_soft_overhead(cost);
+        self.minimum = self.minimum.max(self.consumed);
+    }
+
+    fn add_atomic(&mut self, cost: usize) {
+        debug_assert!(cost > 0);
+        self.minimum = self.minimum.max(self.consumed.saturating_add(1));
+        self.add_soft_overhead(cost);
+    }
+}
+
+fn minimum_full_output_budget(
+    desc: &SymbolDescription,
+    body_line_count: usize,
+    is_local: bool,
+) -> usize {
+    let mut required = BudgetRequirement::default();
+    let header = ITEM_HEADER_COST + usize::from(desc.effects.is_some());
+
+    if is_local {
+        required.add_soft_overhead(header);
+    } else {
+        required.add_required(header.saturating_add(body_line_count));
+    }
+
+    if let baml_ide::SymbolKind::ConcreteType {
+        instance_methods,
+        static_methods,
+        ..
+    } = &desc.kind
+    {
+        add_method_budget(&mut required, instance_methods);
+        add_method_budget(&mut required, static_methods);
+    }
+
+    if desc.kind.container().is_some() {
+        required.add_soft_overhead(CONTAINER_SECTION_COST);
+    }
+
+    if !desc.dependencies.is_empty() {
+        required.add_soft_overhead(SECTION_HEADER_COST);
+        for _ in &desc.dependencies {
+            required.add_atomic(LIST_ENTRY_COST);
+        }
+    }
+
+    let implementations = kind_implementations(&desc.kind);
+    if !implementations.is_empty() {
+        required.add_soft_overhead(SECTION_HEADER_COST);
+        for imp in implementations {
+            required.add_atomic(LIST_ENTRY_COST);
+            for _ in 0..imp.associated_types.len() + imp.field_links.len() {
+                required.add_atomic(LIST_ENTRY_COST);
+            }
+            for method in &imp.methods {
+                required.add_atomic(method_line_cost(method));
+            }
+        }
+    }
+
+    required.add_soft_overhead(SECTION_HEADER_COST);
+    for _ in &desc.references {
+        required.add_atomic(LIST_ENTRY_COST);
+    }
+
+    required.minimum
+}
+
+/// The implementations a described symbol lists: an interface's implementors,
+/// a class's applicable impls; empty for every other kind.
+fn kind_implementations(kind: &baml_ide::SymbolKind) -> &[baml_ide::ImplRow] {
+    match kind {
+        baml_ide::SymbolKind::Interface {
+            implementations, ..
+        }
+        | baml_ide::SymbolKind::ConcreteType {
+            implementations, ..
+        } => implementations,
+        baml_ide::SymbolKind::Item { .. }
+        | baml_ide::SymbolKind::Member { .. }
+        | baml_ide::SymbolKind::Local { .. } => &[],
+    }
+}
+
+fn add_method_budget(required: &mut BudgetRequirement, methods: &[describe::MethodRef]) {
+    if !methods.is_empty() {
+        required.add_soft_overhead(SECTION_HEADER_COST);
+        for method in methods {
+            required.add_atomic(method_line_cost(method));
+        }
+    }
+}
+
+fn method_line_cost(method: &describe::MethodRef) -> usize {
+    1 + usize::from(method.docstring.is_some())
+}
+
+/// The lines an impl row renders: its header, its bindings (associated
+/// types, field links), and every method under it.
+fn impl_row_cost(imp: &describe::ImplRow) -> usize {
+    LIST_ENTRY_COST
+        + (imp.associated_types.len() + imp.field_links.len()) * LIST_ENTRY_COST
+        + imp.methods.iter().map(method_line_cost).sum::<usize>()
+}
+
 /// Write the soft-budget elision marker for `elided` hidden lines (no-op when
 /// nothing was elided).
-fn write_elision_marker(w: &mut impl std::io::Write, elided: usize) -> std::io::Result<()> {
+fn write_elision_marker(
+    w: &mut impl std::io::Write,
+    elided: usize,
+    full_output_budget: usize,
+) -> std::io::Result<()> {
     if elided > 0 {
-        writeln!(w, "  … {elided} more lines (re-run with a higher --budget)")?;
+        writeln!(
+            w,
+            "  \u{2026} {elided} more lines (re-run with a higher `--limit` to see more; use `--limit {full_output_budget}` for full output)"
+        )?;
     }
     Ok(())
 }
@@ -864,14 +1448,16 @@ pub(crate) fn definition_line_range(
     )
 }
 
-/// Render a `methods:` / `static_methods:` section.
+/// Render a `methods:` / `static_methods:` section — a type's INHERENT
+/// methods (impl-provided methods sit under their impl in the
+/// implementations section, rustdoc's shape).
 ///
 /// Each method shows its first-line docstring (when present) followed by its
 /// canonical signature and full definition line range. The section consumes
-/// from the soft line `budget` and returns what's left: the header is always
-/// emitted, each method is an atomic unit (docstring + signature are never
-/// split, even if the last one runs slightly over), and methods that don't
-/// fit are summarized by an elision marker.
+/// from the shared soft line `budget`: the header is always emitted, each
+/// method is an atomic unit (docstring + signature are never split, even if
+/// the last one runs slightly over), and methods that don't fit are summarized
+/// by an elision marker.
 fn write_method_section(
     w: &mut impl std::io::Write,
     db: &ProjectDatabase,
@@ -879,61 +1465,78 @@ fn write_method_section(
     project_root: &std::path::Path,
     label: &str,
     methods: &[describe::MethodRef],
-    budget: usize,
-) -> std::io::Result<usize> {
+    budget: &mut RenderBudget,
+) -> std::io::Result<()> {
     if methods.is_empty() {
-        return Ok(budget);
+        return Ok(());
     }
     writeln!(w)?;
     writeln!(w, "{label}:")?;
-    let mut remaining = budget.saturating_sub(2);
+    budget.consume(SECTION_HEADER_COST);
     let mut elided_lines = 0usize;
     for m in methods {
-        let unit_cost = 1 + usize::from(m.docstring.is_some());
-        if remaining == 0 {
+        let unit_cost = method_line_cost(m);
+        if !budget.can_start_atomic() {
             elided_lines += unit_cost;
             continue;
         }
-        if let Some(doc) = &m.docstring {
-            // `fragment` renders `///` lines as comments (and self-gates on color).
-            let doc_line = painter.fragment(&format!("/// {doc}"));
-            writeln!(w, "  {doc_line}")?;
-        }
-        let text = m.file.text(db);
-        let (start, end) =
-            definition_line_range(text, m.item_range.start().into(), m.item_range.end().into());
-        let m_abs = m.file.path(db);
-        let m_path = relative_path(&m_abs, project_root);
-        let loc = painter.location(
-            &m_abs,
-            &m_path.display().to_string(),
-            &format!("{start}-{end}"),
-        );
-        let sig = painter.fragment(&m.signature);
-        writeln!(w, "  {sig}  {loc}")?;
-        remaining = remaining.saturating_sub(unit_cost);
+        write_method_row(w, db, painter, project_root, "  ", m)?;
+        budget.consume(unit_cost);
     }
-    write_elision_marker(w, elided_lines)?;
-    Ok(remaining)
+    write_elision_marker(w, elided_lines, budget.full_output)?;
+    Ok(())
 }
 
-/// Render a flat listing of entries to stdout.
-fn render_listing(entries: &[baml_lsp2_actions::ListingEntry], project_root: &std::path::Path) {
-    let _ = write_listing(&mut std::io::stdout(), entries, project_root);
+/// One method's lines at `indent`: its first-line docstring (when present),
+/// then its canonical signature and definition line range — no range for a
+/// dependency's precompiled impl method, which has no source here.
+fn write_method_row(
+    w: &mut impl std::io::Write,
+    db: &ProjectDatabase,
+    painter: &crate::paint::Painter,
+    project_root: &std::path::Path,
+    indent: &str,
+    m: &describe::MethodRef,
+) -> std::io::Result<()> {
+    if let Some(doc) = &m.docstring {
+        // `fragment` renders `///` lines as comments (and self-gates on color).
+        let doc_line = painter.fragment(&format!("/// {doc}"));
+        writeln!(w, "{indent}{doc_line}")?;
+    }
+    let sig = styled_declaration(painter, &m.signature);
+    match &m.location {
+        Some(location) => {
+            let text = location.file.text(db);
+            let (start, end) = definition_line_range(
+                text,
+                location.item_range.start().into(),
+                location.item_range.end().into(),
+            );
+            let m_abs = location.file.path(db);
+            let m_path = relative_path(&m_abs, project_root);
+            let loc = painter.location(
+                &m_abs,
+                &m_path.display().to_string(),
+                &format!("{start}-{end}"),
+            );
+            writeln!(w, "{indent}{sig}  {loc}")
+        }
+        None => writeln!(w, "{indent}{sig}"),
+    }
 }
 
 /// Render a flat listing of entries to a writer.
 pub fn write_listing(
     w: &mut impl std::io::Write,
-    entries: &[baml_lsp2_actions::ListingEntry],
+    painter: &crate::paint::Painter,
+    entries: &[baml_ide::ListingEntry],
     project_root: &std::path::Path,
 ) -> std::io::Result<()> {
-    let painter = crate::paint::Painter::stdout();
     for entry in entries {
         let abs = std::path::Path::new(&entry.file_path);
         let rel = relative_path(abs, project_root);
         let loc = painter.location(abs, &rel.display().to_string(), &entry.line.to_string());
-        write_symbol_row(w, &painter, "", entry.kind, &entry.fqn(), &loc)?;
+        write_symbol_row(w, painter, "", entry.kind, &entry.fqn(), &loc)?;
     }
     Ok(())
 }
@@ -944,7 +1547,7 @@ fn write_symbol_row(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
     indent: &str,
-    kind: baml_lsp2_actions::DefinitionKind,
+    kind: baml_ide::DefinitionKind,
     name: &str,
     location: &str,
 ) -> std::io::Result<()> {
@@ -960,7 +1563,7 @@ fn write_symbol_row(
 fn write_kind_row(
     w: &mut impl std::io::Write,
     painter: &crate::paint::Painter,
-    kind: baml_lsp2_actions::DefinitionKind,
+    kind: baml_ide::DefinitionKind,
     name: &str,
     abs_path: &std::path::Path,
     rel_display: &str,
@@ -972,11 +1575,9 @@ fn write_kind_row(
 
 /// Convert listing entries to JSON array.
 fn listing_to_json(
-    db: &ProjectDatabase,
-    entries: &[baml_lsp2_actions::ListingEntry],
+    entries: &[baml_ide::ListingEntry],
     project_root: &std::path::Path,
 ) -> Vec<serde_json::Value> {
-    let _ = db; // db not needed for listing JSON, but kept for consistency
     entries
         .iter()
         .map(|entry| {
@@ -989,109 +1590,6 @@ fn listing_to_json(
             })
         })
         .collect()
-}
-
-/// Find the 0-based line index within a body where a span starts.
-/// `item_range` is the range of the whole body, `name_span` is the variable's span.
-fn find_line_in_body(
-    body: &str,
-    item_range: text_size::TextRange,
-    name_span: text_size::TextRange,
-) -> usize {
-    // Calculate offset of name_span within the body.
-    let body_start: usize = item_range.start().into();
-    let name_start: usize = name_span.start().into();
-    let relative_offset = name_start.saturating_sub(body_start);
-
-    // Count newlines before the relative offset.
-    body.chars()
-        .take(relative_offset)
-        .filter(|&c| c == '\n')
-        .count()
-}
-
-/// Render body lines with context around a target line, using truncation if needed.
-/// Always shows the function header (first line), then context around the target.
-/// Returns the number of lines printed.
-fn render_body_with_context(
-    body_lines: &[&str],
-    target_line: usize,
-    available_budget: usize,
-) -> usize {
-    let total_lines = body_lines.len();
-
-    if total_lines == 0 {
-        return 0;
-    }
-
-    // If everything fits, just print it all.
-    if total_lines <= available_budget {
-        for line in body_lines {
-            println!("{line}");
-        }
-        return total_lines;
-    }
-
-    // Otherwise, always show header + context around target_line with truncation.
-    // Reserve up to 2 lines for "... skipped N lines ..." markers.
-    let mut lines_printed = 0;
-
-    // Always print the function header (line 0).
-    println!("{}", body_lines[0]);
-    lines_printed += 1;
-
-    if total_lines == 1 {
-        return lines_printed;
-    }
-
-    // Calculate how much budget remains for context.
-    let remaining_budget = available_budget.saturating_sub(lines_printed + 2); // reserve for skip markers
-    if remaining_budget == 0 {
-        if total_lines > 1 {
-            println!("  [... skipped {} lines ...]", total_lines - 1);
-            lines_printed += 1;
-        }
-        return lines_printed;
-    }
-
-    // If target is on line 0 (the header), show lines after it.
-    if target_line == 0 {
-        let end = (1 + remaining_budget).min(total_lines);
-        for line in &body_lines[1..end] {
-            println!("{line}");
-            lines_printed += 1;
-        }
-        if end < total_lines {
-            println!("  [... skipped {} lines ...]", total_lines - end);
-            lines_printed += 1;
-        }
-        return lines_printed;
-    }
-
-    // Distribute context around target_line (excluding header which is already printed).
-    let half = remaining_budget / 2;
-    let context_start = target_line.saturating_sub(half).max(1); // don't re-print header
-    let context_end = (target_line + half + 1).min(total_lines);
-
-    // Print skip marker if there's a gap after the header.
-    if context_start > 1 {
-        println!("  [... skipped {} lines ...]", context_start - 1);
-        lines_printed += 1;
-    }
-
-    // Print the context lines.
-    for line in &body_lines[context_start..context_end] {
-        println!("{line}");
-        lines_printed += 1;
-    }
-
-    // Print skip marker if there's more after context.
-    if context_end < total_lines {
-        println!("  [... skipped {} lines ...]", total_lines - context_end);
-        lines_printed += 1;
-    }
-
-    lines_printed
 }
 
 /// Truncate a function body to fit within a line budget while preserving key content.
@@ -1206,4 +1704,149 @@ pub fn truncate_body(body_lines: &[&str], available_lines: usize) -> Vec<String>
     }
 
     result
+}
+
+fn budget_body(desc: &SymbolDescription, budget: usize) -> String {
+    let body_lines: Vec<&str> = desc.full_body.lines().collect();
+
+    if body_lines.len() <= budget {
+        desc.full_body.clone()
+    } else if budget >= 5 {
+        truncate_body(&body_lines, budget).join("\n")
+    } else {
+        shape_with_elision(&desc.shape, &desc.full_body)
+    }
+}
+
+fn method_json(
+    db: &ProjectDatabase,
+    project_root: &std::path::Path,
+    methods: &[baml_ide::MethodRef],
+) -> Vec<serde_json::Value> {
+    methods
+        .iter()
+        .map(|method| {
+            // `null` location fields: a dependency's precompiled impl method
+            // has no source in this database.
+            let site = method.location.as_ref().map(|location| {
+                let path = relative_path(&location.file.path(db), project_root);
+                let text = location.file.text(db);
+                (
+                    path.to_string_lossy().into_owned(),
+                    line_number_at_offset(text, location.item_range.start().into()),
+                    line_number_at_offset(text, location.item_range.end().into()),
+                )
+            });
+            serde_json::json!({
+                "name": method.name,
+                "signature": method.signature,
+                "docstring": method.docstring,
+                "file": site.as_ref().map(|(path, _, _)| path.clone()),
+                "line_start": site.as_ref().map(|(_, start, _)| *start),
+                "line_end": site.as_ref().map(|(_, _, end)| *end),
+            })
+        })
+        .collect()
+}
+
+fn description_to_json(
+    db: &ProjectDatabase,
+    desc: &SymbolDescription,
+    budget: usize,
+    project_root: &std::path::Path,
+) -> serde_json::Value {
+    let file_path = relative_path(&desc.file.path(db), project_root);
+    let body = budget_body(desc, budget);
+    // The wire shape keeps every section field present (empty for kinds that
+    // don't carry it), so consumers never branch on absence.
+    let (instance_methods, static_methods): (&[baml_ide::MethodRef], &[baml_ide::MethodRef]) =
+        match &desc.kind {
+            baml_ide::SymbolKind::ConcreteType {
+                instance_methods,
+                static_methods,
+                ..
+            } => (instance_methods, static_methods),
+            _ => (&[], &[]),
+        };
+    let interface_members: &[baml_ide::InterfaceMember] = match &desc.kind {
+        baml_ide::SymbolKind::Interface { members, .. } => members,
+        _ => &[],
+    };
+    let implementations = kind_implementations(&desc.kind);
+    serde_json::json!({
+        "name": desc.name,
+        "kind": desc.kind.definition_kind().as_str(),
+        "file": file_path.to_string_lossy(),
+        "line": line_number_at_offset(desc.file.text(db), desc.name_span.start().into()),
+        "shape": desc.shape,
+        "body": body,
+        "docstring": desc.docstring,
+        "resolved_type": desc.resolved_type,
+        "effects": desc.effects,
+        "dependencies": desc.dependencies.iter().map(|dep| {
+            let dep_path = relative_path(&dep.file.path(db), project_root);
+            serde_json::json!({
+                "name": dep.name,
+                "kind": dep.kind.as_str(),
+                "file": dep_path.to_string_lossy(),
+                "line": line_number_at_offset(dep.file.text(db), dep.name_span.start().into()),
+            })
+        }).collect::<Vec<_>>(),
+        "references": desc.references.iter().map(|reference| {
+            let ref_path = relative_path(&reference.file.path(db), project_root);
+            serde_json::json!({
+                "file": ref_path.to_string_lossy(),
+                "line": reference.line_number,
+                "text": reference.line_text.trim(),
+            })
+        }).collect::<Vec<_>>(),
+        "instance_methods": method_json(db, project_root, instance_methods),
+        "static_methods": method_json(db, project_root, static_methods),
+        "interface_members": interface_members.iter().map(|member| {
+            let path = relative_path(&member.file.path(db), project_root);
+            let text = member.file.text(db);
+            serde_json::json!({
+                "category": member.category,
+                "name": member.name,
+                "declaration": member.declaration,
+                "docstring": member.docstring,
+                "body": member.body,
+                "file": path.to_string_lossy(),
+                "line_start": line_number_at_offset(text, member.item_range.start().into()),
+                "line_end": line_number_at_offset(text, member.item_range.end().into()),
+            })
+        }).collect::<Vec<_>>(),
+        "implementations": implementations.iter().map(|imp| {
+            // `null` site fields: a dependency's precompiled impl.
+            let site = imp.location.as_ref().map(|location| {
+                let path = relative_path(&location.file.path(db), project_root);
+                (
+                    path.to_string_lossy().into_owned(),
+                    line_number_at_offset(location.file.text(db), location.span.start().into()),
+                )
+            });
+            serde_json::json!({
+                "display": imp.display,
+                "file": site.as_ref().map(|(path, _)| path.clone()),
+                "line": site.as_ref().map(|(_, line)| *line),
+                "associated_types": imp.associated_types.iter().map(|(name, ty)| {
+                    serde_json::json!({ "name": name, "type": ty })
+                }).collect::<Vec<_>>(),
+                "field_links": imp.field_links.iter().map(|(iface_field, class_field)| {
+                    serde_json::json!({ "interface_field": iface_field, "class_field": class_field })
+                }).collect::<Vec<_>>(),
+                "methods": method_json(db, project_root, &imp.methods),
+            })
+        }).collect::<Vec<_>>(),
+        "implements": desc.kind.implements(),
+        "container": desc.kind.container().map(|container| {
+            let path = relative_path(&container.file.path(db), project_root);
+            serde_json::json!({
+                "name": container.name,
+                "kind": container.kind.as_str(),
+                "file": path.to_string_lossy(),
+                "line": line_number_at_offset(container.file.text(db), container.name_span.start().into()),
+            })
+        }),
+    })
 }

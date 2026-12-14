@@ -6,104 +6,122 @@
 //! B adds child threads and routes child completions through
 //! `settles_future`.
 
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 
 use ::bex_heap::{Tlab, TlabHolder};
-use ::bex_vm_types::{HeapPtr, RootHaver, types::FutureId};
+use ::bex_vm_types::{HeapPtr, RootHaver, RootVisitor, types::FutureId};
 use bex_vm::BexVm;
+use bex_vm_types::cancellation::{CancellationObserver, CancellationSource};
 use tokio_util::sync::CancellationToken;
 
-/// Cross-thread FIFO of children futures that errored fire-and-forget —
-/// i.e. they reached a terminal `Error` or `Cancelled` state without an
-/// explicit `await` consuming the error.
+/// What cancels a task: its own token, and every token linked into it.
 ///
-/// Per BEP-034 ("If a fire-and-forget task throws an unhandled error,
-/// the error propagates to the parent task at its next `await` point"),
-/// every `BexThread` owns one of these as `pending_child_errors`, and
-/// each child thread holds a clone of its parent's queue in
-/// `parent_pending_errors`. When the child terminates with an error
-/// it pushes its `(FutureId, HeapPtr)` onto the parent's queue. The
-/// parent's next engine yield (await / sys-op) drains one entry and
-/// raises the underlying value at that yield point.
-///
-/// Entries are `(FutureId, HeapPtr)` pairs. The `FutureId` is stable
-/// for the lifetime of the future and is the right key for the
-/// "explicitly awaited future" carve-out (it doesn't get rewritten by
-/// GC and doesn't change when the producer settles + removes the
-/// `active_futures` bookkeeping entry). The `HeapPtr` is needed to
-/// read the future's terminal `Value` when surfacing an unhandled
-/// error to the host.
-///
-/// GC: while a future ptr sits in the queue it is rooted via the
-/// owning `BexThread::collect_roots`, which locks the queue and
-/// pushes the `HeapPtr`s. `forward_roots` mirrors the update path. The
-/// `std::sync::Mutex` is held only across brief push/pop/iterate
-/// critical sections that never `.await`, so it cannot deadlock with
-/// the tokio runtime.
-pub struct ChildErrorQueue {
-    inner: Mutex<VecDeque<(FutureId, HeapPtr)>>,
+/// `own` is what the task's future cancels, what its parent's cancellation
+/// reaches (it is a child token of the parent's), and what the task fires when
+/// it fails or is cancelled, so the cancellation cascades to its children.
+/// `linked` holds the tokens its plan links in (`spawn with token`) and those
+/// it inherits from its parent, so a linked token reaches every descendant for
+/// as long as that descendant runs, including after the task that linked it
+/// has finished. The task is cancelled once any of them has fired.
+#[derive(Clone)]
+pub struct TaskCancel {
+    own: CancellationToken,
+    linked: Arc<[CancellationSource]>,
+    deadline: Option<crate::invocation::InvocationDeadline>,
 }
 
-impl ChildErrorQueue {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(VecDeque::new()),
-        })
-    }
-
-    /// Append a `(future_id, heap_ptr)` entry. The future must be in
-    /// `Error` or `Cancelled` state. Called by a child thread's
-    /// termination path on its parent's queue.
-    pub fn push(&self, future_id: FutureId, future_ptr: HeapPtr) {
-        self.inner
-            .lock()
-            .expect("ChildErrorQueue poisoned")
-            .push_back((future_id, future_ptr));
-    }
-
-    /// Pop the oldest queued entry, or `None` if empty.
-    pub fn pop(&self) -> Option<(FutureId, HeapPtr)> {
-        self.inner
-            .lock()
-            .expect("ChildErrorQueue poisoned")
-            .pop_front()
-    }
-
-    /// Remove every queue entry whose future id equals `id`. Returns
-    /// the number removed. Used by the parent's await handler to
-    /// "consume" an explicitly-awaited errored future from the queue —
-    /// the VM will throw via the heap state on its own, letting user
-    /// `catch` clauses fire naturally rather than being short-circuited
-    /// by the engine-level fire-and-forget surface path.
-    ///
-    /// Keying on `FutureId` (not `HeapPtr`) is what makes the carve-out
-    /// robust: a producer settle that removes the `active_futures`
-    /// entry, or a GC that relocates the heap object during the await
-    /// wait, both leave the `future_id` unchanged.
-    pub fn remove_matching(&self, id: FutureId) -> usize {
-        let mut queue = self.inner.lock().expect("ChildErrorQueue poisoned");
-        let before = queue.len();
-        queue.retain(|(qid, _)| *qid != id);
-        before - queue.len()
-    }
-
-    /// GC root collection: copy out every queued ptr.
-    pub fn collect_roots(&self, roots: &mut Vec<HeapPtr>) {
-        let queue = self.inner.lock().expect("ChildErrorQueue poisoned");
-        roots.extend(queue.iter().map(|(_, ptr)| *ptr));
-    }
-
-    /// GC fixup: rewrite queued ptrs through the relocation mapping.
-    pub fn forward_roots(&self, mapping: &HashMap<HeapPtr, HeapPtr>) {
-        let mut queue = self.inner.lock().expect("ChildErrorQueue poisoned");
-        for (_, ptr) in queue.iter_mut() {
-            if let Some(new_ptr) = mapping.get(ptr) {
-                *ptr = *new_ptr;
-            }
+impl TaskCancel {
+    /// A root VM's private cancellation authority, before inputs are attached.
+    pub fn root(own: CancellationToken) -> Self {
+        Self {
+            own,
+            linked: Arc::from([]),
+            deadline: None,
         }
+    }
+
+    /// A task with no cancellation parent (a rooted spawn, or one started by
+    /// cleanup code): a fresh token, and `linked`.
+    pub fn detached(linked: impl IntoIterator<Item = CancellationSource>) -> Self {
+        Self {
+            own: CancellationToken::new(),
+            linked: linked.into_iter().collect(),
+            deadline: None,
+        }
+    }
+
+    /// A child task's: cancelled with this task, and by `linked` too.
+    #[must_use]
+    pub fn child(&self, linked: impl IntoIterator<Item = CancellationSource>) -> Self {
+        Self {
+            own: self.own.child_token(),
+            linked: self.linked.iter().cloned().chain(linked).collect(),
+            deadline: self.deadline,
+        }
+    }
+
+    /// The task's own token: what its future's `cancel()` fires.
+    pub fn own(&self) -> &CancellationToken {
+        &self.own
+    }
+
+    /// Every token whose firing cancels the task.
+    pub fn sources(&self) -> impl Iterator<Item = CancellationSource> + '_ {
+        std::iter::once(self.own.clone().into()).chain(self.linked.iter().cloned())
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.sources().any(|source| source.is_cancelled())
+            || self
+                .deadline
+                .is_some_and(crate::invocation::InvocationDeadline::is_expired)
+    }
+
+    pub(crate) fn with_deadline(
+        mut self,
+        deadline: Option<crate::invocation::InvocationDeadline>,
+    ) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    pub(crate) fn deadline(&self) -> Option<crate::invocation::InvocationDeadline> {
+        self.deadline
+    }
+
+    /// Completes once any token that cancels the task has fired.
+    pub async fn cancelled(&self) {
+        let sources = async {
+            if self.linked.is_empty() {
+                self.own.cancelled().await;
+            } else {
+                futures::future::select_all(
+                    self.sources()
+                        .map(|source| Box::pin(async move { source.cancelled().await })),
+                )
+                .await;
+            }
+        };
+        match self.deadline {
+            Some(deadline) => {
+                tokio::select! { () = sources => {}, () = deadline.elapsed() => {} }
+            }
+            None => sources.await,
+        }
+    }
+
+    /// Cancel the task and, through its own token, its descendants.
+    pub fn cancel(&self) {
+        self.own.cancel();
+    }
+}
+
+impl CancellationObserver for TaskCancel {
+    fn is_cancelled(&self) -> bool {
+        TaskCancel::is_cancelled(self)
+    }
+    fn cancelled(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(TaskCancel::cancelled(self))
     }
 }
 
@@ -112,67 +130,67 @@ impl ChildErrorQueue {
 pub struct BexThread {
     pub vm: BexVm,
     pub name: Option<String>,
-    pub cancel: CancellationToken,
+    pub cancel: TaskCancel,
+    pub(crate) host_environment: u64,
+    /// Active BEP-042 finalizer sequence ID owning this thread (or its spawn
+    /// ancestor); `0` outside finalizer execution.
+    pub(crate) finalizer_id: u64,
+    pub(crate) entry_reservation: Option<Arc<bex_vm_types::trace::ReservedSpanData>>,
+    /// The token the thread's in-flight sys-op observes — never `cancel`
+    /// itself: whether the thread is shielded is read only once `cancel`
+    /// fires, and a shielded thread's cleanup runs its sys-ops to
+    /// completion. Fired, and replaced, when cancellation is delivered to
+    /// an op in flight, so the abandoned op stops and later ops start clean.
+    pub sysop_cancel: CancellationToken,
     pub settles_future: Option<FutureId>,
-    /// Queue of errored child futures (heap ptrs) that this thread's
-    /// children push onto when they terminate fire-and-forget with an
-    /// unhandled throw. Drained at this thread's next engine yield to
-    /// propagate the error per BEP-034. Always non-None so children
-    /// always have a valid push target.
-    pub pending_child_errors: Arc<ChildErrorQueue>,
-    /// Clone of the parent's `pending_child_errors`, or `None` for the
-    /// root thread. When this thread terminates with an unhandled throw,
-    /// the engine pushes our settled future ptr here so the parent
-    /// observes the error at its next await. For a `detach = true` spawn the
-    /// engine sets this to the *root* thread's queue instead of the spawner's.
-    pub parent_pending_errors: Option<Arc<ChildErrorQueue>>,
-    /// The root call's `pending_child_errors` queue, propagated unchanged down
-    /// the whole spawn tree (for the root thread this is its own queue). A
-    /// `detach = true` spawn routes its unhandled errors here so they surface
-    /// at the root's next await rather than the spawner's (BEP-034 decision
-    /// #11 / fire-and-forget). Logged-and-dropped if the root already returned.
-    pub root_pending_errors: Arc<ChildErrorQueue>,
+    /// How the error that escaped this root thread ends it, for telemetry.
+    pub escaped_outcome: Option<bex_vm::telemetry::InvocationOutcome>,
+    /// The network span the failing sys-op ends: closed with the thrown
+    /// value once the engine has built it.
+    pub(crate) network_close: Option<crate::telemetry_network::NetworkClose>,
+    /// Why the thread is parked, for the stuck-task report; `None` while it
+    /// runs.
+    pub(crate) parked: Option<crate::task_report::Parked>,
 }
 
 impl BexThread {
-    /// Build a root thread — no parent, no future to settle. The root's own
-    /// `pending_child_errors` queue is also its `root_pending_errors`, so
-    /// detached descendants route their errors back here.
-    pub fn new_root(vm: BexVm, cancel: CancellationToken) -> Self {
-        let pending = ChildErrorQueue::new();
+    /// Build a root thread with no future to settle.
+    pub fn new_root(vm: BexVm, cancel: TaskCancel) -> Self {
         Self {
             vm,
             name: None,
             cancel,
+            host_environment: 0,
+            finalizer_id: 0,
+            entry_reservation: None,
+            sysop_cancel: CancellationToken::new(),
             settles_future: None,
-            pending_child_errors: Arc::clone(&pending),
-            parent_pending_errors: None,
-            root_pending_errors: pending,
+            escaped_outcome: None,
+            network_close: None,
+            parked: None,
         }
     }
 
-    /// Build a child thread that will settle `future_id` when its body
-    /// terminates. `parent_pending_errors` is the queue this child pushes an
-    /// unhandled error onto (the spawner's queue normally, or the root's for a
-    /// detached spawn). `root_pending_errors` is the root call's queue,
-    /// propagated unchanged so this child's own detached descendants can find
-    /// the root.
+    /// Build a child thread that will settle `future_id` when its body terminates.
     pub fn new_child(
         vm: BexVm,
-        cancel: CancellationToken,
+        cancel: TaskCancel,
         name: Option<String>,
         settles_future: FutureId,
-        parent_pending_errors: Arc<ChildErrorQueue>,
-        root_pending_errors: Arc<ChildErrorQueue>,
     ) -> Self {
         Self {
             vm,
             name,
             cancel,
+            host_environment: 0,
+            finalizer_id: 0,
+            entry_reservation: None,
+            sysop_cancel: CancellationToken::new(),
             settles_future: Some(settles_future),
-            pending_child_errors: ChildErrorQueue::new(),
-            parent_pending_errors: Some(parent_pending_errors),
-            root_pending_errors,
+            escaped_outcome: None,
+            network_close: None,
+            // Until it is admitted and starts running.
+            parked: Some(crate::task_report::Parked::Starting),
         }
     }
 
@@ -183,68 +201,77 @@ impl BexThread {
         self.settles_future
     }
 
-    /// This thread's own cancellation token.
-    pub fn vm_thread_cancel(&self) -> &CancellationToken {
+    /// Deliver cancellation to the sys-op in flight: fire its token so the
+    /// abandoned op stops, and give the ops that follow a fresh one.
+    pub fn vm_thread_abort_sysop(&mut self) {
+        std::mem::replace(&mut self.sysop_cancel, CancellationToken::new()).cancel();
+    }
+
+    /// What cancels this thread.
+    pub fn vm_thread_cancel(&self) -> &TaskCancel {
         &self.cancel
     }
 
-    /// Pop one queued child-error entry, if any. Called by the engine
-    /// at this thread's await/sys-op checkpoints to deliver
-    /// fire-and-forget errors per BEP-034. Returns the future's id and
-    /// its heap ptr; the engine reads the terminal `Value` from the
-    /// heap object.
-    pub fn vm_thread_pop_pending_child_error(&self) -> Option<(FutureId, HeapPtr)> {
-        self.pending_child_errors.pop()
+    /// Whether the VM is inside a `defer` body, at any depth of the call
+    /// stack. Each frame's function carries the PC ranges of its
+    /// `defer` bodies (`Bytecode::shield_table`); the innermost frame is
+    /// at `cur_pc`, and an outer frame is at its call instruction (see
+    /// `BexVm::frame_pc`): the block the call continues to may already lie
+    /// outside the body (`defer { f() }` continues after it), so the call
+    /// itself decides.
+    /// A callee is shielded through its caller, so unwinding needs no
+    /// bookkeeping.
+    pub fn vm_thread_is_shielded(&self) -> bool {
+        self.vm.any_frame_position(|function, pc| {
+            let function = self.frame_function(function);
+            match &function.bytecode.compact {
+                Some(compact) => compact.pc_is_shielded(pc),
+                None => function.bytecode.pc_is_shielded(pc),
+            }
+        })
     }
 
-    /// Remove any queue entries for `future_id` (the explicitly-awaited
-    /// future). Returns true if at least one entry was removed.
-    /// See [`ChildErrorQueue::remove_matching`] for why we key on the
-    /// future id rather than the heap ptr.
-    pub fn vm_thread_consume_pending_child_error_for(&self, future_id: FutureId) -> bool {
-        self.pending_child_errors.remove_matching(future_id) > 0
-    }
+    /// The function a bytecode frame runs, resolved as the VM resolves it: a
+    /// function, a closure's or bound method's function, or the authored
+    /// function behind a generic-function value.
+    fn frame_function(&self, function: HeapPtr) -> &::bex_vm_types::types::Function {
+        use bex_vm::types::ObjectTrait as _;
 
-    /// Push our settled `(future_id, future_ptr)` onto the parent's
-    /// pending-child-errors queue, if we have a parent. No-op for root
-    /// threads.
-    pub fn vm_thread_notify_parent_of_error(
-        &self,
-        settled_future_id: FutureId,
-        settled_future_ptr: HeapPtr,
-    ) {
-        if let Some(parent_q) = &self.parent_pending_errors {
-            parent_q.push(settled_future_id, settled_future_ptr);
-        }
-    }
-
-    /// Clone of this thread's `pending_child_errors` Arc. Passed to
-    /// freshly spawned children as their `parent_pending_errors`.
-    pub fn vm_thread_pending_errors_arc(&self) -> Arc<ChildErrorQueue> {
-        Arc::clone(&self.pending_child_errors)
-    }
-
-    /// Clone of the root call's `pending_child_errors` Arc, propagated down
-    /// the spawn tree. Used as a detached child's `parent_pending_errors`
-    /// (so its errors surface at the root) and passed unchanged to every
-    /// spawned child as their `root_pending_errors`.
-    pub fn vm_thread_root_errors_arc(&self) -> Arc<ChildErrorQueue> {
-        Arc::clone(&self.root_pending_errors)
+        let resolved = match self.vm.get_object(function) {
+            ::bex_vm_types::Object::GenericFunction(generic) => self
+                .vm
+                .generic_function_authored_ptr(generic)
+                .and_then(|authored| self.vm.get_object(authored).as_function()),
+            other => other.as_callable(),
+        };
+        resolved.unwrap_or_else(|err| unreachable!("a bytecode frame runs a callable: {err}"))
     }
 }
 
 impl RootHaver for BexThread {
-    fn collect_roots(&self, roots: &mut Vec<HeapPtr>) {
-        self.vm.collect_roots(roots);
-        // The pending-child-errors queue holds settled future ptrs
-        // until the parent's next yield drains them; keep those heap
-        // objects alive across any concurrent GC.
-        self.pending_child_errors.collect_roots(roots);
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self {
+            vm,
+            name: _,
+            cancel: _,
+            host_environment: _,
+            finalizer_id: _,
+            entry_reservation: _,
+            sysop_cancel: _,
+            settles_future: _,
+            escaped_outcome: _,
+            network_close: _,
+            parked: _,
+        } = self;
+        vm.visit_roots(visitor);
     }
 
-    fn forward_roots(&mut self, roots: &HashMap<HeapPtr, HeapPtr>) {
-        self.vm.forward_roots(roots);
-        self.pending_child_errors.forward_roots(roots);
+    fn relocated(&mut self) {
+        self.vm.relocated();
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 

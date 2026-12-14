@@ -5,20 +5,26 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
+    rc::Rc,
 };
 
-use baml_base::Literal;
-use baml_codegen_types::{DefaultLiteral, FunctionArgumentDefault, Ty};
+use baml_base::{
+    Literal,
+    qualified_name::{AI_FUNCTION_SPEC, AI_STREAM_STREAM},
+};
+use baml_sdkgen_types::{DefaultLiteral, FunctionArgumentDefault, Ty};
 use indexmap::IndexMap;
 
 use crate::{
     emit::{
-        EmittedSymbol, SortKey, bare_callable_name,
+        EmittedSymbol, SortKey,
+        class::PyClassBody,
         function::{PyFunction, SyncAsync},
         method::{MethodKind, PyMethodBinding},
     },
+    names::PythonNames,
     py_string,
-    routing::{LeafPath, route_class_ref},
+    routing::{LeafPath, route},
     translate_ty::{SelfRef, TranslateCtx, translate_ty},
 };
 
@@ -29,6 +35,7 @@ use crate::{
 pub(crate) struct LeafBody {
     pub(crate) leaf: LeafPath,
     pub(crate) symbols: Vec<(EmittedSymbol, SortKey)>,
+    pub(crate) names: Option<Rc<PythonNames>>,
 }
 
 impl LeafBody {
@@ -48,7 +55,7 @@ impl LeafBody {
             let EmittedSymbol::Function(f) = sym else {
                 continue;
             };
-            if f.mode == SyncAsync::Sync && kids.contains(&f.py_name) {
+            if kids.contains(&f.py_name) {
                 out.insert(f.py_name.clone());
             }
         }
@@ -76,7 +83,12 @@ impl LeafBody {
         }
         // Recursive aliases (18c) render via
         // `typing_extensions.TypeAliasType`.
-        if self.has_recursive_alias() {
+        if self.has_recursive_alias()
+            || self
+                .symbols
+                .iter()
+                .any(|(symbol, _)| matches!(symbol, EmittedSymbol::Class(_)))
+        {
             out.push("typing_extensions");
         }
         out
@@ -94,9 +106,17 @@ impl LeafBody {
     }
 
     pub(crate) fn needs_pydantic(&self) -> bool {
-        self.symbols
-            .iter()
-            .any(|(s, _)| matches!(s, EmittedSymbol::Class(_)))
+        self.symbols.iter().any(|(s, _)| {
+            matches!(s, EmittedSymbol::Class(c) if matches!(c.body, PyClassBody::Fields(_)))
+        })
+    }
+
+    /// True when an opaque class here needs the
+    /// `from baml_bridge import BamlOpaque as _BamlOpaque` line.
+    pub(crate) fn needs_baml_opaque(&self) -> bool {
+        self.symbols.iter().any(
+            |(s, _)| matches!(s, EmittedSymbol::Class(c) if matches!(c.body, PyClassBody::Opaque)),
+        )
     }
 
     /// True when this leaf needs the `_define_function` factory import —
@@ -115,41 +135,29 @@ impl LeafBody {
     }
 
     /// True when any class field, function/method param, or return type
-    /// in this leaf is `Ty::RustType` — i.e. needs the
-    /// `from baml_core import BamlPyHandle as _BamlPyHandle` line.
+    /// in this leaf is a host's own value — i.e. needs the
+    /// `from baml_bridge import BamlPyHandle as _BamlPyHandle` line.
     pub(crate) fn needs_baml_pyhandle(&self) -> bool {
-        fn ty_uses_rust_type(ty: &Ty) -> bool {
-            match ty {
-                Ty::RustType => true,
-                Ty::List(inner) => ty_uses_rust_type(inner),
-                Ty::Map { key, value } => ty_uses_rust_type(key) || ty_uses_rust_type(value),
-                Ty::Union(items) => items.iter().any(ty_uses_rust_type),
-                Ty::Class(_, args) => args.iter().any(ty_uses_rust_type),
-                Ty::Callable { params, ret } => {
-                    params.iter().any(|param| ty_uses_rust_type(&param.ty))
-                        || ty_uses_rust_type(ret)
-                }
-                _ => false,
-            }
-        }
+        let names = self.names.as_deref();
+        let ty_uses_handle = |ty: &Ty| ty_uses_baml_pyhandle(ty, names);
         self.symbols.iter().any(|(s, _)| match s {
             EmittedSymbol::Class(c) => {
-                c.properties.iter().any(|p| ty_uses_rust_type(&p.ty))
+                c.properties().iter().any(|p| ty_uses_handle(&p.ty))
                     || c.static_methods.iter().any(|m| {
-                        m.required_args.iter().any(|arg| ty_uses_rust_type(&arg.ty))
-                            || m.optional_args.iter().any(|arg| ty_uses_rust_type(&arg.ty))
-                            || ty_uses_rust_type(&m.return_ty)
+                        m.required_args.iter().any(|arg| ty_uses_handle(&arg.ty))
+                            || m.optional_args.iter().any(|arg| ty_uses_handle(&arg.ty))
+                            || ty_uses_handle(&m.return_ty)
                     })
                     || c.instance_methods.iter().any(|m| {
-                        m.required_args.iter().any(|arg| ty_uses_rust_type(&arg.ty))
-                            || m.optional_args.iter().any(|arg| ty_uses_rust_type(&arg.ty))
-                            || ty_uses_rust_type(&m.return_ty)
+                        m.required_args.iter().any(|arg| ty_uses_handle(&arg.ty))
+                            || m.optional_args.iter().any(|arg| ty_uses_handle(&arg.ty))
+                            || ty_uses_handle(&m.return_ty)
                     })
             }
             EmittedSymbol::Function(f) => {
-                f.arg_tys.iter().any(ty_uses_rust_type) || ty_uses_rust_type(&f.return_ty)
+                f.arg_tys.iter().any(ty_uses_handle) || ty_uses_handle(&f.return_ty)
             }
-            EmittedSymbol::TypeAlias(a) => ty_uses_rust_type(&a.resolves_to),
+            EmittedSymbol::TypeAlias(a) => ty_uses_handle(&a.resolves_to),
             EmittedSymbol::Enum(_) => false,
         })
     }
@@ -158,9 +166,9 @@ impl LeafBody {
         self.symbols.is_empty()
     }
 
-    /// The optional-argument `Ty::Callable`s reachable from this leaf's
-    /// function/method/field signatures, in deterministic first-seen order,
-    /// each paired with the `_<owner>__<param>` prefix for its Protocol name
+    /// The optional-argument `Ty::Function`s reachable from this leaf's
+    /// function/method/field signatures whose values the host may have made,
+    /// in deterministic first-seen order, each paired with the `_<owner>__<param>` prefix for its Protocol name
     /// (`render_leaf_body_pyi` appends a per-prefix counter, giving e.g.
     /// `_call_optional_int_callback_supplied__callback1`). Each is rendered as a
     /// named `typing.Protocol` in the `.pyi` (see `render_callback_protocol`),
@@ -172,47 +180,84 @@ impl LeafBody {
     /// falls back to `typing.Callable[..., R]` rather than referencing a
     /// Protocol — collecting one here would emit an unused class.
     pub(crate) fn callback_protocols(&self) -> Vec<(Ty, String)> {
-        let mut seen: std::collections::HashSet<Ty> = std::collections::HashSet::new();
-        let mut out: Vec<(Ty, String)> = Vec::new();
+        self.protocol_callables()
+            .host_optional
+            .into_iter()
+            .collect()
+    }
+
+    /// The `Ty::Function`s of this leaf whose values BAML makes, each with the
+    /// name of its Protocol: a function a call returns, and an argument BAML
+    /// passes to a host callback.
+    fn returned_protocols(&self) -> IndexMap<Ty, String> {
+        let mut used: std::collections::HashSet<String> = self
+            .symbols
+            .iter()
+            .map(|(symbol, _)| match symbol {
+                EmittedSymbol::Class(c) => c.py_name.clone(),
+                EmittedSymbol::Enum(e) => e.py_name.clone(),
+                EmittedSymbol::TypeAlias(a) => a.py_name.clone(),
+                EmittedSymbol::Function(f) => f.py_name.clone(),
+            })
+            .chain(self.generic_typevars())
+            .collect();
+        self.protocol_callables()
+            .baml_made
+            .into_iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                (
+                    ty,
+                    crate::names::allocate_one(&format!("_BamlReturned{}", i + 1), &mut used),
+                )
+            })
+            .collect()
+    }
+
+    /// One walk of the leaf's signatures for the callables that need a
+    /// Protocol. A field and an argument are values the host may have made, a
+    /// return value is one that BAML made, and the walk carries that side
+    /// into each type.
+    fn protocol_callables(&self) -> ProtocolCallables {
+        use crate::translate_ty::CallableSide::{Baml, Host};
+        let mut found = ProtocolCallables::default();
         for (sym, _) in &self.symbols {
             match sym {
                 EmittedSymbol::Class(c) => {
-                    for prop in &c.properties {
+                    for prop in c.properties() {
                         let base = format!("_{}__{}", c.py_name, prop.name);
-                        collect_optional_callables(&prop.ty, &base, &mut seen, &mut out);
+                        found.collect(&prop.ty, Host, &base);
                     }
                     for m in c.static_methods.iter().chain(&c.instance_methods) {
-                        // `bare_callable_name` applies the companion `$` rule
-                        // (`$stream` → `_stream`, `$<other>` → `__<other>`) so the
-                        // Protocol identifier stays a valid Python name.
-                        let owner = bare_callable_name(fqn_leaf(&m.baml_fqn));
+                        // The projected method binding is already a valid,
+                        // collision-free Python identifier.
+                        let owner = &m.py_name;
                         for arg in &m.required_args {
                             let base = format!("_{owner}__{}", arg.name);
-                            collect_optional_callables(&arg.ty, &base, &mut seen, &mut out);
+                            found.collect(&arg.ty, Host, &base);
                         }
                         for arg in &m.optional_args {
                             let base = format!("_{owner}__{}", arg.name);
-                            collect_optional_callables(&arg.ty, &base, &mut seen, &mut out);
+                            found.collect(&arg.ty, Host, &base);
                         }
                         let base = format!("_{owner}__ret");
-                        collect_optional_callables(&m.return_ty, &base, &mut seen, &mut out);
+                        found.collect(&m.return_ty, Baml, &base);
                     }
                 }
                 EmittedSymbol::Function(f) => {
-                    // See the method case: normalize the companion `$` suffix so
-                    // the Protocol identifier is a valid Python name.
-                    let owner = bare_callable_name(fqn_leaf(&f.baml_fqn));
+                    // See the method case: reuse the projected public binding.
+                    let owner = &f.py_name;
                     for (name, ty) in f.param_names.iter().zip(f.arg_tys.iter()) {
                         let base = format!("_{owner}__{name}");
-                        collect_optional_callables(ty, &base, &mut seen, &mut out);
+                        found.collect(ty, Host, &base);
                     }
                     let base = format!("_{owner}__ret");
-                    collect_optional_callables(&f.return_ty, &base, &mut seen, &mut out);
+                    found.collect(&f.return_ty, Baml, &base);
                 }
                 EmittedSymbol::TypeAlias(_) | EmittedSymbol::Enum(_) => {}
             }
         }
-        out
+        found
     }
 
     /// Root imports referenced by this leaf, in two buckets. Every
@@ -243,36 +288,46 @@ impl LeafBody {
         for (sym, _) in &self.symbols {
             match sym {
                 EmittedSymbol::Class(c) => {
-                    for prop in &c.properties {
-                        collect_root_imports(&prop.ty, current, &mut acc);
+                    for prop in c.properties() {
+                        collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
-                            collect_root_imports(&arg.ty, current, &mut acc);
+                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
                         for arg in &m.optional_args {
-                            collect_root_imports(&arg.ty, current, &mut acc);
+                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
-                        collect_root_imports(&m.return_ty, current, &mut acc);
+                        collect_root_imports(
+                            &m.return_ty,
+                            current,
+                            &mut acc,
+                            self.names.as_deref(),
+                        );
                     }
                     for m in &c.instance_methods {
                         for arg in &m.required_args {
-                            collect_root_imports(&arg.ty, current, &mut acc);
+                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
                         for arg in &m.optional_args {
-                            collect_root_imports(&arg.ty, current, &mut acc);
+                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
-                        collect_root_imports(&m.return_ty, current, &mut acc);
+                        collect_root_imports(
+                            &m.return_ty,
+                            current,
+                            &mut acc,
+                            self.names.as_deref(),
+                        );
                     }
                 }
                 EmittedSymbol::Function(f) => {
                     for ty in &f.arg_tys {
-                        collect_root_imports(ty, current, &mut acc);
+                        collect_root_imports(ty, current, &mut acc, self.names.as_deref());
                     }
-                    collect_root_imports(&f.return_ty, current, &mut acc);
+                    collect_root_imports(&f.return_ty, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::TypeAlias(a) => {
-                    collect_root_imports(&a.resolves_to, current, &mut acc);
+                    collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::Enum(_) => {}
             }
@@ -290,7 +345,7 @@ impl LeafBody {
     /// The relative-anchored form (`from .. import <segment>` rather
     /// than `from <root_dots> import <first_segment>`) navigates only
     /// through fully-initialized intermediates: an intra-subtree ref
-    /// like `stream_types/baml/llm` → `stream_types/baml/http` lands
+    /// like `baml/llm` → `baml/http` lands
     /// as `from .. import http`, avoiding the partial-attribute
     /// `AttributeError` that going through the SDK root would trigger
     /// during subpackage init.
@@ -300,12 +355,12 @@ impl LeafBody {
         for (sym, _) in &self.symbols {
             match sym {
                 EmittedSymbol::Class(c) => {
-                    for prop in &c.properties {
-                        collect_root_imports(&prop.ty, current, &mut acc);
+                    for prop in c.properties() {
+                        collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
                 }
                 EmittedSymbol::TypeAlias(a) => {
-                    collect_root_imports(&a.resolves_to, current, &mut acc);
+                    collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::Function(_) | EmittedSymbol::Enum(_) => {}
             }
@@ -318,41 +373,57 @@ impl LeafBody {
     /// Mirrors `root_imports_py`'s walk shape but returns the
     /// `RelImport` form used by the post-25b2 render path.
     pub(crate) fn all_rel_imports_py(&self) -> Vec<RelImport> {
+        self.all_rel_imports_from(&self.leaf)
+    }
+
+    /// Collect this body's signature imports as rendered from `current`.
+    /// Callable-child protocols are emitted in their parent's stub, so their
+    /// imports must be anchored at the parent rather than the child leaf.
+    fn all_rel_imports_from(&self, current: &LeafPath) -> Vec<RelImport> {
         let mut acc = RootImportSets::default();
-        let current = &self.leaf;
         for (sym, _) in &self.symbols {
             match sym {
                 EmittedSymbol::Class(c) => {
-                    for prop in &c.properties {
-                        collect_root_imports(&prop.ty, current, &mut acc);
+                    for prop in c.properties() {
+                        collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
-                            collect_root_imports(&arg.ty, current, &mut acc);
+                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
                         for arg in &m.optional_args {
-                            collect_root_imports(&arg.ty, current, &mut acc);
+                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
-                        collect_root_imports(&m.return_ty, current, &mut acc);
+                        collect_root_imports(
+                            &m.return_ty,
+                            current,
+                            &mut acc,
+                            self.names.as_deref(),
+                        );
                     }
                     for m in &c.instance_methods {
                         for arg in &m.required_args {
-                            collect_root_imports(&arg.ty, current, &mut acc);
+                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
                         for arg in &m.optional_args {
-                            collect_root_imports(&arg.ty, current, &mut acc);
+                            collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
-                        collect_root_imports(&m.return_ty, current, &mut acc);
+                        collect_root_imports(
+                            &m.return_ty,
+                            current,
+                            &mut acc,
+                            self.names.as_deref(),
+                        );
                     }
                 }
                 EmittedSymbol::Function(f) => {
                     for ty in &f.arg_tys {
-                        collect_root_imports(ty, current, &mut acc);
+                        collect_root_imports(ty, current, &mut acc, self.names.as_deref());
                     }
-                    collect_root_imports(&f.return_ty, current, &mut acc);
+                    collect_root_imports(&f.return_ty, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::TypeAlias(a) => {
-                    collect_root_imports(&a.resolves_to, current, &mut acc);
+                    collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::Enum(_) => {}
             }
@@ -497,82 +568,169 @@ impl RootImportSets {
     }
 }
 
-/// The last `.`-separated segment of a BAML FQN — the unqualified
-/// function/method name, used as the owner part of a callback Protocol name.
-fn fqn_leaf(fqn: &str) -> &str {
-    fqn.rsplit('.').next().unwrap_or(fqn)
+/// The `Ty::Function`s of a leaf that are emitted as a named Protocol, in
+/// first-seen order.
+#[derive(Default)]
+struct ProtocolCallables {
+    /// Callables the host may have made that have an optional parameter, each
+    /// with the `_<owner>__<param>` prefix for its Protocol name (the final
+    /// name appends a per-prefix counter in `render_leaf_body_pyi`).
+    host_optional: IndexMap<Ty, String>,
+    /// Callables that BAML makes. One whose signature has a type variable is
+    /// not here: its Protocol would be one class for every binding of the
+    /// variable, so it stays a `typing.Callable` written where it is used,
+    /// in the scope that binds the variable.
+    baml_made: indexmap::IndexSet<Ty>,
 }
 
-/// Recursively collect every optional-argument `Ty::Callable` reachable from
-/// `ty`, in first-seen order, skipping duplicates (`seen`). Each is paired with
-/// `base` — the `_<owner>__<param>` prefix for its Protocol name (the final
-/// name appends a per-base counter in `LeafBody::callback_protocols`). Children
-/// are visited before the enclosing callable so nested callbacks get earlier
-/// names.
-fn collect_optional_callables(
-    ty: &Ty,
-    base: &str,
-    seen: &mut std::collections::HashSet<Ty>,
-    out: &mut Vec<(Ty, String)>,
-) {
-    match ty {
-        Ty::List(inner) => collect_optional_callables(inner, base, seen, out),
-        Ty::Map { key, value } => {
-            collect_optional_callables(key, base, seen, out);
-            collect_optional_callables(value, base, seen, out);
-        }
-        Ty::Union(items) => {
-            for item in items {
-                collect_optional_callables(item, base, seen, out);
+impl ProtocolCallables {
+    /// Collect from `ty`, where `side` makes its values. The parameters of a
+    /// callable are made by the other side. Children are visited before the
+    /// enclosing callable so nested callables get earlier names.
+    fn collect(&mut self, ty: &Ty, side: crate::translate_ty::CallableSide, base: &str) {
+        use crate::translate_ty::CallableSide;
+        match ty {
+            Ty::List(inner) => self.collect(inner, side, base),
+            Ty::Map { key, value, .. } => {
+                self.collect(key, side, base);
+                self.collect(value, side, base);
             }
-        }
-        Ty::Class(_, args) => {
-            for a in args {
-                collect_optional_callables(a, base, seen, out);
+            Ty::Union(items) | Ty::Tuple(items) => {
+                for item in items {
+                    self.collect(item, side, base);
+                }
             }
-        }
-        Ty::Callable { params, ret } => {
-            for p in params {
-                collect_optional_callables(&p.ty, base, seen, out);
+            Ty::Class(_, args) => {
+                for a in args {
+                    self.collect(a, side, base);
+                }
             }
-            collect_optional_callables(ret, base, seen, out);
-            let has_optional = params
-                .iter()
-                .any(|p| p.mode == baml_codegen_types::CodegenFunctionParamMode::Optional);
-            if has_optional && seen.insert(ty.clone()) {
-                out.push((ty.clone(), base.to_string()));
+            Ty::Function { params, ret, .. } => {
+                for p in params {
+                    self.collect(&p.ty, side.of_params(), base);
+                }
+                self.collect(ret, side, base);
+                match side {
+                    CallableSide::Host => {
+                        let has_optional = params.iter().any(|p| {
+                            p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional
+                        });
+                        if has_optional {
+                            self.host_optional
+                                .entry(ty.clone())
+                                .or_insert_with(|| base.to_string());
+                        }
+                    }
+                    CallableSide::Baml => {
+                        let generic = params.iter().any(|p| mentions_type_var(&p.ty))
+                            || mentions_type_var(ret);
+                        if !generic {
+                            self.baml_made.insert(ty.clone());
+                        }
+                    }
+                }
             }
+            _ => {}
         }
-        _ => {}
     }
 }
 
-fn collect_root_imports(ty: &Ty, current: &LeafPath, out: &mut RootImportSets) {
+/// Whether `ty` renders through the runtime's `_BamlPyHandle`, which needs
+/// the `from baml_bridge import BamlPyHandle as _BamlPyHandle` line.
+fn ty_uses_baml_pyhandle(ty: &Ty, names: Option<&PythonNames>) -> bool {
+    let recurse = |ty: &Ty| ty_uses_baml_pyhandle(ty, names);
     match ty {
+        Ty::List(inner) => recurse(inner),
+        Ty::Map { key, value, .. } => recurse(key) || recurse(value),
+        Ty::Union(items) | Ty::Tuple(items) => items.iter().any(recurse),
         Ty::Class(name, args) => {
-            record_name_routing(name, current, out);
+            crate::translate_ty::is_host_value(name, names) || args.iter().any(recurse)
+        }
+        Ty::Interface(_, generics, associated_types) => {
+            generics.iter().any(recurse) || associated_types.iter().any(|(_, ty)| recurse(ty))
+        }
+        Ty::Function {
+            params,
+            ret,
+            throws,
+            ..
+        } => params.iter().any(|param| recurse(&param.ty)) || recurse(ret) || recurse(throws),
+        Ty::Future(value, error) => recurse(value) || recurse(error),
+        _ => false,
+    }
+}
+
+/// Whether the Python type of `ty` names a type variable. The `throws` of a
+/// function type is not part of that type.
+fn mentions_type_var(ty: &Ty) -> bool {
+    match ty {
+        Ty::TypeVar(_) => true,
+        Ty::List(inner) => mentions_type_var(inner),
+        Ty::Map { key, value, .. } => mentions_type_var(key) || mentions_type_var(value),
+        Ty::Union(items) | Ty::Tuple(items) => items.iter().any(mentions_type_var),
+        Ty::Class(_, args) => args.iter().any(mentions_type_var),
+        Ty::Interface(_, generics, associated_types) => {
+            generics.iter().any(mentions_type_var)
+                || associated_types.iter().any(|(_, ty)| mentions_type_var(ty))
+        }
+        Ty::Function { params, ret, .. } => {
+            params.iter().any(|param| mentions_type_var(&param.ty)) || mentions_type_var(ret)
+        }
+        Ty::Future(value, error) => mentions_type_var(value) || mentions_type_var(error),
+        Ty::Int
+        | Ty::Bigint
+        | Ty::Float
+        | Ty::String
+        | Ty::Bool
+        | Ty::Null
+        | Ty::Never
+        | Ty::Unknown
+        | Ty::Uint8Array
+        | Ty::Literal(..)
+        | Ty::Media(_)
+        | Ty::Enum(_)
+        | Ty::EnumVariant(..)
+        | Ty::TypeAlias(_)
+        | Ty::Type
+        | Ty::Resource
+        | Ty::PromptAst => false,
+    }
+}
+
+fn collect_root_imports(
+    ty: &Ty,
+    current: &LeafPath,
+    out: &mut RootImportSets,
+    names: Option<&PythonNames>,
+) {
+    match ty {
+        // A host's own value renders as `_BamlPyHandle`, imported on its own
+        // line via `needs_baml_pyhandle`.
+        Ty::Class(name, _) if crate::translate_ty::is_host_value(name, names) => {}
+        Ty::Class(name, args) => {
+            record_name_routing(name, current, out, names);
             for a in args {
-                collect_root_imports(a, current, out);
+                collect_root_imports(a, current, out, names);
             }
         }
-        Ty::Enum(name) | Ty::TypeAlias(name) => {
-            record_name_routing(name, current, out);
+        Ty::Enum(name) | Ty::EnumVariant(name, _) | Ty::TypeAlias(name) => {
+            record_name_routing(name, current, out, names);
         }
-        Ty::List(inner) => collect_root_imports(inner, current, out),
-        Ty::Map { key, value } => {
-            collect_root_imports(key, current, out);
-            collect_root_imports(value, current, out);
+        Ty::List(inner) => collect_root_imports(inner, current, out, names),
+        Ty::Map { key, value, .. } => {
+            collect_root_imports(key, current, out, names);
+            collect_root_imports(value, current, out, names);
         }
-        Ty::Union(items) => {
+        Ty::Union(items) | Ty::Tuple(items) => {
             for item in items {
-                collect_root_imports(item, current, out);
+                collect_root_imports(item, current, out, names);
             }
         }
-        Ty::Callable { params, ret } => {
+        Ty::Function { params, ret, .. } => {
             for p in params {
-                collect_root_imports(&p.ty, current, out);
+                collect_root_imports(&p.ty, current, out, names);
             }
-            collect_root_imports(ret, current, out);
+            collect_root_imports(ret, current, out, names);
         }
         // `Ty::Media(_)` renders as `baml.media.Image` etc. — the
         // routed leaf is `baml/media`, so codegen imports the top-level
@@ -581,11 +739,7 @@ fn collect_root_imports(ty: &Ty, current: &LeafPath, out: &mut RootImportSets) {
         // `baml/__init__.py` (`from . import media, http, …`) binds
         // `media` as an attribute of `baml` for the dotted access.
         //
-        // `Ty::RustType` renders as `_BamlPyHandle` and gets its own
-        // `from baml_core import BamlPyHandle as _BamlPyHandle`
-        // line via `needs_baml_pyhandle` — it does *not* go through
-        // the cross-leaf segment set.
-        Ty::Media(_) => {
+        Ty::Media(..) => {
             // Skip when current leaf IS `baml/media` (same-leaf ref).
             let target: &[&str] = &["baml", "media"];
             let target_eq = current.segments.len() == target.len()
@@ -612,22 +766,26 @@ fn collect_root_imports(ty: &Ty, current: &LeafPath, out: &mut RootImportSets) {
         | Ty::String
         | Ty::Bool
         | Ty::Null
-        | Ty::Literal(_)
+        | Ty::Literal(..)
         | Ty::Uint8Array
-        | Ty::TypeVar(_)
-        | Ty::RustType
-        | Ty::BuiltinUnknown
-        | Ty::Unit
-        | Ty::BamlOptions => {}
+        | Ty::TypeVar(..)
+        | Ty::Type
+        | Ty::Resource
+        | Ty::PromptAst
+        | Ty::Unknown
+        | Ty::Never
+        | Ty::Interface(..)
+        | Ty::Future(..) => {}
     }
 }
 
 fn record_name_routing(
-    name: &baml_codegen_types::Name,
+    name: &baml_sdkgen_types::Name,
     current: &LeafPath,
     out: &mut RootImportSets,
+    names: Option<&PythonNames>,
 ) {
-    let routed = route_class_ref(name);
+    let routed = names.map_or_else(|| route(name), |names| names.route(name));
     if routed == *current {
         return;
     }
@@ -637,11 +795,15 @@ fn record_name_routing(
         // `from <dots> import Foo`. The root leaf itself never reaches
         // here (current is also empty there, so `routed == *current`).
         if !current.segments.is_empty() {
-            out.root_names.insert(name.bare_name().to_string());
+            let projected = names.map_or_else(
+                || name.name().to_string(),
+                |names| names.symbol(name).into_owned(),
+            );
+            out.root_names.insert(projected.clone());
             out.rel.insert(RelImport {
                 depth: current.segments.len() + 1,
                 from_path: String::new(),
-                anchor: name.bare_name().to_string(),
+                anchor: projected,
             });
         }
     } else {
@@ -661,8 +823,16 @@ fn record_name_routing(
     }
 }
 
-pub(crate) fn group_and_sort(
+pub(crate) fn group_and_sort_with_names(
     triples: Vec<(LeafPath, EmittedSymbol, SortKey)>,
+    names: &Rc<PythonNames>,
+) -> BTreeMap<LeafPath, LeafBody> {
+    group_and_sort_inner(triples, Some(names))
+}
+
+fn group_and_sort_inner(
+    triples: Vec<(LeafPath, EmittedSymbol, SortKey)>,
+    names: Option<&Rc<PythonNames>>,
 ) -> BTreeMap<LeafPath, LeafBody> {
     let mut buckets: BTreeMap<LeafPath, Vec<(EmittedSymbol, SortKey)>> = BTreeMap::new();
     for (leaf, sym, key) in triples {
@@ -672,59 +842,278 @@ pub(crate) fn group_and_sort(
     // Stable sort preserves intra-parent function fan-out order (base
     // sync, base async, companions each sync/async).
     //
-    // Tertiary tie-breaker: when sort keys collide (PPIR assigns
-    // synthetic `$stream` symbols `TextRange::default()` so they share
-    // span 0), emit type aliases last — the alias's RHS may reference
-    // stream classes in the same leaf, and the class must be defined
-    // before the alias's RHS evaluates.
-    //
-    // Then, with a second stable pass, hoist recursive aliases to the
-    // very front of the leaf. Pyright recognizes a
-    // `Name = typing_extensions.TypeAliasType("Name", …)` assignment
-    // as a type alias only after the assignment line; consuming
+    // Recursive aliases are hoisted to the front of the leaf. Pyright
+    // recognizes a
+    // `Name = typing_extensions.TypeAliasType("Name", ...)` assignment as a
+    // type alias only after the assignment line; consuming
     // classes whose field annotations name the alias must come *after*
     // the assignment or pyright reports
     // `reportInvalidTypeForm` on the alias's own self-reference (18c).
+    //
+    // Non-recursive aliases are emitted after every other symbol because
+    // their right-hand sides evaluate eagerly. Same-leaf dependencies are
+    // topologically ordered within both alias phases so forward chains
+    // evaluate safely; recursive strongly connected components stay stable.
+    //
+    // Exception: an alias whose RHS names nothing from this leaf's own
+    // package is HOISTED above the classes. A class body runs pydantic's
+    // eager annotation resolution, which imports the sibling leaves its
+    // fields name; those leaves may in turn name an alias back in THIS
+    // leaf, and the partially-initialized module would not have it yet
+    // (`ai.content.Media.media: ai.MediaPart`, reached while
+    // `ai/__init__.py` is still executing `class Journal`). Hoisting is
+    // safe only for aliases that cannot themselves start such a cascade —
+    // hence "nothing from this leaf's own package".
     let mut out: BTreeMap<LeafPath, LeafBody> = BTreeMap::new();
     for (leaf, mut pairs) in buckets {
-        pairs.sort_by(|a, b| {
-            a.1.cmp(&b.1)
-                .then_with(|| symbol_kind_ord(&a.0).cmp(&symbol_kind_ord(&b.0)))
-        });
-        // Stable hoist: recursive aliases first, everything else in
-        // the order produced by the previous sort.
-        pairs.sort_by_key(|(sym, _)| match sym {
-            EmittedSymbol::TypeAlias(a) if a.recursive => 0u8,
-            _ => 1,
-        });
+        pairs.sort_by(|a, b| a.1.cmp(&b.1));
+
+        let mut recursive_aliases = Vec::new();
+        let mut other_symbols = Vec::new();
+        let mut non_recursive_aliases = Vec::new();
+        for pair in pairs {
+            match &pair.0 {
+                EmittedSymbol::TypeAlias(a) if a.recursive => recursive_aliases.push(pair),
+                EmittedSymbol::TypeAlias(_) => non_recursive_aliases.push(pair),
+                _ => other_symbols.push(pair),
+            }
+        }
+
+        let mut symbols = Vec::with_capacity(
+            recursive_aliases.len() + other_symbols.len() + non_recursive_aliases.len(),
+        );
+        let (hoisted_aliases, trailing_aliases) =
+            split_hoistable_aliases(&leaf, non_recursive_aliases);
+        symbols.extend(sort_aliases(recursive_aliases));
+        symbols.extend(sort_aliases(hoisted_aliases));
+        symbols.extend(other_symbols);
+        symbols.extend(sort_aliases(trailing_aliases));
         out.insert(
             leaf.clone(),
             LeafBody {
                 leaf,
-                symbols: pairs,
+                symbols,
+                names: names.cloned(),
             },
         );
     }
     out
 }
 
-fn symbol_kind_ord(sym: &EmittedSymbol) -> u8 {
-    match sym {
-        EmittedSymbol::TypeAlias(_) => 1,
-        _ => 0,
+/// One leaf symbol paired with the key it renders in order by.
+type SortedSymbol = (EmittedSymbol, SortKey);
+
+/// Split the leaf's non-recursive aliases into the ones safe to emit
+/// ABOVE the classes and the ones that must stay below them.
+///
+/// An alias is hoistable when every name its RHS mentions routes to a
+/// leaf under a DIFFERENT top-level package than this leaf — plus
+/// same-leaf aliases that are themselves hoistable. Anything naming this
+/// leaf's own package (a same-leaf class, or a sibling leaf like
+/// `ai.clients` from `ai`) can trigger an import that re-enters this
+/// still-executing module, so it stays below the classes exactly as
+/// before. The SDK root package (`LeafPath` with no segments) is never
+/// hoisted across: every leaf imports root names eagerly.
+fn split_hoistable_aliases(
+    leaf: &LeafPath,
+    aliases: Vec<SortedSymbol>,
+) -> (Vec<SortedSymbol>, Vec<SortedSymbol>) {
+    let alias_indices: BTreeMap<baml_sdkgen_types::Name, usize> = aliases
+        .iter()
+        .enumerate()
+        .map(|(index, (symbol, _))| match symbol {
+            EmittedSymbol::TypeAlias(alias) => (alias.source.clone(), index),
+            _ => unreachable!("only type aliases are passed here"),
+        })
+        .collect();
+
+    let mut hoistable = vec![true; aliases.len()];
+    let mut same_leaf_deps: Vec<Vec<usize>> = vec![Vec::new(); aliases.len()];
+    for (index, (symbol, _)) in aliases.iter().enumerate() {
+        let EmittedSymbol::TypeAlias(alias) = symbol else {
+            unreachable!("only type aliases are passed here");
+        };
+        let mut referenced = Vec::new();
+        collect_ty_names(&alias.resolves_to, &mut referenced);
+        for name in referenced {
+            if let Some(dependency) = alias_indices.get(&name) {
+                if *dependency != index {
+                    same_leaf_deps[index].push(*dependency);
+                }
+            } else if !routes_outside_package(leaf, &name) {
+                hoistable[index] = false;
+            }
+        }
+    }
+
+    // A hoisted alias may only depend on hoisted aliases.
+    loop {
+        let mut changed = false;
+        for index in 0..aliases.len() {
+            if hoistable[index] && same_leaf_deps[index].iter().any(|dep| !hoistable[*dep]) {
+                hoistable[index] = false;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut hoisted = Vec::new();
+    let mut trailing = Vec::new();
+    for (index, pair) in aliases.into_iter().enumerate() {
+        if hoistable[index] {
+            hoisted.push(pair);
+        } else {
+            trailing.push(pair);
+        }
+    }
+    (hoisted, trailing)
+}
+
+/// Whether `name` lands in a leaf under a different top-level package than
+/// `leaf`. The SDK root counts as nobody's outside.
+pub(crate) fn routes_outside_package(leaf: &LeafPath, name: &baml_sdkgen_types::Name) -> bool {
+    match (leaf.segments.first(), route(name).segments.first()) {
+        (Some(current), Some(other)) => current != other,
+        _ => false,
     }
 }
 
-/// Non-generic: `pydantic.BaseModel`.
-/// Generic: `pydantic.BaseModel, typing.Generic[T, …]`.
-fn render_class_bases(generic_params: &[String]) -> String {
-    if generic_params.is_empty() {
-        "pydantic.BaseModel".to_string()
+/// Every named symbol (class, interface, enum, alias) `ty` mentions.
+fn collect_ty_names(ty: &Ty, out: &mut Vec<baml_sdkgen_types::Name>) {
+    ty.visit_heads(&mut |name| out.push(name.clone()));
+}
+
+fn sort_aliases(aliases: Vec<(EmittedSymbol, SortKey)>) -> Vec<(EmittedSymbol, SortKey)> {
+    let alias_indices: BTreeMap<baml_sdkgen_types::Name, usize> = aliases
+        .iter()
+        .enumerate()
+        .map(|(index, (symbol, _))| match symbol {
+            EmittedSymbol::TypeAlias(alias) => (alias.source.clone(), index),
+            _ => unreachable!("only type aliases are passed here"),
+        })
+        .collect();
+
+    let mut dependencies = vec![BTreeSet::new(); aliases.len()];
+    for (index, (symbol, _)) in aliases.iter().enumerate() {
+        let EmittedSymbol::TypeAlias(alias) = symbol else {
+            unreachable!("only type aliases are passed here");
+        };
+        collect_alias_dependencies(&alias.resolves_to, &alias_indices, &mut dependencies[index]);
+        dependencies[index].remove(&index);
+    }
+
+    let mut in_degree: Vec<usize> = dependencies.iter().map(BTreeSet::len).collect();
+    let mut dependents = vec![Vec::new(); aliases.len()];
+    for (dependent, required) in dependencies.iter().enumerate() {
+        for dependency in required {
+            dependents[*dependency].push(dependent);
+        }
+    }
+
+    let mut ready: BTreeSet<usize> = in_degree
+        .iter()
+        .enumerate()
+        .filter_map(|(index, degree)| (*degree == 0).then_some(index))
+        .collect();
+    let mut order = Vec::with_capacity(aliases.len());
+    while let Some(index) = ready.iter().next().copied() {
+        ready.remove(&index);
+        order.push(index);
+        for dependent in &dependents[index] {
+            in_degree[*dependent] -= 1;
+            if in_degree[*dependent] == 0 {
+                ready.insert(*dependent);
+            }
+        }
+    }
+
+    // Preserve deterministic source order for strongly connected components,
+    // which cannot be topologically separated.
+    if order.len() != aliases.len() {
+        order.extend(
+            in_degree
+                .iter()
+                .enumerate()
+                .filter_map(|(index, degree)| (*degree != 0).then_some(index)),
+        );
+    }
+
+    let mut aliases: Vec<Option<(EmittedSymbol, SortKey)>> =
+        aliases.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|index| aliases[index].take().expect("alias index is unique"))
+        .collect()
+}
+
+fn collect_alias_dependencies(
+    ty: &Ty,
+    alias_indices: &BTreeMap<baml_sdkgen_types::Name, usize>,
+    out: &mut BTreeSet<usize>,
+) {
+    match ty {
+        Ty::TypeAlias(name) => {
+            if let Some(index) = alias_indices.get(name) {
+                out.insert(*index);
+            }
+        }
+        Ty::Class(_, arguments) => {
+            for argument in arguments {
+                collect_alias_dependencies(argument, alias_indices, out);
+            }
+        }
+        Ty::List(inner) => collect_alias_dependencies(inner, alias_indices, out),
+        Ty::Map { key, value, .. } => {
+            collect_alias_dependencies(key, alias_indices, out);
+            collect_alias_dependencies(value, alias_indices, out);
+        }
+        Ty::Union(members) | Ty::Tuple(members) => {
+            for member in members {
+                collect_alias_dependencies(member, alias_indices, out);
+            }
+        }
+        Ty::Function { params, ret, .. } => {
+            for param in params {
+                collect_alias_dependencies(&param.ty, alias_indices, out);
+            }
+            collect_alias_dependencies(ret, alias_indices, out);
+        }
+        Ty::Int
+        | Ty::Bigint
+        | Ty::Float
+        | Ty::String
+        | Ty::Bool
+        | Ty::Null
+        | Ty::Literal(..)
+        | Ty::Uint8Array
+        | Ty::Media(..)
+        | Ty::Enum(..)
+        | Ty::EnumVariant(..)
+        | Ty::TypeVar(..)
+        | Ty::Type
+        | Ty::Resource
+        | Ty::PromptAst
+        | Ty::Unknown
+        | Ty::Never
+        | Ty::Interface(..)
+        | Ty::Future(..) => {}
+    }
+}
+
+/// A class of fields: `pydantic.BaseModel`. An opaque class: `_BamlOpaque`.
+/// Generic: that base, then `typing.Generic[T, …]`.
+fn render_class_bases(c: &crate::emit::class::PyClass) -> String {
+    let base = match c.body {
+        PyClassBody::Fields(_) => "pydantic.BaseModel",
+        PyClassBody::Opaque => "_BamlOpaque",
+    };
+    if c.generic_params.is_empty() {
+        base.to_string()
     } else {
-        format!(
-            "pydantic.BaseModel, typing.Generic[{}]",
-            generic_params.join(", ")
-        )
+        format!("{base}, typing.Generic[{}]", c.generic_params.join(", "))
     }
 }
 
@@ -733,10 +1122,10 @@ fn render_class_bases(generic_params: &[String]) -> String {
 ///
 /// `baml.media.{Image,Video,Audio,Pdf}` (15b §lines 14-19): re-exports
 /// of `PyO3` types holding `Arc<MediaValue>` directly — live in
-/// `baml_core.baml_py` (the `PyO3` extension module).
+/// `baml_bridge.baml_py` (the `PyO3` extension module).
 ///
-/// `baml.llm.Stream`: pure-Python wrapper re-exported from `baml_core`
-/// (`sdks/python/src/baml_core/_stream.py`). Lives outside the `PyO3`
+/// `ai.stream.Stream`: pure-Python wrapper re-exported from `baml_bridge`
+/// (`sdks/python/src/baml_bridge/_stream.py`). Lives outside the `PyO3`
 /// module because nothing on the call path needed Rust — the args
 /// encoder, runtime accessor, and result decoder are all already
 /// exposed to Python.
@@ -744,11 +1133,13 @@ fn media_reexport_rust_name(
     c: &crate::emit::class::PyClass,
 ) -> Option<(&'static str, &'static str)> {
     match c.source.to_string().as_str() {
-        "baml.media.Image" => Some(("baml_core.baml_py", "BamlImage")),
-        "baml.media.Video" => Some(("baml_core.baml_py", "BamlVideo")),
-        "baml.media.Audio" => Some(("baml_core.baml_py", "BamlAudio")),
-        "baml.media.Pdf" => Some(("baml_core.baml_py", "BamlPdf")),
-        "baml.llm.Stream" => Some(("baml_core", "BamlStream")),
+        "baml.media.Image" => Some(("baml_bridge.baml_py", "BamlImage")),
+        "baml.media.Video" => Some(("baml_bridge.baml_py", "BamlVideo")),
+        "baml.media.Audio" => Some(("baml_bridge.baml_py", "BamlAudio")),
+        "baml.media.Pdf" => Some(("baml_bridge.baml_py", "BamlPdf")),
+        AI_FUNCTION_SPEC => Some(("baml_bridge", "BamlFunctionSpec")),
+        AI_STREAM_STREAM => Some(("baml_bridge", "BamlStream")),
+        "reflect.Type" => Some(("baml_bridge.reflect", "Type")),
         _ => None,
     }
 }
@@ -760,6 +1151,10 @@ fn is_media_reexport(s: &EmittedSymbol) -> bool {
     }
 }
 
+fn is_function_spec_reexport(s: &EmittedSymbol) -> bool {
+    matches!(s, EmittedSymbol::Class(c) if c.source.to_string() == AI_FUNCTION_SPEC)
+}
+
 // Within a method block, sync/async/companion fan-out of one source
 // method renders contiguously (`tight_to_prev`); distinct source
 // methods get a blank line between them.
@@ -769,9 +1164,17 @@ fn is_media_reexport(s: &EmittedSymbol) -> bool {
 {%- if let Some(doc) = docstring %}
     {{ doc }}
 {%- endif %}
-    model_config = pydantic.ConfigDict(extra="forbid")
+{%- if model %}
+    model_config = pydantic.ConfigDict(
+        arbitrary_types_allowed=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+{%- else %}
+    __slots__ = ()
+{%- endif %}
 {%- for prop in properties %}
-    {{ prop.name }}: {{ prop.ty_py }}
+    {{ prop.name }}: {{ prop.ty_py }}{{ prop.default_expr }}
 {%- endfor %}
 {%- if !static_methods.is_empty() %}
 
@@ -797,6 +1200,9 @@ fn is_media_reexport(s: &EmittedSymbol) -> bool {
 struct ClassBodyPy {
     py_name: String,
     bases: String,
+    /// A `pydantic.BaseModel` (with its `model_config`), rather than an
+    /// opaque reference (with empty `__slots__`).
+    model: bool,
     /// Pre-rendered `"""…"""` body docstring (class summary plus a
     /// folded `Attributes:` section listing each `///`-documented
     /// field). `None` when neither the class nor any field carries a
@@ -812,6 +1218,24 @@ struct ClassBodyPy {
 struct ClassPropertyView {
     name: String,
     ty_py: String,
+    default_expr: String,
+}
+
+fn render_field_default(prop: &crate::emit::class::PyClassProperty) -> String {
+    if prop.name != prop.wire_name {
+        if prop.nullable {
+            format!(
+                " = pydantic.Field(default=None, alias={})",
+                py_string(&prop.wire_name)
+            )
+        } else {
+            format!(" = pydantic.Field(alias={})", py_string(&prop.wire_name))
+        }
+    } else if prop.nullable {
+        " = None".to_string()
+    } else {
+        String::new()
+    }
 }
 
 struct MethodLineView {
@@ -879,23 +1303,24 @@ struct TypeAliasTypePy {
 }
 
 /// `tight_to_prev` is true when this method shares its
-/// `source_method_root` with the previous one (sync/async/companion
-/// fan-out). The first method also gets `true` — the template emits
+/// authored FQN with the previous one (direct/spec/stream fan-out).
+/// The first method also gets `true` — the template emits
 /// the leading blank line unconditionally.
 fn build_method_line_views(
     methods: &[PyMethodBinding],
-    class_generic_params: &[String],
+    class_py_name: &str,
+    class_wire_generic_params: &[String],
 ) -> Vec<MethodLineView> {
     let mut out = Vec::with_capacity(methods.len());
     let mut prev_root: Option<&str> = None;
     for m in methods {
-        let root = source_method_root(&m.baml_fqn);
+        let root = m.baml_fqn.as_str();
         let tight_to_prev = match prev_root {
             None => true,
             Some(p) => p == root,
         };
         out.push(MethodLineView {
-            line: render_method_binding(m, class_generic_params),
+            line: render_method_binding(m, class_py_name, class_wire_generic_params),
             tight_to_prev,
         });
         prev_root = Some(root);
@@ -904,7 +1329,7 @@ fn build_method_line_views(
 }
 
 /// Render one symbol into its `.py` source block, including trailing `\n`.
-fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath) -> String {
+fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath, names: Option<Rc<PythonNames>>) -> String {
     use askama::Template;
     let ctx = TranslateCtx {
         current_leaf: leaf.clone(),
@@ -913,30 +1338,40 @@ fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath) -> String {
         // Runtime `.py`: callback Protocols are stub-only, so optional-arg
         // callables widen to `typing.Callable[..., R]` here.
         callback_protocols: None,
+        returned_protocols: None,
+        type_stream_accessors: true,
+        include_stream_done: false,
+        names: names.clone(),
+        type_var_names: BTreeMap::new(),
     };
 
     match s {
         EmittedSymbol::Class(c) => {
+            let class_ctx = TranslateCtx {
+                type_var_names: c.type_var_names.clone(),
+                ..ctx
+            };
             if let Some((module, rust_name)) = media_reexport_rust_name(c) {
                 // 25b2 Phase 4: media re-export is now a pure import
                 // line. The engine FQN lives only in `_TYPE_MAP`'s
                 // reverse map (seeded with the PyO3 identity →
-                // `baml.media.*` overrides in `baml_core/typemap.py`).
+                // `baml.media.*` overrides in `baml_bridge/typemap.py`).
                 return format!(
                     "from {module} import {rust_name} as {py_name}\n",
                     py_name = c.py_name,
                 );
             }
             let properties = c
-                .properties
+                .properties()
                 .iter()
                 .map(|prop| ClassPropertyView {
                     name: prop.name.clone(),
-                    ty_py: translate_ty(&prop.ty, &ctx),
+                    ty_py: translate_ty(&prop.ty, &class_ctx),
+                    default_expr: render_field_default(prop),
                 })
                 .collect();
             let attrs: Vec<(String, Option<String>)> = c
-                .properties
+                .properties()
                 .iter()
                 .map(|p| (p.name.clone(), p.docstring.clone()))
                 .collect();
@@ -948,11 +1383,23 @@ fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath) -> String {
             );
             let mut out = ClassBodyPy {
                 py_name: c.py_name.clone(),
-                bases: render_class_bases(&c.generic_params),
+                bases: render_class_bases(c),
+                model: match c.body {
+                    PyClassBody::Fields(_) => true,
+                    PyClassBody::Opaque => false,
+                },
                 docstring,
                 properties,
-                static_methods: build_method_line_views(&c.static_methods, &c.generic_params),
-                instance_methods: build_method_line_views(&c.instance_methods, &c.generic_params),
+                static_methods: build_method_line_views(
+                    &c.static_methods,
+                    &c.py_name,
+                    &c.wire_generic_params,
+                ),
+                instance_methods: build_method_line_views(
+                    &c.instance_methods,
+                    &c.py_name,
+                    &c.wire_generic_params,
+                ),
             }
             .render()
             .expect("class_body template should always render");
@@ -990,7 +1437,7 @@ fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath) -> String {
             out
         }
         EmittedSymbol::TypeAlias(a) => {
-            let mut out = render_type_alias(a, leaf);
+            let mut out = render_type_alias(a, leaf, true, false, names);
             out.push('\n');
             out
         }
@@ -1020,14 +1467,21 @@ fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath) -> String {
     }
 }
 
-/// Render a type alias to its source line. Shared between `.py` and
-/// `.pyi`; the body is identical (12d §3.3).
+/// Render a type alias to its source line. Runtime and stub aliases share the
+/// same structure and use the bridge stream type; stubs additionally include
+/// the generated terminal marker in the stream's `next()` result.
 ///
 /// Non-recursive aliases render as `Name: typing.TypeAlias = <RHS>`.
 /// Recursive aliases (18c) render via `typing_extensions.TypeAliasType`
 /// with inner self-references quoted, so Pydantic resolves them
 /// through its JSON-schema definitions machinery instead of recursing.
-fn render_type_alias(a: &crate::emit::type_alias::PyTypeAlias, leaf: &LeafPath) -> String {
+fn render_type_alias(
+    a: &crate::emit::type_alias::PyTypeAlias,
+    leaf: &LeafPath,
+    type_stream_accessors: bool,
+    include_stream_done: bool,
+    names: Option<Rc<PythonNames>>,
+) -> String {
     use askama::Template;
 
     // Special-case the stdlib `baml.json.json` alias.  Its expanded form is
@@ -1040,10 +1494,10 @@ fn render_type_alias(a: &crate::emit::type_alias::PyTypeAlias, leaf: &LeafPath) 
     // TODO: replace with a proper recursive-alias representation once
     // pyright handles `TypeAliasType` forward-refs (or once we move json to
     // a stricter codegen surface).
-    if a.source.pkg.as_str() == "baml"
-        && a.source.namespace_path.len() == 1
-        && a.source.namespace_path[0].as_str() == "json"
-        && a.source.bare_name() == "json"
+    if a.source.package().as_str() == "baml"
+        && a.source.namespace().len() == 1
+        && a.source.namespace()[0].as_str() == "json"
+        && a.source.name().as_str() == "json"
     {
         let py_name = &a.py_name;
         return format!("{py_name}: typing.TypeAlias = typing.Any\n");
@@ -1054,7 +1508,7 @@ fn render_type_alias(a: &crate::emit::type_alias::PyTypeAlias, leaf: &LeafPath) 
         self_ref: if a.recursive {
             Some(SelfRef {
                 routed_leaf: leaf.clone(),
-                bare_name: a.source.bare_name().to_string(),
+                bare_name: a.py_name.clone(),
             })
         } else {
             None
@@ -1073,6 +1527,11 @@ fn render_type_alias(a: &crate::emit::type_alias::PyTypeAlias, leaf: &LeafPath) 
         // with optional params widens to `typing.Callable[..., R]` rather than
         // referencing a stub-only Protocol.
         callback_protocols: None,
+        returned_protocols: None,
+        type_stream_accessors,
+        include_stream_done,
+        names,
+        type_var_names: BTreeMap::new(),
     };
     let rhs = translate_ty(&a.resolves_to, &ctx);
     if a.recursive {
@@ -1092,39 +1551,39 @@ fn render_type_alias(a: &crate::emit::type_alias::PyTypeAlias, leaf: &LeafPath) 
     }
 }
 
-/// FQN prefix up to the first `$`. Sync/async pairs and companions
-/// of one source method all share this prefix (companion FQN is
-/// `<parent_fqn>$<suffix>`).
-fn source_method_root(fqn: &str) -> &str {
-    match fqn.find('$') {
-        Some(i) => &fqn[..i],
-        None => fqn,
-    }
-}
-
-/// One factory-binding line. Sync and async siblings emit independently
+/// One factory-binding line. Async and sync siblings emit independently
 /// but pad to align columns:
 ///
 /// ```text
-/// foo       = _define_function("<fqn>", "sync",  [<required>], [<optional>])
-/// foo_async = _define_function("<fqn>", "async", [<required>], [<optional>])
+/// foo      = _define_function("<fqn>", "async", [<required>], [<optional>])
+/// foo_sync = _define_function("<fqn>", "sync",  [<required>], [<optional>])
 /// ```
 fn render_factory_binding(f: &crate::emit::function::PyFunction) -> String {
-    // 6 = len("_async"): sync LHS aligns with async sibling's `=`
+    // 5 = len("_sync"): async LHS aligns with sync sibling's `=`
     // without inspecting the sibling. Mode literal padded so
     // `[<params>]` starts at the same column for both modes.
     let (lhs_pad, mode_str) = match f.mode {
-        SyncAsync::Sync => ("      ", "\"sync\", "),
-        SyncAsync::Async => ("", "\"async\","),
+        SyncAsync::Async => ("     ", "\"async\","),
+        SyncAsync::Sync => ("", "\"sync\", "),
     };
     let (required_params, optional_params) = split_param_names(&f.param_names, &f.arg_defaults, 0);
     let required_params = render_param_list(&required_params);
     let optional_params = optional_param_list_arg(&optional_params);
+    let param_aliases = f
+        .param_names
+        .iter()
+        .zip(&f.wire_param_names)
+        .filter(|(host, wire)| host != wire)
+        .map(|(host, wire)| (host.clone(), wire.clone()))
+        .collect::<Vec<_>>();
+    let param_aliases = render_param_aliases(&param_aliases);
+    let projection = String::new();
+    let binding_metadata = render_binding_metadata(&f.py_name, &f.py_name);
     // Free functions have no enclosing class, so only their own `<...>` params
     // (bound via `_types=`) participate.
-    let generic_kwargs = render_generic_kwargs(&f.generic_params, &[]);
+    let generic_kwargs = render_generic_kwargs(&f.wire_generic_params, &[]);
     format!(
-        "{name}{lhs_pad} = _define_function({fqn}, {mode_str} {required_params}{optional_params}{generic_kwargs})",
+        "{name}{lhs_pad} = _define_function({fqn}, {mode_str} {required_params}{optional_params}{param_aliases}{projection}{binding_metadata}{generic_kwargs})",
         name = f.py_name,
         fqn = py_string(&f.baml_fqn),
     )
@@ -1133,25 +1592,33 @@ fn render_factory_binding(f: &crate::emit::function::PyFunction) -> String {
 /// One method-binding line, indented for a class body. Mirrors
 /// `render_factory_binding` modulo the factory alias and the
 /// `staticmethod(...)` wrap on statics.
-fn render_method_binding(m: &PyMethodBinding, class_generic_params: &[String]) -> String {
+fn render_method_binding(
+    m: &PyMethodBinding,
+    class_py_name: &str,
+    class_wire_generic_params: &[String],
+) -> String {
     let (lhs_pad, mode_str) = match m.mode {
-        SyncAsync::Sync => ("      ", "\"sync\", "),
-        SyncAsync::Async => ("", "\"async\","),
+        SyncAsync::Async => ("     ", "\"async\","),
+        SyncAsync::Sync => ("", "\"sync\", "),
     };
     let required_params = m.runtime_required_names();
     let optional_params = m.optional_names();
     let required_params = render_param_list(&required_params);
     let optional_params = optional_param_list_arg(&optional_params);
+    let param_aliases = render_param_aliases(&m.param_aliases());
+    let projection = String::new();
+    let binding_metadata =
+        render_binding_metadata(&m.py_name, &format!("{class_py_name}.{}", m.py_name));
     // Instance methods recover the enclosing class's TypeVars from the `self`
     // receiver; static methods have no receiver, so only their own `<...>`
     // params (via `_types=`) bind.
     let class_type_params: &[String] = match m.kind {
-        MethodKind::Instance => class_generic_params,
+        MethodKind::Instance => class_wire_generic_params,
         MethodKind::Static => &[],
     };
-    let generic_kwargs = render_generic_kwargs(&m.generic_params, class_type_params);
+    let generic_kwargs = render_generic_kwargs(&m.wire_generic_params, class_type_params);
     let inner = format!(
-        "_define_function({fqn}, {mode_str} {required_params}{optional_params}{generic_kwargs})",
+        "_define_function({fqn}, {mode_str} {required_params}{optional_params}{param_aliases}{projection}{binding_metadata}{generic_kwargs})",
         fqn = py_string(&m.baml_fqn),
     );
     // `staticmethod(...)` wrap stops Python's descriptor protocol from
@@ -1185,6 +1652,26 @@ fn optional_param_list_arg(names: &[String]) -> String {
     } else {
         format!(", {}", render_param_list(names))
     }
+}
+
+fn render_param_aliases(aliases: &[(String, String)]) -> String {
+    if aliases.is_empty() {
+        return String::new();
+    }
+    let entries = aliases
+        .iter()
+        .map(|(host, wire)| format!("{}: {}", py_string(host), py_string(wire)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(", param_aliases={{{entries}}}")
+}
+
+fn render_binding_metadata(name: &str, qualname: &str) -> String {
+    format!(
+        ", binding_name={}, binding_qualname={}, binding_module=__name__",
+        py_string(name),
+        py_string(qualname),
+    )
 }
 
 /// Trailing `_define_function` kwargs that turn on host-side `TypeVar` binding:
@@ -1325,7 +1812,7 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         }
     }
     let _ = (root_segments, root_names);
-    // Factory imports use absolute paths (`baml_core` is a
+    // Factory imports use absolute paths (`baml_bridge` is a
     // separate installed package, not reachable from this SDK tree)
     // with a `_` alias to keep them private to the module.
     //
@@ -1335,6 +1822,9 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
     // installed runtime package.
     let needs_pyhandle = body.needs_baml_pyhandle();
     let mut runtime_imports: Vec<(&'static str, &'static str)> = Vec::new();
+    if body.needs_baml_opaque() {
+        runtime_imports.push(("BamlOpaque", "_BamlOpaque"));
+    }
     if needs_pyhandle {
         runtime_imports.push(("BamlPyHandle", "_BamlPyHandle"));
     }
@@ -1345,9 +1835,9 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         out.push('\n');
         if runtime_imports.len() == 1 {
             let (original, alias) = runtime_imports[0];
-            writeln!(out, "from baml_core import {original} as {alias}").unwrap();
+            writeln!(out, "from baml_bridge import {original} as {alias}").unwrap();
         } else {
-            out.push_str("from baml_core import (\n");
+            out.push_str("from baml_bridge import (\n");
             for (original, alias) in &runtime_imports {
                 writeln!(out, "    {original} as {alias},").unwrap();
             }
@@ -1356,15 +1846,30 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
     }
 
     // The `BamlError` / `BamlPanic` wrappers and optional-argument sentinel
-    // are defined in `baml_core` and
+    // are defined in `baml_bridge` and
     // re-exported on the top-level `baml` builtins package so user code can
     // `from baml_sdk.baml import BamlError, BamlPanic, UNSET`.
     let is_baml_builtins_root = body.leaf.segments == ["baml"];
     if is_baml_builtins_root {
         out.push('\n');
         out.push_str(
-            "from baml_core import BamlError as BamlError, BamlPanic as BamlPanic, UNSET as UNSET\n",
+            "from baml_bridge import BamlError as BamlError, BamlPanic as BamlPanic, UNSET as UNSET\n",
         );
+    }
+
+    // Runtime-backed public classes are imports, not declaration bodies. Hoist
+    // them with the import block so sibling modules and earlier annotations can
+    // resolve exports such as `ai.FunctionSpec` deterministically.
+    let runtime_reexports: Vec<_> = body
+        .symbols
+        .iter()
+        .filter(|(symbol, _)| is_media_reexport(symbol))
+        .collect();
+    if !runtime_reexports.is_empty() {
+        out.push('\n');
+        for (symbol, _) in runtime_reexports {
+            out.push_str(&render_symbol(symbol, &body.leaf, body.names.clone()));
+        }
     }
 
     let typevars = body.generic_typevars();
@@ -1379,7 +1884,10 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
 
     let mut prev: Option<(&SortKey, &EmittedSymbol)> = None;
     for (sym, key) in &body.symbols {
-        let body_text = render_symbol(sym, &body.leaf);
+        if is_media_reexport(sym) {
+            continue;
+        }
+        let body_text = render_symbol(sym, &body.leaf, body.names.clone());
         if body_text.is_empty() {
             continue;
         }
@@ -1406,12 +1914,19 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
             if idx > 0 {
                 out.push('\n');
             }
-            let module_var = format!("_{name}_namespace");
+            // Importing the child module rebinds `{name}` on this package to
+            // the module, so keep the callable and restore it afterwards.
+            // The temps are reserved names (`names::LEAF_HELPER_NAMES`), so
+            // no BAML symbol can share them.
+            let module_var = "_baml_namespace";
+            writeln!(out, "_baml_callable = {name}").unwrap();
             writeln!(
                 out,
                 "{module_var} = importlib.import_module(\".{name}\", __name__)"
             )
             .unwrap();
+            writeln!(out, "{name} = _baml_callable").unwrap();
+            writeln!(out, "del _baml_callable").unwrap();
             writeln!(
                 out,
                 "for _baml_child_name in getattr({module_var}, \"__all__\", ()):"
@@ -1448,6 +1963,13 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         out.push_str("]\n");
     }
 
+    // Stream annotations point at the underlying runtime type directly;
+    // this is the same `BamlStream` class that the `ai.stream` leaf re-exports
+    // as `Stream`.
+    if out.contains("_BamlStream[") {
+        out.insert_str(0, "\nfrom baml_bridge import BamlStream as _BamlStream\n");
+    }
+
     out
 }
 
@@ -1458,7 +1980,7 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
     ...
 {%- endif %}
 {%- for prop in properties %}
-    {{ prop.name }}: {{ prop.ty_py }}
+    {{ prop.name }}: {{ prop.ty_py }}{{ prop.default_expr }}
 {%- endfor %}
 {%- if !properties.is_empty() && (!static_methods.is_empty() || !instance_methods.is_empty()) %}
 
@@ -1494,32 +2016,176 @@ struct MethodBlockView {
     tight_to_prev: bool,
 }
 
+#[derive(Default)]
+struct GenericInferencePositions {
+    unambiguous_value: BTreeSet<String>,
+    closure: BTreeSet<String>,
+}
+
+fn walk_generic_inference_positions(
+    ty: &Ty,
+    in_closure: bool,
+    out: &mut GenericInferencePositions,
+) {
+    match ty {
+        Ty::TypeVar(param) => {
+            let target = if in_closure {
+                &mut out.closure
+            } else {
+                &mut out.unambiguous_value
+            };
+            target.insert(param.as_str().to_string());
+        }
+        Ty::Function {
+            params,
+            ret,
+            throws,
+            ..
+        } => {
+            for param in params {
+                walk_generic_inference_positions(&param.ty, true, out);
+            }
+            walk_generic_inference_positions(ret, true, out);
+            walk_generic_inference_positions(throws, true, out);
+        }
+        Ty::List(inner) => walk_generic_inference_positions(inner, in_closure, out),
+        Ty::Map { key, value, .. } => {
+            walk_generic_inference_positions(key, in_closure, out);
+            walk_generic_inference_positions(value, in_closure, out);
+        }
+        Ty::Union(members) => {
+            let direct_typevar_count = members
+                .iter()
+                .filter(|member| matches!(member, Ty::TypeVar(..)))
+                .count();
+            for member in members {
+                // Multiple direct free vars in one value union cannot be split.
+                // Do not count that occurrence as an inference source, but keep
+                // walking every other occurrence: a separate value argument can
+                // still bind the same var before the engine's fallback gate.
+                if !in_closure && direct_typevar_count >= 2 && matches!(member, Ty::TypeVar(..)) {
+                    continue;
+                }
+                walk_generic_inference_positions(member, in_closure, out);
+            }
+        }
+        Ty::Class(_, args) | Ty::Tuple(args) => {
+            for arg in args {
+                walk_generic_inference_positions(arg, in_closure, out);
+            }
+        }
+        Ty::Future(value, error) => {
+            walk_generic_inference_positions(value, in_closure, out);
+            walk_generic_inference_positions(error, in_closure, out);
+        }
+        Ty::Int
+        | Ty::Bigint
+        | Ty::Float
+        | Ty::String
+        | Ty::Bool
+        | Ty::Null
+        | Ty::Uint8Array
+        | Ty::Media(..)
+        | Ty::Literal(..)
+        | Ty::Interface(..)
+        | Ty::Enum(..)
+        | Ty::EnumVariant(..)
+        | Ty::Type
+        | Ty::Resource
+        | Ty::PromptAst
+        | Ty::TypeAlias(..)
+        | Ty::Unknown
+        | Ty::Never => {}
+    }
+}
+
+fn generic_inference_positions<'a>(
+    tys: impl IntoIterator<Item = &'a Ty>,
+) -> GenericInferencePositions {
+    let mut out = GenericInferencePositions::default();
+    for ty in tys {
+        walk_generic_inference_positions(ty, false, &mut out);
+    }
+    out
+}
+
+/// Whether omitting `_types=` is safe for every own generic parameter.
+///
+/// This mirrors the host engine's `classify_param_var_positions` rules over all
+/// declared parameter types: a non-closure, non-ambiguous value occurrence is
+/// inferable from the values a call passes (an omitted defaulted value binds
+/// nothing, and the runtime refuses the call until `_types=` names it),
+/// while any closure occurrence poisons the var globally. A direct
+/// multi-TypeVar union is ambiguous only at that occurrence; another value
+/// argument can still bind the same var. Class `TypeVars` are excluded by the
+/// caller, which passes only the function or method's own `generic_params`.
+fn own_generic_params_inferable<'a>(
+    generic_params: &[String],
+    tys: impl IntoIterator<Item = &'a Ty>,
+) -> bool {
+    let positions = generic_inference_positions(tys);
+    generic_params.iter().all(|param| {
+        positions.unambiguous_value.contains(param) && !positions.closure.contains(param)
+    })
+}
+
+fn append_types_kwarg(typed_params: &mut String, has_keyword_only_marker: bool, optional: bool) {
+    if typed_params.is_empty() {
+        typed_params.push_str("*, ");
+    } else if has_keyword_only_marker {
+        typed_params.push_str(", ");
+    } else {
+        typed_params.push_str(", *, ");
+    }
+    if optional {
+        typed_params.push_str("_types: dict[str, typing.Any] | None = None");
+    } else {
+        typed_params.push_str("_types: dict[str, typing.Any]");
+    }
+}
+
+fn append_baml_kwarg(params: &mut String) {
+    if params.is_empty() {
+        params.push_str("*, ");
+    } else if params.contains("*,") {
+        params.push_str(", ");
+    } else {
+        params.push_str(", *, ");
+    }
+    params.push_str("_baml: _BamlOptions | None = None");
+}
+
 /// One method's `.pyi` signature block: a single `def` line for
 /// instance methods, prefixed by `@staticmethod` for statics. When the
 /// method carries a `///` docstring, replaces the trailing `...` with a
 /// `"""..."""` body so `__doc__` resolves at runtime.
 fn render_method_block_pyi(m: &PyMethodBinding, ctx: &TranslateCtx) -> String {
+    let mut method_ctx = ctx.clone();
+    method_ctx.type_var_names.extend(m.type_var_names.clone());
     let async_kw = if matches!(m.mode, SyncAsync::Async) {
         "async "
     } else {
         ""
     };
-    let mut typed_params = render_method_params_pyi(m, ctx);
+    let mut typed_params = render_method_params_pyi(m, &method_ctx);
     // A method with its OWN generic params (`pair_with<U>`, static `new<T>`)
-    // requires the caller to bind them via a keyword-only `_types=` dict (the
-    // class's TypeVars ride the receiver, not `_types=`). Mirror the runtime
-    // requirement in the stub. Instance methods always have a `self` param, and
-    // statics with own generics always have at least one value param, so
-    // `typed_params` is never empty here.
+    // makes `_types=` optional only when every own TypeVar has a value position.
+    // Return/body-only, closure-poisoned, and ambiguous-union-only TypeVars keep
+    // `_types=` required. Defaulted parameters still count because the engine's
+    // an omitted value binds nothing and the runtime asks for `_types=`. The class's
+    // TypeVars ride the receiver and are not part of this decision.
     if !m.generic_params.is_empty() {
-        if m.optional_args.is_empty() {
-            typed_params.push_str(", *, _types: dict[str, type]");
-        } else {
-            // optionals already introduced the `*` keyword-only marker.
-            typed_params.push_str(", _types: dict[str, type]");
-        }
+        let inferable = own_generic_params_inferable(
+            &m.wire_generic_params,
+            m.required_args
+                .iter()
+                .map(|arg| &arg.ty)
+                .chain(m.optional_args.iter().map(|arg| &arg.ty)),
+        );
+        append_types_kwarg(&mut typed_params, !m.optional_args.is_empty(), inferable);
     }
-    let ret_py = translate_ty(&m.return_ty, ctx);
+    append_baml_kwarg(&mut typed_params);
+    let ret_py = crate::translate_ty::translate_return_ty(&m.return_ty, &method_ctx);
     // 32d: methods carry their `Raises:` block in the `.pyi` only (no runtime
     // `.py` __doc__ trailer for methods). No-op when the method throws nothing.
     let doc = crate::utils::build_function_docstring(m.docstring.as_deref(), &m.raises_names);
@@ -1550,7 +2216,7 @@ fn build_method_block_views(
     let mut out = Vec::with_capacity(methods.len());
     let mut prev_root: Option<&str> = None;
     for m in methods {
-        let root = source_method_root(&m.baml_fqn);
+        let root = m.baml_fqn.as_str();
         let tight_to_prev = match prev_root {
             None => true,
             Some(p) => p == root,
@@ -1573,6 +2239,8 @@ fn render_symbol_pyi(
     s: &EmittedSymbol,
     leaf: &LeafPath,
     callback_protocols: Option<&std::rc::Rc<IndexMap<Ty, String>>>,
+    returned_protocols: Option<&std::rc::Rc<IndexMap<Ty, String>>>,
+    names: Option<Rc<PythonNames>>,
 ) -> String {
     use askama::Template;
     let ctx = TranslateCtx {
@@ -1580,30 +2248,53 @@ fn render_symbol_pyi(
         self_ref: None,
         defer_name_refs: false,
         callback_protocols: callback_protocols.cloned(),
+        returned_protocols: returned_protocols.cloned(),
+        type_stream_accessors: true,
+        include_stream_done: true,
+        names: names.clone(),
+        type_var_names: BTreeMap::new(),
     };
 
     match s {
         EmittedSymbol::Class(c) => {
+            let class_ctx = TranslateCtx {
+                type_var_names: c.type_var_names.clone(),
+                ..ctx
+            };
+            if c.source.to_string() == AI_FUNCTION_SPEC {
+                let params = c.generic_params.join(", ");
+                return format!(
+                    "class {}(_BamlFunctionSpec[{params}], typing.Generic[{params}]): ...\n",
+                    c.py_name,
+                    params = params,
+                );
+            }
             if let Some((module, rust_name)) = media_reexport_rust_name(c) {
+                let module = if rust_name == "BamlStream" {
+                    format!("{}_invocation_types", ".".repeat(leaf.segments.len() + 1))
+                } else {
+                    module.to_string()
+                };
                 return format!(
                     "from {module} import {rust_name} as {py_name}\n",
                     py_name = c.py_name,
                 );
             }
             let properties = c
-                .properties
+                .properties()
                 .iter()
                 .map(|prop| ClassPropertyView {
                     name: prop.name.clone(),
-                    ty_py: translate_ty(&prop.ty, &ctx),
+                    ty_py: translate_ty(&prop.ty, &class_ctx),
+                    default_expr: render_field_default(prop),
                 })
                 .collect();
             let mut out = ClassBodyPyi {
                 py_name: c.py_name.clone(),
-                bases: render_class_bases(&c.generic_params),
+                bases: render_class_bases(c),
                 properties,
-                static_methods: build_method_block_views(&c.static_methods, &ctx),
-                instance_methods: build_method_block_views(&c.instance_methods, &ctx),
+                static_methods: build_method_block_views(&c.static_methods, &class_ctx),
+                instance_methods: build_method_block_views(&c.instance_methods, &class_ctx),
             }
             .render()
             .expect("class_body.pyi template should always render");
@@ -1634,13 +2325,16 @@ fn render_symbol_pyi(
             out
         }
         EmittedSymbol::TypeAlias(a) => {
-            // Type alias is identical between `.py` and `.pyi`.
-            let mut out = render_type_alias(a, leaf);
+            let mut out = render_type_alias(a, leaf, true, true, names);
             out.push('\n');
             out
         }
         EmittedSymbol::Function(f) => {
-            let mut out = render_function_signature_pyi(f, &ctx);
+            let function_ctx = TranslateCtx {
+                type_var_names: f.type_var_names.clone(),
+                ..ctx
+            };
+            let mut out = render_function_signature_pyi(f, &function_ctx);
             out.push('\n');
             out
         }
@@ -1702,22 +2396,19 @@ fn render_typed_method_arguments(m: &PyMethodBinding, ctx: &TranslateCtx) -> Str
 }
 
 fn render_function_params_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
+    if f.baml_fqn == "trace.current_context" {
+        return String::new();
+    }
     let mut typed_params = render_typed_params(&f.param_names, &f.arg_tys, &f.arg_defaults, ctx);
-    // A generic free function requires the caller to bind every TypeVar via a
-    // keyword-only `_types=` dict (the runtime enforces this; the stub mirrors
-    // it so type checkers flag a missing/positional binding). Methods get their
-    // own surface in 01pt5.
+    // `_types=` is optional only when every own TypeVar has an engine-inferable
+    // value position. Defaulted parameters count when a value is passed. Methods use the
+    // same predicate above.
     if !f.generic_params.is_empty() {
         let has_kwonly_marker = f.arg_defaults.iter().any(Option::is_some);
-        if has_kwonly_marker {
-            // optionals already introduced a `*` keyword-only marker.
-            typed_params.push_str(", _types: dict[str, type]");
-        } else if typed_params.is_empty() {
-            typed_params.push_str("*, _types: dict[str, type]");
-        } else {
-            typed_params.push_str(", *, _types: dict[str, type]");
-        }
+        let inferable = own_generic_params_inferable(&f.wire_generic_params, &f.arg_tys);
+        append_types_kwarg(&mut typed_params, has_kwonly_marker, inferable);
     }
+    append_baml_kwarg(&mut typed_params);
     typed_params
 }
 
@@ -1728,7 +2419,7 @@ fn render_function_signature_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
         ""
     };
     let typed_params = render_function_params_pyi(f, ctx);
-    let ret_py = translate_ty(&f.return_ty, ctx);
+    let ret_py = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
     // 32d: append the `Raises:` block to the stub docstring (a no-op when the
     // function throws nothing; flips `: ...` into a docstring body when it
     // throws but has no `///` summary).
@@ -1754,18 +2445,33 @@ fn render_callable_child_protocol_pyi(
     child_body: &LeafBody,
     parent_leaf: &LeafPath,
     callback_protocols: Option<&std::rc::Rc<IndexMap<Ty, String>>>,
+    returned_protocols: Option<&std::rc::Rc<IndexMap<Ty, String>>>,
+    names: Option<Rc<PythonNames>>,
 ) -> String {
     let parent_ctx = TranslateCtx {
         current_leaf: parent_leaf.clone(),
         self_ref: None,
         defer_name_refs: false,
         callback_protocols: callback_protocols.cloned(),
+        returned_protocols: returned_protocols.cloned(),
+        type_stream_accessors: true,
+        include_stream_done: true,
+        names: names.clone(),
+        type_var_names: parent_fn.type_var_names.clone(),
     };
     let child_ctx = TranslateCtx {
-        current_leaf: child_body.leaf.clone(),
+        // Child functions are exposed as methods on a Protocol emitted in the
+        // parent stub. Translate every child-local reference from the parent
+        // location so its spelling matches the parent-anchored imports.
+        current_leaf: parent_leaf.clone(),
         self_ref: None,
         defer_name_refs: false,
         callback_protocols: callback_protocols.cloned(),
+        returned_protocols: returned_protocols.cloned(),
+        type_stream_accessors: true,
+        include_stream_done: true,
+        names,
+        type_var_names: BTreeMap::new(),
     };
     let protocol_name = callable_child_protocol_name(name);
     let mut out = format!("class {protocol_name}(typing.Protocol):\n");
@@ -1776,8 +2482,14 @@ fn render_callable_child_protocol_pyi(
     ));
     for (sym, _) in &child_body.symbols {
         if let EmittedSymbol::Function(f) = sym {
+            let child_function_ctx = TranslateCtx {
+                type_var_names: f.type_var_names.clone(),
+                ..child_ctx.clone()
+            };
             out.push_str(&render_protocol_function_method_pyi(
-                &f.py_name, f, &child_ctx,
+                &f.py_name,
+                f,
+                &child_function_ctx,
             ));
         }
     }
@@ -1801,7 +2513,7 @@ fn render_protocol_function_method_pyi(name: &str, f: &PyFunction, ctx: &Transla
     } else {
         format!("self, {typed_params}")
     };
-    let ret_py = translate_ty(&f.return_ty, ctx);
+    let ret_py = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
     format!("    {async_kw}def {name}({params}) -> {ret_py}: ...\n")
 }
 
@@ -1838,12 +2550,14 @@ fn render_typed_params(
 /// `__call__` carries the callable's precise signature. Required params are
 /// positional; optional params (the `?` marker on a BAML callable type) get an
 /// Ellipsis default (`= ...`) so a host callback that either supplies or omits
-/// them type-checks. Unlike an optional *function* argument there is no
+/// them type-checks. The return type also admits the coroutine of an
+/// `async def` callback, as every host callback type does
+/// (`host_callback_return_ty`). Unlike an optional *function* argument there is no
 /// `UNSET` sentinel: BAML invokes the callback positionally, and the
 /// callback's own language-level default fills any omitted trailing arg.
 fn render_callback_protocol(
     name: &str,
-    params: &[baml_codegen_types::CallableParam],
+    params: &[baml_sdkgen_types::CallableParam],
     ret: &Ty,
     ctx: &TranslateCtx,
 ) -> String {
@@ -1854,14 +2568,14 @@ fn render_callback_protocol(
             .as_ref()
             .map(|n| n.as_str().to_string())
             .unwrap_or_else(|| format!("arg{idx}"));
-        let pty = translate_ty(&p.ty, ctx);
-        if p.mode == baml_codegen_types::CodegenFunctionParamMode::Optional {
+        let pty = crate::translate_ty::translate_callback_param_ty(&p.ty, ctx);
+        if p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional {
             write!(sig, ", {pname}: {pty} = ...").unwrap();
         } else {
             write!(sig, ", {pname}: {pty}").unwrap();
         }
     }
-    let ret_py = translate_ty(ret, ctx);
+    let ret_py = crate::translate_ty::host_callback_return_ty(&translate_ty(ret, ctx));
     format!("class {name}(typing.Protocol):\n    def __call__({sig}) -> {ret_py}: ...\n")
 }
 
@@ -1930,7 +2644,7 @@ fn render_literal_default(lit: &Literal) -> String {
 }
 
 /// Mirrors `render_leaf_body` with these differences: no
-/// `baml_core` factory imports; `typing` is needed whenever a
+/// `baml_bridge` factory imports; `typing` is needed whenever a
 /// signature is present (`needs_typing_pyi`); `enum` and `pydantic`
 /// follow the `.py` rule.
 pub(crate) fn render_leaf_body_pyi(
@@ -1952,7 +2666,12 @@ pub(crate) fn render_leaf_body_pyi(
     // the stub doesn't run at runtime, so the guard is a no-op for
     // type checkers and keeps the stub minimal.
     let mut rel_imports = body.all_rel_imports_py();
-    if body.has_defaulted_call_params() && body.leaf.segments != ["baml"] {
+    for child_body in callable_child_bodies.values() {
+        rel_imports.extend(child_body.all_rel_imports_from(&body.leaf));
+    }
+    rel_imports.sort();
+    rel_imports.dedup();
+    if (body.has_defaulted_call_params() || body.returned_protocols().keys().any(|ty| matches!(ty, Ty::Function { params, .. } if params.iter().any(|p| p.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional)))) && body.leaf.segments != ["baml"] {
         // Optional arguments annotate as `typing.Union[..., UNSET]` and
         // default to `UNSET`. The sentinel must be a bare name in the type
         // expression (type checkers reject `baml.UNSET` member access there),
@@ -1968,7 +2687,10 @@ pub(crate) fn render_leaf_body_pyi(
     }
     let needs_typing =
         body.needs_typing_pyi() || !rel_imports.is_empty() || !callable_child_bodies.is_empty();
-    let needs_typing_extensions = body.has_recursive_alias();
+    // Stream accessor annotations can use `typing_extensions.Never` for
+    // Python 3.10. Stubs with type expressions import the backport alongside
+    // `typing`, even when this particular leaf has no recursive alias.
+    let needs_typing_extensions = body.has_recursive_alias() || needs_typing;
     let needs_pydantic = body.needs_pydantic();
     let has_stdlib_block = needs_enum || needs_typing || needs_typing_extensions || needs_pydantic;
     if has_stdlib_block {
@@ -1995,11 +2717,23 @@ pub(crate) fn render_leaf_body_pyi(
         }
     }
 
-    // `_BamlPyHandle` alias mirrors the `.py` import so type checkers
-    // can resolve `$rust_type` field annotations.
-    if body.needs_baml_pyhandle() {
+    let root_dots = ".".repeat(body.leaf.segments.len() + 1);
+    writeln!(
+        out,
+        "\nfrom {root_dots}_invocation_types import BamlOptions as _BamlOptions"
+    )
+    .unwrap();
+
+    // `_BamlOpaque` and `_BamlPyHandle` aliases mirror the `.py` imports so
+    // type checkers can resolve opaque bases and handle-typed field
+    // annotations.
+    if body.needs_baml_opaque() {
         out.push('\n');
-        out.push_str("from baml_core import BamlPyHandle as _BamlPyHandle\n");
+        out.push_str("from baml_bridge import BamlOpaque as _BamlOpaque\n");
+    }
+    if body.needs_baml_pyhandle() || !body.returned_protocols().is_empty() {
+        out.push('\n');
+        out.push_str("from baml_bridge import BamlPyHandle as _BamlPyHandle\n");
     }
 
     // Mirror the `.py` re-export so `from baml_sdk.baml import BamlError,
@@ -2008,7 +2742,7 @@ pub(crate) fn render_leaf_body_pyi(
     if is_baml_builtins_root {
         out.push('\n');
         out.push_str(
-            "from baml_core import BamlError as BamlError, BamlPanic as BamlPanic, UNSET as UNSET\n",
+            "from baml_bridge import BamlError as BamlError, BamlPanic as BamlPanic, UNSET as UNSET\n",
         );
     }
 
@@ -2028,6 +2762,7 @@ pub(crate) fn render_leaf_body_pyi(
     // before the symbols that use them; the shared map lets nested callbacks
     // resolve to each other's Protocol names.
     let protocol_tys = body.callback_protocols();
+    let returned_protocols = std::rc::Rc::new(body.returned_protocols());
     let callback_protocols: Option<std::rc::Rc<IndexMap<Ty, String>>> = if protocol_tys.is_empty() {
         None
     } else {
@@ -2051,20 +2786,67 @@ pub(crate) fn render_leaf_body_pyi(
             self_ref: None,
             defer_name_refs: false,
             callback_protocols: Some(map.clone()),
+            returned_protocols: Some(returned_protocols.clone()),
+            type_stream_accessors: true,
+            include_stream_done: true,
+            names: body.names.clone(),
+            type_var_names: BTreeMap::new(),
         };
         for (ty, _base) in &protocol_tys {
-            if let Ty::Callable { params, ret } = ty {
+            if let Ty::Function { params, ret, .. } = ty {
                 out.push_str("\n\n");
                 out.push_str(&render_callback_protocol(&map[ty], params, ret, &proto_ctx));
             }
         }
     }
 
+    let return_ctx = TranslateCtx {
+        current_leaf: body.leaf.clone(),
+        self_ref: None,
+        defer_name_refs: false,
+        callback_protocols: callback_protocols.clone(),
+        returned_protocols: Some(returned_protocols.clone()),
+        type_stream_accessors: true,
+        include_stream_done: true,
+        names: body.names.clone(),
+        type_var_names: BTreeMap::new(),
+    };
+    for (ty, name) in returned_protocols.iter() {
+        if let Ty::Function { params, ret, .. } = ty {
+            let mut sig = String::from("self");
+            let mut optional = false;
+            let param_names =
+                crate::names::returned_param_names(params.iter().enumerate().map(|(i, param)| {
+                    param
+                        .name
+                        .as_ref()
+                        .map_or_else(|| format!("arg{i}"), |name| name.as_str().to_string())
+                }));
+            for (i, param) in params.iter().enumerate() {
+                let raw = param
+                    .name
+                    .as_ref()
+                    .map_or_else(|| format!("arg{i}"), |name| name.as_str().to_string());
+                let pname = &param_names[&raw];
+                if param.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional && !optional
+                {
+                    sig.push_str(", *");
+                    optional = true;
+                }
+                write!(sig, ", {pname}: {}", translate_ty(&param.ty, &return_ctx)).unwrap();
+                if param.mode == baml_sdkgen_types::CodegenFunctionParamMode::Optional {
+                    sig.push_str(" | UNSET = UNSET");
+                }
+            }
+            append_baml_kwarg(&mut sig);
+            let ret = crate::translate_ty::translate_return_ty(ret, &return_ctx);
+            writeln!(out, "\nclass {name}(typing.Protocol):\n    def _to_pyhandle(self) -> _BamlPyHandle: ...\n    async def __call__({sig}) -> {ret}: ...\n    def call_sync({sig}) -> {ret}: ...").unwrap();
+        }
+    }
+
     for (name, child_body) in callable_child_bodies {
         if let Some(parent_fn) = body.symbols.iter().find_map(|(sym, _)| match sym {
-            EmittedSymbol::Function(f) if f.mode == SyncAsync::Sync && f.py_name == *name => {
-                Some(f)
-            }
+            EmittedSymbol::Function(f) if f.py_name == *name => Some(f),
             _ => None,
         }) {
             out.push_str("\n\n");
@@ -2074,6 +2856,8 @@ pub(crate) fn render_leaf_body_pyi(
                 child_body,
                 &body.leaf,
                 callback_protocols.as_ref(),
+                Some(&returned_protocols),
+                body.names.clone(),
             ));
         }
     }
@@ -2082,13 +2866,21 @@ pub(crate) fn render_leaf_body_pyi(
 
     let mut prev: Option<(&SortKey, &EmittedSymbol)> = None;
     for (sym, key) in &body.symbols {
+        if is_media_reexport(sym) && !is_function_spec_reexport(sym) {
+            continue;
+        }
         if let EmittedSymbol::Function(f) = sym
-            && f.mode == SyncAsync::Sync
             && callable_child_bodies.contains_key(&f.py_name)
         {
             continue;
         }
-        let body_text = render_symbol_pyi(sym, &body.leaf, callback_protocols.as_ref());
+        let body_text = render_symbol_pyi(
+            sym,
+            &body.leaf,
+            callback_protocols.as_ref(),
+            Some(&returned_protocols),
+            body.names.clone(),
+        );
         if body_text.is_empty() {
             continue;
         }
@@ -2124,5 +2916,205 @@ pub(crate) fn render_leaf_body_pyi(
         out.push_str("]\n");
     }
 
+    // Stream annotations use the bridge runtime type directly. Outside the
+    // `ai.stream` leaf, import the generated terminal marker under a private
+    // alias so nested stream types do not depend on package attribute cascades
+    // or create runtime import cycles.
+    let mut stream_imports = String::new();
+    if out.contains("_BamlStreamDone") {
+        let dots = ".".repeat(body.leaf.segments.len() + 1);
+        writeln!(
+            stream_imports,
+            "from {dots}ai.stream import Done as _BamlStreamDone"
+        )
+        .unwrap();
+    }
+    if out.contains("_BamlStream[") {
+        let dots = ".".repeat(body.leaf.segments.len() + 1);
+        writeln!(
+            stream_imports,
+            "from {dots}_invocation_types import BamlStream as _BamlStream"
+        )
+        .unwrap();
+    }
+    if !stream_imports.is_empty() {
+        stream_imports.insert(0, '\n');
+        out.insert_str(0, &stream_imports);
+    }
+
     out
+}
+
+/// Runtime-backed public aliases must precede eager child-module re-exports in
+/// stubs. Otherwise a child such as `ai.stream` observes a partially defined
+/// `ai` module and pyright permanently records `ai.FunctionSpec` as missing.
+pub(crate) fn render_runtime_reexports_pyi(body: &LeafBody) -> String {
+    let mut out = String::new();
+    for (symbol, _) in body
+        .symbols
+        .iter()
+        .filter(|(symbol, _)| is_media_reexport(symbol))
+    {
+        if is_function_spec_reexport(symbol) {
+            let dots = ".".repeat(body.leaf.segments.len() + 1);
+            writeln!(
+                out,
+                "from {dots}_invocation_types import BamlFunctionSpec as _BamlFunctionSpec"
+            )
+            .unwrap();
+        } else {
+            out.push_str(&render_symbol_pyi(
+                symbol,
+                &body.leaf,
+                None,
+                None,
+                body.names.clone(),
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod protocol_callables_tests {
+    use baml_sdkgen_types::{CallableParam, CodegenFunctionParamMode, Ty};
+
+    use super::ProtocolCallables;
+    use crate::translate_ty::CallableSide;
+
+    fn param(ty: Ty, mode: CodegenFunctionParamMode) -> CallableParam {
+        CallableParam {
+            name: None,
+            ty,
+            mode,
+        }
+    }
+
+    fn callable(params: Vec<CallableParam>, ret: Ty) -> Ty {
+        Ty::Function {
+            params: params.into(),
+            ret: Box::new(ret),
+            throws: Box::new(Ty::Never),
+        }
+    }
+
+    /// `(int, int?) -> string`
+    fn with_optional() -> Ty {
+        callable(
+            vec![
+                param(Ty::Int, CodegenFunctionParamMode::Required),
+                param(Ty::Int, CodegenFunctionParamMode::Optional),
+            ],
+            Ty::String,
+        )
+    }
+
+    fn collected(ty: &Ty, side: CallableSide) -> (Vec<(Ty, String)>, Vec<Ty>) {
+        let mut found = ProtocolCallables::default();
+        found.collect(ty, side, "_owner__arg");
+        (
+            found.host_optional.into_iter().collect(),
+            found.baml_made.into_iter().collect(),
+        )
+    }
+
+    #[test]
+    fn host_callback_with_an_optional_parameter_is_a_host_protocol() {
+        let callback = with_optional();
+        assert_eq!(
+            collected(&callback, CallableSide::Host),
+            (vec![(callback, "_owner__arg".to_string())], vec![]),
+        );
+    }
+
+    #[test]
+    fn host_callback_without_an_optional_parameter_needs_no_protocol() {
+        let callback = callable(
+            vec![param(Ty::Int, CodegenFunctionParamMode::Required)],
+            Ty::String,
+        );
+        assert_eq!(collected(&callback, CallableSide::Host), (vec![], vec![]));
+    }
+
+    /// BAML makes the callable that it passes to a host callback, also one
+    /// with an optional parameter: it is a BAML closure, not a host callback.
+    #[test]
+    fn argument_of_a_host_callback_is_baml_made() {
+        let inner = with_optional();
+        let callback = callable(
+            vec![param(inner.clone(), CodegenFunctionParamMode::Required)],
+            Ty::String,
+        );
+        assert_eq!(
+            collected(&callback, CallableSide::Host),
+            (vec![], vec![inner]),
+        );
+    }
+
+    /// The host makes the callback that it passes to a function BAML
+    /// returned, and the callable that a host callback returns.
+    #[test]
+    fn returned_callable_is_baml_made_and_its_callback_is_the_hosts() {
+        let callback = with_optional();
+        let returned = callable(
+            vec![param(callback.clone(), CodegenFunctionParamMode::Required)],
+            Ty::Bool,
+        );
+        assert_eq!(
+            collected(&returned, CallableSide::Baml),
+            (
+                vec![(callback.clone(), "_owner__arg".to_string())],
+                vec![returned],
+            ),
+        );
+
+        let factory = callable(vec![], callback.clone());
+        assert_eq!(
+            collected(&factory, CallableSide::Host),
+            (vec![(callback, "_owner__arg".to_string())], vec![]),
+        );
+    }
+
+    /// A Protocol is one class, so it cannot name the type variable of the
+    /// scope that uses it: `(inner: () -> T) -> Output` keeps `() -> T`
+    /// written out.
+    #[test]
+    fn baml_made_callable_with_a_type_variable_has_no_protocol() {
+        let inner = callable(
+            vec![],
+            Ty::TypeVar(baml_sdkgen_types::ParamTy::new(
+                0,
+                baml_base::Name::new("T"),
+            )),
+        );
+        let wrapper = callable(
+            vec![param(inner, CodegenFunctionParamMode::Required)],
+            Ty::Int,
+        );
+        assert_eq!(collected(&wrapper, CallableSide::Host), (vec![], vec![]));
+    }
+
+    #[test]
+    fn container_keeps_the_side_of_the_value_that_holds_it() {
+        let callback = with_optional();
+        let listed = Ty::List(Box::new(callback.clone()));
+        assert_eq!(
+            collected(&listed, CallableSide::Baml),
+            (vec![], vec![callback]),
+        );
+    }
+
+    #[test]
+    fn tuple_slot_keeps_the_side_of_the_value_that_holds_it() {
+        let callback = with_optional();
+        let paired = Ty::Tuple(vec![Ty::Int, callback.clone()].into());
+        assert_eq!(
+            collected(&paired, CallableSide::Host),
+            (vec![(callback.clone(), "_owner__arg".to_string())], vec![]),
+        );
+        assert_eq!(
+            collected(&paired, CallableSide::Baml),
+            (vec![], vec![callback]),
+        );
+    }
 }

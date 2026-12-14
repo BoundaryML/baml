@@ -4,13 +4,350 @@
 //! between the VM representation (`Value`, `Object`) and the external
 //! representation (`BexValue`, `BexExternalValue`).
 
-use ::bex_heap::{BexValue, HeapPermit, PermitProof, TlabHolder};
-use ::bex_vm_types::{HeapPtr, Object, ObjectType, RootHaver, Value, ValueKind};
-use baml_type::{Literal, Ty};
-use bex_external_types::{BexExternalAdt, BexExternalValue, RuntimeTy, UnionMetadata};
+use ::bex_heap::{BexValue, PermitProof};
+use ::bex_vm_types::{Field, HeapPtr, InstanceRef, Object, Value, ValueKind, float_order};
+use baml_type::{ClassCrossing, Literal, normalize::TypeContext};
+use bex_external_types::{
+    BexExternalAdt, BexExternalValue, Handle, UnionMetadata, WireHead, WireTy,
+    is_canonical_json_alias, runtime_ty_structurally_equal, selected_arm_equal,
+    value_satisfies_json,
+};
 use bex_vm::BexVm;
 
 use crate::{BexEngine, EngineError};
+
+/// A realized type as the annotation beside a value crossing to the host: a
+/// compiled declaration by name, a runtime declaration by the label it is
+/// displayed under. A label is no reference; a type the host may state again
+/// names its runtime declarations by handle instead ([`BexEngine::to_statement`]).
+///
+/// Fails only on an unresolved head, an invariant break surfaced as an error
+/// rather than a stand-in.
+pub(crate) fn to_annotation<L: Clone>(
+    ty: &bex_vm_types::RealizedTy,
+) -> Result<baml_type::WireTy<L>, EngineError> {
+    ty.try_map_heads(&mut bex_vm_types::TypeHead::to_annotation_head)
+        .map_err(|head| EngineError::TypeMismatch {
+            message: format!("type leaving the VM has an unresolved head: {head}"),
+        })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum InboundDeclarationKind {
+    Any,
+    Class,
+    Enum,
+}
+
+/// Who a call's values cross to and from: a host across the boundary, or the
+/// runtime's own code (a sys-op calling back into BAML: an HTTP server's
+/// handler, a finalizer). What differs is what each may hand the engine; see
+/// the hydrator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Peer {
+    Host,
+    Runtime,
+}
+
+impl BexEngine {
+    /// Resolve the name a host spells to a declaration compiled with the
+    /// program: the program's own surface first, then every declaration the
+    /// root package reaches by that name. The name is canonical (`user.X`
+    /// for the root's `X`, a dependency's by its edge name): there is no
+    /// retry under another spelling, and no lookup relative to whatever
+    /// package happens to be executing (a host callback's completion can
+    /// arrive while a runtime-compiled package's frame is on top, and its
+    /// declarations are never found by name). A runtime declaration is
+    /// referenced by handle.
+    pub(crate) fn resolve_static_declaration(
+        &self,
+        vm: &BexVm,
+        name: &str,
+        kind: InboundDeclarationKind,
+    ) -> Option<HeapPtr> {
+        let statically_resolved = match kind {
+            InboundDeclarationKind::Class => self.resolved_class_names.get(name),
+            InboundDeclarationKind::Enum => self.resolved_enum_names.get(name),
+            InboundDeclarationKind::Any => self
+                .resolved_class_names
+                .get(name)
+                .or_else(|| self.resolved_enum_names.get(name)),
+        };
+        if let Some(ptr) = statically_resolved {
+            return Some(*ptr);
+        }
+        vm.root_declaration_head(&baml_type::TypeName::from_dotted_path(name))
+            .map(bex_vm_types::TypeHead::ptr)
+    }
+
+    /// A type the host stated, over the program's declarations: a compiled
+    /// declaration resolved by name, a runtime declaration followed through
+    /// the host's handle to it, and every head a declaration of the kind the
+    /// type spells. A label is refused: it references nothing.
+    pub(crate) fn anchor_wire_ty(
+        &self,
+        permit: PermitProof<'_>,
+        vm: &BexVm,
+        ty: &WireTy,
+    ) -> Result<bex_vm_types::RealizedTy, EngineError> {
+        let anchored = ty.try_map_heads(&mut |head: &WireHead<Handle>| {
+            let ptr = match head {
+                WireHead::Static(name) => self
+                    .resolve_static_declaration(vm, &name.to_string(), InboundDeclarationKind::Any)
+                    .ok_or_else(|| EngineError::TypeMismatch {
+                        message: format!(
+                            "host-supplied type names unknown declaration `{}`",
+                            bex_external_types::Bounded::text(name.to_string())
+                        ),
+                    })?,
+                WireHead::Live(handle) => self.resolve_handle(permit, handle).ok_or_else(|| {
+                    EngineError::TypeMismatch {
+                        message: "host-supplied type references a declaration whose handle \
+                                      no longer resolves"
+                            .to_string(),
+                    }
+                })?,
+                WireHead::Anonymous(label) => {
+                    return Err(EngineError::TypeMismatch {
+                        message: format!(
+                            "host-supplied type names `{}` by label only; a runtime declaration \
+                             is passed as it was received",
+                            bex_external_types::Bounded::text(label.as_str())
+                        ),
+                    });
+                }
+            };
+            let tag = match vm.get_object(ptr) {
+                Object::Class(class) => class.type_tag,
+                Object::Enum(enm) => enm.type_tag,
+                Object::Interface(interface) => interface.type_tag,
+                Object::TypeAlias(alias) => alias.type_tag,
+                _ => {
+                    return Err(EngineError::TypeMismatch {
+                        message: "host-supplied type references an object that is not a \
+                                  declaration"
+                            .to_string(),
+                    });
+                }
+            };
+            Ok(bex_vm_types::TypeHead::new(ptr, tag))
+        })?;
+        heads_match_their_kind(vm, &anchored)?;
+        Ok(anchored)
+    }
+
+    /// A realized type as a statement the host may make again: a compiled
+    /// declaration by name, a runtime declaration by a rooted handle to it.
+    pub(crate) fn to_statement(
+        &self,
+        ty: &bex_vm_types::RealizedTy,
+    ) -> Result<WireTy, EngineError> {
+        let statement = ty
+            .try_map_heads(&mut |head: &bex_vm_types::TypeHead| {
+                if !head.is_resolved() {
+                    return Err(bex_vm_types::UnnameableHead(head.tag()));
+                }
+                Ok(if head.tag().is_dynamic() {
+                    WireHead::Live(self.heap.create_handle(head.ptr()))
+                } else {
+                    WireHead::Static(head.to_name()?)
+                })
+            })
+            .map_err(|head| EngineError::TypeMismatch {
+                message: format!("type leaving the VM has an unresolved head: {head}"),
+            })?;
+        Ok(statement)
+    }
+}
+
+/// Every head in a host-stated type is a declaration of the kind the type
+/// spells, and a class head takes as many type arguments as the class
+/// declares: `list<class Color>` for an enum `Color`, or `Box` with no
+/// arguments, is refused rather than built.
+fn heads_match_their_kind(vm: &BexVm, ty: &bex_vm_types::RealizedTy) -> Result<(), EngineError> {
+    use bex_vm_types::RealizedTy as Anchored;
+    // The type is the host's text: bounded in every message.
+    let shown = || bex_external_types::Bounded::ty(ty.to_string());
+    let mismatch = |what: &str| EngineError::TypeMismatch {
+        message: format!("host-supplied type `{}` names {what}", shown()),
+    };
+    match ty {
+        Anchored::Class(head, args) => match vm.get_object(head.ptr()) {
+            Object::Class(class) => {
+                if class.generic_param_count != args.len() {
+                    return Err(EngineError::TypeMismatch {
+                        message: format!(
+                            "host-supplied type `{}` gives {} type argument(s) to a class that \
+                             takes {}",
+                            shown(),
+                            args.len(),
+                            class.generic_param_count
+                        ),
+                    });
+                }
+            }
+            _ => return Err(mismatch("as a class a declaration that is not one")),
+        },
+        Anchored::Enum(head) => {
+            if !matches!(vm.get_object(head.ptr()), Object::Enum(_)) {
+                return Err(mismatch("as an enum a declaration that is not one"));
+            }
+        }
+        Anchored::EnumVariant(head, variant) => {
+            let Object::Enum(enm) = vm.get_object(head.ptr()) else {
+                return Err(mismatch("as an enum a declaration that is not one"));
+            };
+            // A variant type names one of the enum's variants: reflecting on
+            // one the enum does not declare has no value to produce.
+            if !enm
+                .variants
+                .iter()
+                .any(|declared| declared.name == *variant)
+            {
+                return Err(mismatch("a variant the enum does not declare"));
+            }
+        }
+        Anchored::Interface(head, ..) => {
+            if !matches!(vm.get_object(head.ptr()), Object::Interface(_)) {
+                return Err(mismatch("as an interface a declaration that is not one"));
+            }
+        }
+        Anchored::TypeAlias(head) => {
+            if !matches!(vm.get_object(head.ptr()), Object::TypeAlias(_)) {
+                return Err(mismatch("as an alias a declaration that is not one"));
+            }
+        }
+        Anchored::Int
+        | Anchored::Bigint
+        | Anchored::Float
+        | Anchored::String
+        | Anchored::Bool
+        | Anchored::Null
+        | Anchored::Uint8Array
+        | Anchored::Literal(..)
+        | Anchored::List(_)
+        | Anchored::Tuple(_)
+        | Anchored::Map { .. }
+        | Anchored::Union(_)
+        | Anchored::Function { .. }
+        | Anchored::Future(..)
+        | Anchored::Type
+        | Anchored::Resource
+        | Anchored::PromptAst
+        | Anchored::Unknown
+        | Anchored::Never => {}
+    }
+    let mut failure = None;
+    ty.visit_children(&mut |child| {
+        if failure.is_none()
+            && let Err(error) = heads_match_their_kind(vm, child)
+        {
+            failure = Some(error);
+        }
+    });
+    failure.map_or(Ok(()), Err)
+}
+
+fn host_call_parameter_types<'a>(
+    params: &[bex_vm_types::RealizedFunctionParamTy],
+    positional_count: usize,
+    optional_names: impl IntoIterator<Item = &'a str>,
+) -> Result<
+    (
+        Vec<bex_vm_types::RealizedTy>,
+        indexmap::IndexMap<String, bex_vm_types::RealizedTy>,
+    ),
+    String,
+> {
+    let required = params
+        .iter()
+        .filter(|param| param.is_required())
+        .map(|param| param.ty.clone())
+        .collect::<Vec<_>>();
+    if positional_count != required.len() {
+        return Err(format!(
+            "host-call positional argument count {positional_count} does not match declared required count {}",
+            required.len()
+        ));
+    }
+    let mut optional = indexmap::IndexMap::new();
+    for name in optional_names {
+        let param = params
+            .iter()
+            .find(|param| {
+                param.is_optional()
+                    && param
+                        .name
+                        .as_ref()
+                        .is_some_and(|candidate| candidate.as_str() == name)
+            })
+            .ok_or_else(|| format!("host-call supplied unknown optional argument {name:?}"))?;
+        optional.insert(name.to_string(), param.ty.clone());
+    }
+    Ok((required, optional))
+}
+
+#[cfg(test)]
+mod host_call_parameter_type_tests {
+    use baml_type::{FunctionParamMode, Name};
+
+    use super::*;
+
+    fn param(
+        name: &str,
+        mode: FunctionParamMode,
+        ty: bex_vm_types::RealizedTy,
+    ) -> bex_vm_types::RealizedFunctionParamTy {
+        bex_vm_types::RealizedFunctionParamTy {
+            name: Some(Name::new(name)),
+            ty,
+            mode,
+        }
+    }
+
+    #[test]
+    fn resolves_required_and_exact_optional_wire_names() {
+        let union = bex_vm_types::RealizedTy::Union(Box::new([
+            bex_vm_types::RealizedTy::int(),
+            bex_vm_types::RealizedTy::string(),
+        ]));
+        let params = vec![
+            param("value", FunctionParamMode::Required, union.clone()),
+            param("foo_bar", FunctionParamMode::Optional, union),
+        ];
+        let (required, optional) = host_call_parameter_types(&params, 1, ["foo_bar"]).unwrap();
+        assert!(matches!(
+            required.as_slice(),
+            [bex_vm_types::RealizedTy::Union(..)]
+        ));
+        assert!(matches!(
+            optional["foo_bar"],
+            bex_vm_types::RealizedTy::Union(..)
+        ));
+    }
+
+    #[test]
+    fn rejects_malformed_required_arity_and_optional_name() {
+        let params = vec![
+            param(
+                "value",
+                FunctionParamMode::Required,
+                bex_vm_types::RealizedTy::int(),
+            ),
+            param(
+                "foo_bar",
+                FunctionParamMode::Optional,
+                bex_vm_types::RealizedTy::string(),
+            ),
+        ];
+        let arity = host_call_parameter_types(&params, 0, std::iter::empty::<&str>()).unwrap_err();
+        assert!(arity.contains("count 0"));
+        assert!(arity.contains("required count 1"));
+
+        let name = host_call_parameter_types(&params, 1, ["fooBar"]).unwrap_err();
+        assert!(name.contains("unknown optional argument \"fooBar\""));
+    }
+}
 
 // ============================================================================
 // VM Value to External Conversion
@@ -23,11 +360,37 @@ impl BexEngine {
     pub(crate) fn convert_vm_value_to_external_with_type(
         &self,
         value: Value,
-        declared_type: &RuntimeTy,
+        declared_type: &bex_vm_types::RealizedTy,
+        vm: &BexVm,
         permit: PermitProof<'_>,
     ) -> Result<BexExternalValue, EngineError> {
-        // If declared type is a union, find which member matches the actual value
-        let effective_type = resolve_effective_type(value, declared_type);
+        self.convert_vm_value_on_path(value, declared_type, vm, permit, &mut Vec::new())
+    }
+
+    fn convert_vm_value_on_path(
+        &self,
+        value: Value,
+        declared_type: &bex_vm_types::RealizedTy,
+        vm: &BexVm,
+        permit: PermitProof<'_>,
+        path: &mut Vec<*mut Object>,
+    ) -> Result<BexExternalValue, EngineError> {
+        let selected_interface = find_implemented_interface_union_member(value, declared_type, vm)?;
+        // Select union arms while the value is still a live VM value. Some
+        // values intentionally become opaque tagged handles at the host
+        // boundary; re-selecting from that host carrier would discard the
+        // heap-owned nominal identity that made the arm unambiguous.
+        // The shape rules pick the arm of most values cheaply; a value they
+        // don't discriminate (a function value) takes the first arm it is a
+        // member of. A value inhabits its declared type, so some arm holds it.
+        let selected_runtime = match (selected_interface, declared_type) {
+            (Some(member), _) => Some(member),
+            (None, bex_vm_types::RealizedTy::Union(members)) => {
+                Some(select_union_member(value, members, vm)?)
+            }
+            (None, _) => None,
+        };
+        let effective_type = selected_runtime.unwrap_or(declared_type);
 
         let external = match value.kind() {
             ValueKind::OmittedArg => {
@@ -38,13 +401,23 @@ impl BexEngine {
             ValueKind::Null => BexExternalValue::Null,
             ValueKind::Int(i) => BexExternalValue::Int(i),
             ValueKind::Bool(b) => BexExternalValue::Bool(b),
+            ValueKind::Float(f) => BexExternalValue::Float(f),
             ValueKind::Object(idx) => {
-                self.convert_heap_ptr_to_external_with_type(idx, effective_type, permit)?
+                self.convert_heap_ptr_to_external_with_type(idx, effective_type, vm, permit, path)?
             }
         };
 
-        // Wrap in Union if declared type is a union
-        maybe_wrap_union(external, declared_type)
+        // The union envelope names the declared type and the arm beside the
+        // value, as annotations: labels for runtime declarations, never rows.
+        let declared_annotation = to_annotation(declared_type)?;
+        if let Some(selected) = selected_runtime {
+            return wrap_selected_union_member(
+                external,
+                &declared_annotation,
+                &to_annotation(selected)?,
+            );
+        }
+        maybe_wrap_union(external, &declared_annotation)
     }
 
     /// Convert an object to a `BexExternalValue` using the effective (non-union) type.
@@ -57,25 +430,60 @@ impl BexEngine {
     fn convert_heap_ptr_to_external_with_type(
         &self,
         ptr: HeapPtr,
-        effective_type: &RuntimeTy,
+        effective_type: &bex_vm_types::RealizedTy,
+        vm: &BexVm,
         permit: PermitProof<'_>,
+        path: &mut Vec<*mut Object>,
     ) -> Result<BexExternalValue, EngineError> {
         // SAFETY: We only read objects, and the pointer comes from a valid handle.
         let obj = unsafe { ptr.get() };
+        let container = match obj {
+            Object::Array(_) => "list",
+            Object::Tuple(_) => "tuple",
+            Object::Map(_) => "map",
+            Object::Instance => "class instance",
+            _ => {
+                return self.convert_object_to_external(ptr, obj, effective_type, vm, permit, path);
+            }
+        };
+        if path.contains(&ptr.as_ptr()) {
+            return Err(EngineError::CannotConvert {
+                type_name: format!(
+                    "cyclic {container} (a value that contains itself cannot cross to the host)"
+                ),
+            });
+        }
+        path.push(ptr.as_ptr());
+        let result = self.convert_object_to_external(ptr, obj, effective_type, vm, permit, path);
+        path.pop();
+        result
+    }
 
+    fn convert_object_to_external(
+        &self,
+        ptr: HeapPtr,
+        obj: &Object,
+        effective_type: &bex_vm_types::RealizedTy,
+        vm: &BexVm,
+        permit: PermitProof<'_>,
+        path: &mut Vec<*mut Object>,
+    ) -> Result<BexExternalValue, EngineError> {
         match obj {
             Object::Float(f) => Ok(BexExternalValue::Float(*f)),
+            Object::Int(i) => Ok(BexExternalValue::Int(*i)),
             Object::String(s) => Ok(BexExternalValue::String(s.clone())),
 
             Object::Array(arr) => {
-                // Get element type from declared type, falling back to Null when
-                // the declared type doesn't resolve (e.g., builtin class arrays)
-
+                // The element type is the declared one where the declared type
+                // is a list; where it is not (an `unknown` slot, a builtin
+                // class's array), the array's own, which the value carries.
+                let own_element_type;
                 let element_type = match effective_type {
-                    RuntimeTy::List(elem_ty, _) => elem_ty.as_ref(),
-                    _ => &RuntimeTy::Null {
-                        attr: baml_type::TyAttr::default(),
-                    },
+                    bex_vm_types::RealizedTy::List(elem_ty) => elem_ty.as_ref(),
+                    _ => {
+                        own_element_type = arr.element_ty.as_ref().clone();
+                        &own_element_type
+                    }
                 };
 
                 // Snapshot under the source's lock; the recursive
@@ -83,116 +491,149 @@ impl BexEngine {
                 let snapshot = arr.to_vec();
                 let items: Result<Vec<_>, _> = snapshot
                     .iter()
-                    .map(|v| self.convert_vm_value_to_external_with_type(*v, element_type, permit))
+                    .map(|v| self.convert_vm_value_on_path(*v, element_type, vm, permit, path))
                     .collect();
                 Ok(BexExternalValue::Array {
-                    element_type: element_type.clone(),
+                    element_type: to_annotation(element_type)?,
                     items: items?,
                 })
             }
 
-            Object::Map(map) => {
-                // Get key and value types from declared type, falling back to
-                // Null when the declared type doesn't resolve
+            Object::Tuple(tuple) => {
+                let slots: &[bex_vm_types::RealizedTy] = match effective_type {
+                    bex_vm_types::RealizedTy::Tuple(slots) if slots.len() == tuple.len() => slots,
+                    _ => &tuple.element_tys,
+                };
+                let items = tuple
+                    .slot_values()
+                    .zip(slots.iter())
+                    .map(|(v, slot)| self.convert_vm_value_on_path(v, slot, vm, permit, path))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(BexExternalValue::Tuple {
+                    element_types: slots.iter().map(to_annotation).collect::<Result<_, _>>()?,
+                    items,
+                })
+            }
 
+            Object::Map(map) => {
+                // The key and value types are the declared ones where the
+                // declared type is a map; where it is not, the map's own,
+                // which the value carries.
+                let own_types;
                 let (key_type, value_type) = match effective_type {
-                    RuntimeTy::Map { key, value, .. } => (key.as_ref(), value.as_ref()),
-                    _ => (
-                        &RuntimeTy::String {
-                            attr: baml_type::TyAttr::default(),
-                        },
-                        &RuntimeTy::Null {
-                            attr: baml_type::TyAttr::default(),
-                        },
-                    ),
+                    bex_vm_types::RealizedTy::Map { key, value, .. } => {
+                        (key.as_ref(), value.as_ref())
+                    }
+                    _ => {
+                        own_types = (map.key_ty.as_ref().clone(), map.value_ty.as_ref().clone());
+                        (&own_types.0, &own_types.1)
+                    }
                 };
 
-                let snapshot = map.to_index_map();
+                if !baml_type::normalize::is_string_key(key_type.as_ty(), vm)
+                    || !baml_type::normalize::is_string_key(map.key_ty.as_ty(), vm)
+                {
+                    return Err(EngineError::CannotConvert {
+                        type_name:
+                            "map with non-string keys (SDK interchange requires string keys)"
+                                .to_owned(),
+                    });
+                }
+                let snapshot = map.snapshot_entries();
                 let entries: Result<indexmap::IndexMap<String, BexExternalValue>, EngineError> =
                     snapshot
                         .iter()
                         .map(|(k, v)| {
+                            let key = match k.as_object_ptr().map(|ptr| unsafe { ptr.get() }) {
+                                Some(Object::String(key)) => key.to_string(),
+                                _ => return Err(EngineError::CannotConvert {
+                                    type_name: "map with non-string keys (SDK interchange requires string keys)".to_owned(),
+                                }),
+                            };
                             Ok((
-                                k.to_string(),
-                                self.convert_vm_value_to_external_with_type(
-                                    *v, value_type, permit,
+                                key,
+                                self.convert_vm_value_on_path(
+                                    *v, value_type, vm, permit, path,
                                 )?,
                             ))
                         })
                         .collect();
                 Ok(BexExternalValue::Map {
-                    key_type: key_type.clone(),
-                    value_type: value_type.clone(),
+                    key_type: to_annotation(key_type)?,
+                    value_type: to_annotation(value_type)?,
                     entries: entries?,
                 })
             }
 
-            Object::Instance(instance) => {
-                // Get class name and fields from the Class object
-                let class_obj = unsafe { instance.class.get() };
-                let Object::Class(class) = class_obj else {
-                    panic!("Instance.class should point to a Class object")
+            Object::Instance => {
+                let instance = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
+                let class = instance.class_object();
+                let ty = || {
+                    to_annotation(&bex_vm_types::RealizedTy::Class(
+                        bex_vm_types::TypeHead::new(instance.class(), class.type_tag),
+                        instance.type_args().into(),
+                    ))
                 };
-
-                // Lift `baml.llm.Stream` to an opaque ADT handle.  The four
-                // child fields (_client/_acc/_sse/_cache) stay on the heap
-                // behind the GC-rooted handle so the BAML interpreter can
-                // walk them when running `Stream.next` / `Stream.final`
-                // bodies on subsequent calls.  See plan 21b §"Phase 1a".
-                //
-                // `ty` is computed from the class FQN + `class_type_args`
-                // once at lift time and carried inline on the variant so
-                // the wire encoder doesn't need a heap permit. See plan
-                // 23a §"Engine-side ripple effects".
-                if class.name.display_name().as_str() == "baml.llm.Stream" {
-                    let handle = self.heap.create_handle(ptr);
-                    let ty = RuntimeTy::Class(
-                        class.name.clone(),
-                        instance.class_type_args.to_vec(),
-                        baml_type::TyAttr::default(),
-                    );
-                    return Ok(BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
-                        ty,
-                        heap_handle: handle,
-                    }));
+                match class.crossing() {
+                    ClassCrossing::Fields => Ok(BexExternalValue::Instance {
+                        class_name: class.name().to_string(),
+                        type_args: instance
+                            .type_args()
+                            .iter()
+                            .map(to_annotation)
+                            .collect::<Result<Vec<_>, _>>()?,
+                        fields: self.instance_fields(instance, class, vm, permit, path)?,
+                    }),
+                    // An instance no host reads into stays on the heap and
+                    // crosses as a rooted reference: a standard-library
+                    // capability, a `rust class` instance, or an instance of
+                    // a declaration made at run time. The `ty` sent with it
+                    // names its class and type arguments for the host; method
+                    // generic substitution still recovers them from the
+                    // resolved instance, never from anything a host sends.
+                    ClassCrossing::Opaque => Ok(self.live_reference(
+                        ptr,
+                        bex_external_types::TaggedHeapHandleKind::RuntimeValue,
+                        ty()?,
+                    )),
+                    ClassCrossing::Stream => Ok(self.live_reference(
+                        ptr,
+                        bex_external_types::TaggedHeapHandleKind::Stream,
+                        ty()?,
+                    )),
+                    ClassCrossing::FunctionSpec => Ok(self.live_reference(
+                        ptr,
+                        bex_external_types::TaggedHeapHandleKind::FunctionSpec,
+                        ty()?,
+                    )),
+                    // A media value crosses as the content its fields hold;
+                    // a host keeps it as a value of its own.
+                    ClassCrossing::Media(_) => bex_vm::package_baml::media::read_media(instance)
+                        .map(|media| BexExternalValue::Adt(BexExternalAdt::Media(media)))
+                        .ok_or_else(|| {
+                            EngineError::VmInternalError(
+                                bex_vm::errors::VmInternalError::BridgeFailure {
+                                    message: format!(
+                                        "an instance of `{}` is not a media value",
+                                        class.name()
+                                    ),
+                                },
+                            )
+                        }),
+                    // A rendered prompt and a host's value are rust
+                    // classes, whose instances are `RustInstance`s.
+                    crossing @ (ClassCrossing::Prompt | ClassCrossing::HostValue) => {
+                        Err(EngineError::VmInternalError(
+                            bex_vm::errors::VmInternalError::BridgeFailure {
+                                message: format!(
+                                    "`{}` crosses as {crossing:?} but is a plain instance, \
+                                 not a payload-backed one",
+                                    class.name()
+                                ),
+                            },
+                        ))
+                    }
                 }
-
-                debug_assert_eq!(
-                    class.fields.len(),
-                    instance.fields.len(),
-                    "Class '{}' has {} fields but instance has {} fields",
-                    class.name,
-                    class.fields.len(),
-                    instance.fields.len(),
-                );
-
-                // Read field types directly from the Class object on the heap
-                let fields: Result<indexmap::IndexMap<String, BexExternalValue>, EngineError> =
-                    class
-                        .fields
-                        .iter()
-                        .zip(instance.fields.iter())
-                        .map(|(class_field, slot)| {
-                            let value = slot.load();
-                            let field_type = class_field
-                                .field_template
-                                .substitute(&instance.class_type_args);
-                            Ok((
-                                class_field.name.clone(),
-                                self.convert_vm_value_to_external_with_type(
-                                    value,
-                                    &field_type,
-                                    permit,
-                                )?,
-                            ))
-                        })
-                        .collect();
-
-                Ok(BexExternalValue::Instance {
-                    class_name: class.name.to_string(),
-                    type_args: instance.class_type_args.to_vec(),
-                    fields: fields?,
-                })
             }
 
             Object::Variant(variant) => {
@@ -201,6 +642,19 @@ impl BexEngine {
                 let Object::Enum(enm) = enum_obj else {
                     panic!("Variant.enm should point to an Enum object")
                 };
+                // As for a class instance above: only a statically compiled
+                // enum has a codegen entry, and any other spelling can collide
+                // with one that does.
+                if enm.type_tag.is_dynamic() {
+                    let ty = to_annotation(&bex_vm_types::RealizedTy::Enum(
+                        bex_vm_types::TypeHead::new(variant.enm, enm.type_tag),
+                    ))?;
+                    return Ok(BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
+                        kind: bex_external_types::TaggedHeapHandleKind::RuntimeValue,
+                        ty,
+                        heap_handle: self.heap.create_handle(ptr),
+                    }));
+                }
                 let variant_name = enm
                     .variants
                     .get(variant.index)
@@ -208,12 +662,12 @@ impl BexEngine {
                     .ok_or_else(|| EngineError::TypeMismatch {
                         message: format!(
                             "enum '{}' has {} variants but variant index is {}",
-                            enm.name,
+                            enm.name(),
                             enm.variants.len(),
                             variant.index,
                         ),
                     })?;
-                let enum_name = enm.name.to_string();
+                let enum_name = enm.name().to_string();
 
                 Ok(BexExternalValue::Variant {
                     enum_name,
@@ -221,12 +675,31 @@ impl BexEngine {
                 })
             }
 
-            Object::Function(_) => Err(EngineError::CannotConvert {
-                type_name: "function".to_string(),
-            }),
+            Object::Function(_)
+            | Object::Closure(_)
+            | Object::BoundMethod(_)
+            | Object::GenericFunction(_) => {
+                // Every function value is realized: the compiler seeds an
+                // inferred instantiation exactly as a written one, so one that
+                // reaches the host with a slot missing would state a type
+                // (`(int) -> int`) its frame cannot honor.
+                debug_assert!(
+                    callable_frame_is_complete(vm, obj),
+                    "a function value crossed to the host without a type argument for every \
+                     slot of its generic frame"
+                );
+                let handle = self.heap.create_handle(ptr);
+                Ok(BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
+                    kind: bex_external_types::TaggedHeapHandleKind::Callable,
+                    ty: to_annotation(effective_type)?,
+                    heap_handle: handle,
+                }))
+            }
             Object::Interface(_) => Err(EngineError::CannotConvert {
                 type_name: "interface".to_string(),
             }),
+            // A compiled package reaches a host only inside the
+            // `reflect.Package` that holds it, which crosses by reference.
             Object::Package(_) => Err(EngineError::CannotConvert {
                 type_name: "package".to_string(),
             }),
@@ -239,33 +712,29 @@ impl BexEngine {
             Object::Enum(_) => Err(EngineError::CannotConvert {
                 type_name: "enum".to_string(),
             }),
+            Object::TypeAlias(_) => Err(EngineError::CannotConvert {
+                type_name: "type alias".to_string(),
+            }),
             Object::Future(_) => Err(EngineError::CannotConvert {
                 type_name: "future".to_string(),
             }),
-            Object::UnscheduledFuture(_) => Err(EngineError::CannotConvert {
-                type_name: "unscheduled_future".to_string(),
-            }),
             Object::Bigint(bi) => Ok(BexExternalValue::Bigint((**bi).clone())),
-            Object::Collector(c) => Ok(BexExternalValue::Adt(BexExternalAdt::Collector(c.clone()))),
-            Object::Type(ty) => Ok(BexExternalValue::Adt(BexExternalAdt::Type((**ty).clone()))),
+            // A type value crosses as a statement: compiled declarations by
+            // name, runtime declarations by a rooted handle each. The host
+            // may state the same type back and it anchors to the same
+            // declarations.
+            Object::Type(type_value) => Ok(BexExternalValue::Adt(BexExternalAdt::WireType(
+                self.to_statement(&type_value.ty)?,
+            ))),
             Object::Uint8Array(bytes) => Ok(BexExternalValue::Uint8Array(bytes.to_vec())),
-            Object::RustData(arc) => Ok(bex_external_types::try_convert_rust_data(arc)
-                .unwrap_or_else(|| BexExternalValue::RustData(arc.clone()))),
-            Object::Closure(_) => Err(EngineError::CannotConvert {
-                type_name: "closure".to_string(),
-            }),
-            Object::BoundMethod(_) => Err(EngineError::CannotConvert {
-                type_name: "bound_method".to_string(),
-            }),
-            Object::GenericFunction(_) => Err(EngineError::CannotConvert {
-                type_name: "generic_function".to_string(),
-            }),
+            Object::RustInstance(instance) => self.rust_instance_reference(ptr, instance),
             Object::HostClosure(_) => Err(EngineError::CannotConvert {
                 type_name: "host_closure".to_string(),
             }),
             Object::Cell(_) => Err(EngineError::CannotConvert {
                 type_name: "cell".to_string(),
             }),
+            Object::Tombstone => Object::tombstone_reached(),
             #[cfg(feature = "heap_debug")]
             Object::Sentinel(_) => Err(EngineError::CannotSnapshot {
                 type_name: "sentinel".to_string(),
@@ -274,659 +743,139 @@ impl BexEngine {
     }
 }
 
-// ============================================================================
-// External to VM Value Conversion
-// ============================================================================
-
 impl BexEngine {
-    /// Synthesize the concrete `RuntimeTy` an inbound argument *value* inhabits
-    /// (01a step 1), for driving call-site generic inference. Pure bottom-up:
-    /// with union-arm routing out of scope (00b3 G5), no `expected`-guided
-    /// disambiguation is needed. A generic instance's type is read from its
-    /// wire-supplied `type_args` (the value-level source of truth); class/enum
-    /// `TypeName`s are resolved against the engine registry so the binding
-    /// survives Gate B's name match. Opaque host values — and anything else with
-    /// no readable BAML type, including empty containers — are `HostOnly`
-    /// (Case 2, → `rust_type`).
-    pub(crate) fn synth_ty_from_value(&self, value: &BexExternalValue) -> SynthTy {
-        let attr = baml_type::TyAttr::default;
-        match value {
-            BexExternalValue::Int(_) => SynthTy::Known(RuntimeTy::int()),
-            BexExternalValue::Bigint(_) => SynthTy::Known(RuntimeTy::Bigint { attr: attr() }),
-            BexExternalValue::Float(_) => SynthTy::Known(RuntimeTy::float()),
-            BexExternalValue::Bool(_) => SynthTy::Known(RuntimeTy::bool()),
-            // A `String` value widens to `string`, never a `Literal` (00b3
-            // T2/T45 — `identity("hi")` binds `T = string`).
-            BexExternalValue::String(_) => SynthTy::Known(RuntimeTy::string()),
-            BexExternalValue::Uint8Array(_) => {
-                SynthTy::Known(RuntimeTy::Uint8Array { attr: attr() })
-            }
-            // A bare `null` carries NO inference evidence (03b §I/§H, rule 4):
-            // a `null`-only actual gives the value position no concrete leaf, so
-            // we do NOT bind `T = null` (and do NOT null-strip a `T?` formal to
-            // bind `T = null`). It rides host-only ⇒ the var defaults to
-            // `rust_type` and the value round-trips unchanged (`identity(None)
-            // == None`). This is a *runtime* leaf decision; the shared
-            // compile-time unifier still binds `null` faithfully.
-            BexExternalValue::Null => SynthTy::HostOnly,
-            BexExternalValue::Array { items, .. } => {
-                // An array always inhabits a list. When its elements carry no
-                // evidence (an empty `[]`, or elements that are themselves
-                // evidence-free), the element type is the host-only `rust_type`
-                // rather than no-evidence — `identity<T>([])` binds
-                // `T = rust_type[]`, never leaving `T` for Gate A.
-                let elem = synth_collection_element(self, items.iter())
-                    .unwrap_or_else(|| RuntimeTy::RustType { attr: attr() });
-                SynthTy::Known(RuntimeTy::List(Box::new(elem), attr()))
-            }
-            BexExternalValue::Map { entries, .. } => {
-                // A map always inhabits `map<string, _>`: every wire entry is
-                // string-keyed, so the key is always `string`. When the values
-                // carry no evidence (a genuinely empty `{}`, or values that are
-                // themselves evidence-free), the value type is the host-only
-                // `rust_type` — an empty map binds `Map<string, rust_type>`,
-                // never leaving the value TypeVar for Gate A.
-                let value_ty = synth_collection_element(self, entries.values())
-                    .unwrap_or_else(|| RuntimeTy::RustType { attr: attr() });
-                SynthTy::Known(RuntimeTy::Map {
-                    key: Box::new(RuntimeTy::string()),
-                    value: Box::new(value_ty),
-                    attr: attr(),
-                })
-            }
-            // A fully-bound generic instance carries its concrete args on the
-            // wire (`GenericBox[int]` → `[int]`). An *unbound* generic instance —
-            // a generic class whose wire type-args are EMPTY (Pydantic lets you
-            // build `GenericBox(value=5)` without `[int]`) — carries no readable
-            // BAML type, so it is host-only (03b G2/G3): the var binds `rust_type`
-            // and the instance rides opaquely through the `OpaqueExternalValue`
-            // carrier, staying distinct from a properly-bound instance (G4). A
-            // *non*-generic class legitimately has empty args and types normally.
-            // (Where a forcing formal `GenericPair<int,T>` should recover `T` from
-            // an unbound instance's FIELDS instead — 03b G1 — that is handled
-            // formal-aware in `synth_inference_actual`, not here.) An unresolvable
-            // class name is host-only too.
-            BexExternalValue::Instance {
-                class_name,
-                type_args,
-                ..
-            } => match self.resolve_class_type_name(class_name) {
-                Some(tn) => {
-                    if type_args.is_empty() && self.class_generic_arity(class_name) > 0 {
-                        SynthTy::HostOnly
-                    } else {
-                        SynthTy::Known(RuntimeTy::Class(tn, type_args.clone(), attr()))
-                    }
-                }
-                None => SynthTy::HostOnly,
-            },
-            BexExternalValue::Variant { enum_name, .. } => {
-                // A resolvable enum binds its concrete type; an unresolved enum
-                // name (no such enum registered) is an opaque carrier with no
-                // BAML type ⇒ host-only (`rust_type`), mirroring the unresolved
-                // `Instance` arm above.
-                match self.resolve_enum_type_name(enum_name) {
-                    Some(tn) => SynthTy::Known(RuntimeTy::Enum(tn, attr())),
-                    None => SynthTy::HostOnly,
-                }
-            }
-            // A reflected type passed as a value inhabits the `type` metatype.
-            BexExternalValue::Adt(BexExternalAdt::Type(_)) => {
-                SynthTy::Known(RuntimeTy::Type { attr: attr() })
-            }
-            // A typed heap handle already carries its concrete `RuntimeTy`.
-            BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle { ty, .. }) => {
-                SynthTy::Known(ty.clone())
-            }
-            // Media is a concrete leaf BAML type (`image`/`audio`/...): its kind
-            // is readable from the value, so `identity<T>(img)` binds T to the
-            // real media type rather than the host-only `rust_type` catch-all.
-            BexExternalValue::Adt(BexExternalAdt::Media(media)) => {
-                SynthTy::Known(RuntimeTy::Media(media.kind, attr()))
-            }
-            // A collector inhabits the concrete `Resource` leaf type, and a
-            // rendered prompt inhabits `PromptAst` — bind T to those rather than
-            // falling into the host-only catch-all below.
-            BexExternalValue::Adt(BexExternalAdt::Collector(_)) => {
-                SynthTy::Known(RuntimeTy::resource())
-            }
-            BexExternalValue::Adt(BexExternalAdt::PromptAst(_)) => {
-                SynthTy::Known(RuntimeTy::prompt_ast())
-            }
-            // Peel the FFI union wrapper and synthesize the carried value.
-            BexExternalValue::Union { value, .. } => self.synth_ty_from_value(value),
-            // Opaque host values (Case 2) and other non-BAML-typed carriers.
-            // (Every `Adt` variant is handled explicitly above, so there is no
-            // `Adt(_)` fallthrough — a new `BexExternalAdt` variant will surface
-            // here as a non-exhaustive-match error, forcing a synth decision.)
-            BexExternalValue::Handle(_)
-            | BexExternalValue::RustData(_)
-            | BexExternalValue::HostValue(_)
-            | BexExternalValue::FunctionRef { .. } => SynthTy::HostOnly,
-        }
-    }
-
-    /// Resolve a class FQN (as it arrives on an inbound `Instance`) to the
-    /// engine-registered `TypeName`, so a synthesized `Class` type matches the
-    /// declared slot's name in Gate B. `None` if no such class is registered.
-    fn resolve_class_type_name(&self, class_name: &str) -> Option<baml_type::TypeName> {
-        let ptr = self
-            .resolved_class_names
-            .get(class_name)
-            .or_else(|| resolve_named_object(&self.resolved_class_names, class_name))?;
-        // SAFETY: registered class names point to compile-time Class objects.
-        match unsafe { ptr.get() } {
-            Object::Class(class) => Some(class.name.clone()),
-            _ => None,
-        }
-    }
-
-    /// Resolve an enum FQN to its engine-registered `TypeName`. See
-    /// [`Self::resolve_class_type_name`].
-    fn resolve_enum_type_name(&self, enum_name: &str) -> Option<baml_type::TypeName> {
-        let ptr = self
-            .resolved_enum_names
-            .get(enum_name)
-            .or_else(|| resolve_named_object(&self.resolved_enum_names, enum_name))?;
-        // SAFETY: registered enum names point to compile-time Enum objects.
-        match unsafe { ptr.get() } {
-            Object::Enum(enum_obj) => Some(enum_obj.name.clone()),
-            _ => None,
-        }
-    }
-
-    /// Run `f` against the resolved compile-time [`Object::Class`] for `class_name`.
-    fn with_resolved_class<R>(
+    /// The live reference a `rust class` instance (`instance`, at `ptr`)
+    /// crosses as: its state has no form outside the VM, so it crosses by
+    /// reference, as an `Instance` of the same crossing does.
+    pub(crate) fn rust_instance_reference(
         &self,
-        class_name: &str,
-        f: impl FnOnce(&bex_vm_types::Class) -> R,
-    ) -> Option<R> {
-        let ptr = self
-            .resolved_class_names
-            .get(class_name)
-            .or_else(|| resolve_named_object(&self.resolved_class_names, class_name))?;
-        // SAFETY: registered class names point to compile-time Class objects.
-        match unsafe { ptr.get() } {
-            Object::Class(class) => Some(f(class)),
-            _ => None,
-        }
-    }
-
-    /// The number of class-level generic parameters `class_name` declares, read
-    /// from the highest `TypeArgRef(N)` index across its field templates (`N+1`).
-    /// `0` for a non-generic class — used to tell an *unbound generic* instance
-    /// (empty wire args on a generic class ⇒ host-only) from a plain non-generic
-    /// instance (empty args is correct). See the `Instance` synth arm.
-    fn class_generic_arity(&self, class_name: &str) -> usize {
-        self.with_resolved_class(class_name, |class| {
-            class
-                .fields
-                .iter()
-                .filter_map(|field| template_max_type_arg_ref(&field.field_template))
-                .max()
-                .map_or(0, |max| max as usize + 1)
-        })
-        .unwrap_or(0)
-    }
-
-    /// Reconstruct the type-args of an *unbound* generic instance from its field
-    /// VALUES, by synthesizing the value of each field whose template is a direct
-    /// `TypeArgRef(N)` into slot `N`. Slots with no directly-typed field stay
-    /// `BuiltinUnknown` (the unifier skips them). Returns `None` for a
-    /// non-generic / unresolvable class. This is the call-time recovery a forcing
-    /// formal needs to bind a var from an unbound instance (03b G1); it does NOT
-    /// run for bound instances (they read the wire args) or bare-`T` formals
-    /// (those keep the host-only `rust_type` synth).
-    ///
-    /// `formal_args` are the per-slot types from the formal generic-class type
-    /// (`GenericPair<GenericPair<A,B>, …>` ⇒ slot 0 formal is `GenericPair<A,B>`).
-    /// Each field is synthed against its slot's formal via the formal-aware
-    /// [`Self::synth_inference_actual`], so a slot whose value is *itself* an
-    /// unbound nested instance is recursively reconstructed (deep G1) rather than
-    /// flattened to host-only `rust_type`.
-    fn reconstruct_unbound_instance_args(
-        &self,
-        class_name: &str,
-        fields: &indexmap::IndexMap<String, BexExternalValue>,
-        formal_args: &[RuntimeTy],
-    ) -> Option<Vec<RuntimeTy>> {
-        let arity = self.class_generic_arity(class_name);
-        if arity == 0 {
-            return None;
-        }
-        let unknown = || RuntimeTy::BuiltinUnknown {
-            attr: baml_type::TyAttr::default(),
+        ptr: HeapPtr,
+        instance: &bex_vm_types::RustInstance,
+    ) -> Result<BexExternalValue, EngineError> {
+        // SAFETY: a live instance's class is a compile-time class object.
+        let Object::Class(class) = (unsafe { instance.class.get() }) else {
+            panic!("RustInstance.class should point to a Class object")
         };
-        let mut args: Vec<RuntimeTy> = (0..arity).map(|_| unknown()).collect();
-        self.with_resolved_class(class_name, |class| {
-            for field in &class.fields {
-                // `TypeArgRefOrWildcard` is a deprecated type-erasure bandaid in
-                // `baml_type`; it's still a live template variant we must match.
-                #[allow(deprecated)]
-                let slot = match &field.field_template {
-                    baml_type::TyTemplate::TypeArgRef(n)
-                    | baml_type::TyTemplate::TypeArgRefOrWildcard(n) => *n as usize,
-                    _ => continue,
+        let ty = to_annotation(&bex_vm_types::RealizedTy::Class(
+            bex_vm_types::TypeHead::new(instance.class, class.type_tag),
+            Box::from(instance.class_type_args.as_slice()),
+        ))?;
+        let not_its_payload = || {
+            EngineError::VmInternalError(bex_vm::errors::VmInternalError::BridgeFailure {
+                message: format!(
+                    "an instance of `{}` holds {:?}, which is not what it crosses as",
+                    class.name(),
+                    instance.payload.kind()
+                ),
+            })
+        };
+        let kind = match class.crossing() {
+            // A media value is a plain instance, never a payload-backed one.
+            ClassCrossing::Media(_) => return Err(not_its_payload()),
+            // A rendered prompt crosses as itself; a host builds a fresh
+            // instance around one it sends.
+            ClassCrossing::Prompt => {
+                let bex_vm_types::RustPayload::Prompt(prompt) = &instance.payload else {
+                    return Err(not_its_payload());
                 };
-                if let Some(value) = fields.get(&field.name) {
-                    if let Some(arg) = args.get_mut(slot) {
-                        // Recurse formal-first: a nested unbound instance under a
-                        // generic-class formal slot is reconstructed in turn; any
-                        // other slot formal (a bare `TypeVar`, a leaf) falls through
-                        // to the value-only synth inside `synth_inference_actual`.
-                        *arg = match formal_args.get(slot) {
-                            Some(slot_formal) => self.synth_inference_actual(slot_formal, value),
-                            None => self.synth_ty_from_value(value).into_runtime_ty(),
-                        };
-                    }
-                }
+                return Ok(BexExternalValue::Adt(BexExternalAdt::PromptAst(
+                    std::sync::Arc::clone(prompt),
+                )));
             }
-        })?;
-        Some(args)
+            // A host's own value crosses as the host's reference to it, which
+            // the host resolves back to its own object.
+            ClassCrossing::HostValue => {
+                let bex_vm_types::RustPayload::HostValue(host) = &instance.payload else {
+                    return Err(not_its_payload());
+                };
+                return Ok(BexExternalValue::HostValue(std::sync::Arc::clone(host)));
+            }
+            // A trace control's reference carries its payload, so a host
+            // configuring a call reads it without the heap.
+            ClassCrossing::Opaque => bex_external_types::TraceControl::of(&instance.payload)
+                .map_or(
+                    bex_external_types::TaggedHeapHandleKind::RuntimeValue,
+                    bex_external_types::TaggedHeapHandleKind::TraceControl,
+                ),
+            ClassCrossing::Stream => bex_external_types::TaggedHeapHandleKind::Stream,
+            ClassCrossing::FunctionSpec => bex_external_types::TaggedHeapHandleKind::FunctionSpec,
+            // The compiler never gives a `rust class` a crossing by
+            // its fields.
+            crossing @ ClassCrossing::Fields => {
+                return Err(EngineError::VmInternalError(
+                    bex_vm::errors::VmInternalError::BridgeFailure {
+                        message: format!(
+                            "`{}` is a `rust class` but crosses as {crossing:?}",
+                            class.name()
+                        ),
+                    },
+                ));
+            }
+        };
+        Ok(self.live_reference(ptr, kind, ty))
     }
 
-    /// Synthesize the *actual* `RuntimeTy` for one inference pair, given the
-    /// declared `formal`. Almost always this is just [`Self::synth_ty_from_value`].
-    /// The one formal-aware exception: an **unbound** generic `Instance` (empty
-    /// wire args) met by a generic-**class** formal. The wire carries no
-    /// type-args, but the formal directs inference into specific slots, so we
-    /// reconstruct the instance's args from its field values (03b G1:
-    /// `second_of<T>(p: GenericPair<int,T>)` recovers `T=string`). A bare-`T`
-    /// formal is not a `Class`, so it falls through to the host-only `rust_type`
-    /// synth (G2/G3), keeping the unbound instance opaque on round-trip.
-    pub(crate) fn synth_inference_actual(
+    /// A rooted reference to the instance at `ptr`, for a class that crosses
+    /// by reference: the engine's proxy `kind` selects the host wrapper, and
+    /// method generic substitution recovers the instance's head and class type
+    /// arguments after resolving the handle.
+    fn live_reference(
         &self,
-        formal: &RuntimeTy,
-        value: &BexExternalValue,
-    ) -> RuntimeTy {
-        if let (
-            RuntimeTy::Class(_, formal_args, _),
-            BexExternalValue::Instance {
-                class_name,
-                type_args,
-                fields,
-            },
-        ) = (formal, value)
-        {
-            if type_args.is_empty() {
-                if let (Some(tn), Some(args)) = (
-                    self.resolve_class_type_name(class_name),
-                    self.reconstruct_unbound_instance_args(class_name, fields, formal_args),
-                ) {
-                    return RuntimeTy::Class(tn, args, baml_type::TyAttr::default());
-                }
-            }
-        }
-        self.synth_ty_from_value(value).into_runtime_ty()
-    }
-
-    /// Convert a `BexExternalValue` result from sys ops back to a VM Value.
-    ///
-    /// Returns `EngineError::TypeMismatch` for malformed external values
-    /// (unknown class/enum names, missing required fields, …) so that bad
-    /// external input — from `--json-args`, language bindings, or buggy
-    /// sys ops — surfaces as a graceful error instead of crashing the
-    /// process.
-    pub(crate) fn convert_external_to_vm_value<T: RootHaver + TlabHolder>(
-        &self,
-        holder: &mut impl HeapPermit<T>,
-        external: BexExternalValue,
-    ) -> Result<Value, EngineError> {
-        // Default: no declared-type context. Inbound `HostValue` arguments
-        // need the declared `RuntimeTy::Function` to materialize an
-        // `Object::HostClosure` — callers that thread the type in should
-        // use `convert_external_to_vm_value_with_ty`.
-        self.convert_external_to_vm_value_with_ty(holder, external, None)
-    }
-
-    /// Like [`Self::convert_external_to_vm_value`], but threads the declared
-    /// parameter `RuntimeTy` for the top-level value so a `BexExternalValue::HostValue`
-    /// can be bound to its function signature as an [`Object::HostClosure`].
-    ///
-    /// `expected_ty` is honoured only at the top level — nested array
-    /// elements / map values / instance fields fall back to the untyped path
-    /// (`None`). Adding type-driven element handling here would require
-    /// re-traversing the declared `RuntimeTy` in lockstep with the value; we don't
-    /// yet support host callables in collection positions, so the
-    /// type-context is dropped on entry into containers and any nested
-    /// `HostValue` is rejected with `EngineError::CannotConvert`.
-    pub(crate) fn convert_external_to_vm_value_with_ty<T: RootHaver + TlabHolder>(
-        &self,
-        holder: &mut impl HeapPermit<T>,
-        external: BexExternalValue,
-        expected_ty: Option<&RuntimeTy>,
-    ) -> Result<Value, EngineError> {
-        // Structural host-only stash (03b §F/§G): when the declared slot resolves
-        // to `RustType` (the generic var bound to `rust_type`) but the value is a
-        // structural `BexExternalValue` (e.g. an unbound generic instance), ride
-        // it through the VM verbatim as an opaque `Object::RustData` instead of
-        // materializing an introspectable object. `try_convert_rust_data` re-emits
-        // it unchanged on the way out, preserving its identity (an unbound
-        // `GenericBox(value=5)` stays != a bound `GenericBox[int]`, G4). `HostValue`
-        // keeps its dedicated arm below (it carries a release-keyed handle).
-        if expected_ty.and_then(peel_to_rust_type).is_some() && is_structural_host_only(&external) {
-            let arc: std::sync::Arc<dyn std::any::Any + Send + Sync> =
-                std::sync::Arc::new(bex_external_types::OpaqueExternalValue(external));
-            return Ok(Value::object(
-                holder.holder_mut().tlab_mut().alloc_rust_data(arc),
-            ));
-        }
-        Ok(match external {
-            BexExternalValue::Handle(handle) => Value::object(
-                self.resolve_handle(holder.proof(), &handle)
-                    .expect("Handle should be valid - object was returned to external code"),
-            ),
-            BexExternalValue::Null => Value::NULL,
-            // The host integer is an `i64`, but the VM integer is `i63` (`Value`
-            // reserves the low bit as a tag). Reject values outside the i63
-            // range here rather than letting `Value::int` wrap them — a
-            // release-build silent truncation, a debug-build panic. This also
-            // gates the `bigint → int` FFI narrowing, whose `i64::try_from` only
-            // bounds to the full i64 range.
-            BexExternalValue::Int(i) => {
-                Value::try_int(i).ok_or_else(|| EngineError::TypeMismatch {
-                    message: format!(
-                        "integer {i} is outside the BAML integer range [{}, {}]",
-                        Value::INT_MIN,
-                        Value::INT_MAX
-                    ),
-                })?
-            }
-            BexExternalValue::Bigint(bi) => {
-                // Defense-in-depth: every upstream decoder (FFI hex,
-                // SAP, Node.js/Python bridges) already caps oversized
-                // bigints, but `Tlab::alloc_bigint` itself is the raw
-                // allocator with no bound check. Guard here so any
-                // future entry point that bypasses an upstream cap
-                // still surfaces a graceful error instead of allocating
-                // hundreds of MB on the VM heap.
-                let bits = bi.bits();
-                if bits > baml_type::MAX_BIGINT_BITS {
-                    return Err(EngineError::TypeMismatch {
-                        message: format!(
-                            "bigint value requires {bits} bits (limit: {})",
-                            baml_type::MAX_BIGINT_BITS
-                        ),
-                    });
-                }
-                Value::object(holder.holder_mut().tlab_mut().alloc_bigint(bi))
-            }
-            BexExternalValue::Float(f) => {
-                Value::object(holder.holder_mut().tlab_mut().alloc(Object::Float(f)))
-            }
-            BexExternalValue::Bool(b) => Value::bool(b),
-            BexExternalValue::String(s) => {
-                Value::object(holder.holder_mut().tlab_mut().alloc_string(s))
-            }
-            BexExternalValue::Array {
-                element_type,
-                items,
-            } => {
-                let values = items
-                    .into_iter()
-                    .map(|v| self.convert_external_to_vm_value(holder, v))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Value::object(
-                    holder
-                        .holder_mut()
-                        .tlab_mut()
-                        .alloc_array(element_type, values),
-                )
-            }
-            BexExternalValue::Map {
-                key_type,
-                value_type,
-                entries,
-            } => {
-                let values = entries
-                    .into_iter()
-                    .map(|(k, v)| {
-                        self.convert_external_to_vm_value(holder, v)
-                            .map(|v| (bex_vm_types::BexStr::from(k.as_str()), v))
-                    })
-                    .collect::<Result<indexmap::IndexMap<bex_vm_types::BexStr, Value>, _>>()?;
-                Value::object(
-                    holder
-                        .holder_mut()
-                        .tlab_mut()
-                        .alloc_map(key_type, value_type, values),
-                )
-            }
-            BexExternalValue::Uint8Array(bytes) => {
-                Value::object(holder.holder_mut().tlab_mut().alloc_uint8array(bytes))
-            }
-            BexExternalValue::RustData(data) => {
-                Value::object(holder.holder_mut().tlab_mut().alloc_rust_data(data))
-            }
-            // Allocate instance by looking up class and converting fields.
-            // The wire-supplied class `type_args` are landed into the VM
-            // `Object::Instance::class_type_args` via `alloc_instance_with_type_args`.
-            BexExternalValue::Instance {
-                class_name,
-                type_args,
-                fields,
-            } => {
-                let class_ptr = self
-                    .resolved_class_names
-                    .get(&class_name)
-                    .or_else(|| resolve_named_object(&self.resolved_class_names, &class_name))
-                    .ok_or_else(|| EngineError::TypeMismatch {
-                        message: format!("Unknown class `{class_name}` in external Instance value"),
-                    })?;
-
-                // SAFETY: class_ptr points to a compile-time Class object
-                let class_fields = match unsafe { class_ptr.get() } {
-                    Object::Class(class) => &class.fields,
-                    _ => {
-                        return Err(EngineError::TypeMismatch {
-                            message: format!(
-                                "Resolved name `{class_name}` does not point to a class"
-                            ),
-                        });
-                    }
-                };
-
-                // Build field values in the order defined by the class.
-                // Each field's declared `RuntimeTy` is passed as the conversion
-                // context so type-polymorphic external values (notably
-                // `BexExternalValue::HostValue`, which can land in either a
-                // function-typed slot as a callable or a `$rust_type` slot
-                // as an opaque handle) can branch on the declared shape.
-                let mut values = Vec::with_capacity(class_fields.len());
-                for class_field in class_fields {
-                    let ext = fields.get(&class_field.name).ok_or_else(|| {
-                        EngineError::TypeMismatch {
-                            message: format!(
-                                "Missing field `{}` in external Instance for class `{class_name}`",
-                                class_field.name
-                            ),
-                        }
-                    })?;
-                    values.push(self.convert_external_to_vm_value_with_ty(
-                        holder,
-                        ext.clone(),
-                        Some(&class_field.field_type),
-                    )?);
-                }
-                Value::object(
-                    holder
-                        .holder_mut()
-                        .tlab_mut()
-                        .alloc_instance_with_type_args(*class_ptr, type_args, values),
-                )
-            }
-            BexExternalValue::Variant {
-                enum_name,
-                variant_name,
-            } => {
-                let enum_ptr = self
-                    .resolved_enum_names
-                    .get(&enum_name)
-                    .or_else(|| resolve_named_object(&self.resolved_enum_names, &enum_name))
-                    .ok_or_else(|| EngineError::TypeMismatch {
-                        message: format!("Unknown enum `{enum_name}` in external Variant value"),
-                    })?;
-                #[allow(unsafe_code)]
-                let bex_vm_types::Object::Enum(enum_obj) = (unsafe { enum_ptr.get() }) else {
-                    return Err(EngineError::TypeMismatch {
-                        message: format!("Resolved name `{enum_name}` does not point to an enum"),
-                    });
-                };
-                let index = enum_obj
-                    .variants
-                    .iter()
-                    .position(|v| v.name == variant_name)
-                    .ok_or_else(|| EngineError::TypeMismatch {
-                        message: format!("Unknown variant `{variant_name}` in enum `{enum_name}`"),
-                    })?;
-                Value::object(
-                    holder
-                        .holder_mut()
-                        .tlab_mut()
-                        .alloc_variant(*enum_ptr, index),
-                )
-            }
-            BexExternalValue::Union { value, .. } => {
-                return self.convert_external_to_vm_value_with_ty(holder, *value, expected_ty);
-            }
-            BexExternalValue::Adt(BexExternalAdt::Collector(c)) => {
-                Value::object(holder.holder_mut().tlab_mut().alloc_collector(c))
-            }
-            BexExternalValue::Adt(BexExternalAdt::Type(ty)) => {
-                Value::object(holder.holder_mut().tlab_mut().alloc_type(ty))
-            }
-            BexExternalValue::Adt(BexExternalAdt::PromptAst(_)) => {
-                return Err(EngineError::CannotConvert {
-                    type_name: "PromptAst".to_string(),
-                });
-            }
-            BexExternalValue::Adt(BexExternalAdt::Media(arc)) => {
-                Value::object(holder.holder_mut().tlab_mut().alloc_rust_data(arc))
-            }
-            BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle { heap_handle, .. }) => {
-                Value::object(self.resolve_handle(holder.proof(), &heap_handle).expect(
-                    "TaggedHeapHandle should be valid - object was returned to external code",
-                ))
-            }
-            BexExternalValue::FunctionRef { global_index } => {
-                // `convert_external_to_vm_value` runs while `holder`'s
-                // active heap permit is held, so we route through the
-                // permit-proof-gated `SharedGlobals` API. The slice's
-                // lifetime is tied to the proof, which is bounded by
-                // `holder.proof()`'s borrow of `holder` — both end at the
-                // close of this function call.
-                let proof = holder.proof();
-                let len = self.globals.len(proof);
-                let slice = self.globals.as_slice(proof);
-                if global_index >= len {
-                    return Err(EngineError::TypeMismatch {
-                        message: format!(
-                            "FunctionRef global_index {global_index} out of \
-                             bounds (globals len {len})"
-                        ),
-                    });
-                }
-                slice[global_index]
-            }
-            BexExternalValue::HostValue(arc) => {
-                // A `HostValue` lands in one of two declared shapes:
-                //
-                // - `RuntimeTy::RustType` (opaque `$rust_type` field, e.g. the
-                //   `_handle` slot on `baml.errors.HostCallable`): wrap the
-                //   arc in `Object::RustData` so the BAML→host decoder can
-                //   later downcast it back to a `HostValueArc`. No
-                //   function signature involved.
-                // - `RuntimeTy::Function` (host callable passed as a function
-                //   argument): build a `HostClosure` bound to the declared
-                //   signature so the call site can invoke it.
-                let ty = expected_ty.ok_or_else(|| EngineError::CannotConvert {
-                    type_name: "host_value (no declared type in context)".to_string(),
-                })?;
-                if matches!(peel_to_rust_type(ty), Some(())) {
-                    let dyn_arc: std::sync::Arc<dyn std::any::Any + Send + Sync> = arc;
-                    return Ok(Value::object(
-                        holder.holder_mut().tlab_mut().alloc_rust_data(dyn_arc),
-                    ));
-                }
-                // Peel through Optional / Union to land on the function type.
-                let function_ty =
-                    peel_function_ty(ty).ok_or_else(|| EngineError::TypeMismatch {
-                        message: format!(
-                            "host callable cannot be passed where the declared type \
-                             is `{ty}`; expected a function type or `$rust_type`",
-                        ),
-                    })?;
-                let (params, ret, throws) = match function_ty {
-                    RuntimeTy::Function {
-                        params,
-                        ret,
-                        throws,
-                        ..
-                    } => (params, ret.as_ref().clone(), throws.as_ref().clone()),
-                    other => {
-                        return Err(EngineError::TypeMismatch {
-                            message: format!(
-                                "host callable cannot be passed where the declared type \
-                                 is `{other}`; expected a function type",
-                            ),
-                        });
-                    }
-                };
-                // The host's returned value is validated against `ret` when the
-                // call completes. A generic return type erases to
-                // `BuiltinUnknown` at runtime, which the return validator treats
-                // as "accept anything" — letting the host inject a value of any
-                // type into a position BAML treats as the instantiated type
-                // variable. Reject such a callable at bind time rather than
-                // admit an unvalidatable return. (This also rejects a genuine
-                // bare `-> void` host callable; such a callable must declare a
-                // concrete return type.)
-                if ret_ty_has_unvalidatable_position(&ret) {
-                    return Err(EngineError::TypeMismatch {
-                        message: format!(
-                            "host callable cannot be bound: its return type `{ret}` is generic \
-                             or void, so the host's returned value cannot be validated; host \
-                             callables require a concrete return type",
-                        ),
-                    });
-                }
-                // `throws` is the callable's declared error contract `E`
-                // (`call_host_value<T, E>`). When the parameter pins no
-                // concrete error type the throws lowers to a bottom/unit
-                // shape: an omitted `throws` becomes `Never` (the function-type
-                // lowering's default) and a bare `-> void` throws becomes
-                // `Void`. Neither names an error the host is obligated to
-                // honor — and the host is foreign code that may surface a
-                // native exception regardless (materialized as
-                // `baml.errors.HostCallable`). Normalize both to
-                // `BuiltinUnknown` so such a throw is accepted opaquely and an
-                // in-BAML `catch` can match it, rather than being rejected as a
-                // `HostContractViolation`. Concrete throws (e.g.
-                // `throws ParseError`) pass through unchanged and stay enforced.
-                let normalized_throws = match throws {
-                    RuntimeTy::Void { attr } | RuntimeTy::Never { attr } => {
-                        RuntimeTy::BuiltinUnknown { attr }
-                    }
-                    other => other,
-                };
-                let host_closure = bex_vm_types::HostClosure {
-                    handle: arc,
-                    ret_ty: Box::new(ret),
-                    throws_ty: Box::new(normalized_throws),
-                    arity: params.len(),
-                    // Capture the declared params (names + optionality) so the VM
-                    // can split the call args into positional + supplied-optional
-                    // (by name) on dispatch, for the per-bridge argument reshape.
-                    params: Box::new(params.clone()),
-                };
-                Value::object(
-                    holder
-                        .holder_mut()
-                        .tlab_mut()
-                        .alloc(bex_vm_types::Object::HostClosure(host_closure)),
-                )
-            }
+        ptr: HeapPtr,
+        kind: bex_external_types::TaggedHeapHandleKind,
+        ty: bex_external_types::AnnotationTy,
+    ) -> BexExternalValue {
+        BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle {
+            kind,
+            ty,
+            heap_handle: self.heap.create_handle(ptr),
         })
+    }
+
+    /// An instance's fields, each at its type under the instance's type
+    /// arguments.
+    fn instance_fields(
+        &self,
+        instance: InstanceRef,
+        class: &bex_vm_types::Class,
+        vm: &BexVm,
+        permit: PermitProof<'_>,
+        path: &mut Vec<*mut Object>,
+    ) -> Result<indexmap::IndexMap<String, BexExternalValue>, EngineError> {
+        class
+            .instance_fields()
+            .iter()
+            .zip(instance.fields())
+            .map(|(field, value)| {
+                let value = match value {
+                    Field::Value(value) => value,
+                    Field::Float(float) => {
+                        return Ok((field.name.clone(), BexExternalValue::Float(float)));
+                    }
+                    Field::Int(int) => {
+                        return Ok((field.name.clone(), BexExternalValue::Int(int)));
+                    }
+                };
+                // An instance is fully bound, so its field types are realized.
+                let field_type = field
+                    .field_template
+                    .substitute(instance.type_args(), vm)
+                    .map_err(|error| {
+                        EngineError::VmInternalError(
+                            bex_vm::errors::VmInternalError::TypeSubstitution {
+                                message: format!(
+                                    "field `{}` of an instance is not realized: {error}",
+                                    field.name
+                                ),
+                            },
+                        )
+                    })?;
+                Ok((
+                    field.name.clone(),
+                    self.convert_vm_value_on_path(value, &field_type, vm, permit, path)?,
+                ))
+            })
+            .collect()
     }
 }
 
@@ -934,22 +883,128 @@ impl BexEngine {
 // SysOp Argument Conversion
 // ============================================================================
 
-/// If `ptr` references an `Object::Float`, return its `BexExternalValue::Float`
-/// projection so callers can surface a primitive instead of an opaque handle.
+/// If `ptr` references a boxed `Object::Float` (NaN, ±inf, extreme
+/// magnitudes) or `Object::Int` (outside the inline range), return its
+/// primitive `BexExternalValue` projection so callers can surface a primitive
+/// instead of an opaque handle.
 ///
 /// # Safety
 ///
 /// Caller must hold a GC permit (the `HeapPtr` deref invariant). Mirrors the
 /// surrounding accessors that take `PermitProof` and dereference `HeapPtr`.
-unsafe fn unbox_float_object(ptr: HeapPtr) -> Option<BexExternalValue> {
-    if let Object::Float(f) = unsafe { ptr.get() } {
-        Some(BexExternalValue::Float(*f))
-    } else {
-        None
+unsafe fn unbox_numeric_object(ptr: HeapPtr) -> Option<BexExternalValue> {
+    match unsafe { ptr.get() } {
+        Object::Float(f) => Some(BexExternalValue::Float(*f)),
+        Object::Int(i) => Some(BexExternalValue::Int(*i)),
+        _ => None,
     }
 }
 
 impl BexEngine {
+    /// Convert the VM's `[required_args, optional_args]` host-call pack using
+    /// the callable's declared parameter types. Ordinary sys-op conversion is
+    /// intentionally type-erased, but host callbacks need the declared type to
+    /// preserve closed-union selected-arm metadata on the outbound wire.
+    pub(crate) fn convert_host_call_args_pack(
+        &self,
+        pack: Value,
+        params: &[bex_vm_types::RealizedFunctionParamTy],
+        vm: &BexVm,
+        permit: PermitProof<'_>,
+    ) -> Result<BexExternalValue, EngineError> {
+        let malformed = |message: String| {
+            EngineError::VmInternalError(bex_vm::errors::VmInternalError::BridgeFailure { message })
+        };
+        let pack_ptr = pack
+            .as_object_ptr()
+            .ok_or_else(|| malformed("host-call argument pack is not a heap object".to_string()))?;
+        // SAFETY: `permit` witnesses that the VM heap cannot move while these
+        // pointers are inspected. Container snapshots release their locks
+        // before recursive conversion.
+        let Object::Array(pack_array) = (unsafe { pack_ptr.get() }) else {
+            return Err(malformed(
+                "host-call argument pack is not an array".to_string(),
+            ));
+        };
+        let pack_items = pack_array.to_vec();
+        if pack_items.len() != 2 {
+            return Err(malformed(format!(
+                "host-call argument pack has {} items, expected 2",
+                pack_items.len()
+            )));
+        }
+
+        let positional_ptr = pack_items[0].as_object_ptr().ok_or_else(|| {
+            malformed("host-call positional arguments are not a heap object".to_string())
+        })?;
+        // SAFETY: covered by the active heap permit above.
+        let Object::Array(positional_array) = (unsafe { positional_ptr.get() }) else {
+            return Err(malformed(
+                "host-call positional arguments are not an array".to_string(),
+            ));
+        };
+        let positional_values = positional_array.to_vec();
+        let optional_ptr = pack_items[1].as_object_ptr().ok_or_else(|| {
+            malformed("host-call optional arguments are not a heap object".to_string())
+        })?;
+        // SAFETY: covered by the active heap permit above.
+        let Object::Map(optional_map) = (unsafe { optional_ptr.get() }) else {
+            return Err(malformed(
+                "host-call optional arguments are not a map".to_string(),
+            ));
+        };
+        let optional_values = optional_map
+            .snapshot_entries()
+            .into_iter()
+            .map(
+                |(key, value)| match key.as_object_ptr().map(|ptr| unsafe { ptr.get() }) {
+                    Some(Object::String(key)) => Ok((key.clone(), value)),
+                    _ => Err(malformed(
+                        "host-call optional argument names must be strings".to_owned(),
+                    )),
+                },
+            )
+            .collect::<Result<indexmap::IndexMap<_, _>, _>>()?;
+        let (required_types, optional_types) = host_call_parameter_types(
+            params,
+            positional_values.len(),
+            optional_values
+                .keys()
+                .map(bex_external_types::BexStr::as_str),
+        )
+        .map_err(malformed)?;
+        let positional = positional_values
+            .into_iter()
+            .zip(required_types)
+            .map(|(value, ty)| self.convert_vm_value_to_external_with_type(value, &ty, vm, permit))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut optional = indexmap::IndexMap::with_capacity(optional_values.len());
+        for (name, value) in optional_values {
+            let name = name.to_string();
+            let ty = &optional_types[&name];
+            optional.insert(
+                name,
+                self.convert_vm_value_to_external_with_type(value, ty, vm, permit)?,
+            );
+        }
+
+        Ok(BexExternalValue::Array {
+            element_type: WireTy::unknown(),
+            items: vec![
+                BexExternalValue::Array {
+                    element_type: WireTy::unknown(),
+                    items: positional,
+                },
+                BexExternalValue::Map {
+                    key_type: WireTy::String,
+                    value_type: WireTy::unknown(),
+                    entries: optional,
+                },
+            ],
+        })
+    }
+
     pub(crate) fn vm_arg_to_bex_value(&self, value: Value) -> BexExternalValue {
         match value.kind() {
             ValueKind::OmittedArg => {
@@ -958,9 +1013,10 @@ impl BexEngine {
             ValueKind::Null => BexExternalValue::Null,
             ValueKind::Int(i) => BexExternalValue::Int(i),
             ValueKind::Bool(b) => BexExternalValue::Bool(b),
+            ValueKind::Float(f) => BexExternalValue::Float(f),
             ValueKind::Object(ptr) => {
                 // SAFETY: caller holds the engine permit (heap is borrowed).
-                if let Some(v) = unsafe { unbox_float_object(ptr) } {
+                if let Some(v) = unsafe { unbox_numeric_object(ptr) } {
                     return v;
                 }
                 let handle = self.heap.create_handle(ptr);
@@ -979,42 +1035,45 @@ impl BexEngine {
         permit: PermitProof<'_>,
         value: Value,
     ) -> BexExternalValue {
-        match value.kind() {
-            ValueKind::OmittedArg => {
-                panic!("Cannot convert omitted argument sentinel to BexExternalValue")
-            }
-            ValueKind::Null => BexExternalValue::Null,
-            ValueKind::Int(i) => BexExternalValue::Int(i),
-            ValueKind::Bool(b) => BexExternalValue::Bool(b),
-            ValueKind::Object(ptr) => {
-                // SAFETY: `permit` witnesses GC liveness for the deref.
-                if let Some(v) = unsafe { unbox_float_object(ptr) } {
-                    return v;
-                }
-                BexValue::HeapPtr(&ptr)
-                    .as_owned_for_trace(&self.heap, permit)
-                    .unwrap_or_else(|e| {
-                        // Remaining errors here (InvalidHandle, TypeMismatch,
-                        // FieldNotFound) indicate engine-level invariant
-                        // violations — they shouldn't happen in normal operation.
-                        // Surface via structured tracing rather than stderr so
-                        // they're visible in logs without polluting CLI output,
-                        // and embed the error in the trace payload so it shows
-                        // up wherever traces are consumed.
-                        tracing::error!(error = %e, "trace payload deep-copy failed");
-                        BexExternalValue::String(format!("<trace-error: {e}>").into())
-                    })
-            }
-        }
+        owned_external_value(&self.heap, permit, value)
     }
+}
 
-    /// Convert VM values to `BexExternalValues` for sys ops.
-    ///
-    /// This is simpler than `vm_value_to_external` because sys ops only receive
-    /// primitives, strings, arrays, maps, and resources - not instances/variants.
-    #[allow(unused)]
-    pub(crate) fn vm_args_to_external(vm: &BexVm, args: &[Value]) -> Vec<BexExternalValue> {
-        args.iter().map(|v| vm_arg_to_external(vm, *v)).collect()
+/// [`BexEngine::vm_value_to_owned`] for a caller that holds the heap but not
+/// an engine — the `$init` run inside engine construction, which reports a
+/// failing initializer's thrown value before any engine exists.
+pub(crate) fn owned_external_value(
+    heap: &std::sync::Arc<::bex_heap::BexHeap>,
+    permit: PermitProof<'_>,
+    value: Value,
+) -> BexExternalValue {
+    match value.kind() {
+        ValueKind::OmittedArg => {
+            panic!("Cannot convert omitted argument sentinel to BexExternalValue")
+        }
+        ValueKind::Null => BexExternalValue::Null,
+        ValueKind::Int(i) => BexExternalValue::Int(i),
+        ValueKind::Bool(b) => BexExternalValue::Bool(b),
+        ValueKind::Float(f) => BexExternalValue::Float(f),
+        ValueKind::Object(ptr) => {
+            // SAFETY: `permit` witnesses GC liveness for the deref.
+            if let Some(v) = unsafe { unbox_numeric_object(ptr) } {
+                return v;
+            }
+            BexValue::HeapPtr(&ptr)
+                .as_owned_for_trace(heap, permit)
+                .unwrap_or_else(|e| {
+                    // Remaining errors here (InvalidHandle, TypeMismatch,
+                    // FieldNotFound) indicate engine-level invariant
+                    // violations — they shouldn't happen in normal operation.
+                    // Surface via structured tracing rather than stderr so
+                    // they're visible in logs without polluting CLI output,
+                    // and embed the error in the trace payload so it shows
+                    // up wherever traces are consumed.
+                    tracing::error!(error = %e, "trace payload deep-copy failed");
+                    BexExternalValue::String(format!("<trace-error: {e}>").into())
+                })
+        }
     }
 }
 
@@ -1025,7 +1084,7 @@ impl BexEngine {
 /// Wrap a value in Union metadata if the declared type is a union.
 pub(crate) fn maybe_wrap_union(
     value: BexExternalValue,
-    declared_type: &RuntimeTy,
+    declared_type: &WireTy,
 ) -> Result<BexExternalValue, EngineError> {
     match declared_type {
         // A nullable union (`T?` == `T | null`) is optionality, not a tagged
@@ -1033,24 +1092,17 @@ pub(crate) fn maybe_wrap_union(
         // unwrapped to its bare value (recursing in case that member is itself a
         // real union). This preserves the pre-desugaring behavior where optional
         // values carried no union metadata.
-        RuntimeTy::Union(members, attr) if members.iter().any(RuntimeTy::is_null) => {
+        WireTy::Union(members) if members.iter().any(WireTy::is_null) => {
             if matches!(value, BexExternalValue::Null) {
                 return Ok(BexExternalValue::Null);
             }
-            let non_null: Vec<RuntimeTy> =
-                members.iter().filter(|m| !m.is_null()).cloned().collect();
+            let non_null: Vec<WireTy> = members.iter().filter(|m| !m.is_null()).cloned().collect();
             match non_null.len() {
                 0 => Ok(value),
                 1 => maybe_wrap_union(value, &non_null[0]),
                 _ => {
-                    // Keep `null` in the recorded union type so the value stays
-                    // marked optional (preserving the nullable FFI wire shape);
-                    // select the matching non-null arm.
                     let selected = find_matching_member(&value, &non_null)?;
-                    let metadata = UnionMetadata::new(
-                        RuntimeTy::Union(members.clone(), attr.clone()),
-                        selected,
-                    );
+                    let metadata = UnionMetadata::new(WireTy::Union(members.clone()), selected);
                     Ok(BexExternalValue::Union {
                         value: Box::new(value),
                         metadata,
@@ -1058,7 +1110,7 @@ pub(crate) fn maybe_wrap_union(
                 }
             }
         }
-        RuntimeTy::Union(members, _) => {
+        WireTy::Union(members) => {
             let selected = find_matching_member(&value, members)?;
             let metadata = UnionMetadata::new(declared_type.clone(), selected);
             Ok(BexExternalValue::Union {
@@ -1070,178 +1122,182 @@ pub(crate) fn maybe_wrap_union(
     }
 }
 
+fn wrap_selected_union_member(
+    value: BexExternalValue,
+    declared_type: &WireTy,
+    selected: &WireTy,
+) -> Result<BexExternalValue, EngineError> {
+    let WireTy::Union(members) = declared_type else {
+        return Ok(value);
+    };
+    if members.iter().any(WireTy::is_null) {
+        if matches!(value, BexExternalValue::Null) {
+            return Ok(value);
+        }
+        let non_null: Vec<&WireTy> = members.iter().filter(|member| !member.is_null()).collect();
+        if let [non_null] = non_null.as_slice() {
+            // Optionality itself is untagged, but its sole non-null member may
+            // still be a real (possibly nested/aliased) union. Preserve that
+            // member's selected-arm envelope just like `maybe_wrap_union`.
+            return maybe_wrap_union(value, non_null);
+        }
+    }
+
+    Ok(BexExternalValue::Union {
+        value: Box::new(value),
+        metadata: UnionMetadata::new(declared_type.clone(), selected.clone()),
+    })
+}
+
 /// Recover `TypeVar(name) -> concrete` bindings by walking a declared type and
-/// the matching concrete type in parallel.
-///
-/// Used to recover a generic method's class type arguments from the *actual*
-/// `self` value at a host call: the declared `self` type still mentions the
-/// class's type variables (e.g. `Stream<TStream, TFinal>`), while the inbound
-/// receiver carries them concretely (e.g. `Stream<null | string, string>`).
-/// Zipping the two yields `{TStream -> null | string, TFinal -> string}`, which
-/// [`substitute_type_vars`] then applies to the method's declared return type so
-/// the host-return conversion sees concrete arms instead of bare type variables.
-pub(crate) fn collect_type_var_bindings(
-    declared: &RuntimeTy,
-    concrete: &RuntimeTy,
-    out: &mut indexmap::IndexMap<String, RuntimeTy>,
+/// a live value's type in parallel; the first binding of a variable wins.
+/// Used for a generic receiver called by name: the declared `self` mentions
+/// the class's type variables, and the rooted instance carries them
+/// concretely (`Stream<string>`), so its own type, never descriptive handle
+/// metadata, binds them.
+pub(crate) fn collect_live_type_var_bindings<DeclaredHead: Clone, ConcreteHead: Clone>(
+    declared: &baml_type::RuntimeTy<DeclaredHead>,
+    concrete: &baml_type::RuntimeTy<ConcreteHead>,
+    out: &mut indexmap::IndexMap<String, baml_type::RuntimeTy<ConcreteHead>>,
 ) {
+    use baml_type::RuntimeTy;
+    let mut zip = |declared: &[RuntimeTy<DeclaredHead>], concrete: &[RuntimeTy<ConcreteHead>]| {
+        if declared.len() == concrete.len() {
+            for (declared, concrete) in declared.iter().zip(concrete) {
+                collect_live_type_var_bindings(declared, concrete, out);
+            }
+        }
+    };
+    // The declared side decides where a variable can sit; a concrete side of
+    // another shape binds nothing there. First binding wins.
     match (declared, concrete) {
-        // A type-var position binds to whatever concrete type sits opposite it.
-        // First binding wins (a type var should be consistent across positions).
-        (RuntimeTy::TypeVar(name, _), _) => {
+        (RuntimeTy::TypeVar(name), _) => {
             out.entry(name.to_string())
                 .or_insert_with(|| concrete.clone());
         }
-        (RuntimeTy::Class(_, da, _), RuntimeTy::Class(_, ca, _)) => {
-            for (d, c) in da.iter().zip(ca.iter()) {
-                collect_type_var_bindings(d, c, out);
+        (RuntimeTy::Class(_, declared_args), RuntimeTy::Class(_, concrete_args)) => {
+            zip(declared_args, concrete_args);
+        }
+        (
+            RuntimeTy::Interface(_, declared_args, declared_assoc),
+            RuntimeTy::Interface(_, concrete_args, concrete_assoc),
+        ) => {
+            zip(declared_args, concrete_args);
+            for (name, declared) in declared_assoc {
+                if let Some((_, concrete)) = concrete_assoc.iter().find(|(other, _)| other == name)
+                {
+                    collect_live_type_var_bindings(declared, concrete, out);
+                }
             }
         }
-        (RuntimeTy::List(d, _), RuntimeTy::List(c, _)) => collect_type_var_bindings(d, c, out),
+        (RuntimeTy::List(declared), RuntimeTy::List(concrete)) => {
+            collect_live_type_var_bindings(declared, concrete, out);
+        }
+        (RuntimeTy::Tuple(declared), RuntimeTy::Tuple(concrete))
+            if declared.len() == concrete.len() =>
+        {
+            for (declared, concrete) in declared.iter().zip(concrete.iter()) {
+                collect_live_type_var_bindings(declared, concrete, out);
+            }
+        }
         (
             RuntimeTy::Map {
-                key: dk, value: dv, ..
+                key: declared_key,
+                value: declared_value,
             },
             RuntimeTy::Map {
-                key: ck, value: cv, ..
+                key: concrete_key,
+                value: concrete_value,
             },
         ) => {
-            collect_type_var_bindings(dk, ck, out);
-            collect_type_var_bindings(dv, cv, out);
+            collect_live_type_var_bindings(declared_key, concrete_key, out);
+            collect_live_type_var_bindings(declared_value, concrete_value, out);
         }
-        (RuntimeTy::Union(dm, _), RuntimeTy::Union(cm, _)) => {
-            for (d, c) in dm.iter().zip(cm.iter()) {
-                collect_type_var_bindings(d, c, out);
+        (RuntimeTy::Union(declared), RuntimeTy::Union(concrete)) => zip(declared, concrete),
+        (
+            RuntimeTy::Future(declared_value, declared_error),
+            RuntimeTy::Future(concrete_value, concrete_error),
+        ) => {
+            collect_live_type_var_bindings(declared_value, concrete_value, out);
+            collect_live_type_var_bindings(declared_error, concrete_error, out);
+        }
+        (
+            RuntimeTy::Function {
+                params: declared_params,
+                ret: declared_ret,
+                throws: declared_throws,
+            },
+            RuntimeTy::Function {
+                params: concrete_params,
+                ret: concrete_ret,
+                throws: concrete_throws,
+            },
+        ) => {
+            if declared_params.len() == concrete_params.len() {
+                for (declared, concrete) in declared_params.iter().zip(concrete_params) {
+                    collect_live_type_var_bindings(&declared.ty, &concrete.ty, out);
+                }
             }
+            collect_live_type_var_bindings(declared_ret, concrete_ret, out);
+            collect_live_type_var_bindings(declared_throws, concrete_throws, out);
         }
-        (RuntimeTy::Future(dv, de, _), RuntimeTy::Future(cv, ce, _)) => {
-            collect_type_var_bindings(dv, cv, out);
-            collect_type_var_bindings(de, ce, out);
-        }
-        _ => {}
+        (
+            RuntimeTy::Class(..)
+            | RuntimeTy::Interface(..)
+            | RuntimeTy::List(_)
+            | RuntimeTy::Tuple(_)
+            | RuntimeTy::Map { .. }
+            | RuntimeTy::Union(_)
+            | RuntimeTy::Future(..)
+            | RuntimeTy::Function { .. },
+            _,
+        ) => {}
+        // A leaf, or a position whose type the call binds elsewhere, holds no
+        // variable to bind from here.
+        (
+            RuntimeTy::Int
+            | RuntimeTy::Bigint
+            | RuntimeTy::Float
+            | RuntimeTy::String
+            | RuntimeTy::Bool
+            | RuntimeTy::Null
+            | RuntimeTy::Uint8Array
+            | RuntimeTy::Literal(..)
+            | RuntimeTy::Enum(_)
+            | RuntimeTy::EnumVariant(..)
+            | RuntimeTy::Type
+            | RuntimeTy::Resource
+            | RuntimeTy::PromptAst
+            | RuntimeTy::Unknown
+            | RuntimeTy::Never,
+            _,
+        ) => {}
+        // A recursive alias is named, not unfolded, in a declared signature,
+        // and a projection is reduced once its base is bound: neither binds a
+        // variable by position.
+        (RuntimeTy::TypeAlias(_) | RuntimeTy::AssociatedTypeProjection { .. }, _) => {}
     }
 }
 
-/// Replace `TypeVar` leaves named in `bindings` with their concrete types,
-/// recursing through container/aggregate positions. Type variables absent from
-/// `bindings` (e.g. a method's own, unbound type params) are left as-is.
-///
-/// This is the fix for the host-driven streaming `TStream`-typevar bug: a
-/// generic method's declared return type (e.g. `Stream.next`'s
-/// `TStream | StreamFinished`) reaches the FFI return conversion with `TStream`
-/// unsubstituted, so a concrete partial value matched no union member and the
-/// conversion panicked. Substituting from the receiver's bound type args (see
-/// [`collect_type_var_bindings`]) makes the concrete arm present.
-pub(crate) fn substitute_type_vars(
-    ty: &RuntimeTy,
-    bindings: &indexmap::IndexMap<String, RuntimeTy>,
-) -> RuntimeTy {
-    if bindings.is_empty() {
-        return ty.clone();
+/// The name of the first `TypeVar` reachable in `ty`, or `None` if the type
+/// mentions none.
+pub(crate) fn first_unbound_type_var<N: Clone>(ty: &baml_type::RuntimeTy<N>) -> Option<String> {
+    if let baml_type::RuntimeTy::TypeVar(name) = ty {
+        return Some(name.to_string());
     }
-    match ty {
-        RuntimeTy::TypeVar(name, _) => bindings
-            .get(name.as_str())
-            .cloned()
-            .unwrap_or_else(|| ty.clone()),
-        RuntimeTy::Class(tn, args, attr) => RuntimeTy::Class(
-            tn.clone(),
-            args.iter()
-                .map(|a| substitute_type_vars(a, bindings))
-                .collect(),
-            attr.clone(),
-        ),
-        RuntimeTy::List(inner, attr) => RuntimeTy::List(
-            Box::new(substitute_type_vars(inner, bindings)),
-            attr.clone(),
-        ),
-        RuntimeTy::Map { key, value, attr } => RuntimeTy::Map {
-            key: Box::new(substitute_type_vars(key, bindings)),
-            value: Box::new(substitute_type_vars(value, bindings)),
-            attr: attr.clone(),
-        },
-        RuntimeTy::Union(members, attr) => RuntimeTy::Union(
-            members
-                .iter()
-                .map(|m| substitute_type_vars(m, bindings))
-                .collect(),
-            attr.clone(),
-        ),
-        RuntimeTy::Future(value, error, attr) => RuntimeTy::Future(
-            Box::new(substitute_type_vars(value, bindings)),
-            Box::new(substitute_type_vars(error, bindings)),
-            attr.clone(),
-        ),
-        RuntimeTy::WatchAccessor(inner, attr) => RuntimeTy::WatchAccessor(
-            Box::new(substitute_type_vars(inner, bindings)),
-            attr.clone(),
-        ),
-        // A function-typed parameter (`f: (T) -> R`) carries call type-vars in its
-        // params/return/throws. Substitute them so an explicitly-bound closure
-        // param materializes against concrete types (J13: `apply[int,int]` binds
-        // `f` as `(int) -> int`, not the unvalidatable `(T) -> R`).
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-            attr,
-        } => RuntimeTy::Function {
-            params: params
-                .iter()
-                .map(|p| baml_type::RuntimeFunctionParamTy {
-                    name: p.name.clone(),
-                    ty: substitute_type_vars(&p.ty, bindings),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(substitute_type_vars(ret, bindings)),
-            throws: Box::new(substitute_type_vars(throws, bindings)),
-            attr: attr.clone(),
-        },
-        // Other positions (leaves, opaque handles, Interface/projection) don't
-        // carry call type-vars in these paths, so they pass through unchanged.
-        _ => ty.clone(),
-    }
-}
-
-/// Return the name of the first unbound `TypeVar` reachable in `ty` (walking the
-/// same aggregate positions [`substitute_type_vars`] does), or `None` if the
-/// type is fully concrete. After substituting a generic callee's bindings, any
-/// `TypeVar` that remains is unbound — the host failed to supply it. The
-/// engine rejects such calls (the wire must be fully bound).
-pub(crate) fn first_unbound_type_var(ty: &RuntimeTy) -> Option<String> {
-    match ty {
-        RuntimeTy::TypeVar(name, _) => Some(name.to_string()),
-        RuntimeTy::Class(_, args, _) => args.iter().find_map(first_unbound_type_var),
-        RuntimeTy::List(inner, _) | RuntimeTy::WatchAccessor(inner, _) => {
-            first_unbound_type_var(inner)
+    let mut found = None;
+    ty.visit_children(&mut |child| {
+        if found.is_none() {
+            found = first_unbound_type_var(child);
         }
-        RuntimeTy::Map { key, value, .. } => {
-            first_unbound_type_var(key).or_else(|| first_unbound_type_var(value))
-        }
-        RuntimeTy::Union(members, _) => members.iter().find_map(first_unbound_type_var),
-        RuntimeTy::Future(value, error, _) => {
-            first_unbound_type_var(value).or_else(|| first_unbound_type_var(error))
-        }
-        _ => None,
-    }
+    });
+    found
 }
 
 /// Whether `ty` mentions any `TypeVar` (i.e. the callee is generic at this
 /// position). Thin wrapper over [`first_unbound_type_var`].
-pub(crate) fn contains_type_var(ty: &RuntimeTy) -> bool {
+pub(crate) fn contains_type_var<N: Clone>(ty: &baml_type::RuntimeTy<N>) -> bool {
     first_unbound_type_var(ty).is_some()
-}
-
-/// The concrete `RuntimeTy` carried by a typed heap-handle argument (e.g. a
-/// `Stream` receiver passed as `self`), if any. The handle's `ty` is canonically
-/// `Class { name, args }` with the instance's bound type args — the concrete
-/// side that [`collect_type_var_bindings`] zips against the declared `self` type.
-pub(crate) fn tagged_handle_runtime_ty(value: &BexExternalValue) -> Option<&RuntimeTy> {
-    match value {
-        BexExternalValue::Adt(BexExternalAdt::TaggedHeapHandle { ty, .. }) => Some(ty),
-        _ => None,
-    }
 }
 
 // ===========================================================================
@@ -1260,10 +1316,18 @@ pub(crate) fn tagged_handle_runtime_ty(value: &BexExternalValue) -> Option<&Runt
 /// Combine two types into a normalized union — the `RuntimeTy` seam over the
 /// shared [`baml_type_runtime::union_ty`]. Used when the same `TypeVar` is
 /// inferred from several arguments (`choose(5, "a")` → `T = int | string`) or a
-/// host-only sibling (`choose(5, host_obj)` → `int | rust_type`).
-pub(crate) fn union_runtime_ty(a: &RuntimeTy, b: &RuntimeTy) -> RuntimeTy {
-    RuntimeTy::try_from(baml_type_runtime::union_ty(&Ty::from(a), &Ty::from(b)))
-        .expect("union of runtime types is a runtime type")
+/// host-only sibling (`choose(5, host_obj)` → `int | baml.host.Value`, the
+/// type an opaque host value has).
+#[cfg(test)]
+pub(crate) fn union_runtime_ty(
+    a: &baml_type::RuntimeTy,
+    b: &baml_type::RuntimeTy,
+) -> baml_type::RuntimeTy {
+    baml_type::RuntimeTy::try_from(baml_type_runtime::union_ty(
+        &baml_type::Ty::from(a),
+        &baml_type::Ty::from(b),
+    ))
+    .expect("union of runtime types is a runtime type")
 }
 
 /// Recover `TypeVar(name) -> concrete` bindings from a `(formal, actual)` pair,
@@ -1272,24 +1336,36 @@ pub(crate) fn union_runtime_ty(a: &RuntimeTy, b: &RuntimeTy) -> RuntimeTy {
 /// — the runtime variant of the TIR unifier, which binds a `Class` arm only when
 /// the formal and actual name the same class.
 ///
-/// Contrast [`collect_type_var_bindings`], the *first-wins* self-receiver path,
-/// which is intentionally a separate, simpler walk.
+/// Contrast [`collect_live_type_var_bindings`], the *first-wins* self-receiver
+/// path, which is intentionally a separate, simpler walk.
 ///
 /// Superseded at the call seam by [`infer_bindings_runtime_checked`] (which
 /// solves all arguments together with variance tracking); retained as a
 /// best-effort per-pair primitive exercised by the unit tests below.
 #[cfg(test)]
+#[expect(
+    deprecated,
+    reason = "fact-free by necessity: a per-pair primitive with no VM to supply facts"
+)]
 pub(crate) fn infer_bindings_runtime(
-    formal: &RuntimeTy,
-    actual: &RuntimeTy,
-    out: &mut indexmap::IndexMap<String, RuntimeTy>,
+    formal: &baml_type::RuntimeTy,
+    actual: &baml_type::RuntimeTy,
+    out: &mut indexmap::IndexMap<String, baml_type::RuntimeTy>,
 ) {
-    let mut bindings: rustc_hash::FxHashMap<baml_type::Name, Ty> = rustc_hash::FxHashMap::default();
-    baml_type_runtime::infer_value_bindings(&Ty::from(formal), &Ty::from(actual), &mut bindings);
+    let mut bindings: rustc_hash::FxHashMap<
+        baml_type::ParamTy,
+        baml_type::Ty<baml_type::TypeName>,
+    > = rustc_hash::FxHashMap::default();
+    baml_type_runtime::infer_value_bindings(
+        &baml_type::Ty::from(formal),
+        &baml_type::Ty::from(actual),
+        &mut bindings,
+        &baml_type::normalize::NoFacts,
+    );
     for (name, ty) in bindings {
         // A binding is always a subterm/union of a runtime-derived actual, so the
         // narrow cannot fail; skip defensively rather than panic if it ever does.
-        let Ok(rt) = RuntimeTy::try_from(ty) else {
+        let Ok(rt) = baml_type::RuntimeTy::try_from(ty) else {
             continue;
         };
         out.entry(name.to_string())
@@ -1310,358 +1386,161 @@ pub(crate) fn infer_bindings_runtime(
 ///
 /// Contrast [`infer_bindings_runtime`], the per-argument best-effort merge kept
 /// for the self-receiver and callable-summary paths.
-pub(crate) fn infer_bindings_runtime_checked(
-    pairs: &[(RuntimeTy, RuntimeTy)],
-) -> Result<indexmap::IndexMap<String, RuntimeTy>, String> {
+// BUG: the shared solver has no rule binding an interface formal
+// (`Container<T>`) from a concrete actual that implements it (`IntBox`), so
+// `unwrap(IntBox{..})` does not infer `T = int` even with the VM's facts.
+pub(crate) fn infer_bindings_runtime_checked<N: baml_type::Head + baml_type::HeadDisplay>(
+    pairs: &[(baml_type::RuntimeTy<N>, baml_type::RuntimeTy<N>)],
+    ctx: &impl baml_type::normalize::TypeContext<N>,
+) -> Result<indexmap::IndexMap<String, baml_type::RuntimeTy<N>>, String> {
     let mut cons = baml_type_runtime::InferenceConstraints::new();
     for (formal, actual) in pairs {
-        cons.record(&Ty::from(formal), &Ty::from(actual));
+        cons.record(
+            &baml_type::Ty::from(formal),
+            &baml_type::Ty::from(actual),
+            ctx,
+        );
     }
-    let bindings = cons.solve().map_err(|e| e.message)?;
+    let bindings = cons.solve(ctx).map_err(|e| e.message)?;
     let mut out = indexmap::IndexMap::new();
     for (name, ty) in bindings {
         // A binding is always a subterm/union of a runtime-derived actual, so the
         // narrow cannot fail; skip defensively rather than panic if it ever does.
-        if let Ok(rt) = RuntimeTy::try_from(ty) {
+        if let Ok(rt) = baml_type::RuntimeTy::try_from(ty) {
             out.insert(name.to_string(), rt);
         }
     }
     Ok(out)
 }
 
-/// Where each `TypeVar` occurs across a generic call's *parameter* types, used
-/// to classify still-unbound vars after inference (03c `03c-impl-guide` rules
-/// 2 & 4):
-///
-/// - `value_position` — the var appears in a parameter at a position **not**
-///   inside a function-typed sub-term (a bare arg, container element, class/map
-///   arg, union member). Such a var, if it came up unbound (empty collection,
-///   `null` actual, union-sibling-absorbed, unbound generic), **defaults to
-///   `RustType`** and rides opaquely (rule 4).
-/// - `closure` — the var appears **inside a function-typed parameter's
-///   signature** (its params/return/throws, any depth). A host callable is
-///   opaque to BAML, so the var cannot be inferred from it *or* validated
-///   against it; it is **poisoned** and must be specified explicitly (rule 2),
-///   overriding any value-position evidence it might also have.
-///
-/// A var in neither set has no parameter occurrence at all (return-only /
-/// body-only) ⇒ must-specify (rule 3), left for Gate A.
-///
-/// `ambiguous_union` is a further must-specify carve-out: a var that is a direct
-/// member of a union alongside **another** free `TypeVar` (`f<T,U>(x: T | U |
-/// int)`). Such a union has no principled way to split the actual between its
-/// free vars, so an unbound one is rejected rather than defaulted to `RustType`
-/// (03b J12, distinct from §H's single-`TypeVar`-beside-concrete case).
-#[derive(Default)]
-pub(crate) struct ParamVarPositions {
-    pub value_position: std::collections::HashSet<String>,
-    pub closure: std::collections::HashSet<String>,
-    pub ambiguous_union: std::collections::HashSet<String>,
-}
-
-/// The highest `TypeArgRef(N)` index appearing anywhere in a field template, or
-/// `None` if the template references no class type-arg. Used to compute a
-/// generic class's arity from its fields.
-// `TypeArgRefOrWildcard` is a deprecated type-erasure bandaid in `baml_type`;
-// it's still a live template variant this walk must account for.
-#[allow(deprecated)]
-fn template_max_type_arg_ref(t: &baml_type::TyTemplate) -> Option<u32> {
-    use baml_type::TyTemplate as T;
-    match t {
-        T::Concrete(_) | T::Wildcard => None,
-        T::TypeArgRef(n) | T::TypeArgRefOrWildcard(n) => Some(*n),
-        T::Array(inner) => template_max_type_arg_ref(inner),
-        T::Map(k, v) => template_max_type_arg_ref(k)
-            .into_iter()
-            .chain(template_max_type_arg_ref(v))
-            .max(),
-        T::Union(members) => members.iter().filter_map(template_max_type_arg_ref).max(),
-        T::Class(_, args) => args.iter().filter_map(template_max_type_arg_ref).max(),
-        T::Interface(_, args, assoc) => args
-            .iter()
-            .chain(assoc.iter().map(|(_, t)| t))
-            .filter_map(template_max_type_arg_ref)
-            .max(),
-    }
-}
-
-/// Whether a value is a *structural* host-only carrier — an inline
-/// `BexExternalValue` (instance / map / list / variant / bytes) as opposed to an
-/// opaque handle, host-value, or already-`RustData`. When such a value lands in
-/// a `RustType` slot it is stashed verbatim (`OpaqueExternalValue`) rather than
-/// materialized into an introspectable VM object, so it round-trips unchanged
-/// (03b G2/G3/G4). Handles / host-values / rust-data already have their own
-/// opaque round-trip and are left to their existing arms.
-fn is_structural_host_only(value: &BexExternalValue) -> bool {
-    matches!(
-        value,
-        BexExternalValue::Instance { .. }
-            | BexExternalValue::Map { .. }
-            | BexExternalValue::Array { .. }
-            | BexExternalValue::Variant { .. }
-            | BexExternalValue::Uint8Array(_)
-    )
-}
-
-/// Classify every `TypeVar` occurring in the declared parameter types into
-/// [`ParamVarPositions`]. See that type's docs for the rule mapping.
-pub(crate) fn classify_param_var_positions(params: &[RuntimeTy]) -> ParamVarPositions {
-    let mut out = ParamVarPositions::default();
+/// The type variables that occur **inside a function-typed parameter's
+/// signature** (its params, return or throws, at any depth) across a generic
+/// call's parameter types. A host callable is opaque to BAML, so such a var
+/// cannot be inferred from it *or* validated against it: it is poisoned and
+/// must be specified explicitly (TYPEVAR BINDING POLICY rule 2), overriding
+/// any value-position evidence it might also have.
+pub(crate) fn closure_poisoned_vars<N: Clone>(
+    params: &[baml_type::RuntimeTy<N>],
+) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
     for p in params {
-        walk_var_positions(p, false, &mut out);
+        walk_closure_vars(p, false, &mut out);
     }
     out
 }
 
-fn walk_var_positions(ty: &RuntimeTy, in_closure: bool, out: &mut ParamVarPositions) {
+fn walk_closure_vars<N: Clone>(
+    ty: &baml_type::RuntimeTy<N>,
+    in_closure: bool,
+    out: &mut std::collections::HashSet<String>,
+) {
     match ty {
-        RuntimeTy::TypeVar(name, _) => {
+        baml_type::RuntimeTy::TypeVar(name) => {
             if in_closure {
-                out.closure.insert(name.to_string());
-            } else {
-                out.value_position.insert(name.to_string());
+                out.insert(name.to_string());
             }
         }
         // Descending into a function-typed position poisons every var reached
         // through it — params, return, and throws alike.
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            for p in params {
-                walk_var_positions(&p.ty, true, out);
-            }
-            walk_var_positions(ret, true, out);
-            walk_var_positions(throws, true, out);
+        baml_type::RuntimeTy::Function { .. } => {
+            ty.visit_children(&mut |child| walk_closure_vars(child, true, out));
         }
-        RuntimeTy::List(inner, _) | RuntimeTy::WatchAccessor(inner, _) => {
-            walk_var_positions(inner, in_closure, out);
-        }
-        RuntimeTy::Map { key, value, .. } => {
-            walk_var_positions(key, in_closure, out);
-            walk_var_positions(value, in_closure, out);
-        }
-        RuntimeTy::Union(members, _) => {
-            // A union with ≥2 direct `TypeVar` members is un-inferrable (no
-            // principled split). Mark those direct members must-specify so the
-            // rule-4 default skips them (03b J12).
-            let direct_tvs: Vec<&str> = members
-                .iter()
-                .filter_map(|m| match m {
-                    RuntimeTy::TypeVar(name, _) => Some(name.as_str()),
-                    _ => None,
-                })
-                .collect();
-            if direct_tvs.len() >= 2 {
-                for name in &direct_tvs {
-                    out.ambiguous_union.insert(name.to_string());
-                }
-            }
-            for m in members {
-                walk_var_positions(m, in_closure, out);
-            }
-        }
-        RuntimeTy::Class(_, args, _) => {
-            for a in args {
-                walk_var_positions(a, in_closure, out);
-            }
-        }
-        RuntimeTy::Future(value, error, _) => {
-            walk_var_positions(value, in_closure, out);
-            walk_var_positions(error, in_closure, out);
-        }
-        _ => {}
-    }
-}
-
-/// The outcome of synthesizing a `RuntimeTy` from a runtime argument value —
-/// the value→type bridge the TIR never needs (it sees typed expressions, not
-/// values). Every value yields a `RuntimeTy`: a concrete BAML type when one can
-/// be read, else the host-only `rust_type` fallback.
-pub(crate) enum SynthTy {
-    /// A concrete BAML type was synthesized (Case 1).
-    Known(RuntimeTy),
-    /// An opaque host value with no BAML type (Case 2) — binds `rust_type` and
-    /// rides through as an `Object::RustData` heap handle.
-    HostOnly,
-}
-
-impl SynthTy {
-    /// The `RuntimeTy` to feed [`infer_bindings_runtime`]. `HostOnly` lowers to
-    /// `RustType` (the recommended host-only default — round-trips as
-    /// `Object::RustData` with no materializer change; see
-    /// `convert_external_to_vm_value_with_ty`).
-    pub(crate) fn into_runtime_ty(self) -> RuntimeTy {
-        match self {
-            SynthTy::Known(ty) => ty,
-            SynthTy::HostOnly => RuntimeTy::RustType {
-                attr: baml_type::TyAttr::default(),
-            },
-        }
-    }
-}
-
-/// Union-fold the element/value synths of a collection into a single element
-/// type. `None` only when the collection is empty (every value synthesizes to a
-/// concrete type or the host-only `rust_type`, so non-empty collections always
-/// yield evidence).
-fn synth_collection_element<'a>(
-    engine: &BexEngine,
-    items: impl Iterator<Item = &'a BexExternalValue>,
-) -> Option<RuntimeTy> {
-    let mut acc: Option<RuntimeTy> = None;
-    for item in items {
-        let ty = engine.synth_ty_from_value(item).into_runtime_ty();
-        acc = Some(match acc {
-            None => ty,
-            Some(prev) => union_runtime_ty(&prev, &ty),
-        });
-    }
-    acc
-}
-
-/// Peel `Optional` and singleton-`Union` wrappers off `ty`, returning the
-/// underlying `RuntimeTy::Function` if there is one. Returns `None` if the type is
-/// not a function (after peeling).
-///
-/// Used by `convert_external_to_vm_value_with_ty` to find the function
-/// signature behind, e.g., `(int) -> int` and `((int) -> int)?` so that an
-/// inbound `BexExternalValue::HostValue` can be bound to it as an
-/// `Object::HostClosure`.
-/// Returns `Some(())` if `ty` is the runtime representation of
-/// `$rust_type` — i.e. `RuntimeTy::RustType` — possibly
-/// wrapped in a `Union` (the post-`RuntimeTy::Optional`-removal encoding of
-/// `T?` is `RuntimeTy::Union([T, Null], _)`, so nullable forms flow through
-/// the union arm). Mirrors [`peel_function_ty`] for the `$rust_type`
-/// field shape that a `HostValue` argument can land in.
-pub(crate) fn peel_to_rust_type(ty: &RuntimeTy) -> Option<()> {
-    if matches!(ty, RuntimeTy::RustType { .. }) {
-        return Some(());
-    }
-    match ty {
-        RuntimeTy::Union(members, _) => {
-            let mut found = false;
-            for m in members {
-                if peel_to_rust_type(m).is_some() {
-                    if found {
-                        return None;
-                    }
-                    found = true;
-                }
-            }
-            if found { Some(()) } else { None }
-        }
-        _ => None,
-    }
-}
-
-pub(crate) fn peel_function_ty(ty: &RuntimeTy) -> Option<&RuntimeTy> {
-    match ty {
-        RuntimeTy::Function { .. } => Some(ty),
-        RuntimeTy::Union(members, _) => {
-            // Find the single function member, if any. If there are multiple
-            // function members or none, we can't pick deterministically.
-            let mut found: Option<&RuntimeTy> = None;
-            for m in members {
-                if let Some(f) = peel_function_ty(m) {
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some(f);
-                }
-            }
-            found
-        }
-        _ => None,
-    }
-}
-
-/// Whether a host-callable's declared return type contains a position the
-/// host-return validator treats as "accept anything": a `RuntimeTy::Void` (the runtime
-/// form of an erased generic type variable, and also a bare `-> void`) or a
-/// `RuntimeTy::BuiltinUnknown`. Recurses through `Optional` / `List` / `Map`-value /
-/// `Union` / `Class`-generic-args so a nested erased position (`(T)[]`,
-/// `Box<T>`) is caught too. A host callable with such a return type cannot have
-/// its returned value validated, so binding one is rejected.
-fn ret_ty_has_unvalidatable_position(ty: &RuntimeTy) -> bool {
-    match ty {
-        // Unvalidatable: the host's opaque returned value cannot be checked
-        // against these declared types (the host-return validator has no
-        // positive discriminator for them), so a host could inject a value that
-        // violates the declared type. Reject binding such a callable.
-        //   - `Void`/`BuiltinUnknown`: accept-anything tops.
-        //   - `TypeVar`/`AssociatedTypeProjection`: faithful (un-erased) generic
-        //     positions whose instantiation can't be validated.
-        //   - `Interface`: implementation can't be checked at the FFI boundary.
-        //   - `EnumVariant`: a single variant can't be checked (the validator
-        //     only checks enum identity).
-        //   - `Future`: the host cannot produce a VM future, and nothing
-        //     validates one.
-        RuntimeTy::Void { .. }
-        | RuntimeTy::BuiltinUnknown { .. }
-        | RuntimeTy::TypeVar(..)
-        | RuntimeTy::AssociatedTypeProjection { .. }
-        | RuntimeTy::Interface(..)
-        | RuntimeTy::EnumVariant(..)
-        | RuntimeTy::Future(..) => true,
-
-        // Container positions are validated structurally; recurse so a nested
-        // unvalidatable position (`(T)[]`, `Box<T>`, `int | T`) is caught too.
-        RuntimeTy::List(elem, _) => ret_ty_has_unvalidatable_position(elem),
-        RuntimeTy::Map { value, .. } => ret_ty_has_unvalidatable_position(value),
-        RuntimeTy::Union(members, _) => members.iter().any(ret_ty_has_unvalidatable_position),
-        RuntimeTy::Class(_, generic_args, _) => {
-            generic_args.iter().any(ret_ty_has_unvalidatable_position)
-        }
-
-        // Directly validated by the host-return validator.
-        RuntimeTy::Null { .. }
-        | RuntimeTy::Bool { .. }
-        | RuntimeTy::Int { .. }
-        | RuntimeTy::Float { .. }
-        | RuntimeTy::Bigint { .. }
-        | RuntimeTy::String { .. }
-        | RuntimeTy::Uint8Array { .. }
-        | RuntimeTy::Literal(..)
-        | RuntimeTy::Enum(..)
-        | RuntimeTy::Media(..)
-        | RuntimeTy::Function { .. } => false,
-
-        // Opaque runtime handles: the declared type is itself opaque, so the
-        // host's value has no concrete contract to violate. (Most cannot be a
-        // host-callable return type in practice; an unexpanded `TypeAlias` here
-        // would be a prior-stage bug, and `-> never` is a callable that only
-        // ever throws.)
-        RuntimeTy::RustType { .. }
-        | RuntimeTy::Type { .. }
-        | RuntimeTy::Resource { .. }
-        | RuntimeTy::PromptAst { .. }
-        | RuntimeTy::WatchAccessor(..)
-        | RuntimeTy::TypeAlias(..)
-        | RuntimeTy::Never { .. } => false,
+        other => other.visit_children(&mut |child| walk_closure_vars(child, in_closure, out)),
     }
 }
 
 /// Find which union member matches a value.
 ///
-/// `BuiltinUnknown` arms match any value (see `value_matches_type`) and are
+/// `Unknown` arms match any value (see `value_matches_type`) and are
 /// considered last so a more-specific arm wins. This keeps the union
 /// metadata's `selected_option` faithful when concrete arms (e.g.
-/// `StreamFinished` in `BuiltinUnknown | StreamFinished`) actually fit.
+/// `Done` in `Unknown | Done`) actually fit.
 fn find_matching_member(
     value: &BexExternalValue,
-    members: &[RuntimeTy],
-) -> Result<RuntimeTy, EngineError> {
+    members: &[WireTy],
+) -> Result<WireTy, EngineError> {
+    if let BexExternalValue::Union { metadata, value } = value
+        && members
+            .iter()
+            .any(|member| selected_arm_equal(member, &metadata.selected_option))
+        && value_matches_type(value, &metadata.selected_option)
+    {
+        return Ok(metadata.selected_option.clone());
+    }
+    // Realized container descriptors are an exact discriminator even when a
+    // broader arm would also accept every payload value (for example
+    // `int[]` also inhabits `int?[]`). Prefer that identity before ordinary
+    // assignability checks.
     for member in members {
-        if !matches!(member, RuntimeTy::BuiltinUnknown { .. }) && value_matches_type(value, member)
-        {
+        let exact_container = match (value, member) {
+            (BexExternalValue::Array { element_type, .. }, WireTy::List(expected)) => {
+                runtime_ty_structurally_equal(element_type, expected)
+            }
+            (
+                BexExternalValue::Map {
+                    key_type,
+                    value_type,
+                    ..
+                },
+                WireTy::Map { key, value, .. },
+            ) => {
+                runtime_ty_structurally_equal(key_type, key)
+                    && runtime_ty_structurally_equal(value_type, value)
+            }
+            (BexExternalValue::Tuple { element_types, .. }, WireTy::Tuple(slots)) => {
+                element_types.len() == slots.len()
+                    && element_types
+                        .iter()
+                        .zip(slots.iter())
+                        .all(|(own, slot)| runtime_ty_structurally_equal(own, slot))
+            }
+            _ => false,
+        };
+        if exact_container {
             return Ok(member.clone());
         }
     }
+    // Exact literal arms outrank their broad primitive (`"draft"` before
+    // `string`) regardless of declaration order.
     for member in members {
-        if matches!(member, RuntimeTy::BuiltinUnknown { .. }) {
+        if matches!(member, WireTy::Literal(..)) && value_matches_type(value, member) {
+            return Ok(member.clone());
+        }
+    }
+    // A singleton enum-variant arm likewise outranks its broad enum type.
+    for member in members {
+        if matches!(member, WireTy::EnumVariant(..)) && value_matches_type(value, member) {
+            return Ok(member.clone());
+        }
+    }
+    let mut matching: Vec<&WireTy> = Vec::new();
+    for member in members.iter().filter(|member| {
+        !matches!(
+            member,
+            WireTy::Literal(..) | WireTy::EnumVariant(..) | WireTy::Unknown
+        ) && value_matches_type(value, member)
+    }) {
+        if matching
+            .iter()
+            .all(|matched| !runtime_ty_structurally_equal(matched, member))
+        {
+            matching.push(member);
+        }
+    }
+    match matching.as_slice() {
+        [member] => return Ok((*member).clone()),
+        [] => {}
+        _ => {
+            return Err(EngineError::TypeMismatch {
+                message: format!(
+                    "value of type `{}` matches multiple union members; add an inbound `value_type` annotation to select one",
+                    value.type_name()
+                ),
+            });
+        }
+    }
+    for member in members {
+        if matches!(member, WireTy::Unknown) {
             return Ok(member.clone());
         }
     }
@@ -1669,69 +1548,101 @@ fn find_matching_member(
     Err(EngineError::TypeMismatch {
         message: format!(
             "Value of type '{}' does not match any member of union {:?}",
-            value.type_name(),
+            described_value_type(value),
             members
         ),
     })
 }
 
-fn type_name_matches_external_name(external_name: &str, type_name: &baml_type::TypeName) -> bool {
+/// `type_name`, refined for the mismatch diagnostics: an instance or variant
+/// names its class/enum, since "instance" alone cannot identify which
+/// declaration failed to match.
+fn described_value_type(value: &BexExternalValue) -> String {
+    match value {
+        BexExternalValue::Instance { class_name, .. } => format!("instance of `{class_name}`"),
+        BexExternalValue::Variant { enum_name, .. } => format!("variant of `{enum_name}`"),
+        other => other.type_name().to_string(),
+    }
+}
+
+pub(crate) fn type_name_matches_external_name(
+    external_name: &str,
+    head: &WireHead<Handle>,
+) -> bool {
+    // A value spelled by name is an instance of a compiled declaration; a
+    // runtime declaration is referenced, never named, so no spelling
+    // matches it.
+    let WireHead::Static(type_name) = head else {
+        return false;
+    };
     external_name == type_name.display_name().as_str()
         || external_name == type_name.render_dotted(false)
 }
 
-fn resolve_named_object<'a>(
-    objects: &'a indexmap::IndexMap<String, HeapPtr>,
-    name: &str,
-) -> Option<&'a HeapPtr> {
-    // Direct hit (engine FQN, e.g., "user.lorem.MyLorem" or
-    // "baml.http.Response").
-    if let Some(found) = objects.get(name) {
-        return Some(found);
-    }
-    // MIR uses `display_name`, which strips the `user.` prefix for
-    // user-package types, so an `Instance` arriving
-    // from `coerce_arg_to_declared_type` may carry `lorem.MyLorem` while
-    // the engine registered `user.lorem.MyLorem`. Try the `user.`
-    // prefix as a fallback before giving up. Builtin/vendor types keep
-    // their full FQN so this only fires for user-package classes.
-    let user_qualified = format!("user.{name}");
-    if let Some(found) = objects.get(&user_qualified) {
-        return Some(found);
-    }
-    None
-}
-
-/// Check if a value matches a declared type.
-fn value_matches_type(value: &BexExternalValue, ty: &RuntimeTy) -> bool {
+/// Whether a value the engine produced is of a declared type, as it is: the
+/// outbound side asks this to say which member of a union a value came out
+/// of. Nothing is converted on the way out.
+fn value_matches_type(value: &BexExternalValue, ty: &WireTy) -> bool {
     match (value, ty) {
-        // `BuiltinUnknown` is the engine's "any value matches" sentinel
-        // (TypeScript `unknown` semantics — see `baml_type::RuntimeTy::BuiltinUnknown`).
+        // `Unknown` is the engine's "any value matches" sentinel
+        // (TypeScript `unknown` semantics — see `baml_type::WireTy::Unknown`).
         // Used by the stdlib generics hardcode in `baml_compiler2_mir::lower`
-        // so e.g. `Stream<TStream, TFinal>.next() -> TStream | StreamFinished`
-        // accepts any partial-stream payload as the `TStream` arm.
-        (_, RuntimeTy::BuiltinUnknown { .. }) => true,
-        (BexExternalValue::Null, RuntimeTy::Null { .. }) => true,
-        (BexExternalValue::Int(_), RuntimeTy::Int { .. }) => true,
-        (BexExternalValue::Bigint(_), RuntimeTy::Bigint { .. }) => true,
-        (BexExternalValue::Float(_), RuntimeTy::Float { .. }) => true,
-        (BexExternalValue::Bool(_), RuntimeTy::Bool { .. }) => true,
-        (BexExternalValue::String(_), RuntimeTy::String { .. }) => true,
+        // so e.g. `Stream<T>.next() -> T | Done`
+        // accepts any partial-stream payload as the `T` arm.
+        (_, WireTy::Unknown) => true,
+        (BexExternalValue::Null, WireTy::Null) => true,
+        (BexExternalValue::Int(_), WireTy::Int) => true,
+        (BexExternalValue::Bigint(_), WireTy::Bigint) => true,
+        (BexExternalValue::Float(_), WireTy::Float) => true,
+        (BexExternalValue::Bool(_), WireTy::Bool) => true,
+        (BexExternalValue::String(_), WireTy::String) => true,
         // Literal types match their corresponding runtime values
-        (BexExternalValue::Int(_), RuntimeTy::Literal(Literal::Int(_), _, _)) => true,
-        (BexExternalValue::Bigint(_), RuntimeTy::Literal(Literal::Bigint(_), _, _)) => true,
-        (BexExternalValue::Float(_), RuntimeTy::Literal(Literal::Float(_), _, _)) => true,
-        (BexExternalValue::Uint8Array(_), RuntimeTy::Uint8Array { .. }) => true,
-        (BexExternalValue::String(_), RuntimeTy::Literal(Literal::String(_), _, _)) => true,
-        (BexExternalValue::Bool(_), RuntimeTy::Literal(Literal::Bool(_), _, _)) => true,
-        (BexExternalValue::Array { .. }, RuntimeTy::List(_, _)) => true,
-        (BexExternalValue::Map { .. }, RuntimeTy::Map { .. }) => true,
-        // A host-encoded object arrives as a bare `Map` (the JS encoder emits
-        // every non-builtin object as `map_value`, no FQN), so a `Map`
-        // matches a `Class` slot at the FFI boundary — it is promoted to an
-        // `Instance` during materialization. This lets a host-built class
-        // value satisfy a union's class member (e.g. `T | string`).
-        (BexExternalValue::Map { .. }, RuntimeTy::Class(..)) => true,
+        (BexExternalValue::Int(value), WireTy::Literal(Literal::Int(expected), _)) => {
+            value == expected
+        }
+        (BexExternalValue::Bigint(value), WireTy::Literal(Literal::Bigint(expected), _)) => {
+            value == expected
+        }
+        (BexExternalValue::Float(value), WireTy::Literal(Literal::Float(expected), _)) => {
+            float_literal_matches(*value, expected)
+        }
+        (BexExternalValue::Uint8Array(_), WireTy::Uint8Array) => true,
+        (BexExternalValue::String(value), WireTy::Literal(Literal::String(expected), _)) => {
+            value.as_str() == expected
+        }
+        (BexExternalValue::Bool(value), WireTy::Literal(Literal::Bool(expected), _)) => {
+            value == expected
+        }
+        (BexExternalValue::Array { items, .. }, WireTy::List(expected_element)) => items
+            .iter()
+            .all(|item| value_matches_type(item, expected_element)),
+        (
+            BexExternalValue::Map { entries, .. },
+            WireTy::Map {
+                value: expected_value,
+                ..
+            },
+        ) => entries
+            .values()
+            .all(|value| value_matches_type(value, expected_value)),
+        (
+            BexExternalValue::Tuple {
+                element_types,
+                items,
+            },
+            WireTy::Tuple(slots),
+        ) => {
+            element_types.len() == slots.len()
+                && element_types
+                    .iter()
+                    .zip(slots)
+                    .all(|(own, slot)| runtime_ty_structurally_equal(own, slot))
+                && items.len() == slots.len()
+                && items
+                    .iter()
+                    .zip(slots.iter())
+                    .all(|(item, slot)| value_matches_type(item, slot))
+        }
         // `BexExternalValue::Instance` now carries its wire-supplied class
         // type args, so we can disambiguate `Foo<int>` from `Foo<string>` at
         // the FFI boundary instead of name-only. The comparison is name-only
@@ -1745,21 +1656,60 @@ fn value_matches_type(value: &BexExternalValue, ty: &RuntimeTy) -> bool {
                 type_args,
                 ..
             },
-            RuntimeTy::Class(tn, expected_args, _),
+            WireTy::Class(tn, expected_args),
         ) => {
-            type_name_matches_external_name(class_name, tn)
-                && class_type_args_compatible(type_args, expected_args)
+            (class_name.is_empty() || type_name_matches_external_name(class_name, tn))
+                && (type_args.is_empty() || class_type_args_compatible(type_args, expected_args))
         }
-        (BexExternalValue::Variant { enum_name, .. }, RuntimeTy::Enum(tn, _)) => {
+        // Media wrapper instances flatten to their canonical portable ADT at
+        // the host boundary. That owned value still inhabits the corresponding
+        // stdlib wrapper arm (for example `ai.PromptPart`'s
+        // `baml.media.Image` member) even though it no longer has class shape.
+        (BexExternalValue::Adt(BexExternalAdt::Media(media)), wrapper @ WireTy::Class(..)) => {
+            stdlib_media_wrapper_kind(wrapper).is_some_and(|kind| kind == media.kind)
+        }
+        (BexExternalValue::Variant { enum_name, .. }, WireTy::Enum(tn)) => {
             type_name_matches_external_name(enum_name, tn)
         }
-        (BexExternalValue::Adt(BexExternalAdt::Collector(_)), _) => false,
-        (BexExternalValue::Adt(BexExternalAdt::Type(_)), RuntimeTy::Type { .. }) => true,
-        (BexExternalValue::Union { value, .. }, ty) => value_matches_type(value, ty),
-        // Handle nested unions (including nullable `T | null`) in the type.
-        (value, RuntimeTy::Union(members, _)) => {
-            members.iter().any(|m| value_matches_type(value, m))
+        (
+            BexExternalValue::Variant {
+                enum_name,
+                variant_name,
+            },
+            WireTy::EnumVariant(tn, expected_variant),
+        ) => {
+            type_name_matches_external_name(enum_name, tn)
+                && variant_name == expected_variant.as_str()
         }
+        (
+            BexExternalValue::Adt(BexExternalAdt::Media(_)),
+            WireTy::Interface(WireHead::Static(name), ..),
+        ) => name.render_dotted(false) == baml_type::MediaKind::INTERFACE_NAME,
+        (BexExternalValue::HostValue(value), WireTy::Function { .. }) => {
+            value.kind == bex_external_types::HostValueKind::Callable
+        }
+        // A host's own value is a `baml.host.Value`.
+        (BexExternalValue::HostValue(value), WireTy::Class(WireHead::Static(name), args)) => {
+            value.kind == bex_external_types::HostValueKind::Opaque
+                && args.is_empty()
+                && *name == baml_type::TypeName::of_lang_item(bex_vm::lang_items::BAML_HOST_VALUE)
+        }
+        (
+            BexExternalValue::Adt(BexExternalAdt::Type(_) | BexExternalAdt::WireType(_)),
+            WireTy::Type,
+        ) => true,
+        (union_value @ BexExternalValue::Union { metadata, .. }, WireTy::Union(members)) => {
+            members.iter().any(|member| {
+                selected_arm_equal(member, &metadata.selected_option)
+                    && value_matches_type(union_value, member)
+            })
+        }
+        (BexExternalValue::Union { value, .. }, ty) => value_matches_type(value, ty),
+        (value, WireTy::TypeAlias(WireHead::Static(name))) if is_canonical_json_alias(name) => {
+            value_satisfies_json(value)
+        }
+        // Handle nested unions (including nullable `T | null`) in the type.
+        (value, WireTy::Union(members)) => members.iter().any(|m| value_matches_type(value, m)),
         _ => false,
     }
 }
@@ -1775,13 +1725,13 @@ fn value_matches_type(value: &BexExternalValue, ty: &RuntimeTy) -> bool {
 ///   there is nothing to check (fall back to name-only).
 /// - `wire_args` empty against a non-empty `expected_args`: reject only if the
 ///   expected args are concrete. If they are still erased/unconcretized
-///   wildcards (`TypeVar`/`BuiltinUnknown` — e.g. an instance method's class
+///   wildcards (`TypeVar`/`Unknown` — e.g. an instance method's class
 ///   param that couldn't be bound, lowered to runtime `unknown`), there is
 ///   nothing concrete to contradict, so stay lenient.
 /// - differing (non-zero) arity → reject.
-/// - per-arg: an expected `TypeVar`/`BuiltinUnknown` is a wildcard; otherwise the
+/// - per-arg: an expected `TypeVar`/`Unknown` is a wildcard; otherwise the
 ///   wire arg must be compatible with the expected arg.
-fn class_type_args_compatible(wire_args: &[RuntimeTy], expected_args: &[RuntimeTy]) -> bool {
+pub(crate) fn class_type_args_compatible(wire_args: &[WireTy], expected_args: &[WireTy]) -> bool {
     if expected_args.is_empty() {
         return true;
     }
@@ -1797,56 +1747,46 @@ fn class_type_args_compatible(wire_args: &[RuntimeTy], expected_args: &[RuntimeT
         .all(|(wire, expected)| runtime_ty_compatible(wire, expected))
 }
 
-/// A type-arg position that imposes no concrete constraint: an unsubstituted
-/// `TypeVar` or the `unknown` sentinel. Such a position can't positively
+/// A type-arg position that imposes no concrete constraint: the `unknown`
+/// sentinel. Such a position can't positively
 /// contradict a wire arg, so the structural matcher treats it as a wildcard.
-fn is_wildcard_ty(ty: &RuntimeTy) -> bool {
-    matches!(
-        ty,
-        RuntimeTy::TypeVar(..) | RuntimeTy::BuiltinUnknown { .. }
-    )
+fn is_wildcard_ty(ty: &WireTy) -> bool {
+    matches!(ty, WireTy::Unknown)
 }
 
 /// Structural compatibility of a wire-supplied type against a declared
 /// (substituted) type, used to disambiguate generic instances at the FFI
-/// boundary without depending on `TyAttr` equality or full subtyping. Lenient:
+/// boundary without depending on full subtyping. Lenient:
 /// only a *positive* leaf/shape mismatch returns `false`.
 ///
-/// - an expected `TypeVar`/`BuiltinUnknown` is a wildcard;
+/// - an expected `unknown` is a wildcard;
 /// - two primitives must be the same primitive (this is what separates
 ///   `Foo<int>` from `Foo<string>`);
 /// - matching containers recurse; class names must match, then args recurse;
 /// - anything else is treated as compatible (don't over-reject).
-fn runtime_ty_compatible(wire: &RuntimeTy, expected: &RuntimeTy) -> bool {
-    use RuntimeTy as T;
+fn runtime_ty_compatible(wire: &WireTy, expected: &WireTy) -> bool {
+    use WireTy as T;
     match (wire, expected) {
-        (_, T::TypeVar(..) | T::BuiltinUnknown { .. }) => true,
-        (T::TypeVar(..) | T::BuiltinUnknown { .. }, _) => true,
-        (T::Int { .. }, T::Int { .. })
-        | (T::String { .. }, T::String { .. })
-        | (T::Bool { .. }, T::Bool { .. })
-        | (T::Float { .. }, T::Float { .. })
-        | (T::Null { .. }, T::Null { .. })
-        | (T::Bigint { .. }, T::Bigint { .. })
-        | (T::Uint8Array { .. }, T::Uint8Array { .. }) => true,
+        (_, T::Unknown) | (T::Unknown, _) => true,
+        (T::Int, T::Int)
+        | (T::String, T::String)
+        | (T::Bool, T::Bool)
+        | (T::Float, T::Float)
+        | (T::Null, T::Null)
+        | (T::Bigint, T::Bigint)
+        | (T::Uint8Array, T::Uint8Array) => true,
         // Distinct primitives: a positive mismatch.
         (
-            T::Int { .. }
-            | T::String { .. }
-            | T::Bool { .. }
-            | T::Float { .. }
-            | T::Null { .. }
-            | T::Bigint { .. }
-            | T::Uint8Array { .. },
-            T::Int { .. }
-            | T::String { .. }
-            | T::Bool { .. }
-            | T::Float { .. }
-            | T::Null { .. }
-            | T::Bigint { .. }
-            | T::Uint8Array { .. },
+            T::Int | T::String | T::Bool | T::Float | T::Null | T::Bigint | T::Uint8Array,
+            T::Int | T::String | T::Bool | T::Float | T::Null | T::Bigint | T::Uint8Array,
         ) => false,
-        (T::List(w, _), T::List(e, _)) => runtime_ty_compatible(w, e),
+        (T::List(w), T::List(e)) => runtime_ty_compatible(w, e),
+        (T::Tuple(w), T::Tuple(e)) => {
+            w.len() == e.len()
+                && w.iter()
+                    .zip(e.iter())
+                    .all(|(w, e)| runtime_ty_compatible(w, e))
+        }
         (
             T::Map {
                 key: wk, value: wv, ..
@@ -1855,430 +1795,257 @@ fn runtime_ty_compatible(wire: &RuntimeTy, expected: &RuntimeTy) -> bool {
                 key: ek, value: ev, ..
             },
         ) => runtime_ty_compatible(wk, ek) && runtime_ty_compatible(wv, ev),
-        (T::Class(wn, wa, _), T::Class(en, ea, _)) => {
-            wn == en && class_type_args_compatible(wa, ea)
-        }
+        (T::Class(wn, wa), T::Class(en, ea)) => wn == en && class_type_args_compatible(wa, ea),
         // Everything else (unions, enums, aliases, opaque, mixed kinds) is
         // treated leniently as compatible.
         _ => true,
     }
 }
 
-/// Structurally check a generic call's argument against its now-concrete
-/// expected parameter type (Gate B), returning a human-readable mismatch
-/// `detail` on a positive failure (the caller frames it with the function name
-/// and argument position).
-///
-/// By the time this runs, Gate A has guaranteed every `TypeVar` is bound, so
-/// `expected` is a concrete type and the question is simply "does this value
-/// inhabit it?".
-///
-/// Three kinds of value:
-/// - **`Instance`** keeps the stronger comparison: its wire-supplied `type_args`
-///   carry generic information the signature can check (a `GenericBox<string>`
-///   arriving at a `GenericBox<int>` param is rejected), and an instance
-///   smuggling an unbound `TypeVar` in its wire args is rejected (the wire must
-///   be fully bound). `caller_specified_types` selects the mode: in explicit /
-///   partial mode (`true`) the wire must be fully bound, so an *unbound* instance
-///   (empty wire args) is rejected; in pure-inference mode (`false`) BAML has
-///   already recovered such an instance's args from its field values (03b G1),
-///   so the missing wire args are admitted.
-/// - **plain host data** (scalars, lists, maps, enum variants) is checked with
-///   the shared `value_satisfies_ty` shape match (via `validate_host_return`) —
-///   the same strict, recursive check the *return* path uses. This is the seam
-///   the pre-inference version skipped entirely, admitting e.g. a `string`
-///   argument into an `int` slot when the binding was caller-specified (03b C4).
-///   The shared check is lenient exactly where inference is (it accepts any value
-///   against `rust_type`/`unknown`, matches a value against any union arm, and
-///   treats an empty container's element position vacuously), so every value
-///   whose synthesized type produced a binding still passes.
-/// - **opaque / engine-minted typed carriers** (a typed heap handle such as a
-///   `Stream` receiver, a host callable, a reflected type / media / collector /
-///   prompt, a host-only value, a raw handle) stay lenient — they are either
-///   already typed by the engine or ride opaquely through the VM, so a value-shape
-///   check isn't meaningful. This matches the pre-inference behavior for every
-///   non-`Instance` value; only plain host data is newly checked.
-pub(crate) fn check_generic_arg(
-    value: &BexExternalValue,
-    expected: &RuntimeTy,
-    caller_specified_types: bool,
-) -> Result<(), String> {
-    match value {
-        BexExternalValue::Instance { type_args, .. } => {
-            if let Some(name) = type_args.iter().find_map(first_unbound_type_var) {
-                return Err(format!(
-                    "is a generic instance carrying an unbound type variable `{name}`; the host \
-                     must send fully-bound generic instances"
-                ));
-            }
-            // Pure-inference mode: an *unbound* generic instance (no wire args)
-            // was already reconstructed from its fields and consumed by inference
-            // (G1). Admit it rather than demanding wire args inference didn't need.
-            if !caller_specified_types && type_args.is_empty() {
-                return Ok(());
-            }
-            // Compare against the expected type, peeling optional/union wrappers
-            // so an instance bound for a `T?`/`T | ...` slot still validates
-            // against the class member. Lenient where the expected type isn't a
-            // concrete class.
-            if expected_admits_instance(value, expected) {
-                Ok(())
-            } else {
-                Err(format!(
-                    "has runtime type `{}`, which doesn't match the expected type `{expected}`",
-                    value.type_name(),
-                ))
-            }
-        }
+pub(crate) fn float_literal_matches(value: f64, source: &str) -> bool {
+    source
+        .parse::<f64>()
+        .is_ok_and(|expected| float_order::eq(value, expected))
+}
 
-        // Plain host data — strict structural shape check (the 03b C4 fix).
-        BexExternalValue::Null
-        | BexExternalValue::Int(_)
-        | BexExternalValue::Bigint(_)
-        | BexExternalValue::Float(_)
-        | BexExternalValue::Bool(_)
-        | BexExternalValue::String(_)
-        | BexExternalValue::Uint8Array(_)
-        | BexExternalValue::Array { .. }
-        | BexExternalValue::Map { .. }
-        | BexExternalValue::Variant { .. } => {
-            bex_external_types::validate_host_return(value, expected).map_err(|_| {
-                format!(
-                    "has type `{}`, which doesn't match the expected type `{expected}`",
-                    value.type_name(),
-                )
-            })
-        }
-
-        // The FFI union wrapper: peel and re-check the carried value, so an opaque
-        // inner stays lenient rather than being shape-checked.
-        BexExternalValue::Union { value: inner, .. } => {
-            check_generic_arg(inner, expected, caller_specified_types)
-        }
-
-        // Opaque / engine-minted typed carriers: lenient (see the doc above).
-        BexExternalValue::Adt(_)
-        | BexExternalValue::RustData(_)
-        | BexExternalValue::FunctionRef { .. }
-        | BexExternalValue::Handle(_)
-        | BexExternalValue::HostValue(_) => Ok(()),
+/// Whether a callable value carries a type argument for every runtime frame
+/// slot of the function it runs (`Function::type_param_names`; a synthetic
+/// effect parameter has none). A raw `Object::Function` is never a data value,
+/// so it has no frame to judge.
+fn callable_frame_is_complete(vm: &BexVm, callable: &Object) -> bool {
+    let (function, carried) = match callable {
+        Object::GenericFunction(generic) => match vm.generic_function_authored_ptr(generic) {
+            Ok(function) => (function, generic.type_args.len()),
+            Err(_) => return false,
+        },
+        Object::Closure(closure) => (closure.function, closure.captured_type_args.len()),
+        Object::BoundMethod(method) => (method.function, method.type_args.len()),
+        _ => return true,
+    };
+    // SAFETY: a callable's function pointer is live while the callable is,
+    // the invariant `call_callable` relies on when it unwraps one.
+    match unsafe { function.get() } {
+        Object::Function(function) => carried >= function.type_param_names.len(),
+        _ => false,
     }
 }
 
-/// Whether an `Instance` value is admitted by `expected`, peeling `Union`
-/// (covers `Optional`, which lowers to `T | null`) so a class instance matches
-/// its union/optional member. Defers the actual class+args comparison to
-/// [`value_matches_type`].
-fn expected_admits_instance(value: &BexExternalValue, expected: &RuntimeTy) -> bool {
-    match expected {
-        RuntimeTy::Union(members, _) => members.iter().any(|m| expected_admits_instance(value, m)),
-        // Only a `Class` slot can definitively reject an instance; against any
-        // other expected shape (TypeVar/unknown/opaque) stay lenient.
-        RuntimeTy::Class(..) => value_matches_type(value, expected),
-        _ => true,
+/// The arm of the union `members` that the live `value` goes out as: the
+/// shape rules' pick, else the first arm it is a member of.
+fn select_union_member<'m>(
+    value: Value,
+    members: &'m [bex_vm_types::RealizedTy],
+    vm: &BexVm,
+) -> Result<&'m bex_vm_types::RealizedTy, EngineError> {
+    if let Some(member) = find_matching_union_member(value, members, vm) {
+        debug_assert_ne!(
+            bex_vm::value_is_member(vm, value, member.as_ty()),
+            Some(false),
+            "the shape rules picked an arm the value is not a member of"
+        );
+        return Ok(member);
     }
+    members
+        .iter()
+        .find(|member| bex_vm::value_is_member(vm, value, member.as_ty()) == Some(true))
+        .ok_or_else(|| EngineError::TypeMismatch {
+            message: "a value is a member of no arm of its declared union".to_string(),
+        })
 }
 
-impl BexEngine {
-    /// Schema-aware strict validation of a host-callable's returned value
-    /// against its declared return type.
-    ///
-    /// This is the engine-side complement to the bridges' shared
-    /// `bex_external_types::validate_host_return` guard. The shared guard runs
-    /// at the FFI boundary and enforces everything checkable without a schema
-    /// (scalar discrimination including `int` ≠ `float`, container recursion,
-    /// enum identity, class-*name* identity). This method adds the one check
-    /// the shared guard cannot perform — class *field types* — by resolving
-    /// the declared class against the engine's compiled schema
-    /// (`resolved_class_names`) and recursively validating each declared
-    /// field's value against its instantiated field type.
-    ///
-    /// Returns `Err(message)` describing the first mismatch; the caller maps
-    /// it to a `VmBamlError::HostCallable` so it surfaces as a catchable
-    /// `root.errors.HostCallable`.
-    pub(crate) fn validate_host_return_schema(
-        &self,
-        value: &BexExternalValue,
-        expected: &RuntimeTy,
-    ) -> Result<(), String> {
-        match expected {
-            // `unknown` / opaque-any: accept (defensive — concrete at the FFI
-            // boundary).
-            RuntimeTy::BuiltinUnknown { .. } => Ok(()),
+/// Select a declared interface arm using nominal facts from the live program.
+/// The ordinary VM selector runs first so exact literals, variants, containers,
+/// and classes retain precedence over interfaces they may implement.
+fn find_implemented_interface_union_member<'a>(
+    value: Value,
+    declared_type: &'a bex_vm_types::RealizedTy,
+    vm: &BexVm,
+) -> Result<Option<&'a bex_vm_types::RealizedTy>, EngineError> {
+    let bex_vm_types::RealizedTy::Union(members) = declared_type else {
+        return Ok(None);
+    };
+    if members.iter().any(bex_vm_types::RealizedTy::is_null)
+        && members.iter().filter(|member| !member.is_null()).count() == 1
+    {
+        return Ok(None);
+    }
+    if find_matching_union_member(value, members, vm).is_some() {
+        return Ok(None);
+    }
 
-            // Union (including nullable `T | null`): must satisfy at least one
-            // member (schema-aware).
-            RuntimeTy::Union(members, _) => {
-                let inner = match value {
-                    BexExternalValue::Union { value: inner, .. } => inner.as_ref(),
-                    other => other,
-                };
-                if members
-                    .iter()
-                    .any(|m| self.validate_host_return_schema(inner, m).is_ok())
-                {
-                    Ok(())
-                } else {
-                    Err(format!(
-                        "host callable returned a value of type `{}` that does not match the \
-                         declared return type `{expected}`",
-                        inner.type_name(),
-                    ))
-                }
-            }
-
-            // A `Union`-wrapped value against a non-union declared type:
-            // validate the inner value.
-            _ if matches!(value, BexExternalValue::Union { .. }) => {
-                let BexExternalValue::Union { value: inner, .. } = value else {
-                    unreachable!("guarded by the matches! above")
-                };
-                self.validate_host_return_schema(inner, expected)
-            }
-
-            RuntimeTy::List(inner, _) => match value {
-                BexExternalValue::Array { items, .. } => {
-                    for item in items {
-                        self.validate_host_return_schema(item, inner)?;
-                    }
-                    Ok(())
-                }
-                other => Err(format!(
-                    "host callable returned `{}` where a list was declared",
-                    other.type_name(),
-                )),
-            },
-
-            RuntimeTy::Map { value: v_ty, .. } => match value {
-                BexExternalValue::Map { entries, .. } => {
-                    for v in entries.values() {
-                        self.validate_host_return_schema(v, v_ty)?;
-                    }
-                    Ok(())
-                }
-                other => Err(format!(
-                    "host callable returned `{}` where a map was declared",
-                    other.type_name(),
-                )),
-            },
-
-            // The schema-aware part: validate each declared field's value
-            // against its declared field type. A bare `Map` does NOT satisfy a
-            // class type here: result materialization is value-driven, so a
-            // `Map` becomes an `Object::Map`, never an instance of the declared
-            // class — accepting it would hand back a value that cannot inhabit
-            // the declared return type. A host returning a class must encode it
-            // as a class value (→ `Instance`), not a plain map.
-            RuntimeTy::Class(tn, expected_args, _) => match value {
-                BexExternalValue::Instance {
-                    class_name, fields, ..
-                } => {
-                    if !type_name_matches_external_name(class_name, tn) {
-                        return Err(format!(
-                            "host callable returned an instance of `{class_name}` where class \
-                             `{tn}` was declared",
-                        ));
-                    }
-                    let Some(class_ptr) = self
-                        .resolved_class_names
-                        .get(class_name)
-                        .or_else(|| resolve_named_object(&self.resolved_class_names, class_name))
-                    else {
-                        // Unknown class: leave it to the engine's
-                        // `convert_external_to_vm_value`, which errors with a
-                        // clear "Unknown class" message.
-                        return Ok(());
-                    };
-                    // SAFETY: class_ptr points to a compile-time Class object
-                    // (a GC root for the program's lifetime).
-                    #[expect(
-                        unsafe_code,
-                        reason = "reading a compile-time Class object via its GC-rooted pointer"
-                    )]
-                    let Object::Class(class) = (unsafe { class_ptr.get() }) else {
-                        return Ok(());
-                    };
-                    for class_field in &class.fields {
-                        if let Some(field_value) = fields.get(&class_field.name) {
-                            let field_ty = class_field.field_template.substitute(expected_args);
-                            self.validate_host_return_schema(field_value, &field_ty)?;
-                        }
-                        // Missing fields are reported by
-                        // `convert_external_to_vm_value` at materialization.
-                    }
-                    Ok(())
-                }
-                other => Err(format!(
-                    "host callable returned `{}` where class `{tn}` was declared",
-                    other.type_name(),
-                )),
-            },
-
-            // Enum identity: a `Variant` must name the declared enum, and the
-            // variant must exist on that enum (the latter is also enforced by
-            // `convert_external_to_vm_value`).
-            RuntimeTy::Enum(tn, _) => match value {
-                BexExternalValue::Variant {
-                    enum_name,
-                    variant_name,
-                } => {
-                    if !type_name_matches_external_name(enum_name, tn) {
-                        return Err(format!(
-                            "host callable returned a variant of enum `{enum_name}` where enum \
-                             `{tn}` was declared",
-                        ));
-                    }
-                    if let Some(enum_ptr) = self
-                        .resolved_enum_names
-                        .get(enum_name)
-                        .or_else(|| resolve_named_object(&self.resolved_enum_names, enum_name))
-                    {
-                        #[expect(
-                            unsafe_code,
-                            reason = "reading a compile-time Enum object via its GC-rooted pointer"
-                        )]
-                        if let Object::Enum(enum_obj) = unsafe { enum_ptr.get() } {
-                            if !enum_obj.variants.iter().any(|v| &v.name == variant_name) {
-                                return Err(format!(
-                                    "host callable returned unknown variant `{variant_name}` of \
-                                     enum `{enum_name}`",
-                                ));
-                            }
-                        }
-                    }
-                    Ok(())
-                }
-                other => Err(format!(
-                    "host callable returned `{}` where enum `{tn}` was declared",
-                    other.type_name(),
-                )),
-            },
-
-            // A function-typed return position is not supported yet. The host
-            // call result is materialized by `convert_external_to_vm_value`
-            // *without* a declared type, so a returned `HostValue` (the only
-            // value that inhabits a function type) cannot be bound to an
-            // `Object::HostClosure` and would otherwise fail downstream as a raw
-            // `EngineError::CannotConvert`. Reject it here so it surfaces as a
-            // structured, catchable `HostCallable` instead. This arm covers a
-            // top-level function return and — via the `List` / `Map` / `Class`
-            // recursion above — any nested function position (`(() -> int)[]`,
-            // `class { cb: () -> int }`, …).
-            RuntimeTy::Function { .. } => Err(format!(
-                "host callable returned a value typed `{expected}`; returning a \
-                 callable (a function-typed value) is not supported",
-            )),
-
-            // Scalars and everything else: defer to the schema-free shape
-            // check (int ≠ float, exact tags, literal equality, media).
-            _ => {
-                bex_external_types::validate_host_return(value, expected).map_err(|e| e.to_string())
-            }
+    let Some(runtime_ty) = BexEngine::landed_ty(vm, value) else {
+        return Ok(None);
+    };
+    let mut matching: Vec<&'a bex_vm_types::RealizedTy> = Vec::new();
+    for member in members.iter().filter(|member| {
+        matches!(member, bex_vm_types::RealizedTy::Interface(..))
+            && baml_type::normalize::is_subtype(runtime_ty.as_ty(), member.as_ty(), vm)
+    }) {
+        if matching
+            .iter()
+            .all(|matched| !runtime_ty_structurally_equal(matched, member))
+        {
+            matching.push(member);
         }
     }
+
+    match matching.as_slice() {
+        [] => Ok(None),
+        [selected] => Ok(Some(*selected)),
+        _ => Err(EngineError::TypeMismatch {
+            message: format!(
+                "value of type `{runtime_ty}` matches multiple interface members of union `{declared_type}`"
+            ),
+        }),
+    }
 }
 
-/// For union types, find which member matches the actual runtime value.
-///
-/// If the declared type is not a union, returns it unchanged.
-fn resolve_effective_type(value: Value, declared_type: &RuntimeTy) -> &RuntimeTy {
-    match declared_type {
-        RuntimeTy::Union(members, _) => find_matching_union_member(value, members)
-            .unwrap_or_else(|| members.first().unwrap_or(declared_type)),
-        _ => declared_type,
-    }
+/// The union member a float selects: a float literal it equals, else `float`.
+fn find_float_union_member(
+    value: f64,
+    members: &[bex_vm_types::RealizedTy],
+) -> Option<&bex_vm_types::RealizedTy> {
+    members
+        .iter()
+        .find(|member| {
+            matches!(member, bex_vm_types::RealizedTy::Literal(Literal::Float(expected), _)
+                if float_literal_matches(value, expected))
+        })
+        .or_else(|| {
+            members
+                .iter()
+                .find(|member| matches!(member, bex_vm_types::RealizedTy::Float))
+        })
+}
+
+/// The union member an int value selects: its literal, else `int`.
+fn find_int_union_member(
+    value: i64,
+    members: &[bex_vm_types::RealizedTy],
+) -> Option<&bex_vm_types::RealizedTy> {
+    members
+        .iter()
+        .find(|member| {
+            matches!(member, bex_vm_types::RealizedTy::Literal(Literal::Int(expected), _) if value == *expected)
+        })
+        .or_else(|| {
+            members
+                .iter()
+                .find(|member| matches!(member, bex_vm_types::RealizedTy::Int))
+        })
 }
 
 /// Find the union member that matches the runtime value's type.
-fn find_matching_union_member(value: Value, members: &[RuntimeTy]) -> Option<&RuntimeTy> {
-    match value.kind() {
+fn find_matching_union_member<'a>(
+    value: Value,
+    members: &'a [bex_vm_types::RealizedTy],
+    ctx: &impl TypeContext<bex_vm_types::TypeHead>,
+) -> Option<&'a bex_vm_types::RealizedTy> {
+    let direct = match value.kind() {
         ValueKind::OmittedArg => None,
-        ValueKind::Null => members.iter().find(|m| matches!(m, RuntimeTy::Null { .. })),
-        ValueKind::Int(_) => members.iter().find(|m| {
-            matches!(
-                m,
-                RuntimeTy::Int { .. } | RuntimeTy::Literal(Literal::Int(_), _, _)
-            )
-        }),
-        ValueKind::Bool(_) => members.iter().find(|m| {
-            matches!(
-                m,
-                RuntimeTy::Bool { .. } | RuntimeTy::Literal(Literal::Bool(_), _, _)
-            )
-        }),
+        ValueKind::Null => members.iter().find(|m| matches!(m, bex_vm_types::RealizedTy::Null)),
+        ValueKind::Int(value) => find_int_union_member(value, members),
+        ValueKind::Bool(value) => members
+            .iter()
+            .find(|member| {
+                matches!(member, bex_vm_types::RealizedTy::Literal(Literal::Bool(expected), _) if value == *expected)
+            })
+            .or_else(|| {
+                members
+                    .iter()
+                    .find(|member| matches!(member, bex_vm_types::RealizedTy::Bool))
+            }),
+        ValueKind::Float(value) => find_float_union_member(value, members),
         ValueKind::Object(ptr) => {
             let obj = unsafe { ptr.get() };
             match obj {
-                Object::Float(_) => members.iter().find(|m| {
-                    matches!(
-                        m,
-                        RuntimeTy::Float { .. } | RuntimeTy::Literal(Literal::Float(_), _, _)
-                    )
-                }),
-                Object::String(_) => members.iter().find(|m| {
-                    matches!(
-                        m,
-                        RuntimeTy::String { .. } | RuntimeTy::Literal(Literal::String(_), _, _)
-                    )
-                }),
-                Object::Instance(inst) => {
-                    let class_obj = unsafe { inst.class.get() };
-                    if let Object::Class(class) = class_obj {
-                        // Compare both class name and type args.  When the
-                        // union member has empty type args (e.g. a bare `Foo`)
-                        // it matches any instance of `Foo` regardless of its
-                        // class_type_args — preserving first-match semantics
-                        // for `Foo<int> | Foo`.  When type args are present
-                        // on the union member they must equal the instance's
-                        // class_type_args exactly.
-                        members.iter().find(|m| {
-                            matches!(m, RuntimeTy::Class(tn, expected_args, _)
-                                if *tn == class.name
-                                && (expected_args.is_empty()
-                                    || expected_args[..] == inst.class_type_args[..]))
-                        })
-                    } else {
-                        None
-                    }
+                Object::Float(value) => find_float_union_member(*value, members),
+                Object::Int(value) => find_int_union_member(*value, members),
+                Object::String(value) => members
+                    .iter()
+                    .find(|member| {
+                        matches!(member, bex_vm_types::RealizedTy::Literal(Literal::String(expected), _)
+                            if value.as_str() == expected)
+                    })
+                    .or_else(|| {
+                        members
+                            .iter()
+                            .find(|member| matches!(member, bex_vm_types::RealizedTy::String))
+                    }),
+                Object::Instance => {
+                    let inst = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
+                    matching_class_member(inst.class(), inst.type_args(), members)
+                }
+                Object::RustInstance(inst) => {
+                    matching_class_member(inst.class, &inst.class_type_args, members)
                 }
                 Object::Variant(variant) => {
                     let enum_obj = unsafe { variant.enm.get() };
                     if let Object::Enum(enm) = enum_obj {
+                        let actual_variant = enm.variants.get(variant.index).map(|v| v.name.as_str());
+                        let head = bex_vm_types::TypeHead::new(variant.enm, enm.type_tag);
                         members
                             .iter()
-                            .find(|m| matches!(m, RuntimeTy::Enum(tn, _) if *tn == enm.name))
+                            .find(|m| {
+                                matches!(
+                                    (m, actual_variant),
+                                    (bex_vm_types::RealizedTy::EnumVariant(tn, expected), Some(actual))
+                                        if *tn == head && expected.as_str() == actual
+                                )
+                            })
+                            .or_else(|| {
+                                members
+                                    .iter()
+                                    .find(|m| matches!(m, bex_vm_types::RealizedTy::Enum(tn) if *tn == head))
+                            })
                     } else {
                         None
                     }
                 }
-                Object::Array(elements) => {
-                    // For arrays, check first element to determine which List type
-                    if let Some(first) = elements.get(0) {
-                        members.iter().find(|m| {
-                            if let RuntimeTy::List(elem_ty, _) = m {
-                                find_matching_union_member(first, &[elem_ty.as_ref().clone()])
-                                    .is_some()
-                            } else {
-                                false
-                            }
-                        })
-                    } else {
-                        // Empty array - match any List type
-                        members.iter().find(|m| matches!(m, RuntimeTy::List(_, _)))
-                    }
+                // Containers carry their realized element/key/value types in
+                // the VM heap. Those descriptors remain authoritative even
+                // when the container is empty, where payload inspection cannot
+                // distinguish `int[]` from `string[]` (or analogous maps).
+                Object::Array(array) => {
+                    let actual_element = array.element_ty.as_ref();
+                    members.iter().find(|member| {
+                        matches!(member, bex_vm_types::RealizedTy::List(expected)
+                            if runtime_ty_structurally_equal(actual_element, expected))
+                    })
                 }
-                Object::Map(_) => members.iter().find(|m| matches!(m, RuntimeTy::Map { .. })),
+                Object::Map(map) => {
+                    let actual_key = map.key_ty.as_ref();
+                    let actual_value = map.value_ty.as_ref();
+                    members.iter().find(|member| {
+                        matches!(member, bex_vm_types::RealizedTy::Map { key, value, .. }
+                            if runtime_ty_structurally_equal(actual_key, key)
+                                && runtime_ty_structurally_equal(actual_value, value))
+                    })
+                }
+                Object::Tuple(tuple) => members.iter().find(|member| {
+                    matches!(member, bex_vm_types::RealizedTy::Tuple(slots)
+                        if slots.len() == tuple.len()
+                            && slots.iter().zip(tuple.element_tys.iter()).all(
+                                |(slot, own)| ctx.equivalent(own.as_ty(), slot.as_ty()),
+                            ))
+                }),
                 Object::Uint8Array(_) => members
                     .iter()
-                    .find(|m| matches!(m, RuntimeTy::Uint8Array { .. })),
-                Object::Bigint(_) => members.iter().find(|m| {
-                    matches!(
-                        m,
-                        RuntimeTy::Bigint { .. } | RuntimeTy::Literal(Literal::Bigint(_), _, _)
-                    )
-                }),
+                    .find(|m| matches!(m, bex_vm_types::RealizedTy::Uint8Array)),
+                Object::Bigint(value) => members
+                    .iter()
+                    .find(|member| {
+                        matches!(member, bex_vm_types::RealizedTy::Literal(Literal::Bigint(expected), _)
+                            if value.as_ref() == expected)
+                    })
+                    .or_else(|| {
+                        members
+                            .iter()
+                            .find(|member| matches!(member, bex_vm_types::RealizedTy::Bigint))
+                    }),
                 // Types that don't participate in union discrimination.
                 Object::Function(_)
+                | Object::TypeAlias(_)
                 | Object::Interface(_)
                 | Object::Package(_)
                 | Object::ImplRule(_)
@@ -2290,622 +2057,574 @@ fn find_matching_union_member(value: Value, members: &[RuntimeTy]) -> Option<&Ru
                 | Object::Class(_)
                 | Object::Enum(_)
                 | Object::Future(_)
-                | Object::UnscheduledFuture(_)
-                | Object::RustData(_)
-                | Object::Collector(_)
                 | Object::Type(_) => None,
+                Object::Tombstone => Object::tombstone_reached(),
                 #[cfg(feature = "heap_debug")]
                 Object::Sentinel(_) => None,
             }
         }
-    }
+    };
+    direct.or_else(|| {
+        members.iter().find(|member| {
+            matches!(member, bex_vm_types::RealizedTy::Union(nested)
+                if find_matching_union_member(value, nested, ctx).is_some())
+        })
+    })
 }
 
-/// Convert a VM value to a `BexExternalValue` for sys op arguments.
+/// The union member an instance of `class` at `class_type_args` matches.
 ///
-/// This is simpler than `vm_value_to_external` because sys ops only receive
-/// primitives, strings, arrays, maps, and resources - not instances/variants.
-pub(crate) fn vm_arg_to_external(vm: &BexVm, value: Value) -> BexExternalValue {
-    match value.kind() {
-        ValueKind::OmittedArg => {
-            panic!("Cannot convert omitted argument sentinel to BexExternalValue")
-        }
-        ValueKind::Null => BexExternalValue::Null,
-        ValueKind::Int(i) => BexExternalValue::Int(i),
-        ValueKind::Bool(b) => BexExternalValue::Bool(b),
-        ValueKind::Object(idx) => {
-            let obj = vm.get_object(idx);
-            match obj {
-                Object::Float(f) => BexExternalValue::Float(*f),
-                Object::String(s) => BexExternalValue::String(s.clone()),
-                Object::Array(arr) => {
-                    let snap = arr.to_vec();
-                    let items: Vec<BexExternalValue> =
-                        snap.iter().map(|v| vm_arg_to_external(vm, *v)).collect();
-                    BexExternalValue::Array {
-                        element_type: bex_external_types::RuntimeTy::Null {
-                            attr: baml_type::TyAttr::default(),
-                        },
-                        items,
-                    }
-                }
-                Object::Map(map) => {
-                    let snap = map.to_index_map();
-                    let entries: indexmap::IndexMap<String, BexExternalValue> = snap
+/// Compares both class and type args. When the union member has empty type
+/// args (e.g. a bare `Foo`) it matches any instance of `Foo` regardless of its
+/// `class_type_args`, preserving first-match semantics for `Foo<int> | Foo`.
+/// When type args are present on the union member they must equal the
+/// instance's `class_type_args` exactly.
+fn matching_class_member<'m>(
+    class: HeapPtr,
+    class_type_args: &[bex_vm_types::RealizedTy],
+    members: &'m [bex_vm_types::RealizedTy],
+) -> Option<&'m bex_vm_types::RealizedTy> {
+    let Object::Class(declaration) = (unsafe { class.get() }) else {
+        return None;
+    };
+    let head = bex_vm_types::TypeHead::new(class, declaration.type_tag);
+    members.iter().find(|m| {
+        matches!(m, bex_vm_types::RealizedTy::Class(tn, expected_args)
+            if *tn == head
+            && (expected_args.is_empty()
+                || (expected_args.len() == class_type_args.len()
+                    && expected_args
                         .iter()
-                        .map(|(k, v)| (k.to_string(), vm_arg_to_external(vm, *v)))
-                        .collect();
-                    BexExternalValue::Map {
-                        key_type: bex_external_types::RuntimeTy::String {
-                            attr: baml_type::TyAttr::default(),
-                        },
-                        value_type: bex_external_types::RuntimeTy::Null {
-                            attr: baml_type::TyAttr::default(),
-                        },
-                        entries,
-                    }
-                }
-                Object::Instance(instance) => {
-                    // Get class name from the class object
-                    let class_obj = vm.get_object(instance.class);
-                    let class_name = match class_obj {
-                        Object::Class(class) => class.name.to_string(),
-                        _ => panic!("Instance class pointer doesn't point to a Class"),
-                    };
-
-                    // Get field names from class and convert fields
-                    let class_fields = match class_obj {
-                        Object::Class(class) => &class.fields,
-                        _ => panic!("Instance class pointer doesn't point to a Class"),
-                    };
-
-                    let fields: indexmap::IndexMap<String, BexExternalValue> = class_fields
-                        .iter()
-                        .zip(instance.fields.iter())
-                        .map(|(class_field, slot)| {
-                            (
-                                class_field.name.clone(),
-                                vm_arg_to_external(vm, slot.load()),
-                            )
-                        })
-                        .collect();
-
-                    BexExternalValue::Instance {
-                        class_name,
-                        type_args: instance.class_type_args.to_vec(),
-                        fields,
-                    }
-                }
-                Object::Bigint(bi) => BexExternalValue::Bigint((**bi).clone()),
-                Object::Uint8Array(bytes) => BexExternalValue::Uint8Array(bytes.to_vec()),
-                Object::Variant(variant) => {
-                    let enum_obj = vm.get_object(variant.enm);
-                    let Object::Enum(enm) = enum_obj else {
-                        panic!("variant.enm doesn't point to an Enum");
-                    };
-                    let variant_name = enm
-                        .variants
-                        .get(variant.index)
-                        .map(|v| v.name.clone())
-                        .unwrap_or_else(|| format!("<variant {}>", variant.index));
-                    BexExternalValue::Variant {
-                        enum_name: enm.name.to_string(),
-                        variant_name,
-                    }
-                }
-                // These types should not appear as sys op arguments.
-                Object::Function(_)
-                | Object::Interface(_)
-                | Object::Package(_)
-                | Object::ImplRule(_)
-                | Object::Closure(_)
-                | Object::BoundMethod(_)
-                | Object::GenericFunction(_)
-                | Object::HostClosure(_)
-                | Object::Cell(_)
-                | Object::Class(_)
-                | Object::Enum(_)
-                | Object::Future(_)
-                | Object::UnscheduledFuture(_)
-                | Object::RustData(_)
-                | Object::Collector(_)
-                | Object::Type(_) => {
-                    panic!(
-                        "Cannot convert object type to BexExternalValue for sys op: {:?}",
-                        ObjectType::of(obj)
-                    )
-                }
-                #[cfg(feature = "heap_debug")]
-                Object::Sentinel(_) => {
-                    panic!("Cannot convert sentinel to BexExternalValue")
-                }
-            }
-        }
-    }
+                        .zip(class_type_args.iter())
+                        .all(|(e, a)| e == a))))
+    })
 }
 
-/// Coerce a host-encoded **incoming** value to match the declared param type.
+/// The media kind a stdlib media wrapper class (`baml.media.Image`, …) is,
+/// when `annotation` names one. A media value crosses as its portable ADT,
+/// and inhabits a slot that names its wrapper class as well as one that names
+/// the primitive `image`/`audio`/`video`/`pdf` type.
 ///
-/// Handles two layers of bridge mismatch:
-///
-/// 1. **Class / enum naming:** host encoders carry an informational class or
-///    variant name (e.g. `root.lorem.MyLorem`); rewrite it to the
-///    engine-registered FQN (`user.lorem.MyLorem`) so VM heap lookups hit. A
-///    plain `Map` arriving at a *non-generic* class slot is also promoted to
-///    `Instance`; against a *generic* class slot the promotion is rejected (a
-///    bare map can't supply the required class type args).
-/// 2. **Numeric / optional / union coercion:** see `coerce_numeric_to_declared_type`.
-///
-/// Nested container types (arrays/maps with mismatched element types) are not
-/// walked; host-side schema-aware encoders own that shaping.
-pub(crate) fn coerce_arg_to_declared_type(
-    value: BexExternalValue,
-    ty: &RuntimeTy,
-) -> Result<BexExternalValue, EngineError> {
-    match (value, ty) {
-        // ── Class / enum naming (incoming only) ──────────────────────────
-        (BexExternalValue::Map { entries, .. }, RuntimeTy::Class(type_name, class_args, _)) => {
-            // Promoting a bare `Map` to an `Instance` fabricates a class value
-            // with NO class type args (a map carries none). That's only sound
-            // for a *non-generic* class slot. Against a generic class the slot
-            // demands concrete type args the map can't supply, so promotion
-            // would manufacture an under-specified generic instance — reject
-            // instead and require the host to send a fully-bound instance.
-            if !class_args.is_empty() {
-                return Err(EngineError::TypeMismatch {
-                    message: format!(
-                        "cannot coerce a host map into the generic class `{type_name}`: a bare \
-                         map carries no class type arguments. Send a fully-bound generic \
-                         instance instead."
-                    ),
-                });
-            }
-            Ok(BexExternalValue::Instance {
-                class_name: type_name.to_string(),
-                type_args: vec![],
-                fields: entries,
-            })
+/// Keep this conversion contextual: the same wrapper remains an ordinary
+/// nominal class when passed as the receiver of a `baml.media.Image` method.
+pub(crate) fn stdlib_media_wrapper_kind(
+    annotation: &WireTy,
+) -> Option<baml_type::ConcreteMediaKind> {
+    let WireTy::Class(WireHead::Static(name), args) = annotation else {
+        return None;
+    };
+    if !args.is_empty() {
+        return None;
+    }
+    baml_type::ConcreteMediaKind::from_wrapper_class_name(&name.render_dotted(false))
+}
+
+#[cfg(test)]
+mod outbound_selection_tests {
+    use std::sync::Arc;
+
+    use baml_type::{ConcreteMediaKind, Freshness, Name, TypeName};
+    use bex_heap::{BexHeap, Tlab};
+    use bex_vm_types::{
+        EnumVariant, MediaContent, MediaValue, Object, Value,
+        types::{Class, Enum},
+    };
+
+    use super::*;
+
+    struct NoHeapFacts;
+
+    impl TypeContext<bex_vm_types::TypeHead> for NoHeapFacts {
+        fn well_known(
+            &self,
+            _: baml_type::normalize::WellKnownHead,
+        ) -> Option<bex_vm_types::TypeHead> {
+            None
         }
-        (
-            BexExternalValue::Instance {
-                fields, type_args, ..
+        fn alias_def(
+            &self,
+            _: &bex_vm_types::TypeHead,
+        ) -> Option<baml_type::Ty<bex_vm_types::TypeHead>> {
+            None
+        }
+        fn implements_interface(
+            &self,
+            _: &baml_type::Ty<bex_vm_types::TypeHead>,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+        ) -> bool {
+            false
+        }
+        fn type_var_bound(
+            &self,
+            _: &baml_type::ParamTy,
+        ) -> Vec<baml_type::Interface<bex_vm_types::TypeHead>> {
+            Vec::new()
+        }
+        fn interface_requires(
+            &self,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+        ) -> bool {
+            false
+        }
+        fn enum_variants(&self, _: &bex_vm_types::TypeHead) -> Option<Vec<Name>> {
+            None
+        }
+        fn associated_type_bound(
+            &self,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+            _: Name,
+        ) -> Vec<baml_type::Interface<bex_vm_types::TypeHead>> {
+            Vec::new()
+        }
+        fn project(
+            &self,
+            _: &baml_type::Ty<bex_vm_types::TypeHead>,
+            _: &baml_type::Interface<bex_vm_types::TypeHead>,
+            _: &Name,
+            _: u32,
+        ) -> baml_type::normalize::ProjectionStep<bex_vm_types::TypeHead> {
+            baml_type::normalize::ProjectionStep::Opaque
+        }
+    }
+
+    fn list(inner: WireTy) -> WireTy {
+        WireTy::List(Box::new(inner))
+    }
+
+    fn map(value: WireTy) -> WireTy {
+        WireTy::Map {
+            key: Box::new(WireTy::string()),
+            value: Box::new(value),
+        }
+    }
+
+    fn string_literal(value: &str) -> WireTy {
+        WireTy::Literal(Literal::String(value.to_string()), Freshness::Regular)
+    }
+
+    fn float_literal(value: &str) -> WireTy {
+        WireTy::Literal(Literal::Float(value.to_string()), Freshness::Regular)
+    }
+
+    fn media_value(kind: ConcreteMediaKind) -> BexExternalValue {
+        BexExternalValue::Adt(BexExternalAdt::Media(Arc::new(MediaValue::new(
+            kind,
+            MediaContent::Url {
+                url: "https://example.test/asset".to_string(),
+                base64_data: None,
             },
-            RuntimeTy::Class(type_name, _, _),
-        ) => {
-            // FQN rewrite only — carry the wire-supplied class type args through
-            // unchanged (Phase 3 checks them against `expected_args`).
-            Ok(BexExternalValue::Instance {
-                class_name: type_name.to_string(),
-                type_args,
-                fields,
-            })
-        }
-        (BexExternalValue::Variant { variant_name, .. }, RuntimeTy::Enum(type_name, _)) => {
-            Ok(BexExternalValue::Variant {
-                enum_name: type_name.to_string(),
-                variant_name,
-            })
-        }
-
-        // ── Union with a class member (incoming only) ────────────────────
-        // A host-encoded object arrives as a bare `Map` (the JS encoder emits
-        // every non-builtin object as `map_value`, with no FQN). Against a
-        // union it would otherwise fail `value_matches_type` ("Value of type
-        // 'map' does not match any member of union [...]"). Route it to the
-        // union's class-typed member (unwrapping `Optional`) and promote it to
-        // an `Instance`. The wire value carries no class name, so we pick the
-        // first class arm — sufficient while a union has at most one class
-        // member; numeric/string arms are left to the existing routing.
-        (
-            value @ (BexExternalValue::Map { .. } | BexExternalValue::Instance { .. }),
-            RuntimeTy::Union(members, _),
-        ) => {
-            if let Some(class_arm) = members.iter().find_map(union_class_arm) {
-                coerce_arg_to_declared_type(value, class_arm)
-            } else {
-                Ok(value)
-            }
-        }
-
-        // ── Numeric / optional / union ───────────────────────────────────
-        (v, ty) => coerce_numeric_to_declared_type(v, ty),
-    }
-}
-
-/// If `ty` is a class (directly, or inside an `Optional`), return that class
-/// `RuntimeTy`. Used to route a host-encoded object value to a union's class member.
-fn union_class_arm(ty: &RuntimeTy) -> Option<&RuntimeTy> {
-    match ty {
-        RuntimeTy::Class(..) => Some(ty),
-        _ => None,
-    }
-}
-
-/// Coerce an **outgoing** return value to match the declared return type.
-///
-/// Handles int↔bigint conversion at the FFI boundary. These conversions exist
-/// **only** at the host boundary — the type system is purely structural and
-/// does not relate `int` and `bigint` (see
-/// `baml_compiler2_tir::normalize::is_subtype_of`). `int → bigint` widens
-/// unconditionally; `bigint → int` succeeds when the value fits in i64,
-/// erroring on overflow rather than silently truncating. Also performs optional
-/// unwrap and numeric-singleton union routing.
-///
-/// Class / enum naming is intentionally *not* rewritten here — the
-/// engine-side FQN (e.g. `user.lorem.MyLorem`) is the authoritative
-/// output and stripping it back to the bare display name would break
-/// host-side type lookups.
-pub(crate) fn coerce_return_to_declared_type(
-    value: BexExternalValue,
-    ty: &RuntimeTy,
-) -> Result<BexExternalValue, EngineError> {
-    coerce_numeric_to_declared_type(value, ty)
-}
-
-/// Shared numeric / optional / union coercion used by both arg and return
-/// paths.
-///
-/// These conversions exist only at the FFI boundary. The compile-time subtype
-/// relation (`baml_compiler2_tir::normalize::is_subtype_of`,
-/// `baml_type::RuntimeTy::is_subtype_of`) is purely structural and does **not** widen
-/// `int` to `bigint`; the arms below add that widening (plus a checked
-/// `bigint → int` narrowing) only when crossing the host boundary.
-fn coerce_numeric_to_declared_type(
-    value: BexExternalValue,
-    ty: &RuntimeTy,
-) -> Result<BexExternalValue, EngineError> {
-    match (value, ty) {
-        // Int → Bigint widening (FFI boundary only — `int` is not a subtype of
-        // `bigint` in the type system).
-        (
-            BexExternalValue::Int(i),
-            RuntimeTy::Bigint { .. } | RuntimeTy::Literal(Literal::Bigint(_), _, _),
-        ) => Ok(BexExternalValue::Bigint(num_bigint::BigInt::from(i))),
-
-        // Bigint → Int narrowing: host-supplied bigint must fit in i64, otherwise
-        // there is no safe representation in the `int` slot and we reject the
-        // call rather than silently truncate.
-        (
-            BexExternalValue::Bigint(bi),
-            RuntimeTy::Int { .. } | RuntimeTy::Literal(Literal::Int(_), _, _),
-        ) => i64::try_from(&bi)
-            .map(BexExternalValue::Int)
-            .map_err(|_| EngineError::TypeMismatch {
-                message: format!("bigint value {bi} does not fit in i64"),
-            }),
-
-        // Union with exactly one of {Int, Bigint}: route to that member.
-        // Nullable numeric unions (`int | null`) flow through here too — a
-        // `Null` value coerced against the chosen numeric member falls to the
-        // catch-all `(v, _) => Ok(v)` and is preserved.
-        // Unions containing both are left alone; `find_matching_union_member`
-        // picks by value shape at the VM boundary.
-        (v, RuntimeTy::Union(members, _)) => {
-            let has_int = members.iter().any(|m| {
-                matches!(
-                    m,
-                    RuntimeTy::Int { .. } | RuntimeTy::Literal(Literal::Int(_), _, _)
-                )
-            });
-            let has_bigint = members.iter().any(|m| {
-                matches!(
-                    m,
-                    RuntimeTy::Bigint { .. } | RuntimeTy::Literal(Literal::Bigint(_), _, _)
-                )
-            });
-            if has_int == has_bigint {
-                Ok(v)
-            } else if let Some(target) = members.iter().find(|m| {
-                matches!(
-                    m,
-                    RuntimeTy::Int { .. }
-                        | RuntimeTy::Bigint { .. }
-                        | RuntimeTy::Literal(Literal::Int(_) | Literal::Bigint(_), _, _)
-                )
-            }) {
-                coerce_numeric_to_declared_type(v, target)
-            } else {
-                Ok(v)
-            }
-        }
-
-        (v, _) => Ok(v),
-    }
-}
-
-/// Convert a compiled `TestArgValue` to a `BexExternalValue` for function calls.
-pub fn test_arg_to_external(v: &bex_vm_types::TestArgValue) -> BexExternalValue {
-    match v {
-        bex_vm_types::TestArgValue::Null => BexExternalValue::Null,
-        bex_vm_types::TestArgValue::Int(i) => BexExternalValue::Int(*i),
-        bex_vm_types::TestArgValue::Float(f) => BexExternalValue::Float(*f),
-        bex_vm_types::TestArgValue::Bool(b) => BexExternalValue::Bool(*b),
-        bex_vm_types::TestArgValue::String(s) => BexExternalValue::String(s.as_str().into()),
-        bex_vm_types::TestArgValue::Array {
-            element_type,
-            items,
-        } => BexExternalValue::Array {
-            element_type: element_type.clone(),
-            items: items.iter().map(test_arg_to_external).collect(),
-        },
-        bex_vm_types::TestArgValue::Map {
-            key_type,
-            value_type,
-            entries,
-        } => BexExternalValue::Map {
-            key_type: key_type.clone(),
-            value_type: value_type.clone(),
-            entries: entries
-                .iter()
-                .map(|(k, v)| (k.clone(), test_arg_to_external(v)))
-                .collect(),
-        },
-    }
-}
-
-#[cfg(test)]
-mod peel_to_rust_type_tests {
-    use baml_type::TyAttr;
-
-    use super::*;
-
-    /// `RuntimeTy::RustType` — the canonical `$rust_type` shape.
-    fn rust_type() -> RuntimeTy {
-        RuntimeTy::RustType {
-            attr: TyAttr::default(),
-        }
-    }
-
-    #[test]
-    fn direct_rust_type_matches() {
-        assert_eq!(peel_to_rust_type(&rust_type()), Some(()));
-    }
-
-    #[test]
-    fn optional_rust_type_peels_through() {
-        // `RuntimeTy::optional(RustType)` lowers to `RuntimeTy::Union([RustType, Null])`
-        // post-`RuntimeTy::Optional`-removal; the union arm in `peel_to_rust_type`
-        // picks the single RustType member.
-        let ty = RuntimeTy::optional(rust_type());
-        assert_eq!(peel_to_rust_type(&ty), Some(()));
-    }
-
-    #[test]
-    fn nested_optional_rust_type_peels_through() {
-        // `T??` collapses to `T?` per `RuntimeTy::optional`'s idempotence rule
-        // (a union already containing `null` is returned unchanged), so
-        // this is effectively the same shape as the single-optional case
-        // — still a single non-null member that peels.
-        let ty = RuntimeTy::optional(RuntimeTy::optional(rust_type()));
-        assert_eq!(peel_to_rust_type(&ty), Some(()));
-    }
-
-    #[test]
-    fn singleton_union_with_rust_type_and_null_matches() {
-        // `RustType | null` — only one non-null arm so the peel
-        // unambiguously picks `RustType`.
-        let ty = RuntimeTy::Union(
-            vec![
-                rust_type(),
-                RuntimeTy::Null {
-                    attr: TyAttr::default(),
-                },
-            ],
-            TyAttr::default(),
-        );
-        assert_eq!(peel_to_rust_type(&ty), Some(()));
-    }
-
-    #[test]
-    fn union_with_rust_type_plus_non_rust_arm_still_unique_matches() {
-        // `RustType | string` — there's still exactly one `RustType` arm,
-        // and `peel_to_rust_type` only cares about uniqueness of *that*
-        // shape (non-`RustType` arms count as "doesn't match" and don't
-        // contribute to the duplicate-count).
-        let ty = RuntimeTy::Union(
-            vec![
-                rust_type(),
-                RuntimeTy::String {
-                    attr: TyAttr::default(),
-                },
-            ],
-            TyAttr::default(),
-        );
-        assert_eq!(peel_to_rust_type(&ty), Some(()));
-    }
-
-    #[test]
-    fn union_with_two_rust_type_arms_is_ambiguous() {
-        // `RustType | RustType` — two arms peel to the target. The
-        // function rejects to avoid silently picking one.
-        let ty = RuntimeTy::Union(vec![rust_type(), rust_type()], TyAttr::default());
-        assert_eq!(peel_to_rust_type(&ty), None);
-    }
-
-    #[test]
-    fn plain_string_does_not_match() {
-        assert_eq!(
-            peel_to_rust_type(&RuntimeTy::String {
-                attr: TyAttr::default()
-            }),
             None,
+        ))))
+    }
+
+    fn media_wrapper_ty(kind: ConcreteMediaKind) -> WireTy {
+        WireTy::static_class_with_args(
+            TypeName::from_dotted_path(kind.wrapper_class_name()),
+            Box::new([]),
+        )
+    }
+
+    #[test]
+    fn vm_enum_variant_selection_prefers_exact_variant_then_broad_enum() {
+        let mut tlab = Tlab::new(BexHeap::new(Vec::new()));
+        // The enum renders as `user.callbacks.Mood` because the package that
+        // owns it is labelled `user`.
+        let user = tlab.alloc(Object::Package(Box::new(
+            bex_vm_types::types::Package::empty(Name::new("user")),
+        )));
+        let enum_ptr = tlab.alloc(Object::Enum(Box::new(Enum {
+            type_tag: baml_type::typetag::TypeTag::from_i64(200),
+            path: bex_vm_types::types::LocalName::new(
+                vec![Name::new("callbacks")],
+                Name::new("Mood"),
+            ),
+            variants: vec![
+                EnumVariant {
+                    name: "HAPPY".to_string(),
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    other: indexmap::IndexMap::new(),
+                    skip: false,
+                    json_rename: None,
+                },
+                EnumVariant {
+                    name: "SAD".to_string(),
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    other: indexmap::IndexMap::new(),
+                    skip: false,
+                    json_rename: None,
+                },
+            ],
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::new(),
+            owner: bex_vm_types::types::Owner::Package(user),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            shared_variants: Box::default(),
+        })));
+        let head =
+            bex_vm_types::TypeHead::new(enum_ptr, baml_type::typetag::TypeTag::from_i64(200));
+        let happy = bex_vm_types::RealizedTy::EnumVariant(head, Name::new("HAPPY"));
+        let broad = bex_vm_types::RealizedTy::Enum(head);
+        let members = [broad.clone(), happy.clone()];
+
+        let happy_value = Value::object(tlab.alloc_variant(enum_ptr, 0));
+        assert_eq!(
+            find_matching_union_member(happy_value, &members, &NoHeapFacts),
+            Some(&happy)
+        );
+
+        let sad_value = Value::object(tlab.alloc_variant(enum_ptr, 1));
+        assert_eq!(
+            find_matching_union_member(sad_value, &members, &NoHeapFacts),
+            Some(&broad)
         );
     }
 
     #[test]
-    fn unrelated_opaque_does_not_match() {
-        // A different opaque leaf type — e.g. `baml.llm.PromptAst` — must
-        // not be confused with `$rust_type`.
-        let ty = RuntimeTy::PromptAst {
-            attr: TyAttr::default(),
+    fn vm_tuple_selects_the_arm_its_carried_types_are_equivalent_to() {
+        use bex_vm_types::RealizedTy as Ty;
+        let mut tlab = Tlab::new(BexHeap::new(Vec::new()));
+        let tuple = |tlab: &mut Tlab, slots: Vec<Ty>| {
+            let values = vec![Value::int(1); slots.len()];
+            Value::object(tlab.alloc_tuple(bex_vm_types::Tuple::new(slots, values).unwrap()))
         };
-        assert_eq!(peel_to_rust_type(&ty), None);
-    }
+        let optional = Ty::Tuple(Box::new([Ty::Union(Box::new([Ty::Int, Ty::Null]))]));
+        let spelled = Ty::Tuple(Box::new([Ty::Union(Box::new([
+            Ty::Literal(Literal::Int(5), Freshness::Regular),
+            Ty::Int,
+        ]))]));
+        let pair = Ty::Tuple(Box::new([Ty::Int, Ty::Int]));
+        let members = [optional.clone(), pair.clone(), spelled.clone()];
 
-    #[test]
-    fn optional_of_unrelated_type_does_not_match() {
-        let ty = RuntimeTy::optional(RuntimeTy::String {
-            attr: TyAttr::default(),
-        });
-        assert_eq!(peel_to_rust_type(&ty), None);
-    }
-
-    #[test]
-    fn union_with_no_rust_type_arm_does_not_match() {
-        let ty = RuntimeTy::Union(
-            vec![
-                RuntimeTy::String {
-                    attr: TyAttr::default(),
-                },
-                RuntimeTy::Int {
-                    attr: TyAttr::default(),
-                },
-            ],
-            TyAttr::default(),
+        let exact = tuple(&mut tlab, vec![Ty::Int]);
+        assert_eq!(
+            find_matching_union_member(exact, &members, &NoHeapFacts),
+            Some(&spelled),
+            "`(int,)` is equivalent to `(5 | int,)` and not to `(int?,)`"
         );
-        assert_eq!(peel_to_rust_type(&ty), None);
+        let wide = tuple(&mut tlab, vec![Ty::Union(Box::new([Ty::Int, Ty::Null]))]);
+        assert_eq!(
+            find_matching_union_member(wide, &members, &NoHeapFacts),
+            Some(&optional)
+        );
+        assert_eq!(
+            find_matching_union_member(exact, std::slice::from_ref(&optional), &NoHeapFacts),
+            None
+        );
+        let two = tuple(&mut tlab, vec![Ty::Int, Ty::Int]);
+        assert_eq!(
+            find_matching_union_member(two, &members, &NoHeapFacts),
+            Some(&pair)
+        );
     }
-}
 
-#[cfg(test)]
-mod peel_function_ty_tests {
-    use baml_type::{RuntimeFunctionParamTy, TyAttr};
-
-    use super::*;
-
-    /// `(int) -> string` — the canonical concrete function shape.
-    fn fn_ty() -> RuntimeTy {
-        RuntimeTy::Function {
-            params: vec![RuntimeFunctionParamTy::required(
-                None,
-                RuntimeTy::Int {
-                    attr: TyAttr::default(),
-                },
-            )],
-            ret: Box::new(RuntimeTy::String {
-                attr: TyAttr::default(),
-            }),
-            throws: Box::new(RuntimeTy::Void {
-                attr: TyAttr::default(),
-            }),
-            attr: TyAttr::default(),
+    #[test]
+    fn vm_dynamic_class_selects_nested_partial_union_while_done_stays_direct() {
+        fn alloc_class(
+            tlab: &mut Tlab,
+            path: bex_vm_types::types::LocalName,
+            owner: bex_vm_types::types::Owner,
+            type_tag: baml_type::typetag::TypeTag,
+        ) -> bex_vm_types::HeapPtr {
+            tlab.alloc(Object::Class(Box::new(Class {
+                is_panic: false,
+                declared_crossing: baml_type::ClassCrossing::Fields,
+                media: None,
+                path,
+                body: bex_vm_types::ClassBody::Fields(Vec::new()),
+                description: None,
+                alias: None,
+                docstring: None,
+                other: indexmap::IndexMap::new(),
+                stream_done: false,
+                type_tag,
+                cleanup: None,
+                methods: indexmap::IndexMap::new(),
+                generic_param_count: 0,
+                owner,
+                telemetry_definition: bex_vm_types::DefinitionCell::default(),
+                redact: false,
+            })))
         }
-    }
 
-    /// A second, distinct function shape — `() -> int` — used to verify the
-    /// uniqueness rule rejects two function members in a union.
-    fn other_fn_ty() -> RuntimeTy {
-        RuntimeTy::Function {
-            params: vec![],
-            ret: Box::new(RuntimeTy::Int {
-                attr: TyAttr::default(),
-            }),
-            throws: Box::new(RuntimeTy::Void {
-                attr: TyAttr::default(),
-            }),
-            attr: TyAttr::default(),
-        }
-    }
-
-    #[test]
-    fn direct_function_returns_itself() {
-        let ty = fn_ty();
-        let peeled = peel_function_ty(&ty).expect("must peel a direct Function");
-        assert!(matches!(peeled, RuntimeTy::Function { .. }));
-    }
-
-    #[test]
-    fn optional_function_peels_through() {
-        // `RuntimeTy::optional(fn)` lowers to `RuntimeTy::Union([fn, Null])`; the union
-        // arm in `peel_function_ty` picks the single function member.
-        let ty = RuntimeTy::optional(fn_ty());
-        let peeled = peel_function_ty(&ty).expect("Union<fn, Null> must peel");
-        assert!(matches!(peeled, RuntimeTy::Function { .. }));
-    }
-
-    #[test]
-    fn nested_optional_function_peels_through() {
-        // `RuntimeTy::optional` is idempotent — `T??` collapses to `T?` — so this
-        // is effectively the same shape as the single-optional case.
-        let ty = RuntimeTy::optional(RuntimeTy::optional(fn_ty()));
-        assert!(peel_function_ty(&ty).is_some());
-    }
-
-    #[test]
-    fn union_with_single_function_arm_peels_through() {
-        // `((int) -> string) | null` — only one function member.
-        let ty = RuntimeTy::Union(
-            vec![
-                fn_ty(),
-                RuntimeTy::Null {
-                    attr: TyAttr::default(),
-                },
-            ],
-            TyAttr::default(),
+        let mut tlab = Tlab::new(BexHeap::new(Vec::new()));
+        // A minted class: no package, so its name is its item name alone.
+        let dynamic_name = Name::new("Hs7Collision");
+        let dynamic_tag = baml_type::typetag::TypeTag::fresh_dynamic();
+        let dynamic_class = alloc_class(
+            &mut tlab,
+            bex_vm_types::types::LocalName::new(Vec::new(), dynamic_name),
+            bex_vm_types::types::Owner::anonymous(),
+            dynamic_tag,
         );
-        assert!(peel_function_ty(&ty).is_some());
-    }
+        let dynamic_value = Value::object(tlab.alloc_instance(dynamic_class, Vec::new()));
 
-    #[test]
-    fn union_with_function_plus_non_function_arm_peels_through() {
-        // `((int) -> string) | string` — exactly one function member.
-        let ty = RuntimeTy::Union(
-            vec![
-                fn_ty(),
-                RuntimeTy::String {
-                    attr: TyAttr::default(),
-                },
-            ],
-            TyAttr::default(),
+        // A declared class: it renders as `ai.stream.Done` because its package
+        // is labelled `ai`.
+        let ai = tlab.alloc(Object::Package(Box::new(
+            bex_vm_types::types::Package::empty(Name::new("ai")),
+        )));
+        let done_tag = baml_type::typetag::TypeTag::of_static_index(0);
+        let done_class = alloc_class(
+            &mut tlab,
+            bex_vm_types::types::LocalName::new(vec![Name::new("stream")], Name::new("Done")),
+            bex_vm_types::types::Owner::Package(ai),
+            done_tag,
         );
-        assert!(peel_function_ty(&ty).is_some());
+        let done_value = Value::object(tlab.alloc_instance(done_class, Vec::new()));
+
+        // Members name their declarations by head, as every declared type does.
+        let partial_arm = bex_vm_types::RealizedTy::Union(Box::new([
+            bex_vm_types::RealizedTy::Class(
+                bex_vm_types::TypeHead::new(dynamic_class, dynamic_tag),
+                Box::new([]),
+            ),
+            bex_vm_types::RealizedTy::Null,
+        ]));
+        let done_arm = bex_vm_types::RealizedTy::Class(
+            bex_vm_types::TypeHead::new(done_class, done_tag),
+            Box::new([]),
+        );
+        let members = [partial_arm.clone(), done_arm.clone()];
+
+        assert_eq!(
+            find_matching_union_member(dynamic_value, &members, &NoHeapFacts),
+            Some(&partial_arm),
+        );
+        assert_eq!(
+            find_matching_union_member(done_value, &members, &NoHeapFacts),
+            Some(&done_arm),
+        );
     }
 
     #[test]
-    fn union_with_two_distinct_function_arms_is_ambiguous() {
-        // `((int) -> string) | (() -> int)` — two function members.
-        // The peel rejects to avoid silently picking one. Pins the
-        // determinism contract of the helper.
-        let ty = RuntimeTy::Union(vec![fn_ty(), other_fn_ty()], TyAttr::default());
-        assert!(peel_function_ty(&ty).is_none());
-    }
+    fn portable_media_selects_the_nested_prompt_part_wrapper_union() {
+        let media_part = WireTy::Union(Box::new([
+            media_wrapper_ty(ConcreteMediaKind::Image),
+            media_wrapper_ty(ConcreteMediaKind::Audio),
+            media_wrapper_ty(ConcreteMediaKind::Video),
+            media_wrapper_ty(ConcreteMediaKind::Pdf),
+        ]));
+        let prompt_part = WireTy::Union(Box::new([WireTy::string(), media_part.clone()]));
 
-    #[test]
-    fn plain_string_does_not_match() {
-        let ty = RuntimeTy::String {
-            attr: TyAttr::default(),
+        let wrapped =
+            maybe_wrap_union(media_value(ConcreteMediaKind::Image), &prompt_part).unwrap();
+        let BexExternalValue::Union { value, metadata } = wrapped else {
+            panic!("expected prompt-part union metadata")
         };
-        assert!(peel_function_ty(&ty).is_none());
+        assert!(runtime_ty_structurally_equal(
+            &metadata.selected_option,
+            &media_part
+        ));
+        assert!(matches!(
+            *value,
+            BexExternalValue::Adt(BexExternalAdt::Media(ref media))
+                if media.kind == ConcreteMediaKind::Image
+        ));
     }
 
     #[test]
-    fn optional_of_non_function_does_not_match() {
-        let ty = RuntimeTy::optional(RuntimeTy::String {
-            attr: TyAttr::default(),
-        });
-        assert!(peel_function_ty(&ty).is_none());
+    fn selected_nested_union_inside_optional_retains_inner_envelope() {
+        let inner = WireTy::Union(Box::new([
+            WireTy::int(),
+            WireTy::string(),
+            WireTy::Float,
+            WireTy::Bool,
+        ]));
+        let optional = WireTy::Union(Box::new([inner.clone(), WireTy::null()]));
+
+        let wrapped =
+            wrap_selected_union_member(BexExternalValue::String("alias".into()), &optional, &inner)
+                .unwrap();
+        let BexExternalValue::Union { metadata, .. } = wrapped else {
+            panic!("expected the inner union envelope")
+        };
+        assert!(runtime_ty_structurally_equal(&metadata.union_type, &inner));
+        assert_eq!(metadata.selected_option, WireTy::string());
     }
 
     #[test]
-    fn union_with_no_function_arm_does_not_match() {
-        let ty = RuntimeTy::Union(
-            vec![
-                RuntimeTy::String {
-                    attr: TyAttr::default(),
-                },
-                RuntimeTy::Int {
-                    attr: TyAttr::default(),
-                },
+    fn empty_array_uses_its_declared_element_type_to_select_union_arm() {
+        let int_list = list(WireTy::int());
+        let string_list = list(WireTy::string());
+        let value = BexExternalValue::Array {
+            element_type: WireTy::string(),
+            items: Vec::new(),
+        };
+        let wrapped = maybe_wrap_union(
+            value,
+            &WireTy::Union(Box::new([int_list, string_list.clone()])),
+        )
+        .unwrap();
+        let BexExternalValue::Union { metadata, .. } = wrapped else {
+            panic!("expected union wrapper")
+        };
+        assert_eq!(metadata.selected_option, string_list);
+    }
+
+    #[test]
+    fn empty_map_uses_its_declared_value_type_to_select_union_arm() {
+        let int_map = map(WireTy::int());
+        let string_map = map(WireTy::string());
+        let value = BexExternalValue::Map {
+            key_type: WireTy::string(),
+            value_type: WireTy::string(),
+            entries: indexmap::IndexMap::new(),
+        };
+        let wrapped = maybe_wrap_union(
+            value,
+            &WireTy::Union(Box::new([int_map, string_map.clone()])),
+        )
+        .unwrap();
+        let BexExternalValue::Union { metadata, .. } = wrapped else {
+            panic!("expected union wrapper")
+        };
+        assert_eq!(metadata.selected_option, string_map);
+    }
+
+    #[test]
+    fn tuple_uses_its_slot_types_to_select_union_arm() {
+        let exact = WireTy::Tuple(Box::new([WireTy::int(), WireTy::optional(WireTy::int())]));
+        let broader = WireTy::Tuple(Box::new([
+            WireTy::int(),
+            WireTy::optional(WireTy::string()),
+        ]));
+        let value = BexExternalValue::Tuple {
+            element_types: vec![WireTy::int(), WireTy::optional(WireTy::int())],
+            items: vec![BexExternalValue::Int(1), BexExternalValue::Null],
+        };
+        let wrapped = maybe_wrap_union(
+            value,
+            &WireTy::Union(Box::new([broader, exact.clone(), WireTy::string()])),
+        )
+        .unwrap();
+        let BexExternalValue::Union { metadata, .. } = wrapped else {
+            panic!("expected union wrapper")
+        };
+        assert_eq!(metadata.selected_option, exact);
+    }
+
+    #[test]
+    fn tuple_rejects_union_arms_with_different_carried_slots() {
+        let pair = WireTy::Tuple(Box::new([WireTy::int(), WireTy::string()]));
+        let triple = WireTy::Tuple(Box::new([WireTy::int(), WireTy::string(), WireTy::Bool]));
+        let swapped = WireTy::Tuple(Box::new([WireTy::string(), WireTy::int()]));
+        let value = BexExternalValue::Tuple {
+            element_types: vec![string_literal("x"), WireTy::int()],
+            items: vec![
+                BexExternalValue::String("x".into()),
+                BexExternalValue::Int(2),
             ],
-            TyAttr::default(),
+        };
+        assert!(!value_matches_type(&value, &swapped));
+        assert!(!value_matches_type(&value, &pair));
+        assert!(!value_matches_type(&value, &triple));
+        assert!(
+            maybe_wrap_union(value, &WireTy::Union(Box::new([pair, triple, swapped]))).is_err()
         );
-        assert!(peel_function_ty(&ty).is_none());
     }
 
     #[test]
-    fn empty_union_does_not_match() {
-        let ty = RuntimeTy::Union(vec![], TyAttr::default());
-        assert!(peel_function_ty(&ty).is_none());
+    fn literal_matching_checks_value_and_prefers_exact_literal() {
+        let draft = string_literal("draft");
+        let published = string_literal("published");
+        let value = BexExternalValue::String("draft".into());
+        assert!(value_matches_type(&value, &draft));
+        assert!(!value_matches_type(&value, &published));
+        assert_eq!(
+            find_matching_member(&value, &[WireTy::string(), draft.clone()]).unwrap(),
+            draft
+        );
+    }
+
+    #[test]
+    fn enum_variant_matching_checks_value_and_prefers_exact_variant() {
+        let mood = TypeName::from_dotted_path("user.callbacks.Mood");
+        let head = WireHead::Static(mood.clone());
+        let happy = WireTy::EnumVariant(head.clone(), Name::new("HAPPY"));
+        let sad = WireTy::EnumVariant(head.clone(), Name::new("SAD"));
+        let broad = WireTy::Enum(head);
+        let value = BexExternalValue::Variant {
+            enum_name: mood.to_string(),
+            variant_name: "HAPPY".to_string(),
+        };
+
+        assert!(value_matches_type(&value, &happy));
+        assert!(!value_matches_type(&value, &sad));
+        assert_eq!(
+            find_matching_member(&value, &[broad, sad, happy.clone()]).unwrap(),
+            happy
+        );
+    }
+
+    #[test]
+    fn float_literal_matching_uses_baml_equality_and_preserves_decimal_precision() {
+        let negative_zero = float_literal("-0.0");
+        let precise = float_literal("1.2345678901234567e-300");
+        assert!(value_matches_type(
+            &BexExternalValue::Float(-0.0),
+            &negative_zero
+        ));
+        assert!(value_matches_type(
+            &BexExternalValue::Float(0.0),
+            &negative_zero
+        ));
+        assert!(value_matches_type(
+            &BexExternalValue::Float(1.234_567_890_123_456_7e-300),
+            &precise
+        ));
+        assert_eq!(
+            find_matching_member(
+                &BexExternalValue::Float(-0.0),
+                &[WireTy::Float, negative_zero.clone()]
+            )
+            .unwrap(),
+            negative_zero
+        );
+    }
+
+    #[test]
+    fn structurally_duplicate_members_select_the_first() {
+        let declared = WireTy::Union(Box::new([WireTy::int(), WireTy::int(), WireTy::string()]));
+
+        let WireTy::Union(members) = &declared else {
+            unreachable!()
+        };
+        let outbound_selected = find_matching_member(&BexExternalValue::Int(7), members).unwrap();
+        assert!(runtime_ty_structurally_equal(
+            &outbound_selected,
+            &WireTy::int()
+        ));
+    }
+
+    #[test]
+    fn enum_variant_selected_arm_has_exact_structural_identity() {
+        let mood = WireHead::<Handle>::Static(TypeName::from_dotted_path("user.callbacks.Mood"));
+        let happy = WireTy::EnumVariant(mood.clone(), Name::new("HAPPY"));
+        let another_happy = WireTy::EnumVariant(mood.clone(), Name::new("HAPPY"));
+        let sad = WireTy::EnumVariant(mood, Name::new("SAD"));
+        assert!(runtime_ty_structurally_equal(&happy, &another_happy));
+        assert!(!runtime_ty_structurally_equal(&happy, &sad));
+    }
+
+    #[test]
+    fn structural_type_identity_preserves_nested_optional_arms() {
+        let int_list = list(WireTy::int());
+        let optional_int_list = list(WireTy::optional(WireTy::int()));
+        assert!(!runtime_ty_structurally_equal(
+            &int_list,
+            &optional_int_list
+        ));
+        assert!(!runtime_ty_structurally_equal(
+            &map(WireTy::int()),
+            &map(WireTy::optional(WireTy::int()))
+        ));
     }
 }
 
@@ -2915,12 +2634,12 @@ mod inference_unifier_tests {
     //! and `infer_bindings_runtime`. These mirror the TIR's `union_ty` /
     //! `infer_bindings_inner` semantics — union-merge, `null`-strip, no arm
     //! routing (00b3 G5).
-    use baml_type::{Name, TyAttr};
+    use baml_type::{Name, RuntimeTy};
 
     use super::*;
 
     fn tv(name: &str) -> RuntimeTy {
-        RuntimeTy::TypeVar(Name::new(name), TyAttr::default())
+        RuntimeTy::TypeVar(baml_type::ParamTy::new(0, Name::new(name)))
     }
     fn int() -> RuntimeTy {
         RuntimeTy::int()
@@ -2931,35 +2650,29 @@ mod inference_unifier_tests {
     fn null() -> RuntimeTy {
         RuntimeTy::null()
     }
-    fn rust() -> RuntimeTy {
-        RuntimeTy::RustType {
-            attr: TyAttr::default(),
-        }
+    fn host_value() -> RuntimeTy {
+        RuntimeTy::Class(
+            baml_type::QualifiedTypeName::from_dotted_path("baml.host.Value"),
+            Box::new([]),
+        )
     }
     fn never() -> RuntimeTy {
-        RuntimeTy::Never {
-            attr: TyAttr::default(),
-        }
+        RuntimeTy::Never
     }
     fn list(inner: RuntimeTy) -> RuntimeTy {
-        RuntimeTy::List(Box::new(inner), TyAttr::default())
+        RuntimeTy::List(Box::new(inner))
     }
     fn map(value: RuntimeTy) -> RuntimeTy {
         RuntimeTy::Map {
             key: Box::new(string()),
             value: Box::new(value),
-            attr: TyAttr::default(),
         }
     }
     fn union(members: Vec<RuntimeTy>) -> RuntimeTy {
-        RuntimeTy::Union(members, TyAttr::default())
+        RuntimeTy::Union(members.into())
     }
     fn class(name: &str, args: Vec<RuntimeTy>) -> RuntimeTy {
-        RuntimeTy::Class(
-            baml_type::TypeName::local(Name::new(name)),
-            args,
-            TyAttr::default(),
-        )
+        RuntimeTy::Class(baml_type::TypeName::local(Name::new(name)), args.into())
     }
     fn infer(formal: &RuntimeTy, actual: &RuntimeTy) -> indexmap::IndexMap<String, RuntimeTy> {
         let mut out = indexmap::IndexMap::new();
@@ -2992,10 +2705,10 @@ mod inference_unifier_tests {
     }
     #[test]
     fn union_host_only_with_known() {
-        // 00b3 T25: choose(5, host_obj) ⇒ int | rust_type.
+        // 00b3 T25: choose(5, host_obj) ⇒ int | baml.host.Value.
         assert_eq!(
-            union_runtime_ty(&int(), &rust()),
-            union(vec![int(), rust()])
+            union_runtime_ty(&int(), &host_value()),
+            union(vec![int(), host_value()])
         );
     }
 
@@ -3022,9 +2735,9 @@ mod inference_unifier_tests {
     fn infer_binds_top_type_actual() {
         // The runtime unifier no longer special-cases the top type `unknown`
         // (the `skip_top` knob was removed): it binds like any concrete actual,
-        // matching compile-time inference. In practice the synth layer never
-        // feeds `unknown` here — a no-evidence value becomes host-only
-        // `rust_type` instead — so this binding does not arise end-to-end.
+        // matching compile-time inference. In practice the boundary never
+        // feeds `unknown` here: a host states `unknown` only for a value it
+        // cannot type, and inference then binds it as any other type.
         let unknown = RuntimeTy::unknown();
         assert_eq!(infer(&tv("T"), &unknown).get("T"), Some(&unknown));
     }
@@ -3055,12 +2768,10 @@ mod inference_unifier_tests {
         );
     }
     #[test]
-    fn infer_nullable_null_actual_binds_null() {
-        // maybe_id(None) ⇒ T = null (TIR-faithful, T33).
-        assert_eq!(
-            infer(&union(vec![tv("T"), null()]), &null()).get("T"),
-            Some(&null())
-        );
+    fn infer_nullable_null_actual_binds_nothing() {
+        // maybe_id(None): the `null` member of `T?` absorbs the actual, so
+        // nothing pins `T`; the caller's union rule then makes it `never`.
+        assert_eq!(infer(&union(vec![tv("T"), null()]), &null()).get("T"), None);
     }
     #[test]
     fn infer_union_with_concrete_sibling_routes_to_typevar() {

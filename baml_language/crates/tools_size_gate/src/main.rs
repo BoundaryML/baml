@@ -11,6 +11,7 @@ mod ceilings;
 mod compare;
 mod config;
 mod fetch;
+mod human_size;
 mod measure;
 mod output;
 
@@ -35,8 +36,6 @@ use output::{
 const EXIT_OK: i32 = 0;
 const EXIT_POLICY_VIOLATED: i32 = 1;
 const EXIT_BASELINE_MISSING: i32 = 2;
-#[allow(dead_code)]
-const EXIT_BUILD_FAILED: i32 = 3;
 const EXIT_TOOL_ERROR: i32 = 4;
 
 #[derive(Parser)]
@@ -79,7 +78,7 @@ enum Command {
     /// Aggregate multiple JSON report files into a unified markdown report.
     ///
     /// Reads JSON files produced by `check --format json` and renders
-    /// a single CodSpeed-style markdown report suitable for PR comments.
+    /// a single markdown report suitable for PR comments.
     Agg {
         /// JSON report files to aggregate.
         files: Vec<PathBuf>,
@@ -99,8 +98,8 @@ enum Command {
     ///
     /// Writes `.ci/size-gate/<platform>.toml` from each report's measured
     /// sizes and rewrites the per-platform ceilings in `.cargo/size-gate.toml`
-    /// to `--margin-pct` above them (comments preserved). Idempotent: when the
-    /// sizes already match, nothing is written.
+    /// to `--margin-pct` above them as human-readable KiB/MiB/GiB values.
+    /// Idempotent: when the sizes already match, nothing is written.
     Bake {
         /// JSON report files produced by `check --format json`. When omitted,
         /// reports are fetched from `--branch` instead.
@@ -454,7 +453,10 @@ fn cmd_bake(args: BakeArgs) -> Result<i32> {
             merged.insert(name.clone(), measurement.clone());
         }
 
-        if existing.as_ref().is_some_and(|e| e.artifacts == merged) {
+        if existing
+            .as_ref()
+            .is_some_and(|baseline| baseline.measurements_match(&merged))
+        {
             eprintln!("baseline unchanged: {}", path.display());
             continue;
         }

@@ -5,7 +5,8 @@ inputs:
   go-version:
     description: "Go version to install"
     required: false
-    default: "1.23.11"
+    # Includes crypto/x509 distrust of the compromised eMudhra intermediates.
+    default: "1.26.10"
   cache:
     description: "Enable Go module caching"
     required: false
@@ -31,7 +32,7 @@ runs:
   using: "composite"
   steps:
     - name: Setup Go
-      uses: actions/setup-go@v5
+      uses: actions/setup-go@v7
       with:
         go-version: ${{ inputs.go-version }}
         cache: ${{ inputs.cache }}
@@ -51,5 +52,5 @@ runs:
 
     - name: Install goimports
       if: inputs.install-goimports == 'true'
-      run: go install golang.org/x/tools/cmd/goimports@latest
+      run: go install golang.org/x/tools/cmd/goimports@v0.36.0
       shell: bash

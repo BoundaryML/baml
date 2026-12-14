@@ -1,7 +1,7 @@
 [project]
 name = "baml-py"
-version = "0.223.0"
-description = "BAML python bindings (pyproject.toml)"
+version = "0.226.3"
+description = "BAML v0 — Python runtime for baml_client"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ "name" = "Boundary", "email" = "contact@boundaryml.com" }]
@@ -13,7 +13,7 @@ license = "Apache-2.0"
 [project.urls]
 Homepage = "https://www.boundaryml.com"
 Repository = "https://github.com/BoundaryML/baml"
-Documentation = "https://docs.boundaryml.com"
+Documentation = "https://github.com/BoundaryML/baml/blob/canary/README.v0.md"
 
 [build-system]
 requires = ["maturin>=1.0,<2.0"]

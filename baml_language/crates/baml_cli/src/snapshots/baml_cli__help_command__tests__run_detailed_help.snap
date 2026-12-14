@@ -1,0 +1,132 @@
+---
+source: crates/baml_cli/src/help_command.rs
+expression: "normalize_snapshot(&render_for_test(&[\"run\"]))"
+---
+Run a BAML function, script, or expression.
+
+Choose one execution mode: a positional function or script, one or more `--function` targets, or an
+inline `--expression`. Function parameters come after `--` and are parsed by an auto-generated CLI
+based on each signature.
+
+Usage: baml run [OPTIONS] [TARGET] [-- <TARGET_ARGS>...]
+
+Examples:
+  Run a function:
+    baml run main -- --name Ada
+
+  Run multiple functions:
+    baml run --function Extract -- Extract --text input.txt
+
+  Evaluate an expression:
+    baml run -e '1 + 2'
+
+  Run a standalone file:
+    baml run --file script.baml
+
+  List available targets:
+    baml run --list
+
+Arguments:
+  [TARGET]
+          Function or script to run as the sole entry point.
+
+          Defaults to `main` when the project or file has one. Mutually exclusive with `--function`
+          and `--expression`.
+
+  [TARGET_ARGS]...
+          Arguments for the generated target CLI.
+
+          With `--function`, the first value is the target subcommand name.
+
+Compiler options:
+  -F, --features <FEATURES>
+          Enable compiler features; repeatable or comma-separated [possible values: beta,
+          display_all_warnings]
+
+Target options:
+  -f, --function <NAME>
+          Add a function to the generated target CLI. Repeatable.
+
+          Unlike a positional target, `--function` always creates a subcommand after `--`, even when
+          passed once. Mutually exclusive with `<TARGET>` and `--expression`.
+
+  -e, --expression <EXPRESSION>
+          Evaluate a BAML expression.
+
+          Optionally, combine with `--file` or `--project-dir` to make existing BAML functions
+          available to the expression.
+
+          Use `-e @file` to read an expression from a file or `-e -` for standard input. Mutually
+          exclusive with `<TARGET>` and `--function`.
+
+      --context <SOURCE>
+          Set process launch context from JSON; overrides BAML_CONTEXT.
+
+          Accepts `distinct_id` (string or null) and `metadata` (a map whose values are strings,
+          integers, floats, or booleans).
+
+          Use `--context @file` to read JSON from a file or `--context -` for standard input.
+
+      --hot
+          Watch the project's files and hot swap each save into the running program
+
+      --list
+          List runnable targets (scripts, functions)
+
+Project options:
+      --file <PATH>
+          Load one standalone source file instead of discovering a project.
+
+          Mutually exclusive with `--project-dir`.
+
+Run output options:
+      --log <LEVEL>
+          Set the BAML log level; overrides BAML_LOG [default: info] [possible values: off, error,
+          warn, info, debug, trace]
+
+      --include-generated
+          Include compiler-synthesized functions in `--list` output
+
+Shutdown options:
+      --shutdown-timeout <DURATION>
+          Wait at most this long at exit for in-flight calls and background futures.
+
+          Accepts durations such as `500ms`, `15s` or `2m`; `none` waits forever. Ctrl+C still
+          cancels immediately.
+
+          [default: 15s]
+
+Build options:
+      --native
+          Compile and run natively via Cranelift (AOT) instead of the VM
+
+      --allow-todo
+          Continue building native Rust extensions even when fresh `todo!()` scaffolds were just
+          written (requires `--native`)
+
+Global options:
+      --project-dir <PATH>
+          Discover the BAML project from this path
+
+  -q, --quiet
+          Print no status or progress on stderr
+
+      --output-format <FORMAT>
+          What goes to stdout [default: text] [possible values: text, json, jsonl]
+
+      --color <WHEN>
+          Control ANSI colors [possible values: auto, always, never]
+
+      --output-preset <PRESET>
+          Select output defaults [default: auto] [possible values: auto, human, agent]
+
+      --hyperlinks <WHEN>
+          Control terminal hyperlinks [possible values: auto, always, never]
+
+      --diagnostic-format <FORMAT>
+          Select the diagnostic format [possible values: human, agent, concise]
+
+  -h, --help
+          Display concise help for this command
+
+Use `baml run <target> -- --help` to display the target's generated arguments.

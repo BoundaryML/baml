@@ -1,58 +1,42 @@
-// Type checking for client config options.
+// Diagnose unsupported shorthand provider names and legacy retry policies.
 
-// Valid: all types correct.
-client<llm> ValidOpenAI {
-    provider openai
-    options {
-        model "gpt-4"
-        max_tokens 100
-        temperature 0.7
-        base_url "https://api.openai.com/v1"
-    }
+// Removed: `retry_policy` block.
+retry_policy LegacyRetry {
+    max_retries 3
 }
 
-// Invalid: max_tokens should be int, not string.
-client<llm> BadMaxTokens {
-    provider openai
-    options {
-        model "gpt-4"
-        max_tokens "not a number"
-    }
+// Jinja prompt migrated to a backtick prompt.
+function MigratedPrompt(input: string) -> string {
+    client: ValidClient
+    prompt: `Echo: ${input}`
 }
 
-// Invalid: temperature should be float, not string.
-client<llm> BadTemperature {
-    provider openai
-    options {
-        model "gpt-4"
-        temperature "warm"
-    }
+// Structural role markers remain valid.
+function LegacyRoleMarker(input: string) -> string {
+    client: ValidClient
+    prompt: `${role("system")}Be terse. ${input}`
 }
 
-// Valid: Azure with resource_name + deployment_id.
-client<llm> ValidAzure {
-    provider azure-openai
-    options {
-        resource_name "my-resource"
-        deployment_id "gpt-4o"
-        api_version "2024-02-15-preview"
-    }
+// Removed: only a known "provider/model" prefix works as a client string.
+function UnknownProviderPrefix(input: string) -> string {
+    client: "aws-bedrock/anthropic.claude-3-haiku"
+    prompt: `${input}`
 }
 
-// Valid: Azure with base_url.
-client<llm> ValidAzureBaseUrl {
-    provider azure-openai
-    options {
-        base_url "https://my-resource.openai.azure.com/openai/deployments/gpt-4o"
-        api_version "2024-02-15-preview"
-    }
+// Removed: Azure has no shorthand, since a model name does not identify a
+// deployment.
+function AzureShorthand(input: string) -> string {
+    client: "azure/gpt-4o"
+    prompt: `${input}`
 }
 
-// Invalid: Azure missing both base_url and resource_name + deployment_id.
-client<llm> BadAzureMissingUrl {
-    provider azure-openai
-    options {
-        api_version "2024-02-15-preview"
-        model "gpt-4o"
-    }
+// Control: the new-world replacement compiles cleanly.
+const ValidClient = openai.ResponsesClient.new(
+    model = "gpt-4",
+    api_key = "test-key",
+);
+
+function ValidFunction(input: string) -> string {
+    client: ValidClient
+    prompt: `Echo: ${input}`
 }

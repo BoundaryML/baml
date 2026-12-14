@@ -6,14 +6,23 @@ from __future__ import annotations
 import argparse
 import hashlib
 from pathlib import Path
+import re
+
+from baml_release_platforms import load_wrapper_targets
 
 
-TARGETS = {
-    "mac_arm": "aarch64-apple-darwin",
-    "mac_intel": "x86_64-apple-darwin",
+AUR_BIN_TARGETS = {
     "linux_arm": "aarch64-unknown-linux-gnu",
     "linux_intel": "x86_64-unknown-linux-gnu",
 }
+
+HOMEBREW_TARGETS = {
+    "mac_arm": "aarch64-apple-darwin",
+    "mac_intel": "x86_64-apple-darwin",
+    **AUR_BIN_TARGETS,
+}
+
+WRAPPER_TARGETS = {target.triple: target for target in load_wrapper_targets()}
 
 
 def sha256(path: Path) -> str:
@@ -25,8 +34,10 @@ def sha256(path: Path) -> str:
 
 
 def wrapper_archive(wrapper_dir: Path, version: str, target: str) -> Path:
-    ext = "zip" if target.endswith("windows-msvc") else "tar.gz"
-    path = wrapper_dir / f"baml-wrapper-{version}-{target}.{ext}"
+    target_config = WRAPPER_TARGETS.get(target)
+    if target_config is None:
+        raise SystemExit(f"unsupported wrapper target: {target}")
+    path = wrapper_dir / target_config.asset_name(version, "no-self-update")
     if not path.exists():
         raise SystemExit(f"missing wrapper archive: {path}")
     return path
@@ -34,32 +45,31 @@ def wrapper_archive(wrapper_dir: Path, version: str, target: str) -> Path:
 
 def render_formula(version: str, shas: dict[str, str]) -> str:
     return f'''class Baml < Formula
-  desc "BAML wrapper - toolchain manager and launcher"
+  desc "Toolchain manager and launcher for the BAML language"
   homepage "https://github.com/BoundaryML/baml"
-  version "{version}"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{version}/baml-wrapper-{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "{shas["mac_arm"]}"
+      url "https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{version}/baml-wrapper-no-self-update-{version}-{HOMEBREW_TARGETS["mac_arm"]}.tar.gz"
+      sha256 "{shas[HOMEBREW_TARGETS["mac_arm"]]}"
     end
 
     on_intel do
-      url "https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{version}/baml-wrapper-{version}-x86_64-apple-darwin.tar.gz"
-      sha256 "{shas["mac_intel"]}"
+      url "https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{version}/baml-wrapper-no-self-update-{version}-{HOMEBREW_TARGETS["mac_intel"]}.tar.gz"
+      sha256 "{shas[HOMEBREW_TARGETS["mac_intel"]]}"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{version}/baml-wrapper-{version}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "{shas["linux_arm"]}"
+      url "https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{version}/baml-wrapper-no-self-update-{version}-{HOMEBREW_TARGETS["linux_arm"]}.tar.gz"
+      sha256 "{shas[HOMEBREW_TARGETS["linux_arm"]]}"
     end
 
     on_intel do
-      url "https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{version}/baml-wrapper-{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "{shas["linux_intel"]}"
+      url "https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{version}/baml-wrapper-no-self-update-{version}-{HOMEBREW_TARGETS["linux_intel"]}.tar.gz"
+      sha256 "{shas[HOMEBREW_TARGETS["linux_intel"]]}"
     end
   end
 
@@ -76,14 +86,39 @@ def render_formula(version: str, shas: dict[str, str]) -> str:
       BAML wrapper installed.
 
       To install and select the current canary language toolchain:
-        baml toolchain use canary
+        baml toolchain use --global canary
 
       To use nightly:
-        baml toolchain use nightly
+        baml toolchain use --global nightly
 
       IDE extension setup is explicit:
         baml ide install --cursor
     EOS
+  end
+
+  test do
+    ENV["DO_NOT_TRACK"] = "1"
+    ENV["BAML_TELEMETRY"] = "off"
+    ENV["BAML_WRAPPER_BCS_TELEMETRY"] = "off"
+    ENV["BOUNDARY_API_KEY"] = "local"
+    ENV["BAML_HOME"] = (testpath/"baml-home").to_s
+    ENV["HOME"] = testpath.to_s
+    # Version reporting delegates to the selected CLI. Keep this wrapper-only
+    # test independent of published language toolchains and network access.
+    (testpath/"baml-cli").write <<~SH
+      #!/bin/sh
+      echo "Homebrew CLI fixture"
+    SH
+    (testpath/"baml-cli").chmod 0755
+    ENV["BAML_TOOLCHAIN"] = (testpath/"baml-cli").to_s
+
+    version_output = shell_output("#{{bin}}/baml --version")
+    assert_match "baml wrapper {version}", version_output
+    assert_match "Homebrew CLI fixture", version_output
+    assert_match "installed toolchains: (none)",
+                 shell_output("#{{bin}}/baml toolchain list")
+    assert_match "baml self update is disabled in this build",
+                 shell_output("#{{bin}}/baml self update 2>&1", 1)
   end
 end
 '''
@@ -99,7 +134,10 @@ def aur_srcinfo(pkgname: str, pkgdesc: str, version: str, arch_lines: list[str])
         "\tarch = x86_64",
         "\tarch = aarch64",
         "\tlicense = Apache-2.0",
+        "\toptions = !strip",
     ]
+    if pkgname == "baml":
+        lines.extend(["\toptions = !lto", "\toptions = !debug"])
     lines.extend(arch_lines)
     lines.extend(
         [
@@ -119,12 +157,15 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--source-sha256", default="SKIP")
+    parser.add_argument("--source-commit", required=True)
     args = parser.parse_args()
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", args.source_commit):
+        parser.error("--source-commit must be a full lowercase Git commit id")
 
     args.out.mkdir(parents=True, exist_ok=True)
     shas = {
-        name: sha256(wrapper_archive(args.wrapper_dir, args.version, target))
-        for name, target in TARGETS.items()
+        target: sha256(wrapper_archive(args.wrapper_dir, args.version, target))
+        for target in HOMEBREW_TARGETS.values()
     }
 
     formula_dir = args.out / "homebrew" / "Formula"
@@ -132,15 +173,22 @@ def main() -> None:
     (formula_dir / "baml.rb").write_text(render_formula(args.version, shas))
 
     pkgver = args.version.replace("-", "_")
-    aur_source = (Path("packaging/aur/baml/PKGBUILD").read_text()
+    aur_source = (
+        Path("packaging/aur/baml/PKGBUILD")
+        .read_text()
         .replace("__VERSION__", pkgver)
         .replace("__VERSION_ORIG__", args.version)
-        .replace("__SHA256__", args.source_sha256))
-    aur_bin = (Path("packaging/aur/baml-bin/PKGBUILD").read_text()
+        .replace("__SHA256__", args.source_sha256)
+        .replace("__SOURCE_COMMIT__", args.source_commit)
+    )
+    aur_bin = (
+        Path("packaging/aur/baml-bin/PKGBUILD")
+        .read_text()
         .replace("__VERSION__", pkgver)
         .replace("__VERSION_ORIG__", args.version)
-        .replace("__SHA256_X86_64__", shas["linux_intel"])
-        .replace("__SHA256_AARCH64__", shas["linux_arm"]))
+        .replace("__SHA256_X86_64__", shas[AUR_BIN_TARGETS["linux_intel"]])
+        .replace("__SHA256_AARCH64__", shas[AUR_BIN_TARGETS["linux_arm"]])
+    )
 
     aur_dir = args.out / "aur"
     for pkgname, text in (("baml", aur_source), ("baml-bin", aur_bin)):
@@ -154,10 +202,10 @@ def main() -> None:
             "BAML wrapper - toolchain manager and launcher (prebuilt binary)",
             pkgver,
             [
-                f"\tsource_x86_64 = https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{args.version}/baml-wrapper-{args.version}-x86_64-unknown-linux-gnu.tar.gz",
-                f"\tsha256sums_x86_64 = {shas['linux_intel']}",
-                f"\tsource_aarch64 = https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{args.version}/baml-wrapper-{args.version}-aarch64-unknown-linux-gnu.tar.gz",
-                f"\tsha256sums_aarch64 = {shas['linux_arm']}",
+                f"\tsource_x86_64 = https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{args.version}/baml-wrapper-no-self-update-{args.version}-x86_64-unknown-linux-gnu.tar.gz",
+                f"\tsha256sums_x86_64 = {shas[AUR_BIN_TARGETS['linux_intel']]}",
+                f"\tsource_aarch64 = https://github.com/BoundaryML/baml/releases/download/baml-wrapper-{args.version}/baml-wrapper-no-self-update-{args.version}-aarch64-unknown-linux-gnu.tar.gz",
+                f"\tsha256sums_aarch64 = {shas[AUR_BIN_TARGETS['linux_arm']]}",
             ],
         )
     )
@@ -171,6 +219,7 @@ def main() -> None:
                 "\tmakedepends = cargo",
                 "\tmakedepends = cmake",
                 "\tmakedepends = gcc",
+                "\tmakedepends = python",
                 f"\tsource = baml-{pkgver}.tar.gz::https://github.com/BoundaryML/baml/archive/refs/tags/baml-wrapper-{args.version}.tar.gz",
                 f"\tsha256sums = {args.source_sha256}",
             ],

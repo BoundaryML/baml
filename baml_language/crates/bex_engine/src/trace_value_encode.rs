@@ -13,7 +13,7 @@ use crate::trace_heap::{
 struct BamlOutboundValue {
     #[prost(
         oneof = "BamlValueVariant",
-        tags = "2, 3, 4, 5, 6, 7, 8, 11, 12, 17, 19, 20"
+        tags = "2, 3, 4, 5, 6, 7, 8, 11, 12, 17, 19, 20, 23"
     )]
     value: Option<BamlValueVariant>,
 }
@@ -48,6 +48,8 @@ enum BamlValueVariant {
     Uint8arrayValue(Vec<u8>),
     #[prost(string, tag = "20")]
     BigintValue(String),
+    #[prost(message, tag = "23")]
+    TupleValue(BamlValueTuple),
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -61,6 +63,14 @@ struct BamlValueNull {}
 struct BamlValueList {
     #[prost(message, repeated, tag = "2")]
     items: Vec<BamlOutboundValue>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct BamlValueTuple {
+    #[prost(message, repeated, tag = "1")]
+    items: Vec<BamlOutboundValue>,
+    #[prost(message, optional, tag = "2")]
+    tuple_type: Option<BamlTy>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -103,7 +113,8 @@ struct BamlValueMedia {
     media: i32,
     #[prost(string, optional, tag = "2")]
     mime_type: Option<String>,
-    #[prost(oneof = "BamlValueMediaValue", tags = "3, 4, 5")]
+    // Tag 5 once named a file and is reserved.
+    #[prost(oneof = "BamlValueMediaValue", tags = "3, 4, 6")]
     value: Option<BamlValueMediaValue>,
 }
 
@@ -113,8 +124,16 @@ enum BamlValueMediaValue {
     Url(String),
     #[prost(string, tag = "4")]
     Base64(String),
-    #[prost(string, tag = "5")]
-    File(String),
+    #[prost(message, tag = "6")]
+    FileContent(BamlValueMediaFileContent),
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct BamlValueMediaFileContent {
+    #[prost(string, tag = "1")]
+    name: String,
+    #[prost(string, tag = "2")]
+    base64: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enumeration)]
@@ -125,14 +144,15 @@ enum MediaTypeEnum {
     Audio = 2,
     Pdf = 3,
     Video = 4,
-    Other = 5,
+    // 5 is reserved: no media value has a generic kind.
 }
 
 #[derive(Clone, PartialEq, Message)]
 struct BamlTy {
+    // Tags 16 and 20 are reserved; 21 is unused.
     #[prost(
         oneof = "BamlTyVariant",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 19, 22, 23, 24, 25"
     )]
     ty: Option<BamlTyVariant>,
 }
@@ -169,24 +189,20 @@ enum BamlTyVariant {
     Function(BamlTyFunction),
     #[prost(message, tag = "15")]
     Future(BamlTyFuture),
-    #[prost(message, tag = "16")]
-    RustType(BamlTyRustType),
     #[prost(message, tag = "17")]
     MetaType(BamlTyMetaType),
     #[prost(message, tag = "18")]
     Resource(BamlTyResource),
     #[prost(message, tag = "19")]
     PromptAst(BamlTyPromptAst),
-    #[prost(message, tag = "20")]
-    Void(BamlTyVoid),
-    #[prost(message, tag = "21")]
-    WatchAccessor(BamlTyWatchAccessor),
     #[prost(message, tag = "22")]
     TypeVar(BamlTyTypeVar),
     #[prost(message, tag = "23")]
     AssociatedTypeProjection(BamlTyAssociatedTypeProjection),
     #[prost(message, tag = "24")]
     Never(BamlTyNever),
+    #[prost(message, tag = "25")]
+    Tuple(BamlTyTuple),
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -254,6 +270,12 @@ struct BamlTyOptional {
 struct BamlTyUnion {
     #[prost(message, repeated, tag = "1")]
     options: Vec<BamlTy>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+struct BamlTyTuple {
+    #[prost(message, repeated, tag = "1")]
+    items: Vec<BamlTy>,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -345,15 +367,11 @@ struct BamlTyFuture {
 }
 
 #[derive(Clone, PartialEq, Message)]
-struct BamlTyWatchAccessor {
-    #[prost(message, optional, boxed, tag = "1")]
-    inner: Option<Box<BamlTy>>,
-}
-
-#[derive(Clone, PartialEq, Message)]
 struct BamlTyTypeVar {
     #[prost(string, tag = "1")]
     name: String,
+    #[prost(uint32, tag = "2")]
+    index: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -395,13 +413,6 @@ enum BamlTyLiteralVariant {
     clippy::empty_structs_with_brackets,
     reason = "Empty message mirrors the outbound protobuf shape."
 )]
-struct BamlTyRustType {}
-
-#[derive(Clone, PartialEq, Message)]
-#[allow(
-    clippy::empty_structs_with_brackets,
-    reason = "Empty message mirrors the outbound protobuf shape."
-)]
 struct BamlTyMetaType {}
 
 #[derive(Clone, PartialEq, Message)]
@@ -417,13 +428,6 @@ struct BamlTyResource {}
     reason = "Empty message mirrors the outbound protobuf shape."
 )]
 struct BamlTyPromptAst {}
-
-#[derive(Clone, PartialEq, Message)]
-#[allow(
-    clippy::empty_structs_with_brackets,
-    reason = "Empty message mirrors the outbound protobuf shape."
-)]
-struct BamlTyVoid {}
 
 #[derive(Clone, PartialEq, Message)]
 #[allow(
@@ -458,6 +462,19 @@ fn encode_value(
                 .copied()
                 .map(|item| encode_value(snapshot, item))
                 .collect::<Result<_, _>>()?,
+        })),
+        TraceValue::Tuple {
+            element_types,
+            items,
+        } => Some(BamlValueVariant::TupleValue(BamlValueTuple {
+            items: items
+                .iter()
+                .copied()
+                .map(|item| encode_value(snapshot, item))
+                .collect::<Result<_, _>>()?,
+            tuple_type: Some(runtime_ty_to_proto_ty(&RuntimeTy::Tuple(
+                element_types.clone().into(),
+            ))),
         })),
         TraceValue::Map(entries) => Some(BamlValueVariant::MapValue(BamlValueMap {
             entries: entries
@@ -508,19 +525,26 @@ fn media_to_proto(media: &TraceMediaValue) -> BamlValueMedia {
         mime_type: media.mime_type.clone(),
         value: Some(match &media.content {
             TraceMediaContent::Url(url) => BamlValueMediaValue::Url(url.clone()),
-            TraceMediaContent::Base64(base64) => BamlValueMediaValue::Base64(base64.clone()),
-            TraceMediaContent::File(file) => BamlValueMediaValue::File(file.clone()),
+            TraceMediaContent::Base64 { base64, name: None } => {
+                BamlValueMediaValue::Base64(base64.clone())
+            }
+            TraceMediaContent::Base64 {
+                base64,
+                name: Some(name),
+            } => BamlValueMediaValue::FileContent(BamlValueMediaFileContent {
+                name: name.clone(),
+                base64: base64.clone(),
+            }),
         }),
     }
 }
 
-fn media_kind_to_proto_enum(kind: bex_external_types::MediaKind) -> MediaTypeEnum {
+fn media_kind_to_proto_enum(kind: bex_external_types::ConcreteMediaKind) -> MediaTypeEnum {
     match kind {
-        bex_external_types::MediaKind::Image => MediaTypeEnum::Image,
-        bex_external_types::MediaKind::Audio => MediaTypeEnum::Audio,
-        bex_external_types::MediaKind::Pdf => MediaTypeEnum::Pdf,
-        bex_external_types::MediaKind::Video => MediaTypeEnum::Video,
-        bex_external_types::MediaKind::Generic => MediaTypeEnum::Other,
+        bex_external_types::ConcreteMediaKind::Image => MediaTypeEnum::Image,
+        bex_external_types::ConcreteMediaKind::Audio => MediaTypeEnum::Audio,
+        bex_external_types::ConcreteMediaKind::Pdf => MediaTypeEnum::Pdf,
+        bex_external_types::ConcreteMediaKind::Video => MediaTypeEnum::Video,
     }
 }
 
@@ -579,36 +603,53 @@ fn interface_to_proto_ty(
 
 fn runtime_ty_to_variant(ty: &RuntimeTy) -> BamlTyVariant {
     match ty {
-        RuntimeTy::String { .. } => primitive(BamlTyPrimitiveKind::String),
-        RuntimeTy::Int { .. } => primitive(BamlTyPrimitiveKind::Int),
-        RuntimeTy::Float { .. } => primitive(BamlTyPrimitiveKind::Float),
-        RuntimeTy::Bool { .. } => primitive(BamlTyPrimitiveKind::Bool),
-        RuntimeTy::Null { .. } => primitive(BamlTyPrimitiveKind::Null),
-        RuntimeTy::Uint8Array { .. } => primitive(BamlTyPrimitiveKind::Bytes),
-        RuntimeTy::Bigint { .. } => primitive(BamlTyPrimitiveKind::Bigint),
-        RuntimeTy::Class(name, args, _) => BamlTyVariant::ClassTy(BamlTyClass {
+        RuntimeTy::String => primitive(BamlTyPrimitiveKind::String),
+        RuntimeTy::Int => primitive(BamlTyPrimitiveKind::Int),
+        RuntimeTy::Float => primitive(BamlTyPrimitiveKind::Float),
+        RuntimeTy::Bool => primitive(BamlTyPrimitiveKind::Bool),
+        RuntimeTy::Null => primitive(BamlTyPrimitiveKind::Null),
+        RuntimeTy::Uint8Array => primitive(BamlTyPrimitiveKind::Bytes),
+        RuntimeTy::Bigint => primitive(BamlTyPrimitiveKind::Bigint),
+        // A `baml.media` class is recorded as the media type, as it always was.
+        RuntimeTy::Class(name, _)
+            if baml_type::ConcreteMediaKind::from_wrapper_class_name(
+                &name.render_dotted(false),
+            )
+            .is_some() =>
+        {
+            let kind =
+                baml_type::ConcreteMediaKind::from_wrapper_class_name(&name.render_dotted(false))
+                    .expect("the guard named a media class");
+            BamlTyVariant::Media(BamlTyMedia {
+                kind: media_kind_to_proto_ty(kind.into()) as i32,
+            })
+        }
+        RuntimeTy::Class(name, args) => BamlTyVariant::ClassTy(BamlTyClass {
             name: name.render_dotted(false),
             type_args: args.iter().map(runtime_ty_to_proto_ty).collect(),
         }),
-        RuntimeTy::TypeAlias(name, _) => BamlTyVariant::TypeAlias(BamlTyTypeAlias {
+        RuntimeTy::TypeAlias(name) => BamlTyVariant::TypeAlias(BamlTyTypeAlias {
             name: name.render_dotted(false),
             type_args: Vec::new(),
         }),
-        RuntimeTy::Enum(name, _) => BamlTyVariant::Enum(BamlTyEnum {
+        RuntimeTy::Enum(name) => BamlTyVariant::Enum(BamlTyEnum {
             name: name.render_dotted(false),
         }),
-        RuntimeTy::EnumVariant(name, variant, _) => BamlTyVariant::EnumVariant(BamlTyEnumVariant {
+        RuntimeTy::EnumVariant(name, variant) => BamlTyVariant::EnumVariant(BamlTyEnumVariant {
             name: name.render_dotted(false),
             variant: variant.as_str().to_string(),
         }),
-        RuntimeTy::List(inner, _) => BamlTyVariant::List(BamlTyList {
+        RuntimeTy::List(inner) => BamlTyVariant::List(BamlTyList {
             item: Some(Box::new(runtime_ty_to_proto_ty(inner))),
         }),
         RuntimeTy::Map { key, value, .. } => BamlTyVariant::Map(BamlTyMap {
             key: Some(Box::new(runtime_ty_to_proto_ty(key))),
             value: Some(Box::new(runtime_ty_to_proto_ty(value))),
         }),
-        RuntimeTy::Union(members, _) => {
+        RuntimeTy::Tuple(elements) => BamlTyVariant::Tuple(BamlTyTuple {
+            items: elements.iter().map(runtime_ty_to_proto_ty).collect(),
+        }),
+        RuntimeTy::Union(members) => {
             let has_null = members.iter().any(RuntimeTy::is_null);
             let non_null = members
                 .iter()
@@ -624,15 +665,10 @@ fn runtime_ty_to_variant(ty: &RuntimeTy) -> BamlTyVariant {
                 })
             }
         }
-        RuntimeTy::Literal(lit, _, _) => BamlTyVariant::Literal(literal_to_proto(lit)),
-        RuntimeTy::Media(kind, _) => BamlTyVariant::Media(BamlTyMedia {
-            kind: media_kind_to_proto_ty(*kind) as i32,
-        }),
-        RuntimeTy::Interface(name, args, bindings, _) => {
-            interface_to_proto_ty(name, args, bindings)
-                .ty
-                .unwrap_or_else(|| unreachable!("interface helper always sets ty"))
-        }
+        RuntimeTy::Literal(lit, _) => BamlTyVariant::Literal(literal_to_proto(lit)),
+        RuntimeTy::Interface(name, args, bindings) => interface_to_proto_ty(name, args, bindings)
+            .ty
+            .unwrap_or_else(|| unreachable!("interface helper always sets ty")),
         RuntimeTy::Function {
             params,
             ret,
@@ -651,20 +687,16 @@ fn runtime_ty_to_variant(ty: &RuntimeTy) -> BamlTyVariant {
             ret: Some(Box::new(runtime_ty_to_proto_ty(ret))),
             throws: Some(Box::new(runtime_ty_to_proto_ty(throws))),
         }),
-        RuntimeTy::Future(value, error, _) => BamlTyVariant::Future(BamlTyFuture {
+        RuntimeTy::Future(value, error) => BamlTyVariant::Future(BamlTyFuture {
             value: Some(Box::new(runtime_ty_to_proto_ty(value))),
             error: Some(Box::new(runtime_ty_to_proto_ty(error))),
         }),
-        RuntimeTy::RustType { .. } => BamlTyVariant::RustType(BamlTyRustType {}),
-        RuntimeTy::Type { .. } => BamlTyVariant::MetaType(BamlTyMetaType {}),
-        RuntimeTy::Resource { .. } => BamlTyVariant::Resource(BamlTyResource {}),
-        RuntimeTy::PromptAst { .. } => BamlTyVariant::PromptAst(BamlTyPromptAst {}),
-        RuntimeTy::Void { .. } => BamlTyVariant::Void(BamlTyVoid {}),
-        RuntimeTy::WatchAccessor(inner, _) => BamlTyVariant::WatchAccessor(BamlTyWatchAccessor {
-            inner: Some(Box::new(runtime_ty_to_proto_ty(inner))),
-        }),
-        RuntimeTy::TypeVar(name, _) => BamlTyVariant::TypeVar(BamlTyTypeVar {
-            name: name.as_str().to_string(),
+        RuntimeTy::Type => BamlTyVariant::MetaType(BamlTyMetaType {}),
+        RuntimeTy::Resource => BamlTyVariant::Resource(BamlTyResource {}),
+        RuntimeTy::PromptAst => BamlTyVariant::PromptAst(BamlTyPromptAst {}),
+        RuntimeTy::TypeVar(param) => BamlTyVariant::TypeVar(BamlTyTypeVar {
+            name: param.as_str().to_string(),
+            index: param.index(),
         }),
         RuntimeTy::AssociatedTypeProjection {
             base,
@@ -673,17 +705,16 @@ fn runtime_ty_to_variant(ty: &RuntimeTy) -> BamlTyVariant {
             ..
         } => BamlTyVariant::AssociatedTypeProjection(BamlTyAssociatedTypeProjection {
             base: Some(Box::new(runtime_ty_to_proto_ty(base))),
-            interface: interface.as_deref().map(|interface| {
-                Box::new(interface_to_proto_ty(
-                    &interface.name,
-                    &interface.generics,
-                    &interface.associated_types,
-                ))
-            }),
+            // Always present on the Rust side; the wire field stays optional.
+            interface: Some(Box::new(interface_to_proto_ty(
+                &interface.name,
+                &interface.generics,
+                &interface.associated_types,
+            ))),
             member: member.as_str().to_string(),
         }),
-        RuntimeTy::BuiltinUnknown { .. } => BamlTyVariant::Unknown(BamlTyUnknown {}),
-        RuntimeTy::Never { .. } => BamlTyVariant::Never(BamlTyNever {}),
+        RuntimeTy::Unknown => BamlTyVariant::Unknown(BamlTyUnknown {}),
+        RuntimeTy::Never => BamlTyVariant::Never(BamlTyNever {}),
     }
 }
 
@@ -733,9 +764,141 @@ fn bigint_to_hex(value: &str) -> String {
         .unwrap_or_else(|_| value.to_string())
 }
 
+/// Render a captured trace value for a human-facing log consumer.
+///
+/// The trace artifact itself remains an encoded [`BamlOutboundValue`]. This
+/// renderer is only used at the display boundary (for example, `baml test
+/// --log`) and mirrors BAML's default structural `to_string()` shape:
+/// top-level strings are bare, nested strings are quoted, and containers and
+/// class instances recurse without exposing protobuf or Rust wrapper types.
+pub(crate) fn render_encoded_trace_value(body: &[u8]) -> Result<String, String> {
+    let value = BamlOutboundValue::decode(body)
+        .map_err(|err| format!("failed to decode captured BAML log body: {err}"))?;
+    Ok(render_trace_value(&value, false))
+}
+
+fn render_trace_value(value: &BamlOutboundValue, nested: bool) -> String {
+    match value.value.as_ref() {
+        None | Some(BamlValueVariant::NullValue(_)) => "null".to_string(),
+        Some(BamlValueVariant::StringValue(value)) => {
+            if nested {
+                format!("{value:?}")
+            } else {
+                value.clone()
+            }
+        }
+        Some(BamlValueVariant::IntValue(value)) => value.to_string(),
+        Some(BamlValueVariant::FloatValue(value)) => bex_vm_types::format_float(*value),
+        Some(BamlValueVariant::BoolValue(value)) => value.to_string(),
+        Some(BamlValueVariant::BigintValue(value)) => {
+            // Bigints use base-16 on the bridge wire, while BAML's string
+            // representation is decimal.
+            BigInt::parse_bytes(value.as_bytes(), 16)
+                .map_or_else(|| value.clone(), |value| value.to_string())
+        }
+        Some(BamlValueVariant::ListValue(list)) => {
+            let items = list
+                .items
+                .iter()
+                .map(|item| render_trace_value(item, true))
+                .collect::<Vec<_>>();
+            format!("[{}]", items.join(", "))
+        }
+        Some(BamlValueVariant::TupleValue(tuple)) => {
+            let items = tuple
+                .items
+                .iter()
+                .map(|item| render_trace_value(item, true))
+                .collect::<Vec<_>>();
+            baml_type::render_tuple(&items)
+        }
+        Some(BamlValueVariant::MapValue(map)) => {
+            let entries = map
+                .entries
+                .iter()
+                .map(|entry| {
+                    let value = entry.value.as_ref().map_or_else(
+                        || "null".to_string(),
+                        |value| render_trace_value(value, true),
+                    );
+                    format!("{:?}: {value}", entry.key)
+                })
+                .collect::<Vec<_>>();
+            format!("{{{}}}", entries.join(", "))
+        }
+        Some(BamlValueVariant::ClassValue(class)) => {
+            let class_name = class.name.rsplit('.').next().unwrap_or(class.name.as_str());
+            if class.fields.is_empty() {
+                return class_name.to_string();
+            }
+            let fields = class
+                .fields
+                .iter()
+                .map(|field| {
+                    let value = field.value.as_ref().map_or_else(
+                        || "null".to_string(),
+                        |value| render_trace_value(value, true),
+                    );
+                    format!("{}: {value}", field.key)
+                })
+                .collect::<Vec<_>>();
+            format!("{class_name} {{ {} }}", fields.join(", "))
+        }
+        Some(BamlValueVariant::EnumValue(value)) => value.value.clone(),
+        Some(BamlValueVariant::Uint8arrayValue(bytes)) => {
+            let bytes = bytes.iter().map(u8::to_string).collect::<Vec<_>>();
+            format!("[{}]", bytes.join(", "))
+        }
+        Some(BamlValueVariant::MediaValue(media)) => render_media_value(media),
+    }
+}
+
+fn render_media_value(media: &BamlValueMedia) -> String {
+    let kind = MediaTypeEnum::try_from(media.media).map_or("media", |kind| match kind {
+        MediaTypeEnum::Image => "image",
+        MediaTypeEnum::Audio => "audio",
+        MediaTypeEnum::Pdf => "pdf",
+        MediaTypeEnum::Video => "video",
+        MediaTypeEnum::Unspecified => "media",
+    });
+    let mime = media
+        .mime_type
+        .as_ref()
+        .map(|mime| format!(", mime_type={mime:?}"))
+        .unwrap_or_default();
+    let base64 = |value: &str, name: Option<&str>| {
+        let preview = if value.len() <= 10 {
+            value.to_owned()
+        } else {
+            format!(
+                "{}...{}",
+                &value[..5],
+                &value[value.len().saturating_sub(5)..]
+            )
+        };
+        let name = name
+            .map(|name| format!(", name={name:?}"))
+            .unwrap_or_default();
+        format!(
+            "{kind}::base64({preview:?}, len={}{name}{mime})",
+            value.len()
+        )
+    };
+    match media.value.as_ref() {
+        Some(BamlValueMediaValue::Url(value)) => {
+            format!("{kind}::url({value:?}{mime})")
+        }
+        Some(BamlValueMediaValue::Base64(value)) => base64(value, None),
+        Some(BamlValueMediaValue::FileContent(content)) => {
+            base64(&content.base64, Some(&content.name))
+        }
+        None => format!("{kind}::missing"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use bridge_ctypes::baml_core::cffi::{
+    use bridge_ctypes::baml_bridge::cffi::{
         BamlOutboundValue, BamlTyPrimitiveKind, baml_outbound_value::Value as BamlValueVariant,
         baml_ty,
     };
@@ -768,6 +931,40 @@ mod tests {
     }
 
     #[test]
+    fn captured_values_render_in_baml_structural_string_shape() {
+        let snapshot = TraceSnapshot::for_test(
+            TraceValueRef::for_test(7),
+            vec![
+                TraceValue::String("ada".to_string()),
+                TraceValue::Int(1),
+                TraceValue::Float(2.0),
+                TraceValue::Array(vec![TraceValueRef::for_test(1), TraceValueRef::for_test(2)]),
+                TraceValue::Instance {
+                    type_name: "user.Person".to_string(),
+                    type_args: Vec::new(),
+                    fields: vec![
+                        ("name".to_string(), TraceValueRef::for_test(0)),
+                        ("scores".to_string(), TraceValueRef::for_test(3)),
+                    ],
+                },
+                TraceValue::Bool(true),
+                TraceValue::Bigint("42".to_string()),
+                TraceValue::Map(vec![
+                    ("event".to_string(), TraceValueRef::for_test(4)),
+                    ("ok".to_string(), TraceValueRef::for_test(5)),
+                    ("big".to_string(), TraceValueRef::for_test(6)),
+                ]),
+            ],
+        );
+
+        let bytes = super::encode_trace_snapshot_body(&snapshot).unwrap();
+        assert_eq!(
+            super::render_encoded_trace_value(&bytes).unwrap(),
+            r#"{"event": Person { name: "ada", scores: [1, 2.0] }, "ok": true, "big": 42}"#
+        );
+    }
+
+    #[test]
     fn omitted_trace_values_encode_as_renderable_class_values() {
         let snapshot = TraceSnapshot::for_test(
             TraceValueRef::for_test(0),
@@ -791,11 +988,12 @@ mod tests {
         let snapshot = TraceSnapshot::for_test(
             TraceValueRef::for_test(0),
             vec![TraceValue::Media(crate::trace_heap::TraceMediaValue {
-                kind: bex_external_types::MediaKind::Image,
+                kind: bex_external_types::ConcreteMediaKind::Image,
                 mime_type: Some("image/png".to_string()),
-                content: crate::trace_heap::TraceMediaContent::Base64(
-                    "aW1hZ2UtYnl0ZXM=".to_string(),
-                ),
+                content: crate::trace_heap::TraceMediaContent::Base64 {
+                    base64: "aW1hZ2UtYnl0ZXM=".to_string(),
+                    name: Some("cat.png".to_string()),
+                },
             })],
         );
 
@@ -805,10 +1003,55 @@ mod tests {
             panic!("root should encode as media");
         };
         assert_eq!(media.mime_type.as_deref(), Some("image/png"));
-        assert!(matches!(
-            media.value,
-            Some(bridge_ctypes::baml_core::cffi::baml_value_media::Value::Base64(_))
-        ));
+        let Some(bridge_ctypes::baml_bridge::cffi::baml_value_media::Value::FileContent(content)) =
+            media.value
+        else {
+            panic!("named content should encode with its name");
+        };
+        assert_eq!(
+            (content.name.as_str(), content.base64.as_str()),
+            ("cat.png", "aW1hZ2UtYnl0ZXM=")
+        );
+    }
+
+    #[test]
+    fn tuple_trace_values_carry_their_slot_types() {
+        let snapshot = TraceSnapshot::for_test(
+            TraceValueRef::for_test(1),
+            vec![
+                TraceValue::Int(1),
+                TraceValue::Tuple {
+                    element_types: vec![baml_type::RuntimeTy::Union(
+                        vec![baml_type::RuntimeTy::Int, baml_type::RuntimeTy::Null].into(),
+                    )],
+                    items: vec![TraceValueRef::for_test(0)],
+                },
+            ],
+        );
+
+        let bytes = super::encode_trace_snapshot_body(&snapshot).unwrap();
+        let decoded = BamlOutboundValue::decode(bytes.as_slice()).unwrap();
+        let Some(BamlValueVariant::TupleValue(tuple)) = decoded.value else {
+            panic!("root should encode as a tuple");
+        };
+        assert_eq!(tuple.items.len(), 1);
+        let Some(baml_ty::Ty::Tuple(ty)) = tuple.tuple_type.and_then(|ty| ty.ty) else {
+            panic!("the tuple should carry its tuple type");
+        };
+        assert_eq!(ty.items.len(), 1);
+        let Some(baml_ty::Ty::Optional(optional)) = ty.items[0].ty.as_ref() else {
+            panic!("the slot type should encode as an optional int");
+        };
+        let Some(baml_ty::Ty::Primitive(primitive)) =
+            optional.inner.as_ref().and_then(|inner| inner.ty.as_ref())
+        else {
+            panic!("the optional should wrap a primitive");
+        };
+        assert_eq!(
+            primitive.kind,
+            BamlTyPrimitiveKind::BamlTyPrimitiveInt as i32
+        );
+        assert_eq!(super::render_encoded_trace_value(&bytes).unwrap(), "(1,)");
     }
 
     #[test]

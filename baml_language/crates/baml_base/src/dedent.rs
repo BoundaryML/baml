@@ -1,57 +1,20 @@
-//! Template-string dedenting.
+//! Backtick-string dedenting.
 //!
-//! Shared with `sys_llm::jinja::render::preprocess_template`; both implement the
-//! same algorithm and should remain in lockstep until that callsite migrates to
-//! this one.
-//!
-//! Algorithm (BEP-049 §12, Kotlin `trimIndent` rule):
-//! 1. Compute the longest common leading-whitespace *prefix* across all non-blank
-//!    lines, compared character-by-character. Tabs and spaces don't mix: a
-//!    tab-indented line and a space-indented line share no common prefix, so the
-//!    strip column drops to zero (§12 Rule 2).
-//! 2. Strip that common prefix from every line that has it; otherwise keep the
-//!    line as-is (its content is whitespace-only).
-//! 3. Trim leading/trailing whitespace from the overall result.
-//!
-//! Used by BEP-049 backtick string literals (multi-line auto-dedent, §12). The
-//! legacy Jinja prompt pipeline (`sys_llm::preprocess_template`) keeps the older
-//! byte-count-min variant until that path is removed (M6) — they intentionally
-//! diverge on mixed tab/space indentation, which only the new backtick form specs.
-// Walk leading whitespace by *char* so we never split a multi-byte
-// Unicode whitespace codepoint (NBSP U+00A0 = 2 bytes, LINE SEPARATOR
-// U+2028 = 3 bytes, etc.). A naive `line.len() - line.trim_start().len()`
-// mixed with `&line[min_indent..]` panics when an NBSP-indented line is
-// sliced at a byte offset derived from a sibling ASCII-indented line.
-fn leading_whitespace_bytes(line: &str) -> usize {
-    line.chars()
-        .take_while(|c| c.is_whitespace())
-        .map(char::len_utf8)
-        .sum()
+//! [`dedent_backtick`] is the whole surface: multi-line auto-dedent for BEP-049
+//! backtick string literals.
+
+/// Whitespace that represents source layout rather than authored Unicode text.
+fn is_layout_whitespace(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n')
 }
 
-// Strip leading-whitespace chars from a line until we've stripped at
-// least `target_bytes` bytes — always stopping on a char boundary, even
-// if that means over-stripping by a few bytes when a multi-byte
-// whitespace char straddles the target. (Under-stripping into the
-// middle of a char would panic; over-stripping at most one whitespace
-// char is benign — the line was leading-whitespace anyway.)
-fn strip_leading_indent(line: &str, target_bytes: usize) -> &str {
-    if target_bytes == 0 {
-        return line;
-    }
-    let mut consumed = 0usize;
-    let mut split_at = 0usize;
-    for c in line.chars() {
-        if !c.is_whitespace() {
-            break;
-        }
-        consumed += c.len_utf8();
-        split_at += c.len_utf8();
-        if consumed >= target_bytes {
-            break;
-        }
-    }
-    &line[split_at..]
+/// Leading whitespace, ending on a character boundary.
+fn leading_whitespace(line: &str) -> &str {
+    let end = line
+        .char_indices()
+        .find_map(|(index, character)| (!character.is_whitespace()).then_some(index))
+        .unwrap_or(line.len());
+    &line[..end]
 }
 
 /// Longest common prefix of two strings, ending on a char boundary.
@@ -66,35 +29,80 @@ fn common_prefix<'a>(a: &'a str, b: &str) -> &'a str {
     &a[..end]
 }
 
-pub fn preprocess_template(template: &str) -> String {
-    let lines: Vec<&str> = template.lines().collect();
+/// Strip the layout of a backtick string literal (BEP-049 §12).
+///
+/// 1. Normalize `\r\n` and lone `\r` to `\n` (§AA, TypeScript parity).
+/// 2. Return single-line literals unchanged.
+/// 3. For multiline literals, remove every leading line break and all
+///    body-final ASCII layout whitespace.
+/// 4. Strip the longest exact leading-whitespace prefix shared by nonblank
+///    lines, empty ASCII-layout-only lines, and discard leading empty lines.
+///
+/// Dedenting runs on raw literal text before escapes are decoded. An authored
+/// `\n` is therefore two non-whitespace characters here and survives the trim.
+pub fn dedent_backtick(text: &str) -> String {
+    let normalized = normalize_newlines(text);
+    if !normalized.contains('\n') {
+        return normalized.into_owned();
+    }
+    let body = normalized
+        .trim_start_matches('\n')
+        .trim_end_matches(is_layout_whitespace);
+    let lines: Vec<&str> = body.lines().collect();
+    let strip = common_indent(&lines);
+    lines
+        .iter()
+        .map(|line| {
+            if line
+                .chars()
+                .any(|character| !is_layout_whitespace(character))
+            {
+                line.strip_prefix(strip)
+                    .expect("common indent must prefix every nonblank line")
+            } else {
+                ""
+            }
+        })
+        .skip_while(|line| line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
-    // Longest common leading-whitespace *prefix* across non-blank lines, compared
-    // char-by-char (§12 Rule 2: tabs and spaces don't mix). The strip column is
-    // its byte length.
-    let mut common: Option<&str> = None;
-    for line in lines.iter().filter(|line| !line.trim().is_empty()) {
-        let ws = &line[..leading_whitespace_bytes(line)];
+/// `\r\n` and lone `\r` become `\n` (§AA, mirroring typescript-go's scanner).
+/// Borrows when there is nothing to change.
+fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('\r') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push('\n');
+        } else {
+            out.push(c);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Longest exact leading-whitespace prefix across the nonblank lines.
+fn common_indent<'a>(lines: &[&'a str]) -> &'a str {
+    let mut common: Option<&'a str> = None;
+    for line in lines
+        .iter()
+        .filter(|line| !line.chars().all(is_layout_whitespace))
+    {
+        let ws = leading_whitespace(line);
         common = Some(match common {
             None => ws,
             Some(prev) => common_prefix(prev, ws),
         });
     }
-    let strip = common.map_or(0, str::len);
-
-    lines
-        .iter()
-        .map(|line| {
-            if leading_whitespace_bytes(line) >= strip {
-                strip_leading_indent(line, strip)
-            } else {
-                line.trim()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string()
+    common.unwrap_or("")
 }
 
 #[cfg(test)]
@@ -103,68 +111,211 @@ mod tests {
 
     #[test]
     fn empty() {
-        assert_eq!(preprocess_template(""), "");
+        assert_eq!(dedent_backtick(""), "");
     }
 
     #[test]
     fn single_line() {
-        assert_eq!(preprocess_template("hello"), "hello");
+        assert_eq!(dedent_backtick("hello"), "hello");
     }
 
     #[test]
     fn uniform_indent_stripped() {
-        let input = "    hello\n    world";
-        assert_eq!(preprocess_template(input), "hello\nworld");
+        assert_eq!(dedent_backtick("    hello\n    world"), "hello\nworld");
     }
 
     #[test]
     fn min_indent_is_smallest() {
-        // After stripping the smallest leading indent (2), the result is
-        // "  hello\nworld"; the final .trim() removes the leading "  ".
-        let input = "    hello\n  world";
-        assert_eq!(preprocess_template(input), "hello\nworld");
+        // The common prefix is the *shortest* of the two indents, so line one
+        // keeps the two spaces that line two doesn't have.
+        assert_eq!(dedent_backtick("    hello\n  world"), "  hello\nworld");
     }
 
     #[test]
     fn blank_lines_ignored_in_min_calc() {
-        let input = "    hello\n\n    world";
-        assert_eq!(preprocess_template(input), "hello\n\nworld");
-    }
-
-    #[test]
-    fn trims_leading_and_trailing() {
-        let input = "\n    hello\n    world\n";
-        assert_eq!(preprocess_template(input), "hello\nworld");
+        assert_eq!(dedent_backtick("    hello\n\n    world"), "hello\n\nworld");
     }
 
     #[test]
     fn tab_and_space_indent_do_not_mix() {
-        // BEP-049 §12 Rule 2: tabs and spaces don't mix — a tab-indented line and
-        // a four-space-indented line share no common leading-whitespace prefix, so
-        // the strip column is zero. (Byte-count-min would wrongly strip 1, eating a
-        // space from the second line.) The leading tab of line 1 is removed by the
-        // final `.trim()`; line 2 keeps all four spaces.
-        let input = "\t- foo\n    - bar";
-        assert_eq!(preprocess_template(input), "- foo\n    - bar");
+        // BEP-049 §12 Rule 2: a tab-indented line and a four-space-indented
+        // line share no common leading-whitespace prefix, so the strip column
+        // is zero. (A byte-count min would wrongly strip 1, eating a space from
+        // the second line.) Both lines keep their own indent.
+        assert_eq!(dedent_backtick("\t- foo\n    - bar"), "\t- foo\n    - bar");
     }
 
     #[test]
-    fn nbsp_indent_does_not_panic() {
+    fn nbsp_indent_is_preserved() {
         // BEP-049 / ultrareview bug_001: when one line is indented with
         // NBSP (U+00A0, 2 UTF-8 bytes) and another with ASCII space,
-        // `min_indent` computed in bytes lands inside the NBSP, and a
+        // a strip column computed in bytes lands inside the NBSP, and a
         // naive byte-slice `&line[1..]` panics with "byte index 1 is not
         // a char boundary". Realistic trigger: rich-text paste / macOS
         // Option+Space.
-        let input = " hello\n\u{00A0}world";
-        let _ = preprocess_template(input);
+        //
+        // Not panicking is the floor. NBSP and space are different characters,
+        // so by Rule 2 they share no prefix and the strip column is zero:
+        // both indents are the author's and come through byte-for-byte.
+        assert_eq!(
+            dedent_backtick(" hello\n\u{00A0}world"),
+            " hello\n\u{00A0}world"
+        );
     }
 
     #[test]
-    fn line_separator_indent_does_not_panic() {
+    fn line_separator_indent_is_preserved() {
         // U+2028 LINE SEPARATOR is a 3-byte Unicode whitespace char.
-        // Mixing with ASCII space exposes the same byte-vs-char bug.
-        let input = " xy\n\u{2028}xy";
-        let _ = preprocess_template(input);
+        // Mixing with ASCII space exposes the same byte-vs-char bug, and the
+        // same Rule 2 outcome: nothing common, so nothing stripped.
+        assert_eq!(dedent_backtick(" xy\n\u{2028}xy"), " xy\n\u{2028}xy");
+    }
+
+    #[test]
+    fn shared_unicode_whitespace_is_still_indentation() {
+        assert_eq!(
+            dedent_backtick("\n\u{00A0}hello\n\u{00A0}world\n"),
+            "hello\nworld"
+        );
+    }
+
+    #[test]
+    fn trailing_nbsp_is_content() {
+        assert_eq!(dedent_backtick("\n    hello\u{00A0}\n"), "hello\u{00A0}");
+    }
+
+    #[test]
+    fn unshared_nbsp_only_line_is_content() {
+        assert_eq!(
+            dedent_backtick("\n    hello\n    \u{00A0}\n    world\n"),
+            "hello\n\u{00A0}\nworld"
+        );
+    }
+
+    #[test]
+    fn backtick_single_line_preserves_boundary_whitespace() {
+        assert_eq!(dedent_backtick("  hello  "), "  hello  ");
+    }
+
+    #[test]
+    fn backtick_strips_indent_and_delimiter_line_breaks() {
+        let input = "\n        line one\n        line two\n    ";
+        assert_eq!(dedent_backtick(input), "line one\nline two");
+    }
+
+    #[test]
+    fn backtick_keeps_relative_indent() {
+        let input = "\n    header\n        bullet\n    footer\n";
+        assert_eq!(dedent_backtick(input), "header\n    bullet\nfooter");
+    }
+
+    #[test]
+    fn backtick_keeps_trailing_escaped_newline() {
+        // B-1474. The escape is two raw characters at this point, so nothing
+        // here can read it as layout and trim cannot eat it.
+        assert_eq!(dedent_backtick(r"a\n"), r"a\n");
+        assert_eq!(dedent_backtick("\n    a\\n\n"), "a\\n");
+    }
+
+    #[test]
+    fn backtick_discards_blank_line_before_closer() {
+        assert_eq!(dedent_backtick("\n    a\n    b\n\n    "), "a\nb");
+    }
+
+    #[test]
+    fn backtick_discards_leading_and_trailing_blank_content_lines() {
+        assert_eq!(dedent_backtick("\n\n    a\n\n"), "a");
+    }
+
+    #[test]
+    fn backtick_keeps_trailing_spaces_inside_content() {
+        // Trailing spaces on an interior line are content, not layout.
+        assert_eq!(dedent_backtick("\n    a  \n    b\n"), "a  \nb");
+    }
+
+    #[test]
+    fn backtick_discards_trailing_spaces_at_end_of_body() {
+        assert_eq!(dedent_backtick("\n    a\n    b    \n"), "a\nb");
+    }
+
+    #[test]
+    fn backtick_empties_whitespace_only_lines() {
+        assert_eq!(dedent_backtick("\n    a\n     \n    b\n"), "a\n\nb");
+    }
+
+    #[test]
+    fn backtick_escape_does_not_count_as_indentation() {
+        // `\t` is a backslash and a `t`, not whitespace: it must not join the
+        // common prefix, and must not be stripped off the front of a line.
+        assert_eq!(dedent_backtick("\n  a\n  \\tb\n"), "a\n\\tb");
+    }
+
+    #[test]
+    fn backtick_normalizes_crlf() {
+        assert_eq!(dedent_backtick("\r\n    a\r\n    b\r\n"), "a\nb");
+    }
+
+    #[test]
+    fn test_basic_dedent() {
+        let input = r#"
+            hello
+            world
+            "#;
+        let expected = r#"hello
+world"#;
+        assert_eq!(dedent_backtick(input), expected);
+    }
+
+    #[test]
+    fn test_mixed_indentation() {
+        let input = r#"
+            first line
+                indented line
+            back to first level
+        "#;
+        let expected = r#"first line
+    indented line
+back to first level"#;
+        assert_eq!(dedent_backtick(input), expected);
+    }
+
+    #[test]
+    fn test_empty_lines() {
+        let input = ["", "        line1", "", "        ", "        line2"].join("\n");
+        let expected = r#"line1
+
+
+line2"#;
+        assert_eq!(dedent_backtick(&input), expected);
+    }
+
+    #[test]
+    fn test_no_indentation() {
+        assert_eq!(dedent_backtick("hello\nworld"), "hello\nworld");
+    }
+
+    #[test]
+    fn test_different_line_starts() {
+        let input = r#"
+            def function():
+                # comment
+                print("hello")
+            "#;
+        let expected = r#"def function():
+    # comment
+    print("hello")"#;
+        assert_eq!(dedent_backtick(input), expected);
+    }
+
+    #[test]
+    fn test_tabs_and_spaces() {
+        let input = "\n    mixed\n\t\tindentation";
+        let expected = "    mixed\n\t\tindentation";
+        assert_eq!(dedent_backtick(input), expected);
+    }
+
+    #[test]
+    fn test_single_line_preserves_indentation() {
+        assert_eq!(dedent_backtick("    single line"), "    single line");
     }
 }

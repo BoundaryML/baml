@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use baml_project::testing::compile_multi_file;
+use baml_test_support::compile_multi_file;
 use bex_engine::{BexEngine, CallId, EngineError, FunctionCallContextBuilder};
 use bex_heap::BexExternalValue;
 use sys_native::SysOpsExt;
@@ -89,20 +89,20 @@ async fn call_function_ambiguous_bare_name_errors() {
 }
 
 /// `find_user_function` post-filters to user-callable bytecode, so the
-/// stdlib's `baml.json.serialize` (and friends) must never be reachable
+/// stdlib's `baml.json.stringify` (and friends) must never be reachable
 /// via either bare-name suffix scan or fully qualified lookup. A
-/// regression here would let `baml run serialize` hijack `baml.json.serialize`
+/// regression here would let `baml run stringify` hijack `baml.json.stringify`
 /// with arbitrary arguments.
 #[test]
 fn find_user_function_does_not_expose_stdlib() {
     let eng = engine(&[("main.baml", "function main() -> int { 1 }")]);
 
     assert!(
-        eng.find_user_function("serialize").is_none(),
-        "bare suffix scan must not match stdlib baml.json.serialize"
+        eng.find_user_function("stringify").is_none(),
+        "bare suffix scan must not match stdlib baml.json.stringify"
     );
     assert!(
-        eng.find_user_function("baml.json.serialize").is_none(),
+        eng.find_user_function("baml.json.stringify").is_none(),
         "qualified stdlib name must not be reachable via find_user_function"
     );
     assert!(
@@ -118,7 +118,7 @@ fn find_user_function_does_not_expose_stdlib() {
     assert_eq!(main_info.qualified_name, "user.main");
 }
 
-/// `baml.fs.exists(path: string) -> bool` is a `$rust_io_function` →
+/// `baml.fs.exists(path: string) -> bool` is a IO `rust function` →
 /// `FunctionKind::SysOp`. Calling it as an entry point should yield to the
 /// engine, resume the synthesized entry frame, and return the sysop result.
 #[tokio::test]
@@ -151,42 +151,47 @@ async fn sysop_fs_exists_callable_as_entry_point() {
     assert!(ok.is_ok(), "bytecode entry must still resolve: {ok:?}");
 }
 
-/// `baml.math.trunc(value: float) -> int` is a `$rust_function` →
-/// `FunctionKind::Native`. Calling it as an entry point should truncate
-/// toward zero and return `3`, not reject with `NotInvokableAsEntry`.
+/// `baml.sys.argv() -> string[]` is a `rust function` → `FunctionKind::Native`.
+/// Calling it as an entry point should run the native and return the argument
+/// array, not reject with `NotInvokableAsEntry`. The engine here is built
+/// without host argv, so the array is legitimately empty — the shape is what
+/// this asserts.
 #[tokio::test]
-async fn native_trunc_callable_as_entry_point() {
+async fn native_argv_callable_as_entry_point() {
     let eng = engine(&[("main.baml", "function main() -> int { 1 }")]);
 
     let result = eng
         .call_function(
-            "baml.math.trunc",
-            vec![BexExternalValue::Float(3.7)],
+            "baml.sys.argv",
+            vec![],
             FunctionCallContextBuilder::new(CallId::next()).build(),
             true,
         )
         .await;
 
     match result {
-        Ok(BexExternalValue::Int(n)) => assert_eq!(n, 3, "trunc(3.7) should be 3"),
-        other => panic!("expected Ok(Int(3)) from baml.math.trunc as entry, got {other:?}"),
+        Ok(BexExternalValue::Array { .. }) => {}
+        other => panic!("expected Ok(Array {{ .. }}) from baml.sys.argv as entry, got {other:?}"),
     }
 }
 
-/// Generic `$rust_function` entries must still expose host-provided type args
+/// Generic `rust function` entries must still expose host-provided type args
 /// to the native through `current_call_type_args()`.
 #[tokio::test]
-async fn generic_native_json_to_string_callable_as_entry_point() {
+async fn generic_native_json_from_string_callable_as_entry_point() {
     let eng = engine(&[("main.baml", "function main() -> int { 1 }")]);
 
     let result = eng
         .call_function(
-            "baml.json.to_string",
-            vec![BexExternalValue::Int(7)],
+            "baml.json._decode",
+            vec![
+                BexExternalValue::String("7".into()),
+                BexExternalValue::Bool(false),
+            ],
             FunctionCallContextBuilder::new(CallId::next())
                 .with_type_args(indexmap::IndexMap::from([(
                     "T".to_string(),
-                    baml_type::RuntimeTy::int(),
+                    bex_engine::WireTy::Int,
                 )]))
                 .build(),
             true,
@@ -194,7 +199,9 @@ async fn generic_native_json_to_string_callable_as_entry_point() {
         .await;
 
     match result {
-        Ok(BexExternalValue::String(s)) => assert_eq!(s.as_str(), "7"),
-        other => panic!("expected Ok(String(\"7\")) from baml.json.to_string<int>, got {other:?}"),
+        Ok(BexExternalValue::Int(value)) => assert_eq!(value, 7),
+        other => {
+            panic!("expected Ok(Int(7)) from baml.json._decode<int>, got {other:?}")
+        }
     }
 }

@@ -1,4 +1,4 @@
-use std::borrow::Cow;
+use std::collections::HashSet;
 
 use super::{ParsingContext, ParsingError, TypeCoercer};
 use crate::{
@@ -9,11 +9,11 @@ use crate::{
         types::{BamlValueWithFlags, DeserializerMeta},
     },
     jsonish::CompletionState,
-    sap_model::{
-        AttrLiteral, FromLiteral as _, NullTy, TyResolvedRef, TyWithMeta, TypeAnnotations,
-        TypeIdent, UnionTy,
-    },
+    sap_model::{NullTy, TyResolvedRef, TypeIdent, TypeRefDb, UnionTy},
 };
+
+type Parsed<'s, 'v, 't, N> = BamlValueWithFlags<'s, 'v, 't, N>;
+type MemberResult<'s, 'v, 't, N> = Result<Option<Parsed<'s, 'v, 't, N>>, ParsingError>;
 
 impl<'s, 'v, 't, N: TypeIdent> TypeCoercer<'s, 'v, 't, N> for UnionTy<'t, N>
 where
@@ -22,210 +22,115 @@ where
 {
     fn coerce(
         ctx: &ParsingContext<'s, 'v, 't, N>,
-        target: TyWithMeta<&'t Self, &'t TypeAnnotations<'t, N>>,
+        target: &'t Self,
         value: &'v crate::jsonish::Value<'s>,
     ) -> Result<Option<BamlValueWithFlags<'s, 'v, 't, N>>, ParsingError> {
-        let all_variants = &target.ty.variants;
+        let all_variants = &target.variants;
+        if all_variants.is_empty() {
+            return Err(ctx.error_uninhabited());
+        }
 
+        // A union is partial when its matching member is; members without a partial parse
+        // yield `None` below and drop out.
         let mut add_flags = Vec::new();
-        match (value.completion_state(), target.meta.in_progress.as_ref()) {
-            // Incomplete value with `in_progress = never`, ignore
-            (CompletionState::Incomplete, Some(AttrLiteral::Never)) => return Ok(None),
-            // Incomplete value with `in_progress = <value>`, use that value
-            (CompletionState::Incomplete, Some(lit)) => {
-                let ret = target.ty.from_literal(lit, ctx)?;
-                return Ok(Some(BamlValueWithFlags::new(
-                    ret,
-                    DeserializerMeta {
-                        flags: DeserializerConditions::new()
-                            .with_flag(Flag::DefaultFromInProgress(Cow::Borrowed(value))),
-                        ty: target.map_ty(TyResolvedRef::Union),
-                    },
-                )));
-            }
-            // No `in_progress`, use partial value
-            (CompletionState::Incomplete, None) => {
-                add_flags.push(Flag::Incomplete);
-            }
-            // Complete value, don't worry about in_progress
-            (CompletionState::Complete, _) => {}
+        if value.completion_state() == &CompletionState::Incomplete {
+            add_flags.push(Flag::Incomplete);
         }
 
-        // Optimization: If we have a hint from a previous array element, try that variant first.
-        // This helps with arrays of unions where elements are typically homogeneous.
-        if let Some(hint_idx) = ctx.union_variant_hint
-            && let Some(hinted_option) = all_variants.get(hint_idx)
-            && let Ok(resolved) = ctx.db.resolve_with_meta(hinted_option.as_ref())
-        {
-            let resolved_ref = TyWithMeta::new(resolved.ty, resolved.meta);
-            let result = TyResolvedRef::coerce(ctx, resolved_ref, value);
-
-            if let Ok(Some(mut val)) = result
-                && val.score() == 0
-            {
-                // If the hinted variant gives a perfect match, return immediately
-                // Add UnionMatch flag so subsequent array elements can use this hint
-                val.add_flag(Flag::UnionMatch(hint_idx, vec![]));
-                return Ok(Some(val.with_flags(add_flags)));
-            }
-        }
-
-        // Standard path: try all variants with early termination on perfect match
-        let mut variants: Vec<Result<Option<BamlValueWithFlags<'s, 'v, 't, N>>, ParsingError>> =
-            Vec::new();
-
-        for (i, option) in all_variants.iter().enumerate() {
-            // When parse_without_null is set, skip null variants entirely —
-            // they should not be used as a fallback when other variants fail.
-            if target.meta.parse_without_null {
-                if let Ok(ty) = ctx.db.resolve_with_meta(option.as_ref()) {
-                    if matches!(ty.ty, TyResolvedRef::Null(_)) {
-                        continue;
-                    }
-                }
-            }
-
-            let parsed = ctx
+        let members: Vec<_> = all_variants
+            .iter()
+            .map(|v| ctx.db.resolve(v).ok())
+            .collect();
+        let order = member_order(ctx.union_variant_hint, 0..all_variants.len());
+        let selected = select_member(ctx.db, &members, &order, |i| {
+            let mut parsed = ctx
                 .db
-                .resolve_with_meta(option.as_ref())
+                .resolve(&all_variants[i])
                 .map_err(|ident| ctx.error_type_resolution(ident))
                 .and_then(|ty| TyResolvedRef::coerce(ctx, ty, value));
-            match parsed {
-                Ok(None) => {
-                    // Variant type with `in_progress = never` means we ignore this variant until it is complete.
-                    variants.push(Ok(None));
-                }
-                Ok(Some(mut val)) => {
-                    let score = val.score();
-                    // If we find a perfect match (score 0), we can stop immediately
-                    if score == 0 {
-                        // Add UnionMatch flag so subsequent array elements can use this hint
-                        val.add_flag(Flag::UnionMatch(i, vec![]));
-                        return Ok(Some(val.with_flags(add_flags)));
-                    }
-                    variants.push(Ok(Some(val)));
-                }
-                Err(e) => {
-                    variants.push(Err(e));
-                }
+            if let Ok(Some(val)) = &mut parsed
+                && val.score() == 0
+            {
+                // Add UnionMatch flag so subsequent array elements can use this hint
+                val.add_flag(Flag::UnionMatch(i, vec![]));
+            }
+            parsed
+        });
+
+        match selected {
+            Ok(val) => Ok(Some(val.with_flags(add_flags))),
+            Err(tried) => {
+                let variants = tried.into_iter().map(|(_, r)| r).collect();
+                let best = array_helper::pick_best(ctx, TyResolvedRef::Union(target), variants);
+                best.map(|v| v.map(|v| v.with_flags(add_flags)))
             }
         }
-
-        let best = array_helper::pick_best(
-            ctx,
-            TyWithMeta::new(TyResolvedRef::Union(target.ty), target.meta),
-            variants,
-        );
-        best.map(|v| v.map(|v| v.with_flags(add_flags)))
     }
 
     fn try_cast(
         ctx: &ParsingContext<'s, 'v, 't, N>,
-        target: TyWithMeta<&'t Self, &'t TypeAnnotations<'t, N>>,
+        target: &'t Self,
         value: &'v crate::jsonish::Value<'s>,
     ) -> Option<BamlValueWithFlags<'s, 'v, 't, N>> {
-        if target.meta.parse_without_null && matches!(value, crate::jsonish::Value::Null) {
-            return None;
-        }
-
-        let flags = match (value.completion_state(), target.meta.in_progress.as_ref()) {
-            (CompletionState::Incomplete, Some(AttrLiteral::Never)) => return None,
-            (CompletionState::Incomplete, Some(lit)) => {
-                return target
-                    .ty
-                    .from_literal(lit, ctx)
-                    .map(|ret| {
-                        BamlValueWithFlags::new(
-                            ret,
-                            DeserializerMeta {
-                                flags: DeserializerConditions::new()
-                                    .with_flag(Flag::DefaultFromInProgress(Cow::Borrowed(value))),
-                                ty: TyWithMeta::new(TyResolvedRef::Union(target.ty), target.meta),
-                            },
-                        )
-                    })
-                    .ok();
-            }
-            (CompletionState::Incomplete, None) => {
+        let flags = match value.completion_state() {
+            CompletionState::Incomplete => {
                 DeserializerConditions::new().with_flag(Flag::Incomplete)
             }
-            (CompletionState::Complete, _) => DeserializerConditions::new(),
+            CompletionState::Complete => DeserializerConditions::new(),
         };
 
-        if matches!(value, crate::jsonish::Value::Null) && target.ty.is_optional(ctx.db) {
+        if matches!(value, crate::jsonish::Value::Null) && target.is_optional(ctx.db) {
             return Some(BamlValueWithFlags::new(
                 BamlValue::Null(BamlNull),
                 DeserializerMeta {
                     flags: DeserializerConditions::new(),
-                    ty: TyWithMeta::new(TyResolvedRef::Null(NullTy), target.meta),
+                    ty: TyResolvedRef::Null(NullTy),
                 },
             ));
         }
 
-        let variants: Vec<_> = target
-            .ty
+        let variants: Vec<TyResolvedRef<'t, N>> = target
             .variants
             .iter()
-            .map(|v| ctx.db.resolve_with_meta(v.as_ref()))
+            .map(|v| ctx.db.resolve(v))
             .collect::<Result<_, _>>()
             .ok()?;
 
-        // Carry original indices through the filter so UnionMatch flags
-        // and hints use the same index space as coerce().
-        let all_options: Vec<_> = variants
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| !matches!(v.ty, TyResolvedRef::Null(_)))
-            .collect();
-
-        // Optimization: If we have a hint from a previous array element, try that variant first.
-        // The hint index is in the original (unfiltered) index space, so look it up in `variants`.
-        if let Some(hint_idx) = ctx.union_variant_hint {
-            if let Some(hint_variant) = variants.get(hint_idx) {
-                if !matches!(hint_variant.ty, TyResolvedRef::Null(_)) {
-                    let opt_ref = TyWithMeta::new(hint_variant.ty, hint_variant.meta);
-                    if let Some(mut cast_result) = TyResolvedRef::try_cast(ctx, opt_ref, value) {
-                        if cast_result.score() == 0 {
-                            cast_result.add_flag(Flag::UnionMatch(hint_idx, vec![]));
-                            return Some(cast_result);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Collect try_cast results, short-circuit if we find a perfect match (score 0)
-        let mut filtered_options: Vec<(usize, BamlValueWithFlags<'s, 'v, 't, N>)> = Vec::new();
-        for &(orig_idx, opt) in &all_options {
-            let opt_ref = TyWithMeta::new(opt.ty, opt.meta);
-            if let Some(mut cast_result) = TyResolvedRef::try_cast(ctx, opt_ref, value) {
-                let score = cast_result.score();
-                // Perfect match - no need to try other options
-                if score == 0 {
-                    cast_result.add_flag(Flag::UnionMatch(orig_idx, vec![]));
-                    return Some(cast_result.with_flags(flags.flags));
-                }
+        let non_null =
+            (0..variants.len()).filter(|&i| !matches!(variants[i], TyResolvedRef::Null(_)));
+        let order = member_order(ctx.union_variant_hint, non_null);
+        let members: Vec<_> = variants.iter().copied().map(Some).collect();
+        let selected = select_member(ctx.db, &members, &order, |i| {
+            let mut cast_result = TyResolvedRef::try_cast(ctx, variants[i], value);
+            if let Some(val) = &mut cast_result {
                 // Add the flag with the CORRECT original index before storing.
                 // This prevents pick_best from adding a flag with wrong (filtered list) index.
-                cast_result.add_flag(Flag::UnionMatch(orig_idx, vec![]));
-                filtered_options.push((orig_idx, cast_result));
+                val.add_flag(Flag::UnionMatch(i, vec![]));
             }
-        }
+            Ok(cast_result)
+        });
 
+        let mut filtered_options: Vec<_> = match selected {
+            Ok(val) => return Some(val.with_flags(flags.flags)),
+            Err(tried) => tried
+                .into_iter()
+                .filter_map(|(_, r)| r.ok().flatten())
+                .collect(),
+        };
         match filtered_options.len() {
             0 => None,
             1 => {
-                let (_, v) = filtered_options.remove(0);
+                let v = filtered_options.remove(0);
                 // Flag already added above with correct index
                 Some(v.with_flags(flags.flags))
             }
             // pick_best will see the existing UnionMatch flag and won't add a duplicate
             _ => array_helper::pick_best(
                 ctx,
-                TyWithMeta::new(TyResolvedRef::Union(target.ty), target.meta),
+                TyResolvedRef::Union(target),
                 filtered_options
                     .into_iter()
-                    .map(|(_, v)| Ok(Some(v)))
+                    .map(|v| Ok(Some(v)))
                     .collect::<Vec<_>>(),
             )
             .ok()
@@ -233,4 +138,224 @@ where
             .map(|v| v.with_flags(flags.flags)),
         }
     }
+}
+
+fn member_order(hint: Option<usize>, members: impl Iterator<Item = usize>) -> Vec<usize> {
+    let members: Vec<usize> = members.collect();
+    let hint = hint.filter(|h| members.contains(h));
+    hint.into_iter()
+        .chain(members.into_iter().filter(|&i| Some(i) != hint))
+        .collect()
+}
+
+fn select_member<'s, 'v, 't, N: TypeIdent>(
+    db: &'t TypeRefDb<'t, N>,
+    members: &[Option<TyResolvedRef<'t, N>>],
+    order: &[usize],
+    mut try_member: impl FnMut(usize) -> MemberResult<'s, 'v, 't, N>,
+) -> Result<Parsed<'s, 'v, 't, N>, Vec<(usize, MemberResult<'s, 'v, 't, N>)>> {
+    fn perfect<'a, 's, 'v, 't, N: TypeIdent>(
+        result: &'a MemberResult<'s, 'v, 't, N>,
+    ) -> Option<&'a Parsed<'s, 'v, 't, N>> {
+        match result {
+            Ok(Some(val)) if val.score() == 0 => Some(val),
+            _ => None,
+        }
+    }
+
+    let mut results: Vec<Option<MemberResult<'s, 'v, 't, N>>> =
+        members.iter().map(|_| None).collect();
+    let mut first_perfect = None;
+    for &i in order {
+        let result = try_member(i);
+        let is_perfect = perfect(&result).is_some();
+        results[i] = Some(result);
+        if is_perfect {
+            first_perfect = Some(i);
+            break;
+        }
+    }
+
+    let Some(first) = first_perfect else {
+        return Err(results
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, r)| r.map(|r| (i, r)))
+            .collect());
+    };
+
+    let more_specific_than = |a: usize, b: usize| match (members[a], members[b]) {
+        (Some(a), Some(b)) => is_strictly_more_specific(db, a, b),
+        _ => false,
+    };
+    let first_val = results[first].as_ref().and_then(|r| perfect(r));
+    let may_be_beaten = first_val.is_some_and(array_helper::defers_to_perfect_tuple)
+        || order
+            .iter()
+            .any(|&j| j != first && more_specific_than(j, first));
+    if may_be_beaten {
+        for &i in order {
+            if results[i].is_none() {
+                results[i] = Some(try_member(i));
+            }
+        }
+    }
+
+    let mut contenders: Vec<(usize, Parsed<'s, 'v, 't, N>)> = order
+        .iter()
+        .filter_map(|&i| match results[i].take() {
+            Some(Ok(Some(val))) if val.score() == 0 => Some((i, val)),
+            _ => None,
+        })
+        .collect();
+    if contenders
+        .iter()
+        .any(|(_, v)| array_helper::is_array_tuple(v))
+    {
+        contenders.retain(|(_, v)| array_helper::is_array_tuple(v));
+    }
+    let winner = (0..contenders.len())
+        .find(|&c| {
+            contenders
+                .iter()
+                .enumerate()
+                .all(|(k, (j, _))| k == c || more_specific_than(contenders[c].0, *j))
+        })
+        .unwrap_or(0);
+    Ok(contenders.swap_remove(winner).1)
+}
+
+pub(super) fn is_strictly_more_specific<'t, N: TypeIdent>(
+    db: &'t TypeRefDb<'t, N>,
+    a: TyResolvedRef<'t, N>,
+    b: TyResolvedRef<'t, N>,
+) -> bool {
+    let mut cmp = SpecificityCmp {
+        db,
+        assumed: HashSet::new(),
+    };
+    cmp.at_least_as_specific(a, b) && !cmp.at_least_as_specific(b, a)
+}
+
+struct SpecificityCmp<'t, N: TypeIdent> {
+    db: &'t TypeRefDb<'t, N>,
+    assumed: HashSet<(usize, usize)>,
+}
+
+impl<'t, N: TypeIdent> SpecificityCmp<'t, N> {
+    fn ty(
+        &mut self,
+        a: &'t crate::sap_model::Ty<'t, N>,
+        b: &'t crate::sap_model::Ty<'t, N>,
+    ) -> bool {
+        match (self.db.resolve(a), self.db.resolve(b)) {
+            (Ok(a), Ok(b)) => self.at_least_as_specific(a, b),
+            _ => false,
+        }
+    }
+
+    fn at_least_as_specific(&mut self, a: TyResolvedRef<'t, N>, b: TyResolvedRef<'t, N>) -> bool {
+        if !matches!(a, TyResolvedRef::Union(_)) && !matches!(b, TyResolvedRef::Union(_)) {
+            return self.member(a, b);
+        }
+        let (Some(a_members), Some(b_members)) = (self.flatten(a), self.flatten(b)) else {
+            return false;
+        };
+        a_members
+            .iter()
+            .all(|&x| b_members.iter().any(|&y| self.member(x, y)))
+            && b_members
+                .iter()
+                .all(|&y| a_members.iter().any(|&x| self.member(x, y)))
+    }
+
+    fn flatten(&self, ty: TyResolvedRef<'t, N>) -> Option<Vec<TyResolvedRef<'t, N>>> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![ty];
+        while let Some(ty) = stack.pop() {
+            match ty {
+                TyResolvedRef::Union(u) => {
+                    if seen.insert(std::ptr::from_ref(u).addr()) {
+                        for v in u.variants.iter().rev() {
+                            stack.push(self.db.resolve(v).ok()?);
+                        }
+                    }
+                }
+                other => out.push(other),
+            }
+        }
+        Some(out)
+    }
+
+    fn member(&mut self, a: TyResolvedRef<'t, N>, b: TyResolvedRef<'t, N>) -> bool {
+        use TyResolvedRef as T;
+        let key = match (address(a), address(b)) {
+            (Some(x), Some(y)) => Some((x, y)),
+            _ => None,
+        };
+        if let Some(key) = key {
+            if self.assumed.contains(&key) {
+                return true;
+            }
+            self.assumed.insert(key);
+        }
+        let result = match (a, b) {
+            (T::Int(_), T::Int(_))
+            | (T::Bigint(_), T::Bigint(_))
+            | (T::Float(_), T::Float(_))
+            | (T::String(_), T::String(_))
+            | (T::Bool(_), T::Bool(_))
+            | (T::Null(_), T::Null(_)) => true,
+            (T::Media(x), T::Media(y)) => x == y,
+            (T::LiteralInt(x), T::LiteralInt(y)) => x == y,
+            (T::LiteralBigint(x), T::LiteralBigint(y)) => x == y,
+            (T::LiteralString(x), T::LiteralString(y)) => x == y,
+            (T::LiteralBool(x), T::LiteralBool(y)) => x == y,
+            (T::LiteralInt(_), T::Int(_))
+            | (T::LiteralBigint(_), T::Bigint(_))
+            | (T::LiteralString(_), T::String(_))
+            | (T::LiteralBool(_), T::Bool(_)) => true,
+            (T::Enum(x), T::Enum(y)) => x == y,
+            (T::EnumVariant(x), T::EnumVariant(y)) => x == y,
+            (T::EnumVariant(x), T::Enum(y)) => x.name == y.name,
+            (T::Array(x), T::Array(y)) => self.ty(&x.ty, &y.ty),
+            (T::Tuple(x), T::Tuple(y)) => {
+                x.items.len() == y.items.len()
+                    && x.items.iter().zip(&y.items).all(|(x, y)| self.ty(x, y))
+            }
+            (T::Map(x), T::Map(y)) => self.ty(&x.key, &y.key) && self.ty(&x.value, &y.value),
+            (T::StreamState(x), T::StreamState(y)) => self.ty(&x.value, &y.value),
+            (T::Shaped(x), T::Shaped(y)) => x.name == y.name && self.ty(&x.shape, &y.shape),
+            (T::Class(x), T::Class(y)) => {
+                x == y
+                    || (x.fields.len() == y.fields.len()
+                        && x.fields.iter().all(|xf| {
+                            y.fields
+                                .iter()
+                                .find(|yf| yf.name == xf.name)
+                                .is_some_and(|yf| self.ty(&xf.ty, &yf.ty))
+                        }))
+            }
+            (T::Union(_), _) | (_, T::Union(_)) => self.at_least_as_specific(a, b),
+            _ => false,
+        };
+        if let Some(key) = key {
+            self.assumed.remove(&key);
+        }
+        result
+    }
+}
+
+fn address<N: TypeIdent>(ty: TyResolvedRef<'_, N>) -> Option<usize> {
+    use TyResolvedRef as T;
+    Some(match ty {
+        T::Array(x) => std::ptr::from_ref(x).addr(),
+        T::Tuple(x) => std::ptr::from_ref(x).addr(),
+        T::Map(x) => std::ptr::from_ref(x).addr(),
+        T::Class(x) => std::ptr::from_ref(x).addr(),
+        T::StreamState(x) => std::ptr::from_ref(x).addr(),
+        T::Shaped(x) => std::ptr::from_ref(x).addr(),
+        _ => return None,
+    })
 }

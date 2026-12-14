@@ -8,26 +8,24 @@
 
 use std::sync::Arc;
 
-use baml_base::{Name, SourceFile};
-use baml_compiler_diagnostics::diagnostic::DiagnosticId;
+use baml_base::{AttributePosition, Name, SourceFile};
+use baml_compiler_diagnostics::{diagnostic::DiagnosticId, runtime_type::SerializedKeyContainer};
 use baml_compiler2_ast::{self as ast, LoweringDiagnostic};
 use rustc_hash::FxHashMap;
 use text_size::{TextRange, TextSize};
 
 use crate::{
     contributions::{Contribution, Definition, DefinitionKind, FileSymbolContributions},
-    diagnostic::{Hir2Diagnostic, MemberSite},
+    diagnostic::{Hir2Diagnostic, MagicMethod, MemberSite},
     file_package::file_package,
-    ids::{FunctionMarker, LocalItemId},
-    item_tree::{GenericParam, ImplBlock, ImplSubject, InterfaceFieldLink, ItemTree},
-    loc::{
-        ClassLoc, ClientLoc, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, RetryPolicyLoc,
-        TemplateStringLoc, TestLoc, TypeAliasLoc,
-    },
-    scope::{FileScopeId, Scope, ScopeId, ScopeKind},
+    ids::{ClassMarker, FunctionMarker, LocalItemId},
+    item_tree::{ImplBlock, InterfaceFieldLink},
+    loc::{ClassLoc, EnumLoc, FunctionLoc, InterfaceLoc, LetLoc, TypeAliasLoc},
+    scope::{FileScopeId, ItemScopeOwner, Scope, ScopeId, ScopeKind},
     semantic_index::{
-        BindingId, DefinitionSite, FileSemanticIndex, LocalBinding, PathResolution, ScopeBindings,
-        SemanticIndexExtra, visible_binding_at_in_scopes,
+        BindingId, DefinitionSite, ExprMetadataKey, ExprMetadataScope, FileSemanticIndex,
+        LocalBinding, PathResolution, ScopeBindings, SemanticIndexExtra,
+        visible_binding_at_in_scopes,
     },
 };
 
@@ -39,6 +37,10 @@ struct PathRootReference {
     owner_lambda: Option<FileScopeId>,
 }
 
+/// Per introduced name: its source range and the `Pattern::Bind` node that
+/// introduces it.
+type PatternNames = FxHashMap<Name, (TextRange, ast::PatId)>;
+
 /// The head name used to seed an impl's stable `ImplId` from a target
 /// `TypeExpr`: the last path segment (interface/class name), or a coarse shape
 /// tag for non-path for-targets (primitives, list/map/union). This only needs
@@ -46,10 +48,9 @@ struct PathRootReference {
 /// `LocalItemId` collision index disambiguates anything that shares a head.
 fn impl_head_name(te: &ast::TypeExpr) -> Name {
     match &te.kind {
-        ast::TypeExprKind::Path { segments, .. } => segments
-            .last()
-            .cloned()
-            .unwrap_or_else(|| Name::new("#path")),
+        ast::TypeExprKind::Path { path, .. } => {
+            path.last().cloned().unwrap_or_else(|| Name::new("#path"))
+        }
         _ => Name::new("#nonpath"),
     }
 }
@@ -57,34 +58,43 @@ fn impl_head_name(te: &ast::TypeExpr) -> Name {
 pub struct SemanticIndexBuilder<'db> {
     db: &'db dyn crate::Db,
     file: SourceFile,
+    /// The namespace the file's items belong to, whose own items claim a
+    /// written path's first segment before any package does.
+    namespace_path: Vec<Name>,
 
     scopes: Vec<Scope>,
     scope_bindings: Vec<ScopeBindings>,
+    /// Owning item -> its scope. Inverse of `Scope::owner`.
+    item_scopes: FxHashMap<ItemScopeOwner, FileScopeId>,
     /// Stack of currently-open scope IDs.
     scope_stack: Vec<FileScopeId>,
     /// Depth of class scopes we're inside (> 0 means methods shouldn't
     /// contribute to top-level symbols — they belong to the class scope).
     class_depth: u32,
+    /// The class most recently allocated: the owner of the in-body
+    /// `implements` blocks that follow it in the item list.
+    last_class: Option<LocalItemId<ClassMarker>>,
 
-    /// Expression → scope mappings, sorted by `ExprId` at the end.
-    expr_scopes: Vec<(ast::ExprId, FileScopeId)>,
+    /// Expression to lexical scope mappings, sorted by arena-safe key at the end.
+    expr_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
+    /// Lambda expression -> the `Lambda` scope it opened (span-free join).
+    lambda_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
 
-    /// Path root resolutions for multi-segment `Path` expressions.
-    /// Collected during `walk_expr_body`, sorted by `ExprId` at the end.
-    path_resolutions: Vec<(ast::ExprId, PathResolution)>,
+    /// Path root resolutions, sorted by arena-safe expression key at the end.
+    path_resolutions: Vec<(ExprMetadataKey, PathResolution)>,
+    /// Arena namespace active while walking an expression body or defaults.
+    expr_metadata_scope_stack: Vec<ExprMetadataScope>,
     /// Path-root references collected while walking source order. Unlike
     /// `expr_scopes`, this carries the scope and innermost lambda context at
     /// collection time so capture analysis does not rely on arena-local `ExprId`s.
     path_root_references: Vec<PathRootReference>,
     lambda_stack: Vec<FileScopeId>,
 
-    item_tree: ItemTree,
-    item_tree_source_map: crate::item_tree::ItemTreeSourceMap,
+    item_tree: crate::item_tree::builder::ItemTreeBuilder,
     type_contributions: Vec<(Name, Contribution<'db>)>,
     value_contributions: Vec<(Name, Contribution<'db>)>,
     diagnostics: Vec<Hir2Diagnostic>,
     lowering_diagnostics: Vec<LoweringDiagnostic>,
-    env_var_refs: Vec<baml_compiler2_ast::EnvVarRef>,
 }
 
 impl<'db> SemanticIndexBuilder<'db> {
@@ -92,21 +102,24 @@ impl<'db> SemanticIndexBuilder<'db> {
         Self {
             db,
             file,
+            namespace_path: Vec::new(),
             scopes: Vec::new(),
             scope_bindings: Vec::new(),
+            item_scopes: FxHashMap::default(),
             scope_stack: Vec::new(),
             class_depth: 0,
+            last_class: None,
             expr_scopes: Vec::new(),
+            lambda_scopes: Vec::new(),
             path_resolutions: Vec::new(),
+            expr_metadata_scope_stack: Vec::new(),
             path_root_references: Vec::new(),
             lambda_stack: Vec::new(),
-            item_tree: ItemTree::new(),
-            item_tree_source_map: crate::item_tree::ItemTreeSourceMap::default(),
+            item_tree: crate::item_tree::builder::ItemTreeBuilder::new(),
             type_contributions: Vec::new(),
             value_contributions: Vec::new(),
             diagnostics: Vec::new(),
             lowering_diagnostics: Vec::new(),
-            env_var_refs: Vec::new(),
         }
     }
 
@@ -117,28 +130,31 @@ impl<'db> SemanticIndexBuilder<'db> {
         self
     }
 
-    /// Set env var references collected during CST → AST lowering.
-    #[must_use]
-    pub fn with_env_var_refs(mut self, refs: Vec<baml_compiler2_ast::EnvVarRef>) -> Self {
-        self.env_var_refs = refs;
-        self
-    }
-
     /// Build the `FileSemanticIndex` from a list of AST items.
     ///
     /// `file_range` is the full text range of the file (used for
     /// Project/Package/Namespace/File scopes).
     pub fn build(mut self, items: &[ast::Item], file_range: TextRange) -> FileSemanticIndex<'db> {
         let pkg_info = file_package(self.db, self.file);
+        self.namespace_path.clone_from(&pkg_info.namespace_path);
 
         // Build scope chain: Project → Package → Namespace* → File
         self.push_scope(ScopeKind::Project, None, file_range);
+        // A structural scope: its name is never consulted for resolution; it
+        // carries the package's own name, when it declares one, for dumps.
         self.push_scope(
             ScopeKind::Package,
-            Some(pkg_info.package.clone()),
+            pkg_info.root.self_name(self.db),
             file_range,
         );
         for ns in &pkg_info.namespace_path {
+            // `ns_root/` would make `root.root.X` a path: refused like every
+            // other `root`, once per file in the directory.
+            if ns.as_str() == crate::package::ROOT_SEGMENT {
+                self.diagnostics.push(Hir2Diagnostic::RootNamespace {
+                    span: TextRange::empty(file_range.start()),
+                });
+            }
             self.push_scope(ScopeKind::Namespace, Some(ns.clone()), file_range);
         }
         let file_name = self
@@ -163,10 +179,11 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.pop_scope(); // Project
 
         // Sort expr_scopes for binary search
-        self.expr_scopes.sort_by_key(|(id, _)| *id);
+        self.expr_scopes.sort_by_key(|(key, _)| *key);
+        self.lambda_scopes.sort_by_key(|(key, _)| *key);
 
         // Sort path_resolutions for binary search
-        self.path_resolutions.sort_by_key(|(id, _)| *id);
+        self.path_resolutions.sort_by_key(|(key, _)| *key);
 
         // Pre-intern ScopeIds for each FileScopeId
         let scope_ids: Vec<ScopeId<'db>> = (0..self.scopes.len())
@@ -185,20 +202,24 @@ impl<'db> SemanticIndexBuilder<'db> {
             }))
         };
 
+        // Drops the collision counter — it has no meaning once the tree is built.
+        let (item_tree, item_tree_source_map) = self.item_tree.finish();
+
         FileSemanticIndex {
             scopes: self.scopes,
             expr_scopes: self.expr_scopes,
+            lambda_scopes: self.lambda_scopes,
             scope_bindings: self.scope_bindings,
             scope_ids,
-            item_tree: Arc::new(self.item_tree),
-            item_tree_source_map: Arc::new(self.item_tree_source_map),
+            item_scopes: self.item_scopes,
+            item_tree: Arc::new(item_tree),
+            item_tree_source_map: Arc::new(item_tree_source_map),
             symbol_contributions: Arc::new(FileSymbolContributions {
                 types: self.type_contributions,
                 values: self.value_contributions,
             }),
             extra,
             path_resolutions: self.path_resolutions,
-            env_var_refs: self.env_var_refs,
         }
     }
 
@@ -212,12 +233,22 @@ impl<'db> SemanticIndexBuilder<'db> {
             parent,
             kind,
             name,
+            owner: None,
             range,
             descendants: id.next()..id.next(), // empty initially; filled on pop
             is_template_body: false,
         });
         self.scope_bindings.push(ScopeBindings::new());
         self.scope_stack.push(id);
+    }
+
+    /// Link a scope to the item it was opened for.
+    ///
+    /// Recorded here, at the one place that knows both, rather than recovered
+    /// later by comparing `item.span == scope.range`.
+    fn record_scope_owner(&mut self, scope: FileScopeId, owner: ItemScopeOwner) {
+        self.scopes[scope.index() as usize].owner = Some(owner);
+        self.item_scopes.insert(owner, scope);
     }
 
     fn pop_scope(&mut self) {
@@ -234,8 +265,17 @@ impl<'db> SemanticIndexBuilder<'db> {
     // ── Expression recording ─────────────────────────────────────────────────
 
     /// Record that an expression belongs to the current scope.
+    fn current_expr_metadata_key(&self, expr_id: ast::ExprId) -> ExprMetadataKey {
+        let scope = *self
+            .expr_metadata_scope_stack
+            .last()
+            .expect("expression walked without an arena namespace");
+        ExprMetadataKey::new(scope, expr_id)
+    }
+
     fn record_expr_scope(&mut self, expr_id: ast::ExprId) {
-        self.expr_scopes.push((expr_id, self.current_scope_id()));
+        let key = self.current_expr_metadata_key(expr_id);
+        self.expr_scopes.push((key, self.current_scope_id()));
     }
 
     /// Build a dotted scope path from the current scope stack, e.g. `Foo.Bar`.
@@ -268,20 +308,43 @@ impl<'db> SemanticIndexBuilder<'db> {
     /// same `params` vector, and any name collision among them would make
     /// later references to the name ambiguous within the body.
     fn emit_duplicate_param_diagnostics(&mut self, params: &[ast::Param]) {
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-        for param in params {
-            seen.entry(param.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: param.name_span,
-                    kind: DefinitionKind::Parameter,
-                });
-        }
-        self.emit_duplicate_diagnostics(seen);
+        self.emit_duplicate_diagnostics(
+            params
+                .iter()
+                .map(|p| (&p.name, p.name_span, DefinitionKind::Parameter)),
+        );
     }
 
-    /// Emit `DuplicateDefinition` diagnostics for any name with more than one site.
-    fn emit_duplicate_diagnostics(&mut self, seen: FxHashMap<Name, Vec<MemberSite>>) {
+    /// `root` is the path to the package itself
+    /// ([`crate::package::ROOT_SEGMENT`]) and names nothing else: not a
+    /// binding, an item, or a type parameter — so `root.X` always means this
+    /// package's `X`.
+    fn reject_root_name(&mut self, name: &Name, span: TextRange) {
+        if name.as_str() == crate::package::ROOT_SEGMENT {
+            self.diagnostics
+                .push(Hir2Diagnostic::RootIsReserved { span });
+        }
+    }
+
+    /// [`Self::reject_root_name`] over an item's type parameters.
+    fn reject_root_generics(&mut self, generics: &[ast::GenericParam]) {
+        for generic in generics {
+            self.reject_root_name(&generic.name, generic.name_span);
+        }
+    }
+
+    /// Emit `DuplicateDefinition` diagnostics for any name declared at more
+    /// than one of `sites` (name, name span, kind), the first one first.
+    fn emit_duplicate_diagnostics<'a>(
+        &mut self,
+        sites: impl IntoIterator<Item = (&'a Name, TextRange, DefinitionKind)>,
+    ) {
+        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
+        for (name, range, kind) in sites {
+            seen.entry(name.clone())
+                .or_default()
+                .push(MemberSite { range, kind });
+        }
         let scope = self.current_scope_path();
         for (name, sites) in seen {
             if sites.len() > 1 {
@@ -297,9 +360,27 @@ impl<'db> SemanticIndexBuilder<'db> {
     /// Walk an `ExprBody` arena in source order, recording expression ownership
     /// and local bindings in the lexical scope that owns each expression.
     fn walk_expr_body(&mut self, body: &ast::ExprBody, source_map: &ast::AstSourceMap) {
+        let metadata_scope = ExprMetadataScope::Body(self.current_scope_id());
+        self.expr_metadata_scope_stack.push(metadata_scope);
         if let Some(root_expr) = body.root_expr {
             self.walk_expr(root_expr, body, source_map, false);
         }
+        let popped = self.expr_metadata_scope_stack.pop();
+        debug_assert_eq!(popped, Some(metadata_scope));
+    }
+
+    /// Takes the parameter list and default arena separately so it serves both
+    /// declared functions and lambdas, which no longer share a type.
+    fn walk_parameter_defaults(&mut self, params: &[ast::Param], defaults: &ast::FunctionDefaults) {
+        let metadata_scope = ExprMetadataScope::ParameterDefault(self.current_scope_id());
+        self.expr_metadata_scope_stack.push(metadata_scope);
+        for param in params {
+            if let Some(default) = param.default {
+                self.walk_expr(default.expr(), &defaults.exprs, &defaults.source_map, true);
+            }
+        }
+        let popped = self.expr_metadata_scope_stack.pop();
+        debug_assert_eq!(popped, Some(metadata_scope));
     }
 
     /// Walk an expression, recording its `FileScopeId` and (for `Block`s)
@@ -329,7 +410,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             }
             ast::Expr::Lambda(func_def) => {
                 self.record_expr_scope(expr_id);
-                self.walk_lambda_expr(expr_id, func_def, source_map);
+                self.walk_lambda_expr(expr_id, func_def, body, source_map);
             }
             _ => {
                 self.record_expr_scope(expr_id);
@@ -361,6 +442,22 @@ impl<'db> SemanticIndexBuilder<'db> {
     ) {
         match &body.stmts[stmt_id] {
             ast::Stmt::Expr(expr) => self.walk_expr(*expr, body, source_map, true),
+            ast::Stmt::TypeBinding {
+                name,
+                operand,
+                else_branch,
+                ..
+            } => {
+                if let Some(span) = source_map.type_binding_name_span(stmt_id) {
+                    self.reject_root_name(name, span);
+                }
+                // The operand and the `else` block are ordinary expressions
+                // in the enclosing scope (`T` is not yet in scope in either).
+                self.walk_expr(*operand, body, source_map, true);
+                if let Some(else_branch) = else_branch {
+                    self.walk_expr(*else_branch, body, source_map, true);
+                }
+            }
             ast::Stmt::Let {
                 pattern,
                 initializer,
@@ -494,17 +591,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         source_map: &ast::AstSourceMap,
     ) {
         match &body.exprs[expr_id] {
-            ast::Expr::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                self.walk_expr(*condition, body, source_map, true);
-                self.walk_expr(*then_branch, body, source_map, true);
-                if let Some(else_branch) = else_branch {
-                    self.walk_expr(*else_branch, body, source_map, true);
-                }
-            }
             ast::Expr::IfLet {
                 pattern,
                 scrutinee,
@@ -542,51 +628,14 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.walk_match_arm(arm_id, body, source_map);
                 }
             }
-            ast::Expr::Is { scrutinee, .. } => {
-                // `<expr> is <pattern>` is a one-shot pattern test that yields
-                // `bool`. Pattern bindings do NOT escape into the surrounding
-                // scope (use `match` / `let` if you need that). Type
-                // references inside the pattern are resolved later by TIR.
-                self.walk_expr(*scrutinee, body, source_map, true);
-            }
-            ast::Expr::Catch { base, clauses } => {
+            ast::Expr::Catch { base, clause } => {
                 self.walk_expr(*base, body, source_map, true);
-                for clause in clauses {
-                    self.walk_catch_clause(
-                        clause,
-                        body,
-                        source_map,
-                        Self::catch_clause_scope_span(clause, source_map),
-                    );
-                }
-            }
-            ast::Expr::Throw { value } => {
-                self.walk_expr(*value, body, source_map, true);
-            }
-            ast::Expr::Return { value } => {
-                if let Some(value) = value {
-                    self.walk_expr(*value, body, source_map, true);
-                }
-            }
-            ast::Expr::Spawn {
-                name,
-                with_exprs,
-                body: spawn_body,
-            } => {
-                if let Some(name) = name {
-                    self.walk_expr(*name, body, source_map, true);
-                }
-                for with_expr in with_exprs {
-                    self.walk_expr(*with_expr, body, source_map, true);
-                }
-                self.walk_expr(*spawn_body, body, source_map, true);
-            }
-            ast::Expr::Await { future } => {
-                self.walk_expr(*future, body, source_map, true);
-            }
-            ast::Expr::Binary { lhs, rhs, .. } => {
-                self.walk_expr(*lhs, body, source_map, true);
-                self.walk_expr(*rhs, body, source_map, true);
+                self.walk_catch_clause(
+                    clause,
+                    body,
+                    source_map,
+                    Self::catch_clause_scope_span(clause, source_map),
+                );
             }
             ast::Expr::Template { tag, .. } => match tag {
                 // Tagged (`Custom`): the tag is an ordinary value reference in
@@ -610,67 +659,67 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.walk_expr(*elaborated, body, source_map, true);
                 }
             },
-            ast::Expr::Unary { expr, .. } | ast::Expr::OptionalChain { expr } => {
-                self.walk_expr(*expr, body, source_map, true);
-            }
-            ast::Expr::Call { callee, args, .. } | ast::Expr::OptionalCall { callee, args } => {
-                self.walk_expr(*callee, body, source_map, true);
-                for arg in args {
-                    self.walk_expr(arg.expr, body, source_map, true);
-                }
-            }
             ast::Expr::Object {
                 fields, spreads, ..
             } => {
-                for (_, field_expr) in fields {
-                    self.walk_expr(*field_expr, body, source_map, true);
+                // A field named twice explicitly is an error. A field that also
+                // comes from a `...spread` is not: explicit fields override
+                // whatever the spread supplies.
+                let mut seen_fields: FxHashMap<&Name, usize> = FxHashMap::default();
+                let mut sites_by_field: Vec<(&Name, Vec<TextRange>)> = Vec::new();
+                for field in fields {
+                    let site = source_map.object_field_name_span(expr_id, field.value);
+                    match seen_fields.entry(&field.name) {
+                        std::collections::hash_map::Entry::Occupied(slot) => {
+                            sites_by_field[*slot.get()].1.push(site);
+                        }
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert(sites_by_field.len());
+                            sites_by_field.push((&field.name, vec![site]));
+                        }
+                    }
+                    self.walk_expr(field.value, body, source_map, true);
+                }
+                for (name, sites) in sites_by_field {
+                    if sites.len() > 1 {
+                        self.diagnostics.push(Hir2Diagnostic::DuplicateObjectField {
+                            name: name.clone(),
+                            sites,
+                        });
+                    }
                 }
                 for spread in spreads {
                     self.walk_expr(spread.expr, body, source_map, true);
                 }
             }
-            ast::Expr::Array { elements } => {
-                for &element in elements {
-                    self.walk_expr(element, body, source_map, true);
-                }
-            }
-            ast::Expr::Map { entries } => {
-                for &(key, value) in entries {
-                    self.walk_expr(key, body, source_map, true);
-                    self.walk_expr(value, body, source_map, true);
-                }
-            }
-            ast::Expr::MemberAccess { base, .. }
-            | ast::Expr::Upcast { base, .. }
-            | ast::Expr::OptionalMemberAccess { base, .. } => {
-                self.walk_expr(*base, body, source_map, true);
-            }
-            ast::Expr::Index { base, index } | ast::Expr::OptionalIndex { base, index } => {
-                self.walk_expr(*base, body, source_map, true);
-                self.walk_expr(*index, body, source_map, true);
-            }
-            ast::Expr::Path(segments) => {
-                if let Some(root) = segments.first() {
+            ast::Expr::Path(path) => {
+                if let Some(root) = path.first() {
                     let use_scope = self.current_scope_id();
                     let use_offset = source_map.expr_span(expr_id).start();
-                    self.record_path_root_reference(root, use_scope, use_offset);
-                    if segments.len() >= 2 {
-                        self.classify_path_expr(expr_id, segments, use_scope, use_offset);
+                    // A compiler-written path names its package by identity
+                    // or an item of this namespace: its first segment refers
+                    // to nothing in scope, so a lambda it sits in captures no
+                    // binding spelled like it.
+                    if matches!(path.origin(), baml_base::PathOrigin::Written) {
+                        self.record_path_root_reference(root, use_scope, use_offset);
+                    }
+                    self.resolve_path_expr(expr_id, path, use_scope, use_offset);
+                }
+            }
+            // Every other node opens no scope and checks nothing: walk its
+            // children (`Block` and `Lambda` never reach here, see `walk_expr`).
+            _ => {
+                let mut children = Vec::new();
+                body.expr_children(expr_id, &mut children);
+                for child in children {
+                    match child {
+                        ast::BodyNode::Expr(child) => {
+                            self.walk_expr(child, body, source_map, true);
+                        }
+                        ast::BodyNode::Stmt(child) => self.walk_stmt(child, body, source_map),
                     }
                 }
             }
-            ast::Expr::GenericApply { base, .. } => {
-                // `foo<int>` references the base callable; walk it so the path
-                // root is recorded for name resolution. Type args are types,
-                // not value references, so they need no walking here.
-                self.walk_expr(*base, body, source_map, true);
-            }
-            ast::Expr::Literal(_)
-            | ast::Expr::ByteStringLiteral(_)
-            | ast::Expr::Null
-            | ast::Expr::Block { .. }
-            | ast::Expr::Lambda(_)
-            | ast::Expr::Missing => {}
         }
     }
 
@@ -699,8 +748,13 @@ impl<'db> SemanticIndexBuilder<'db> {
         // at the end of this function.
         let enclosing_lambda = self.lambda_stack.last().copied();
 
+        // Span-free scope join, keyed by the template expression — the same
+        // registration `walk_lambda_expr` does for real lambdas, so type
+        // inference can enter this scope without spans.
+        let key = self.current_expr_metadata_key(expr_id);
         self.push_scope(ScopeKind::Lambda, None, source_map.expr_span(expr_id));
         let scope_id = self.current_scope_id();
+        self.lambda_scopes.push((key, scope_id));
         // Mark this as a synthetic template body: it is a Lambda scope for
         // capture-analysis purposes, but TIR types its body inline in the
         // enclosing scope, so `inference_owner_scope` must climb past it.
@@ -719,7 +773,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         // resolve. For a non-block body this matches the old `walk_expr(.., true)`
         // — `push_block_scope` is consulted only for `Expr::Block`.
         self.walk_expr(flatten_body, body, source_map, false);
-        self.analyze_lambda_captures(scope_id, body, source_map);
+        self.analyze_lambda_captures(scope_id);
 
         // BEP-049 §10 — transitive capture through a *synthetic* lambda. When a
         // tagged template sits inside a user lambda `f`, every var the template
@@ -764,14 +818,16 @@ impl<'db> SemanticIndexBuilder<'db> {
         let names =
             Self::collect_pattern_names(&body.patterns, pat_id, source_map, &mut self.diagnostics);
 
-        for (name, name_range) in names {
-            let scope_id = self.current_scope_id();
+        let scope_id = self.current_scope_id();
+        for (name, (name_range, bind_pattern)) in names {
+            self.reject_root_name(&name, name_range);
             self.scope_bindings[scope_id.index() as usize]
                 .bindings
                 .push(LocalBinding {
                     name,
                     site,
                     pattern: pat_id,
+                    bind_pattern,
                     name_range,
                     visible_from,
                 });
@@ -795,20 +851,20 @@ impl<'db> SemanticIndexBuilder<'db> {
         pat_id: ast::PatId,
         source_map: &ast::AstSourceMap,
         diagnostics: &mut Vec<Hir2Diagnostic>,
-    ) -> FxHashMap<Name, TextRange> {
+    ) -> PatternNames {
         match &patterns[pat_id] {
-            ast::Pattern::Wildcard | ast::Pattern::Type(_) => FxHashMap::default(),
+            ast::Pattern::Wildcard | ast::Pattern::Type(_) => PatternNames::default(),
             ast::Pattern::Bind { name, subpat } => {
-                let mut m = FxHashMap::default();
-                m.insert(name.clone(), source_map.pattern_span(pat_id));
+                let mut result = PatternNames::default();
+                result.insert(name.clone(), (source_map.pattern_span(pat_id), pat_id));
                 if let Some(sp) = subpat {
                     let inner = Self::collect_pattern_names(patterns, *sp, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut m, inner, diagnostics);
+                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
                 }
-                m
+                result
             }
             ast::Pattern::Class { fields, .. } => {
-                let mut m: FxHashMap<Name, TextRange> = FxHashMap::default();
+                let mut result = PatternNames::default();
                 let mut seen_fields: FxHashMap<Name, Vec<TextRange>> = FxHashMap::default();
                 for f in fields {
                     seen_fields
@@ -817,14 +873,14 @@ impl<'db> SemanticIndexBuilder<'db> {
                         .push(f.field_span);
                     let inner =
                         Self::collect_pattern_names(patterns, f.pat, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut m, inner, diagnostics);
+                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
                 }
                 for (name, sites) in seen_fields {
                     if sites.len() > 1 {
                         diagnostics.push(Hir2Diagnostic::DuplicatePatternField { name, sites });
                     }
                 }
-                m
+                result
             }
             ast::Pattern::Array {
                 prefix,
@@ -832,29 +888,37 @@ impl<'db> SemanticIndexBuilder<'db> {
                 suffix,
                 ascription: _,
             } => {
-                let mut m: FxHashMap<Name, TextRange> = FxHashMap::default();
+                let mut result = PatternNames::default();
                 for id in prefix {
                     let inner = Self::collect_pattern_names(patterns, *id, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut m, inner, diagnostics);
+                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
                 }
                 if let Some(rest) = rest
                     && let Some(id) = rest.pat
                 {
                     let inner = Self::collect_pattern_names(patterns, id, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut m, inner, diagnostics);
+                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
                 }
                 for id in suffix {
                     let inner = Self::collect_pattern_names(patterns, *id, source_map, diagnostics);
-                    Self::merge_with_dup_check(&mut m, inner, diagnostics);
+                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
                 }
-                m
+                result
+            }
+            ast::Pattern::Tuple(elements) => {
+                let mut result = PatternNames::default();
+                for id in elements {
+                    let inner = Self::collect_pattern_names(patterns, *id, source_map, diagnostics);
+                    Self::merge_with_dup_check(&mut result, inner, diagnostics);
+                }
+                result
             }
             ast::Pattern::Or(parts) => {
                 // Each alternative is its own branch. Collect them
                 // independently; duplicates are checked per-branch (already
                 // done by the recursive call), and across-branch parity is
                 // checked here.
-                let branch_sets: Vec<FxHashMap<Name, TextRange>> = parts
+                let branch_sets: Vec<PatternNames> = parts
                     .iter()
                     .map(|id| Self::collect_pattern_names(patterns, *id, source_map, diagnostics))
                     .collect();
@@ -897,7 +961,7 @@ impl<'db> SemanticIndexBuilder<'db> {
                     // (`let x | _` vs `_ | let x` would otherwise behave
                     // differently). The primary diagnostic above captures
                     // the error.
-                    FxHashMap::default()
+                    PatternNames::default()
                 } else {
                     // Every branch introduces the same set, so the first
                     // branch's contribution is representative.
@@ -910,18 +974,18 @@ impl<'db> SemanticIndexBuilder<'db> {
     /// Merge `source` into `target`. Any name already present in `target`
     /// produces a `DuplicatePatternBinding` diagnostic.
     fn merge_with_dup_check(
-        target: &mut FxHashMap<Name, TextRange>,
-        source: FxHashMap<Name, TextRange>,
+        target: &mut PatternNames,
+        source: PatternNames,
         diagnostics: &mut Vec<Hir2Diagnostic>,
     ) {
-        for (name, range) in source {
-            if let Some(prev) = target.get(&name) {
+        for (name, (range, bind_pattern)) in source {
+            if let Some((prev, _)) = target.get(&name) {
                 diagnostics.push(Hir2Diagnostic::DuplicatePatternBinding {
                     name: name.clone(),
                     sites: vec![*prev, range],
                 });
             } else {
-                target.insert(name, range);
+                target.insert(name, (range, bind_pattern));
             }
         }
     }
@@ -960,7 +1024,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         let binding_visible_from = source_map.pattern_span(clause.binding).start();
         self.register_local_pattern(
             clause.binding,
-            DefinitionSite::PatternBinding(clause.binding),
+            DefinitionSite::CatchBinding(clause.binding),
             body,
             source_map,
             binding_visible_from,
@@ -969,7 +1033,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             let st_visible_from = source_map.pattern_span(st_pat).start();
             self.register_local_pattern(
                 st_pat,
-                DefinitionSite::PatternBinding(st_pat),
+                DefinitionSite::CatchBinding(st_pat),
                 body,
                 source_map,
                 st_visible_from,
@@ -1027,42 +1091,44 @@ impl<'db> SemanticIndexBuilder<'db> {
     fn walk_lambda_expr(
         &mut self,
         expr_id: ast::ExprId,
-        func_def: &ast::FunctionDef,
+        lambda: &ast::LambdaDef,
+        body: &ast::ExprBody,
         source_map: &ast::AstSourceMap,
     ) {
+        let key = self.current_expr_metadata_key(expr_id);
         self.push_scope(ScopeKind::Lambda, None, source_map.expr_span(expr_id));
         let scope_id = self.current_scope_id();
-        for (idx, param) in func_def.params.iter().enumerate() {
+        self.lambda_scopes.push((key, scope_id));
+        for (idx, param) in lambda.params.iter().enumerate() {
+            self.reject_root_name(&param.name, param.name_span);
             self.scope_bindings[scope_id.index() as usize]
                 .params
                 .push((param.name.clone(), idx));
         }
-        self.emit_duplicate_param_diagnostics(&func_def.params);
+        self.emit_duplicate_param_diagnostics(&lambda.params);
         self.lambda_stack.push(scope_id);
-        for param in &func_def.params {
-            if let Some(default) = param.default {
-                self.walk_expr(
-                    default.expr(),
-                    &func_def.defaults.exprs,
-                    &func_def.defaults.source_map,
-                    true,
-                );
-            }
+        self.walk_parameter_defaults(&lambda.params, &lambda.defaults);
+
+        let metadata_scope = ExprMetadataScope::Body(scope_id);
+        self.expr_metadata_scope_stack.push(metadata_scope);
+        if let Some(lambda_body) = lambda.body {
+            // The body shares this arena, but it still gets its own metadata
+            // namespace keyed by the lambda's scope. That keeps HIR agreeing
+            // with TIR's `infer_lambda_body` and MIR's `lower_lambda`, both of
+            // which look expression metadata up under the lambda scope. A
+            // mismatch here does not fail loudly: `path_resolution` simply
+            // misses, flow narrowing silently stops inside every lambda, and
+            // reconstructed closure signatures silently degrade to `unknown`.
+            self.walk_expr(lambda_body, body, source_map, false);
+            self.analyze_lambda_captures(scope_id);
         }
-        if let Some(ast::FunctionBodyDef::Expr(lambda_body, lambda_source_map)) = &func_def.body {
-            self.walk_expr_body(lambda_body, lambda_source_map);
-            self.analyze_lambda_captures(scope_id, lambda_body, lambda_source_map);
-        }
+        let popped = self.expr_metadata_scope_stack.pop();
+        debug_assert_eq!(popped, Some(metadata_scope));
         self.lambda_stack.pop();
         self.pop_scope();
     }
 
-    fn analyze_lambda_captures(
-        &mut self,
-        lambda_scope: FileScopeId,
-        _lambda_body: &ast::ExprBody,
-        _lambda_source_map: &ast::AstSourceMap,
-    ) {
+    fn analyze_lambda_captures(&mut self, lambda_scope: FileScopeId) {
         let lambda_idx = lambda_scope.index() as usize;
         let mut captures: Vec<(Name, BindingId)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -1115,26 +1181,37 @@ impl<'db> SemanticIndexBuilder<'db> {
         false
     }
 
-    fn classify_path_expr(
+    /// Record how the path's first segment reads here. A path source wrote
+    /// starts at a binding in scope, else at the package it names or a plain
+    /// name ([`crate::package::path_head`]). A path the compiler wrote names
+    /// a language package by identity or an item of this namespace, whatever
+    /// the scope binds ([`crate::package::compiler_path_head`]).
+    fn resolve_path_expr(
         &mut self,
         expr_id: ast::ExprId,
-        segments: &[Name],
+        path: &baml_base::Path,
         use_scope: FileScopeId,
         use_offset: TextSize,
     ) {
-        if segments.len() < 2 {
-            return;
-        }
-        let root = &segments[0];
-        let resolution = if self
-            .visible_binding_at(use_scope, use_offset, root)
-            .is_some()
-        {
-            PathResolution::Local { name: root.clone() }
-        } else {
-            PathResolution::Unknown
+        let root = path.first().expect("paths are never empty");
+        let resolution = match path.origin() {
+            baml_base::PathOrigin::Compiler => {
+                PathResolution::Item(crate::package::compiler_path_head(self.db, path))
+            }
+            baml_base::PathOrigin::Written => {
+                match self.visible_binding_at(use_scope, use_offset, root) {
+                    Some(binding) => PathResolution::Local(binding),
+                    None => PathResolution::Item(crate::package::path_head(
+                        self.db,
+                        self.file.source_root(self.db),
+                        &self.namespace_path,
+                        path,
+                    )),
+                }
+            }
         };
-        self.path_resolutions.push((expr_id, resolution));
+        let key = self.current_expr_metadata_key(expr_id);
+        self.path_resolutions.push((key, resolution));
     }
 
     fn record_path_root_reference(
@@ -1161,24 +1238,47 @@ impl<'db> SemanticIndexBuilder<'db> {
             ast::Item::Class(c) => self.lower_class(c),
             ast::Item::Enum(e) => self.lower_enum(e),
             ast::Item::TypeAlias(ta) => self.lower_type_alias(ta),
-            ast::Item::Client(c) => self.lower_client(c),
-            ast::Item::Test(t) => self.lower_test(t),
-            ast::Item::TemplateString(ts) => self.lower_template_string(ts),
-            ast::Item::RetryPolicy(rp) => self.lower_retry_policy(rp),
             ast::Item::Let(l) => self.lower_let(l),
             ast::Item::Interface(i) => self.lower_interface(i),
             ast::Item::ImplementsFor(imp) => self.lower_implements_for(imp),
         }
     }
 
+    fn validate_rust_crate_name(&mut self, crate_name: &Name, span: TextRange) {
+        let is_stdlib =
+            self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib;
+        if !Self::is_valid_rust_crate_name(crate_name.as_str())
+            || (!is_stdlib && crate_name.as_str() == "baml_runtime")
+        {
+            self.diagnostics.push(Hir2Diagnostic::InvalidRustCrateName {
+                crate_name: crate_name.clone(),
+                span,
+            });
+        }
+    }
+
+    /// Valid Rust/Cargo crate identifier: non-empty ASCII `[a-z][a-z0-9_]*`.
+    fn is_valid_rust_crate_name(name: &str) -> bool {
+        let mut bytes = name.bytes();
+        let Some(first) = bytes.next() else {
+            return false;
+        };
+        first.is_ascii_lowercase()
+            && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    }
+
     fn lower_function(&mut self, f: &ast::FunctionDef) -> LocalItemId<FunctionMarker> {
+        if let Some(ref crate_name) = f.rust_crate {
+            self.validate_rust_crate_name(crate_name, f.rust_crate_span.unwrap_or(f.span));
+        }
         let local_id = self.item_tree.alloc_function(f);
-        ItemTree::collect_function_span(&mut self.item_tree_source_map, local_id, f);
         let loc = FunctionLoc::new(self.db, self.file, local_id);
+        self.reject_root_generics(&f.generic_params);
 
         // Only contribute as a top-level symbol if not inside a class.
         // Methods belong to the class scope, not the package namespace.
         if self.class_depth == 0 {
+            self.reject_root_name(&f.name, f.name_span);
             self.value_contributions.push((
                 f.name.clone(),
                 Contribution {
@@ -1190,23 +1290,16 @@ impl<'db> SemanticIndexBuilder<'db> {
 
         self.push_scope(ScopeKind::Function, Some(f.name.clone()), f.span);
         let scope_id = self.current_scope_id();
+        self.record_scope_owner(scope_id, ItemScopeOwner::Function(local_id));
 
         for (idx, param) in f.params.iter().enumerate() {
+            self.reject_root_name(&param.name, param.name_span);
             self.scope_bindings[scope_id.index() as usize]
                 .params
                 .push((param.name.clone(), idx));
         }
         self.emit_duplicate_param_diagnostics(&f.params);
-        for param in &f.params {
-            if let Some(default) = param.default {
-                self.walk_expr(
-                    default.expr(),
-                    &f.defaults.exprs,
-                    &f.defaults.source_map,
-                    true,
-                );
-            }
-        }
+        self.walk_parameter_defaults(&f.params, &f.defaults);
 
         if let Some(ast::FunctionBodyDef::Expr(ref body, ref source_map)) = f.body {
             self.walk_expr_body(body, source_map);
@@ -1217,9 +1310,67 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn lower_class(&mut self, c: &ast::ClassDef) {
-        let local_id = self.item_tree.alloc_class(c);
-        ItemTree::collect_class_spans(&mut self.item_tree_source_map, local_id, c);
+        let attrs: crate::item_tree::ClassAttrs =
+            crate::attrs::lower_attributes(&c.attributes, &mut self.diagnostics);
+        if c.is_rust {
+            if let Some(ref crate_name) = c.rust_crate {
+                self.validate_rust_crate_name(crate_name, c.rust_crate_span.unwrap_or(c.span));
+            }
+            if let Some(first) = c.fields.first() {
+                self.diagnostics.push(Hir2Diagnostic::RustClassHasFields {
+                    class_name: c.name.clone(),
+                    span: first.name_span,
+                });
+            }
+            let class_crate = c.rust_crate.as_deref().unwrap_or("default");
+            for method in &c.methods {
+                let is_self_method = method
+                    .params
+                    .first()
+                    .is_some_and(|p| p.name.as_str() == "self");
+                if is_self_method
+                    && let Some(ref method_crate) = method.rust_crate
+                    && method_crate.as_str() != class_crate
+                {
+                    self.diagnostics
+                        .push(Hir2Diagnostic::RustMethodCrateMismatch {
+                            class_name: c.name.clone(),
+                            method_name: method.name.clone(),
+                            class_crate: Name::new(class_crate),
+                            method_crate: method_crate.clone(),
+                            span: method.rust_crate_span.unwrap_or(method.name_span),
+                        });
+                }
+            }
+        }
+        let field_attrs: Vec<crate::item_tree::ClassFieldAttrs> = c
+            .fields
+            .iter()
+            .map(|f| crate::attrs::lower_attributes(&f.attributes, &mut self.diagnostics))
+            .collect();
+        let members: Vec<_> = c
+            .fields
+            .iter()
+            .zip(&field_attrs)
+            .map(|(f, attrs)| crate::attrs::SerializedMember {
+                name: &f.name,
+                name_span: f.name_span,
+                alias: attrs.schema.alias.as_deref(),
+                skip: attrs.skip,
+                json_rename: attrs.json_rename.as_deref(),
+                has_json_key: !attrs.json_flatten && !attrs.json_fallback,
+            })
+            .collect();
+        crate::attrs::check_member_keys(
+            &members,
+            SerializedKeyContainer::Class,
+            &mut self.diagnostics,
+        );
+        let local_id = self.item_tree.alloc_class(c, attrs, field_attrs);
+        self.last_class = Some(local_id);
         let loc = ClassLoc::new(self.db, self.file, local_id);
+        self.reject_root_name(&c.name, c.name_span);
+        self.reject_root_generics(&c.generic_params);
         self.type_contributions.push((
             c.name.clone(),
             Contribution {
@@ -1229,171 +1380,89 @@ impl<'db> SemanticIndexBuilder<'db> {
         ));
 
         self.push_scope(ScopeKind::Class, Some(c.name.clone()), c.span);
+        let class_scope = self.current_scope_id();
+        self.record_scope_owner(class_scope, ItemScopeOwner::Class(local_id));
 
-        // Unified per-scope duplicate detection: all members (fields, methods)
-        // share one name-map so cross-kind collisions are also caught.
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-
-        for field in &c.fields {
-            seen.entry(field.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: field.name_span,
-                    kind: DefinitionKind::Field,
-                });
-        }
         for method in &c.methods {
             // `to_string` / `to_json` are not magic methods: each must be provided
             // by implementing `baml.ToString` / `baml.ToJson`, never declared
             // directly on the class. (Methods inside `implements I { ... }` blocks
-            // live in `c.implements`, not `c.methods`, so an interface impl is fine.)
-            if method.name.as_str() == "to_string" {
+            // are the impl's, not `c.methods`, so an interface impl is fine.)
+            if let Some(method_kind) = MagicMethod::named(method.name.as_str()) {
                 self.diagnostics
-                    .push(Hir2Diagnostic::ToStringMustImplementInterface {
+                    .push(Hir2Diagnostic::MagicMethodMustImplementInterface {
+                        method: method_kind,
                         class_name: c.name.clone(),
                         span: method.name_span,
                     });
             }
-            if method.name.as_str() == "to_json" {
-                self.diagnostics
-                    .push(Hir2Diagnostic::ToJsonMustImplementInterface {
-                        class_name: c.name.clone(),
-                        span: method.name_span,
-                    });
-            }
-            // `from_json` likewise belongs to `baml.FromJson`. The auto-derived
-            // structural-default delegate (origin `AutoDerive`) is exempt — it is
-            // synthesized, not user-written, and is `baml.FromJson`'s default.
-            if method.name.as_str() == "from_json"
-                && method.origin != ast::FunctionOrigin::AutoDerive
-            {
-                self.diagnostics
-                    .push(Hir2Diagnostic::FromJsonMustImplementInterface {
-                        class_name: c.name.clone(),
-                        span: method.name_span,
-                    });
-            }
-            // BEP-042: `cleanup` is a reserved magic finalizer name. A method
-            // named `cleanup` whose signature isn't `cleanup(self) -> void` is
-            // malformed (the magic guard only fires for the exact shape).
-            if method.name.as_str() == ast::cleanup_guard::CLEANUP_METHOD
-                && !ast::cleanup_guard::has_cleanup_shape(method)
-            {
-                self.diagnostics
-                    .push(Hir2Diagnostic::CleanupMagicMethodSignature {
-                        class_name: c.name.clone(),
-                        span: method.name_span,
-                    });
-            }
-            seen.entry(method.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: method.name_span,
-                    kind: DefinitionKind::Method,
-                });
         }
-
-        self.emit_duplicate_diagnostics(seen);
+        // Unified per-scope duplicate detection: all members (fields, methods)
+        // share one namespace so cross-kind collisions are also caught.
+        self.emit_duplicate_diagnostics(
+            c.fields
+                .iter()
+                .map(|f| (&f.name, f.name_span, DefinitionKind::Field))
+                .chain(
+                    c.methods
+                        .iter()
+                        .map(|m| (&m.name, m.name_span, DefinitionKind::Method)),
+                ),
+        );
 
         // Walk class methods — inside class scope, so methods won't be
-        // contributed as top-level symbols. We collapse class-level methods
-        // and all `implements I { ... }` method overrides into a single id
-        // list so downstream code (which queries `Class::methods`) sees them
-        // uniformly. Disambiguation of which interface a method satisfies
-        // happens in TIR via `class.implements`.
+        // contributed as top-level symbols. `Class::methods` carries ONLY the
+        // class-level methods: an in-body `implements I { … }` block is its
+        // own item (the AST gives it the class as its for-target), so its
+        // methods live on the `ImplBlock` and resolve through the impl tier.
         self.class_depth += 1;
-        let mut method_ids: Vec<_> = c.methods.iter().map(|m| self.lower_function(m)).collect();
-        for impl_block in &c.implements {
-            let mut block_method_ids = Vec::new();
-            for m in &impl_block.methods {
-                let fid = self.lower_function(m);
-                // BEP-044: remember which interface this method came from so
-                // `default.<name>()` calls inside the body can resolve back
-                // to the interface's default function.
-                self.item_tree
-                    .method_to_iface_target
-                    .insert(fid, impl_block.target.clone());
-                self.item_tree
-                    .method_to_iface_associated_type_bindings
-                    .insert(fid, impl_block.associated_type_bindings.clone());
-                block_method_ids.push(fid);
-            }
-            // Dual-write: also record this in-body impl under a stable `ImplId`.
-            // An in-body `implements I {}` (and a simple `implement I for C`
-            // merged onto the class) is `InClass`; its for-type is the class.
-            let iface_head = impl_head_name(&impl_block.target);
-            let block = ImplBlock {
-                subject: ImplSubject::InClass {
-                    class: local_id,
-                    out_of_body: impl_block.is_out_of_body,
-                },
-                interface_target: impl_block.target.clone(),
-                field_links: impl_block
-                    .field_links
-                    .iter()
-                    .map(InterfaceFieldLink::from_ast)
-                    .collect(),
-                associated_type_bindings: impl_block.associated_type_bindings.clone(),
-                methods: block_method_ids.clone(),
-                span: impl_block.span,
-            };
-            self.item_tree.alloc_impl(&iface_head, &c.name, block);
-            method_ids.extend(block_method_ids);
-        }
+        let method_ids: Vec<_> = c.methods.iter().map(|m| self.lower_function(m)).collect();
         self.class_depth -= 1;
 
         self.item_tree.set_class_methods(local_id, method_ids);
         self.pop_scope();
     }
 
+    /// Lower an `implements` block, in either spelling: the AST has already
+    /// given an in-body block the class's generics and the class as its
+    /// for-target, so one path serves both.
     fn lower_implements_for(&mut self, imp: &ast::ImplementsForDef) {
         self.class_depth += 1;
-        // For blanket impls (implements<T> I for C<T>), push a class-like scope
-        // so TIR can resolve `self` and type variables in method bodies.
-        let has_generic_params = !imp.generic_params.is_empty();
-        if has_generic_params {
-            // Derive a synthetic scope name from the for_target for `self` resolution.
-            // Use the for_target's root name (e.g. "Container" from "Container<T>").
-            let scope_name = match &imp.for_target.kind {
-                baml_compiler2_ast::TypeExprKind::Path { segments, .. } => {
-                    segments.first().cloned()
-                }
-                _ => None,
-            };
-            self.push_scope(ScopeKind::Class, scope_name, imp.span);
-        }
+        self.reject_root_generics(&imp.generic_params);
+        // A class-like scope named after the for-target's root, so TIR can
+        // resolve `self` and the block's type variables in method bodies.
+        let scope_name = match &imp.for_target.kind {
+            baml_compiler2_ast::TypeExprKind::Path { path, .. } => path.first().cloned(),
+            _ => None,
+        };
+        self.push_scope(ScopeKind::Class, scope_name, imp.span);
+        let impl_scope = self.current_scope_id();
         let mut method_ids = Vec::new();
         for method in &imp.methods {
             let fid = self.lower_function(method);
-            self.item_tree
-                .method_to_iface_target
-                .insert(fid, imp.interface_target.clone());
-            self.item_tree
-                .method_to_iface_associated_type_bindings
-                .insert(fid, imp.associated_type_bindings.clone());
+            // BEP-044: remember which interface this method came from so
+            // `default.<name>()` calls inside the body can resolve back to
+            // the interface's default function.
+            self.item_tree.record_method_interface_target(
+                fid,
+                imp.interface_target.clone(),
+                imp.associated_type_bindings.clone(),
+            );
             method_ids.push(fid);
         }
-        if has_generic_params {
-            self.pop_scope();
-        }
+        self.pop_scope();
         self.class_depth -= 1;
-        self.item_tree.add_implements_for(imp, method_ids.clone());
-        // Dual-write: also record this out-of-body impl under a stable `ImplId`.
         let iface_head = impl_head_name(&imp.interface_target);
         let for_head = impl_head_name(&imp.for_target);
-        let generics = imp
-            .generic_params
-            .iter()
-            .map(|(name, bounds)| GenericParam {
-                name: name.clone(),
-                bounds: bounds.clone(),
-            })
-            .collect();
+        let owner = match imp.origin {
+            baml_compiler2_ast::ImplOrigin::InBody => self.last_class,
+            baml_compiler2_ast::ImplOrigin::OutOfBody => None,
+        };
         let block = ImplBlock {
-            subject: ImplSubject::Free {
-                for_target: imp.for_target.clone(),
-                generics,
-            },
+            for_target: imp.for_target.clone(),
+            generics: imp.generic_params.clone(),
+            origin: imp.origin,
+            owner,
             interface_target: imp.interface_target.clone(),
             field_links: imp
                 .field_links
@@ -1403,8 +1472,10 @@ impl<'db> SemanticIndexBuilder<'db> {
             associated_type_bindings: imp.associated_type_bindings.clone(),
             methods: method_ids,
             span: imp.span,
+            docstring: imp.docstring.clone(),
         };
-        self.item_tree.alloc_impl(&iface_head, &for_head, block);
+        let impl_id = self.item_tree.alloc_impl(&iface_head, &for_head, block);
+        self.record_scope_owner(impl_scope, ItemScopeOwner::Impl(impl_id));
     }
 
     /// Lower an `interface I { ... }` declaration (BEP-044).
@@ -1421,6 +1492,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         // methods so we can record their `FunctionMarker` ids on the
         // interface.
         self.push_scope(ScopeKind::Class, Some(i.name.clone()), i.span);
+        let interface_scope = self.current_scope_id();
 
         // BEP-044: default methods are lowered inside the interface's
         // `Class`-kind scope so the semantic index reports the interface
@@ -1428,15 +1500,43 @@ impl<'db> SemanticIndexBuilder<'db> {
         // back to the interface and field/method dispatch inside a default
         // body falls through to dynamic map lookup.
         self.class_depth += 1;
-        let default_method_ids: Vec<_> = i
+        let mut method_ids: Vec<_> = i
             .default_methods
             .iter()
             .map(|m| self.lower_function(m))
             .collect();
         self.class_depth -= 1;
+        // Required signatures are the SAME item kind, just bodyless
+        // (r-a's shape); no body walk, so no scope coverage needed — but
+        // the names a signature declares are checked like a body's.
+        method_ids.extend(i.required_methods.iter().map(|m| {
+            self.reject_root_generics(&m.generic_params);
+            for param in &m.params {
+                self.reject_root_name(&param.name, param.name_span);
+            }
+            self.item_tree.alloc_function_signature(m)
+        }));
 
-        let local_id = self.item_tree.alloc_interface(i, default_method_ids);
+        // An interface is a contract, not a data type: neither it nor its
+        // fields take attributes.
+        crate::attrs::reject_attributes(
+            &i.attributes,
+            AttributePosition::Interface,
+            &mut self.diagnostics,
+        );
+        for field in &i.fields {
+            crate::attrs::reject_attributes(
+                &field.attributes,
+                AttributePosition::InterfaceField,
+                &mut self.diagnostics,
+            );
+        }
+
+        let local_id = self.item_tree.alloc_interface(i, method_ids);
+        self.record_scope_owner(interface_scope, ItemScopeOwner::Interface(local_id));
         let loc = InterfaceLoc::new(self.db, self.file, local_id);
+        self.reject_root_name(&i.name, i.name_span);
+        self.reject_root_generics(&i.generic_params);
         self.type_contributions.push((
             i.name.clone(),
             Contribution {
@@ -1447,44 +1547,60 @@ impl<'db> SemanticIndexBuilder<'db> {
 
         // Member duplicate detection — interface fields and method names share
         // a single namespace (just like classes).
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-        for field in &i.fields {
-            seen.entry(field.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: field.name_span,
-                    kind: DefinitionKind::Field,
-                });
-        }
-        for assoc in &i.associated_types {
-            seen.entry(assoc.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: assoc.name_span,
-                    kind: DefinitionKind::AssociatedType,
-                });
-        }
-        for sig in &i.required_methods {
-            seen.entry(sig.name.clone()).or_default().push(MemberSite {
-                range: sig.name_span,
-                kind: DefinitionKind::Method,
-            });
-        }
-        for m in &i.default_methods {
-            seen.entry(m.name.clone()).or_default().push(MemberSite {
-                range: m.name_span,
-                kind: DefinitionKind::Method,
-            });
-        }
-        self.emit_duplicate_diagnostics(seen);
+        let fields = i
+            .fields
+            .iter()
+            .map(|f| (&f.name, f.name_span, DefinitionKind::Field));
+        let associated_types = i
+            .associated_types
+            .iter()
+            .map(|a| (&a.name, a.name_span, DefinitionKind::AssociatedType));
+        let required = i
+            .required_methods
+            .iter()
+            .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
+        let defaults = i
+            .default_methods
+            .iter()
+            .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
+        self.emit_duplicate_diagnostics(
+            fields
+                .chain(associated_types)
+                .chain(required)
+                .chain(defaults),
+        );
 
         self.pop_scope();
     }
 
     fn lower_enum(&mut self, e: &ast::EnumDef) {
-        let local_id = self.item_tree.alloc_enum(e);
-        ItemTree::collect_enum_spans(&mut self.item_tree_source_map, local_id, e);
+        let attrs = crate::attrs::lower_attributes(&e.attributes, &mut self.diagnostics);
+        let variant_attrs: Vec<crate::item_tree::EnumVariantAttrs> = e
+            .variants
+            .iter()
+            .map(|v| crate::attrs::lower_attributes(&v.attributes, &mut self.diagnostics))
+            .collect();
+        let members: Vec<_> = e
+            .variants
+            .iter()
+            .zip(&variant_attrs)
+            .map(|(v, attrs)| crate::attrs::SerializedMember {
+                name: &v.name,
+                name_span: v.name_span,
+                alias: attrs.schema.alias.as_deref(),
+                skip: attrs.skip,
+                json_rename: attrs.json_rename.as_deref(),
+                has_json_key: true,
+            })
+            .collect();
+        crate::attrs::check_member_keys(
+            &members,
+            SerializedKeyContainer::Enum,
+            &mut self.diagnostics,
+        );
+        let local_id = self.item_tree.alloc_enum(e, attrs, variant_attrs);
         let loc = EnumLoc::new(self.db, self.file, local_id);
+        self.reject_root_name(&e.name, e.name_span);
         self.type_contributions.push((
             e.name.clone(),
             Contribution {
@@ -1494,18 +1610,14 @@ impl<'db> SemanticIndexBuilder<'db> {
         ));
 
         self.push_scope(ScopeKind::Enum, Some(e.name.clone()), e.span);
+        let scope = self.current_scope_id();
+        self.record_scope_owner(scope, ItemScopeOwner::Enum(local_id));
 
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-        for variant in &e.variants {
-            seen.entry(variant.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: variant.name_span,
-                    kind: DefinitionKind::Variant,
-                });
-        }
-
-        self.emit_duplicate_diagnostics(seen);
+        self.emit_duplicate_diagnostics(
+            e.variants
+                .iter()
+                .map(|v| (&v.name, v.name_span, DefinitionKind::Variant)),
+        );
 
         self.pop_scope();
     }
@@ -1513,6 +1625,7 @@ impl<'db> SemanticIndexBuilder<'db> {
     fn lower_type_alias(&mut self, ta: &ast::TypeAliasDef) {
         let local_id = self.item_tree.alloc_type_alias(ta);
         let loc = TypeAliasLoc::new(self.db, self.file, local_id);
+        self.reject_root_name(&ta.name, ta.name_span);
         self.type_contributions.push((
             ta.name.clone(),
             Contribution {
@@ -1522,72 +1635,15 @@ impl<'db> SemanticIndexBuilder<'db> {
         ));
 
         self.push_scope(ScopeKind::TypeAlias, Some(ta.name.clone()), ta.span);
-        self.pop_scope();
-    }
-
-    fn lower_client(&mut self, c: &ast::ClientDef) {
-        let local_id = self.item_tree.alloc_client(c);
-        let loc = ClientLoc::new(self.db, self.file, local_id);
-        self.value_contributions.push((
-            c.name.clone(),
-            Contribution {
-                name_span: c.name_span,
-                definition: Definition::Client(loc),
-            },
-        ));
-
-        self.push_scope(ScopeKind::Item, Some(c.name.clone()), c.span);
-        self.pop_scope();
-    }
-
-    fn lower_test(&mut self, t: &ast::TestDef) {
-        let local_id = self.item_tree.alloc_test(t);
-        let loc = TestLoc::new(self.db, self.file, local_id);
-        self.value_contributions.push((
-            t.name.clone(),
-            Contribution {
-                name_span: t.name_span,
-                definition: Definition::Test(loc),
-            },
-        ));
-
-        self.push_scope(ScopeKind::Item, Some(t.name.clone()), t.span);
-        self.pop_scope();
-    }
-
-    fn lower_template_string(&mut self, ts: &ast::TemplateStringDef) {
-        let local_id = self.item_tree.alloc_template_string(ts);
-        let loc = TemplateStringLoc::new(self.db, self.file, local_id);
-        self.value_contributions.push((
-            ts.name.clone(),
-            Contribution {
-                name_span: ts.name_span,
-                definition: Definition::TemplateString(loc),
-            },
-        ));
-
-        self.push_scope(ScopeKind::Function, Some(ts.name.clone()), ts.span);
-        self.pop_scope();
-    }
-
-    fn lower_retry_policy(&mut self, rp: &ast::RetryPolicyDef) {
-        let local_id = self.item_tree.alloc_retry_policy(rp);
-        let loc = RetryPolicyLoc::new(self.db, self.file, local_id);
-        self.value_contributions.push((
-            rp.name.clone(),
-            Contribution {
-                name_span: rp.name_span,
-                definition: Definition::RetryPolicy(loc),
-            },
-        ));
-
-        self.push_scope(ScopeKind::Item, Some(rp.name.clone()), rp.span);
+        let scope = self.current_scope_id();
+        self.record_scope_owner(scope, ItemScopeOwner::TypeAlias(local_id));
         self.pop_scope();
     }
 
     fn lower_let(&mut self, l: &ast::LetDef) {
         let local_id = self.item_tree.alloc_let(l);
         let loc = LetLoc::new(self.db, self.file, local_id);
+        self.reject_root_name(&l.name, l.name_span);
         self.value_contributions.push((
             l.name.clone(),
             Contribution {
@@ -1597,6 +1653,8 @@ impl<'db> SemanticIndexBuilder<'db> {
         ));
 
         self.push_scope(ScopeKind::Let, Some(l.name.clone()), l.span);
+        let scope = self.current_scope_id();
+        self.record_scope_owner(scope, ItemScopeOwner::Let(local_id));
         if let Some((ref body, ref source_map)) = l.initializer {
             self.walk_expr_body(body, source_map);
         }
@@ -1617,94 +1675,119 @@ impl<'db> SemanticIndexBuilder<'db> {
     fn validate_item_phase1(&mut self, item: &ast::Item, is_builtin_file: bool) {
         match item {
             ast::Item::Function(function) => {
-                self.validate_function_phase1(function, is_builtin_file, "function");
+                self.validate_function_phase1(function, is_builtin_file);
+                if Self::is_rust_function(function) {
+                    let namespace = file_package(self.db, self.file).namespace_path;
+                    if let Some(reserved) = namespace
+                        .iter()
+                        .find(|segment| Self::is_reserved_rust_name(segment))
+                    {
+                        self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
+                            diagnostic_id: DiagnosticId::RustNameReserved,
+                            message: format!(
+                                "a namespace that declares a rust function cannot be named \
+                                 `{reserved}`: the name is reserved for generated Rust code"
+                            ),
+                            span: function.name_span,
+                        });
+                    }
+                }
             }
             ast::Item::Class(class) => {
-                self.validate_internal_attributes(
-                    &class.attributes,
-                    is_builtin_file,
-                    "class",
-                    false,
-                );
-                self.validate_schema_attributes(&class.attributes);
-                for field in &class.fields {
-                    if let Some(type_expr) = &field.type_expr {
-                        self.validate_type_expr_phase1(type_expr, type_expr.span, is_builtin_file);
-                    }
-                    self.validate_internal_attributes(
-                        &field.attributes,
-                        is_builtin_file,
-                        "class field",
-                        false,
-                    );
-                    self.validate_schema_attributes(&field.attributes);
-                }
-                self.validate_field_alias_collisions(class, is_builtin_file);
                 for method in &class.methods {
-                    self.validate_function_phase1(method, is_builtin_file, "method");
+                    self.validate_function_phase1(method, is_builtin_file);
+                }
+                if Self::is_reserved_rust_name(&class.name)
+                    && let Some(method) = class.methods.iter().find(|m| Self::is_rust_function(m))
+                {
+                    self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
+                        diagnostic_id: DiagnosticId::RustNameReserved,
+                        message: format!(
+                            "a class that declares a rust function cannot be named `{}`: the \
+                             name is reserved for generated Rust code",
+                            class.name
+                        ),
+                        span: method.name_span,
+                    });
                 }
             }
-            ast::Item::Enum(enm) => {
-                self.validate_schema_attributes(&enm.attributes);
-                for variant in &enm.variants {
-                    self.validate_schema_attributes(&variant.attributes);
-                }
-            }
-            ast::Item::TypeAlias(alias) => {
-                if let Some(type_expr) = &alias.type_expr {
-                    self.validate_type_expr_phase1(type_expr, type_expr.span, is_builtin_file);
+            ast::Item::ImplementsFor(implements) => {
+                for method in &implements.methods {
+                    self.validate_function_phase1(method, is_builtin_file);
                 }
             }
             _ => {}
         }
     }
 
-    fn validate_function_phase1(
-        &mut self,
-        function: &ast::FunctionDef,
-        is_builtin_file: bool,
-        context: &'static str,
-    ) {
-        let is_host_bound = matches!(function.body, Some(ast::FunctionBodyDef::Builtin(_)));
-        self.validate_internal_attributes(
-            &function.attributes,
-            is_builtin_file,
-            context,
-            is_host_bound,
-        );
+    /// Whether `function` is a `rust function`: implemented in Rust, as
+    /// opposed to a `builtin function` the compiler implements.
+    fn is_rust_function(function: &ast::FunctionDef) -> bool {
+        matches!(
+            function.body,
+            Some(ast::FunctionBodyDef::Builtin(
+                ast::BuiltinKind::Vm | ast::BuiltinKind::Io
+            ))
+        )
+    }
 
-        for param in &function.params {
-            if let Some(type_expr) = &param.type_expr {
-                self.validate_type_expr_phase1(type_expr, type_expr.span, is_builtin_file);
-            }
-        }
-        if let Some(type_expr) = &function.return_type {
-            self.validate_type_expr_phase1(type_expr, type_expr.span, is_builtin_file);
-        }
-        if let Some(type_expr) = &function.throws {
-            self.validate_type_expr_phase1(type_expr, type_expr.span, is_builtin_file);
-        }
+    /// `Rust` and `Natives`, the names generated Rust bindings take for
+    /// themselves (BEP-092).
+    fn is_reserved_rust_name(name: &Name) -> bool {
+        matches!(name.as_str(), "Rust" | "Natives")
+    }
 
+    fn validate_function_phase1(&mut self, function: &ast::FunctionDef, is_builtin_file: bool) {
+        let is_stdlib =
+            self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib;
+        if function.metadata.explicit_trace_passthrough && !is_stdlib {
+            self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
+                feature: "//baml:trace_passthrough".to_owned(),
+                span: function.span,
+            });
+        }
         if let Some(ast::FunctionBodyDef::Builtin(kind)) = function.body {
-            if !is_builtin_file {
-                let feature = match kind {
-                    ast::BuiltinKind::Vm => "$rust_function",
-                    ast::BuiltinKind::Io => "$rust_io_function",
-                    ast::BuiltinKind::Intrinsic => "$compiler_intrinsic",
-                    ast::BuiltinKind::AwaitAny => "$await_any",
-                };
+            if !is_builtin_file
+                && matches!(kind, ast::BuiltinKind::Intrinsic | ast::BuiltinKind::Spawn)
+            {
                 self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                    feature: feature.to_string(),
+                    feature: "builtin function".to_string(),
                     span: function.span,
                 });
                 return;
             }
 
-            if let Some(throws) = &function.throws {
+            // Only a body can compute a default the caller left out, and a
+            // call through a value does not know which function it reaches,
+            // so it cannot compute it either.
+            if matches!(kind, ast::BuiltinKind::Vm | ast::BuiltinKind::Io) {
+                for param in function
+                    .params
+                    .iter()
+                    .filter(|param| param.default.is_some())
+                {
+                    self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
+                        diagnostic_id: DiagnosticId::RustFunctionDefault,
+                        message: format!(
+                            "`{}` is written in Rust and cannot give `{}` a default: declare \
+                             the default on a BAML function that calls it",
+                            function.name, param.name
+                        ),
+                        span: param.span,
+                    });
+                }
+            }
+
+            if is_stdlib && let Some(throws) = &function.throws {
                 let mut invalid = Vec::new();
+                let generic_param_names: Vec<Name> = function
+                    .generic_params
+                    .iter()
+                    .map(|param| param.name.clone())
+                    .collect();
                 Self::collect_invalid_builtin_throw_types(
                     throws,
-                    &function.generic_params,
+                    &generic_param_names,
                     &mut invalid,
                 );
                 if !invalid.is_empty() {
@@ -1722,356 +1805,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    fn validate_internal_attributes(
-        &mut self,
-        attributes: &[ast::RawAttribute],
-        is_builtin_file: bool,
-        context: &'static str,
-        is_host_bound: bool,
-    ) {
-        for attr in attributes {
-            let name = attr.name.as_str();
-            if !name.starts_with("internal.") {
-                continue;
-            }
-
-            if !is_builtin_file {
-                self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                    feature: format!("@@{name}"),
-                    span: attr.span,
-                });
-                continue;
-            }
-
-            match name {
-                "internal.opaque" => {
-                    if context != "class" {
-                        self.diagnostics
-                            .push(Hir2Diagnostic::InvalidAttributeContext {
-                                attr_name: attr.name.clone(),
-                                context,
-                                allowed_contexts: "builtin classes",
-                                span: attr.span,
-                            });
-                    }
-                }
-                "internal.uses" => {
-                    if !matches!(context, "function" | "method") || !is_host_bound {
-                        self.diagnostics
-                            .push(Hir2Diagnostic::InvalidAttributeContext {
-                                attr_name: attr.name.clone(),
-                                context,
-                                allowed_contexts: "host-bound builtin functions and methods",
-                                span: attr.span,
-                            });
-                        continue;
-                    }
-                    if attr.args.len() != 1 {
-                        self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                            diagnostic_id: DiagnosticId::InvalidAttributeArg,
-                            message: format!(
-                                "Attribute `@@{name}` expects exactly one argument: `vm` or `engine_ctx`"
-                            ),
-                            span: attr.span,
-                        });
-                        continue;
-                    }
-                    let value = attr.args[0].value.as_str();
-                    if value != "vm" && value != "engine_ctx" {
-                        self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                            diagnostic_id: DiagnosticId::InvalidAttributeArg,
-                            message: format!(
-                                "Attribute `@@{name}` only accepts `vm` or `engine_ctx`, got `{value}`"
-                            ),
-                            span: attr.args[0].span,
-                        });
-                    }
-                }
-                "internal.panics" => {
-                    if !matches!(context, "function" | "method") || !is_host_bound {
-                        self.diagnostics
-                            .push(Hir2Diagnostic::InvalidAttributeContext {
-                                attr_name: attr.name.clone(),
-                                context,
-                                allowed_contexts: "host-bound builtin functions and methods",
-                                span: attr.span,
-                            });
-                        continue;
-                    }
-                    for arg in &attr.args {
-                        let value = arg.value.as_str();
-                        if value != "HostPanic" && value != "baml.errors.HostPanic" {
-                            self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                                diagnostic_id: DiagnosticId::InvalidAttributeArg,
-                                message: format!(
-                                    "Attribute `@@{name}` may only reference known builtin panic types; got `{value}`"
-                                ),
-                                span: arg.span,
-                            });
-                        }
-                    }
-                }
-                _ => {
-                    self.diagnostics
-                        .push(Hir2Diagnostic::UnknownInternalAttribute {
-                            attr_name: attr.name.clone(),
-                            span: attr.span,
-                            valid_attributes: vec![
-                                "internal.opaque",
-                                "internal.uses",
-                                "internal.panics",
-                            ],
-                        });
-                }
-            }
-        }
-    }
-
-    /// Validate `@description`, `@alias`, and `@skip` attribute usage.
-    ///
-    /// - `description` / `alias`: exactly 1 argument, must be a string literal
-    /// - `skip`: exactly 0 arguments
-    ///
-    /// Unknown attributes are silently passed through (e.g. `@stream.*` for PPIR).
-    fn validate_schema_attributes(&mut self, attributes: &[ast::RawAttribute]) {
-        for attr in attributes {
-            match attr.name.as_str() {
-                "description" | "alias" => {
-                    let attr_name = attr.name.as_str();
-                    if attr.args.len() != 1 {
-                        self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                            diagnostic_id: DiagnosticId::InvalidAttributeArg,
-                            message: format!("`@{attr_name}` expects exactly one string argument"),
-                            span: attr.span,
-                        });
-                        continue;
-                    }
-                    let value = attr.args[0].value.as_str();
-                    if !is_string_literal(value) {
-                        self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                            diagnostic_id: DiagnosticId::InvalidAttributeArg,
-                            message: format!(
-                                "`@{attr_name}` argument must be a string literal, got `{value}`"
-                            ),
-                            span: attr.args[0].span,
-                        });
-                    }
-                }
-                "skip" if !attr.args.is_empty() => {
-                    self.diagnostics.push(Hir2Diagnostic::DiagnosticMessage {
-                        diagnostic_id: DiagnosticId::UnexpectedAttributeArg,
-                        message: "`@skip` does not take any arguments".to_string(),
-                        span: attr.span,
-                    });
-                }
-                "skip" => {}
-                _ => {
-                    // Unknown attributes passed through silently (e.g. @stream.*)
-                }
-            }
-        }
-    }
-
-    /// Reject a class whose fields don't all serialize to distinct JSON keys.
-    ///
-    /// A field's *effective serialized key* is its `@alias` value if it carries
-    /// one, otherwise its declared name. When an `@alias` is present the real
-    /// field name is never used for matching (see `bex_sap`'s
-    /// `AnnotatedField::key_matches`), so two fields with the same effective key
-    /// are indistinguishable in the serialized schema: `ctx.output_format`
-    /// renders duplicate keys and only the first can ever be populated at parse
-    /// time. This catches both `a @alias("x")` + `b @alias("x")` and a plain
-    /// field `x` colliding with another field's `@alias("x")`.
-    ///
-    /// Fields marked `@skip` are excluded from the schema entirely and so cannot
-    /// collide. A pure duplicate *field name* (no aliasing involved) is left to
-    /// the existing `DuplicateField` (E0012) check to avoid double-reporting;
-    /// this rule only fires when at least two *distinct* field names share a key.
-    fn validate_field_alias_collisions(&mut self, class: &ast::ClassDef, is_builtin_file: bool) {
-        // Builtin stdlib classes carry no `@alias`, and type-level validation
-        // already skips them — stay consistent and avoid surprising the stdlib.
-        if is_builtin_file {
-            return;
-        }
-
-        let mut buckets: FxHashMap<String, Vec<(Name, TextRange)>> = FxHashMap::default();
-        for field in &class.fields {
-            let mut alias: Option<String> = None;
-            let mut skip = false;
-            for attr in &field.attributes {
-                match attr.name.as_str() {
-                    "alias" if attr.args.len() == 1 => {
-                        // Last `@alias` wins, mirroring emit's `extract_schema_attrs`.
-                        if let Some(value) =
-                            ast::parse_string_attr_value(attr.args[0].value.as_str())
-                        {
-                            alias = Some(value);
-                        }
-                    }
-                    "skip" => skip = true,
-                    _ => {}
-                }
-            }
-            if skip {
-                continue;
-            }
-            let key = alias.unwrap_or_else(|| field.name.as_str().to_string());
-            buckets
-                .entry(key)
-                .or_default()
-                .push((field.name.clone(), field.name_span));
-        }
-
-        for (key, fields) in buckets {
-            // Only a collision between two *distinct* field names is a new error;
-            // repeated identical names are already reported as `DuplicateField`.
-            let distinct = fields.iter().any(|(name, _)| name != &fields[0].0);
-            if fields.len() >= 2 && distinct {
-                let sites = fields.into_iter().map(|(_, span)| span).collect();
-                self.diagnostics
-                    .push(Hir2Diagnostic::DuplicateFieldAlias { key, sites });
-            }
-        }
-    }
-
-    fn validate_type_expr_phase1(
-        &mut self,
-        type_expr: &ast::TypeExpr,
-        span: TextRange,
-        is_builtin_file: bool,
-    ) {
-        if is_builtin_file {
-            return;
-        }
-
-        if Self::type_expr_contains_rust(type_expr) {
-            self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                feature: "$rust_type".to_string(),
-                span,
-            });
-        }
-
-        Self::collect_unknown_type_attrs(type_expr, &mut self.diagnostics);
-    }
-
-    /// Known type-level attribute names (not field attrs, which are handled by
-    /// `disambiguate::validate_field_attrs`).
-    const KNOWN_TYPE_ATTRS: &'static [&'static str] =
-        &["stream.done", "stream.must_exist", "stream.with_state"];
-
-    fn collect_unknown_type_attrs(
-        type_expr: &ast::TypeExpr,
-        diagnostics: &mut Vec<Hir2Diagnostic>,
-    ) {
-        for attr in type_expr.attrs() {
-            let name = attr.name.as_str();
-            if !ast::is_field_attr(name) && !Self::KNOWN_TYPE_ATTRS.contains(&name) {
-                diagnostics.push(Hir2Diagnostic::UnknownTypeAttribute {
-                    attr_name: attr.name.clone(),
-                    span: attr.span,
-                });
-            }
-        }
-
-        match &type_expr.kind {
-            ast::TypeExprKind::Optional { inner, .. } | ast::TypeExprKind::List { inner, .. } => {
-                Self::collect_unknown_type_attrs(inner, diagnostics);
-            }
-            ast::TypeExprKind::Map { key, value, .. } => {
-                Self::collect_unknown_type_attrs(key, diagnostics);
-                Self::collect_unknown_type_attrs(value, diagnostics);
-            }
-            ast::TypeExprKind::Union { variants, .. } => {
-                for v in variants {
-                    Self::collect_unknown_type_attrs(v, diagnostics);
-                }
-            }
-            ast::TypeExprKind::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                for p in params {
-                    Self::collect_unknown_type_attrs(&p.ty, diagnostics);
-                }
-                Self::collect_unknown_type_attrs(ret, diagnostics);
-                if let Some(throws) = throws {
-                    Self::collect_unknown_type_attrs(throws, diagnostics);
-                }
-            }
-            ast::TypeExprKind::Path {
-                generic_args,
-                associated_type_bindings,
-                ..
-            } => {
-                for arg in generic_args {
-                    Self::collect_unknown_type_attrs(arg, diagnostics);
-                }
-                for binding in associated_type_bindings {
-                    Self::collect_unknown_type_attrs(&binding.ty, diagnostics);
-                }
-            }
-            ast::TypeExprKind::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                Self::collect_unknown_type_attrs(base, diagnostics);
-                if let Some(interface) = interface {
-                    Self::collect_unknown_type_attrs(interface, diagnostics);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn type_expr_contains_rust(type_expr: &ast::TypeExpr) -> bool {
-        match &type_expr.kind {
-            ast::TypeExprKind::Rust { .. } => true,
-            ast::TypeExprKind::Optional { inner, .. } | ast::TypeExprKind::List { inner, .. } => {
-                Self::type_expr_contains_rust(inner)
-            }
-            ast::TypeExprKind::Map { key, value, .. } => {
-                Self::type_expr_contains_rust(key) || Self::type_expr_contains_rust(value)
-            }
-            ast::TypeExprKind::Union { variants, .. } => {
-                variants.iter().any(Self::type_expr_contains_rust)
-            }
-            ast::TypeExprKind::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                params
-                    .iter()
-                    .any(|param| Self::type_expr_contains_rust(&param.ty))
-                    || Self::type_expr_contains_rust(ret)
-                    || throws
-                        .as_ref()
-                        .is_some_and(|throws| Self::type_expr_contains_rust(throws))
-            }
-            ast::TypeExprKind::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                Self::type_expr_contains_rust(base)
-                    || interface
-                        .as_ref()
-                        .is_some_and(|interface| Self::type_expr_contains_rust(interface))
-            }
-            ast::TypeExprKind::Path {
-                generic_args,
-                associated_type_bindings,
-                ..
-            } => {
-                generic_args.iter().any(Self::type_expr_contains_rust)
-                    || associated_type_bindings
-                        .iter()
-                        .any(|binding| Self::type_expr_contains_rust(&binding.ty))
-            }
-            _ => false,
-        }
-    }
-
     fn collect_invalid_builtin_throw_types(
         type_expr: &ast::TypeExpr,
         allowed_generic_params: &[Name],
@@ -2079,48 +1812,47 @@ impl<'db> SemanticIndexBuilder<'db> {
     ) {
         match &type_expr.kind {
             ast::TypeExprKind::Path {
-                segments,
-                generic_args,
-                ..
+                path, generic_args, ..
             } => {
-                // Allow `baml.errors.*`, `root.errors.*`, and `baml.json.*` (fully qualified).
-                // `baml.json.JsonParseError` / `baml.json.JsonDecodeError` /
-                // `baml.json.JsonSerializationError` are stdlib error types just like
+                // Allow `baml.errors.*`, `root.errors.*`, `baml.json.*`, and
+                // BEP-066's `reflect.errors.*` (fully qualified).
+                // `baml.json.ParseError` / `baml.json.DecodeError` /
+                // `baml.json.SerializationError` are stdlib error types just like
                 // `baml.errors.*` ones; they need the same exemption.
-                let is_builtin_error = segments.len() >= 3
-                    && (segments[0].as_str() == "baml" || segments[0].as_str() == "root")
-                    && (segments[1].as_str() == "errors" || segments[1].as_str() == "json");
-                // Allow single-segment class names (e.g. `JsonParseError`) in
+                let is_core_builtin_error = path.len() >= 3
+                    && (path[0].as_str() == "baml" || path[0].as_str() == "root")
+                    && (path[1].as_str() == "errors" || path[1].as_str() == "json");
+                let is_reflection_error = path.len() >= 3
+                    && path[0].as_str() == "reflect"
+                    && path[1].as_str() == "errors";
+                let is_builtin_error = is_core_builtin_error || is_reflection_error;
+                // Allow single-segment class names (e.g. `ParseError`) in
                 // builtin files — the class is resolvable in the current namespace
                 // and TIR will type-check it.  This allows builtin functions to
                 // declare `throws` for classes defined in the same stdlib namespace
-                // without requiring the full `baml.json.JsonParseError` path.
-                let is_builtin_class_ref = segments.len() == 1
+                // without requiring the full `baml.json.ParseError` path.
+                let is_builtin_class_ref = path.len() == 1
                     && generic_args.is_empty()
-                    && segments[0]
+                    && path[0]
                         .as_str()
                         .chars()
                         .next()
                         .is_some_and(char::is_uppercase);
-                let is_allowed_generic = segments.len() == 1
+                let is_allowed_generic = path.len() == 1
                     && generic_args.is_empty()
                     && !is_builtin_class_ref
-                    && allowed_generic_params
-                        .iter()
-                        .any(|name| name == &segments[0]);
+                    && allowed_generic_params.iter().any(|name| name == &path[0]);
                 // A projection off one of the function's own generic params —
-                // e.g. `T.CompareError` for `<T extends Comparable>`, which parses
-                // as a dotted path at this phase. The concrete error is the
+                // e.g. `T.Error` for `<T extends Iface>`, which parses as a
+                // dotted path at this phase. The concrete error is the
                 // implementor's associated type, resolved at the call site; the
                 // host fn just propagates whatever the dispatched method throws
-                // (the declared `throws` is erased for builtins). Lets
-                // `_compare_shim` declare `throws T.CompareError` instead of an
-                // unconstrained error param that call sites cannot pin.
-                let is_generic_param_projection = segments.len() >= 2
+                // (the declared `throws` is erased for builtins). Lets a builtin
+                // declare `throws T.Error` instead of an unconstrained error
+                // param that call sites cannot pin.
+                let is_generic_param_projection = path.len() >= 2
                     && generic_args.is_empty()
-                    && allowed_generic_params
-                        .iter()
-                        .any(|name| name == &segments[0]);
+                    && allowed_generic_params.iter().any(|name| name == &path[0]);
                 if !is_builtin_error
                     && !is_builtin_class_ref
                     && !is_allowed_generic
@@ -2135,44 +1867,42 @@ impl<'db> SemanticIndexBuilder<'db> {
                 }
             }
             // A projection off one of the function's own generic params — e.g.
-            // `T.CompareError` for `<T extends Comparable>`. The concrete error is
-            // the implementor's associated type, resolved at the call site; the
-            // host fn just propagates whatever the dispatched method throws (the
-            // declared `throws` is erased for builtins), so this is sound. Lets
-            // `_compare_shim` declare `throws T.CompareError` rather than an
-            // unconstrained error param that call sites cannot pin.
+            // `T.Error` for `<T extends Iface>`. The concrete error is the
+            // implementor's associated type, resolved at the call site; the host
+            // fn just propagates whatever the dispatched method throws (the
+            // declared `throws` is erased for builtins), so this is sound. Lets a
+            // builtin declare `throws T.Error` rather than an unconstrained error
+            // param that call sites cannot pin.
             ast::TypeExprKind::AssociatedTypeProjection { base, .. }
                 if matches!(
                     &base.kind,
-                    ast::TypeExprKind::Path { segments, generic_args, .. }
+                    ast::TypeExprKind::Path { path, generic_args, .. }
                         if generic_args.is_empty()
-                            && segments.len() == 1
-                            && allowed_generic_params.iter().any(|name| name == &segments[0])
+                            && path.len() == 1
+                            && allowed_generic_params.iter().any(|name| name == &path[0])
                 ) => {}
-            // `throws never` is the explicit "infallible" marker — always valid.
-            ast::TypeExprKind::Never { .. } => {}
+            // `throws never` and `throws unknown` are the two explicit effect
+            // bounds and are both valid for host-bound functions. The latter
+            // is needed by continuations that execute user bytecode.
+            ast::TypeExprKind::Never | ast::TypeExprKind::Unknown => {}
             _ => invalid.push(Self::render_type_expr(type_expr)),
         }
     }
 
     fn render_type_expr(type_expr: &ast::TypeExpr) -> String {
         match &type_expr.kind {
-            ast::TypeExprKind::Path { segments, .. } => segments
-                .iter()
-                .map(Name::as_str)
-                .collect::<Vec<_>>()
-                .join("."),
+            ast::TypeExprKind::Path { path, .. } => {
+                path.iter().map(Name::as_str).collect::<Vec<_>>().join(".")
+            }
             ast::TypeExprKind::AssociatedTypeProjection { .. } => type_expr.to_string(),
-            ast::TypeExprKind::Int { .. } => "int".to_string(),
-            ast::TypeExprKind::Bigint { .. } => "bigint".to_string(),
-            ast::TypeExprKind::Float { .. } => "float".to_string(),
-            ast::TypeExprKind::String { .. } => "string".to_string(),
-            ast::TypeExprKind::Bool { .. } => "bool".to_string(),
-            ast::TypeExprKind::Null { .. } => "null".to_string(),
-            ast::TypeExprKind::Never { .. } => "never".to_string(),
-            ast::TypeExprKind::Void { .. } => "void".to_string(),
-            ast::TypeExprKind::Uint8Array { .. } => "uint8array".to_string(),
-            ast::TypeExprKind::Media { kind, .. } => kind.to_string(),
+            ast::TypeExprKind::Int => "int".to_string(),
+            ast::TypeExprKind::Bigint => "bigint".to_string(),
+            ast::TypeExprKind::Float => "float".to_string(),
+            ast::TypeExprKind::String => "string".to_string(),
+            ast::TypeExprKind::Bool => "bool".to_string(),
+            ast::TypeExprKind::Null => "null".to_string(),
+            ast::TypeExprKind::Never => "never".to_string(),
+            ast::TypeExprKind::Uint8Array => "uint8array".to_string(),
             ast::TypeExprKind::Optional { inner, .. } => {
                 format!("{}?", Self::render_type_expr(inner))
             }
@@ -2187,6 +1917,17 @@ impl<'db> SemanticIndexBuilder<'db> {
                 .map(Self::render_type_expr)
                 .collect::<Vec<_>>()
                 .join(" | "),
+            ast::TypeExprKind::Tuple { elements } => {
+                let trailing = if elements.len() == 1 { "," } else { "" };
+                format!(
+                    "({}{trailing})",
+                    elements
+                        .iter()
+                        .map(Self::render_type_expr)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
             ast::TypeExprKind::Literal { value, .. } => value.to_string(),
             ast::TypeExprKind::Function {
                 params,
@@ -2215,35 +1956,11 @@ impl<'db> SemanticIndexBuilder<'db> {
                     throws
                 )
             }
-            ast::TypeExprKind::BuiltinUnknown { .. } => "unknown".to_string(),
-            ast::TypeExprKind::Type { .. } => "type".to_string(),
-            ast::TypeExprKind::Rust { .. } => "$rust_type".to_string(),
-            ast::TypeExprKind::Error { .. } => "<error>".to_string(),
-            ast::TypeExprKind::Unknown { .. } => "<unknown>".to_string(),
-            ast::TypeExprKind::Infer { .. } => "_".to_string(),
+            ast::TypeExprKind::Unknown => "unknown".to_string(),
+            ast::TypeExprKind::Type => "reflect.Type".to_string(),
+            ast::TypeExprKind::Error => "<error>".to_string(),
+            ast::TypeExprKind::Missing => "<unknown>".to_string(),
+            ast::TypeExprKind::Infer => "_".to_string(),
         }
     }
-}
-
-/// Check if a raw attribute argument value is a valid string literal.
-///
-/// Accepts double-quoted (`"text"`), single-quoted (`'text'`), and raw strings
-/// (`#"text"#`, `##"text"##`, etc.).
-fn is_string_literal(value: &str) -> bool {
-    // Double-quoted
-    if value.starts_with('"') && value.ends_with('"') && value.len() >= 2 {
-        return true;
-    }
-    // Single-quoted
-    if value.starts_with('\'') && value.ends_with('\'') && value.len() >= 2 {
-        return true;
-    }
-    // Raw string: #"text"#, ##"text"##, etc.
-    let hashes = value.bytes().take_while(|&b| b == b'#').count();
-    if hashes > 0 && value.len() >= hashes * 2 + 2 {
-        let rest = &value[hashes..];
-        let closing = format!("\"{}", &value[..hashes]);
-        return rest.starts_with('"') && rest.ends_with(&closing);
-    }
-    false
 }

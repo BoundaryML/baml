@@ -3,8 +3,8 @@
 // ============================================================================
 
 // SysOps struct, IO traits (IoClassFsFile, IoNamespaceFs, etc.),
-// view/owned types, from_impl, all_unsupported — all generated from
-// `.baml` `$rust_io_function` definitions by `baml_builtins2_codegen`.
+// view/owned types, from_impl, all_host_unavailable — all generated from
+// `.baml` IO `rust function` definitions by `baml_builtins2_codegen`.
 #[allow(
     dead_code,
     non_snake_case,
@@ -25,13 +25,13 @@ pub mod io {
     use std::sync::Arc;
 
     pub use bex_heap::{AccessError, BexClass, BexValue, BuiltinClass, PermitProof};
-    pub use bex_vm_types::SysOp;
+    pub use bex_vm_types::{ObjectType, SysOp, types::Type};
     // Owned structs are generated once in sys_types and re-exported here
-    // so that `io::owned::llm::*` paths continue to work.
+    // so that `io::owned::ai::*` paths continue to work.
     pub use sys_types::generated::owned;
     pub use sys_types::{
         AsBexExternalValue, BexExternalValue, BexHeap, CallId, OpError, SysOpContext, SysOpFn,
-        SysOpOutput, SysOpResult, VmBamlError, VmPanic, VmRustFnError,
+        SysOpOutput, SysOpResult, VmBamlError, VmInternalError, VmPanic, VmRustFnError,
     };
 
     include!(concat!(env!("OUT_DIR"), "/io_generated.rs"));
@@ -40,11 +40,13 @@ pub mod io {
 // ============================================================================
 // RuntimeIo adapter (generated from .baml files via baml_builtins2_codegen)
 // ============================================================================
-// Every `$rust_io_function` in the ns_* .baml files is used by
+// Every IO `rust function` in the ns_* .baml files is used by
 // `baml_builtins2_codegen` to generate the `RuntimeIo` trait (in
-// `sys_types::runtime_io`). RuntimeIo is a flat, typed async interface to all
+// `sys_types::runtime_io`). RuntimeIo is a flat, typed async interface to the
 // sys-ops -- no VM plumbing (BexHeap, SysOpContext, CallId) in its signatures.
-// Crates like `sys_llm` take `&dyn RuntimeIo` to call into the runtime IO
+// A `rust class` instance's operations are methods of its resource trait
+// instead; the trait's docs name every sys-op it leaves out.
+// Crates like `sys_auth` take `&dyn RuntimeIo` to call into the runtime IO
 // layer (HTTP, env, filesystem, shell) without coupling to the VM.
 //
 // The generated `RuntimeIoAdapter` below bridges the trait to the underlying
@@ -75,8 +77,8 @@ mod io_adapter {
     pub use bex_external_types::BexExternalAdt;
     pub use bex_heap::{BexValue, HeapPermitManager};
     pub use sys_types::{
-        AsBexExternalValue, BexExternalValue, BexHeap, CallId, SysOpContext, SysOpFn, SysOpResult,
-        runtime_io::*,
+        AsBexExternalValue, BexExternalValue, BexHeap, CallId, OpValue, SysOpContext, SysOpFn,
+        SysOpResult, runtime_io::*,
     };
 
     use super::io::SysOps;
@@ -86,284 +88,19 @@ mod io_adapter {
 pub use io_adapter::build_runtime_io;
 
 // ============================================================================
-// Blanket IO LLM implementation (delegates to sys_llm)
+// Prompt schema rendering + SAP parsing
+// ============================================================================
+// Relocated verbatim from the (now deleted) `sys_llm` crate, whose provider
+// stack was replaced by native BAML client implementations. `sys_ops` was the
+// only remaining caller of these two pieces.
 // ============================================================================
 
-impl<T> io::IoClassLlmClient for T {
-    fn get_constructor(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        client: io::owned::llm::Client,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<BexExternalValue> {
-        // `client.name` is the bare BAML identifier (`StubClient`); the
-        // synthesized `$new` function picks up the file's pkg + ns prefix
-        // later, landing as e.g. `user.lorem.StubClient$new`. Try the
-        // unqualified and `user.`-prefixed forms first, then fall back to
-        // a suffix scan over `.{name}$new` for clients declared inside a
-        // user namespace (`ns_<x>/`). Ambiguity surfaces as a hard error
-        // — clients are required to be unique within a package, so two
-        // matches mean a synthesis bug.
-        let resolve_fn_name = format!("{}$new", client.name);
-        let global_index = match sys_types::resolve_name(
-            &ctx.function_global_indices,
-            &resolve_fn_name,
-        ) {
-            sys_types::ResolveOutcome::Found(_, idx) => idx,
-            sys_types::ResolveOutcome::Ambiguous => {
-                return SysOpOutput::err(VmBamlError::DevOther {
-                    message: format!(
-                        "Client resolve function {resolve_fn_name} matches multiple namespaced entries"
-                    ),
-                });
-            }
-            sys_types::ResolveOutcome::NotFound => {
-                return SysOpOutput::err(VmBamlError::DevOther {
-                    message: format!("Client resolve function not found: {resolve_fn_name}"),
-                });
-            }
-        };
-        SysOpOutput::ok(
-            FunctionRef::<io::owned::llm::PrimitiveClient>::new(*global_index).into_external(),
-        )
-    }
-}
+mod json_defs;
+pub mod output_format;
 
-fn shorthand_to_primitive_client(
-    shorthand: &str,
-) -> Result<io::owned::llm::PrimitiveClient, VmRustFnError> {
-    let shorthand = shorthand.trim();
-    let Some((provider, model)) = shorthand.split_once('/') else {
-        return Err(VmBamlError::InvalidArgument {
-            message: format!("Invalid short hand name: {shorthand}"),
-        }
-        .into());
-    };
-    if provider.is_empty() || model.is_empty() {
-        return Err(VmBamlError::InvalidArgument {
-            message: format!("Invalid short hand name: {shorthand}"),
-        }
-        .into());
-    }
-
-    Ok(io::owned::llm::PrimitiveClient {
-        name: shorthand.to_string(),
-        provider: provider.to_string(),
-        options: io::owned::llm::PrimitiveClientOptions {
-            model: Some(model.to_string()),
-            provider_options: BexExternalValue::Null,
-            ..Default::default()
-        },
-    })
-}
-
-/// Blanket impl — all types get real LLM behavior via `sys_llm` delegation.
-/// Uses new IO traits from the `io` module.
-impl<T> io::IoClassLlmPrimitiveClient for T {
-    fn render_prompt(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        client: io::owned::llm::PrimitiveClient,
-        template: String,
-        args: indexmap::IndexMap<String, BexExternalValue>,
-        return_type: baml_type::RuntimeTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::llm::PromptAst> {
-        let old_client = match convert_io_primitive_client(&client) {
-            Ok(c) => c,
-            Err(e) => {
-                return SysOpOutput::err(VmBamlError::InvalidArgument {
-                    message: e.to_string(),
-                });
-            }
-        };
-        let args_ext = BexExternalValue::Map {
-            key_type: baml_type::RuntimeTy::string(),
-            value_type: baml_type::RuntimeTy::unknown(),
-            entries: args,
-        };
-        SysOpOutput::Ready(
-            sys_llm::execute_render_prompt_from_owned(
-                &old_client,
-                &template,
-                &args_ext,
-                &return_type,
-                ctx,
-            )
-            .map(wrap_prompt_ast)
-            .map_err(VmRustFnError::from),
-        )
-    }
-
-    fn specialize_prompt(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        client: io::owned::llm::PrimitiveClient,
-        prompt: io::owned::llm::PromptAst,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::llm::PromptAst> {
-        let old_client = match convert_io_primitive_client(&client) {
-            Ok(c) => c,
-            Err(e) => {
-                return SysOpOutput::err(VmBamlError::InvalidArgument {
-                    message: e.to_string(),
-                });
-            }
-        };
-        let prompt_ast = unwrap_prompt_ast(&prompt);
-        SysOpOutput::Ready(
-            sys_llm::execute_specialize_prompt_from_owned(&old_client, prompt_ast)
-                .map(wrap_prompt_ast)
-                .map_err(VmRustFnError::from),
-        )
-    }
-
-    fn build_request(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        client: io::owned::llm::PrimitiveClient,
-        prompt: io::owned::llm::PromptAst,
-        return_type: baml_type::RuntimeTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<BexExternalValue> {
-        let old_client = match convert_io_primitive_client(&client) {
-            Ok(c) => c,
-            Err(e) => {
-                return SysOpOutput::err(VmBamlError::InvalidArgument {
-                    message: e.to_string(),
-                });
-            }
-        };
-        let prompt_ast = unwrap_prompt_ast(&prompt);
-        let io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            sys_llm::execute_build_request_from_owned(
-                &old_client,
-                prompt_ast,
-                &return_type,
-                io.clone(),
-            )
-            .await
-            .map(|req| {
-                io::owned::http::Request {
-                    method: req.method,
-                    url: req.url,
-                    headers: req.headers,
-                    body: req.body,
-                }
-                .into_bex_external_value()
-            })
-            .map_err(VmRustFnError::from)
-        })
-    }
-
-    fn parse(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        client: io::owned::llm::PrimitiveClient,
-        response: String,
-        type_arg_0: baml_type::RuntimeTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<BexExternalValue> {
-        let old_client = match convert_io_primitive_client(&client) {
-            Ok(c) => c,
-            Err(e) => {
-                return SysOpOutput::err(VmBamlError::InvalidArgument {
-                    message: e.to_string(),
-                });
-            }
-        };
-        SysOpOutput::Ready(
-            sys_llm::execute_parse_response_from_owned(&old_client, &response, &type_arg_0, ctx)
-                .map(bex_external_types::AsBexExternalValue::into_bex_external_value)
-                .map_err(VmRustFnError::from),
-        )
-    }
-
-    fn build_request_stream(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        client: io::owned::llm::PrimitiveClient,
-        prompt: io::owned::llm::PromptAst,
-        return_type: baml_type::RuntimeTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<BexExternalValue> {
-        let old_client = match convert_io_primitive_client(&client) {
-            Ok(c) => c,
-            Err(e) => {
-                return SysOpOutput::err(VmBamlError::InvalidArgument {
-                    message: e.to_string(),
-                });
-            }
-        };
-        let prompt_ast = unwrap_prompt_ast(&prompt);
-        let io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            sys_llm::execute_build_request_stream_from_owned(
-                &old_client,
-                prompt_ast,
-                &return_type,
-                io,
-            )
-            .await
-            .map(|req| {
-                io::owned::http::Request {
-                    method: req.method,
-                    url: req.url,
-                    headers: req.headers,
-                    body: req.body,
-                }
-                .into_bex_external_value()
-            })
-            .map_err(VmRustFnError::from)
-        })
-    }
-
-    fn new_stream_accumulator(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        client: io::owned::llm::PrimitiveClient,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::llm::StreamAccumulator> {
-        match sys_llm::stream_accumulator::new_accumulator(&client.provider) {
-            Ok(handle) => {
-                let handle: std::sync::Arc<dyn std::any::Any + Send + Sync> =
-                    std::sync::Arc::new(handle);
-                SysOpOutput::ok(io::owned::llm::StreamAccumulator { _handle: handle })
-            }
-            Err(e) => SysOpOutput::err(VmRustFnError::from(e)),
-        }
-    }
-
-    fn validate_finish_reason(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        client: io::owned::llm::PrimitiveClient,
-        finish_reason: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        let old_client = match convert_io_primitive_client(&client) {
-            Ok(c) => c,
-            Err(e) => {
-                return SysOpOutput::err(VmBamlError::InvalidArgument {
-                    message: e.to_string(),
-                });
-            }
-        };
-        SysOpOutput::Ready(
-            sys_llm::execute_validate_finish_reason(&old_client, &finish_reason)
-                .map_err(VmRustFnError::from),
-        )
-    }
-}
+// ============================================================================
+// Blanket IO LLM implementation
+// ============================================================================
 
 /// Look up an LLM function by name via the canonical
 /// [`sys_types::resolve_name`] rule. The suffix-scan step handles
@@ -372,7 +109,7 @@ impl<T> io::IoClassLlmPrimitiveClient for T {
 /// so without it a namespaced LLM function fails to resolve. Returns the
 /// full `ResolveOutcome` (rather than collapsing to `Option`) so callers
 /// can distinguish ambiguity from a true not-found in their error
-/// messages: both still abort the sysop as a `DevOther`, but the
+/// messages: both still abort the sysop as an `InvalidArgument`, but the
 /// distinction matters for diagnosing synthesis / name-resolution bugs.
 fn lookup_llm_function<'a>(
     function_name: &str,
@@ -386,670 +123,1448 @@ fn lookup_llm_function<'a>(
 fn llm_function_lookup_error(
     function_name: &str,
     outcome: &sys_types::ResolveOutcome<'_, LlmFunctionInfo>,
-) -> VmBamlError {
+) -> VmRustFnError {
     match outcome {
         sys_types::ResolveOutcome::Found(_, _) => {
             // Unreachable in practice — caller only invokes this on a miss.
-            // We still produce a coherent message rather than panicking so
+            // We still produce a coherent error rather than panicking so
             // a future refactor can't accidentally trip on this.
-            VmBamlError::DevOther {
+            VmInternalError::BridgeFailure {
                 message: format!(
-                    "internal: llm_function_lookup_error called with a Found \
+                    "llm_function_lookup_error called with a Found \
                      outcome for `{function_name}`"
                 ),
             }
+            .into()
         }
-        sys_types::ResolveOutcome::NotFound => VmBamlError::DevOther {
+        sys_types::ResolveOutcome::NotFound => VmBamlError::InvalidArgument {
             message: format!("LLM function not found: {function_name}"),
-        },
-        sys_types::ResolveOutcome::Ambiguous => VmBamlError::DevOther {
+        }
+        .into(),
+        sys_types::ResolveOutcome::Ambiguous => VmBamlError::InvalidArgument {
             message: format!(
                 "LLM function name `{function_name}` is ambiguous: two or more \
                  namespaced functions end with `.{function_name}`. Pass a fully \
                  qualified name (e.g. `<pkg>.<ns>.{function_name}`) to disambiguate."
             ),
-        },
+        }
+        .into(),
     }
 }
 
-/// Blanket impl — all types get real `StreamAccumulator` behavior via `sys_llm` delegation.
-impl<T> io::IoClassLlmStreamAccumulator for T {
-    fn add_events(
+// ============================================================================
+// `baml.json.schema` — provider-neutral JSON Schema lowering
+// ============================================================================
+
+impl<T> io::IoNamespaceJson for T {
+    fn _schema(
         &self,
         _heap: &std::sync::Arc<BexHeap>,
         _call_id: CallId,
-        accumulator: io::owned::llm::StreamAccumulator,
-        events: String,
+        t: ::sys_types::SapTy,
+        aliased: bool,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<BexExternalValue> {
+        match schema::json_schema(&t, ctx, ::sys_types::JsonNaming::new(aliased)) {
+            Ok(value) => SysOpOutput::ok(schema::json_to_bex(value)),
+            Err(message) => SysOpOutput::err(VmBamlError::Unsupported { message }),
+        }
+    }
+}
+
+// ============================================================================
+// `baml.future` — reading a running task's stack
+// ============================================================================
+
+/// Blanket impl: the engine answers `baml.future._task_stack` and
+/// `_task_report` itself, since they need every task paused; a provider never
+/// sees them.
+impl<T> io::IoNamespaceFuture for T {
+    fn _task_report(
+        &self,
+        _heap: &std::sync::Arc<BexHeap>,
+        _call_id: CallId,
+        _future_id: i64,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "task report".to_string(),
+            message: "only the engine can read a task's stack".to_string(),
+        })
+    }
+
+    fn _task_stack(
+        &self,
+        _heap: &std::sync::Arc<BexHeap>,
+        _call_id: CallId,
+        _future_id: i64,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<BexExternalValue>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "task report".to_string(),
+            message: "only the engine can read a task's stack".to_string(),
+        })
+    }
+}
+
+// ============================================================================
+// `baml.sync` — waiting for a contended `atomic` key or `Semaphore` slot
+// ============================================================================
+
+/// Blanket impl: the wait is the same on every host. Dropping the future
+/// (the task was cancelled) withdraws the task from the lock's queue.
+impl<T> io::IoNamespaceSync for T {
+    fn _wait(
+        &self,
+        _heap: &std::sync::Arc<BexHeap>,
+        _call_id: CallId,
+        ticket: io::owned::sync::Ticket,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        let Ok(handle) = accumulator
-            ._handle
-            .downcast::<bex_resource_types::ResourceHandle>()
-        else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid stream accumulator handle".into(),
-            });
-        };
-        match sys_llm::stream_accumulator::add_events(&handle, &events) {
-            Ok(()) => SysOpOutput::ok(()),
-            Err(e) => SysOpOutput::err(VmRustFnError::from(e)),
-        }
+        let waiter = ticket;
+        SysOpOutput::async_op(async move {
+            waiter.granted().await;
+            Ok(())
+        })
     }
 
-    fn content(
+    fn _wait_permit(
         &self,
         _heap: &std::sync::Arc<BexHeap>,
         _call_id: CallId,
-        accumulator: io::owned::llm::StreamAccumulator,
+        permit: io::owned::sync::Permit,
         _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        let Ok(handle) = accumulator
-            ._handle
-            .downcast::<bex_resource_types::ResourceHandle>()
-        else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid stream accumulator handle".into(),
-            });
-        };
-        match sys_llm::stream_accumulator::get_content(&handle) {
-            Ok(content) => SysOpOutput::ok(content),
-            Err(e) => SysOpOutput::err(VmRustFnError::from(e)),
-        }
-    }
-
-    fn is_done(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        accumulator: io::owned::llm::StreamAccumulator,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<bool> {
-        let Ok(handle) = accumulator
-            ._handle
-            .downcast::<bex_resource_types::ResourceHandle>()
-        else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid stream accumulator handle".into(),
-            });
-        };
-        match sys_llm::stream_accumulator::is_done(&handle) {
-            Ok(done) => SysOpOutput::ok(done),
-            Err(e) => SysOpOutput::err(VmRustFnError::from(e)),
-        }
-    }
-
-    fn model(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        accumulator: io::owned::llm::StreamAccumulator,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        let Ok(handle) = accumulator
-            ._handle
-            .downcast::<bex_resource_types::ResourceHandle>()
-        else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid stream accumulator handle".into(),
-            });
-        };
-        match sys_llm::stream_accumulator::get_model(&handle) {
-            Ok(model) => SysOpOutput::ok(model),
-            Err(e) => SysOpOutput::err(VmRustFnError::from(e)),
-        }
-    }
-
-    fn finish_reason(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        accumulator: io::owned::llm::StreamAccumulator,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        let Ok(handle) = accumulator
-            ._handle
-            .downcast::<bex_resource_types::ResourceHandle>()
-        else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid stream accumulator handle".into(),
-            });
-        };
-        match sys_llm::stream_accumulator::get_finish_reason(&handle) {
-            Ok(reason) => SysOpOutput::ok(reason),
-            Err(e) => SysOpOutput::err(VmRustFnError::from(e)),
-        }
-    }
-
-    fn input_tokens(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        accumulator: io::owned::llm::StreamAccumulator,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<i64>> {
-        let Ok(handle) = accumulator
-            ._handle
-            .downcast::<bex_resource_types::ResourceHandle>()
-        else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid stream accumulator handle".into(),
-            });
-        };
-        match sys_llm::stream_accumulator::get_input_tokens(&handle) {
-            Ok(tokens) => SysOpOutput::ok(tokens.map(u64::cast_signed)),
-            Err(e) => SysOpOutput::err(VmRustFnError::from(e)),
-        }
-    }
-
-    fn output_tokens(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        accumulator: io::owned::llm::StreamAccumulator,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<i64>> {
-        let Ok(handle) = accumulator
-            ._handle
-            .downcast::<bex_resource_types::ResourceHandle>()
-        else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid stream accumulator handle".into(),
-            });
-        };
-        match sys_llm::stream_accumulator::get_output_tokens(&handle) {
-            Ok(tokens) => SysOpOutput::ok(tokens.map(u64::cast_signed)),
-            Err(e) => SysOpOutput::err(VmRustFnError::from(e)),
-        }
+    ) -> SysOpOutput<()> {
+        SysOpOutput::async_op(async move {
+            permit.wait().await;
+            Ok(())
+        })
     }
 }
 
-/// Blanket impl — `StreamCache.new()` creates a SAP cache from a type descriptor.
-/// Parameter order follows the BAML decl (`new(streaming, target)` — stream
-/// type first, mirroring `StreamCache<TStream, TFinal>`).
-impl<T> io::IoClassLlmStreamCache for T {
-    fn new(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        stream_target: baml_type::RuntimeTy,
-        target: baml_type::RuntimeTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::llm::StreamCache> {
-        let compiled =
-            match ::bex_sap::CompiledSapModel::from_sys_op_context(ctx, target, stream_target) {
-                Ok(compiled) => compiled,
-                Err(e) => {
-                    return SysOpOutput::err(VmBamlError::InvalidArgument {
-                        message: e.to_string(),
-                    });
-                }
-            };
-        let sap = ::sys_llm::SapStreamCache::new(compiled);
-        let data: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(sap);
-        SysOpOutput::ok(io::owned::llm::StreamCache { _data: data })
-    }
-}
+mod schema {
+    use std::collections::HashSet;
 
-/// Blanket impl — `Context.output_format_with(...)` re-renders the return
-/// type's schema with caller options (BEP-049 §10 / M5b.2). `Context._output_format`
-/// carries the prebuilt schema as an opaque handle, so this only re-renders it.
-impl<T> io::IoClassLlmContext for T {
-    #[allow(clippy::too_many_arguments)]
-    fn output_format_with(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        context: io::owned::llm::Context,
-        prefix: Option<String>,
-        or_splitter: Option<String>,
-        enum_value_prefix: Option<String>,
-        hoisted_class_prefix: Option<String>,
-        always_hoist_enums: Option<bool>,
-        quote_class_fields: Option<bool>,
-        hoist_classes: Option<Vec<String>>,
-        map_style: Option<String>,
-        render_null_as: Option<String>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        // Render the prebuilt schema handle with the caller's options. The
-        // `Option → RenderOptions` mapping lives inside sys_llm (those option
-        // types are crate-internal there).
-        let content = unwrap_output_format(&context._output_format);
-        SysOpOutput::ok(sys_llm::render_output_format_content(
-            &content,
-            prefix,
-            or_splitter,
-            enum_value_prefix,
-            hoisted_class_prefix,
-            always_hoist_enums,
-            quote_class_fields,
-            hoist_classes,
-            map_style,
-            render_null_as,
+    use ::sys_types::SapTy;
+    use baml_type::json_inhabit::{JsonInhabitance, JsonStatus};
+    use bex_external_types::BexExternalValue;
+    use indexmap::IndexMap;
+    use serde_json::{Value, json};
+    use sys_types::{JsonNaming, SysOpContext};
+
+    use crate::json_defs::{ContextDefs, Reader, llm_shape, llm_shape_hint, map_keys};
+
+    /// The stdlib `baml.json.json` alias as value metadata.
+    ///
+    /// `BexExternalValue` tags its containers with a declared type rather than
+    /// a lane type; `baml.json.json` is compiled, so it has a real qualified
+    /// name and this conversion is total.
+    fn json_alias_ty<L: Clone>() -> baml_type::WireTy<L> {
+        baml_type::RealizedTy::TypeAlias(baml_type::WireHead::Static(
+            baml_type::TypeName::from_dotted_path(baml_base::qualified_name::BAML_JSON_JSON),
         ))
     }
-}
 
-impl<T> io::IoNamespaceLlm for T {
-    fn get_jinja_template(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        function_name: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        // Aligned with `get_constructor`: the function name passed here is
-        // synthesised by the compiler from the call site, so a missing entry
-        // indicates a build artifact mismatch (a synthesis bug), not a
-        // user-recoverable argument error. Ambiguity is surfaced separately
-        // (rather than collapsed to "not found") so debuggers see the
-        // actual failure mode.
-        let outcome = lookup_llm_function(&function_name, &ctx.llm_functions);
-        let sys_types::ResolveOutcome::Found(_, info) = outcome else {
-            return SysOpOutput::err(llm_function_lookup_error(&function_name, &outcome));
-        };
-        let dedented = sys_llm::preprocess_template(&info.prompt_template);
-        let template = if ctx.template_strings_macros.is_empty() {
-            dedented
-        } else {
-            format!("{}\n{}", ctx.template_strings_macros, dedented)
-        };
-        SysOpOutput::ok(template)
+    pub(super) fn json_to_bex(value: Value) -> BexExternalValue {
+        match value {
+            Value::Null => BexExternalValue::Null,
+            Value::Bool(value) => BexExternalValue::Bool(value),
+            Value::Number(value) => match value.as_i64() {
+                Some(value) => BexExternalValue::Int(value),
+                None => BexExternalValue::Float(value.as_f64().unwrap_or_default()),
+            },
+            Value::String(value) => BexExternalValue::String(value.into()),
+            Value::Array(items) => BexExternalValue::Array {
+                element_type: json_alias_ty(),
+                items: items.into_iter().map(json_to_bex).collect(),
+            },
+            Value::Object(entries) => BexExternalValue::Map {
+                key_type: baml_type::RealizedTy::string(),
+                value_type: json_alias_ty(),
+                entries: entries
+                    .into_iter()
+                    .map(|(key, value)| (key, json_to_bex(value)))
+                    .collect(),
+            },
+        }
     }
 
-    fn assemble_prompt_ast(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        parts: Vec<String>,
-        values: Vec<BexExternalValue>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::llm::PromptAst> {
-        // BEP-049 §10 (M5d): structural PromptAst assembly — no magic delimiters.
-        let ast = std::sync::Arc::new(assemble_prompt_ast_impl(&parts, &values)).merge_adjacent();
-        SysOpOutput::ok(wrap_prompt_ast(ast))
-    }
-
-    fn render_output_format(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        return_type: baml_type::RuntimeTy,
+    pub(super) fn json_schema(
+        ty: &SapTy,
         ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        // BEP-049 §10 (M5b): the `ctx.output_format` schema string.
-        SysOpOutput::ok(sys_llm::render_output_format(&return_type, ctx))
-    }
-
-    fn build_output_format(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        return_type: baml_type::RuntimeTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::llm::OutputFormat> {
-        // BEP-049 §10 (M5b.2): build the opaque schema handle `Context._output_format`
-        // carries; `output_format_with(...)` renders it with caller options.
-        let content = sys_llm::build_output_format_content(&return_type, ctx);
-        SysOpOutput::ok(wrap_output_format(std::sync::Arc::new(content)))
-    }
-
-    fn get_return_type(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        function_name: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<baml_type::RuntimeTy> {
-        let outcome = lookup_llm_function(&function_name, &ctx.llm_functions);
-        let sys_types::ResolveOutcome::Found(_, info) = outcome else {
-            return SysOpOutput::err(llm_function_lookup_error(&function_name, &outcome));
+        naming: JsonNaming,
+    ) -> Result<Value, String> {
+        let defs = ContextDefs {
+            ctx,
+            reader: Reader::Schema,
         };
-        SysOpOutput::ok(info.return_type.clone())
-    }
-
-    fn from_shorthand(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        shorthand: String,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::llm::PrimitiveClient> {
-        // Shorthand has no syntactic api_key binding to populate at lower
-        // time, so for the two providers whose env-var convention is
-        // ubiquitous enough to be safe to assume — `OPENAI_API_KEY` for
-        // openai and `ANTHROPIC_API_KEY` for anthropic — pull the key
-        // from the environment here. Other providers (vertex, bedrock,
-        // azure, …) need explicit configuration and stay untouched.
-        let mut client = match shorthand_to_primitive_client(&shorthand) {
-            Ok(c) => c,
-            Err(e) => return SysOpOutput::err(e),
-        };
-        let env_var: Option<&'static str> = match client.provider.as_str() {
-            "openai" | "openai-responses" => Some("OPENAI_API_KEY"),
-            "anthropic" => Some("ANTHROPIC_API_KEY"),
-            _ => None,
-        };
-        let Some(env_var) = env_var else {
-            return SysOpOutput::ok(client);
-        };
-        let io = ctx.runtime_io.clone();
-        SysOpOutput::async_op(async move {
-            if let Ok(Some(val)) = io.env_get(env_var.to_string()).await {
-                client.options.api_key = Some(val);
+        let analysis = JsonInhabitance::of(ty, &defs, naming).map_err(|e| e.error)?;
+        match analysis.status(ty) {
+            JsonStatus::Json => {}
+            JsonStatus::NoJson => {
+                return Err(format!(
+                    "json_schema: no value of `{ty}` has a JSON form: {}",
+                    analysis.witness(ty).reason()
+                ));
             }
-            // Body never errors; annotate the error type so the
-            // `Result<_, VmRustFnError>` return contract is locked in.
-            Ok::<_, bex_vm_types::errors::VmRustFnError>(client)
+            JsonStatus::Empty => {
+                return Err(format!("json_schema: `{ty}` has no values"));
+            }
+        }
+
+        let mut builder = SchemaBuilder {
+            ctx,
+            naming,
+            analysis: &analysis,
+            keys: IndexMap::new(),
+            definitions: serde_json::Map::new(),
+            building: HashSet::new(),
+            referenced: HashSet::new(),
+            shaping: HashSet::new(),
+        };
+
+        let (mut root, root_class) = match ty {
+            SapTy::Class(head, _)
+                if llm_shape(ctx, ty).is_none()
+                    && class_media(ctx, head)
+                        .is_none_or(|kind| kind == baml_type::MediaKind::Generic) =>
+            {
+                let id = DefId::Class(head.clone());
+                builder.building.insert(id.clone());
+                let schema = builder.definition(&id)?;
+                builder.building.remove(&id);
+                (schema, Some(id))
+            }
+            _ => (builder.emit(ty)?, None),
+        };
+
+        if let Some(id) = root_class
+            && builder.referenced.contains(&id)
+        {
+            let key = builder.definition_key(&id);
+            builder.definitions.insert(key, root.clone());
+        }
+
+        if !builder.definitions.is_empty() {
+            let Value::Object(root_object) = &mut root else {
+                return Err("json_schema: schema root must be a JSON object".to_string());
+            };
+            root_object.insert("$defs".to_string(), Value::Object(builder.definitions));
+        }
+        Ok(root)
+    }
+
+    /// Whether a value of `ty` can hold media anywhere a model's JSON answer
+    /// fills: in a union member, a list element, a map value, a class field
+    /// that is not `@skip`, or behind a recursive alias. A `@skip` field is not
+    /// in the JSON, so its value never comes from the model, and neither is a
+    /// member with no JSON form, which `baml.json.schema` drops. Backs
+    /// `ai.internal.reaches_media`.
+    pub(super) fn reaches_media(ty: &SapTy, ctx: &SysOpContext) -> Result<bool, String> {
+        fn walk(
+            ty: &SapTy,
+            ctx: &SysOpContext,
+            analysis: &JsonInhabitance<::sys_types::DefKey>,
+            seen: &mut HashSet<DefId>,
+        ) -> bool {
+            if analysis.status(ty) != JsonStatus::Json {
+                return false;
+            }
+            if let Some(shape) = llm_shape(ctx, ty) {
+                return seen.insert(DefId::Shaped(ty.clone())) && walk(shape, ctx, analysis, seen);
+            }
+            match ty {
+                SapTy::Class(head, _) if class_media(ctx, head).is_some() => true,
+                SapTy::Union(members) => members
+                    .iter()
+                    .any(|member| walk(member, ctx, analysis, seen)),
+                SapTy::List(inner) | SapTy::Map { value: inner, .. } => {
+                    walk(inner, ctx, analysis, seen)
+                }
+                SapTy::Tuple(elements) => elements
+                    .iter()
+                    .any(|element| walk(element, ctx, analysis, seen)),
+                SapTy::Class(head, _) => {
+                    if !seen.insert(DefId::Class(head.clone())) {
+                        return false;
+                    }
+                    find_class_definition(ctx, head).is_some_and(|class_def| {
+                        let sys_types::ClassDefinitionBody::Fields(fields) = &class_def.body else {
+                            return false;
+                        };
+                        fields
+                            .iter()
+                            .filter(|field| !field.skip)
+                            .any(|field| walk(&field.field_type, ctx, analysis, seen))
+                    })
+                }
+                SapTy::TypeAlias(head) => {
+                    if !seen.insert(DefId::Alias(head.clone())) {
+                        return false;
+                    }
+                    find_type_alias_definition(ctx, head)
+                        .is_some_and(|target| walk(target, ctx, analysis, seen))
+                }
+                _ => false,
+            }
+        }
+        let defs = ContextDefs {
+            ctx,
+            reader: Reader::Schema,
+        };
+        let analysis = JsonInhabitance::of(ty, &defs, JsonNaming::Aliased).map_err(|e| e.error)?;
+        Ok(walk(ty, ctx, &analysis, &mut HashSet::new()))
+    }
+
+    /// The decimal form a `bigint` takes in JSON: a string, because a JSON
+    /// number past 2^53 loses precision in most parsers. The decoder also
+    /// takes a leading `+`, leading zeros, and a JSON number; the schema asks
+    /// for the canonical form only.
+    const BIGINT_PATTERN: &str = "^-?(0|[1-9][0-9]*)$";
+
+    /// A class or recursive alias, which the schema reaches by `$ref`, or a
+    /// type a model writes as its `baml.FromLlmOutput` shape, which a walk
+    /// enters once.
+    #[derive(Clone, PartialEq, Eq, Hash, Debug)]
+    enum DefId {
+        Class(::sys_types::DefKey),
+        Alias(::sys_types::DefKey),
+        Shaped(SapTy),
+    }
+
+    /// Whether a field of type `ty` may be absent from a JSON object, as the
+    /// decoder reads it: `null` is a value of the type, and stands in for it.
+    fn may_be_absent(ty: &SapTy, ctx: &SysOpContext) -> bool {
+        baml_type::accepts_null::accepts_null(ty.as_ty(), &|head| {
+            find_type_alias_definition(ctx, head).map(|target| target.as_ty().clone())
         })
     }
 
-    fn __sap_parse_final(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        json: String,
-        cache: io::owned::llm::StreamCache,
-        _type_arg_0: baml_type::RuntimeTy,
-        _type_arg_1: baml_type::RuntimeTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<BexExternalValue> {
-        let Ok(sap) = cache._data.downcast::<::sys_llm::SapStreamCache>() else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid StreamCache: expected SapStreamCache".into(),
-            });
-        };
-        SysOpOutput::Ready(
-            sys_llm::execute_sap_parse_final(&json, &sap, ctx).map_err(VmRustFnError::from),
-        )
+    fn literal_schema(lit: &baml_base::Literal) -> Value {
+        use baml_base::Literal;
+        match lit {
+            Literal::Int(i) => json!({ "type": "integer", "const": i }),
+            Literal::Bigint(n) => json!({ "type": "string", "const": n.to_string() }),
+            Literal::String(s) => json!({ "type": "string", "const": s }),
+            Literal::Bool(b) => json!({ "type": "boolean", "const": b }),
+            Literal::Float(_) => unreachable!("the schema reader rejects a float literal"),
+        }
     }
 
-    fn __sap_parse_partial(
-        &self,
-        _heap: &std::sync::Arc<BexHeap>,
-        _call_id: CallId,
-        json: String,
-        cache: io::owned::llm::StreamCache,
-        _type_arg_0: baml_type::RuntimeTy,
-        _type_arg_1: baml_type::RuntimeTy,
-        ctx: &SysOpContext,
-    ) -> SysOpOutput<BexExternalValue> {
-        let Ok(sap) = cache._data.downcast::<::sys_llm::SapStreamCache>() else {
-            return SysOpOutput::err(VmBamlError::DevOther {
-                message: "Invalid StreamCache: expected SapStreamCache".into(),
-            });
-        };
-        let result = match sys_llm::execute_sap_parse_partial(&json, &sap, ctx) {
-            Ok(Some(value)) => Ok(value),
-            Ok(None) => Ok(BexExternalValue::instance(
-                "baml.stream.StreamNoYield",
-                ::indexmap::IndexMap::new(),
-            )),
-            Err(e) => Err(VmRustFnError::from(e)),
-        };
-        SysOpOutput::Ready(result)
+    /// The string `enum` of the variants JSON names, or `None` when it names
+    /// none.
+    fn enum_schema(enum_def: &sys_types::EnumDefinition, naming: JsonNaming) -> Option<Value> {
+        let variants: Vec<Value> = shown_variants(enum_def, naming)
+            .map(|(key, _)| json!(key))
+            .collect();
+        if variants.is_empty() {
+            return None;
+        }
+        let mut schema = json!({ "type": "string", "enum": variants });
+        describe(&mut schema, enum_documentation(enum_def, naming));
+        Some(schema)
     }
-}
 
-/// Role name of an interpolated value if it is a `baml.llm.Role` instance (set
-/// by the in-template `role(...)` constructor), else `None`.
-fn prompt_role_name(v: &BexExternalValue) -> Option<String> {
-    if let BexExternalValue::Instance {
-        class_name, fields, ..
-    } = v
-        && (class_name == "baml.llm.Role" || class_name.ends_with(".Role"))
-        && let Some(BexExternalValue::String(name)) = fields.get("name")
-    {
-        return Some(name.to_string());
+    /// The variants JSON names under `naming`, each with its string.
+    fn shown_variants(
+        enum_def: &sys_types::EnumDefinition,
+        naming: JsonNaming,
+    ) -> impl Iterator<Item = (&str, &sys_types::EnumVariantDefinition)> {
+        enum_def
+            .declared_variants
+            .iter()
+            .filter(move |variant| naming.shows(variant.skip))
+            .map(move |variant| {
+                (
+                    naming.key(
+                        &variant.name,
+                        variant.alias.as_deref(),
+                        variant.json_rename.as_deref(),
+                    ),
+                    variant,
+                )
+            })
     }
-    None
-}
 
-/// Best-effort text form of a non-`Role` interpolated value (M5d slice: scalars;
-/// media / complex values are deferred).
-fn prompt_value_text(v: &BexExternalValue) -> String {
-    match v {
-        BexExternalValue::String(s) => s.to_string(),
-        BexExternalValue::Int(i) => i.to_string(),
-        BexExternalValue::Float(f) => f.to_string(),
-        BexExternalValue::Bool(b) => b.to_string(),
-        _ => String::new(),
-    }
-}
-
-/// BEP-049 §10 (M5d): fold a tagged template's `parts`/`values` into a
-/// `PromptAst`. Walks them interleaved — a `Role` value starts a new chat
-/// message; strings (and scalar values) accumulate into the current message's
-/// content. With no `Role` values the whole template is a single
-/// `PromptAst::Simple`. Mirrors the message-folding of `parse_chat_prompt` but
-/// off the structured arrays instead of magic-delimiter string parsing.
-fn assemble_prompt_ast_impl(
-    parts: &[String],
-    values: &[BexExternalValue],
-) -> baml_builtins2::PromptAst {
-    use baml_builtins2::{PromptAst, PromptAstSimple};
-    let mk_msg = |role: String, content: String| -> std::sync::Arc<PromptAst> {
-        std::sync::Arc::new(PromptAst::Message {
-            role,
-            content: std::sync::Arc::new(PromptAstSimple::String(content)),
-            // `metadata` is `serde_json::Value`, not a direct dep here, so it
-            // can't be named for `Value::default()`; its `Default` is
-            // `Value::Null`. Role metadata threading lands later.
-            #[allow(clippy::default_trait_access)]
-            metadata: Default::default(),
+    /// The tagged object a media value takes in JSON, as `baml.json` writes
+    /// and reads it. `source` is never `file`: a file is read when the value is
+    /// built, so JSON carries its content.
+    fn media_schema(kind: baml_type::MediaKind) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "kind": { "type": "string", "const": kind.tag_str() },
+                "source": { "type": "string", "enum": ["url", "base64"] },
+                "value": { "type": "string" },
+                "mime": { "type": ["string", "null"] },
+                "name": { "type": "string" },
+            },
+            "required": ["kind", "source", "value", "mime"],
         })
+    }
+
+    struct SchemaBuilder<'a, 'b> {
+        ctx: &'a SysOpContext,
+        naming: JsonNaming,
+        analysis: &'b JsonInhabitance<::sys_types::DefKey>,
+        /// The `$defs` key of each definition emitted so far.
+        keys: IndexMap<DefId, String>,
+        definitions: serde_json::Map<String, Value>,
+        building: HashSet<DefId>,
+        referenced: HashSet<DefId>,
+        /// The shaped types whose shapes are being emitted, to refuse a shape
+        /// that holds its own type with no class in between.
+        shaping: HashSet<SapTy>,
+    }
+
+    impl SchemaBuilder<'_, '_> {
+        /// The schema of `ty`, a `Json` type: the values with a JSON form,
+        /// every member with none dropped.
+        fn emit(&mut self, ty: &SapTy) -> Result<Value, String> {
+            debug_assert_eq!(self.analysis.status(ty), JsonStatus::Json);
+            if let Some(shape) = llm_shape(self.ctx, ty) {
+                return self.shaped(ty, shape);
+            }
+            match ty {
+                SapTy::Union(_) => {
+                    let flat = ty.union_members();
+                    self.union_schema(&flat)
+                }
+                SapTy::List(inner) => Ok(match self.analysis.status(inner) {
+                    JsonStatus::Json => json!({ "type": "array", "items": self.emit(inner)? }),
+                    JsonStatus::Empty => json!({ "type": "array", "maxItems": 0 }),
+                    JsonStatus::NoJson => unreachable!("a list of `NoJson` is `NoJson`"),
+                }),
+                SapTy::Tuple(elements) => {
+                    let prefix_items = elements
+                        .iter()
+                        .map(|element| self.emit(element))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(json!({
+                        "type": "array",
+                        "prefixItems": prefix_items,
+                        "items": false,
+                        "minItems": elements.len(),
+                        "maxItems": elements.len(),
+                    }))
+                }
+                SapTy::Map { key, value } => {
+                    let keys = map_keys(key)?;
+                    let mut schema = match self.analysis.status(value) {
+                        JsonStatus::Json => json!({
+                            "type": "object",
+                            "additionalProperties": self.emit(value)?,
+                        }),
+                        JsonStatus::Empty => {
+                            json!({ "type": "object", "additionalProperties": false })
+                        }
+                        JsonStatus::NoJson => unreachable!("a map of `NoJson` is `NoJson`"),
+                    };
+                    if let (Some(keys), Value::Object(object)) = (keys, &mut schema) {
+                        object.insert("propertyNames".to_string(), json!({ "enum": keys }));
+                    }
+                    Ok(schema)
+                }
+                SapTy::Class(head, _)
+                    if let Some(kind) = class_media(self.ctx, head)
+                        && kind != baml_type::MediaKind::Generic =>
+                {
+                    Ok(media_schema(kind))
+                }
+                SapTy::Class(head, _) => self.reference(&DefId::Class(head.clone())),
+                SapTy::TypeAlias(head) => self.reference(&DefId::Alias(head.clone())),
+                SapTy::Int => Ok(json!({
+                    "type": "integer",
+                    "minimum": baml_type::int::MIN,
+                    "maximum": baml_type::int::MAX,
+                })),
+                SapTy::Bigint => Ok(json!({ "type": "string", "pattern": BIGINT_PATTERN })),
+                SapTy::Float => Ok(json!({ "type": "number" })),
+                SapTy::String => Ok(json!({ "type": "string" })),
+                SapTy::Bool => Ok(json!({ "type": "boolean" })),
+                SapTy::Null => Ok(json!({ "type": "null" })),
+                SapTy::Literal(lit, _) => Ok(literal_schema(lit)),
+                SapTy::Enum(head) => {
+                    let enum_def = find_enum_definition(self.ctx, head).ok_or_else(|| {
+                        format!("json_schema: unknown enum `{}`", head.display_name())
+                    })?;
+                    enum_schema(enum_def, self.naming).ok_or_else(|| {
+                        unreachable!("an enum that names no variant has no JSON form")
+                    })
+                }
+                SapTy::EnumVariant(head, name) => {
+                    let variant = find_enum_definition(self.ctx, head)
+                        .and_then(|enum_def| {
+                            enum_def
+                                .declared_variants
+                                .iter()
+                                .find(|variant| variant.name == name.as_str())
+                        })
+                        .ok_or_else(|| {
+                            format!(
+                                "json_schema: enum `{}` has no variant `{name}`",
+                                head.display_name()
+                            )
+                        })?;
+                    Ok(json!({
+                        "type": "string",
+                        "const": self.naming.key(
+                            &variant.name,
+                            variant.alias.as_deref(),
+                            variant.json_rename.as_deref(),
+                        ),
+                    }))
+                }
+                _ => unreachable!("`{ty}` has no JSON form, so it is never emitted"),
+            }
+        }
+
+        /// The schema of `shape`, what a model writes in place of `ty`, with
+        /// the `@@description` of `ty` as its `description`.
+        fn shaped(&mut self, ty: &SapTy, shape: &SapTy) -> Result<Value, String> {
+            if !self.shaping.insert(ty.clone()) {
+                return Err(format!(
+                    "json_schema: the `baml.FromLlmOutput` shape of `{ty}` holds `{ty}` itself"
+                ));
+            }
+            let schema = self.emit(shape);
+            self.shaping.remove(ty);
+            let mut schema = schema?;
+            describe(&mut schema, llm_shape_hint(self.ctx, ty));
+            Ok(schema)
+        }
+
+        fn union_schema(&mut self, members: &[&SapTy]) -> Result<Value, String> {
+            let mut has_null = false;
+            let mut kept = Vec::new();
+            for member in members {
+                if member.is_null() {
+                    has_null = true;
+                } else if self.analysis.status(member) == JsonStatus::Json {
+                    kept.push(*member);
+                }
+            }
+            let mut schemas = kept
+                .into_iter()
+                .map(|member| self.emit(member))
+                .collect::<Result<Vec<_>, _>>()?;
+            match (schemas.len(), has_null) {
+                (0, _) => Ok(json!({ "type": "null" })),
+                (1, true) => Ok(with_null(schemas.remove(0))),
+                (1, false) => Ok(schemas.remove(0)),
+                (_, has_null) => {
+                    if has_null {
+                        schemas.push(json!({ "type": "null" }));
+                    }
+                    Ok(json!({ "anyOf": schemas }))
+                }
+            }
+        }
+
+        fn reference(&mut self, id: &DefId) -> Result<Value, String> {
+            self.referenced.insert(id.clone());
+            let key = self.definition_key(id);
+            if !self.definitions.contains_key(&key) && !self.building.contains(id) {
+                self.building.insert(id.clone());
+                // A shape that holds its own type through this definition
+                // ends at the `$ref` back to it, so the shapes being emitted
+                // around it cannot recur through it.
+                let shaping = std::mem::take(&mut self.shaping);
+                let definition = self.definition(id);
+                self.shaping = shaping;
+                let definition = definition?;
+                self.building.remove(id);
+                self.definitions.insert(key.clone(), definition);
+            }
+            Ok(json!({ "$ref": format!("#/$defs/{}", json_pointer_escape(&key)) }))
+        }
+
+        /// The `$defs` key of a definition: its name, so the schema reads well
+        /// to a model. Two definitions with one name (runtime-built classes,
+        /// say) get distinct keys, the later one a `_<n>` suffix, so a `$ref`
+        /// never reaches the wrong one.
+        fn definition_key(&mut self, id: &DefId) -> String {
+            if let Some(key) = self.keys.get(id) {
+                return key.clone();
+            }
+            let name = match id {
+                DefId::Class(head) | DefId::Alias(head) => head.display_name().to_string(),
+                DefId::Shaped(ty) => ty.to_string(),
+            };
+            let taken = |candidate: &str| self.keys.values().any(|key| key == candidate);
+            let mut key = name.clone();
+            let mut n = 2;
+            while taken(&key) {
+                key = format!("{name}_{n}");
+                n += 1;
+            }
+            self.keys.insert(id.clone(), key.clone());
+            key
+        }
+
+        fn definition(&mut self, id: &DefId) -> Result<Value, String> {
+            match id {
+                DefId::Shaped(ty) => Err(format!(
+                    "json_schema: `{ty}` is written as its shape, never by reference"
+                )),
+                DefId::Class(head) => self.class_object(head),
+                DefId::Alias(head) => {
+                    let target = find_type_alias_definition(self.ctx, head).ok_or_else(|| {
+                        format!("json_schema: unknown type alias `{}`", head.display_name())
+                    })?;
+                    self.emit(target)
+                }
+            }
+        }
+
+        fn class_object(&mut self, head: &::sys_types::DefKey) -> Result<Value, String> {
+            let class_def = find_class_definition(self.ctx, head)
+                .ok_or_else(|| format!("json_schema: unknown class `{}`", head.display_name()))?;
+
+            let sys_types::ClassDefinitionBody::Fields(class_fields) = &class_def.body else {
+                return Err(format!(
+                    "json_schema: `{}` has no JSON form",
+                    head.display_name()
+                ));
+            };
+            let naming = self.naming;
+            // A `@json.fallback` class is any object it does not recognize,
+            // and a `@json.flatten` field is the keys no field names.
+            let fallback = class_fields.iter().any(|field| field.json_fallback);
+            let flatten = class_fields.iter().any(|field| field.json_flatten);
+            let mut properties = serde_json::Map::new();
+            let mut required = Vec::new();
+            for field in class_fields.iter().filter(|field| {
+                naming.shows(field.skip) && !field.json_flatten && !field.json_fallback
+            }) {
+                let key = naming.key(
+                    &field.name,
+                    field.alias.as_deref(),
+                    field.json_rename.as_deref(),
+                );
+                let mut property = self.emit(&field.field_type)?;
+                // A fallback class's literals name its tag: any value of the
+                // tag's kind is one, which is what makes it the fallback.
+                if fallback && let Some(tag) = property.as_object_mut() {
+                    let kind = tag.remove("const").map(|value| match value {
+                        Value::Bool(_) => "boolean",
+                        Value::Number(_) => "number",
+                        _ => "string",
+                    });
+                    if let Some(kind) = kind {
+                        tag.insert("type".to_string(), json!(kind));
+                    }
+                }
+                describe(
+                    &mut property,
+                    documentation(field.description.as_deref(), field.docstring.as_deref()),
+                );
+                properties.insert(key.to_string(), property);
+                if !may_be_absent(&field.field_type, self.ctx) {
+                    required.push(json!(key));
+                }
+            }
+
+            let mut object = json!({
+                "type": "object",
+                "properties": properties,
+                "required": required,
+            });
+            if flatten || fallback {
+                object["additionalProperties"] = json!(true);
+            }
+            describe(
+                &mut object,
+                documentation(
+                    class_def.description.as_deref(),
+                    class_def.docstring.as_deref(),
+                ),
+            );
+            Ok(object)
+        }
+    }
+
+    /// Widens a schema to accept `null`. A plain `type` becomes a type
+    /// list. `enum` and `const` restrict the value whatever `type` says:
+    /// an `enum` also gains a `null` member, and a `const`, which has room
+    /// for one value only, becomes one side of an `anyOf`.
+    fn with_null(base: Value) -> Value {
+        if let Value::Object(mut object) = base {
+            if !object.contains_key("const")
+                && let Some(Value::String(kind)) = object.get("type")
+            {
+                let widened = json!([kind, "null"]);
+                object.insert("type".to_string(), widened);
+                if let Some(Value::Array(values)) = object.get_mut("enum") {
+                    values.push(Value::Null);
+                }
+                return Value::Object(object);
+            }
+            return json!({ "anyOf": [Value::Object(object), { "type": "null" }] });
+        }
+        json!({ "anyOf": [base, { "type": "null" }] })
+    }
+
+    /// A declaration's documentation as the output format shows it: its
+    /// `@description`, then its `///` docstring, each trimmed. `None` when both
+    /// are blank.
+    fn documentation(description: Option<&str>, docstring: Option<&str>) -> Option<String> {
+        let docs = [description, docstring]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .filter(|docs| !docs.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        (!docs.is_empty()).then_some(docs)
+    }
+
+    /// What an enum's schema says about it: the enum's own documentation, then
+    /// one `- <variant>: <documentation>` line per documented variant, the form
+    /// the output format lists them in. JSON Schema has no description per
+    /// `enum` value, so the variants' documentation goes here.
+    fn enum_documentation(
+        enum_def: &sys_types::EnumDefinition,
+        naming: JsonNaming,
+    ) -> Option<String> {
+        let variants = shown_variants(enum_def, naming)
+            .filter_map(|(key, variant)| {
+                let docs = variant.rendered_description()?;
+                Some(format!("- {key}: {docs}"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sections = [
+            documentation(
+                enum_def.description.as_deref(),
+                enum_def.docstring.as_deref(),
+            ),
+            (!variants.is_empty()).then_some(variants),
+        ];
+        let text = sections
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Sets `documentation` as the schema's `description`. A schema that
+    /// already has one (an enum that documents its variants) keeps it, after
+    /// `documentation`.
+    fn describe(schema: &mut Value, documentation: Option<String>) {
+        let (Some(documentation), Value::Object(object)) = (documentation, schema) else {
+            return;
+        };
+        let description = match object.get("description").and_then(Value::as_str) {
+            Some(existing) => format!("{documentation}\n\n{existing}"),
+            None => documentation,
+        };
+        object.insert("description".to_string(), Value::String(description));
+    }
+
+    fn json_pointer_escape(value: &str) -> String {
+        value.replace('~', "~0").replace('/', "~1")
+    }
+
+    /// Look up a class definition by declaration identity.
+    ///
+    /// Exact, with nothing to fall back to: the key's equality is its tag, so
+    /// this finds the declaration the type actually names or nothing at all.
+    /// The old fallback scanned for a unique matching `display_name`, which
+    /// could return a *different* declaration that merely shared a spelling —
+    /// unrepresentable once the table is keyed by identity.
+    fn find_class_definition<'a>(
+        ctx: &'a SysOpContext,
+        head: &::sys_types::DefKey,
+    ) -> Option<&'a sys_types::ClassDefinition> {
+        ctx.class_definitions.get(head)
+    }
+
+    /// The media kind of the class `head`, if it implements `baml.media.Media`.
+    fn class_media(ctx: &SysOpContext, head: &::sys_types::DefKey) -> Option<baml_type::MediaKind> {
+        find_class_definition(ctx, head)?.media
+    }
+
+    /// See [`find_class_definition`] — same contract, for enums.
+    fn find_enum_definition<'a>(
+        ctx: &'a SysOpContext,
+        head: &::sys_types::DefKey,
+    ) -> Option<&'a sys_types::EnumDefinition> {
+        ctx.enum_definitions.get(head)
+    }
+
+    /// See [`find_class_definition`] — same contract, for recursive aliases.
+    fn find_type_alias_definition<'a>(
+        ctx: &'a SysOpContext,
+        head: &::sys_types::DefKey,
+    ) -> Option<&'a SapTy> {
+        ctx.type_alias_definitions.get(head)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::sync::Arc;
+
+        use baml_type::TypeName;
+        use serde_json::json;
+        use sys_types::{
+            ClassDefinition, ClassFieldDefinition, DefKey, EnumDefinition, EnumVariantDefinition,
+            JsonNaming, SapTy as RuntimeTy, SysOpContext,
+        };
+
+        use super::json_schema;
+
+        fn type_name(name: &str) -> TypeName {
+            TypeName::from_dotted_path(name)
+        }
+
+        fn class_ty(name: &TypeName) -> RuntimeTy {
+            RuntimeTy::Class(key(name), Box::new([]))
+        }
+
+        /// A distinct static-image tag per test declaration name: the name's
+        /// hash as an image index, so the same name keys the same declaration.
+        fn tag_for(name: &TypeName) -> baml_type::typetag::TypeTag {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            name.render_dotted(false).hash(&mut hasher);
+            baml_type::typetag::TypeTag::of_static_index(
+                (hasher.finish() & ((1 << 40) - 1)) as usize,
+            )
+        }
+
+        /// A lane key for a compiled test declaration.
+        fn key(name: &TypeName) -> DefKey {
+            DefKey::new(
+                tag_for(name),
+                baml_type::DeclarationName::Declared(name.clone()),
+            )
+        }
+
+        fn alias_ty(name: &TypeName) -> RuntimeTy {
+            RuntimeTy::TypeAlias(key(name))
+        }
+
+        fn field(name: &str, field_type: RuntimeTy) -> ClassFieldDefinition {
+            ClassFieldDefinition {
+                name: name.to_string(),
+                field_type,
+                field_template: None,
+                description: None,
+                docstring: None,
+                alias: None,
+                skip: false,
+                json_rename: None,
+                json_flatten: false,
+                json_fallback: false,
+                stream_done: false,
+                must_exist: false,
+            }
+        }
+
+        fn class_definition(name: &TypeName, fields: Vec<ClassFieldDefinition>) -> ClassDefinition {
+            ClassDefinition {
+                name: name.display_name().to_string(),
+                description: None,
+                docstring: None,
+                alias: None,
+                body: sys_types::ClassDefinitionBody::Fields(fields),
+                stream_done: false,
+                media: None,
+            }
+        }
+
+        #[test]
+        fn self_referential_class_uses_defs_ref() {
+            let node = type_name("pkg.Node");
+            let mut classes = indexmap::IndexMap::new();
+            classes.insert(
+                key(&node),
+                class_definition(
+                    &node,
+                    vec![field("next", RuntimeTy::optional(class_ty(&node)))],
+                ),
+            );
+            let mut ctx = SysOpContext::empty();
+            ctx.class_definitions = Arc::new(classes);
+
+            let schema = json_schema(&class_ty(&node), &ctx, JsonNaming::Aliased)
+                .expect("schema should lower");
+            assert_eq!(schema["type"], "object");
+            assert_eq!(
+                schema["properties"]["next"]["anyOf"][0]["$ref"],
+                "#/$defs/pkg.Node"
+            );
+            assert_eq!(schema["$defs"]["pkg.Node"]["type"], "object");
+        }
+
+        #[test]
+        fn mutually_recursive_classes_share_defs() {
+            let a = type_name("pkg.A");
+            let b = type_name("pkg.B");
+            let mut classes = indexmap::IndexMap::new();
+            classes.insert(
+                key(&a),
+                class_definition(&a, vec![field("b", class_ty(&b))]),
+            );
+            classes.insert(
+                key(&b),
+                class_definition(&b, vec![field("a", RuntimeTy::optional(class_ty(&a)))]),
+            );
+            let mut ctx = SysOpContext::empty();
+            ctx.class_definitions = Arc::new(classes);
+
+            let schema =
+                json_schema(&class_ty(&a), &ctx, JsonNaming::Aliased).expect("schema should lower");
+            assert_eq!(schema["properties"]["b"]["$ref"], "#/$defs/pkg.B");
+            assert_eq!(
+                schema["$defs"]["pkg.B"]["properties"]["a"]["anyOf"][0]["$ref"],
+                "#/$defs/pkg.A"
+            );
+            assert_eq!(schema["$defs"]["pkg.A"]["type"], "object");
+        }
+
+        #[test]
+        fn nullable_union_widens_primitive_type() {
+            let schema = json_schema(
+                &RuntimeTy::optional(RuntimeTy::string()),
+                &SysOpContext::empty(),
+                JsonNaming::Aliased,
+            )
+            .expect("schema should lower");
+            assert_eq!(schema, json!({ "type": ["string", "null"] }));
+        }
+
+        #[test]
+        fn tuple_is_a_fixed_length_array() {
+            let schema = json_schema(
+                &RuntimeTy::Tuple(Box::new([RuntimeTy::int(), RuntimeTy::string()])),
+                &SysOpContext::empty(),
+                JsonNaming::Aliased,
+            )
+            .expect("schema should lower");
+            assert_eq!(
+                schema,
+                json!({
+                    "type": "array",
+                    "prefixItems": [
+                        {
+                            "type": "integer",
+                            "minimum": baml_type::int::MIN,
+                            "maximum": baml_type::int::MAX,
+                        },
+                        { "type": "string" },
+                    ],
+                    "items": false,
+                    "minItems": 2,
+                    "maxItems": 2,
+                })
+            );
+        }
+
+        #[test]
+        fn tuple_elements_reference_classes_and_nest() {
+            let point = type_name("pkg.Point");
+            let mut classes = indexmap::IndexMap::new();
+            classes.insert(
+                key(&point),
+                class_definition(&point, vec![field("x", RuntimeTy::int())]),
+            );
+            let mut ctx = SysOpContext::empty();
+            ctx.class_definitions = Arc::new(classes);
+
+            let target = RuntimeTy::list(RuntimeTy::Tuple(Box::new([
+                class_ty(&point),
+                RuntimeTy::optional(RuntimeTy::Tuple(Box::new([RuntimeTy::bool()]))),
+            ])));
+            let schema =
+                json_schema(&target, &ctx, JsonNaming::Aliased).expect("schema should lower");
+            let tuple = &schema["items"];
+            assert_eq!(tuple["minItems"], 2);
+            assert_eq!(tuple["maxItems"], 2);
+            assert_eq!(tuple["items"], false);
+            assert_eq!(tuple["prefixItems"][0]["$ref"], "#/$defs/pkg.Point");
+            assert_eq!(
+                tuple["prefixItems"][1],
+                json!({
+                    "type": ["array", "null"],
+                    "prefixItems": [{ "type": "boolean" }],
+                    "items": false,
+                    "minItems": 1,
+                    "maxItems": 1,
+                })
+            );
+            assert_eq!(schema["$defs"]["pkg.Point"]["type"], "object");
+        }
+
+        #[test]
+        fn class_refs_escape_json_pointer_tokens() {
+            let holder = type_name("pkg.Holder");
+            let escaped = type_name("pkg.A/B~C");
+            let mut classes = indexmap::IndexMap::new();
+            classes.insert(
+                key(&holder),
+                class_definition(&holder, vec![field("value", class_ty(&escaped))]),
+            );
+            classes.insert(
+                key(&escaped),
+                class_definition(&escaped, vec![field("value", RuntimeTy::int())]),
+            );
+            let mut ctx = SysOpContext::empty();
+            ctx.class_definitions = Arc::new(classes);
+
+            let schema = json_schema(&class_ty(&holder), &ctx, JsonNaming::Aliased)
+                .expect("schema should lower");
+            assert_eq!(schema["properties"]["value"]["$ref"], "#/$defs/pkg.A~1B~0C");
+            assert_eq!(schema["$defs"]["pkg.A/B~C"]["type"], "object");
+        }
+
+        #[test]
+        fn enum_variant_aliases_become_schema_values() {
+            let status = type_name("pkg.Status");
+            let mut enums = indexmap::IndexMap::new();
+            enums.insert(
+                key(&status),
+                EnumDefinition {
+                    name: "Status".to_string(),
+                    description: None,
+                    docstring: None,
+                    alias: None,
+                    declared_variants: vec![
+                        EnumVariantDefinition {
+                            name: "Ready".to_string(),
+                            description: None,
+                            docstring: None,
+                            alias: Some("ready-now".to_string()),
+                            skip: false,
+                            json_rename: None,
+                        },
+                        EnumVariantDefinition {
+                            name: "Done".to_string(),
+                            description: None,
+                            docstring: None,
+                            alias: None,
+                            skip: false,
+                            json_rename: None,
+                        },
+                    ],
+                },
+            );
+            let mut ctx = SysOpContext::empty();
+            ctx.enum_definitions = Arc::new(enums);
+
+            let schema = json_schema(&RuntimeTy::Enum(key(&status)), &ctx, JsonNaming::Aliased)
+                .expect("schema should lower");
+            assert_eq!(
+                schema,
+                json!({ "type": "string", "enum": ["ready-now", "Done"] })
+            );
+        }
+
+        fn documented(mut field: ClassFieldDefinition, description: &str) -> ClassFieldDefinition {
+            field.description = Some(description.to_string());
+            field
+        }
+
+        fn variant(name: &str, description: Option<&str>) -> EnumVariantDefinition {
+            EnumVariantDefinition {
+                name: name.to_string(),
+                description: description.map(str::to_string),
+                docstring: None,
+                alias: None,
+                skip: false,
+                json_rename: None,
+            }
+        }
+
+        /// `GymType`, documented at the enum and on two of its three variants.
+        fn gym_type_enum() -> EnumDefinition {
+            EnumDefinition {
+                name: "GymType".to_string(),
+                description: Some("The kind of place the user trains in.".to_string()),
+                docstring: None,
+                alias: None,
+                declared_variants: vec![
+                    variant("COMMERCIAL", Some("Commercial gym")),
+                    EnumVariantDefinition {
+                        docstring: Some("A gym at home.".to_string()),
+                        alias: Some("garage".to_string()),
+                        ..variant("GARAGE", Some("Garage gym"))
+                    },
+                    variant("CUSTOM", None),
+                ],
+            }
+        }
+
+        #[test]
+        fn class_and_field_descriptions_reach_the_schema() {
+            let gym = type_name("pkg.Gym");
+            let owner = type_name("pkg.Owner");
+            let mut classes = indexmap::IndexMap::new();
+            classes.insert(
+                key(&gym),
+                ClassDefinition {
+                    description: Some("A gym to save for the user.".to_string()),
+                    docstring: Some("Saved per user.".to_string()),
+                    ..class_definition(
+                        &gym,
+                        vec![
+                            ClassFieldDefinition {
+                                docstring: Some("Shown on the card.".to_string()),
+                                ..documented(field("name", RuntimeTy::string()), "Short gym name.")
+                            },
+                            documented(field("owner", class_ty(&owner)), "Who owns it."),
+                            field("capacity", RuntimeTy::int()),
+                        ],
+                    )
+                },
+            );
+            classes.insert(
+                key(&owner),
+                ClassDefinition {
+                    description: Some("A HYBRD user.".to_string()),
+                    ..class_definition(&owner, vec![field("id", RuntimeTy::string())])
+                },
+            );
+            let mut ctx = SysOpContext::empty();
+            ctx.class_definitions = Arc::new(classes);
+
+            let schema = json_schema(&class_ty(&gym), &ctx, JsonNaming::Aliased)
+                .expect("schema should lower");
+            assert_eq!(
+                schema["description"],
+                "A gym to save for the user.\nSaved per user."
+            );
+            assert_eq!(
+                schema["properties"]["name"],
+                json!({ "type": "string", "description": "Short gym name.\nShown on the card." })
+            );
+            assert_eq!(
+                schema["properties"]["owner"],
+                json!({ "$ref": "#/$defs/pkg.Owner", "description": "Who owns it." })
+            );
+            assert_eq!(
+                schema["properties"]["capacity"],
+                json!({
+                    "type": "integer",
+                    "minimum": baml_type::int::MIN,
+                    "maximum": baml_type::int::MAX,
+                })
+            );
+            assert_eq!(schema["$defs"]["pkg.Owner"]["description"], "A HYBRD user.");
+        }
+
+        #[test]
+        fn blank_descriptions_add_nothing() {
+            let gym = type_name("pkg.Gym");
+            let mut classes = indexmap::IndexMap::new();
+            classes.insert(
+                key(&gym),
+                ClassDefinition {
+                    description: Some("  ".to_string()),
+                    ..class_definition(
+                        &gym,
+                        vec![documented(field("name", RuntimeTy::string()), "\n")],
+                    )
+                },
+            );
+            let mut ctx = SysOpContext::empty();
+            ctx.class_definitions = Arc::new(classes);
+
+            let schema = json_schema(&class_ty(&gym), &ctx, JsonNaming::Aliased)
+                .expect("schema should lower");
+            assert_eq!(
+                schema,
+                json!({
+                    "type": "object",
+                    "properties": { "name": { "type": "string" } },
+                    "required": ["name"],
+                })
+            );
+        }
+
+        #[test]
+        fn enum_descriptions_document_the_variants() {
+            let gym_type = type_name("pkg.GymType");
+            let mut enums = indexmap::IndexMap::new();
+            enums.insert(key(&gym_type), gym_type_enum());
+            let mut ctx = SysOpContext::empty();
+            ctx.enum_definitions = Arc::new(enums);
+
+            let schema = json_schema(&RuntimeTy::Enum(key(&gym_type)), &ctx, JsonNaming::Aliased)
+                .expect("schema should lower");
+            assert_eq!(
+                schema,
+                json!({
+                    "type": "string",
+                    "enum": ["COMMERCIAL", "garage", "CUSTOM"],
+                    "description": "The kind of place the user trains in.\n\n- COMMERCIAL: Commercial gym\n- garage: Garage gym A gym at home.",
+                })
+            );
+        }
+
+        #[test]
+        fn a_field_description_precedes_its_enum_documentation() {
+            let gym = type_name("pkg.Gym");
+            let gym_type = type_name("pkg.GymType");
+            let mut classes = indexmap::IndexMap::new();
+            classes.insert(
+                key(&gym),
+                class_definition(
+                    &gym,
+                    vec![documented(
+                        field(
+                            "gym_type",
+                            RuntimeTy::optional(RuntimeTy::Enum(key(&gym_type))),
+                        ),
+                        "Where the user trains.",
+                    )],
+                ),
+            );
+            let mut enums = indexmap::IndexMap::new();
+            enums.insert(
+                key(&gym_type),
+                EnumDefinition {
+                    description: None,
+                    ..gym_type_enum()
+                },
+            );
+            let mut ctx = SysOpContext::empty();
+            ctx.class_definitions = Arc::new(classes);
+            ctx.enum_definitions = Arc::new(enums);
+
+            let schema = json_schema(&class_ty(&gym), &ctx, JsonNaming::Aliased)
+                .expect("schema should lower");
+            assert_eq!(
+                schema["properties"]["gym_type"],
+                json!({
+                    "type": ["string", "null"],
+                    "enum": ["COMMERCIAL", "garage", "CUSTOM", null],
+                    "description": "Where the user trains.\n\n- COMMERCIAL: Commercial gym\n- garage: Garage gym A gym at home.",
+                })
+            );
+        }
+
+        #[test]
+        fn nullable_enum_and_literal_accept_null() {
+            let gym_type = type_name("pkg.GymType");
+            let mut enums = indexmap::IndexMap::new();
+            enums.insert(key(&gym_type), gym_type_enum());
+            let mut ctx = SysOpContext::empty();
+            ctx.enum_definitions = Arc::new(enums);
+
+            let nullable_enum = json_schema(
+                &RuntimeTy::optional(RuntimeTy::Enum(key(&gym_type))),
+                &ctx,
+                JsonNaming::Aliased,
+            )
+            .expect("schema should lower");
+            assert_eq!(nullable_enum["type"], json!(["string", "null"]));
+            assert_eq!(
+                nullable_enum["enum"],
+                json!(["COMMERCIAL", "garage", "CUSTOM", null])
+            );
+
+            let literal = RuntimeTy::Literal(
+                baml_type::Literal::String("auto".to_string()),
+                baml_type::Freshness::Regular,
+            );
+            let nullable_literal =
+                json_schema(&RuntimeTy::optional(literal), &ctx, JsonNaming::Aliased)
+                    .expect("schema should lower");
+            assert_eq!(
+                nullable_literal,
+                json!({ "anyOf": [{ "type": "string", "const": "auto" }, { "type": "null" }] })
+            );
+        }
+
+        #[test]
+        fn recursive_json_alias_uses_a_self_ref() {
+            let json_name = type_name(baml_base::qualified_name::BAML_JSON_JSON);
+            let json_alias = alias_ty(&json_name);
+            let target = RuntimeTy::union([
+                RuntimeTy::null(),
+                RuntimeTy::bool(),
+                RuntimeTy::int(),
+                RuntimeTy::float(),
+                RuntimeTy::string(),
+                RuntimeTy::list(json_alias.clone()),
+                RuntimeTy::map(RuntimeTy::string(), json_alias.clone()),
+            ]);
+            let mut aliases = indexmap::IndexMap::new();
+            aliases.insert(key(&json_name), target);
+            let mut ctx = SysOpContext::empty();
+            ctx.type_alias_definitions = Arc::new(aliases);
+
+            let schema =
+                json_schema(&json_alias, &ctx, JsonNaming::Aliased).expect("schema should lower");
+            assert_eq!(schema["$ref"], "#/$defs/baml.json.json");
+            let definition = &schema["$defs"]["baml.json.json"];
+            assert_eq!(
+                definition["anyOf"][4]["items"]["$ref"],
+                "#/$defs/baml.json.json"
+            );
+            assert_eq!(
+                definition["anyOf"][5]["additionalProperties"]["$ref"],
+                "#/$defs/baml.json.json"
+            );
+        }
+    }
+}
+
+/// The `ai` package root has no free IO functions — its IO surface is the
+/// `ai.Context` class methods (`IoClassAiContext`) — but the generated package
+/// trait still requires the (method-only) namespace trait.
+impl<T> io::IoNamespaceAi for T {}
+
+// The `ai.internal` prompt-rendering sys-ops are pure (no platform IO), so
+// both `DefaultIoOps` and `NativeSysOps` delegate their `IoNamespaceAiInternal`
+// prompt methods to these shared implementations.
+
+/// BEP-049 section 10 (M5b): the `ctx.output_format()` schema string.
+pub fn render_output_format_op(
+    return_type: &::sys_types::SapTy,
+    ctx: &SysOpContext,
+) -> SysOpOutput<String> {
+    SysOpOutput::ok(crate::output_format::render_output_format(return_type, ctx))
+}
+
+/// `ai.internal.reaches_media`: whether a value of `t` can hold media anywhere.
+pub fn reaches_media_op(t: &::sys_types::SapTy, ctx: &SysOpContext) -> SysOpOutput<bool> {
+    match schema::reaches_media(t, ctx) {
+        Ok(reaches) => SysOpOutput::ok(reaches),
+        Err(message) => SysOpOutput::err(VmBamlError::Unsupported { message }),
+    }
+}
+
+/// BEP-049 section 10 (M5b.2): build the opaque schema handle `Context._output_format`
+/// carries; `output_format(...)` renders it with caller options.
+pub fn build_output_format_op(
+    return_type: &::sys_types::SapTy,
+    ctx: &SysOpContext,
+) -> SysOpOutput<io::owned::ai::OutputFormat> {
+    let content = crate::output_format::build_output_format_content(return_type, ctx);
+    SysOpOutput::ok(std::sync::Arc::new(content))
+}
+
+/// Look up an LLM function's declared return type by name.
+pub fn get_return_type_op(
+    function_name: &str,
+    ctx: &SysOpContext,
+) -> SysOpOutput<::sys_types::SapTy> {
+    let outcome = lookup_llm_function(function_name, &ctx.llm_functions);
+    let sys_types::ResolveOutcome::Found(_, info) = outcome else {
+        return SysOpOutput::err(llm_function_lookup_error(function_name, &outcome));
     };
-    let mut messages: Vec<std::sync::Arc<PromptAst>> = Vec::new();
-    let mut current_role: Option<String> = None;
-    let mut content = String::new();
-    for (i, value) in values.iter().enumerate() {
-        if let Some(p) = parts.get(i) {
-            content.push_str(p);
-        }
-        if let Some(role) = prompt_role_name(value) {
-            if let Some(prev) = current_role.take() {
-                messages.push(mk_msg(prev, std::mem::take(&mut content)));
-            }
-            current_role = Some(role);
-        } else {
-            content.push_str(&prompt_value_text(value));
-        }
-    }
-    if let Some(p) = parts.get(values.len()) {
-        content.push_str(p);
-    }
-    match current_role {
-        Some(role) => {
-            messages.push(mk_msg(role, content));
-            if messages.len() == 1 {
-                std::sync::Arc::try_unwrap(messages.pop().unwrap())
-                    .unwrap_or_else(|arc| (*arc).clone())
-            } else {
-                PromptAst::Vec(messages)
-            }
-        }
-        None => PromptAst::Simple(std::sync::Arc::new(PromptAstSimple::String(content))),
-    }
-}
-
-/// Wrap a `bex_vm_types::PromptAst` (Arc) into the generated `owned::llm::PromptAst`.
-fn wrap_prompt_ast(ast: bex_vm_types::PromptAst) -> io::owned::llm::PromptAst {
-    io::owned::llm::PromptAst {
-        _data: ast as std::sync::Arc<dyn std::any::Any + Send + Sync>,
-    }
-}
-
-/// Unwrap the `_data` field of a generated `owned::llm::PromptAst` back to `bex_vm_types::PromptAst`.
-#[allow(clippy::used_underscore_binding)]
-fn unwrap_prompt_ast(owned: &io::owned::llm::PromptAst) -> bex_vm_types::PromptAst {
-    owned
-        ._data
-        .clone()
-        .downcast::<baml_builtins2::PromptAst>()
-        .expect("PromptAst._data downcast failed: expected Arc<baml_builtins2::PromptAst>. This indicates a bug in wrap_prompt_ast or a type mismatch.")
-}
-
-/// Wrap an `OutputFormatContent` into the generated `owned::llm::OutputFormat` handle.
-fn wrap_output_format(
-    content: std::sync::Arc<sys_llm::OutputFormatContent>,
-) -> io::owned::llm::OutputFormat {
-    io::owned::llm::OutputFormat {
-        _data: content as std::sync::Arc<dyn std::any::Any + Send + Sync>,
-    }
-}
-
-/// Unwrap a generated `owned::llm::OutputFormat` handle back to its `OutputFormatContent`.
-#[allow(clippy::used_underscore_binding)]
-fn unwrap_output_format(
-    owned: &io::owned::llm::OutputFormat,
-) -> std::sync::Arc<sys_llm::OutputFormatContent> {
-    owned
-        ._data
-        .clone()
-        .downcast::<sys_llm::OutputFormatContent>()
-        .expect("OutputFormat._data downcast failed: expected Arc<OutputFormatContent>. This indicates a bug in wrap_output_format or a type mismatch.")
-}
-
-/// Convert the generated IO `PrimitiveClient` to the `sys_llm::baml_std::PrimitiveClient`.
-///
-/// With typed owned fields, both structs have the same field types so this is
-/// a direct field-by-field clone.
-fn convert_io_primitive_client(
-    io::owned::llm::PrimitiveClient {
-        name,
-        provider,
-        options,
-    }: &io::owned::llm::PrimitiveClient,
-) -> Result<sys_llm::baml_std::PrimitiveClient, sys_llm::baml_std::ClientError> {
-    sys_llm::baml_std::PrimitiveClient::new(
-        name.clone(),
-        provider.clone(),
-        sys_llm::baml_std::PrimitiveClientOptions {
-            model: options.model.clone(),
-            supports_streaming: options.supports_streaming,
-            allowed_role_metadata: options.allowed_role_metadata.clone(),
-            finish_reason_allow_list: options.finish_reason_allow_list.clone(),
-            finish_reason_deny_list: options.finish_reason_deny_list.clone(),
-            base_url: options.base_url.clone(),
-            default_role: options.default_role.clone(),
-            allowed_roles: options.allowed_roles.clone(),
-            remap_roles: options.remap_roles.clone(),
-            api_key: options.api_key.clone(),
-            provider_options: options.provider_options.clone(),
-            media_url_handler: options.media_url_handler.clone(),
-            headers: options.headers.clone(),
-            query_params: options.query_params.clone(),
-            request_body: options.request_body.clone(),
-        },
-    )
+    SysOpOutput::ok(info.return_type.clone())
 }
 
 // ============================================================================
 // IoSysOpsBuilder — Compose an io::SysOps table by overriding namespaces
 // ============================================================================
 
-/// Default provider for the IO pipeline — non-LLM ops return `Unsupported`,
-/// LLM ops use the blanket `impl<T> IoClassLlmPrimitiveClient/IoNamespaceLlm for T`.
+/// Default provider for the IO pipeline. Prompt AST, output-format, and SAP
+/// operations use the implementations above; unsupported platform operations
+/// retain the generated defaults.
 struct DefaultIoOps;
 
-impl io::IoClassFsFile for DefaultIoOps {
-    fn text(
+impl io::IoClassReflectPackage for DefaultIoOps {
+    fn _compile(
         &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _f: io::owned::fs::File,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _files: indexmap::IndexMap<String, String>,
+        _packages: indexmap::IndexMap<String, io::owned::reflect::Package>,
         _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn bytes(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _f: io::owned::fs::File,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn read(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _f: io::owned::fs::File,
-        _n: i64,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn read_bytes(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _f: io::owned::fs::File,
-        _n: i64,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn close(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _f: io::owned::fs::File,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn seek_from(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _f: io::owned::fs::File,
-        _whence: BexExternalValue,
-        _offset: i64,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _f: io::owned::fs::File,
-        _data: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn write_bytes(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _f: io::owned::fs::File,
-        _data: Vec<u8>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
+    ) -> SysOpOutput<io::owned::reflect::CompileArtifact> {
+        // BexEngine intercepts this operation and delegates to its injected
+        // RuntimeCompiler before the provider table is consulted.
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "runtime-compiler".to_string(),
+            message: "runtime compiler is not installed".to_string(),
         })
     }
 }
 
+impl io::IoNamespaceReflect for DefaultIoOps {}
+
 impl io::IoNamespaceFs for DefaultIoOps {
+    fn metadata(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _path: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<io::owned::fs::Metadata> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "fs".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn rename(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _source: String,
+        _destination: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "fs".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn canonicalize(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _path: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "fs".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn write_atomic(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _path: String,
+        _content: Vec<u8>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "fs".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn make_temp_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _prefix: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "fs".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn lock(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _path: String,
+        _timeout_ms: i64,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<io::owned::fs::Lock> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "fs".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
     fn open(
         &self,
         _h: &Arc<BexHeap>,
@@ -1058,7 +1573,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _mode: BexExternalValue,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::fs::File> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1070,7 +1586,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<bool> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1082,7 +1599,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1094,7 +1612,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1106,7 +1625,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1118,7 +1638,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<i64> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1130,20 +1651,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-
-    fn write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _path: String,
-        _content: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1156,7 +1665,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _content: Vec<u8>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<i64> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1168,7 +1678,8 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<Vec<io::owned::fs::DirEntry>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1181,35 +1692,42 @@ impl io::IoNamespaceFs for DefaultIoOps {
         _options: io::owned::fs::MkdirOptions,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
+        })
+    }
+
+    fn chmod(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _path: String,
+        _mode: i64,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
+            message: "File permissions are not supported on this platform".to_string(),
+        })
+    }
+
+    fn symlink(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _target: String,
+        _path: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
+            message: "Symbolic links are not supported on this platform".to_string(),
         })
     }
 }
 
 impl io::IoClassHttpResponse for DefaultIoOps {
-    fn text(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _r: io::owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn bytes(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _r: io::owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
     fn new(
         &self,
         _h: &Arc<BexHeap>,
@@ -1219,7 +1737,8 @@ impl io::IoClassHttpResponse for DefaultIoOps {
         _body: Vec<u8>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::http::Response> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "http".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1231,30 +1750,8 @@ impl io::IoClassHttpResponse for DefaultIoOps {
         _headers: indexmap::IndexMap<String, String>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::http::Response> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _r: io::owned::http::Response,
-        _data: Vec<u8>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn end(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _r: io::owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "http".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1271,7 +1768,8 @@ impl io::IoClassHttpTlsConfig for DefaultIoOps {
         _handshake_timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::http::TlsConfig> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "http".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1285,7 +1783,8 @@ impl io::IoClassHttpServer for DefaultIoOps {
         _addr: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::http::Server> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "http".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1294,9 +1793,12 @@ impl io::IoClassHttpServer for DefaultIoOps {
         &self,
         _h: &Arc<BexHeap>,
         _c: CallId,
-        _server: io::owned::http::Server,
+        _state: io::owned::http::ServerState,
         _handler: bex_external_types::Handle,
-        _tls_config: Option<io::owned::http::TlsConfig>,
+        _websocket: bex_external_types::Handle,
+        _tls_keys: Option<io::owned::http::TlsKeys>,
+        _allow_tls1_2: bool,
+        _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
         _allow_http1: bool,
         _allow_http2: bool,
         _max_body_size: i64,
@@ -1304,32 +1806,8 @@ impl io::IoClassHttpServer for DefaultIoOps {
         _header_read_timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-}
-
-impl io::IoClassHttpSseStream for DefaultIoOps {
-    fn next(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: io::owned::http::SseStream,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn close(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: io::owned::http::SseStream,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "http".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1342,9 +1820,11 @@ impl io::IoNamespaceHttp for DefaultIoOps {
         _c: CallId,
         _url: String,
         _timeout_nanos: Arc<num_bigint::BigInt>,
+        _connect_timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::http::Response> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "http".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1354,20 +1834,42 @@ impl io::IoNamespaceHttp for DefaultIoOps {
         _c: CallId,
         _req: io::owned::http::Request,
         _timeout_nanos: Arc<num_bigint::BigInt>,
+        _connect_timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::http::Response> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "http".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
-    fn fetch_sse(
+    fn _send_sse(
         &self,
         _h: &Arc<BexHeap>,
         _c: CallId,
         _req: io::owned::http::Request,
+        _timeout_nanos: Arc<num_bigint::BigInt>,
+        _connect_timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::http::SseStream> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "http".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+}
+
+impl io::IoNamespaceWs for DefaultIoOps {
+    fn _connect(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _url: String,
+        _headers: indexmap::IndexMap<String, String>,
+        _timeout_nanos: Arc<num_bigint::BigInt>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<io::owned::ws::WebSocket> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "websocket".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1382,43 +1884,8 @@ impl io::IoClassNetTcpStream for DefaultIoOps {
         _timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::net::TcpStream> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _read(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: io::owned::net::TcpStream,
-        _timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _write(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: io::owned::net::TcpStream,
-        _data: Vec<u8>,
-        _timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn close(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: io::owned::net::TcpStream,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "network".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1432,29 +1899,8 @@ impl io::IoClassNetTcpListener for DefaultIoOps {
         _addr: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::net::TcpListener> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn accept(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _l: io::owned::net::TcpListener,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::net::TcpStream> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn close(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _l: io::owned::net::TcpListener,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "network".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1468,44 +1914,8 @@ impl io::IoClassNetUdpSocket for DefaultIoOps {
         _addr: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::net::UdpSocket> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _send_to(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: io::owned::net::UdpSocket,
-        _data: Vec<u8>,
-        _addr: String,
-        _timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn _recv_from(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: io::owned::net::UdpSocket,
-        _timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::net::Datagram> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn close(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: io::owned::net::UdpSocket,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "network".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1521,7 +1931,8 @@ impl io::IoNamespaceEnv for DefaultIoOps {
         _key: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<Option<String>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "environment".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1535,7 +1946,8 @@ impl io::IoNamespaceIo for DefaultIoOps {
         _prompt: Option<String>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "stdio".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1546,18 +1958,8 @@ impl io::IoNamespaceIo for DefaultIoOps {
         _s: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn println(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "stdio".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1568,87 +1970,152 @@ impl io::IoNamespaceIo for DefaultIoOps {
         _s: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-    fn eprintln(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "stdio".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
 }
 
 impl io::IoNamespaceSys for DefaultIoOps {
-    fn exec(
+    fn host_info(
+        &self,
+        _: &Arc<BexHeap>,
+        _: CallId,
+        _: &SysOpContext,
+    ) -> SysOpOutput<io::owned::sys::HostInfo> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "host information".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+
+    fn current_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "sys".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn current_exe(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "sys".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn home_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "sys".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn platform(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "sys".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn host_target(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "sys".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn collect_garbage(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        // The engine handles this intrinsic before consulting the platform IO
+        // table. Returning success is the safe fallback for other runtimes.
+        SysOpOutput::ok(())
+    }
+
+    fn _run(
         &self,
         _h: &Arc<BexHeap>,
         _c: CallId,
         _program: String,
-        _args: Option<Vec<String>>,
-        _options: Option<io::owned::sys::ProcessOptions>,
+        _args: Vec<String>,
+        _options: io::owned::sys::ProcessOptions,
         _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::sys::ShellOutput> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+    ) -> SysOpOutput<io::owned::sys::ProcessOutput> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "process".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
 
-    fn shell(
+    fn _subprocess(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _program: String,
+        _args: Vec<String>,
+        _options: io::owned::sys::ProcessOptions,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<io::owned::sys::Subprocess> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "process".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+
+    fn _shell(
         &self,
         _h: &Arc<BexHeap>,
         _c: CallId,
         _command: String,
-        _options: Option<io::owned::sys::ProcessOptions>,
+        _options: io::owned::sys::ProcessOptions,
         _ctx: &SysOpContext,
-    ) -> SysOpOutput<io::owned::sys::ShellOutput> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+    ) -> SysOpOutput<io::owned::sys::ProcessOutput> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "process".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
 
-    fn sleep(
+    fn _sleep(
         &self,
         _h: &Arc<BexHeap>,
         _c: CallId,
-        _delay: BexExternalValue,
+        _delay_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmBamlError::Unsupported {
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-}
-
-impl io::IoClassGlobGlob for DefaultIoOps {
-    fn scan(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _glob: io::owned::glob::Glob,
-        _root: BexExternalValue,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<String>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "timer".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
 
-    fn matches(
-        &self,
-        _h: &Arc<BexHeap>,
-        _c: CallId,
-        _glob: io::owned::glob::Glob,
-        _path: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<bool> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+    fn pid(&self, _h: &Arc<BexHeap>, _c: CallId, _ctx: &SysOpContext) -> SysOpOutput<i64> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "process-id".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1662,24 +2129,26 @@ impl io::IoNamespaceGlob for DefaultIoOps {
         _pattern: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::glob::Glob> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "filesystem".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
 }
 
 impl io::IoNamespaceHost for DefaultIoOps {
-    fn call_host_value(
+    fn _call_host_value(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
         _handle: BexExternalValue,
         _args: Vec<BexExternalValue>,
-        _type_arg_0: baml_type::RuntimeTy,
-        _type_arg_1: baml_type::RuntimeTy,
+        _type_arg_0: ::sys_types::SapTy,
+        _type_arg_1: ::sys_types::SapTy,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<BexExternalValue> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "host-callable".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1692,7 +2161,8 @@ impl io::IoClassTimeInstant for DefaultIoOps {
         _c: CallId,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::time::Instant> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "clock".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1705,7 +2175,8 @@ impl io::IoNamespaceTime for DefaultIoOps {
         _c: CallId,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "timezone-database".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1718,7 +2189,8 @@ impl io::IoNamespaceTime for DefaultIoOps {
         _at_ns: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<Option<i64>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "timezone-database".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1732,7 +2204,138 @@ impl io::IoNamespaceTime for DefaultIoOps {
         _disambiguation: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<Option<Arc<num_bigint::BigInt>>> {
-        SysOpOutput::err(VmBamlError::Unsupported {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "timezone-database".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+}
+
+impl io::IoClassRandomSystemRandom for DefaultIoOps {
+    fn _random(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _bytes: i64,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Vec<u8>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "randomness".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+    fn _random_int(&self, _h: &Arc<BexHeap>, _c: CallId, _ctx: &SysOpContext) -> SysOpOutput<i64> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "randomness".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+}
+
+impl io::IoNamespaceRandom for DefaultIoOps {}
+
+impl io::IoNamespaceAiInternal for DefaultIoOps {
+    fn render_output_format(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        return_type: ::sys_types::SapTy,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        render_output_format_op(&return_type, ctx)
+    }
+    fn build_output_format(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        return_type: ::sys_types::SapTy,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<io::owned::ai::OutputFormat> {
+        build_output_format_op(&return_type, ctx)
+    }
+    fn reaches_media(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        t: ::sys_types::SapTy,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<bool> {
+        reaches_media_op(&t, ctx)
+    }
+    fn get_return_type(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        function_name: String,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<::sys_types::SapTy> {
+        get_return_type_op(&function_name, ctx)
+    }
+    fn _gcp_access_token(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _credentials_json: Option<String>,
+        _scope: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "gcp-credentials".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+    fn _gcp_project_id(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _credentials_json: Option<String>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "gcp-credentials".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+    fn _gcp_quota_project_id(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _credentials_json: Option<String>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "gcp-credentials".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+    fn _aws_sign_request(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _request: BexExternalValue,
+        _service: String,
+        _region: Option<String>,
+        _profile: Option<String>,
+        _access_key_id: Option<String>,
+        _secret_access_key: Option<String>,
+        _session_token: Option<String>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<BexExternalValue> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "aws-credentials".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+    fn _aws_resolve_region(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _region: Option<String>,
+        _profile: Option<String>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "aws-credentials".to_string(),
             message: "Operation not supported on this platform".to_string(),
         })
     }
@@ -1742,8 +2345,9 @@ impl io::IoPackageBaml for DefaultIoOps {}
 
 /// Builder for composing an [`io::SysOps`] table by overriding namespaces.
 ///
-/// Starts with all operations returning `Unsupported` (except LLM, which uses
-/// the blanket implementation), and allows selectively overriding namespaces:
+/// Starts with every operation panicking with `baml.panics.HostUnavailable`
+/// (except LLM, which uses the blanket implementation), and allows selectively
+/// overriding namespaces:
 ///
 /// ```ignore
 /// let ops = IoSysOpsBuilder::new()
@@ -1756,12 +2360,32 @@ pub struct IoSysOpsBuilder {
 }
 
 impl IoSysOpsBuilder {
-    /// Create a new builder with all operations defaulting to `Unsupported`,
-    /// except LLM ops which use the real blanket implementation.
+    /// Create a new builder with all operations defaulting to a
+    /// `baml.panics.HostUnavailable` panic, except LLM ops which use the real
+    /// blanket implementation.
+    ///
+    /// Every operation not overridden afterwards panics — including ones a
+    /// host may never think about (`baml.time.Instant.now`, `random`, the
+    /// per-class `fs::File`/`http::Response` readers). A host that wants a
+    /// working platform with a few operations *intercepted* wants
+    /// [`IoSysOpsBuilder::from_ops`] instead.
     pub fn new() -> Self {
         Self {
             inner: io::SysOps::from_impl(DefaultIoOps),
         }
+    }
+
+    /// Start from an existing table — typically `SysOps::native()` — and
+    /// override individual namespaces on top of it.
+    ///
+    /// This is the right base for an *interposing* host (the playground
+    /// intercepts HTTP, env and IO to route them through its UI, and wants
+    /// the platform's real behavior for everything else): the set of
+    /// operations it must not break is open-ended and grows with the
+    /// standard library, so it cannot be enumerated at the call site.
+    #[must_use]
+    pub fn from_ops(ops: io::SysOps) -> Self {
+        Self { inner: ops }
     }
 
     /// Consume the builder and return the composed [`io::SysOps`] table.
@@ -1784,12 +2408,6 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `env` namespace with a default-constructible type.
-    #[must_use]
-    pub fn with_env<T: io::IoNamespaceEnv + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_env_instance(Arc::new(T::default()))
-    }
-
     /// Override the `io` namespace with a pre-built instance.
     #[must_use]
     pub fn with_io_instance(
@@ -1808,39 +2426,58 @@ impl IoSysOpsBuilder {
                 t.__glue_baml_io_print(heap, permit, args, ctx, call_id)
             })
         };
-        self.inner.baml_io_println = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_io_println(heap, permit, args, ctx, call_id)
-            })
-        };
         self.inner.baml_io_eprint = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_io_eprint(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_io_eprintln = {
             let t = instance;
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_io_eprintln(heap, permit, args, ctx, call_id)
+                t.__glue_baml_io_eprint(heap, permit, args, ctx, call_id)
             })
         };
         self
     }
 
-    /// Override the `io` namespace with a default-constructible type.
-    #[must_use]
-    pub fn with_io<T: io::IoNamespaceIo + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_io_instance(Arc::new(T::default()))
-    }
-
-    /// Override the `fs` namespace (including `fs.File` methods) with a pre-built instance.
+    /// Override the `fs` namespace with a pre-built instance. A `fs.File`'s
+    /// methods are its own: whichever instance opened it serves them.
     #[must_use]
     pub fn with_fs_instance(
         mut self,
         instance: Arc<dyn io::IoNamespaceFs + Send + Sync + 'static>,
     ) -> Self {
+        self.inner.baml_fs_metadata = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_metadata(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_rename = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_rename(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_canonicalize = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_canonicalize(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_write_atomic = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_write_atomic(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_make_temp_dir = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_make_temp_dir(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_lock = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_lock(heap, permit, args, ctx, call_id)
+            })
+        };
         self.inner.baml_fs_open = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
@@ -1871,64 +2508,10 @@ impl IoSysOpsBuilder {
                 t.__glue_baml_fs_read(heap, permit, args, ctx, call_id)
             })
         };
-        self.inner.baml_fs_write = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_write(heap, permit, args, ctx, call_id)
-            })
-        };
         self.inner.baml_fs_write_bytes = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
                 t.__glue_baml_fs_write_bytes(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_file_text = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_file_text(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_file_bytes = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_file_bytes(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_file_read = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_file_read(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_file_read_bytes = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_file_read_bytes(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_file_close = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_file_close(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_file_seek_from = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_file_seek_from(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_file_write = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_file_write(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_fs_file_write_bytes = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_fs_file_write_bytes(heap, permit, args, ctx, call_id)
             })
         };
         self.inner.baml_fs_read_dir = {
@@ -1938,54 +2521,59 @@ impl IoSysOpsBuilder {
             })
         };
         self.inner.baml_fs_mkdir = {
-            let t = instance;
+            let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
                 t.__glue_baml_fs_mkdir(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_chmod = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_chmod(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_fs_symlink = {
+            let t = instance;
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_symlink(heap, permit, args, ctx, call_id)
             })
         };
         self
     }
 
-    /// Override the `fs` namespace with a default-constructible type.
+    /// Override only `baml.fs.read`, leaving every other filesystem operation unsupported.
     #[must_use]
-    pub fn with_fs<T: io::IoNamespaceFs + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_fs_instance(Arc::new(T::default()))
+    pub fn with_fs_read_instance(
+        mut self,
+        instance: Arc<dyn io::IoNamespaceFs + Send + Sync + 'static>,
+    ) -> Self {
+        self.inner.baml_fs_read = {
+            let t = instance;
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_fs_read(heap, permit, args, ctx, call_id)
+            })
+        };
+        self
     }
 
-    /// Override the `glob` namespace (including `glob.Glob` methods) with a pre-built instance.
+    /// Override the `glob` namespace with a pre-built instance. A `glob.Glob`'s
+    /// methods are its own: whichever instance compiled it serves them.
     #[must_use]
     pub fn with_glob_instance(
         mut self,
         instance: Arc<dyn io::IoNamespaceGlob + Send + Sync + 'static>,
     ) -> Self {
         self.inner.baml_glob_new = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_glob_new(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_glob_glob_scan = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_glob_glob_scan(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_glob_glob_matches = {
             let t = instance;
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_glob_glob_matches(heap, permit, args, ctx, call_id)
+                t.__glue_baml_glob_new(heap, permit, args, ctx, call_id)
             })
         };
         self
     }
 
-    /// Override the `glob` namespace with a default-constructible type.
-    #[must_use]
-    pub fn with_glob<T: io::IoNamespaceGlob + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_glob_instance(Arc::new(T::default()))
-    }
-
-    /// Override the `http` namespace (including `http.Response` methods) with a pre-built instance.
+    /// Override the `http` namespace (the request, response-construction and
+    /// server operations) with a pre-built instance.
     #[must_use]
     pub fn with_http_instance(
         mut self,
@@ -2003,34 +2591,10 @@ impl IoSysOpsBuilder {
                 t.__glue_baml_http__send(heap, permit, args, ctx, call_id)
             })
         };
-        self.inner.baml_http_response_text = {
+        self.inner.baml_http__send_sse = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_http_response_text(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_http_response_bytes = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_http_response_bytes(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_http_fetch_sse = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_http_fetch_sse(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_http_ssestream_next = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_http_ssestream_next(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_http_ssestream_close = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_http_ssestream_close(heap, permit, args, ctx, call_id)
+                t.__glue_baml_http__send_sse(heap, permit, args, ctx, call_id)
             })
         };
         self.inner.baml_http_response_new = {
@@ -2043,18 +2607,6 @@ impl IoSysOpsBuilder {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
                 t.__glue_baml_http_response_new_streaming(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_http_response_write = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_http_response_write(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_http_response_end = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_http_response_end(heap, permit, args, ctx, call_id)
             })
         };
         self.inner.baml_http_tlsconfig__new = {
@@ -2078,92 +2630,29 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `http` namespace with a default-constructible type.
+    /// Override the non-streaming HTTP client operations only.
+    ///
+    /// Installs `_fetch` and `_send` while leaving SSE, server, TLS, and
+    /// response-construction slots unsupported. A response's body is its own:
+    /// whichever instance sent the request serves its reads.
     #[must_use]
-    pub fn with_http<T: io::IoNamespaceHttp + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_http_instance(Arc::new(T::default()))
-    }
-
-    /// Override the `net` namespace (`TcpStream` / `TcpListener` / `UdpSocket`
-    /// methods) with a pre-built instance.
-    #[must_use]
-    pub fn with_net_instance(
+    pub fn with_http_fetch_instance(
         mut self,
-        instance: Arc<dyn io::IoNamespaceNet + Send + Sync + 'static>,
+        instance: Arc<dyn io::IoNamespaceHttp + Send + Sync + 'static>,
     ) -> Self {
-        self.inner.baml_net_tcpstream__connect = {
+        self.inner.baml_http__fetch = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_tcpstream__connect(heap, permit, args, ctx, call_id)
+                t.__glue_baml_http__fetch(heap, permit, args, ctx, call_id)
             })
         };
-        self.inner.baml_net_tcpstream__read = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_tcpstream__read(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_tcpstream__write = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_tcpstream__write(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_tcpstream_close = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_tcpstream_close(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_tcplistener_bind = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_tcplistener_bind(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_tcplistener_accept = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_tcplistener_accept(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_tcplistener_close = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_tcplistener_close(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_udpsocket_bind = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_udpsocket_bind(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_udpsocket__send_to = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_udpsocket__send_to(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_udpsocket__recv_from = {
-            let t = instance.clone();
-            Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_udpsocket__recv_from(heap, permit, args, ctx, call_id)
-            })
-        };
-        self.inner.baml_net_udpsocket_close = {
+        self.inner.baml_http__send = {
             let t = instance;
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_net_udpsocket_close(heap, permit, args, ctx, call_id)
+                t.__glue_baml_http__send(heap, permit, args, ctx, call_id)
             })
         };
         self
-    }
-
-    /// Override the `net` namespace with a default-constructible type.
-    #[must_use]
-    pub fn with_net<T: io::IoNamespaceNet + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_net_instance(Arc::new(T::default()))
     }
 
     /// Override the `sys` namespace with a pre-built instance.
@@ -2173,38 +2662,86 @@ impl IoSysOpsBuilder {
         mut self,
         instance: Arc<dyn io::IoNamespaceSys + Send + Sync + 'static>,
     ) -> Self {
-        self.inner.baml_sys_exec = {
+        self.inner.baml_sys_current_dir = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_sys_exec(heap, permit, args, ctx, call_id)
+                t.__glue_baml_sys_current_dir(heap, permit, args, ctx, call_id)
             })
         };
-        self.inner.baml_sys_shell = {
+        self.inner.baml_sys_current_exe = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_sys_shell(heap, permit, args, ctx, call_id)
+                t.__glue_baml_sys_current_exe(heap, permit, args, ctx, call_id)
             })
         };
-        self.inner.baml_sys_sleep = {
+        self.inner.baml_sys_home_dir = {
             let t = instance.clone();
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_sys_sleep(heap, permit, args, ctx, call_id)
+                t.__glue_baml_sys_home_dir(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys_platform = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys_platform(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys_host_target = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys_host_target(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys_host_info = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys_host_info(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys__run = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys__run(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys__subprocess = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys__subprocess(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys__shell = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys__shell(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys__sleep = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys__sleep(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys_collect_garbage = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys_collect_garbage(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_sys_pid = {
+            let t = instance;
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_sys_pid(heap, permit, args, ctx, call_id)
             })
         };
         self
-    }
-
-    /// Override the `sys` namespace with a default-constructible type.
-    #[must_use]
-    pub fn with_sys<T: io::IoNamespaceSys + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_sys_instance(Arc::new(T::default()))
     }
 
     /// Override the `host` namespace (host-callable dispatch) with a pre-built instance.
     ///
     /// Only the WASM bridge uses this builder method: it composes its `SysOps`
     /// here and injects its JS dispatch impl explicitly, wiring the
-    /// [`io::IoNamespaceHost::call_host_value`] sysop to a bridge-specific
+    /// [`io::IoNamespaceHost::_call_host_value`] sysop to a bridge-specific
     /// dispatch implementation that fires the host-language callable. The
     /// native bridges (Python, Node, Go) instead wire dispatch through
     /// `sys_native::NativeSysOps` (passed to [`SysOps::from_impl`]) and never
@@ -2214,19 +2751,13 @@ impl IoSysOpsBuilder {
         mut self,
         instance: Arc<dyn io::IoNamespaceHost + Send + Sync + 'static>,
     ) -> Self {
-        self.inner.baml_host_call_host_value = {
+        self.inner.baml_host__call_host_value = {
             let t = instance;
             Arc::new(move |heap, permit, args, ctx, call_id| {
-                t.__glue_baml_host_call_host_value(heap, permit, args, ctx, call_id)
+                t.__glue_baml_host__call_host_value(heap, permit, args, ctx, call_id)
             })
         };
         self
-    }
-
-    /// Override the `host` namespace with a default-constructible type.
-    #[must_use]
-    pub fn with_host<T: io::IoNamespaceHost + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_host_instance(Arc::new(T::default()))
     }
 
     /// Override the `time` namespace (`Instant.now`) with a pre-built instance.
@@ -2244,10 +2775,26 @@ impl IoSysOpsBuilder {
         self
     }
 
-    /// Override the `time` namespace with a default-constructible type.
+    /// Override the `random` namespace (`SystemRandom.random` / `random_int`)
+    /// with a pre-built instance.
     #[must_use]
-    pub fn with_time<T: io::IoNamespaceTime + Default + Send + Sync + 'static>(self) -> Self {
-        self.with_time_instance(Arc::new(T::default()))
+    pub fn with_random_instance(
+        mut self,
+        instance: Arc<dyn io::IoNamespaceRandom + Send + Sync + 'static>,
+    ) -> Self {
+        self.inner.baml_random_systemrandom__random = {
+            let t = instance.clone();
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_random_systemrandom__random(heap, permit, args, ctx, call_id)
+            })
+        };
+        self.inner.baml_random_systemrandom__random_int = {
+            let t = instance;
+            Arc::new(move |heap, permit, args, ctx, call_id| {
+                t.__glue_baml_random_systemrandom__random_int(heap, permit, args, ctx, call_id)
+            })
+        };
+        self
     }
 }
 
@@ -2261,16 +2808,114 @@ use ::bex_heap::{BexExternalValue, BexHeap};
 use ::std::sync::Arc;
 // Re-export io::SysOps as the primary SysOps type.
 use ::sys_types::{
-    AsBexExternalValue as _, CallId, FunctionRef, LlmFunctionInfo, SysOpContext, SysOpOutput,
-    VmBamlError, VmRustFnError,
+    CallId, LlmFunctionInfo, SysOpContext, SysOpOutput, VmBamlError, VmInternalError, VmPanic,
+    VmRustFnError,
 };
 pub use io::SysOps;
 
 /// Builder for composing a [`SysOps`] table by overriding namespaces.
 ///
-/// Starts with all operations returning `Unsupported` (except LLM, which uses
-/// the blanket implementation), and allows selectively overriding namespaces.
+/// Starts with the built-in prompt/SAP implementations and otherwise panics
+/// with `baml.panics.HostUnavailable`, then allows selectively overriding
+/// namespaces.
 pub type SysOpsBuilder = IoSysOpsBuilder;
+
+impl io::IoNamespacePath for DefaultIoOps {
+    fn join(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _parts: Vec<String>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "path".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn parent(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _path: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "path".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn is_absolute(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _path: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<bool> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "path".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn _absolute(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _path: String,
+        _base: Option<String>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "path".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+}
+
+impl io::IoNamespaceArchive for DefaultIoOps {
+    fn entries(
+        &self,
+        _: &Arc<BexHeap>,
+        _: CallId,
+        _: Vec<u8>,
+        _: BexExternalValue,
+        _: &SysOpContext,
+    ) -> SysOpOutput<Vec<String>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "archive".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+
+    fn extract(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _data: Vec<u8>,
+        _format: BexExternalValue,
+        _destination: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "archive".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+    fn read_file(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _data: Vec<u8>,
+        _format: BexExternalValue,
+        _name: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Vec<u8>> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "archive".into(),
+            message: "Operation not supported on this platform".into(),
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -2296,59 +2941,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_unsupported_returns_error() {
-        use bex_vm_types::errors::{VmBamlError, VmRustFnError};
+    async fn test_host_unavailable_returns_panic() {
+        use bex_vm_types::errors::{VmPanic, VmRustFnError};
         use sys_types::SysOpResult;
 
         let heap = test_heap();
         let ctx = test_ctx();
-        let op = SysOps::unsupported(SysOp::BamlSysShell);
+        let op = SysOps::host_unavailable(SysOp::BamlSysShell);
         let permit = test_permit().await;
         let result = op(&heap, permit.proof(), vec![], &ctx, CallId::next());
         match result {
             SysOpResult::Ready(Err(e)) => {
                 assert!(matches!(
                     e.payload,
-                    sys_types::OpErrorPayload::Vm(VmRustFnError::BamlError(
-                        VmBamlError::Unsupported { .. }
+                    sys_types::OpErrorPayload::Vm(VmRustFnError::Panic(
+                        VmPanic::HostUnavailable { .. }
                     ))
                 ));
                 assert_eq!(e.fn_name, SysOp::BamlSysShell);
             }
-            _ => panic!("Expected Unsupported error"),
+            _ => panic!("Expected HostUnavailable panic"),
         }
     }
 
     #[tokio::test]
-    async fn test_all_unsupported() {
-        use bex_vm_types::errors::{VmBamlError, VmRustFnError};
+    async fn test_all_host_unavailable() {
+        use bex_vm_types::errors::{VmPanic, VmRustFnError};
         use sys_types::{OpError, SysOpResult};
 
         let heap = test_heap();
         let ctx = test_ctx();
-        let ops = SysOps::all_unsupported();
+        let ops = SysOps::all_host_unavailable();
         let permit = test_permit().await;
 
-        // Test fs_open returns Unsupported
+        // Test fs_open panics with HostUnavailable
         let result = (ops.baml_fs_open)(&heap, permit.proof(), vec![], &ctx, CallId::next());
         assert!(matches!(
             result,
             SysOpResult::Ready(Err(OpError {
                 fn_name: SysOp::BamlFsOpen,
-                payload: sys_types::OpErrorPayload::Vm(VmRustFnError::BamlError(
-                    VmBamlError::Unsupported { .. }
+                payload: sys_types::OpErrorPayload::Vm(VmRustFnError::Panic(
+                    VmPanic::HostUnavailable { .. }
                 )),
             }))
         ));
 
-        // Test shell returns Unsupported
-        let result = (ops.baml_sys_shell)(&heap, permit.proof(), vec![], &ctx, CallId::next());
+        // Test shell panics with HostUnavailable
+        let result = (ops.baml_sys__shell)(&heap, permit.proof(), vec![], &ctx, CallId::next());
         assert!(matches!(
             result,
             SysOpResult::Ready(Err(OpError {
                 fn_name: SysOp::BamlSysShell,
-                payload: sys_types::OpErrorPayload::Vm(VmRustFnError::BamlError(
-                    VmBamlError::Unsupported { .. }
+                payload: sys_types::OpErrorPayload::Vm(VmRustFnError::Panic(
+                    VmPanic::HostUnavailable { .. }
                 )),
             }))
         ));
@@ -2358,7 +3003,7 @@ mod tests {
     async fn test_sys_ops_get() {
         use sys_types::SysOpResult;
 
-        let ops = SysOps::all_unsupported();
+        let ops = SysOps::all_host_unavailable();
         let heap = test_heap();
         let ctx = test_ctx();
         let permit = test_permit().await;
@@ -2367,28 +3012,5 @@ mod tests {
         let fn_ptr = ops.get(SysOp::BamlFsOpen);
         let result = fn_ptr(&heap, permit.proof(), vec![], &ctx, CallId::next());
         assert!(matches!(result, SysOpResult::Ready(Err(_))));
-    }
-
-    #[test]
-    fn test_shorthand_to_primitive_client_uses_first_slash_only() {
-        let client = shorthand_to_primitive_client("openrouter/meta-llama/llama-3.1").unwrap();
-
-        assert_eq!(client.name, "openrouter/meta-llama/llama-3.1");
-        assert_eq!(client.provider, "openrouter");
-        assert_eq!(
-            client.options.model.as_deref(),
-            Some("meta-llama/llama-3.1")
-        );
-    }
-
-    #[test]
-    fn test_shorthand_to_primitive_client_rejects_invalid_values() {
-        let err = shorthand_to_primitive_client("openai").unwrap_err();
-        assert_eq!(
-            err,
-            VmRustFnError::from(VmBamlError::InvalidArgument {
-                message: "Invalid short hand name: openai".to_string()
-            })
-        );
     }
 }

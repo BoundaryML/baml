@@ -1,202 +1,94 @@
 use std::{
-    collections::BTreeMap,
     fs,
-    io::{Cursor, Read, Write},
-    path::{Component, Path, PathBuf},
-    process::Command,
-    time::Duration,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process,
 };
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use clap::Args;
+use serde::Serialize;
 
-use crate::{ExitCode, project_load::find_project_root_from};
+use crate::output::{Command, CommandContext, Outcome, Report, Style};
 
-const SKILL_SOURCE_URL: &str =
-    "https://codeload.github.com/BoundaryML/baml-skill/tar.gz/refs/heads/main";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
-
-#[derive(Args, Clone, Debug)]
-pub(crate) struct AgentArgs {
-    #[command(subcommand)]
-    pub command: AgentCommand,
-}
+pub(crate) const SKILL_NAME: &str = "baml-core";
+pub(crate) const SKILL_TEMPLATE: &str = include_str!("../../../../skills/baml-core/SKILL.md");
+const TOOLCHAIN_VERSION_PLACEHOLDER: &str = "{{BAML_TOOLCHAIN_VERSION}}";
 
 #[derive(clap::Subcommand, Clone, Debug)]
 pub(crate) enum AgentCommand {
-    #[command(about = "Install or refresh the latest BAML agent skills in this project")]
+    #[command(about = "Install the BAML agent skill bundled with this toolchain")]
     Install(AgentInstallArgs),
 }
 
-/// Install or refresh the latest BAML agent skills in this project.
-///
-/// On install, each skill's `name:` frontmatter field is prefixed with `baml-`
-/// (so upstream `core` is installed as `baml-core`). This namespaces the skills
-/// to avoid collisions in the agent skill registry, and is the only difference
-/// from the upstream skill files.
+/// Install or refresh the BAML agent skill bundled with this toolchain.
 #[derive(Args, Clone, Debug)]
-#[command(
-    after_long_help = "Note: skill names are prefixed with 'baml-' on install to avoid registry collisions (e.g. upstream 'core' becomes 'baml-core')."
-)]
-pub(crate) struct AgentInstallArgs {
-    /// Directory where project-local agent skills should be installed.
-    ///
-    /// When omitted, BAML installs at the nearest ancestor with baml.toml,
-    /// then the git root, then the current directory.
-    #[arg(long, value_name = "PATH")]
-    pub dir: Option<PathBuf>,
+#[command(after_long_help = "\
+Examples:
+  Install the bundled skill:
+    baml agent install
 
-    /// Install skills from the current BoundaryML/baml-skill main branch.
-    #[arg(long, conflicts_with = "from")]
-    pub latest: bool,
-
-    /// Install skills from a tar.gz URL, local tar.gz archive, or local directory.
-    #[arg(long, value_name = "URL_OR_PATH", conflicts_with = "latest")]
-    pub from: Option<String>,
-}
+  Install the bundled skill in a specific project:
+    baml agent install --project-dir ./my-project")]
+pub(crate) struct AgentInstallArgs {}
 
 #[derive(Debug)]
-struct Skill {
-    name: String,
-    content: String,
+struct Skill<'a> {
+    name: &'a str,
+    content: &'a str,
 }
 
-#[derive(Debug)]
-struct RawSkill {
-    name: String,
-    legacy_name: Option<String>,
-    content: String,
-    source_path: PathBuf,
+/// Where the skill was installed.
+#[derive(Debug, Serialize)]
+pub(crate) struct AgentInstalled {
+    pub root: PathBuf,
+    /// Skill files written, relative to `root`.
+    pub skills: Vec<PathBuf>,
 }
 
-enum SkillArchivePath {
-    Direct { name: String },
-    Legacy { legacy_name: String, name: String },
-}
-
-impl AgentArgs {
-    pub fn run(&self) -> Result<ExitCode> {
-        match &self.command {
-            AgentCommand::Install(args) => args.run(),
-        }
+impl Report for AgentInstalled {
+    fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
+        writeln!(out, "{}", success_message(&self.root))
     }
 }
 
-impl AgentInstallArgs {
-    pub fn run(&self) -> Result<ExitCode> {
-        let root = match &self.dir {
+impl Command for AgentInstallArgs {
+    type Output = AgentInstalled;
+
+    fn run(&self, cx: &CommandContext) -> Result<Outcome<AgentInstalled>> {
+        let root = match &cx.project_dir {
             Some(dir) => explicit_install_root(dir)?,
             None => detect_install_root()?,
         };
-        let skills = load_skills(self)?;
-        install_skills(&root, &skills)?;
-        print_success(&root)?;
-        Ok(ExitCode::Success)
+        let content = rendered_skill()?;
+        install_skills(
+            &root,
+            &[Skill {
+                name: SKILL_NAME,
+                content: &content,
+            }],
+        )?;
+        let skills = SKILLS_DIRS
+            .iter()
+            .map(|dir| Path::new(dir).join(SKILL_NAME).join("SKILL.md"))
+            .collect();
+        Ok(Outcome::ok(AgentInstalled { root, skills }))
     }
 }
 
-fn load_skills(args: &AgentInstallArgs) -> Result<Vec<Skill>> {
-    if args.latest {
-        let archive = fetch_url_bytes(SKILL_SOURCE_URL)?;
-        return skills_from_archive(&archive);
-    }
-
-    if let Some(source) = &args.from {
-        if is_http_url(source) {
-            let archive = fetch_url_bytes(source)?;
-            return skills_from_archive(&archive);
-        }
-
-        let path = Path::new(source);
-        if path.is_dir() {
-            return skills_from_dir(path);
-        }
-
-        let archive = fs::read(path).with_context(|| {
-            format!(
-                "failed to read BAML agent skills archive {}",
-                path.display()
-            )
-        })?;
-        return skills_from_archive(&archive);
-    }
-
-    let version = env_var_nonempty("BAML_AGENT_SKILLS_RELEASE_VERSION")
-        .unwrap_or_else(|| baml_version::CANONICAL_VERSION.to_string());
-    let url = versioned_skill_archive_url(&version);
-    let archive = fetch_url_bytes(&url)?;
-    let checksum_text = fetch_url_text(&format!("{url}.sha256"))?;
-    baml_release::verify_release_archive_checksum_text(&archive, &url, &checksum_text)
-        .context("verifying agent skills archive checksum failed")?;
-    skills_from_archive(&archive)
-}
-
-fn is_http_url(value: &str) -> bool {
-    value.starts_with("https://") || value.starts_with("http://")
-}
-
-fn env_var_nonempty(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-}
-
-fn versioned_skill_archive_url(version: &str) -> String {
-    let base_url = env_var_nonempty("BAML_AGENT_SKILLS_RELEASE_BASE_URL");
-    let repo = env_var_nonempty("BAML_AGENT_SKILLS_RELEASE_REPO")
-        .unwrap_or_else(baml_release::release_repo);
-    versioned_skill_archive_url_with_env(version, base_url.as_deref(), Some(&repo))
-}
-
-fn versioned_skill_archive_url_with_env(
-    version: &str,
-    base_url: Option<&str>,
-    repo: Option<&str>,
-) -> String {
-    let filename = versioned_skill_archive_filename(version);
-    if let Some(base_url) = base_url.map(str::trim).filter(|value| !value.is_empty()) {
-        return format!("{}/{}", base_url.trim_end_matches('/'), filename);
-    }
-
-    let repo = repo
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(baml_release::DEFAULT_RELEASE_REPO);
-    format!("https://github.com/{repo}/releases/download/baml-language-{version}/{filename}")
-}
-
-fn versioned_skill_archive_filename(version: &str) -> String {
-    format!("baml-agent-skills-{version}.tar.gz")
-}
-
-fn fetch_url_text(url: &str) -> Result<String> {
-    let bytes = fetch_url_bytes(url)?;
-    String::from_utf8(bytes).with_context(|| format!("{url} was not valid UTF-8"))
-}
-
-fn fetch_url_bytes(url: &str) -> Result<Vec<u8>> {
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(HTTP_TIMEOUT)
-        .user_agent("baml-agent-install/1")
-        .build()
-        .context("failed to build HTTP client")?;
-
-    let response = client
-        .get(url)
-        .send()
-        .with_context(|| format!("failed to fetch {url}"))?;
-    if !response.status().is_success() {
-        anyhow::bail!(
-            "failed to fetch BAML agent skills from {url}: HTTP {}",
-            response.status()
-        );
-    }
-    Ok(response
-        .bytes()
-        .context("failed to read BAML agent skills archive")?
-        .to_vec())
+pub(crate) fn rendered_skill() -> Result<String> {
+    ensure!(
+        SKILL_TEMPLATE
+            .matches(TOOLCHAIN_VERSION_PLACEHOLDER)
+            .count()
+            == 1,
+        "embedded BAML skill must contain exactly one toolchain version placeholder"
+    );
+    Ok(SKILL_TEMPLATE.replacen(
+        TOOLCHAIN_VERSION_PLACEHOLDER,
+        baml_version::CANONICAL_VERSION,
+        1,
+    ))
 }
 
 fn explicit_install_root(dir: &Path) -> Result<PathBuf> {
@@ -210,271 +102,102 @@ fn detect_install_root() -> Result<PathBuf> {
     let canonical = cwd
         .canonicalize()
         .with_context(|| format!("failed to resolve {}", cwd.display()))?;
-
-    if let Some(root) = find_project_root_from(Some(&canonical))? {
-        return Ok(root);
-    }
-
-    if let Ok(output) = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&canonical)
-        .output()
-    {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let root = stdout.trim();
-            if !root.is_empty() {
-                return Ok(PathBuf::from(root));
-            }
-        }
-    }
-
-    Ok(canonical)
-}
-
-fn skills_from_archive(archive: &[u8]) -> Result<Vec<Skill>> {
-    let decoder = flate2::read::GzDecoder::new(Cursor::new(archive));
-    let mut archive = tar::Archive::new(decoder);
-    let mut raw = Vec::new();
-
-    for entry in archive.entries().context("failed to read skill archive")? {
-        let mut entry = entry.context("failed to read skill archive entry")?;
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
-        let path = entry
-            .path()
-            .context("failed to read skill archive entry path")?
-            .into_owned();
-        let parts = normalized_components(&path)?;
-        let Some(skill_path) = skill_archive_path(&parts) else {
-            continue;
-        };
-
-        let mut content = String::new();
-        entry
-            .read_to_string(&mut content)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-
-        raw.push(raw_skill(skill_path, content, path));
-    }
-
-    normalize_skills(raw)
-}
-
-fn skills_from_dir(root: &Path) -> Result<Vec<Skill>> {
-    let mut skill_files = Vec::new();
-    collect_skill_files(root, &mut skill_files)?;
-
-    let mut raw = Vec::new();
-    for path in skill_files {
-        let relative = path
-            .strip_prefix(root)
-            .with_context(|| format!("failed to relativize {}", path.display()))?;
-        let parts = normalized_components(relative)?;
-        let Some(skill_path) = skill_archive_path(&parts) else {
-            continue;
-        };
-        let content = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        raw.push(raw_skill(skill_path, content, relative.to_path_buf()));
-    }
-
-    normalize_skills(raw)
-}
-
-fn collect_skill_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in fs::read_dir(dir).with_context(|| format!("failed to read {}", dir.display()))? {
-        let entry = entry.with_context(|| format!("failed to read {}", dir.display()))?;
-        let path = entry.path();
-        let file_type = entry
-            .file_type()
-            .with_context(|| format!("failed to inspect {}", path.display()))?;
-        if file_type.is_dir() {
-            collect_skill_files(&path, files)?;
-        } else if file_type.is_file() && path.file_name().is_some_and(|name| name == "SKILL.md") {
-            files.push(path);
-        }
-    }
-    Ok(())
-}
-
-fn raw_skill(skill_path: SkillArchivePath, content: String, source_path: PathBuf) -> RawSkill {
-    match skill_path {
-        SkillArchivePath::Direct { name } => RawSkill {
-            name,
-            legacy_name: None,
-            content,
-            source_path,
-        },
-        SkillArchivePath::Legacy { legacy_name, name } => RawSkill {
-            name,
-            legacy_name: Some(legacy_name),
-            content,
-            source_path,
-        },
-    }
-}
-
-fn normalize_skills(raw: Vec<RawSkill>) -> Result<Vec<Skill>> {
-    if raw.is_empty() {
-        anyhow::bail!(
-            "BAML agent skills source did not contain any skills/baml-*/SKILL.md entries"
-        );
-    }
-
-    let mut found = BTreeMap::<String, RawSkill>::new();
-    for skill in raw {
-        if let Some(previous) = found.insert(skill.name.clone(), skill) {
-            anyhow::bail!(
-                "BAML agent skills source contains duplicate skill `{}` at {}",
-                previous.name,
-                previous.source_path.display()
-            );
-        }
-    }
-
-    let skill_names = found.keys().cloned().collect::<Vec<_>>();
-    found
-        .into_values()
-        .map(|skill| {
-            let content = if skill.legacy_name.is_some() {
-                normalize_legacy_skill_content(&skill.content, &skill.name).with_context(|| {
-                    format!("failed to normalize {}", skill.source_path.display())
-                })?
-            } else {
-                validate_skill_name(&skill.content, &skill.name).with_context(|| {
-                    format!("failed to validate {}", skill.source_path.display())
-                })?;
-                skill.content
-            };
-            Ok(Skill {
-                name: skill.name,
-                content: normalize_skill_references(content, &skill_names),
-            })
-        })
-        .collect()
-}
-
-fn normalized_components(path: &Path) -> Result<Vec<String>> {
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => parts.push(part.to_string_lossy().to_string()),
-            Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                anyhow::bail!("skill archive contains unsafe path {}", path.display());
-            }
-        }
-    }
-    Ok(parts)
-}
-
-fn skill_archive_path(parts: &[String]) -> Option<SkillArchivePath> {
-    if parts.len() >= 3
-        && parts[parts.len() - 3] == "skills"
-        && parts[parts.len() - 1] == "SKILL.md"
-    {
-        let name = parts[parts.len() - 2].clone();
-        if name.starts_with("baml-") {
-            return Some(SkillArchivePath::Direct { name });
-        }
-    }
-
-    if parts.len() >= 5
-        && parts[parts.len() - 5] == "plugins"
-        && parts[parts.len() - 4] == "baml"
-        && parts[parts.len() - 3] == "skills"
-        && parts[parts.len() - 1] == "SKILL.md"
-    {
-        let legacy_name = parts[parts.len() - 2].clone();
-        if !legacy_name.is_empty() {
-            let name = format!("baml-{legacy_name}");
-            return Some(SkillArchivePath::Legacy { legacy_name, name });
-        }
-    }
-
-    None
-}
-
-fn normalize_legacy_skill_content(content: &str, name: &str) -> Result<String> {
-    let (frontmatter, body) = split_frontmatter(content)?;
-    let frontmatter = replace_frontmatter_name(frontmatter, name)?;
-    Ok(format!("---\n{frontmatter}---\n{body}"))
-}
-
-fn normalize_skill_references(mut content: String, skill_names: &[String]) -> String {
-    for skill_name in skill_names {
-        if let Some(legacy_name) = skill_name.strip_prefix("baml-") {
-            content = content.replace(&format!("baml:{legacy_name}"), skill_name);
-        }
-    }
-    content = content.replace("baml:*", "baml-*");
-    content
-}
-
-fn split_frontmatter(content: &str) -> Result<(&str, &str)> {
-    let rest = content
-        .strip_prefix("---\n")
-        .or_else(|| content.strip_prefix("---\r\n"))
-        .ok_or_else(|| anyhow!("SKILL.md is missing opening frontmatter marker"))?;
-    let Some((closing_start, closing_marker)) = ["\n---\n", "\r\n---\r\n"]
-        .into_iter()
-        .filter_map(|marker| rest.find(marker).map(|index| (index, marker)))
-        .min_by_key(|(index, _)| *index)
-    else {
-        anyhow::bail!("SKILL.md is missing closing frontmatter marker");
-    };
-    Ok((
-        &rest[..closing_start],
-        &rest[closing_start + closing_marker.len()..],
+    Ok(detect_install_root_in(
+        &canonical,
+        git_toplevel(&canonical).as_deref(),
+        user_home_dir().as_deref(),
     ))
 }
 
-fn validate_skill_name(content: &str, expected_name: &str) -> Result<()> {
-    let (frontmatter, _) = split_frontmatter(content)?;
-    let got = frontmatter_name(frontmatter)
-        .ok_or_else(|| anyhow!("SKILL.md frontmatter is missing `name`"))?;
-    if got != expected_name {
-        anyhow::bail!("SKILL.md frontmatter name must be `{expected_name}`, got `{got}`");
-    }
-    Ok(())
-}
-
-fn frontmatter_name(frontmatter: &str) -> Option<String> {
-    frontmatter.lines().find_map(|line| {
-        let value = line.trim().strip_prefix("name:")?.trim();
-        Some(value.trim_matches('"').trim_matches('\'').to_string())
+/// Pick the install root for project-local agent skills.
+///
+/// Inside a git repo, the nearest baml.toml (else baml_src) owner wins, but
+/// the walk never leaves the repo; with no project marker the repo root is
+/// used, since that is where agent harnesses discover `.claude/skills/`.
+/// Outside a git repo the walk stops before the user's home directory —
+/// a stray `~/baml_src` must not pull installs into `$HOME` — or, when no
+/// home directory is known, doesn't leave the current directory at all; the
+/// fallback is always the current directory. All inputs must be
+/// pre-canonicalized.
+fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<&Path>) -> PathBuf {
+    // A toplevel that doesn't contain cwd (an exported GIT_DIR/GIT_WORK_TREE
+    // pointing at a dotfiles worktree in $HOME) is not the project being
+    // worked in; neither is one rooted at — or containing — the home
+    // directory itself, which would reopen the stray-~/baml_src hole this
+    // function exists to close. Ignore both rather than install there.
+    let git_toplevel = git_toplevel.filter(|toplevel| {
+        cwd.starts_with(toplevel) && !home.is_some_and(|home| home.starts_with(toplevel))
+    });
+    let ancestors: Vec<PathBuf> = match (git_toplevel, home) {
+        (Some(toplevel), _) => cwd
+            .ancestors()
+            .take_while(|dir| dir.starts_with(toplevel))
+            .map(Path::to_path_buf)
+            .collect(),
+        (None, Some(home)) => cwd
+            .ancestors()
+            .take_while(|dir| *dir != home)
+            .map(Path::to_path_buf)
+            .collect(),
+        // No git scope and no known home boundary: a walk could climb
+        // arbitrarily far and adopt a stray marker directory, so don't walk
+        // at all. Installing at cwd is always safe.
+        (None, None) => vec![cwd.to_path_buf()],
+    };
+    baml_db::find_baml_project_root_from_ancestors(
+        ancestors,
+        |dir| dir.join(baml_db::BAML_TOML).is_file(),
+        |dir| dir.join(baml_db::BAML_SRC_DIR).is_dir(),
+    )
+    .unwrap_or_else(|| match git_toplevel {
+        Some(toplevel) => toplevel.to_path_buf(),
+        None => cwd.to_path_buf(),
     })
 }
 
-fn replace_frontmatter_name(frontmatter: &str, name: &str) -> Result<String> {
-    let mut replaced = false;
-    let mut out = String::new();
-    for line in frontmatter.lines() {
-        if line.trim().starts_with("name:") {
-            out.push_str("name: ");
-            out.push_str(name);
-            out.push('\n');
-            replaced = true;
-        } else {
-            out.push_str(line);
-            out.push('\n');
-        }
+/// Canonicalized toplevel of the git repo containing `dir`, if any.
+fn git_toplevel(dir: &Path) -> Option<PathBuf> {
+    let output = process::Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(dir)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    if !replaced {
-        anyhow::bail!("SKILL.md frontmatter is missing `name`");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let root = stdout.trim();
+    if root.is_empty() {
+        return None;
     }
-    Ok(out)
+    PathBuf::from(root).canonicalize().ok()
 }
 
-fn install_skills(root: &Path, skills: &[Skill]) -> Result<()> {
-    install_skills_to(root, Path::new(".agents").join("skills"), skills)?;
-    install_skills_to(root, Path::new(".claude").join("skills"), skills)?;
+/// The user's canonicalized home directory (`HOME`, or `USERPROFILE` on
+/// Windows). Not [`baml_release::baml_home`], which is `~/.baml` state
+/// storage and overridable via `BAML_HOME`.
+fn user_home_dir() -> Option<PathBuf> {
+    baml_env::os_var("HOME")
+        .or_else(|| baml_env::os_var("USERPROFILE"))
+        .map(PathBuf::from)
+        .and_then(|home| home.canonicalize().ok())
+}
+
+/// Claude Code reads `.claude/skills`; Codex and OpenCode read `.agents/skills`.
+const SKILLS_DIRS: [&str; 2] = [".agents/skills", ".claude/skills"];
+
+fn install_skills(root: &Path, skills: &[Skill<'_>]) -> Result<()> {
+    for dir in SKILLS_DIRS {
+        install_skills_to(root, PathBuf::from(dir), skills)?;
+    }
     Ok(())
 }
 
-fn install_skills_to(root: &Path, relative_skills_dir: PathBuf, skills: &[Skill]) -> Result<()> {
+fn install_skills_to(
+    root: &Path,
+    relative_skills_dir: PathBuf,
+    skills: &[Skill<'_>],
+) -> Result<()> {
     let skills_dir = root.join(relative_skills_dir);
     fs::create_dir_all(&skills_dir)
         .with_context(|| format!("failed to create {}", skills_dir.display()))?;
@@ -489,10 +212,10 @@ fn install_skills_to(root: &Path, relative_skills_dir: PathBuf, skills: &[Skill]
 
     let result = (|| -> Result<()> {
         for skill in skills {
-            let skill_dir = tmp_dir.join(&skill.name);
+            let skill_dir = tmp_dir.join(skill.name);
             fs::create_dir_all(&skill_dir)
                 .with_context(|| format!("failed to create {}", skill_dir.display()))?;
-            write_atomic(&skill_dir.join("SKILL.md"), &skill.content)?;
+            write_atomic(&skill_dir.join("SKILL.md"), skill.content)?;
         }
 
         for skill in skills {
@@ -511,16 +234,37 @@ fn install_skills_to(root: &Path, relative_skills_dir: PathBuf, skills: &[Skill]
     }
 }
 
-fn replace_skill_dir(skills_dir: &Path, tmp_dir: &Path, skill: &Skill) -> Result<()> {
-    let final_dir = skills_dir.join(&skill.name);
-    let next_dir = tmp_dir.join(&skill.name);
-    let backup_dir = unique_backup_dir(skills_dir, &skill.name)?;
-    let mut has_backup = false;
+/// Directory (inside each skills dir) where the previous version of a skill
+/// is kept when an install replaces it. One slot per skill: each install
+/// overwrites the slot with the version it just replaced. The name doesn't
+/// clash with real skills because archived copies sit one level deeper than
+/// the `<skills>/<name>/SKILL.md` layout agent harnesses discover.
+const OLD_SKILLS_DIR: &str = "baml-old_skills";
+
+fn replace_skill_dir(skills_dir: &Path, tmp_dir: &Path, skill: &Skill<'_>) -> Result<()> {
+    let final_dir = skills_dir.join(skill.name);
+    let next_dir = tmp_dir.join(skill.name);
+    let mut archive = None;
 
     if final_dir.exists() {
-        fs::rename(&final_dir, &backup_dir)
-            .with_context(|| format!("failed to stage existing {}", final_dir.display()))?;
-        has_backup = true;
+        let archive_dir = skills_dir.join(OLD_SKILLS_DIR).join(skill.name);
+        if archive_dir.exists() {
+            fs::remove_dir_all(&archive_dir).with_context(|| {
+                format!("failed to clear old-skill slot {}", archive_dir.display())
+            })?;
+        }
+        if let Some(parent) = archive_dir.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        fs::rename(&final_dir, &archive_dir).with_context(|| {
+            format!(
+                "failed to archive existing {} into {}",
+                final_dir.display(),
+                archive_dir.display()
+            )
+        })?;
+        archive = Some(archive_dir);
     }
 
     if let Err(err) = fs::rename(&next_dir, &final_dir) {
@@ -529,18 +273,18 @@ fn replace_skill_dir(skills_dir: &Path, tmp_dir: &Path, skill: &Skill) -> Result
             skill.name,
             final_dir.display()
         ));
-        if has_backup {
+        if let Some(archive_dir) = archive {
             if final_dir.exists() {
                 error = error.context(format!(
                     "previous {} skill remains at {}",
                     skill.name,
-                    backup_dir.display()
+                    archive_dir.display()
                 ));
-            } else if let Err(restore_err) = fs::rename(&backup_dir, &final_dir) {
+            } else if let Err(restore_err) = fs::rename(&archive_dir, &final_dir) {
                 error = error.context(format!(
                     "failed to restore previous {} skill from {} to {}: {restore_err}",
                     skill.name,
-                    backup_dir.display(),
+                    archive_dir.display(),
                     final_dir.display()
                 ));
             }
@@ -548,25 +292,7 @@ fn replace_skill_dir(skills_dir: &Path, tmp_dir: &Path, skill: &Skill) -> Result
         return Err(error);
     }
 
-    if has_backup {
-        fs::remove_dir_all(&backup_dir)
-            .with_context(|| format!("failed to remove backup {}", backup_dir.display()))?;
-    }
-
     Ok(())
-}
-
-fn unique_backup_dir(skills_dir: &Path, skill_name: &str) -> Result<PathBuf> {
-    for attempt in 0..1000 {
-        let backup_dir = skills_dir.join(format!(
-            ".baml-agent-install-backup-{}-{skill_name}-{attempt}",
-            std::process::id()
-        ));
-        if !backup_dir.exists() {
-            return Ok(backup_dir);
-        }
-    }
-    anyhow::bail!("failed to find available backup directory for {skill_name}");
 }
 
 fn write_atomic(path: &Path, content: &str) -> Result<()> {
@@ -583,37 +309,11 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// Build the post-install summary text shown after a successful install.
-///
-/// The message lists the destination glob paths and discloses the `baml-`
-/// name-prefix transformation so it is documented rather than silent.
-///
-/// # Parameters
-/// - `root`: the project root the skills were installed under.
-///
-/// # Returns
-/// The summary string (without a trailing newline).
 fn success_message(root: &Path) -> String {
     format!(
-        "Installed BAML agent skills in {}\n\nClaude Code:\n  .claude/skills/baml-*/SKILL.md\n\nCodex / OpenCode:\n  .agents/skills/baml-*/SKILL.md\n\nNote: skill names are prefixed with 'baml-' on install to avoid registry collisions (e.g. upstream 'core' becomes 'baml-core').\n\nRestart any already-running agent session to pick them up.",
+        "Installed the BAML agent skill bundled with this toolchain in {}\n\nClaude Code:\n  .claude/skills/baml-core/SKILL.md\n\nCodex / OpenCode:\n  .agents/skills/baml-core/SKILL.md\n\nReplaced skills are kept in baml-old_skills/ next to the new one.\n\nRestart any already-running agent session to pick it up.",
         root.display()
     )
-}
-
-/// Print the post-install summary to stdout.
-///
-/// Lists the destination paths for the installed skills and discloses that
-/// skill names are prefixed with `baml-` to avoid registry collisions, so the
-/// difference from upstream skill files is documented rather than silent.
-///
-/// # Parameters
-/// - `root`: the project root the skills were installed under.
-///
-/// # Errors
-/// Returns an error if writing to stdout fails.
-fn print_success(root: &Path) -> Result<()> {
-    writeln!(std::io::stdout(), "{}", success_message(root))?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -623,148 +323,195 @@ mod tests {
     use super::*;
 
     #[test]
-    fn direct_archive_layout_is_loaded() {
-        let content = skill("baml-core");
-        let archive = make_archive(&[("skills/baml-core/SKILL.md", content.as_str())]);
-        let skills = skills_from_archive(&archive).unwrap();
-
-        assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0].name, "baml-core");
-        assert!(skills[0].content.contains("name: baml-core"));
-    }
-
-    #[test]
-    fn direct_archive_layout_installs_all_baml_skills() {
-        let entries =
-            direct_skill_entries(&["baml-core", "baml-bridges", "baml-serving", "baml-testing"]);
-        let archive = make_archive(&entry_refs(&entries));
-
-        let skills = skills_from_archive(&archive).unwrap();
-        let names = skills
-            .iter()
-            .map(|skill| skill.name.as_str())
-            .collect::<Vec<_>>();
-
+    fn embedded_skill_name_matches_install_directory() {
+        assert!(SKILL_TEMPLATE.starts_with("---\nname: baml-core\n"));
         assert_eq!(
-            names,
-            vec!["baml-bridges", "baml-core", "baml-serving", "baml-testing"]
+            SKILL_TEMPLATE
+                .matches(TOOLCHAIN_VERSION_PLACEHOLDER)
+                .count(),
+            1
         );
     }
 
     #[test]
-    fn archive_ignores_unrelated_entries_before_utf8_decode() {
-        let content = skill("baml-core");
-        let archive = make_archive_bytes(&[
-            ("skills/baml-core/SKILL.md", content.as_bytes()),
-            ("skills/baml-core/._SKILL.md", &[0xff, 0xfe]),
-        ]);
-
-        let skills = skills_from_archive(&archive).unwrap();
-
-        assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0].name, "baml-core");
-    }
-
-    #[test]
-    fn legacy_plugin_layout_is_normalized() {
-        let entries = ["core", "bridges", "testing"]
-            .into_iter()
-            .map(|legacy_name| {
-                let content = format!(
-                    "---\nname: {legacy_name}\ndescription: Use baml:testing, baml:bridges, and baml:*.\n---\n# {legacy_name}\n\nSee baml:testing and baml:bridges.\n"
-                );
-                (format!("plugins/baml/skills/{legacy_name}/SKILL.md"), content)
-            })
-            .collect::<Vec<_>>();
-        let archive = make_archive(&entry_refs(&entries));
-
-        let skills = skills_from_archive(&archive).unwrap();
-        let core = skills
-            .iter()
-            .find(|skill| skill.name == "baml-core")
-            .unwrap();
-        assert!(core.content.contains("name: baml-core"));
-        assert!(!core.content.contains("baml:testing"));
-        assert!(core.content.contains("baml-testing"));
-        assert!(core.content.contains("baml-bridges"));
-        assert!(core.content.contains("baml-*"));
-    }
-
-    #[test]
-    fn direct_layout_requires_matching_frontmatter_name() {
-        let archive = make_archive(&[("skills/baml-core/SKILL.md", skill("core").as_str())]);
-
-        let err = format!("{:#}", skills_from_archive(&archive).unwrap_err());
-        assert!(
-            err.contains("frontmatter name must be `baml-core`"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn direct_layout_accepts_crlf_frontmatter_delimiters() {
-        let content = "---\r\nname: baml-core\r\ndescription: test\r\n---\r\n# Core\r\n";
-        let archive = make_archive(&[("skills/baml-core/SKILL.md", content)]);
-
-        let skills = skills_from_archive(&archive).unwrap();
-
-        assert_eq!(skills.len(), 1);
-        assert_eq!(skills[0].name, "baml-core");
-    }
-
-    #[test]
-    fn install_refreshes_baml_skills_and_preserves_unrelated_skills() {
+    fn install_writes_embedded_skill_and_preserves_unrelated_skills() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let stale = root.join(".agents/skills/baml-core/SKILL.md");
-        fs::create_dir_all(stale.parent().unwrap()).unwrap();
-        fs::write(&stale, "stale").unwrap();
-        let unrelated = root.join(".agents/skills/other/SKILL.md");
+        let unrelated = tmp.path().join(".agents/skills/other/SKILL.md");
         fs::create_dir_all(unrelated.parent().unwrap()).unwrap();
-        fs::write(&unrelated, "keep").unwrap();
+        fs::write(&unrelated, "other").unwrap();
 
-        let skills = ["baml-core", "baml-bridges"]
-            .into_iter()
-            .map(|name| Skill {
-                name: name.to_string(),
-                content: skill(name),
-            })
-            .collect::<Vec<_>>();
+        let content = rendered_skill().unwrap();
+        install_skills(
+            tmp.path(),
+            &[Skill {
+                name: SKILL_NAME,
+                content: &content,
+            }],
+        )
+        .unwrap();
 
-        install_skills(root, &skills).unwrap();
-
-        assert!(
-            fs::read_to_string(stale)
-                .unwrap()
-                .contains("name: baml-core")
-        );
-        assert_eq!(fs::read_to_string(unrelated).unwrap(), "keep");
-        assert!(root.join(".claude/skills/baml-bridges/SKILL.md").is_file());
-        assert!(
-            fs::read_dir(root.join(".agents/skills"))
-                .unwrap()
-                .all(|entry| !entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".baml-agent-install-backup-"))
-        );
+        for skills_dir in [".agents/skills", ".claude/skills"] {
+            assert_eq!(
+                fs::read_to_string(
+                    tmp.path()
+                        .join(skills_dir)
+                        .join(SKILL_NAME)
+                        .join("SKILL.md")
+                )
+                .unwrap(),
+                content
+            );
+        }
+        assert_eq!(fs::read_to_string(unrelated).unwrap(), "other");
     }
 
     #[test]
-    fn versioned_archive_url_defaults_to_release_asset() {
-        assert_eq!(
-            versioned_skill_archive_url_with_env("1.2.3", None, None),
-            "https://github.com/BoundaryML/baml/releases/download/baml-language-1.2.3/baml-agent-skills-1.2.3.tar.gz"
-        );
-        assert_eq!(
-            versioned_skill_archive_url_with_env("1.2.3", Some("https://example.com/base/"), None),
-            "https://example.com/base/baml-agent-skills-1.2.3.tar.gz"
-        );
-        assert_eq!(
-            versioned_skill_archive_url_with_env("1.2.3", None, Some("BoundaryML/custom")),
-            "https://github.com/BoundaryML/custom/releases/download/baml-language-1.2.3/baml-agent-skills-1.2.3.tar.gz"
-        );
+    fn old_skill_archive_keeps_only_the_previous_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install = |content| {
+            install_skills(
+                tmp.path(),
+                &[Skill {
+                    name: SKILL_NAME,
+                    content,
+                }],
+            )
+            .unwrap();
+        };
+
+        install("v1");
+        install("v2");
+        install("v3");
+
+        for skills_dir in [".agents/skills", ".claude/skills"] {
+            let dir = tmp.path().join(skills_dir);
+            assert_eq!(
+                fs::read_to_string(dir.join(SKILL_NAME).join("SKILL.md")).unwrap(),
+                "v3"
+            );
+            assert_eq!(
+                fs::read_to_string(dir.join(OLD_SKILLS_DIR).join(SKILL_NAME).join("SKILL.md"))
+                    .unwrap(),
+                "v2"
+            );
+        }
+    }
+
+    #[test]
+    fn install_root_prefers_baml_toml_within_git_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let toplevel = tmp.path().canonicalize().unwrap();
+        let project = toplevel.join("services/x");
+        let cwd = project.join("deep");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::write(project.join("baml.toml"), "[package]\nname = \"x\"\n").unwrap();
+
+        let root = detect_install_root_in(&cwd, Some(&toplevel), None);
+
+        assert_eq!(root, project);
+    }
+
+    #[test]
+    fn install_root_never_escapes_git_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = tmp.path().canonicalize().unwrap();
+        // A baml_src above the repo must not pull the install outside it.
+        fs::create_dir_all(outer.join("baml_src")).unwrap();
+        let toplevel = outer.join("repo");
+        let cwd = toplevel.join("sub");
+        fs::create_dir_all(&cwd).unwrap();
+
+        let root = detect_install_root_in(&cwd, Some(&toplevel), None);
+
+        assert_eq!(root, toplevel);
+    }
+
+    #[test]
+    fn install_root_ignores_git_toplevel_that_is_not_an_ancestor() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        // Dotfiles bare-repo pattern: exported GIT_DIR/GIT_WORK_TREE make git
+        // report a worktree (often $HOME) unrelated to the directory the user
+        // is actually in. The project markers next to cwd must still win.
+        let foreign_worktree = base.join("home");
+        let project = base.join("opt/project");
+        let cwd = project.join("sub");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(&foreign_worktree).unwrap();
+        fs::write(project.join("baml.toml"), "[package]\nname = \"x\"\n").unwrap();
+
+        let root = detect_install_root_in(&cwd, Some(&foreign_worktree), Some(&foreign_worktree));
+
+        assert_eq!(root, project);
+    }
+
+    #[test]
+    fn install_root_ignores_git_toplevel_at_or_above_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        // A repo rooted at $HOME (dotfiles-as-git-repo) must not turn the
+        // stray-marker hole back on: the home boundary still applies.
+        fs::create_dir_all(home.join("baml_src")).unwrap();
+        let cwd = home.join("nomad");
+        fs::create_dir_all(&cwd).unwrap();
+
+        let root = detect_install_root_in(&cwd, Some(&home), Some(&home));
+
+        assert_eq!(root, cwd);
+    }
+
+    #[test]
+    fn install_root_without_known_home_stays_at_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        // No git scope and no home boundary: never adopt a marker above cwd.
+        fs::create_dir_all(base.join("baml_src")).unwrap();
+        let cwd = base.join("a/b");
+        fs::create_dir_all(&cwd).unwrap();
+
+        let root = detect_install_root_in(&cwd, None, None);
+
+        assert_eq!(root, cwd);
+    }
+
+    #[test]
+    fn install_root_ignores_stray_baml_src_at_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        // Regression: a stray ~/baml_src used to make installs from ~/some/dir
+        // land the skills in $HOME.
+        fs::create_dir_all(home.join("baml_src")).unwrap();
+        let cwd = home.join("nomad");
+        fs::create_dir_all(&cwd).unwrap();
+
+        let root = detect_install_root_in(&cwd, None, Some(&home));
+
+        assert_eq!(root, cwd);
+    }
+
+    #[test]
+    fn install_root_accepts_baml_src_owner_below_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let project = home.join("work");
+        let cwd = project.join("sub");
+        fs::create_dir_all(&cwd).unwrap();
+        fs::create_dir_all(project.join("baml_src")).unwrap();
+
+        let root = detect_install_root_in(&cwd, None, Some(&home));
+
+        assert_eq!(root, project);
+    }
+
+    #[test]
+    fn install_root_in_home_itself_is_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        fs::create_dir_all(home.join("baml_src")).unwrap();
+
+        let root = detect_install_root_in(&home, None, Some(&home));
+
+        assert_eq!(root, home);
     }
 
     #[test]
@@ -831,67 +578,21 @@ mod tests {
     }
 
     #[test]
-    fn success_message_discloses_baml_name_prefix() {
+    fn success_message_names_embedded_skill_paths() {
         let message = success_message(Path::new("/tmp/project"));
+        assert!(message.contains("bundled with this toolchain"), "{message}");
         assert!(
-            message.contains(
-                "skill names are prefixed with 'baml-' on install to avoid registry collisions"
-            ),
+            message.contains(".agents/skills/baml-core/SKILL.md"),
             "{message}"
         );
-        assert!(message.contains("Installed BAML agent skills in /tmp/project"));
-    }
-
-    fn skill(name: &str) -> String {
-        format!(
-            "---\nname: {name}\ndescription: Use when working with BAML and baml:testing.\n---\n# {name}\n\nSee baml:testing.\n"
-        )
-    }
-
-    fn direct_skill_entries(names: &[&str]) -> Vec<(String, String)> {
-        names
-            .iter()
-            .map(|name| (format!("skills/{name}/SKILL.md"), skill(name)))
-            .collect()
-    }
-
-    fn entry_refs(entries: &[(String, String)]) -> Vec<(&str, &str)> {
-        entries
-            .iter()
-            .map(|(path, content)| (path.as_str(), content.as_str()))
-            .collect()
+        assert!(
+            message.contains(".claude/skills/baml-core/SKILL.md"),
+            "{message}"
+        );
     }
 
     fn cwd_lock() -> &'static Mutex<()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
-    }
-
-    fn make_archive(entries: &[(&str, &str)]) -> Vec<u8> {
-        let entries = entries
-            .iter()
-            .map(|(path, content)| (*path, content.as_bytes()))
-            .collect::<Vec<_>>();
-        make_archive_bytes(&entries)
-    }
-
-    fn make_archive_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut archive_bytes = Vec::new();
-        {
-            let encoder =
-                flate2::write::GzEncoder::new(&mut archive_bytes, flate2::Compression::default());
-            let mut builder = tar::Builder::new(encoder);
-            for (path, content) in entries.iter().copied() {
-                let mut header = tar::Header::new_gnu();
-                header.set_size(content.len() as u64);
-                header.set_mode(0o644);
-                header.set_cksum();
-                builder
-                    .append_data(&mut header, format!("baml-skill-main/{path}"), content)
-                    .unwrap();
-            }
-            builder.finish().unwrap();
-        }
-        archive_bytes
     }
 }

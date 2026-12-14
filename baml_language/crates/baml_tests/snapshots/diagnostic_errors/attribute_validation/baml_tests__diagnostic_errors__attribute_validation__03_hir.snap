@@ -1,7 +1,7 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
 ---
-=== HIR2 ===
+=== HIR ===
 class user.HasDuplicateDescription {
   name: string
 }

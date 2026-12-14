@@ -1,29 +1,31 @@
 //! Shared generic type-variable inference and union normalization.
 //!
-//! These are the pure `Ty`-walking primitives behind generic-call inference.
+//! These are the pure `Ty<N>`-walking primitives behind generic-call inference.
 //! They live in this dedicated crate — which depends only on the type
 //! vocabulary (`baml_type`), neither the compiler frontend nor the BEX engine —
 //! so that:
 //!
-//! - the TIR (`baml_compiler2_tir::generics`) uses them at *compile time* over
+//! - the compiler (`baml_compiler2_hir_ty`) uses them at *compile time* over
 //!   typed expressions, re-exporting them so its callers are unchanged; and
 //! - the runtime engine (`bex_engine`) uses them at the *inbound boundary* over
 //!   types synthesized from argument values, by widening its
-//!   [`baml_type::RuntimeTy`] up to [`Ty`] (`From`), running the shared unifier,
+//!   [`baml_type::RuntimeTy`] up to [`Ty<N>`] (`From`), running the shared unifier,
 //!   and narrowing each resulting binding back down (`TryFrom`).
 //!
 //! Keeping one algorithm here removes the hand-maintained `RuntimeTy` port the
 //! runtime engine previously carried, without a runtime → compiler dependency
-//! edge, and lets a crate that needs only the `Ty`/`RuntimeTy` *definitions*
+//! edge, and lets a crate that needs only the `Ty<N>`/`RuntimeTy` *definitions*
 //! depend on `baml_type` without pulling in inference (see
 //! `02a-inbound-inference-generics.md` and `01c-inbound-inference-reuse.md`).
 //!
 //! Only the *pure* helpers belong here. Anything needing the compiler database,
 //! `TypeExpr`, or `TirTypeError` (e.g. `lower_type_expr_with_generics`,
-//! `erase_unresolved_typevars`) stays in `baml_compiler2_tir::generics`.
+//! `erase_unresolved_typevars`) stays compiler-side.
 
-use baml_type::{Name, Ty, TyAttr};
-use rustc_hash::FxHashMap;
+#[cfg(test)]
+use baml_type::Name;
+use baml_type::{FunctionParamTy, Head, HeadDisplay, ParamTy, Ty, normalize::TypeContext};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 // ── Inference options ─────────────────────────────────────────────────────────
 
@@ -37,7 +39,7 @@ struct InferOpts<'a> {
     allow_typevar_actuals: bool,
     /// A *rigid* type variable that must never be bound from an argument — the
     /// pinned `Self` of an interface method call. `None` = no rigid variable.
-    rigid: Option<&'a Name>,
+    rigid: Option<&'a ParamTy>,
 }
 
 impl InferOpts<'_> {
@@ -94,7 +96,7 @@ impl Variance {
 /// diagnostic (see `03c-impl-guide`).
 #[derive(Clone, Debug)]
 pub struct InferError {
-    pub var: Name,
+    pub var: ParamTy,
     pub message: String,
 }
 
@@ -103,12 +105,19 @@ pub struct InferError {
 /// reached through, in encounter order. Drive it across every argument of a call
 /// (one [`record`](Self::record) per arg), then [`solve`](Self::solve) once so
 /// conflicting occurrences across *different* arguments are caught.
-#[derive(Default)]
-pub struct InferenceConstraints {
-    vars: FxHashMap<Name, Vec<(Variance, Ty)>>,
+pub struct InferenceConstraints<N: Head = baml_type::DeclName> {
+    vars: FxHashMap<ParamTy, Vec<(Variance, Ty<N>)>>,
 }
 
-impl InferenceConstraints {
+impl<N: Head> Default for InferenceConstraints<N> {
+    fn default() -> Self {
+        Self {
+            vars: FxHashMap::default(),
+        }
+    }
+}
+
+impl<N: Head> InferenceConstraints<N> {
     pub fn new() -> Self {
         Self::default()
     }
@@ -116,18 +125,32 @@ impl InferenceConstraints {
     /// Record the occurrences of every `TypeVar` in `formal` against `actual`,
     /// starting from a covariant root. Uses the runtime leaf decisions (a
     /// `TypeVar` actual / `Unknown` carries no information).
-    pub fn record(&mut self, formal: &Ty, actual: &Ty) {
+    pub fn record(&mut self, formal: &Ty<N>, actual: &Ty<N>, ctx: &impl TypeContext<N>) {
         collect(
             formal,
             actual,
             Variance::Covariant,
             &mut self.vars,
             InferOpts::COMPILE_TIME,
+            ctx,
         );
     }
 
-    fn record_with(&mut self, formal: &Ty, actual: &Ty, opts: InferOpts<'_>) {
-        collect(formal, actual, Variance::Covariant, &mut self.vars, opts);
+    fn record_with(
+        &mut self,
+        formal: &Ty<N>,
+        actual: &Ty<N>,
+        opts: InferOpts<'_>,
+        ctx: &impl TypeContext<N>,
+    ) {
+        collect(
+            formal,
+            actual,
+            Variance::Covariant,
+            &mut self.vars,
+            opts,
+            ctx,
+        );
     }
 
     /// Best-effort bindings, **ignoring variance** — every occurrence of a var
@@ -135,10 +158,10 @@ impl InferenceConstraints {
     /// This is the compile-time path: it preserves today's behavior and leans on
     /// the variance-aware downstream subtyping checks to reject the unsound
     /// joins. The runtime path uses [`solve`](Self::solve) instead.
-    fn solve_best_effort(&self) -> FxHashMap<Name, Ty> {
+    fn solve_best_effort(&self) -> FxHashMap<ParamTy, Ty<N>> {
         let mut out = FxHashMap::default();
         for (name, occ) in &self.vars {
-            let mut acc: Option<Ty> = None;
+            let mut acc: Option<Ty<N>> = None;
             for (_, ty) in occ {
                 acc = Some(match acc {
                     None => ty.clone(),
@@ -159,10 +182,13 @@ impl InferenceConstraints {
     /// `join(lowers) <: T <: meet(uppers)` and every equality member mutually
     /// equal and consistent with the bounds; otherwise the var has no solution
     /// and the whole inference fails. On success, returns the resolved bindings.
-    pub fn solve(&self) -> Result<FxHashMap<Name, Ty>, InferError> {
+    pub fn solve(&self, ctx: &impl TypeContext<N>) -> Result<FxHashMap<ParamTy, Ty<N>>, InferError>
+    where
+        N: HeadDisplay,
+    {
         let mut out = FxHashMap::default();
         for (name, occ) in &self.vars {
-            if let Some(ty) = solve_var(name, occ)? {
+            if let Some(ty) = solve_var(name, occ, ctx)? {
                 out.insert(name.clone(), ty);
             }
         }
@@ -171,10 +197,14 @@ impl InferenceConstraints {
 }
 
 /// Resolve one `TypeVar`'s recorded occurrences to a single binding, or fail.
-fn solve_var(name: &Name, occ: &[(Variance, Ty)]) -> Result<Option<Ty>, InferError> {
-    let mut lowers: Vec<&Ty> = Vec::new();
-    let mut uppers: Vec<&Ty> = Vec::new();
-    let mut equals: Vec<&Ty> = Vec::new();
+fn solve_var<N: Head + HeadDisplay>(
+    param: &ParamTy,
+    occ: &[(Variance, Ty<N>)],
+    ctx: &impl TypeContext<N>,
+) -> Result<Option<Ty<N>>, InferError> {
+    let mut lowers: Vec<&Ty<N>> = Vec::new();
+    let mut uppers: Vec<&Ty<N>> = Vec::new();
+    let mut equals: Vec<&Ty<N>> = Vec::new();
     for (variance, ty) in occ {
         match variance {
             Variance::Covariant => lowers.push(ty),
@@ -185,21 +215,22 @@ fn solve_var(name: &Name, occ: &[(Variance, Ty)]) -> Result<Option<Ty>, InferErr
 
     let fail = |msg: String| {
         Err(InferError {
-            var: name.clone(),
+            var: param.clone(),
             message: msg,
         })
     };
 
-    // Invariant occurrences must be rigidly equal to one another.
-    let rigid: Option<Ty> = match equals.split_first() {
+    // Invariant occurrences must be rigidly equal to one another (canonical
+    // equivalence: coercion-free, union-order-insensitive).
+    let rigid: Option<Ty<N>> = match equals.split_first() {
         None => None,
         Some((first, rest)) => {
             for other in rest {
-                if !ty_equal(first, other) {
+                if !ctx.equivalent(first, other) {
                     return fail(format!(
-                        "`{name}` would have to be both `{first}` and `{other}` at the same \
-                         time. Because `{name}` appears inside a list, map, or class type, it \
-                         has to be exactly the same type in every argument."
+                        "`{param}` would have to be both `{first}` and `{other}` at the same \
+                         time. Because `{param}` appears inside a list, map, tuple, or class type, \
+                         it has to be exactly the same type in every argument."
                     ));
                 }
             }
@@ -208,26 +239,26 @@ fn solve_var(name: &Name, occ: &[(Variance, Ty)]) -> Result<Option<Ty>, InferErr
     };
 
     let lower = join_all(&lowers);
-    let upper = meet_all(name, &uppers)?;
+    let upper = meet_all(param, &uppers, ctx)?;
 
     match rigid {
         Some(eq) => {
             // T == eq; every lower must be <: eq and eq <: every upper.
             if let Some(l) = &lower
-                && !l.is_subtype_of(&eq)
+                && !ctx.is_subtype(l, &eq)
             {
                 return fail(format!(
-                    "`{name}` would have to be both `{eq}` and `{l}` at the same time: one \
-                     argument fixes `{name}` to `{eq}` (where it appears inside a list, \
+                    "`{param}` would have to be both `{eq}` and `{l}` at the same time: one \
+                     argument fixes `{param}` to `{eq}` (where it appears inside a list, \
                      map, or class type), while another supplies a `{l}`."
                 ));
             }
             for u in &uppers {
-                if !eq.is_subtype_of(u) {
+                if !ctx.is_subtype(&eq, u) {
                     return fail(format!(
-                        "one argument fixes `{name}` to `{eq}` (where it appears inside a list, \
+                        "one argument fixes `{param}` to `{eq}` (where it appears inside a list, \
                          map, or class type), but a function argument only accepts `{u}` for \
-                         `{name}`, and a `{eq}` is not a `{u}`."
+                         `{param}`, and a `{eq}` is not a `{u}`."
                     ));
                 }
             }
@@ -235,11 +266,11 @@ fn solve_var(name: &Name, occ: &[(Variance, Ty)]) -> Result<Option<Ty>, InferErr
         }
         None => match (lower, upper) {
             (Some(l), Some(u)) => {
-                if !l.is_subtype_of(&u) {
+                if !ctx.is_subtype(&l, &u) {
                     return fail(format!(
-                        "`{name}` can't satisfy every argument at once: one argument supplies a \
-                         `{l}` for `{name}`, while a function argument only accepts `{u}` for \
-                         `{name}`, and a `{l}` is not a `{u}`."
+                        "`{param}` can't satisfy every argument at once: one argument supplies a \
+                         `{l}` for `{param}`, while a function argument only accepts `{u}` for \
+                         `{param}`, and a `{l}` is not a `{u}`."
                     ));
                 }
                 Ok(Some(l))
@@ -254,8 +285,8 @@ fn solve_var(name: &Name, occ: &[(Variance, Ty)]) -> Result<Option<Ty>, InferErr
 }
 
 /// Join a set of lower bounds into a single type (their union), or `None` if empty.
-fn join_all(tys: &[&Ty]) -> Option<Ty> {
-    let mut acc: Option<Ty> = None;
+fn join_all<N: Head>(tys: &[&Ty<N>]) -> Option<Ty<N>> {
+    let mut acc: Option<Ty<N>> = None;
     for ty in tys {
         acc = Some(match acc {
             None => (*ty).clone(),
@@ -268,48 +299,44 @@ fn join_all(tys: &[&Ty]) -> Option<Ty> {
 /// Meet a set of upper bounds. Returns `None` if empty. Fails if the meet
 /// collapses to `Never` (irreconcilable contravariant occurrences, e.g. a `T`
 /// required to be `<: int` *and* `<: string`).
-fn meet_all(name: &Name, tys: &[&Ty]) -> Result<Option<Ty>, InferError> {
-    let mut acc: Option<Ty> = None;
+fn meet_all<N: Head + HeadDisplay>(
+    param: &ParamTy,
+    tys: &[&Ty<N>],
+    ctx: &impl TypeContext<N>,
+) -> Result<Option<Ty<N>>, InferError> {
+    let mut acc: Option<Ty<N>> = None;
     for ty in tys {
         acc = Some(match acc {
             None => (*ty).clone(),
-            Some(prev) => meet_ty(&prev, ty),
+            Some(prev) => meet_ty(&prev, ty, ctx),
         });
     }
     if let Some(m) = &acc
-        && matches!(m, Ty::Never { .. })
+        && matches!(m, Ty::Never)
     {
         return Err(InferError {
-            var: name.clone(),
+            var: param.clone(),
             message: format!(
-                "`{name}` can't satisfy every argument at once: two function arguments \
-                 accept incompatible types for `{name}`, with no type in common."
+                "`{param}` can't satisfy every argument at once: two function arguments \
+                 accept incompatible types for `{param}`, with no type in common."
             ),
         });
     }
     Ok(acc)
 }
 
-/// The meet (greatest lower bound) of two types, using only the coercion-free
-/// [`Ty::is_subtype_of`]. For comparable types it is the narrower one; for
-/// unrelated types it is `Never` (no common subtype) — which the solver reads as
-/// an irreconcilable conflict.
-fn meet_ty(a: &Ty, b: &Ty) -> Ty {
-    if a.is_subtype_of(b) {
+/// The meet (greatest lower bound) of two types, using the canonical coercion-free
+/// subtype relation. For comparable types it is the narrower one; for unrelated
+/// types it is `Never` (no common subtype) — which the solver reads as an
+/// irreconcilable conflict.
+fn meet_ty<N: Head>(a: &Ty<N>, b: &Ty<N>, ctx: &impl TypeContext<N>) -> Ty<N> {
+    if ctx.is_subtype(a, b) {
         a.clone()
-    } else if b.is_subtype_of(a) {
+    } else if ctx.is_subtype(b, a) {
         b.clone()
     } else {
-        Ty::Never {
-            attr: TyAttr::default(),
-        }
+        Ty::Never
     }
-}
-
-/// Coercion-free type equality used for invariant rigidity: two types are equal
-/// iff they are mutual subtypes.
-fn ty_equal(a: &Ty, b: &Ty) -> bool {
-    a.is_subtype_of(b) && b.is_subtype_of(a)
 }
 
 // ── Type variable inference ────────────────────────────────────────────────
@@ -317,35 +344,28 @@ fn ty_equal(a: &Ty, b: &Ty) -> bool {
 /// Walk formal and actual types in parallel, recording each `TypeVar`
 /// occurrence with the [`Variance`] of the position it was reached through.
 ///
-/// When `formal` is `Ty::TypeVar("T", _)` and `actual` is `Ty::Int { .. }`,
+/// When `formal` is `Ty::TypeVar("T", _)` and `actual` is `Ty::Int`,
 /// records `(variance, int)` for `T`. For structural types, recurses into
 /// matching structures, composing the current variance with the position's own
 /// variance (function parameters flip, container arguments go invariant). The
 /// solver later combines the recorded occurrences per their variance.
-fn collect(
-    formal: &Ty,
-    actual: &Ty,
+fn collect<N: Head>(
+    formal: &Ty<N>,
+    actual: &Ty<N>,
     variance: Variance,
-    vars: &mut FxHashMap<Name, Vec<(Variance, Ty)>>,
+    vars: &mut FxHashMap<ParamTy, Vec<(Variance, Ty<N>)>>,
     opts: InferOpts<'_>,
+    ctx: &impl TypeContext<N>,
 ) {
     match (formal, actual) {
-        (Ty::TypeVar(name, _), actual_ty) => {
+        (Ty::TypeVar(name), actual_ty) => {
             if opts.rigid == Some(name) {
                 return;
             }
             // Skip TypeVar-to-TypeVar bindings by default — they usually provide
             // no information for ordinary call inference. Some higher-order
             // callable-summary paths opt into preserving them explicitly.
-            if !opts.allow_typevar_actuals && matches!(actual_ty, Ty::TypeVar(_, _)) {
-                return;
-            }
-            // An `Unknown` actual carries NO information: binding it (or
-            // unioning it into an existing binding) only poisons the result —
-            // e.g. an expected return of `SpawnParams<unknown, unknown>`
-            // driving phase-0 must not turn a param-bound `T = int` into
-            // `int | unknown`.
-            if matches!(actual_ty, Ty::Unknown { .. }) {
+            if !opts.allow_typevar_actuals && matches!(actual_ty, Ty::TypeVar(_)) {
                 return;
             }
             vars.entry(name.clone())
@@ -355,8 +375,8 @@ fn collect(
         // Containers are invariant: descend with `Invariant` so two conflicting
         // occurrences of the same var under a container reject rather than join
         // (`02e`: `pair<T>(a: T[], b: T[])` over `int[]`/`string[]`).
-        (Ty::List(f, _), Ty::List(a, _)) => {
-            collect(f, a, variance.compose(Variance::Invariant), vars, opts);
+        (Ty::List(f), Ty::List(a)) => {
+            collect(f, a, variance.compose(Variance::Invariant), vars, opts, ctx);
         }
         (
             Ty::Map {
@@ -367,28 +387,70 @@ fn collect(
             },
         ) => {
             let inv = variance.compose(Variance::Invariant);
-            collect(fk, ak, inv, vars, opts);
-            collect(fv, av, inv, vars, opts);
+            collect(fk, ak, inv, vars, opts, ctx);
+            collect(fv, av, inv, vars, opts, ctx);
         }
-        (Ty::Union(_, _), _) if nullable_non_null_part(formal).is_some() => {
+        // An optional formal with no *direct* `TypeVar` member (`Box<T>?`,
+        // `T[]?`) peels `null` from both sides and descends into the one
+        // member that can carry evidence. A direct member (`T?`, `T | string
+        // | null`) takes the residual arm below instead, where `null` is a
+        // fixed sibling like any other: a `null` actual is absorbed by it and
+        // binds `T` to nothing, so the caller's union rule makes `T` `never`
+        // rather than `null`, which would claim the value was a `T`.
+        (Ty::Union(f_members), _)
+            if !f_members.iter().any(|m| matches!(m, Ty::TypeVar(_)))
+                && nullable_non_null_part(formal).is_some() =>
+        {
             let formal_inner = nullable_non_null_part(formal).expect("checked above");
             let actual_inner = nullable_non_null_part(actual).unwrap_or_else(|| actual.clone());
-            collect(&formal_inner, &actual_inner, variance, vars, opts);
+            collect(&formal_inner, &actual_inner, variance, vars, opts, ctx);
         }
-        // Equal-length union ↔ union positional zip. This is only sound when the
-        // formal carries NO *direct* `TypeVar` member: it matches structurally-
-        // parallel unions like `List<T> | int` ↔ `List<int> | int` (the `T` is
-        // nested inside a member, so the residual arm below would not see it).
-        // When the formal HAS a direct `TypeVar` member, positional zip is
-        // unsound — it binds by accidental member ordering (`T | int` ↔
-        // `int | string` would bind `T = int` instead of routing the unmatched
-        // `string` atom to `T`). Defer those to the residual/ambiguity arm below.
-        (Ty::Union(f_members, _), Ty::Union(a_members, _))
+        // Equal-length union ↔ union member pairing, for formals with NO
+        // *direct* `TypeVar` member (a nested one — `List<T> | int` — is what
+        // this arm serves; direct ones defer to the residual/ambiguity arm
+        // below). A union denotes a member *set*, and an actual's spelling
+        // reaches here in whatever order the source or a canonicalization
+        // produced — so each formal member binds against the single actual
+        // member its HEAD corresponds to (same class/interface name, same
+        // structural constructor), never by position: `Opt<T> | Non` must
+        // bind `T := Shape` from `Non | Opt<Shape>` exactly as it does from
+        // `Opt<Shape> | Non`. A formal member with zero correspondents is
+        // unwitnessed by this argument; one with several has no principled
+        // pairing — either way it binds nothing, leaving its vars to other
+        // arguments or the caller's unresolved-type-arg error rather than
+        // guessing by member order.
+        (Ty::Union(f_members), Ty::Union(a_members))
             if f_members.len() == a_members.len()
-                && !f_members.iter().any(|m| matches!(m, Ty::TypeVar(_, _))) =>
+                && !f_members.iter().any(|m| matches!(m, Ty::TypeVar(_))) =>
         {
-            for (formal_member, actual_member) in f_members.iter().zip(a_members.iter()) {
-                collect(formal_member, actual_member, variance, vars, opts);
+            for formal_member in f_members {
+                let mut correspondents = a_members
+                    .iter()
+                    .filter(|a_member| heads_correspond(formal_member, a_member));
+                if let (Some(actual_member), None) = (correspondents.next(), correspondents.next())
+                {
+                    collect(formal_member, actual_member, variance, vars, opts, ctx);
+                }
+            }
+        }
+        // A union formal with no direct `TypeVar` member against an actual
+        // that is not a union (`Box<T> | int` against `Box<string>`, `T[] |
+        // string` against `int[]`): the actual inhabits one member, and that
+        // member's variables are the ones it can pin. The member is the one
+        // whose HEAD corresponds, as in the union/union arm above; a fixed
+        // member that admits the actual (`int` for `1`) pins nothing, and
+        // several correspondents (`Box<T> | Box<int>`) have no principled
+        // choice and bind nothing, leaving the variable to other arguments or
+        // to the caller's unresolved-type-arg error.
+        (Ty::Union(f_members), actual_ty)
+            if !f_members.iter().any(|m| matches!(m, Ty::TypeVar(_)))
+                && !matches!(actual_ty, Ty::Union(_)) =>
+        {
+            let mut correspondents = f_members
+                .iter()
+                .filter(|member| heads_correspond(member, actual_ty));
+            if let (Some(member), None) = (correspondents.next(), correspondents.next()) {
+                collect(member, actual_ty, variance, vars, opts, ctx);
             }
         }
         // A union formal carrying a `TypeVar` beside concrete members — e.g.
@@ -401,26 +463,24 @@ fn collect(
         // matched constituents, assign the remainder to the free type variable"
         // algorithm — restricted to a *single* `TypeVar` member, since `>1`
         // (e.g. `T | U | string`) has no principled split and is left unbound.
-        (Ty::Union(f_members, _), _)
-            if f_members.iter().any(|m| matches!(m, Ty::TypeVar(_, _))) =>
-        {
-            let tv_members: Vec<&Ty> = f_members
+        (Ty::Union(f_members), _) if f_members.iter().any(|m| matches!(m, Ty::TypeVar(_))) => {
+            let tv_members: Vec<&Ty<N>> = f_members
                 .iter()
-                .filter(|m| matches!(m, Ty::TypeVar(_, _)))
+                .filter(|m| matches!(m, Ty::TypeVar(_)))
                 .collect();
             // Only an unambiguous single `TypeVar` member has a reasonable
             // candidate. More than one ⇒ ambiguous ⇒ bind nothing.
             if let [tv] = tv_members.as_slice() {
-                let concrete: Vec<&Ty> = f_members
+                let concrete: Vec<&Ty<N>> = f_members
                     .iter()
-                    .filter(|m| !matches!(m, Ty::TypeVar(_, _)))
+                    .filter(|m| !matches!(m, Ty::TypeVar(_)))
                     .collect();
                 // The residual is every actual atom NOT already explained by a
                 // concrete sibling (coercion-free subtype — `int` is NOT
                 // absorbed by a `float` sibling; see `covers`).
-                let residual: Vec<Ty> = union_atoms(actual)
+                let residual: Vec<Ty<N>> = union_atoms(actual)
                     .into_iter()
-                    .filter(|atom| !concrete.iter().any(|c| covers(c, atom)))
+                    .filter(|atom| !concrete.iter().any(|c| covers(c, atom, ctx)))
                     .collect();
                 // Empty residual ⇒ the actual is fully explained by concrete
                 // siblings (e.g. `tag_or_value("hi")`) ⇒ bind nothing; `T` is
@@ -428,8 +488,8 @@ fn collect(
                 // single `TypeVar` to the (union-merged) residual via the leaf
                 // arm, which honors `rigid`/`allow_typevar_actuals`.
                 if !residual.is_empty() {
-                    let residual_ty = normalize_union_members(residual, TyAttr::default());
-                    collect(tv, &residual_ty, variance, vars, opts);
+                    let residual_ty = normalize_union_members(residual);
+                    collect(tv, &residual_ty, variance, vars, opts, ctx);
                 }
             }
         }
@@ -450,23 +510,29 @@ fn collect(
             // Parameters are contravariant; return and throws are covariant.
             let param_variance = variance.compose(Variance::Contravariant);
             for (fp, ap) in fp.iter().zip(ap.iter()) {
-                collect(&fp.ty, &ap.ty, param_variance, vars, opts);
+                collect(&fp.ty, &ap.ty, param_variance, vars, opts, ctx);
             }
-            collect(fr, ar, variance, vars, opts);
-            collect(fth, ath, variance, vars, opts);
+            collect(fr, ar, variance, vars, opts, ctx);
+            collect(fth, ath, variance, vars, opts, ctx);
         }
-        (Ty::Class(fn_name, f_args, _), Ty::Class(an_name, a_args, _)) if fn_name == an_name => {
+        (Ty::Tuple(f_elems), Ty::Tuple(a_elems)) if f_elems.len() == a_elems.len() => {
+            let inv = variance.compose(Variance::Invariant);
+            for (ft, at) in f_elems.iter().zip(a_elems.iter()) {
+                collect(ft, at, inv, vars, opts, ctx);
+            }
+        }
+        (Ty::Class(fn_name, f_args), Ty::Class(an_name, a_args)) if fn_name == an_name => {
             let inv = variance.compose(Variance::Invariant);
             for (ft, at) in f_args.iter().zip(a_args.iter()) {
-                collect(ft, at, inv, vars, opts);
+                collect(ft, at, inv, vars, opts, ctx);
             }
         }
         // `Future<T, E>` is its own variant — descend into both params so the
         // future combinators can infer `<T, E>` from a `Future<T, E>[]` arg.
-        (Ty::Future(f_value, f_error, _), Ty::Future(a_value, a_error, _)) => {
+        (Ty::Future(f_value, f_error), Ty::Future(a_value, a_error)) => {
             let inv = variance.compose(Variance::Invariant);
-            collect(f_value, a_value, inv, vars, opts);
-            collect(f_error, a_error, inv, vars, opts);
+            collect(f_value, a_value, inv, vars, opts, ctx);
+            collect(f_error, a_error, inv, vars, opts, ctx);
         }
         // A heterogeneous future array — e.g. `[spawn { 1 }, spawn { 2 }]` —
         // types as `(Future<A, EA> | Future<B, EB>)[]` because `Future` is
@@ -475,25 +541,24 @@ fn collect(
         // the *deliberate* distribution arm (`02e` E6): kept as a confined
         // combinator special case, so it joins (covariant) rather than going
         // through the invariant equality path.
-        (Ty::Future(_, _, _), Ty::Union(members, _)) => {
+        (Ty::Future(_, _), Ty::Union(members)) => {
             for member in members {
-                collect(formal, member, variance, vars, opts);
+                collect(formal, member, variance, vars, opts, ctx);
             }
         }
-        (
-            Ty::Interface(fn_name, f_args, f_assoc, _),
-            Ty::Interface(an_name, a_args, a_assoc, _),
-        ) if fn_name == an_name => {
+        (Ty::Interface(fn_name, f_args, f_assoc), Ty::Interface(an_name, a_args, a_assoc))
+            if fn_name == an_name =>
+        {
             let inv = variance.compose(Variance::Invariant);
             for (ft, at) in f_args.iter().zip(a_args.iter()) {
-                collect(ft, at, inv, vars, opts);
+                collect(ft, at, inv, vars, opts, ctx);
             }
             for (formal_name, formal_ty) in f_assoc {
                 if let Some((_, actual_ty)) = a_assoc
                     .iter()
                     .find(|(actual_name, _)| actual_name == formal_name)
                 {
-                    collect(formal_ty, actual_ty, inv, vars, opts);
+                    collect(formal_ty, actual_ty, inv, vars, opts, ctx);
                 }
             }
         }
@@ -501,14 +566,99 @@ fn collect(
     }
 }
 
-fn nullable_non_null_part(ty: &Ty) -> Option<Ty> {
-    let Ty::Union(members, attr) = ty else {
+/// The type variables under a union in `formal` whose value a fixed sibling
+/// took: a member of the union free of type variables admits `actual`, so the
+/// variables beside it saw no evidence from this value (the engine's TYPEVAR
+/// BINDING POLICY rule 4 then binds each to `never`). Walks `formal` and
+/// `actual` in parallel the way `collect` does, descending into the one
+/// member whose head corresponds when no fixed member admits the actual; a
+/// function-typed position is rule 2's and contributes nothing.
+pub fn absorbed_type_vars<N: Head>(
+    formal: &Ty<N>,
+    actual: &Ty<N>,
+    ctx: &impl TypeContext<N>,
+    out: &mut FxHashSet<ParamTy>,
+) {
+    match (formal, actual) {
+        (Ty::Function { .. }, _) => {}
+        (Ty::Union(members), _) => {
+            let fixed_admits = members
+                .iter()
+                .filter(|member| !contains_typevar(member))
+                .any(|member| covers(member, actual, ctx));
+            if fixed_admits {
+                for member in members {
+                    type_vars_into(member, out);
+                }
+                return;
+            }
+            // A direct `TypeVar` member binds the actual itself (the residual
+            // arm of `collect`); only a structured member can hide a variable
+            // the actual's shape reaches.
+            for member in members
+                .iter()
+                .filter(|member| !matches!(member, Ty::TypeVar(_)))
+                .filter(|member| heads_correspond(member, actual))
+            {
+                absorbed_type_vars(member, actual, ctx, out);
+            }
+        }
+        (Ty::List(f), Ty::List(a)) => absorbed_type_vars(f, a, ctx, out),
+        (
+            Ty::Map {
+                key: fk, value: fv, ..
+            },
+            Ty::Map {
+                key: ak, value: av, ..
+            },
+        ) => {
+            absorbed_type_vars(fk, ak, ctx, out);
+            absorbed_type_vars(fv, av, ctx, out);
+        }
+        (Ty::Class(fn_name, f_args), Ty::Class(an_name, a_args)) if fn_name == an_name => {
+            for (f, a) in f_args.iter().zip(a_args.iter()) {
+                absorbed_type_vars(f, a, ctx, out);
+            }
+        }
+        (Ty::Future(f_value, f_error), Ty::Future(a_value, a_error)) => {
+            absorbed_type_vars(f_value, a_value, ctx, out);
+            absorbed_type_vars(f_error, a_error, ctx, out);
+        }
+        (Ty::Interface(fn_name, f_args, f_assoc), Ty::Interface(an_name, a_args, a_assoc))
+            if fn_name == an_name =>
+        {
+            for (f, a) in f_args.iter().zip(a_args.iter()) {
+                absorbed_type_vars(f, a, ctx, out);
+            }
+            for (formal_name, formal_ty) in f_assoc {
+                if let Some((_, actual_ty)) = a_assoc
+                    .iter()
+                    .find(|(actual_name, _)| actual_name == formal_name)
+                {
+                    absorbed_type_vars(formal_ty, actual_ty, ctx, out);
+                }
+            }
+        }
+        _ => {} // Every other pairing is a leaf or a shape mismatch: no union to absorb into.
+    }
+}
+
+/// Every type variable in `ty`, at any depth.
+fn type_vars_into<N: Head>(ty: &Ty<N>, out: &mut FxHashSet<ParamTy>) {
+    if let Ty::TypeVar(name) = ty {
+        out.insert(name.clone());
+    }
+    ty.visit_children(&mut |child| type_vars_into(child, out));
+}
+
+fn nullable_non_null_part<N: Head>(ty: &Ty<N>) -> Option<Ty<N>> {
+    let Ty::Union(members) = ty else {
         return None;
     };
     if !members.iter().any(Ty::is_null) {
         return None;
     }
-    let non_null: Vec<Ty> = members
+    let non_null: Vec<Ty<N>> = members
         .iter()
         .filter(|member| !member.is_null())
         .cloned()
@@ -516,7 +666,28 @@ fn nullable_non_null_part(ty: &Ty) -> Option<Ty> {
     match non_null.as_slice() {
         [] => None,
         [single] => Some(single.clone()),
-        _ => Some(Ty::Union(non_null, attr.clone())),
+        _ => Some(Ty::Union(non_null.into())),
+    }
+}
+
+/// Whether a formal union member and an actual union member denote the same
+/// head constructor — the pairing key for order-insensitive union ↔ union
+/// inference. Nominal heads must name the same type; structural heads pair by
+/// constructor alone. Heads `collect` cannot descend into (primitives,
+/// literals, enums, variants — its catch-all no-op) never pair: collecting
+/// them binds nothing, so pairing one would only steal the slot from a
+/// genuine correspondent.
+fn heads_correspond<N: Head>(formal: &Ty<N>, actual: &Ty<N>) -> bool {
+    match (formal, actual) {
+        (Ty::Class(f, ..), Ty::Class(a, ..)) | (Ty::Interface(f, ..), Ty::Interface(a, ..)) => {
+            f == a
+        }
+        (Ty::List(..), Ty::List(..))
+        | (Ty::Map { .. }, Ty::Map { .. })
+        | (Ty::Function { .. }, Ty::Function { .. })
+        | (Ty::Future(..), Ty::Future(..)) => true,
+        (Ty::Tuple(f), Ty::Tuple(a)) => f.len() == a.len(),
+        _ => false,
     }
 }
 
@@ -524,28 +695,31 @@ fn nullable_non_null_part(ty: &Ty) -> Option<Ty> {
 /// its members (one level); anything else is a single atom. Used by the
 /// union-with-`TypeVar`-member inference arm to subtract concrete siblings atom
 /// by atom.
-fn union_atoms(actual: &Ty) -> Vec<Ty> {
+fn union_atoms<N: Head>(actual: &Ty<N>) -> Box<[Ty<N>]> {
     match actual {
-        Ty::Union(members, _) => members.clone(),
-        other => vec![other.clone()],
+        Ty::Union(members) => members.clone(),
+        other => Box::new([other.clone()]),
     }
 }
 
 /// Whether a concrete (non-`TypeVar`) union-formal member already explains an
 /// actual `atom` — i.e. the atom is a *coercion-free* subtype of the sibling.
-/// Uses [`Ty::is_subtype_of`], which is intentionally free of numeric widening
+/// The canonical subtype relation is intentionally free of numeric widening
 /// (`int` is NOT covered by a `float` sibling) and admits only same-
 /// representation widenings (literal → primitive, union membership). This keeps
 /// the subtraction consistent with the TIR's runtime-tag-identity match
 /// dispatch (`builder.rs::atoms_overlap`).
-fn covers(concrete: &Ty, atom: &Ty) -> bool {
-    atom.is_subtype_of(concrete)
+fn covers<N: Head>(concrete: &Ty<N>, atom: &Ty<N>, ctx: &impl TypeContext<N>) -> bool {
+    ctx.is_subtype(atom, concrete)
 }
 
 /// Merge a fresh best-effort solve into an existing bindings map, unioning with
 /// any binding already present — preserving the cross-call accumulation the old
 /// `&mut`-threaded unifier provided (callers invoke it once per argument).
-fn merge_best_effort(bindings: &mut FxHashMap<Name, Ty>, cons: &InferenceConstraints) {
+fn merge_best_effort<N: Head>(
+    bindings: &mut FxHashMap<ParamTy, Ty<N>>,
+    cons: &InferenceConstraints<N>,
+) {
     for (name, ty) in cons.solve_best_effort() {
         bindings
             .entry(name)
@@ -554,43 +728,14 @@ fn merge_best_effort(bindings: &mut FxHashMap<Name, Ty>, cons: &InferenceConstra
     }
 }
 
-pub fn infer_bindings(formal: &Ty, actual: &Ty, bindings: &mut FxHashMap<Name, Ty>) {
-    let mut cons = InferenceConstraints::new();
-    cons.record_with(formal, actual, InferOpts::COMPILE_TIME);
-    merge_best_effort(bindings, &cons);
-}
-
-pub fn infer_bindings_allow_typevars(formal: &Ty, actual: &Ty, bindings: &mut FxHashMap<Name, Ty>) {
-    let mut cons = InferenceConstraints::new();
-    cons.record_with(
-        formal,
-        actual,
-        InferOpts {
-            allow_typevar_actuals: true,
-            ..InferOpts::COMPILE_TIME
-        },
-    );
-    merge_best_effort(bindings, &cons);
-}
-
-/// Like [`infer_bindings`] but treats `rigid` (when `Some`) as a rigid type
-/// variable that is never bound from an argument — the pinned `Self` of an
-/// interface method call. Every other variable infers exactly as before.
-pub fn infer_bindings_rigid_self(
-    formal: &Ty,
-    actual: &Ty,
-    bindings: &mut FxHashMap<Name, Ty>,
-    rigid: Option<&Name>,
+pub fn infer_bindings<N: Head>(
+    formal: &Ty<N>,
+    actual: &Ty<N>,
+    bindings: &mut FxHashMap<ParamTy, Ty<N>>,
+    ctx: &impl TypeContext<N>,
 ) {
     let mut cons = InferenceConstraints::new();
-    cons.record_with(
-        formal,
-        actual,
-        InferOpts {
-            rigid,
-            ..InferOpts::COMPILE_TIME
-        },
-    );
+    cons.record_with(formal, actual, InferOpts::COMPILE_TIME, ctx);
     merge_best_effort(bindings, &cons);
 }
 
@@ -599,15 +744,20 @@ pub fn infer_bindings_rigid_self(
 /// decisions as [`infer_bindings`] — a `Class` arm binds only when the formal
 /// and actual name the same class, and the top type carries no special-case
 /// skip. The runtime engine reaches this by widening its `RuntimeTy` inputs to
-/// `Ty` and narrowing the resulting bindings back.
+/// `Ty<N>` and narrowing the resulting bindings back.
 ///
 /// This is the *best-effort* (variance-ignoring) merge, kept for callers that
 /// solve one argument at a time. Callers that want the variance-aware reject
 /// (`02d`/`02e`) should accumulate an [`InferenceConstraints`] across all
 /// arguments and call [`InferenceConstraints::solve`].
-pub fn infer_value_bindings(formal: &Ty, actual: &Ty, bindings: &mut FxHashMap<Name, Ty>) {
+pub fn infer_value_bindings<N: Head>(
+    formal: &Ty<N>,
+    actual: &Ty<N>,
+    bindings: &mut FxHashMap<ParamTy, Ty<N>>,
+    ctx: &impl TypeContext<N>,
+) {
     let mut cons = InferenceConstraints::new();
-    cons.record(formal, actual);
+    cons.record(formal, actual, ctx);
     merge_best_effort(bindings, &cons);
 }
 
@@ -616,117 +766,230 @@ pub fn infer_value_bindings(formal: &Ty, actual: &Ty, bindings: &mut FxHashMap<N
 /// Combine two types into a union, deduplicating members.
 ///
 /// Used when the same type variable is inferred from multiple arguments
-/// (e.g., `deep_equals(myInt, myString)` → `T` gets `int` then `string`).
-pub fn union_ty(a: &Ty, b: &Ty) -> Ty {
-    normalize_union_members([a.clone(), b.clone()], TyAttr::default())
+/// (e.g., `pair<T>(myInt, myString)` → `T` gets `int` then `string`).
+pub fn union_ty<N: Head>(a: &Ty<N>, b: &Ty<N>) -> Ty<N> {
+    normalize_union_members([a.clone(), b.clone()])
 }
 
-/// Flatten nested unions, drop `Never`, deduplicate; collapse a single survivor
-/// to a bare type and an empty result to `Never`.
-pub fn normalize_union_members(members: impl IntoIterator<Item = Ty>, attr: TyAttr) -> Ty {
-    let mut normalized = Vec::new();
-    for member in members {
-        match member {
-            Ty::Never { .. } => {}
-            Ty::Union(inner, _) => {
-                for inner_member in inner {
-                    if !matches!(inner_member, Ty::Never { .. })
-                        && !normalized.contains(&inner_member)
-                    {
-                        normalized.push(inner_member);
-                    }
-                }
-            }
-            other if !normalized.contains(&other) => normalized.push(other),
-            _ => {}
-        }
+// ── Pure `Ty<N>` walks (substitution, typevar queries, erasure) ──────────────────
+//
+// Generic tree traversal lives with the shared type vocabulary. Inference-only
+// operations remain here so vocabulary-only consumers do not pull in this crate.
+pub use baml_type::{
+    contains_ty_where,
+    unify::{bind_type_vars, normalize_union_members, substitute_ty},
+};
+
+/// Check if a type contains any `Ty::TypeVar` anywhere in its structure.
+pub fn contains_typevar<N: Head>(ty: &Ty<N>) -> bool {
+    contains_ty_where(ty, &|t| matches!(t, Ty::TypeVar(_)))
+}
+
+/// Returns `true` if `ty` contains any type variable for which `pred` returns
+/// `true`. A general form of [`contains_typevar`] used by call validation to
+/// distinguish *rigid* type variables (the pinned `Self`, caller-scope generic
+/// params) — which must be checked — from genuinely-uninferred ones (callee
+/// generics, free inference/effect vars) — which are deferred.
+pub fn contains_typevar_where<N: Head>(ty: &Ty<N>, pred: &dyn Fn(&ParamTy) -> bool) -> bool {
+    contains_ty_where(ty, &|t| matches!(t, Ty::TypeVar(param) if pred(param)))
+}
+
+/// Replace selected type variables with `unknown` for runtime-facing metadata.
+///
+/// Bounded generic parameters are compile-time evidence, not concrete runtime
+/// type tags. MIR and bytecode metadata both need the same erasure behavior, so
+/// keep the recursive shape walk here beside the other generic utilities.
+pub fn erase_typevars_matching<N: Head>(
+    ty: &Ty<N>,
+    should_erase: &impl Fn(&ParamTy) -> bool,
+) -> Ty<N> {
+    if !contains_typevar(ty) {
+        return ty.clone();
     }
 
-    match normalized.len() {
-        0 => Ty::Never { attr },
-        1 => normalized.pop().expect("length checked"),
-        _ => {
-            // TODO(TyAttr): This union is synthesized from multiple input types — there's no
-            // single "original attr" to preserve. If inputs carry different attrs, which one
-            // wins? May need a merge/lattice operation on TyAttr, or default may be correct if
-            // attrs describe declaration sites rather than computed types.
-            Ty::Union(normalized, attr)
-        }
+    match ty {
+        Ty::TypeVar(name) if should_erase(name) => Ty::Unknown,
+        Ty::Class(qtn, args) => Ty::Class(
+            qtn.clone(),
+            args.iter()
+                .map(|arg| erase_typevars_matching(arg, should_erase))
+                .collect(),
+        ),
+        Ty::Interface(qtn, args, associated_bindings) => Ty::Interface(
+            qtn.clone(),
+            args.iter()
+                .map(|arg| erase_typevars_matching(arg, should_erase))
+                .collect(),
+            associated_bindings
+                .iter()
+                .map(|(name, ty)| (name.clone(), erase_typevars_matching(ty, should_erase)))
+                .collect(),
+        ),
+        Ty::List(inner) => Ty::List(Box::new(erase_typevars_matching(inner, should_erase))),
+        Ty::Map { key, value } => Ty::Map {
+            key: Box::new(erase_typevars_matching(key, should_erase)),
+            value: Box::new(erase_typevars_matching(value, should_erase)),
+        },
+        Ty::Union(members) => Ty::Union(
+            members
+                .iter()
+                .map(|member| erase_typevars_matching(member, should_erase))
+                .collect(),
+        ),
+        Ty::Tuple(elements) => Ty::Tuple(
+            elements
+                .iter()
+                .map(|element| erase_typevars_matching(element, should_erase))
+                .collect(),
+        ),
+        Ty::Future(value, error) => Ty::Future(
+            Box::new(erase_typevars_matching(value, should_erase)),
+            Box::new(erase_typevars_matching(error, should_erase)),
+        ),
+        Ty::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => Ty::AssociatedTypeProjection {
+            base: Box::new(erase_typevars_matching(base, should_erase)),
+            interface: Box::new(interface.map_tys(|t| erase_typevars_matching(t, should_erase))),
+            member: member.clone(),
+        },
+        Ty::Function {
+            params,
+            ret,
+            throws,
+        } => Ty::Function {
+            params: params
+                .iter()
+                .map(|param| FunctionParamTy {
+                    name: param.name.clone(),
+                    ty: erase_typevars_matching(&param.ty, should_erase),
+                    mode: param.mode,
+                })
+                .collect(),
+            ret: Box::new(erase_typevars_matching(ret, should_erase)),
+            throws: Box::new(erase_typevars_matching(throws, should_erase)),
+        },
+        _ => ty.clone(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use baml_type::Ty;
+    #![expect(
+        deprecated,
+        reason = "these tests exercise the fact-free lattice at the wire head"
+    )]
+    use baml_type::{Ty, normalize::NoFacts};
 
     use super::*;
 
-    fn a() -> TyAttr {
-        TyAttr::default()
+    fn param(name: &str) -> ParamTy {
+        let index = match name {
+            "T" => 0,
+            "U" => 1,
+            "E" => 2,
+            _ => 0,
+        };
+        ParamTy::new(index, Name::new(name))
     }
 
-    fn tv(name: &str) -> Ty {
-        Ty::TypeVar(Name::new(name), a())
+    fn tv(name: &str) -> Ty<TypeName> {
+        Ty::TypeVar(param(name))
     }
 
-    fn int() -> Ty {
-        Ty::Int { attr: a() }
+    fn int() -> Ty<TypeName> {
+        Ty::Int
     }
 
-    fn string() -> Ty {
-        Ty::String { attr: a() }
+    fn string() -> Ty<TypeName> {
+        Ty::String
     }
 
-    fn null() -> Ty {
-        Ty::Null { attr: a() }
+    fn null() -> Ty<TypeName> {
+        Ty::Null
+    }
+
+    #[test]
+    fn tuple_slots_are_invariant_positions() {
+        let tuple = |a, b| Ty::Tuple(Box::new([a, b]));
+        let mut cons = InferenceConstraints::new();
+        cons.record(&tuple(tv("T"), tv("T")), &tuple(int(), string()), &NoFacts);
+        assert!(cons.solve(&NoFacts).is_err());
+        let mut same = InferenceConstraints::new();
+        same.record(&tuple(tv("T"), tv("T")), &tuple(int(), int()), &NoFacts);
+        assert_eq!(
+            same.solve(&NoFacts).expect("one binding").get(&param("T")),
+            Some(&int())
+        );
     }
 
     #[test]
     fn binds_bare_typevar() {
         let mut b = FxHashMap::default();
-        infer_bindings(&tv("T"), &int(), &mut b);
-        assert_eq!(b.get(&Name::new("T")), Some(&int()));
+        infer_bindings(&tv("T"), &int(), &mut b, &NoFacts);
+        assert_eq!(b.get(&param("T")), Some(&int()));
     }
 
     #[test]
     fn union_with_concrete_sibling_routes_actual_to_typevar() {
         // `T | string | null` vs `int` ⇒ T = int (G5 reversal).
-        let formal = Ty::Union(vec![tv("T"), string(), null()], a());
+        let formal = Ty::Union(Box::new([tv("T"), string(), null()]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &int(), &mut b);
-        assert_eq!(b.get(&Name::new("T")), Some(&int()));
+        infer_bindings(&formal, &int(), &mut b, &NoFacts);
+        assert_eq!(b.get(&param("T")), Some(&int()));
     }
 
     #[test]
     fn union_concrete_sibling_absorbs_actual_leaves_typevar_unbound() {
         // `T | string | null` vs `string` ⇒ the string sibling absorbs it; T unbound.
-        let formal = Ty::Union(vec![tv("T"), string(), null()], a());
+        let formal = Ty::Union(Box::new([tv("T"), string(), null()]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &string(), &mut b);
-        assert!(!b.contains_key(&Name::new("T")));
+        infer_bindings(&formal, &string(), &mut b, &NoFacts);
+        assert!(!b.contains_key(&param("T")));
     }
 
     #[test]
-    fn union_null_actual_binds_typevar_to_null() {
-        // `T | string | null` vs `null` ⇒ T = null (null not absorbed by string sibling).
-        let formal = Ty::Union(vec![tv("T"), string(), null()], a());
+    fn union_null_actual_is_absorbed_by_the_null_sibling() {
+        // `T | string | null` vs `null` ⇒ the null sibling absorbs it; T unbound.
+        let formal = Ty::Union(Box::new([tv("T"), string(), null()]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &null(), &mut b);
-        assert_eq!(b.get(&Name::new("T")), Some(&null()));
+        infer_bindings(&formal, &null(), &mut b, &NoFacts);
+        assert!(!b.contains_key(&param("T")));
+    }
+
+    #[test]
+    fn optional_typevar_null_actual_binds_nothing() {
+        // `T?` vs `null` ⇒ the null member absorbs it; T unbound (never `T = null`).
+        let formal = Ty::Union(Box::new([tv("T"), null()]));
+        let mut b = FxHashMap::default();
+        infer_bindings(&formal, &null(), &mut b, &NoFacts);
+        assert!(!b.contains_key(&param("T")));
+    }
+
+    #[test]
+    fn optional_typevar_nullable_actual_binds_the_inner_type() {
+        // `T?` vs `int | null` ⇒ null is absorbed, the residual `int` binds T.
+        let formal = Ty::Union(Box::new([tv("T"), null()]));
+        let actual = Ty::Union(Box::new([int(), null()]));
+        let mut b = FxHashMap::default();
+        infer_bindings(&formal, &actual, &mut b, &NoFacts);
+        assert_eq!(b.get(&param("T")), Some(&int()));
     }
 
     #[test]
     fn multi_typevar_union_is_ambiguous_binds_nothing() {
         // `T | U | string` vs `int` ⇒ no principled split ⇒ both unbound.
-        let formal = Ty::Union(vec![tv("T"), tv("U"), string()], a());
+        let formal = Ty::Union(Box::new([tv("T"), tv("U"), string()]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &int(), &mut b);
-        assert!(!b.contains_key(&Name::new("T")));
-        assert!(!b.contains_key(&Name::new("U")));
+        infer_bindings(&formal, &int(), &mut b, &NoFacts);
+        assert!(!b.contains_key(&param("T")));
+        assert!(!b.contains_key(&param("U")));
     }
 
-    fn boolt() -> Ty {
-        Ty::Bool { attr: a() }
+    fn boolt() -> Ty<TypeName> {
+        Ty::Bool
     }
 
     #[test]
@@ -734,11 +997,11 @@ mod tests {
         // Regression: `T | int` vs `int | string` (both len 2). The equal-length
         // positional-zip arm must NOT fire (it would bind T = int by member
         // ordering). The residual arm routes the unmatched `string` to T.
-        let formal = Ty::Union(vec![tv("T"), int()], a());
-        let actual = Ty::Union(vec![int(), string()], a());
+        let formal = Ty::Union(Box::new([tv("T"), int()]));
+        let actual = Ty::Union(Box::new([int(), string()]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &actual, &mut b);
-        assert_eq!(b.get(&Name::new("T")), Some(&string()));
+        infer_bindings(&formal, &actual, &mut b, &NoFacts);
+        assert_eq!(b.get(&param("T")), Some(&string()));
     }
 
     #[test]
@@ -746,11 +1009,11 @@ mod tests {
         // Regression: `T | int | null` vs `int | string`. After the nullable arm
         // peels `null`, the recursion lands on `T | int` vs `int | string` and
         // must route `string` to T, not positionally bind T = int.
-        let formal = Ty::Union(vec![tv("T"), int(), null()], a());
-        let actual = Ty::Union(vec![int(), string()], a());
+        let formal = Ty::Union(Box::new([tv("T"), int(), null()]));
+        let actual = Ty::Union(Box::new([int(), string()]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &actual, &mut b);
-        assert_eq!(b.get(&Name::new("T")), Some(&string()));
+        infer_bindings(&formal, &actual, &mut b, &NoFacts);
+        assert_eq!(b.get(&param("T")), Some(&string()));
     }
 
     #[test]
@@ -758,37 +1021,77 @@ mod tests {
         // Regression: `T | U | int` vs `int | string | bool` (both len 3). The
         // equal-length zip must not pre-empt the multi-TypeVar ambiguity guard;
         // >1 TypeVar member has no principled split ⇒ both stay unbound.
-        let formal = Ty::Union(vec![tv("T"), tv("U"), int()], a());
-        let actual = Ty::Union(vec![int(), string(), boolt()], a());
+        let formal = Ty::Union(Box::new([tv("T"), tv("U"), int()]));
+        let actual = Ty::Union(Box::new([int(), string(), boolt()]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &actual, &mut b);
-        assert!(!b.contains_key(&Name::new("T")));
-        assert!(!b.contains_key(&Name::new("U")));
+        infer_bindings(&formal, &actual, &mut b, &NoFacts);
+        assert!(!b.contains_key(&param("T")));
+        assert!(!b.contains_key(&param("U")));
     }
 
     #[test]
-    fn equal_len_union_without_direct_typevar_still_zips() {
-        // The equal-length positional-zip arm is preserved for unions whose
-        // TypeVar is *nested* inside a member: `List<T> | int` vs
-        // `List<int> | int` must still bind T = int (the residual arm only sees
-        // direct TypeVar members, so without the zip arm T would stay unbound).
-        let list_tv = Ty::List(Box::new(tv("T")), a());
-        let list_int = Ty::List(Box::new(int()), a());
-        let formal = Ty::Union(vec![list_tv, int()], a());
-        let actual = Ty::Union(vec![list_int, int()], a());
+    fn equal_len_union_nested_typevar_binds_by_head() {
+        // The equal-length union arm serves unions whose TypeVar is *nested*
+        // inside a member: `List<T> | int` vs `List<int> | int` binds T = int
+        // (the residual arm only sees direct TypeVar members, so without this
+        // arm T would stay unbound).
+        let list_tv = Ty::List(Box::new(tv("T")));
+        let list_int = Ty::List(Box::new(int()));
+        let formal = Ty::Union(Box::new([list_tv, int()]));
+        let actual = Ty::Union(Box::new([list_int, int()]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &actual, &mut b);
-        assert_eq!(b.get(&Name::new("T")), Some(&int()));
+        infer_bindings(&formal, &actual, &mut b, &NoFacts);
+        assert_eq!(b.get(&param("T")), Some(&int()));
+    }
+
+    fn opt_of(arg: Ty<TypeName>) -> Ty<TypeName> {
+        Ty::Class(
+            baml_type::TypeName::local(Name::new("Opt")),
+            Box::new([arg]),
+        )
+    }
+
+    fn non() -> Ty<TypeName> {
+        Ty::Class(baml_type::TypeName::local(Name::new("Non")), Box::new([]))
+    }
+
+    #[test]
+    fn union_members_pair_by_head_not_position() {
+        // A union denotes a member SET: `Opt<T> | Non` must bind T from a
+        // reordered actual spelling exactly as from the declaration-ordered
+        // one. Positional zip paired `Opt<T>` with `Non` and bound nothing —
+        // the R15 order-sensitivity a canonically sorted binding type exposed.
+        let formal = Ty::Union(Box::new([opt_of(tv("T")), non()]));
+        let reordered = Ty::Union(Box::new([non(), opt_of(int())]));
+        let mut b = FxHashMap::default();
+        infer_bindings(&formal, &reordered, &mut b, &NoFacts);
+        assert_eq!(b.get(&param("T")), Some(&int()));
+
+        let declared = Ty::Union(Box::new([opt_of(int()), non()]));
+        let mut b2 = FxHashMap::default();
+        infer_bindings(&formal, &declared, &mut b2, &NoFacts);
+        assert_eq!(b2.get(&param("T")), Some(&int()));
+    }
+
+    #[test]
+    fn union_member_with_ambiguous_head_correspondent_binds_nothing() {
+        // Two same-head actual members have no principled pairing for one
+        // formal member — bind nothing rather than guess by order.
+        let formal = Ty::Union(Box::new([opt_of(tv("T")), non()]));
+        let actual = Ty::Union(Box::new([opt_of(int()), opt_of(string())]));
+        let mut b = FxHashMap::default();
+        infer_bindings(&formal, &actual, &mut b, &NoFacts);
+        assert!(!b.contains_key(&param("T")));
     }
 
     #[test]
     fn float_sibling_does_not_absorb_int_actual() {
         // Coercion-free: `int` is NOT covered by a `float` sibling, so T = int.
-        let float = Ty::Float { attr: a() };
-        let formal = Ty::Union(vec![tv("T"), float], a());
+        let float = Ty::Float;
+        let formal = Ty::Union(Box::new([tv("T"), float]));
         let mut b = FxHashMap::default();
-        infer_bindings(&formal, &int(), &mut b);
-        assert_eq!(b.get(&Name::new("T")), Some(&int()));
+        infer_bindings(&formal, &int(), &mut b, &NoFacts);
+        assert_eq!(b.get(&param("T")), Some(&int()));
     }
 
     // ── §J variance soundness (02d / 02e) ─────────────────────────────────────
@@ -800,68 +1103,66 @@ mod tests {
 
     use baml_type::{FunctionParamTy, TypeName};
 
-    fn list(t: Ty) -> Ty {
-        Ty::List(Box::new(t), a())
+    fn list(t: Ty<TypeName>) -> Ty<TypeName> {
+        Ty::List(Box::new(t))
     }
 
-    fn map_str(value: Ty) -> Ty {
+    fn map_str(value: Ty<TypeName>) -> Ty<TypeName> {
         Ty::Map {
             key: Box::new(string()),
             value: Box::new(value),
-            attr: a(),
         }
     }
 
-    fn boxed(t: Ty) -> Ty {
-        Ty::Class(TypeName::local(Name::new("GenericBox")), vec![t], a())
+    fn boxed(t: Ty<TypeName>) -> Ty<TypeName> {
+        Ty::Class(TypeName::local(Name::new("GenericBox")), Box::new([t]))
     }
 
-    fn pair_cls(first: Ty, second: Ty) -> Ty {
+    fn pair_cls(first: Ty<TypeName>, second: Ty<TypeName>) -> Ty<TypeName> {
         Ty::Class(
             TypeName::local(Name::new("GenericPair")),
-            vec![first, second],
-            a(),
+            Box::new([first, second]),
         )
     }
 
-    fn float() -> Ty {
-        Ty::Float { attr: a() }
+    fn float() -> Ty<TypeName> {
+        Ty::Float
     }
 
-    fn func0(ret: Ty) -> Ty {
+    fn func0(ret: Ty<TypeName>) -> Ty<TypeName> {
         Ty::Function {
-            params: vec![],
+            params: Box::new([]),
             ret: Box::new(ret),
             throws: Box::new(null()),
-            attr: a(),
         }
     }
 
-    fn func1(param: Ty, ret: Ty) -> Ty {
+    fn func1(param: Ty<TypeName>, ret: Ty<TypeName>) -> Ty<TypeName> {
         Ty::Function {
-            params: vec![FunctionParamTy::required(None, param)],
+            params: Box::new([FunctionParamTy::required(None, param)]),
             ret: Box::new(ret),
             throws: Box::new(null()),
-            attr: a(),
         }
     }
 
     /// Drive the checked solver over a list of `(formal, actual)` argument pairs.
-    fn solve_call(args: &[(Ty, Ty)]) -> Result<FxHashMap<Name, Ty>, InferError> {
-        let mut cons = InferenceConstraints::new();
+    fn solve_call(
+        args: &[(Ty<TypeName>, Ty<TypeName>)],
+    ) -> Result<FxHashMap<ParamTy, Ty<TypeName>>, InferError> {
+        let mut cons = InferenceConstraints::<TypeName>::new();
         for (formal, actual) in args {
-            cons.record(formal, actual);
+            cons.record(formal, actual, &NoFacts);
         }
-        cons.solve()
+        cons.solve(&NoFacts)
     }
 
-    fn get<'a>(b: &'a FxHashMap<Name, Ty>, name: &str) -> Option<&'a Ty> {
-        b.get(&Name::new(name))
+    fn get<'a>(b: &'a FxHashMap<ParamTy, Ty<TypeName>>, name: &str) -> Option<&'a Ty<TypeName>> {
+        b.get(&param(name))
     }
 
     /// Assert a binding is a union whose members are exactly `expected` (any order).
-    fn assert_union_members(ty: &Ty, expected: &[Ty]) {
-        let Ty::Union(members, _) = ty else {
+    fn assert_union_members(ty: &Ty<TypeName>, expected: &[Ty<TypeName>]) {
+        let Ty::Union(members) = ty else {
             panic!("expected a union, got {ty}");
         };
         assert_eq!(members.len(), expected.len(), "union {ty} arity");

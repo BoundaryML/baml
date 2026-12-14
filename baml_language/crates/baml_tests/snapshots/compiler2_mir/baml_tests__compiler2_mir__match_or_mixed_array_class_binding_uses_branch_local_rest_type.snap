@@ -1,117 +1,85 @@
 ---
 source: crates/baml_tests/src/compiler2_mir/mod.rs
 ---
-fn user.f(v: NumberBag | int[][]) -> int {
+fn user.f(v: user.NumberBag | int[][]) -> int {
     // Locals:
     let _0: int // _0 // return
-    let _1: NumberBag | int[][] // v // param
+    let _1: user.NumberBag | int[][] // v // param
     let _2: bool
-    let _3: int[]
-    let _4: int[] // field
-    let _5: int[]
-    let _6: 0
-    let _7: bool
-    let _8: int
-    let _9: bool
+    let _3: user.NumberBag
+    let _4: int[]
+    let _5: int[] // field
+    let _6: int[]
+    let _7: int
+    let _8: bool
+    let _9: int[][]
     let _10: int
-    let _11: int[]
-    let _12: bool
-    let _13: bool
-    let _14: int
-    let _15: bool
-    let _16: int[]
-    let _17: int
-    let _18: int[][]
-    let _19: int
-    let _20: int
-    let _21: int[]
-    let _22: int[]
-    let _23: int
-    let _24: int[] // field
-    let _25: int[][]
-    let _26: int
-    let _27: int[]
-    let _28: 0
+    let _11: bool
+    let _12: int
+    let _13: int[]
+    let _14: int[]
+    let _15: int
+    let _16: int[] // field
+    let _17: int[]
+    let _18: int
 
     bb0: {
-        _2 = is_type(copy _1, NumberBag);
-        branch copy _2 -> [bb12, bb1];
+        _2 = is_type(copy _1, user.NumberBag);
+        branch copy _2 -> [bb8, bb1];
     }
 
     bb1: {
-        _7 = is_type(copy _1, int[][]);
-        branch copy _7 -> [bb2, bb6];
+        _8 = is_type_tag(copy _1, LIST);
+        branch copy _8 -> [bb2, bb3];
     }
 
     bb2: {
-        _8 = len(_1);
-        _9 = copy _8 >= const 1_i64;
-        branch copy _9 -> [bb3, bb6];
+        _9 = narrow copy _1; // user.NumberBag | int[][] -> int[][]
+        _10 = len(_9);
+        _11 = int_ge copy _10, const 1_i64;
+        branch copy _11 -> [bb4, bb3];
     }
 
     bb3: {
-        _10 = const 0_i64;
-        _11 = copy _1[_10];
-        _12 = is_type(copy _11, int[]);
-        branch copy _12 -> [bb4, bb6];
+        _0 = const 0_i64;
+        return;
     }
 
     bb4: {
-        _13 = is_type(copy _11, int[]);
-        branch copy _13 -> [bb5, bb6];
+        _12 = const 0_i64;
+        _13 = copy _9[_12];
+        goto -> bb5;
     }
 
     bb5: {
-        _14 = len(_11);
-        _15 = copy _14 >= const 0_i64;
-        branch copy _15 -> [bb7, bb6];
+        _15 = len(_13);
+        goto -> bb6;
     }
 
-    bb6: {
-        _0 = const 0_i64;
-        goto -> bb13;
+    bb6 [inlined baml.Array.slice]: {
+        _14 = heap.array_slice(copy _13, const 0_i64, copy _15);
+        goto -> bb7;
     }
 
     bb7: {
-        _17 = len(_11);
-        _16 = call const fn baml.Array.slice(copy _11, const 0_i64, copy _17) -> [bb8];
+        _16 = copy _14;
+        _17 = copy _16;
+        _18 = const 0_i64;
+        _0 = copy _17[_18];
+        return;
     }
 
     bb8: {
-        _19 = len(_1);
-        _18 = call const fn baml.Array.slice(copy _1, const 1_i64, copy _19) -> [bb9];
+        _3 = narrow copy _1; // user.NumberBag | int[][] -> user.NumberBag
+        _4 = copy _3.0;
+        goto -> bb9;
     }
 
     bb9: {
-        _20 = const 0_i64;
-        _21 = copy _1[_20];
-        _23 = len(_21);
-        _22 = call const fn baml.Array.slice(copy _21, const 0_i64, copy _23) -> [bb10];
-    }
-
-    bb10: {
-        _24 = copy _22;
-        _26 = len(_1);
-        _25 = call const fn baml.Array.slice(copy _1, const 1_i64, copy _26) -> [bb11];
-    }
-
-    bb11: {
-        _27 = copy _24;
-        _28 = const 0_i64;
-        _0 = copy _27[_28];
-        goto -> bb13;
-    }
-
-    bb12: {
-        _3 = copy _1.0;
-        _4 = copy _3;
         _5 = copy _4;
-        _6 = const 0_i64;
-        _0 = copy _5[_6];
-        goto -> bb13;
-    }
-
-    bb13: {
+        _6 = copy _5;
+        _7 = const 0_i64;
+        _0 = copy _6[_7];
         return;
     }
 }

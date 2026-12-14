@@ -1,0 +1,113 @@
+//! One shared setup path for every command that loads a BAML project.
+//!
+//! `check`, `run`, `test`, `pack`, `generate`, `describe`, and `codequality`
+//! all need the same preamble — resolve the project, read sources, build the
+//! salsa database — and [`ProjectSession`] is the single implementation.
+//!
+//! The phases stay separate on purpose:
+//!
+//! 1. [`ProjectSession::open`] / [`ProjectSession::open_lenient`] — resolve +
+//!    read sources + build the salsa database. No expensive compiler work.
+//! 2. [`ProjectSession::prime`] — parallel per-file semantic-index prime for
+//!    commands that query whole-package aggregates without running the check
+//!    collectors (which prime internally): `generate`, `describe`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use baml_db::{ProjectDatabase, SourceRoot, baml_compiler2_emit::OptLevel};
+
+use crate::project_load::{
+    ResolvedProject, build_db_from_sources, resolve_project_sources, workspace_db,
+};
+
+/// The optimization level every CLI compile uses (the emit default).
+pub(crate) const CLI_OPT_LEVEL: OptLevel = OptLevel::Two;
+
+/// A loaded project: the shared preamble every project-consuming command
+/// starts from.
+pub(crate) struct ProjectSession {
+    pub(crate) resolved: ResolvedProject,
+    pub(crate) db: ProjectDatabase,
+    /// The user's package — the `Workspace` root the project's sources were
+    /// added under — which every command-level query is asked of.
+    pub(crate) package: SourceRoot,
+}
+
+impl ProjectSession {
+    /// Strict open: manifest is validated (a build-shaped command must fail
+    /// fast on a broken `baml.toml`). The session may still have zero files —
+    /// commands own their empty-project error text.
+    pub(crate) fn open(from: Option<&Path>) -> Result<Self> {
+        let resolved = resolve_project_sources(from)?;
+        Ok(Self::from_resolved(resolved))
+    }
+
+    /// Lenient open for introspection commands (`describe`): never fails on a
+    /// missing or invalid `baml.toml`. Inside a project the manifest is read
+    /// raw; outside any project the session is an empty database rooted at the
+    /// search directory — introspection always has *something* to work with.
+    pub(crate) fn open_lenient(from: Option<&Path>) -> Result<Self> {
+        match crate::project_load::resolve_project_sources_lenient(from)? {
+            Some(resolved) => Ok(Self::from_resolved(resolved)),
+            None => {
+                let root = crate::project_load::projectless_search_dir(from)?;
+                let (db, package) = workspace_db(&root);
+                Ok(Self {
+                    resolved: ResolvedProject {
+                        root,
+                        manifest: None,
+                        files: Vec::new(),
+                        dependencies: Vec::new(),
+                        dep_edges: Vec::new(),
+                    },
+                    db,
+                    package,
+                })
+            }
+        }
+    }
+
+    fn from_resolved(resolved: ResolvedProject) -> Self {
+        let (db, package) = build_db_from_sources(&resolved, |_| {});
+        Self {
+            resolved,
+            db,
+            package,
+        }
+    }
+
+    /// Parallel per-file semantic-index prime. Commands that query
+    /// whole-package aggregates *outside* the check collectors (`generate`,
+    /// `describe`) call this so the aggregate fold is parallel-fed instead of
+    /// a serial parse of the project. Harmless to call twice.
+    pub(crate) fn prime(&self) {
+        baml_db::prime_file_indexes_parallel(&self.db);
+    }
+
+    pub(crate) fn file_count(&self) -> usize {
+        self.resolved.files.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.resolved.files.is_empty()
+            && self
+                .resolved
+                .dependencies
+                .iter()
+                .all(|dep| dep.files.is_empty())
+    }
+
+    pub(crate) fn root(&self) -> &PathBuf {
+        &self.resolved.root
+    }
+
+    /// Whether any source would change under `baml fmt` — the shared input
+    /// for `run`/`pack`'s format advisory.
+    pub(crate) fn needs_format_hint(&self) -> bool {
+        self.resolved
+            .files
+            .iter()
+            .any(|(_, source)| crate::run_command::source_needs_format_hint(source))
+    }
+}

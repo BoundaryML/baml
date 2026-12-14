@@ -1,0 +1,19 @@
+{
+  "recording": {
+    "recording_id": "07070707070707070707070707070707",
+    "recording_file_sequence": 1,
+    "encoded_length": 154,
+    "sha256": "a79c0bbf1885ff8e052c82b5dff30dc168d543882c039d061affb89dbc621415"
+  },
+  "candidates": [
+    {"snapshot_id": "d9f22247966309704806d4be5c69dbfc", "snapshot_format_version": 6},
+    {"snapshot_id": "b4dee55730ea935a9d48e88d1779342a", "snapshot_format_version": 6}
+  ],
+  "proposed_uploads": [
+    {"client_target_id": 0, "kind": "recording", "candidate_indices": []},
+    {"client_target_id": 1, "kind": "cas_batch", "candidate_indices": [0, 1]}
+  ],
+  "producer_session_id": "11111111-2222-4333-8444-555555555555",
+  "liveness_sequence": 1,
+  "state": "RUNNING"
+}

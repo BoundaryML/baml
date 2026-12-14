@@ -5,15 +5,18 @@
 
 use std::path::Path;
 
-use baml_db::baml_compiler2_hir;
-use baml_lsp2_actions::ResolvedTarget;
-use baml_project::ProjectDatabase;
+use baml_db::{ProjectDatabase, baml_compiler2_hir};
+use baml_ide::ResolvedTarget;
 
 use crate::describe_command::{
     definition_line_range, dispatch, write_description, write_keyword, write_listing,
 };
 
 // ── Test helpers ────────────────────────────────────────────────────────────
+
+fn plain() -> crate::paint::Painter {
+    crate::paint::Painter::new(false, false)
+}
 
 /// Build a `ProjectDatabase` with the given BAML source files.
 ///
@@ -23,36 +26,100 @@ use crate::describe_command::{
 fn make_db(files: &[(&str, &str)]) -> ProjectDatabase {
     let root = Path::new("/test");
     let mut db = ProjectDatabase::new();
-    db.set_project_root(root);
+    db.ensure_stdlib_sources();
+    let workspace = db
+        .add_source_root(baml_db::SourceRootSpec::new(
+            root.to_path_buf(),
+            baml_db::SourceRootKind::Workspace,
+        ))
+        .unwrap_or_else(|e| unreachable!("workspace root must be addable: {e}"));
     for (path, content) in files {
         let full_path = root.join(path);
-        db.add_or_update_file(&full_path, content);
+        db.add_or_update_file_in(workspace, &full_path, content);
     }
     db
+}
+
+/// The package of a database built by [`make_db`] — its `Workspace` root —
+/// which every describe query is asked from.
+fn package(db: &ProjectDatabase) -> baml_db::SourceRoot {
+    db.workspace_root()
+        .unwrap_or_else(|| unreachable!("`make_db` adds the workspace root"))
 }
 
 /// Capture `write_description` output as a String.
 fn capture_description(
     db: &ProjectDatabase,
-    desc: &baml_lsp2_actions::SymbolDescription,
+    desc: &baml_ide::SymbolDescription,
     budget: usize,
 ) -> String {
     let mut buf = Vec::new();
-    write_description(&mut buf, db, desc, budget, Path::new("/test")).unwrap();
+    write_description(&mut buf, &plain(), db, desc, budget, Path::new("/test")).unwrap();
     String::from_utf8(buf).unwrap()
+}
+
+fn truncation_budgets(output: &str) -> Vec<usize> {
+    output
+        .split("`--limit ")
+        .skip(1)
+        .map(|suffix| {
+            suffix
+                .split('`')
+                .next()
+                .expect("budget hint must have a closing backtick")
+                .parse()
+                .expect("budget hint must contain an integer")
+        })
+        .collect()
+}
+
+fn assert_reported_budget_is_minimum(
+    db: &ProjectDatabase,
+    desc: &baml_ide::SymbolDescription,
+    probe_budget: usize,
+) -> usize {
+    let truncated = capture_description(db, desc, probe_budget);
+    let hinted_budgets = truncation_budgets(&truncated);
+    assert!(
+        !hinted_budgets.is_empty(),
+        "expected a budget hint:\n{truncated}"
+    );
+
+    let required = hinted_budgets[0];
+    assert!(
+        hinted_budgets.iter().all(|budget| *budget == required),
+        "all truncation markers must report the same full-output budget: {hinted_budgets:?}\n{truncated}"
+    );
+
+    let previous = required
+        .checked_sub(1)
+        .expect("a truncated description must require a positive budget");
+    let almost_full = capture_description(db, desc, previous);
+    assert!(
+        !truncation_budgets(&almost_full).is_empty(),
+        "the reported budget must be minimal; budget {previous} unexpectedly rendered everything:\n{almost_full}"
+    );
+
+    let exactly_full = capture_description(db, desc, required);
+    assert!(
+        truncation_budgets(&exactly_full).is_empty(),
+        "the reported budget must render the complete description:\n{exactly_full}"
+    );
+
+    required
 }
 
 /// Capture `write_keyword` output as a String.
 fn capture_keyword(name: &str) -> String {
     let mut buf = Vec::new();
-    write_keyword(&mut buf, name).unwrap();
+    write_keyword(&mut buf, &plain(), name).unwrap();
     String::from_utf8(buf).unwrap()
 }
 
 /// Capture `write_listing` output as a String.
-fn capture_listing(entries: &[baml_lsp2_actions::ListingEntry]) -> String {
+fn capture_listing(entries: &[baml_ide::ListingEntry]) -> String {
     let mut buf = Vec::new();
-    write_listing(&mut buf, entries, Path::new("/test")).unwrap();
+    write_listing(&mut buf, &plain(), entries, Path::new("/test")).unwrap();
     String::from_utf8(buf).unwrap()
 }
 
@@ -106,19 +173,29 @@ class Baz {
 /// exercise the same code path as `baml describe <name>`.
 fn describe_via_dispatch(db: &ProjectDatabase, name: &str) -> String {
     let files = baml_compiler2_hir::compiler2_all_files(db);
-    match dispatch(db, name) {
+    match dispatch(db, package(db), name) {
         Some(ResolvedTarget::Keyword(ref kw)) => capture_keyword(kw),
         Some(ResolvedTarget::Package(pkg)) => {
-            let entries = baml_lsp2_actions::list_package_items(db, pkg);
+            let entries =
+                baml_ide::list_package_items(db, package(db), pkg, baml_ide::Internals::Hide);
             capture_listing(&entries)
         }
-        Some(ResolvedTarget::Namespace { package, ns_path }) => {
-            let entries =
-                baml_lsp2_actions::list_namespace_items(db, package, &ns_path).unwrap_or_default();
+        Some(ResolvedTarget::Namespace {
+            package: listed,
+            ns_path,
+        }) => {
+            let entries = baml_ide::list_namespace_items(
+                db,
+                package(db),
+                listed,
+                &ns_path,
+                baml_ide::Internals::Hide,
+            )
+            .unwrap_or_default();
             capture_listing(&entries)
         }
         Some(ResolvedTarget::Item(def)) => {
-            if let Some(desc) = baml_lsp2_actions::describe_by_definition(db, &files, def) {
+            if let Some(desc) = baml_ide::describe_by_definition(db, package(db), &files, def) {
                 capture_description(db, &desc, 30)
             } else {
                 format!("NO DESCRIPTION: {name}\n")
@@ -128,17 +205,26 @@ fn describe_via_dispatch(db: &ProjectDatabase, name: &str) -> String {
             parent,
             member_name,
         }) => {
-            if let Some(desc) =
-                baml_lsp2_actions::describe_item_member(db, &files, parent, member_name.as_str())
-            {
-                capture_description(db, &desc, 30)
-            } else {
+            let descs = baml_ide::describe_item_member(
+                db,
+                package(db),
+                &files,
+                parent,
+                member_name.as_str(),
+            );
+            if descs.is_empty() {
                 format!("NO DESCRIPTION: {name}\n")
+            } else {
+                descs
+                    .iter()
+                    .map(|desc| capture_description(db, desc, 30))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             }
         }
         None => {
             // Fallback: substring describe (CLI behavior).
-            let descs = baml_lsp2_actions::describe(db, &files, name);
+            let descs = baml_ide::describe(db, package(db), &files, name);
             if descs.is_empty() {
                 format!("NOT FOUND: {name}\n")
             } else {
@@ -215,8 +301,13 @@ function LlmIdentity(input: string) -> string {
 #[test]
 fn render_project_listing() {
     let db = multi_ns_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("user"));
-    let entries = baml_lsp2_actions::list_package_items(&db, pkg_id);
+    let pkg_id = db.workspace_root().unwrap();
+    let entries = baml_ide::list_package_items(
+        &db,
+        db.workspace_root().unwrap(),
+        pkg_id,
+        baml_ide::Internals::Hide,
+    );
     let output = capture_listing(&entries);
     insta::assert_snapshot!(output);
 }
@@ -226,9 +317,16 @@ fn render_project_listing() {
 #[test]
 fn render_namespace_listing_llm() {
     let db = multi_ns_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("user"));
+    let pkg_id = db.workspace_root().unwrap();
     let ns_path = vec![baml_db::Name::new("llm")];
-    let entries = baml_lsp2_actions::list_namespace_items(&db, pkg_id, &ns_path).unwrap();
+    let entries = baml_ide::list_namespace_items(
+        &db,
+        db.workspace_root().unwrap(),
+        pkg_id,
+        &ns_path,
+        baml_ide::Internals::Hide,
+    )
+    .unwrap();
     let output = capture_listing(&entries);
     insta::assert_snapshot!(output);
 }
@@ -239,7 +337,7 @@ fn render_namespace_listing_llm() {
 fn render_describe_class() {
     let db = simple_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "Point");
+    let descs = baml_ide::describe(&db, package(&db), &files, "Point");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     insta::assert_snapshot!(output);
@@ -249,7 +347,7 @@ fn render_describe_class() {
 fn render_describe_enum() {
     let db = simple_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "Color");
+    let descs = baml_ide::describe(&db, package(&db), &files, "Color");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     insta::assert_snapshot!(output);
@@ -276,10 +374,129 @@ class Person {
 "#,
     )]);
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "Named");
+    let descs = baml_ide::describe(&db, package(&db), &files, "Named");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     insta::assert_snapshot!(output);
+}
+
+/// A project whose interface exercises the whole facet surface: an
+/// associated type, a field, a required method, a defaulted method with a
+/// docstring and body, an in-body implements block, and a free implement
+/// block.
+fn interface_surface_project() -> ProjectDatabase {
+    make_db(&[(
+        "interfaces.baml",
+        r#"
+/// A thing with a name.
+interface Named {
+    type Output
+
+    name: string,
+
+    /// The display label.
+    function label(self) -> string throws never
+
+    /// Greets by label.
+    ///
+    /// Meant for demos.
+    function greet(self) -> string throws never {
+        let base = self.label();
+        base
+    }
+}
+
+class Person {
+    name: string,
+    implements Named {
+        type Output = int
+        function label(self) -> string {
+            self.name
+        }
+    }
+}
+
+class Robot {
+    name: string,
+}
+
+implement Named for Robot {
+    type Output = string
+    function label(self) -> string {
+        "robot"
+    }
+}
+"#,
+    )])
+}
+
+fn describe_named(db: &ProjectDatabase) -> baml_ide::SymbolDescription {
+    let files = baml_compiler2_hir::compiler2_all_files(db);
+    let mut descs = baml_ide::describe(db, package(db), &files, "Named");
+    assert_eq!(descs.len(), 1);
+    descs.remove(0)
+}
+
+/// At the default budget everything fits: enumeration, docstrings, the
+/// defaulted body, implementations.
+#[test]
+fn render_describe_interface_full_surface() {
+    let db = interface_surface_project();
+    let output = capture_description(&db, &describe_named(&db), 30);
+    insta::assert_snapshot!(output);
+}
+
+/// Facet layering under a tight budget: the member ENUMERATION renders
+/// complete (every declaration — the reader can always drill in), while
+/// docstrings and bodies give way, most-valuable-first.
+#[test]
+fn a_tight_budget_keeps_every_interface_declaration() {
+    let db = interface_surface_project();
+    let output = capture_description(&db, &describe_named(&db), 8);
+
+    // Every member's declaration is present…
+    for declaration in [
+        "type Output;",
+        "name: string,",
+        "function label(self) -> string throws never",
+        "function greet(self) -> string throws never { ... }",
+    ] {
+        assert!(
+            output.contains(declaration),
+            "expected the full enumeration at budget 8, missing `{declaration}`:\n{output}"
+        );
+    }
+    // …the item docstring (the highest-priority disclosure) made it…
+    assert!(output.contains("/// A thing with a name."));
+    // …but the lower layers gave way: member docstrings and the body.
+    assert!(!output.contains("Meant for demos."));
+    assert!(!output.contains("self.label()"));
+    assert!(output.contains("[INFO] showing"));
+}
+
+/// The docstring layer admits in member-priority order and never splits a
+/// docstring mid-sentence: with room for the item docstring and the first
+/// method docstring only (budget 9 exhausts the layer exactly there), the
+/// defaulted method's longer docstring is absent in full, not truncated.
+#[test]
+fn interface_docstrings_admit_in_priority_order_and_atomically() {
+    let db = interface_surface_project();
+    let output = capture_description(&db, &describe_named(&db), 9);
+
+    assert!(output.contains("/// A thing with a name."));
+    assert!(output.contains("/// The display label."));
+    assert!(
+        !output.contains("Greets by label."),
+        "the defaulted method's docstring must be absent in FULL, not cut:\n{output}"
+    );
+    assert!(!output.contains("self.label()"));
+}
+
+/// The full-output budget hint is exact for the facet-layered path too.
+#[test]
+fn interface_budget_hint_is_minimal() {
+    let db = interface_surface_project();
+    assert_reported_budget_is_minimum(&db, &describe_named(&db), 8);
 }
 
 #[test]
@@ -303,24 +520,293 @@ class IntDecoder {
 "#,
     )]);
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "IntDecoder");
+    let descs = baml_ide::describe(&db, package(&db), &files, "IntDecoder");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     assert!(
-        output.contains("type Output = int"),
-        "expected class describe to include associated type bindings, got:\n{output}"
+        !output.contains("implements "),
+        "the class block is fields-only; impls are the implementations section, got:\n{output}"
+    );
+    assert!(
+        line_under(&output, "implement Decoder<string> for IntDecoder")
+            .contains("type Output = int"),
+        "an impl lists its associated-type bindings under its row, got:\n{output}"
+    );
+    assert!(
+        output.contains("function decode"),
+        "expected class describe to list the impl's methods under it, got:\n{output}"
     );
     insta::assert_snapshot!(output);
+}
+
+/// The one description a member drill-in must yield.
+fn sole(mut descs: Vec<baml_ide::SymbolDescription>) -> baml_ide::SymbolDescription {
+    assert_eq!(descs.len(), 1, "expected exactly one description");
+    descs.remove(0)
+}
+
+/// The line rendered directly under the impl row containing `row` — where
+/// that impl's first provided method sits (rustdoc's shape: an impl's
+/// methods list under the impl, never among the type's inherent methods).
+fn line_under(listing: &str, row: &str) -> String {
+    let mut lines = listing.lines();
+    lines
+        .find(|line| line.contains(row))
+        .unwrap_or_else(|| panic!("no `{row}` row in:\n{listing}"));
+    lines
+        .next()
+        .unwrap_or_else(|| panic!("nothing under `{row}` in:\n{listing}"))
+        .to_string()
+}
+
+/// Drill-in reaches an implements-block method: post-erasure such methods
+/// are not class members (`MethodOwner::Impl`), but `describe C.m` must
+/// still find them through the enumeration's impl tier. This pins the
+/// drill-in's SOURCE body (written `Self.Output` and all); the RESOLVED
+/// signature (`-> int`) is the class listing's, pinned by
+/// `render_describe_class_shows_associated_type_bindings`.
+#[test]
+fn render_describe_class_impl_method_drill_in() {
+    let db = make_db(&[(
+        "interfaces.baml",
+        r#"
+interface Decoder<Input> {
+    type Output
+    function decode(self, raw: Input) -> Self.Output
+}
+
+class IntDecoder {
+    implements Decoder<string> {
+        type Output = int
+        function decode(self, raw: string) -> Self.Output {
+            return 1
+        }
+    }
+}
+"#,
+    )]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    // The dotted `describe IntDecoder.decode` road: the CLI resolves the
+    // parent and hands the member to `describe_item_member`.
+    let pkg_id = db.workspace_root().unwrap();
+    let pkg = baml_compiler2_hir::package::package_items(&db, pkg_id);
+    let parent = pkg
+        .lookup_type(&[], &baml_db::Name::new("IntDecoder"))
+        .expect("IntDecoder resolves");
+    let desc = sole(baml_ide::describe_item_member(
+        &db,
+        package(&db),
+        &files,
+        parent,
+        "decode",
+    ));
+    // The drill-in renders the SOURCE body (written `Self.Output` and all);
+    // the resolved signature (`-> int`) is the class listing's, pinned by
+    // `render_describe_class_shows_associated_type_bindings`.
+    let output = capture_description(&db, &desc, 30);
+    assert!(
+        output.contains("function decode"),
+        "expected the method body, got:\n{output}"
+    );
+    insta::assert_snapshot!(output);
+}
+
+/// Same-named methods provided by DIFFERENT impls of one class — the stdlib's
+/// `Duration` provides `mul` for both `Multiply<int>` and `Multiply<bigint>`
+/// — must read apart: the listing groups each under its impl's head, and the
+/// drill-in yields one description per impl, each labeled with that head,
+/// instead of an arbitrary first match. The impl SET is rustdoc's: an
+/// out-of-body impl in ANOTHER file counts exactly like an in-body block, and
+/// the blanket impls the class falls under (the stdlib's `Concrete for T`)
+/// appear in the implementations list.
+#[test]
+fn render_describe_same_named_impl_methods_are_labeled_per_impl() {
+    let db = make_db(&[
+        (
+            "scale.baml",
+            r#"
+interface Scale<By> {
+    function scale(self, by: By) -> int throws never
+}
+
+class Meters {
+    value: int
+    implements Scale<int> {
+        function scale(self, by: int) -> int throws never {
+            return self.value * by
+        }
+    }
+    implements Scale<float> {
+        function scale(self, by: float) -> int throws never {
+            return self.value
+        }
+    }
+}
+"#,
+        ),
+        (
+            "extra.baml",
+            r#"
+implement Scale<string> for Meters {
+    function scale(self, by: string) -> int throws never {
+        return 0
+    }
+}
+"#,
+        ),
+    ]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+
+    let descs = baml_ide::describe(&db, package(&db), &files, "Meters");
+    assert_eq!(descs.len(), 1);
+    let listing = capture_description(&db, &descs[0], 60);
+    assert!(
+        !listing.contains("methods:"),
+        "an impl's methods are not the type's inherent methods, got:\n{listing}"
+    );
+    for (row, by) in [
+        ("implement Scale<int> for Meters", "by: int"),
+        ("implement Scale<float> for Meters", "by: float"),
+        ("implement Scale<string> for Meters", "by: string"),
+    ] {
+        assert!(
+            line_under(&listing, row).contains(&format!("function scale(self, {by})")),
+            "the `{row}` impl lists its own `scale` under it, got:\n{listing}"
+        );
+    }
+    assert!(
+        listing.contains("implement<T> Concrete for T"),
+        "a blanket impl spells its generic context, got:\n{listing}"
+    );
+    // The cross-file impl's `Meters` mention is the implementations row's, not
+    // a reference as well.
+    assert!(
+        listing.contains("references (0):"),
+        "an impl row's for-target mention must not double-report as a reference, got:\n\
+         {listing}"
+    );
+
+    let pkg_id = db.workspace_root().unwrap();
+    let pkg = baml_compiler2_hir::package::package_items(&db, pkg_id);
+    let parent = pkg
+        .lookup_type(&[], &baml_db::Name::new("Meters"))
+        .expect("Meters resolves");
+    let drill_ins = baml_ide::describe_item_member(&db, package(&db), &files, parent, "scale");
+    assert_eq!(
+        drill_ins.len(),
+        3,
+        "one description per impl providing `scale`"
+    );
+    let labels: Vec<Option<&str>> = drill_ins.iter().map(|d| d.kind.implements()).collect();
+    assert_eq!(
+        labels,
+        [
+            Some("Scale<int>"),
+            Some("Scale<float>"),
+            Some("Scale<string>")
+        ]
+    );
+    // The cross-file method drills into ITS file, not the class's.
+    let cross_file = &drill_ins[2];
+    assert!(
+        cross_file.file_path.ends_with("extra.baml") && cross_file.full_body.contains("return 0"),
+        "the drill-in must read the method from its own file, got {} with body:\n{}",
+        cross_file.file_path,
+        cross_file.full_body
+    );
+    let output = drill_ins
+        .iter()
+        .map(|desc| capture_description(&db, desc, 30))
+        .collect::<Vec<_>>()
+        .join("\n");
+    insta::assert_snapshot!(format!("{listing}\n---\n{output}"));
+}
+
+/// An enum is a concrete type like any other: it cannot carry an in-body
+/// block, but in-body is not special. Its impls (`implement … for Color`, in
+/// any file) and the blanket impls it falls under list exactly as a class's
+/// do, its impl methods group under their impl, and `Color.m` drills in.
+#[test]
+fn render_describe_enum_impl_surface() {
+    let db = make_db(&[
+        (
+            "color.baml",
+            r#"
+enum Color { Red  Green }
+
+interface Named {
+    function label(self) -> string throws never
+}
+"#,
+        ),
+        (
+            "extra.baml",
+            r#"
+implement Named for Color {
+    function label(self) -> string throws never {
+        return "color"
+    }
+}
+"#,
+        ),
+    ]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+
+    let descs = baml_ide::describe(&db, package(&db), &files, "Color");
+    assert_eq!(descs.len(), 1);
+    let listing = capture_description(&db, &descs[0], 60);
+    assert!(
+        line_under(&listing, "implement Named for Color").contains("function label(self)")
+            && listing.contains("implement<T> Concrete for T"),
+        "an enum lists its impls with their methods like a class, got:\n{listing}"
+    );
+
+    let pkg_id = db.workspace_root().unwrap();
+    let pkg = baml_compiler2_hir::package::package_items(&db, pkg_id);
+    let parent = pkg
+        .lookup_type(&[], &baml_db::Name::new("Color"))
+        .expect("Color resolves");
+    let drill_in = sole(baml_ide::describe_item_member(
+        &db,
+        package(&db),
+        &files,
+        parent,
+        "label",
+    ));
+    assert_eq!(drill_in.kind.implements(), Some("Named"));
+    assert_eq!(
+        drill_in.kind.container().map(|c| c.name.as_str()),
+        Some("Color")
+    );
+    let output = capture_description(&db, &drill_in, 30);
+    insta::assert_snapshot!(format!("{listing}\n---\n{output}"));
 }
 
 #[test]
 fn render_describe_function_with_docstring() {
     let db = simple_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "ExtractPoint");
+    let descs = baml_ide::describe(&db, package(&db), &files, "ExtractPoint");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     insta::assert_snapshot!(output);
+}
+
+#[test]
+fn describe_shows_what_calling_a_function_can_do() {
+    let db = make_db(&[(
+        "io.baml",
+        "function load(p: string) -> string {\n    baml.fs.read(p)\n}\n\nfunction apply(cb: () -> int) -> int {\n    cb()\n}\n",
+    )]);
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    for (name, effects) in [
+        ("load", "effects: FsRead"),
+        ("apply", "effects: whatever `cb` does"),
+    ] {
+        let descs = baml_ide::describe(&db, package(&db), &files, name);
+        let output = capture_description(&db, &descs[0], 30);
+        assert_eq!(output.lines().nth(1), Some(effects), "{output}");
+    }
 }
 
 // ── Dot-notation describe_by_definition tests ───────────────────────────────
@@ -328,7 +814,7 @@ fn render_describe_function_with_docstring() {
 #[test]
 fn render_describe_ns_item() {
     let db = multi_ns_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("user"));
+    let pkg_id = db.workspace_root().unwrap();
     let pkg = baml_compiler2_hir::package::package_items(&db, pkg_id);
 
     let ns_path = vec![baml_db::Name::new("llm")];
@@ -336,7 +822,7 @@ fn render_describe_ns_item() {
     let def = pkg.lookup_type(&ns_path, &item_name).unwrap();
 
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let desc = baml_lsp2_actions::describe_by_definition(&db, &files, def).unwrap();
+    let desc = baml_ide::describe_by_definition(&db, package(&db), &files, def).unwrap();
     let output = capture_description(&db, &desc, 30);
     insta::assert_snapshot!(output);
 }
@@ -347,8 +833,15 @@ fn render_describe_ns_item() {
 #[test]
 fn render_builtin_package_listing() {
     let db = simple_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("baml"));
-    let entries = baml_lsp2_actions::list_package_items(&db, pkg_id);
+    let pkg_id = baml_compiler2_hir::package::lang_roots(&db)
+        .get(baml_db::LangPackage::Baml)
+        .unwrap();
+    let entries = baml_ide::list_package_items(
+        &db,
+        db.workspace_root().unwrap(),
+        pkg_id,
+        baml_ide::Internals::Hide,
+    );
     assert!(!entries.is_empty());
     let output = capture_listing(&entries);
     let listed_names: Vec<&str> = output
@@ -370,33 +863,76 @@ fn render_builtin_package_listing() {
 #[test]
 fn render_builtin_namespace_env() {
     let db = simple_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("baml"));
+    let pkg_id = baml_compiler2_hir::package::lang_roots(&db)
+        .get(baml_db::LangPackage::Baml)
+        .unwrap();
     let ns_path = vec![baml_db::Name::new("env")];
-    let entries = baml_lsp2_actions::list_namespace_items(&db, pkg_id, &ns_path).unwrap();
+    let entries = baml_ide::list_namespace_items(
+        &db,
+        db.workspace_root().unwrap(),
+        pkg_id,
+        &ns_path,
+        baml_ide::Internals::Hide,
+    )
+    .unwrap();
     assert!(!entries.is_empty());
     let output = capture_listing(&entries);
     insta::assert_snapshot!(output);
 }
 
-/// `baml describe baml.llm` — list items in the `llm` sub-namespace.
+/// `baml describe reflect` routes through the ordinary root-package path.
 #[test]
-fn render_builtin_namespace_llm() {
+fn render_reflect_package_listing() {
     let db = simple_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("baml"));
-    let ns_path = vec![baml_db::Name::new("llm")];
-    let entries = baml_lsp2_actions::list_namespace_items(&db, pkg_id, &ns_path).unwrap();
-    assert!(!entries.is_empty());
-    let output = capture_listing(&entries);
+    let output = describe_via_dispatch(&db, "reflect");
+    assert!(output.contains("reflect.Type"), "{output}");
+    assert!(output.contains("reflect.Package"), "{output}");
+    assert!(!output.contains("baml.reflect"), "{output}");
     insta::assert_snapshot!(output);
 }
 
-/// `baml describe baml.math` — list items in the `math` sub-namespace.
 #[test]
-fn render_builtin_namespace_math() {
+fn describe_reflect_type_and_intrinsic() {
     let db = simple_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("baml"));
-    let ns_path = vec![baml_db::Name::new("math")];
-    let entries = baml_lsp2_actions::list_namespace_items(&db, pkg_id, &ns_path).unwrap();
+    let type_output = describe_via_dispatch(&db, "reflect.Type");
+    assert!(type_output.contains("class Type"), "{type_output}");
+    let intrinsic_output = describe_via_dispatch(&db, "reflect.Type.of");
+    assert!(
+        intrinsic_output.contains("function of<T>() -> reflect.Type"),
+        "{intrinsic_output}"
+    );
+}
+
+/// A standard-library method's signature is spelled as the viewer writes it
+/// (`baml.errors.Io`), not as the library's own source does (`root.errors.Io`
+/// inside `baml`).
+#[test]
+fn describe_builtin_method_signature_is_spelled_from_the_viewer() {
+    let db = simple_project();
+    let output = describe_via_dispatch(&db, "baml.http._ResponseBody.text");
+    assert!(output.contains("baml.errors.Io"), "{output}");
+    assert!(output.contains("baml.errors.Timeout"), "{output}");
+    assert!(!output.contains("root."), "{output}");
+}
+
+/// `baml describe ai.internal` — list items in the `ai.internal` namespace,
+/// the home of the package-private helpers and the prompt-rendering plumbing
+/// (there is deliberately no `baml.prompt` namespace).
+#[test]
+fn render_builtin_namespace_ai_internal() {
+    let db = simple_project();
+    let pkg_id = baml_compiler2_hir::package::lang_roots(&db)
+        .get(baml_db::LangPackage::Ai)
+        .unwrap();
+    let ns_path = vec![baml_db::Name::new("internal")];
+    let entries = baml_ide::list_namespace_items(
+        &db,
+        db.workspace_root().unwrap(),
+        pkg_id,
+        &ns_path,
+        baml_ide::Internals::Hide,
+    )
+    .unwrap();
     assert!(!entries.is_empty());
     let output = capture_listing(&entries);
     insta::assert_snapshot!(output);
@@ -406,8 +942,15 @@ fn render_builtin_namespace_math() {
 #[test]
 fn render_testing_package_listing() {
     let db = simple_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("testing"));
-    let entries = baml_lsp2_actions::list_package_items(&db, pkg_id);
+    let pkg_id = baml_compiler2_hir::package::lang_roots(&db)
+        .get(baml_db::LangPackage::Testing)
+        .unwrap();
+    let entries = baml_ide::list_package_items(
+        &db,
+        db.workspace_root().unwrap(),
+        pkg_id,
+        baml_ide::Internals::Hide,
+    );
     assert!(!entries.is_empty());
     let output = capture_listing(&entries);
     insta::assert_snapshot!(output);
@@ -417,8 +960,15 @@ fn render_testing_package_listing() {
 #[test]
 fn render_assert_package_listing() {
     let db = simple_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("assert"));
-    let entries = baml_lsp2_actions::list_package_items(&db, pkg_id);
+    let pkg_id = baml_compiler2_hir::package::lang_roots(&db)
+        .get(baml_db::LangPackage::Assert)
+        .unwrap();
+    let entries = baml_ide::list_package_items(
+        &db,
+        db.workspace_root().unwrap(),
+        pkg_id,
+        baml_ide::Internals::Hide,
+    );
     assert!(!entries.is_empty());
     let output = capture_listing(&entries);
     insta::assert_snapshot!(output);
@@ -429,7 +979,7 @@ fn render_assert_package_listing() {
 fn render_describe_builtin_string() {
     let db = simple_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "String");
+    let descs = baml_ide::describe(&db, package(&db), &files, "String");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     insta::assert_snapshot!(output);
@@ -440,7 +990,7 @@ fn render_describe_builtin_string() {
 fn render_describe_builtin_deep_copy() {
     let db = simple_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "deep_copy");
+    let descs = baml_ide::describe(&db, package(&db), &files, "deep_copy");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     insta::assert_snapshot!(output);
@@ -457,7 +1007,9 @@ fn render_describe_log_info_builtin() {
 #[test]
 fn render_describe_builtin_item_by_definition() {
     let db = simple_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("baml"));
+    let pkg_id = baml_compiler2_hir::package::lang_roots(&db)
+        .get(baml_db::LangPackage::Baml)
+        .unwrap();
     let pkg = baml_compiler2_hir::package::package_items(&db, pkg_id);
 
     let root_ns: Vec<baml_db::Name> = vec![];
@@ -465,20 +1017,26 @@ fn render_describe_builtin_item_by_definition() {
     let def = pkg.lookup_type(&root_ns, &item_name).unwrap();
 
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let desc = baml_lsp2_actions::describe_by_definition(&db, &files, def).unwrap();
+    let desc = baml_ide::describe_by_definition(&db, package(&db), &files, def).unwrap();
     let output = capture_description(&db, &desc, 30);
     insta::assert_snapshot!(output);
 }
 
-/// `non_user_package_names()` should return the builtin packages.
+/// The dispatcher routes a leading segment through the packages the user's
+/// package reaches by name: the builtin packages, and never `user`.
 #[test]
-fn non_user_package_names_includes_builtins() {
+fn user_package_reaches_the_builtin_packages_by_name() {
     let db = simple_project();
-    let names = baml_lsp2_actions::non_user_package_names(&db);
-    assert!(names.contains("baml"), "expected 'baml' in {names:?}");
-    assert!(names.contains("testing"), "expected 'testing' in {names:?}");
-    assert!(names.contains("assert"), "expected 'assert' in {names:?}");
-    assert!(!names.contains("user"), "should not contain 'user'");
+    let names: Vec<&str> = package(&db)
+        .dependencies(&db)
+        .iter()
+        .map(|dependency| dependency.name.as_str())
+        .collect();
+    let has = |name: &str| names.contains(&name);
+    assert!(has("baml"), "expected 'baml' in {names:?}");
+    assert!(has("testing"), "expected 'testing' in {names:?}");
+    assert!(has("assert"), "expected 'assert' in {names:?}");
+    assert!(!has("user"), "should not contain 'user'");
 }
 
 // ── Member detail tests ─────────────────────────────────────────────────────
@@ -486,7 +1044,7 @@ fn non_user_package_names_includes_builtins() {
 #[test]
 fn render_describe_member_field() {
     let db = simple_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("user"));
+    let pkg_id = db.workspace_root().unwrap();
     let pkg = baml_compiler2_hir::package::package_items(&db, pkg_id);
 
     let root_ns: Vec<baml_db::Name> = vec![];
@@ -494,7 +1052,13 @@ fn render_describe_member_field() {
     let def = pkg.lookup_type(&root_ns, &item_name).unwrap();
 
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let desc = baml_lsp2_actions::describe_item_member(&db, &files, def, "x").unwrap();
+    let desc = sole(baml_ide::describe_item_member(
+        &db,
+        package(&db),
+        &files,
+        def,
+        "x",
+    ));
     let output = capture_description(&db, &desc, 30);
     insta::assert_snapshot!(output);
 }
@@ -502,7 +1066,7 @@ fn render_describe_member_field() {
 #[test]
 fn render_describe_ns_member() {
     let db = multi_ns_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("user"));
+    let pkg_id = db.workspace_root().unwrap();
     let pkg = baml_compiler2_hir::package::package_items(&db, pkg_id);
 
     let ns_path = vec![baml_db::Name::new("llm")];
@@ -510,7 +1074,13 @@ fn render_describe_ns_member() {
     let def = pkg.lookup_type(&ns_path, &item_name).unwrap();
 
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let desc = baml_lsp2_actions::describe_item_member(&db, &files, def, "model").unwrap();
+    let desc = sole(baml_ide::describe_item_member(
+        &db,
+        package(&db),
+        &files,
+        def,
+        "model",
+    ));
     let output = capture_description(&db, &desc, 30);
     insta::assert_snapshot!(output);
 }
@@ -526,8 +1096,13 @@ fn render_describe_ns_member() {
 #[test]
 fn deep_namespace_listing_produces_dotted_fqn() {
     let db = deep_ns_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("user"));
-    let entries = baml_lsp2_actions::list_package_items(&db, pkg_id);
+    let pkg_id = db.workspace_root().unwrap();
+    let entries = baml_ide::list_package_items(
+        &db,
+        db.workspace_root().unwrap(),
+        pkg_id,
+        baml_ide::Internals::Hide,
+    );
     let output = capture_listing(&entries);
     insta::assert_snapshot!(output);
 }
@@ -537,7 +1112,7 @@ fn deep_namespace_listing_produces_dotted_fqn() {
 #[test]
 fn deep_namespace_primitive_lookup_works() {
     let db = deep_ns_project();
-    let pkg_id = baml_compiler2_hir::package::PackageId::new(&db, baml_db::Name::new("user"));
+    let pkg_id = db.workspace_root().unwrap();
     let pkg = baml_compiler2_hir::package::package_items(&db, pkg_id);
 
     let full_ns = vec![baml_db::Name::new("foo"), baml_db::Name::new("bar")];
@@ -594,7 +1169,7 @@ use crate::describe_command::suggest_similar;
 #[test]
 fn suggest_typo_in_item_name() {
     let db = multi_ns_project();
-    let suggestions = suggest_similar(&db, "Confg", 5);
+    let suggestions = suggest_similar(&db, package(&db), "Confg", 5);
     assert!(
         suggestions.iter().any(|s| s == "llm.Config"),
         "expected `llm.Config` suggestion for typo `Confg`, got {suggestions:?}",
@@ -605,7 +1180,7 @@ fn suggest_typo_in_item_name() {
 #[test]
 fn suggest_typo_in_namespace() {
     let db = multi_ns_project();
-    let suggestions = suggest_similar(&db, "llmm", 5);
+    let suggestions = suggest_similar(&db, package(&db), "llmm", 5);
     assert!(
         suggestions.iter().any(|s| s == "llm"),
         "expected `llm` suggestion for typo `llmm`, got {suggestions:?}",
@@ -616,7 +1191,7 @@ fn suggest_typo_in_namespace() {
 #[test]
 fn suggest_substring_of_symbol() {
     let db = simple_project();
-    let suggestions = suggest_similar(&db, "Extract", 5);
+    let suggestions = suggest_similar(&db, package(&db), "Extract", 5);
     assert!(
         suggestions.iter().any(|s| s == "ExtractPoint"),
         "expected `ExtractPoint` suggestion for substring `Extract`, got {suggestions:?}",
@@ -627,7 +1202,7 @@ fn suggest_substring_of_symbol() {
 #[test]
 fn suggest_typo_in_builtin_namespace() {
     let db = simple_project();
-    let suggestions = suggest_similar(&db, "baml.evn", 5);
+    let suggestions = suggest_similar(&db, package(&db), "baml.evn", 5);
     assert!(
         suggestions.iter().any(|s| s == "baml.env"),
         "expected `baml.env` suggestion for typo `baml.evn`, got {suggestions:?}",
@@ -638,7 +1213,7 @@ fn suggest_typo_in_builtin_namespace() {
 #[test]
 fn suggest_unrelated_input_returns_few_or_no_results() {
     let db = simple_project();
-    let suggestions = suggest_similar(&db, "qzqzqzqzqz", 5);
+    let suggestions = suggest_similar(&db, package(&db), "qzqzqzqzqz", 5);
     assert!(
         suggestions.is_empty(),
         "expected no suggestions for garbage input, got {suggestions:?}",
@@ -650,14 +1225,14 @@ fn suggest_unrelated_input_returns_few_or_no_results() {
 fn suggest_is_case_insensitive() {
     let db = simple_project();
     // Lowercase input should still find the correctly-cased item.
-    let suggestions = suggest_similar(&db, "extractpoint", 5);
+    let suggestions = suggest_similar(&db, package(&db), "extractpoint", 5);
     assert!(
         suggestions.iter().any(|s| s == "ExtractPoint"),
         "expected `ExtractPoint` for lowercase `extractpoint`, got {suggestions:?}",
     );
 
     // Uppercase typo should also find the correctly-cased item.
-    let suggestions = suggest_similar(&db, "POINT", 5);
+    let suggestions = suggest_similar(&db, package(&db), "POINT", 5);
     assert!(
         suggestions.iter().any(|s| s == "Point"),
         "expected `Point` for uppercase `POINT`, got {suggestions:?}",
@@ -723,7 +1298,7 @@ class Wrapper<T> {
 fn render_describe_class_with_methods() {
     let db = methods_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "User");
+    let descs = baml_ide::describe(&db, package(&db), &files, "User");
     assert_eq!(descs.len(), 1);
     insta::assert_snapshot!(capture_description(&db, &descs[0], 30));
 }
@@ -734,7 +1309,7 @@ fn render_describe_class_with_methods() {
 fn render_describe_class_with_static_methods() {
     let db = methods_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "Counter");
+    let descs = baml_ide::describe(&db, package(&db), &files, "Counter");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
     assert!(output.contains("methods:"));
@@ -748,7 +1323,7 @@ fn render_describe_class_with_static_methods() {
 fn render_describe_generic_class_with_methods() {
     let db = methods_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "Wrapper");
+    let descs = baml_ide::describe(&db, package(&db), &files, "Wrapper");
     assert_eq!(descs.len(), 1);
     insta::assert_snapshot!(capture_description(&db, &descs[0], 30));
 }
@@ -767,7 +1342,10 @@ fn dispatch_lowercase_aliases_resolve_to_items() {
     let db = simple_project();
     for alias in ["string", "int", "bigint", "float", "bool", "image", "json"] {
         assert!(
-            matches!(dispatch(&db, alias), Some(ResolvedTarget::Item(_))),
+            matches!(
+                dispatch(&db, package(&db), alias),
+                Some(ResolvedTarget::Item(_))
+            ),
             "alias `{alias}` should resolve to a builtin class item"
         );
     }
@@ -783,15 +1361,15 @@ fn describe_preserves_comment_like_lines_inside_strings() {
         r##"
 function PromptFn() -> string {
     // a real comment that must be stripped
-    #"
+    `
 // not a comment — this is prompt content
 keep this line
-"#
+`
 }
 "##,
     )]);
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "PromptFn");
+    let descs = baml_ide::describe(&db, package(&db), &files, "PromptFn");
     assert_eq!(descs.len(), 1);
     let output = capture_description(&db, &descs[0], 30);
 
@@ -827,7 +1405,7 @@ fn describe_user_method_drill_in_shows_body() {
 }
 
 /// Drilling into a builtin method (`string.length`, via the alias) resolves and
-/// shows the signature, with the native body elided.
+/// shows its bodiless signature.
 #[test]
 fn describe_builtin_method_drill_in_via_alias() {
     let db = simple_project();
@@ -835,10 +1413,6 @@ fn describe_builtin_method_drill_in_via_alias() {
     assert!(
         output.contains("function length(self) -> int"),
         "expected resolved builtin method signature:\n{output}"
-    );
-    assert!(
-        !output.contains("$rust_function"),
-        "native body marker must not appear:\n{output}"
     );
     assert!(
         !output.starts_with("NOT FOUND") && !output.starts_with("NO DESCRIPTION"),
@@ -855,13 +1429,16 @@ fn describe_builtin_method_drill_in_via_class_name() {
     let cases = [
         (
             "Array.reduce",
-            "function reduce(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E",
+            "function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E",
         ),
         (
             "String.split",
-            "function split(self, delimiter: string) -> string[]",
+            "function split(self, delimiter: string) -> string[] throws never",
         ),
-        ("Map.get", "function get(self, key: K) -> V | null"),
+        (
+            "Map.get",
+            "function get(self, key: K) -> V | null throws never",
+        ),
     ];
 
     for (name, expected_signature) in cases {
@@ -940,7 +1517,7 @@ fn definition_line_range_comment_only_span_does_not_reverse() {
 fn render_describe_methods_respect_budget() {
     let db = simple_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "String");
+    let descs = baml_ide::describe(&db, package(&db), &files, "String");
     assert_eq!(descs.len(), 1);
 
     let tight = capture_description(&db, &descs[0], 5);
@@ -949,7 +1526,7 @@ fn render_describe_methods_respect_budget() {
     for needle in [
         "methods:",
         "static_methods:",
-        "more lines (re-run with a higher --budget)",
+        "more lines (re-run with a higher `--limit` to see more; use `--limit ",
     ] {
         assert!(
             tight.contains(needle),
@@ -979,7 +1556,7 @@ fn render_describe_methods_respect_budget() {
         );
     }
     assert!(
-        !full.contains("re-run with a higher --budget"),
+        !full.contains("re-run with a higher `--limit`"),
         "no elision marker expected at budget 1000:\n{full}"
     );
     assert!(
@@ -991,6 +1568,28 @@ fn render_describe_methods_respect_budget() {
             && full.contains("function from_code_points(unicode: int[]) -> string"),
         "generous budgets should still show full method details:\n{full}"
     );
+
+    // A characterization value: it tracks `baml.String`'s rendered size, so a
+    // stdlib surface change moves it (the class `implementations` section —
+    // every impl the class falls under, rustdoc parity — is part of it). What
+    // the test pins is the *property* the helper checks — the hinted budget
+    // is minimal and renders everything.
+    assert_eq!(assert_reported_budget_is_minimum(&db, &descs[0], 5), 132);
+}
+
+#[test]
+fn render_describe_budget_hint_covers_dependencies_and_references() {
+    let db = simple_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let point = baml_ide::describe(&db, package(&db), &files, "Point");
+    assert_eq!(point.len(), 1);
+    assert_reported_budget_is_minimum(&db, &point[0], 0);
+
+    let db = methods_project();
+    let files = baml_compiler2_hir::compiler2_all_files(&db);
+    let wrapper = baml_ide::describe(&db, package(&db), &files, "Wrapper");
+    assert_eq!(wrapper.len(), 1);
+    assert_reported_budget_is_minimum(&db, &wrapper[0], 0);
 }
 
 /// A class with a fields-only body (no docstring) still fits that body under a
@@ -999,13 +1598,13 @@ fn render_describe_methods_respect_budget() {
 fn render_describe_fields_only_body_fits_tight_budget() {
     let db = methods_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "User");
+    let descs = baml_ide::describe(&db, package(&db), &files, "User");
     assert_eq!(descs.len(), 1);
 
     let tight = capture_description(&db, &descs[0], 5);
     let full = capture_description(&db, &descs[0], 1000);
     assert!(
-        !tight.contains("[INFO] Showing"),
+        !tight.contains("[INFO] showing"),
         "fields-only body must not truncate at budget 5:\n{tight}"
     );
     // The header + body block is identical at both budgets; only the trailing
@@ -1013,7 +1612,7 @@ fn render_describe_fields_only_body_fits_tight_budget() {
     let body_part = |s: &str| s[..s.find("\nmethods:").expect("methods section")].to_string();
     assert_eq!(body_part(&tight), body_part(&full));
     assert!(
-        tight.contains("more lines (re-run with a higher --budget)"),
+        tight.contains("more lines (re-run with a higher `--limit` to see more; use `--limit "),
         "methods exceeding the tight budget must be elided with a marker:\n{tight}"
     );
     for needle in ["class User {", "    name: string,", "    age: int,", "}"] {
@@ -1038,7 +1637,7 @@ fn render_describe_fields_only_body_fits_tight_budget() {
 fn render_describe_no_hint_when_full() {
     let db = simple_project();
     let files = baml_compiler2_hir::compiler2_all_files(&db);
-    let descs = baml_lsp2_actions::describe(&db, &files, "Point");
+    let descs = baml_ide::describe(&db, package(&db), &files, "Point");
     assert_eq!(descs.len(), 1);
     // Point has only a few lines; budget of 30 is sufficient.
     let output = capture_description(&db, &descs[0], 30);
@@ -1053,7 +1652,7 @@ fn render_describe_no_hint_when_full() {
 fn suggest_respects_limit() {
     let db = multi_ns_project();
     // A common substring like "n" should match many things.
-    let suggestions = suggest_similar(&db, "n", 3);
+    let suggestions = suggest_similar(&db, package(&db), "n", 3);
     assert!(
         suggestions.len() <= 3,
         "got {} suggestions, expected ≤ 3",
@@ -1070,14 +1669,50 @@ fn render_keyword_class() {
 }
 
 #[test]
+fn render_keyword_generator() {
+    let output = capture_keyword("generator");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
 fn render_keyword_if() {
     let output = capture_keyword("if");
     insta::assert_snapshot!(output);
 }
 
 #[test]
+fn render_keyword_test() {
+    let output = capture_keyword("test");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
+fn render_keyword_testset() {
+    let output = capture_keyword("testset");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
 fn render_keyword_spawn() {
     let output = capture_keyword("spawn");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
+fn render_keyword_defer() {
+    let output = capture_keyword("defer");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
+fn render_keyword_cleanup() {
+    let output = capture_keyword("cleanup");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
+fn render_keyword_playground() {
+    let output = capture_keyword("playground");
     insta::assert_snapshot!(output);
 }
 
@@ -1105,16 +1740,65 @@ fn render_keyword_patterns() {
     insta::assert_snapshot!(output);
 }
 
+/// `defer` and `cleanup` (BEP-042) resolve to keyword topics rather than
+/// falling through to "No symbol found" (regression test for B-632).
+#[test]
+fn dispatch_defer_and_cleanup_resolve_to_keyword() {
+    let db = simple_project();
+    for name in ["defer", "cleanup"] {
+        assert!(
+            matches!(
+                dispatch(&db, package(&db), name),
+                Some(ResolvedTarget::Keyword(_))
+            ),
+            "`{name}` should resolve to a keyword topic, not fall through to 'No symbol found'"
+        );
+    }
+}
+
 #[test]
 fn dispatch_language_topic_resolves_to_keyword() {
-    // Language/SDK + pattern topics route to keyword docs, not package resolution.
+    // Language/SDK + pattern topics and CLI-command topics route to keyword
+    // docs, not package resolution.
     let db = simple_project();
-    for name in ["python", "typescript", "baml_sdk", "patterns", "pattern"] {
+    for name in [
+        "python",
+        "typescript",
+        "baml_sdk",
+        "patterns",
+        "pattern",
+        "playground",
+    ] {
         assert!(
-            matches!(dispatch(&db, name), Some(ResolvedTarget::Keyword(_))),
+            matches!(
+                dispatch(&db, package(&db), name),
+                Some(ResolvedTarget::Keyword(_))
+            ),
             "`{name}` should resolve to a keyword topic"
         );
     }
+}
+
+#[test]
+fn dispatch_schema_attributes_and_intrinsic_types_resolve_to_topics() {
+    let db = simple_project();
+    for name in ["alias", "description", "skip", "void", "never", "unknown"] {
+        assert!(
+            matches!(
+                dispatch(&db, package(&db), name),
+                Some(ResolvedTarget::Keyword(_))
+            ),
+            "`baml describe {name}` should resolve to a shared language topic"
+        );
+    }
+}
+
+#[test]
+fn render_schema_attribute_topic() {
+    let output = capture_keyword("alias");
+    assert!(output.contains("Overrides the serialized and parsed name"));
+    assert!(output.contains(r#"@alias("name")"#));
+    assert!(output.contains(r#"@@alias("name")"#));
 }
 
 #[test]
@@ -1220,6 +1904,12 @@ fn render_keyword_as() {
 }
 
 #[test]
+fn render_keyword_upcast() {
+    let output = capture_keyword("upcast");
+    insta::assert_snapshot!(output);
+}
+
+#[test]
 fn render_keyword_projection() {
     let output = capture_keyword("projection");
     insta::assert_snapshot!(output);
@@ -1266,6 +1956,33 @@ fn dispatch_keyword_interfaces() {
     let db = simple_project();
     let output = describe_via_dispatch(&db, "interfaces");
     insta::assert_snapshot!(output);
+}
+
+#[test]
+fn dispatch_keyword_google_ai_documents_gemini_client() {
+    let db = simple_project();
+    let output = describe_via_dispatch(&db, "google-ai");
+    assert!(
+        output.contains("Google AI Studio API")
+            && output.contains("gemini-3.5-flash")
+            && output.contains("GOOGLE_API_KEY")
+            && output.contains("google.GeminiClient.new"),
+        "google-ai documentation must explain the Gemini Developer API client:\n{output}"
+    );
+}
+
+#[test]
+fn dispatch_keyword_vertex_ai_documents_google_cloud_setup() {
+    let db = simple_project();
+    let output = describe_via_dispatch(&db, "vertex-ai");
+    assert!(
+        output.contains("Google Cloud Vertex AI")
+            && output.contains("gemini-3.1-pro-preview")
+            && output.contains("location = \"global\"")
+            && output.contains("GOOGLE_CLOUD_PROJECT")
+            && output.contains("Application Default Credentials"),
+        "vertex-ai documentation must explain Google Cloud setup:\n{output}"
+    );
 }
 
 /// Unknown keyword should fall through to normal resolution.

@@ -10,9 +10,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use baml_project::ProjectDatabase;
-use baml_workspace::Project;
+use baml_db::ProjectDatabase;
 use salsa::{Database, Event, EventKind, Setter};
+
+use crate::engine::TestDbExt;
 
 /// Test database wrapper with Salsa event logging for incrementality verification.
 ///
@@ -20,7 +21,6 @@ use salsa::{Database, Event, EventKind, Setter};
 /// verify which queries were executed (cache misses) vs which were cached (hits).
 pub struct IncrementalTestDb {
     db: ProjectDatabase,
-    project: Project,
     events: Arc<Mutex<Vec<Event>>>,
 }
 
@@ -35,17 +35,8 @@ impl IncrementalTestDb {
             })
         });
         // Set up a project root so TIR queries work
-        let project = db.set_project_root(Path::new("."));
-        Self {
-            db,
-            project,
-            events,
-        }
-    }
-
-    /// Get the project handle.
-    pub fn project(&self) -> Project {
-        self.project
+        db.workspace(Path::new("."));
+        Self { db, events }
     }
 
     /// Get mutable access to the database for modifying inputs.
@@ -110,7 +101,7 @@ impl IncrementalTestDb {
     /// test_db.assert_executed(
     ///     |db| { baml_compiler_hir::file_items(db, file); },
     ///     &[
-    ///         ("lex_file", 1),        // Should execute once
+    ///         ("parse_typed", 1),        // Should execute once
     ///         ("file_lowering", 0),  // Should NOT execute (cached)
     ///     ],
     /// );
@@ -150,25 +141,6 @@ impl IncrementalTestDb {
         let expected: Vec<_> = query_names.iter().map(|&name| (name, 0)).collect();
         self.assert_executed(f, &expected)
     }
-
-    /// Get the full list of executed query names from the last operation.
-    ///
-    /// Useful for debugging or for snapshot testing.
-    pub fn last_executed(&self) -> Vec<String> {
-        self.extract_executed_queries()
-    }
-
-    /// Get all events from the last operation (not just WillExecute).
-    ///
-    /// Useful for debugging the full Salsa behavior.
-    pub fn all_events(&self) -> Vec<String> {
-        self.events
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|e| format!("{:?}", e.kind))
-            .collect()
-    }
 }
 
 impl Default for IncrementalTestDb {
@@ -187,7 +159,7 @@ mod tests {
     fn test_basic_event_logging() {
         let mut test_db = IncrementalTestDb::new();
 
-        let file = test_db.db_mut().add_file(
+        let file = test_db.db_mut().file(
             "test.baml",
             r#"
 class Foo {
@@ -206,15 +178,8 @@ class Foo {
 
         // Should include expected queries
         assert!(
-            executed.iter().any(|s| s.contains("lex_file")),
-            "Expected lex_file to execute. Got: {:?}",
-            executed
-        );
-        assert!(
-            executed
-                .iter()
-                .any(|s| s.contains("parse_result") || s.contains("syntax_tree")),
-            "Expected parse/syntax query to execute. Got: {:?}",
+            executed.iter().any(|s| s.contains("parse_typed")),
+            "Expected parse_typed to execute. Got: {:?}",
             executed
         );
     }
@@ -223,7 +188,7 @@ class Foo {
     fn test_caching_on_repeated_query() {
         let mut test_db = IncrementalTestDb::new();
 
-        let file = test_db.db_mut().add_file(
+        let file = test_db.db_mut().file(
             "test.baml",
             r#"
 class Bar {
@@ -237,7 +202,7 @@ class Bar {
             |db| {
                 let _ = baml_compiler2_hir::file_semantic_index(db, file);
             },
-            &[("lex_file", 1)],
+            &[("parse_typed", 1)],
         );
 
         // Second execution without any changes - everything should be cached
@@ -245,7 +210,7 @@ class Bar {
             |db| {
                 let _ = baml_compiler2_hir::file_semantic_index(db, file);
             },
-            &[("lex_file", 0)],
+            &[("parse_typed", 0)],
         );
     }
 
@@ -253,7 +218,7 @@ class Bar {
     fn test_editing_file_invalidates_queries() {
         let mut test_db = IncrementalTestDb::new();
 
-        let file = test_db.db_mut().add_file(
+        let file = test_db.db_mut().file(
             "test.baml",
             r#"
 class Original {
@@ -281,8 +246,8 @@ class Modified {
         });
 
         assert!(
-            executed.iter().any(|s| s.contains("lex_file")),
-            "Expected lex_file to re-execute after modification. Got: {:?}",
+            executed.iter().any(|s| s.contains("parse_typed")),
+            "Expected parse_typed to re-execute after modification. Got: {:?}",
             executed
         );
     }
@@ -291,7 +256,7 @@ class Modified {
     fn test_whitespace_only_change() {
         let mut test_db = IncrementalTestDb::new();
 
-        let file = test_db.db_mut().add_file(
+        let file = test_db.db_mut().file(
             "test.baml",
             r#"class Foo {
     name string
@@ -311,15 +276,15 @@ class Modified {
 "#
         .to_string());
 
-        // After whitespace change: lex must re-run
+        // After whitespace change: the parse must re-run
         let (_, executed) = test_db.log_executed(|db| {
             let _ = baml_compiler2_hir::file_semantic_index(db, file);
         });
 
-        // At minimum, lex_file should re-execute
+        // At minimum, the parse should re-execute
         assert!(
-            executed.iter().any(|s| s.contains("lex_file")),
-            "Expected lex_file to re-execute after whitespace change"
+            executed.iter().any(|s| s.contains("parse_typed")),
+            "Expected parse_typed to re-execute after whitespace change"
         );
     }
 }

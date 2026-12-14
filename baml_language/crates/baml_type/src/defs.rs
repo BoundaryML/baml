@@ -5,7 +5,7 @@
 
 use baml_base::Name;
 
-use crate::{Ty, TyAttr};
+use crate::Ty;
 
 /// Top-level container for all schema definitions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,10 +21,8 @@ pub struct SchemaDefs {
 pub struct ClassDef {
     pub name: Name,
     pub fields: Vec<FieldDef>,
-    pub is_dynamic: bool,
     pub description: Option<String>,
     pub alias: Option<String>,
-    pub ty_attr: TyAttr,
 }
 
 /// A field within a class.
@@ -44,7 +42,6 @@ pub struct EnumDef {
     pub variants: Vec<EnumVariantDef>,
     pub description: Option<String>,
     pub alias: Option<String>,
-    pub ty_attr: TyAttr,
 }
 
 /// A variant within an enum.
@@ -75,11 +72,8 @@ pub struct ParamDef {
 /// The kind of function body — determines how the runtime dispatches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBodyKind {
-    /// Declarative LLM function with prompt template and client reference.
-    Llm {
-        prompt_template: String,
-        client: String,
-    },
+    /// Declarative LLM function with a client reference.
+    Llm { client: String },
     /// Imperative expression function — compiled to bytecode.
     Expr,
     /// Function body is missing (error recovery in HIR).

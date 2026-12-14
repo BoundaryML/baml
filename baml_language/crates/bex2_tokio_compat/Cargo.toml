@@ -1,0 +1,23 @@
+[package]
+name = "bex2_tokio_compat"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Opt-in TokioBridge capability crate for user BAML rust functions calling Tokio-coupled crates"
+
+[lib]
+crate-type = [ "rlib" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = [ "net", "rt", "rt-multi-thread", "sync", "time" ] }
+
+[package.metadata.ci]
+wasm_support = false

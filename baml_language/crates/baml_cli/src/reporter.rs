@@ -13,19 +13,41 @@
 // inside `Reporter::status` / `spin` / `finish` / `warning`.
 #![allow(clippy::print_stderr)]
 
-use std::time::Instant;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
 use console::{Color, Style};
 use indicatif::HumanDuration;
 
-/// Brand purple `#A855F7` for the cargo-style verb. Rendered via 24-bit
-/// truecolor ANSI (`\x1b[38;2;168;85;247m`) on terminals that support it;
-/// `console::Style` strips the escape when stderr isn't a TTY, so piped
-/// output stays plain.
+/// BAML purple for bold status verbs and section headers.
 const VERB_COLOR: Color = Color::TrueColor(0xA8, 0x55, 0xF7);
 
-fn verb_style() -> Style {
+static QUIET: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn init(quiet: bool) {
+    QUIET.store(quiet, Ordering::Relaxed);
+}
+
+pub(crate) fn quiet() -> bool {
+    QUIET.load(Ordering::Relaxed)
+}
+
+/// Print a plain status line on stderr, unless `-q` was given.
+#[allow(clippy::print_stderr)]
+pub(crate) fn print_note(message: impl std::fmt::Display) {
+    if !quiet() {
+        eprintln!("{message}");
+    }
+}
+
+pub(crate) fn accent_style() -> Style {
     Style::new().fg(VERB_COLOR).bold()
+}
+
+pub(crate) fn secondary_style() -> Style {
+    Style::new().dim()
 }
 
 /// Clap help-text styling re-exported from `baml_exec`. Lives there so
@@ -51,17 +73,26 @@ impl Reporter {
     /// Print a one-shot status line that stays in the scrollback —
     /// cargo's `   Compiling foo v0.1.0` shape.
     pub fn status(&self, verb: &str, msg: impl AsRef<str>) {
+        if QUIET.load(Ordering::Relaxed) {
+            return;
+        }
         let line = format_status(verb, msg.as_ref());
         eprintln!("{line}");
     }
 
     /// Mark a new phase with a persistent cargo-style line.
     pub fn spin(&self, verb: &str, msg: impl AsRef<str>) {
+        if QUIET.load(Ordering::Relaxed) || !crate::output::progress() {
+            return;
+        }
         eprintln!("{}", format_status(verb, msg.as_ref()));
     }
 
     /// Print a final cargo-style "Finished" line with elapsed wall-clock time.
     pub fn finish(&self, verb: &str, msg: impl AsRef<str>) {
+        if QUIET.load(Ordering::Relaxed) {
+            return;
+        }
         // `{:#}` is `HumanDuration`'s alternate form — the compact
         // `5s` / `2m` / `1h` shape, matching cargo's `Finished` line.
         // The default `{}` form spells out `5 seconds`, which is too
@@ -69,14 +100,6 @@ impl Reporter {
         let elapsed = HumanDuration(self.started.elapsed());
         let line = format!("{} in {elapsed:#}", format_status(verb, msg.as_ref()));
         eprintln!("{line}");
-    }
-
-    /// Preserve the old call shape for diagnostic/error paths.
-    pub fn abandon(&self) {}
-
-    /// Run `f` and return whatever it returns.
-    pub fn suspend<R>(&self, f: impl FnOnce() -> R) -> R {
-        f()
     }
 }
 
@@ -87,13 +110,13 @@ impl Default for Reporter {
 }
 
 /// Format a single status line as cargo does it: 12-char right-aligned
-/// bold purple verb (BAML brand `#A855F7`), then a space, then the
+/// bold BAML-purple verb, then a space, then the
 /// payload. Padding is computed on the *unstyled* verb so ANSI escape
 /// bytes don't blow up column counts. `console::Style` strips the escape
 /// when stderr isn't a TTY, so piped output stays plain.
 fn format_status(verb: &str, msg: &str) -> String {
     let padded = format!("{verb:>12}");
-    let styled = verb_style().apply_to(padded);
+    let styled = accent_style().apply_to(padded);
     format!("{styled} {msg}")
 }
 
@@ -102,13 +125,34 @@ fn format_status(verb: &str, msg: &str) -> String {
 /// `baml_cli` keep importing `crate::reporter::print_error` etc., while
 /// the pack host — which can't depend on `baml_cli` — pulls the same
 /// functions from `baml_exec` directly.
-pub use baml_exec::{print_anyhow_error, print_error, print_warning};
+pub use baml_exec::{print_error, print_warning};
+
+/// Print actionable Boundary diagnostics once, retaining their typed transport source.
+pub fn print_anyhow_error(error: &anyhow::Error) {
+    if let Some(reported) = error.downcast_ref::<bcs_api::diagnostics::ReportedError>() {
+        print_error(&reported.diagnostic);
+    } else if let Some(bex_engine::EngineError::CloudAuthorization(diagnostic)) =
+        error.downcast_ref::<bex_engine::EngineError>()
+    {
+        print_error(diagnostic);
+    } else {
+        baml_exec::print_anyhow_error(error);
+    }
+}
 
 impl Reporter {
     /// Print an error through this reporter.
     pub fn error(&self, msg: impl std::fmt::Display) {
-        self.abandon();
         print_error(msg);
+    }
+
+    /// Print a fatal error and hand back the terminal exit code, so
+    /// command handlers can `return Ok(reporter.fatal(...))` instead of
+    /// printing through `eprintln!` and constructing the code by hand.
+    #[must_use]
+    pub fn fatal(&self, msg: impl std::fmt::Display) -> crate::ExitCode {
+        self.error(msg);
+        crate::ExitCode::Failure
     }
 
     /// Print a warning. Mirrors the formatting of [`print_warning`].
@@ -144,5 +188,22 @@ mod tests {
             stripped.starts_with("     Loading bar"),
             "got: {stripped:?}"
         );
+    }
+
+    #[test]
+    fn shared_styles_use_brand_accent_and_default_secondary_text() {
+        let accent = accent_style()
+            .force_styling(true)
+            .apply_to("accent")
+            .to_string();
+        assert!(accent.contains("\x1b[38;2;168;85;247m"), "{accent:?}");
+        assert!(!accent.contains("\x1b[38;5;"), "{accent:?}");
+
+        let secondary = secondary_style()
+            .force_styling(true)
+            .apply_to("secondary")
+            .to_string();
+        assert!(secondary.contains("\x1b[2m"), "{secondary:?}");
+        assert!(!secondary.contains("\x1b[38;"), "{secondary:?}");
     }
 }

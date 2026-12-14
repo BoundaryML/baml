@@ -15,6 +15,52 @@ Usage: install.sh [--channel canary|nightly] [--version VERSION] [--wrapper-only
 USAGE
 }
 
+bootstrap_toolchain() {
+  bootstrap_wrapper="$1"
+  bootstrap_selector="$2"
+  # Published wrappers span three CLI generations. Probe before installing so
+  # an operational failure never causes a retry with a different scope. The
+  # oldest (through 0.2.5) has no `use --help` and treats it as a version to
+  # fetch, so a failed probe means plain `use`.
+  bootstrap_help="$("$bootstrap_wrapper" toolchain use --help 2>/dev/null)" || bootstrap_help=""
+  case "$bootstrap_help" in
+    *--global*) "$bootstrap_wrapper" toolchain use "$bootstrap_selector" --global ;;
+    *--local*) "$bootstrap_wrapper" toolchain use "$bootstrap_selector" --local ;;
+    *) "$bootstrap_wrapper" toolchain use "$bootstrap_selector" ;;
+  esac
+}
+
+detect_linux_libc() {
+  libc_version=""
+  if command -v getconf >/dev/null 2>&1; then
+    libc_version="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+  fi
+  case "$libc_version" in
+    glibc*) printf '%s\n' gnu; return 0 ;;
+  esac
+
+  ldd_version=""
+  if command -v ldd >/dev/null 2>&1; then
+    ldd_version="$(ldd --version 2>&1 || true)"
+  fi
+  if printf '%s\n' "$ldd_version" | grep -Eiq 'musl'; then
+    printf '%s\n' musl
+    return 0
+  fi
+  if printf '%s\n' "$ldd_version" | grep -Eiq 'glibc|gnu libc'; then
+    printf '%s\n' gnu
+    return 0
+  fi
+  if [ -f /etc/alpine-release ]; then
+    printf '%s\n' musl
+    return 0
+  fi
+
+  # The musl wrapper is self-contained, so it is the safe bootstrap fallback
+  # when a minimal Linux environment exposes neither getconf nor a useful ldd.
+  printf '%s\n' musl
+}
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --channel) CHANNEL="${2:?missing channel}"; shift 2 ;;
@@ -37,8 +83,14 @@ system="$(uname -s)"
 case "$system:$machine" in
   Darwin:arm64) target="aarch64-apple-darwin" ;;
   Darwin:x86_64) target="x86_64-apple-darwin" ;;
-  Linux:aarch64|Linux:arm64) target="aarch64-unknown-linux-gnu" ;;
-  Linux:x86_64) target="x86_64-unknown-linux-gnu" ;;
+  Linux:aarch64|Linux:arm64)
+    libc="$(detect_linux_libc)" || exit 2
+    target="aarch64-unknown-linux-$libc"
+    ;;
+  Linux:x86_64)
+    libc="$(detect_linux_libc)" || exit 2
+    target="x86_64-unknown-linux-$libc"
+    ;;
   *) echo "error: unsupported platform $system $machine" >&2; exit 2 ;;
 esac
 
@@ -137,9 +189,9 @@ if [ "$WRAPPER_ONLY" -eq 0 ]; then
   if [ -n "$VERSION" ]; then
     selector="$VERSION"
   fi
-  if ! "$BAML_HOME/bin/baml" toolchain use "$selector"; then
+  if ! bootstrap_toolchain "$BAML_HOME/bin/baml" "$selector"; then
     echo "error: wrapper installed, but toolchain bootstrap failed" >&2
-    echo "retry: $BAML_HOME/bin/baml toolchain use $selector" >&2
+    echo "check supported options: $BAML_HOME/bin/baml toolchain use --help" >&2
     exit 7
   fi
 fi

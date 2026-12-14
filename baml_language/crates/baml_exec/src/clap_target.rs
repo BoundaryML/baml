@@ -47,16 +47,13 @@ fn leak(s: String) -> &'static str {
 /// depend on `baml_cli` — get the same look as the dev CLI.
 pub const CLAP_STYLING: styling::Styles = {
     use clap::builder::styling::{AnsiColor, Color, Effects, RgbColor, Style, Styles};
-    const PURPLE: Color = Color::Rgb(RgbColor(0xA8, 0x55, 0xF7));
-    // Tonal pair — same hue family, pale (Tailwind purple-200). Used on
-    // `<placeholders>` so they read as quiet secondary text against the
-    // bold primary purple without washing out into background gray.
-    const PURPLE_LIGHT: Color = Color::Rgb(RgbColor(0xE9, 0xD5, 0xFF));
+    const ACCENT: Color = Color::Rgb(RgbColor(0xA8, 0x55, 0xF7));
+    const PLACEHOLDER: Color = Color::Ansi(AnsiColor::Magenta);
     Styles::styled()
-        .header(Style::new().fg_color(Some(PURPLE)).effects(Effects::BOLD))
-        .usage(Style::new().fg_color(Some(PURPLE)).effects(Effects::BOLD))
+        .header(Style::new().fg_color(Some(ACCENT)).effects(Effects::BOLD))
+        .usage(Style::new().fg_color(Some(ACCENT)).effects(Effects::BOLD))
         .literal(Style::new().effects(Effects::BOLD))
-        .placeholder(Style::new().fg_color(Some(PURPLE_LIGHT)))
+        .placeholder(Style::new().fg_color(Some(PLACEHOLDER)))
         .error(
             Style::new()
                 .fg_color(Some(Color::Ansi(AnsiColor::Red)))
@@ -84,6 +81,8 @@ pub struct ParsedTargetArgs {
     /// Raw `--json-args <SOURCE>` value (inline JSON, `@path`, or `-` for
     /// stdin) before [`crate::load_json_source`] turns it into a `Value`.
     pub json_source: Option<String>,
+    /// `--output-format`, when given among the target's own flags.
+    pub output_format: Option<crate::OutputFormat>,
 }
 
 /// Run `tokens` through a clap [`Command`] built from `func_info`.
@@ -122,6 +121,7 @@ pub fn parse_target_argv(
     Ok(ParsedTargetArgs {
         cli_values,
         json_source,
+        output_format: matches.get_one("output-format").copied(),
     })
 }
 
@@ -180,6 +180,7 @@ pub fn parse_multi_target_argv(
         ParsedTargetArgs {
             cli_values,
             json_source,
+            output_format: sub_matches.get_one("output-format").copied(),
         },
     ))
 }
@@ -302,10 +303,10 @@ fn build_target_command_with_name(
         // wrapped values stay on the generic String parser since "null"
         // also has to be accepted alongside the inner type.
         match ty {
-            RuntimeTy::Bool { .. } => {
+            RuntimeTy::Bool => {
                 arg = arg.value_parser(PossibleValuesParser::new(["true", "false"]));
             }
-            RuntimeTy::Null { .. } => {
+            RuntimeTy::Null => {
                 arg = arg.value_parser(PossibleValuesParser::new(["null"]));
             }
             _ => {}
@@ -324,6 +325,16 @@ fn build_target_command_with_name(
                 "Pass arguments as JSON (inline string, `@path/to/file`, or `-` for stdin). \
                  Required for class/list/map/union parameters.",
             ),
+    );
+
+    // Parameter flags are the parameter names verbatim, and a BAML
+    // identifier cannot contain `-`, so this can never collide with one.
+    cmd = cmd.arg(
+        Arg::new("output-format")
+            .long("output-format")
+            .value_name("FORMAT")
+            .value_parser(clap::value_parser!(crate::OutputFormat))
+            .help("Format the returned value [default: text]"),
     );
 
     // List non-primitive parameters in an `after_help` block so users
@@ -445,29 +456,23 @@ fn json_only_params_block(func_info: &UserFunctionInfo) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use baml_type::{TyAttr, TypeName};
+    use baml_type::TypeName;
     use bex_engine::UserFunctionInfo;
     use bex_vm_types::types::FunctionOrigin;
 
     use super::*;
 
     fn ty_string() -> RuntimeTy {
-        RuntimeTy::String {
-            attr: TyAttr::default(),
-        }
+        RuntimeTy::String
     }
     fn ty_int() -> RuntimeTy {
-        RuntimeTy::Int {
-            attr: TyAttr::default(),
-        }
+        RuntimeTy::Int
     }
     fn ty_bool() -> RuntimeTy {
-        RuntimeTy::Bool {
-            attr: TyAttr::default(),
-        }
+        RuntimeTy::Bool
     }
     fn ty_class(name: &str) -> RuntimeTy {
-        RuntimeTy::Class(TypeName::local(name.into()), vec![], TyAttr::default())
+        RuntimeTy::Class(TypeName::local(name.into()), Box::new([]))
     }
 
     fn func_info(
@@ -612,6 +617,27 @@ mod tests {
         let info = func_info(&["text"], vec![ty_string()], vec![false], ty_string());
         let err = parse_target_argv("./Test", "user.Test", &info, &["--help".into()]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+    }
+
+    #[test]
+    fn clap_help_uses_brand_accent_and_terminal_placeholders() {
+        let info = func_info(&["text"], vec![ty_string()], vec![false], ty_string());
+        let mut command = build_target_command("./Test", "user.Test", &info);
+        let ansi = command.render_long_help().ansi().to_string();
+
+        assert!(
+            ansi.contains("\x1b[38;2;168;85;247m"),
+            "missing brand accent: {ansi:?}"
+        );
+        assert!(
+            ansi.contains("\x1b[35m"),
+            "missing terminal magenta placeholder: {ansi:?}"
+        );
+        assert!(
+            !ansi.contains("\x1b[38;2;233;213;255m"),
+            "fixed pale placeholder in: {ansi:?}"
+        );
+        assert!(!ansi.contains("\x1b[38;5;"), "fixed 256-color in: {ansi:?}");
     }
 
     // ── Defaulted parameters ──────────────────────────────────────────

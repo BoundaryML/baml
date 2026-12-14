@@ -1,6 +1,6 @@
-# baml-cli
+# BAML v0 — Rust CLI
 
-BAML CLI for Rust - Command-line interface for the BAML (Boundary AI Markup Language) runtime.
+BAML v0 CLI for Rust — a command-line interface for the BAML v0 runtime.
 
 ## Installation
 
@@ -35,9 +35,8 @@ The binary will be available at `target/release/baml-cli`.
 baml-cli [args...]
 ```
 
-For more information, see the [BAML documentation](https://docs.boundaryml.com).
+For more information, see the [BAML v0 overview](https://github.com/BoundaryML/baml/blob/canary/README.v0.md).
 
 ## License
 
 MIT License - see the [LICENSE](../../LICENSE) file for details.
-

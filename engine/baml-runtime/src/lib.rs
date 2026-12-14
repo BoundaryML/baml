@@ -23,6 +23,7 @@ pub mod async_vm_runtime;
 pub mod control_flow;
 mod redaction;
 mod runtime_methods;
+pub mod sse;
 pub mod tracing;
 pub mod tracingv2;
 pub mod type_builder;
@@ -437,13 +438,13 @@ pub struct BamlRuntime {
 }
 
 pub struct TripWire {
-    trip_wire: Option<stream_cancel::Tripwire>,
+    trip_wire: Option<tokio_util::sync::CancellationToken>,
 
     on_drop: Option<Box<dyn Fn() + 'static + Send + Sync>>,
 }
 
 impl TripWire {
-    pub fn new(trip_wire: Option<stream_cancel::Tripwire>) -> Arc<Self> {
+    pub fn new(trip_wire: Option<tokio_util::sync::CancellationToken>) -> Arc<Self> {
         Arc::new(Self {
             trip_wire,
             on_drop: None,
@@ -451,7 +452,7 @@ impl TripWire {
     }
 
     pub fn new_with_on_drop(
-        trip_wire: Option<stream_cancel::Tripwire>,
+        trip_wire: Option<tokio_util::sync::CancellationToken>,
         on_drop: Box<dyn Fn() + 'static + Send + Sync>,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -460,7 +461,7 @@ impl TripWire {
         })
     }
 
-    fn trip_wire(&self) -> Option<stream_cancel::Tripwire> {
+    fn trip_wire(&self) -> Option<tokio_util::sync::CancellationToken> {
         self.trip_wire.clone()
     }
 }
@@ -1401,7 +1402,7 @@ impl BamlRuntime {
         }
 
         log::trace!("Calling function: {function_name}");
-        log::debug!("collectors: {:#?}", &collectors);
+        log::debug!("collectors: {:#?}", collectors);
 
         let call = self
             .tracer_wrapper
@@ -1536,6 +1537,7 @@ impl BamlRuntime {
 
         let mut request_id = HttpRequestId::new();
 
+        #[cfg(feature = "bedrock")]
         if let RenderedPrompt::Chat(chat) = &prompt {
             if let LLMProvider::Primitive(primitive) = provider.as_ref() {
                 if let internal::llm_client::primitive::LLMPrimitiveProvider::Aws(aws_client) =
@@ -1740,7 +1742,7 @@ impl BamlRuntime {
             let processed_content = if let Some(spans) = test_spans_by_file.get(path) {
                 // Sort spans by start position in reverse order so we can remove from end to start
                 let mut sorted_spans = spans.clone();
-                sorted_spans.sort_by(|a, b| b.start.cmp(&a.start));
+                sorted_spans.sort_by_key(|a| std::cmp::Reverse(a.start));
 
                 // Remove each test block from the content
                 let mut new_content = content.clone();
@@ -1899,9 +1901,8 @@ impl BamlRuntime {
                 #[cfg(not(target_arch = "wasm32"))]
                 let clients = &self.clients;
 
-                if clients.contains_key(client_name) {
-                    #[allow(clippy::map_clone)]
-                    let client = clients.get(client_name).map(|c| c.clone()).unwrap();
+                #[allow(clippy::map_clone)]
+                if let Some(client) = clients.get(client_name).map(|c| c.clone()) {
                     if !client.has_env_vars_changed(ctx.env_vars()) {
                         return Ok(client.provider.clone());
                     } else {

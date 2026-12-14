@@ -8,7 +8,6 @@ packages:
   - engine/baml-lib/baml/tests/validation_files/headers/mermaid-sandbox/
   - engine/baml-runtime/src/control_flow/mermaid-sandbox/
   - engine/baml-schema-wasm/*
-  - fern
   - engine/baml-runtime/tests/viz-runtime/web
   - examples/internal/vaibhav/*
   - examples/internal/aaron/*
@@ -17,7 +16,7 @@ packages:
   - examples/internal/antonio/*
   - baml_language/crates/language_server
   - baml_language/crates/baml_cli
-  - baml_language/sdks/nodejs/bridge_nodejs
+  - baml_language/sdks/typescript/bridge_typescript
   # - engine/language_client_typescript/npm/darwin-arm64
   # - engine/language_client_typescript/npm/darwin-x64
   # - engine/language_client_typescript/npm/linux-arm64-gmu

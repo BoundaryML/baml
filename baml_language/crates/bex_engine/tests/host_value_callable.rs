@@ -4,7 +4,7 @@
 //!
 //! The tests stand up a fake host dispatcher that:
 //! 1. Decodes the engine-side `BamlToHostCall` (the resolved, declared-order
-//!    supplied args, per `host_impls::call_host_value`) and flattens it back to
+//!    supplied args, per `host_impls::_call_host_value`) and flattens it back to
 //!    a positional list.
 //! 2. Looks up the per-key behaviour registered by the test.
 //! 3. Calls `sys_native::host_dispatch::complete_with_value` (or
@@ -29,11 +29,16 @@ use std::{
     },
 };
 
+use baml_type::{Name, TypeName};
 use bex_engine::{
     BexEngine, BexExternalValue, CancellationToken, EngineError, FunctionCallContextBuilder,
 };
+use bex_external_types::{WireFunctionParamTy, WireHead, WireTy};
 use bex_resource_types::{HostValueArc, HostValueKind};
-use bridge_ctypes::baml_core::cffi::{BamlOutboundValue, BamlToHostCall, baml_outbound_value};
+use bridge_ctypes::{
+    OwnedHostInvocation,
+    baml_bridge::cffi::{BamlOutboundValue, BamlToHostCall, HostInvocation, baml_outbound_value},
+};
 use common::compile_for_engine;
 use indexmap::IndexMap;
 use prost::Message;
@@ -54,7 +59,7 @@ use sys_native::SysOpsExt;
 // type test against the substituted T; monomorphization isn't reaching the
 // pattern-compilation path.
 //
-// Implication: a BAML-side wrapper for `call_host_value` that uses
+// Implication: a BAML-side wrapper for `_call_host_value` that uses
 // pattern matching to do its return-shape check or throws-contract check
 // against a generic `T` / `E` is **not viable today** — it would need
 // (a) the exhaustiveness analyzer to treat generic-typed patterns as
@@ -62,7 +67,7 @@ use sys_native::SysOpsExt;
 // type-test against the substituted type at monomorphization. Both are
 // real compiler / VM changes; absent those, the host-call typechecking
 // must stay in Rust (as it is today) or use a different BAML construct
-// (e.g. an explicit `reflect.type_of<T>().matches(v)` builtin if added).
+// (e.g. an explicit `reflect.Type.of<T>().matches(v)` builtin if added).
 // ============================================================================
 
 #[ignore = "documents a compiler gap: generic-typed patterns don't substitute T at runtime"]
@@ -129,19 +134,18 @@ async fn smoke_generic_pattern_in_match_substitutes_t() {
 // ============================================================================
 
 /// Result of a fake host invocation.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "test-only enum used as a one-shot return value; allocating a Box per call adds noise without buying anything"
-)]
 enum FakeReturn {
     /// Complete the call with this successful value.
     Ok(BexExternalValue),
     /// Complete the call with a `HostCallable` error.
     Err { class_name: String, message: String },
+    /// Complete the call by throwing this BAML value, as a host that caught
+    /// a BAML error or panic and rethrows it through its callback does.
+    Throw(BexExternalValue),
     /// Complete the call with a fatal `VmInternalError::BridgeFailure` —
-    /// models a host-bridge wire-protocol bug (e.g. `is_error=1` with an
-    /// empty payload, or an `is_error` outside `{0, 1}`). Must surface to
-    /// the engine as `EngineError::VmInternalError` /
+    /// models a fault in the bridge's own machinery (a completion payload
+    /// the engine cannot decode, a handle that could not be cloned). Must
+    /// surface to the engine as `EngineError::VmInternalError` /
     /// `TracedVmInternalError` rather than an `UnhandledThrow`.
     BridgeFailure { message: String },
     /// Do **not** complete the call — model a hung host. The dispatched
@@ -190,8 +194,27 @@ fn next_host_key() -> u64 {
 /// per-key behaviour table.
 fn ensure_dispatch_registered() {
     DISPATCH_REGISTERED.get_or_init(|| {
-        sys_native::host_dispatch::set_dispatch_fn(global_dispatch);
+        sys_native::host_dispatch::set_dispatch_v2(global_dispatch_v2);
+        sys_native::host_dispatch::set_cancel_fn(cancel_fake_dispatch);
     });
+}
+
+extern "C" fn cancel_fake_dispatch(call_id: u32) {
+    // NeverComplete parks delivery but runs no host body after dispatch returns.
+    sys_native::host_dispatch::finish_abi_execution(call_id);
+}
+
+extern "C" fn global_dispatch_v2(request: *const u8, length: usize) {
+    // SAFETY: the engine supplies a live request slice for this callback.
+    let bytes = unsafe { std::slice::from_raw_parts(request, length) };
+    let frame = OwnedHostInvocation(HostInvocation::decode(bytes).expect("valid host invocation"));
+    global_dispatch(
+        frame.0.host_value_key,
+        frame.0.callback_id,
+        frame.0.application_args.as_ptr(),
+        frame.0.application_args.len(),
+    );
+    // The fake host consumes controls here; it never schedules another host body.
 }
 
 extern "C" fn global_dispatch(host_value_key: u64, call_id: u32, args: *const u8, length: usize) {
@@ -243,6 +266,12 @@ extern "C" fn global_dispatch(host_value_key: u64, call_id: u32, args: *const u8
         } => {
             complete_with_test_error(call_id, &class_name, &message);
         }
+        FakeReturn::Throw(value) => {
+            sys_native::host_dispatch::complete_with_outcome(
+                call_id,
+                sys_types::HostOutcome::Thrown(Box::new(value)),
+            );
+        }
         FakeReturn::BridgeFailure { message } => {
             sys_native::host_dispatch::complete_with_error(
                 call_id,
@@ -269,41 +298,49 @@ extern "C" fn global_dispatch(host_value_key: u64, call_id: u32, args: *const u8
 
 fn complete_with_test_error(call_id: u32, class_name: &str, message: &str) {
     // Mirror what a real bridge SDK does when surfacing a native host
-    // exception: build an `Instance` of `baml.errors.HostCallable`
-    // carrying the host class identity + traceback in its fields, then
-    // hand it to `host_dispatch::complete_with_throw`. The engine's
-    // `materialize_host_throw` then runs the throws-contract check +
-    // Value materialization + unwind injection.
-    let mut fields = IndexMap::new();
-    fields.insert(
-        "message".to_string(),
-        BexExternalValue::String(message.to_string().into()),
-    );
-    fields.insert(
-        "class_name".to_string(),
-        BexExternalValue::String(class_name.to_string().into()),
-    );
-    fields.insert(
-        "language".to_string(),
-        BexExternalValue::String("rust".to_string().into()),
-    );
-    fields.insert("traceback".to_string(), BexExternalValue::Null);
-    // The class's `_handle $rust_type` slot is required by the engine's
-    // structural check. Use a synthetic `HostValue(kind=Opaque)` handle
-    // so the BAML→host decoder has *something* to round-trip — the
-    // test doesn't rehydrate, so the key value is arbitrary.
-    fields.insert(
-        "_handle".to_string(),
-        BexExternalValue::HostValue(HostValueArc::new(next_host_key(), HostValueKind::Opaque)),
-    );
-    sys_native::host_dispatch::complete_with_throw(
+    // exception: complete the call with the exception's identity and the
+    // host's registration of it. The engine builds the
+    // `baml.errors.HostCallable`, holds it to the callable's declared throws
+    // type, and injects it as a throw. The test never rehydrates the
+    // registration, so its key is arbitrary.
+    sys_native::host_dispatch::complete_with_outcome(
         call_id,
-        BexExternalValue::Instance {
-            class_name: "baml.errors.HostCallable".to_string(),
-            type_args: vec![],
-            fields,
-        },
+        sys_types::HostOutcome::Raised(Box::new(sys_types::HostException {
+            message: message.to_string(),
+            class_name: class_name.to_string(),
+            language: "rust".to_string(),
+            traceback: None,
+            handle: HostValueArc::new(
+                bex_resource_types::HostKey::new(next_host_key()).expect("nonzero"),
+                HostValueKind::Opaque,
+            ),
+        })),
     );
+}
+
+/// A host callable with the function type it inhabits: positional `params`,
+/// `ret`, and the `throws` the slot declares (`unknown` where the BAML
+/// signature leaves a callback's error type open).
+fn callable(
+    arc: &Arc<HostValueArc>,
+    params: &[WireTy],
+    ret: WireTy,
+    throws: WireTy,
+) -> BexExternalValue {
+    BexExternalValue::HostCallable {
+        handle: Arc::clone(arc),
+        params: params
+            .iter()
+            .map(|ty| WireFunctionParamTy::required(None, ty.clone()))
+            .collect(),
+        ret: Box::new(ret),
+        throws: Box::new(throws),
+    }
+}
+
+/// The existential type of the interface `name`.
+fn interface(name: &str) -> WireTy {
+    WireTy::static_interface(TypeName::from_dotted_path(name))
 }
 
 /// Register a per-key behaviour and return a `HostValueArc` whose key is
@@ -315,7 +352,10 @@ where
     ensure_dispatch_registered();
     let key = next_host_key();
     table().lock().unwrap().insert(key, Arc::new(behaviour));
-    HostValueArc::new(key, HostValueKind::Callable)
+    HostValueArc::new(
+        bex_resource_types::HostKey::new(key).expect("nonzero"),
+        HostValueKind::Callable,
+    )
 }
 
 // ============================================================================
@@ -354,7 +394,7 @@ async fn host_callable_returns_int_result() {
         .call_function(
             "add_one",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(&arc, &[WireTy::int()], WireTy::int(), WireTy::unknown()),
                 BexExternalValue::Int(41),
             ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -369,6 +409,455 @@ async fn host_callable_returns_int_result() {
     }
     // Hold the Arc until the end of the test so the dispatch table entry
     // is not released early.
+    drop(arc);
+}
+
+/// A callable that crosses a host boundary may itself be host-owned. APIs such
+/// as the HTTP server retain a callable handle and later ask the engine to
+/// invoke it as a fresh VM root, so that entry path must accept the same
+/// `HostClosure` values that `CallIndirect` accepts inside BAML bytecode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_callable_handle_can_be_invoked_as_engine_entry_point() {
+    let source = r#"
+        function retain_callable(f: (int) -> int throws never) -> (int) -> int throws never {
+            return f;
+        }
+    "#;
+    let arc = register_host_callable(|items| {
+        let n = match items.first().and_then(|v| v.value.as_ref()) {
+            Some(baml_outbound_value::Value::IntValue(i)) => *i,
+            other => {
+                return FakeReturn::Err {
+                    class_name: "TypeError".to_string(),
+                    message: format!("expected int arg, got {other:?}"),
+                };
+            }
+        };
+        FakeReturn::Ok(BexExternalValue::Int(n + 1))
+    });
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("engine construction"),
+    );
+
+    let retained = engine
+        .call_function(
+            "retain_callable",
+            vec![callable(&arc, &[WireTy::Int], WireTy::Int, WireTy::Never)],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            false,
+        )
+        .await
+        .expect("retaining the host callable should succeed");
+    let BexExternalValue::Handle(handle) = retained else {
+        panic!("retained callable should cross the boundary as a handle");
+    };
+
+    let result = engine
+        .call_callable(
+            handle,
+            vec![BexExternalValue::Int(41)],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("host callable handle should be invokable");
+    assert_eq!(result, BexExternalValue::Int(42));
+    drop(arc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_type_argument_wins_over_a_live_handles_type() {
+    let source = r#"
+        function make_adder(offset: int) -> (value: int) -> int throws never {
+            return (x: int) -> int { offset + x }
+        }
+        function wrap<T>(x: T) -> T[] { [x] }
+    "#;
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("engine construction"),
+    );
+    let returned = engine
+        .call_function(
+            "make_adder",
+            vec![BexExternalValue::Int(10)],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            false,
+        )
+        .await
+        .expect("returning the closure should succeed");
+    let BexExternalValue::Handle(_) = &returned else {
+        panic!("returned closure should cross the boundary as a handle");
+    };
+    // The closure's own type is `(int) -> int throws never`; the host binds
+    // `T` to the wider `((int) -> int throws never) | null`. The frame holds
+    // the host's `T`, so the list comes back at the wider element type.
+    let closure_ty = WireTy::Function {
+        params: Box::new([WireFunctionParamTy::required(None, WireTy::int())]),
+        ret: Box::new(WireTy::int()),
+        throws: Box::new(WireTy::Never),
+    };
+    let wide = WireTy::Union(Box::new([closure_ty, WireTy::Null]));
+    let wrapped = engine
+        .call_function(
+            "wrap",
+            vec![returned],
+            FunctionCallContextBuilder::new(sys_types::CallId::next())
+                .with_type_args(IndexMap::from([("T".to_string(), wide.clone())]))
+                .build(),
+            true,
+        )
+        .await
+        .expect("the closure inhabits the wider explicit `T`");
+    let BexExternalValue::Array {
+        element_type,
+        items,
+    } = wrapped
+    else {
+        panic!("expected a list, got {wrapped:?}");
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(element_type, wide);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_callable_value_takes_no_type_arguments() {
+    let source = r#"
+        function make_adder(offset: int) -> (value: int) -> int throws never {
+            return (x: int) -> int { offset + x }
+        }
+    "#;
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("engine construction"),
+    );
+    let returned = engine
+        .call_function(
+            "make_adder",
+            vec![BexExternalValue::Int(10)],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            false,
+        )
+        .await
+        .expect("returning the closure should succeed");
+    let BexExternalValue::Handle(handle) = returned else {
+        panic!("returned closure should cross the boundary as a handle");
+    };
+    // The closure is already specialized; a type argument has nothing to bind.
+    let err = engine
+        .call_callable(
+            handle,
+            vec![BexExternalValue::Int(5)],
+            FunctionCallContextBuilder::new(sys_types::CallId::next())
+                .with_type_args(IndexMap::from([("T".to_string(), WireTy::int())]))
+                .build(),
+            true,
+        )
+        .await
+        .expect_err("a type argument on a callable value is refused");
+    let EngineError::TypeMismatch { message } = err else {
+        panic!("expected a type mismatch, got {err:?}");
+    };
+    assert!(message.contains("takes no type arguments"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returned_closure_required_arguments_bind_by_position_not_source_name() {
+    let source = r#"
+        function make_adder(offset: int) -> (value: int) -> int throws never {
+            return (x: int) -> int { offset + x }
+        }
+    "#;
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("engine construction"),
+    );
+    let returned = engine
+        .call_function(
+            "make_adder",
+            vec![BexExternalValue::Int(10)],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            false,
+        )
+        .await
+        .expect("returning the closure should succeed");
+    let BexExternalValue::Handle(handle) = returned else {
+        panic!("returned closure should cross the boundary as a handle");
+    };
+
+    let result = engine
+        .call_callable_named(
+            handle,
+            indexmap::IndexMap::from([("value".to_string(), BexExternalValue::Int(5))]),
+            indexmap::IndexMap::new(),
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("declared and implementation parameter names may differ");
+    assert_eq!(result, BexExternalValue::Int(15));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_callable_arguments_preserve_closed_union_selected_arm_on_wire() {
+    let source = r#"
+        function round_trip(
+            f: (int | string) -> int | string,
+            value: int | string,
+        ) -> int | string {
+            f(value)
+        }
+    "#;
+    let union_ty = WireTy::Union(Box::new([WireTy::Int, WireTy::String]));
+    let arc = register_host_callable(|items| {
+        let Some(baml_outbound_value::Value::UnionVariantValue(union)) =
+            items.first().and_then(|value| value.value.as_ref())
+        else {
+            panic!("expected selected union envelope, got {:?}", items.first())
+        };
+        assert_eq!(union.value_option_name, "int");
+        assert_eq!(union.selected_option_index, Some(0));
+        assert!(matches!(
+            union
+                .value
+                .as_deref()
+                .and_then(|value| value.value.as_ref()),
+            Some(baml_outbound_value::Value::IntValue(7))
+        ));
+        FakeReturn::Ok(BexExternalValue::String("seven".into()))
+    });
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+    let result = engine
+        .call_function(
+            "round_trip",
+            vec![
+                callable(
+                    &arc,
+                    std::slice::from_ref(&union_ty),
+                    union_ty.clone(),
+                    WireTy::unknown(),
+                ),
+                BexExternalValue::Int(7),
+            ],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("closed-union callback should succeed");
+    let BexExternalValue::Union { value, metadata } = result else {
+        panic!("expected selected union result")
+    };
+    assert_eq!(metadata.union_type, union_ty);
+    assert_eq!(metadata.selected_option, WireTy::string());
+    assert!(matches!(*value, BexExternalValue::String(ref text) if text.as_str() == "seven"));
+    drop(arc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_callable_argument_selects_implemented_interface_arm_on_wire() {
+    let source = r#"
+        interface Failure {}
+        class ProviderFailure {
+            message string
+        }
+        implement Failure for ProviderFailure {}
+
+        function invoke(f: (Failure | string) -> string) -> string {
+            f(ProviderFailure { message: "boom" })
+        }
+    "#;
+    let arc = register_host_callable(|items| {
+        let Some(baml_outbound_value::Value::UnionVariantValue(union)) =
+            items.first().and_then(|value| value.value.as_ref())
+        else {
+            panic!("expected selected interface-union envelope, got {items:?}")
+        };
+        assert_eq!(union.selected_option_index, Some(0));
+        assert!(matches!(
+            union
+                .value
+                .as_deref()
+                .and_then(|value| value.value.as_ref()),
+            Some(baml_outbound_value::Value::ClassValue(class))
+                if class.name == "user.ProviderFailure"
+        ));
+        FakeReturn::Ok(BexExternalValue::String("handled".into()))
+    });
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let result = engine
+        .call_function(
+            "invoke",
+            vec![callable(
+                &arc,
+                &[WireTy::Union(Box::new([
+                    interface("Failure"),
+                    WireTy::String,
+                ]))],
+                WireTy::String,
+                WireTy::Unknown,
+            )],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("interface-union callback should succeed");
+
+    assert!(matches!(
+        result,
+        BexExternalValue::String(ref value) if value.as_str() == "handled"
+    ));
+    drop(arc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_callable_union_envelope_preserves_empty_container_arm_identity() {
+    let source = r#"
+        function round_trip(
+            f: (int[] | string[]) -> int[] | string[],
+            value: int[] | string[],
+        ) -> int[] | string[] {
+            f(value)
+        }
+    "#;
+    let int_list = WireTy::List(Box::new(WireTy::int()));
+    let string_list = WireTy::List(Box::new(WireTy::string()));
+    let arc = register_host_callable(|items| {
+        let Some(baml_outbound_value::Value::UnionVariantValue(union)) =
+            items.first().and_then(|value| value.value.as_ref())
+        else {
+            panic!(
+                "expected selected list-union envelope, got {:?}",
+                items.first()
+            )
+        };
+        assert_eq!(union.value_option_name, "int[]");
+        let Some(baml_outbound_value::Value::ListValue(list)) = union
+            .value
+            .as_deref()
+            .and_then(|value| value.value.as_ref())
+        else {
+            panic!("expected list payload")
+        };
+        assert!(list.items.is_empty());
+        FakeReturn::Ok(BexExternalValue::Array {
+            element_type: WireTy::string(),
+            items: vec![],
+        })
+    });
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+    let result = engine
+        .call_function(
+            "round_trip",
+            vec![
+                callable(
+                    &arc,
+                    &[WireTy::Union(Box::new([
+                        int_list.clone(),
+                        string_list.clone(),
+                    ]))],
+                    WireTy::Union(Box::new([int_list.clone(), string_list.clone()])),
+                    WireTy::Unknown,
+                ),
+                BexExternalValue::Array {
+                    element_type: WireTy::int(),
+                    items: vec![],
+                },
+            ],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("empty selected container callback should succeed");
+    let BexExternalValue::Union { value, metadata } = result else {
+        panic!("expected selected union result")
+    };
+    assert_eq!(metadata.selected_option, string_list);
+    assert!(matches!(*value, BexExternalValue::Array { ref items, .. } if items.is_empty()));
+    drop(arc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_callable_optional_union_is_omitted_or_sent_with_selected_arm() {
+    let source = r#"
+        function invoke(f: (value?: int | string) -> int) -> int[] {
+            [f(), f(value = "supplied")]
+        }
+    "#;
+    let call_count = Arc::new(AtomicU64::new(0));
+    let arc = register_host_callable({
+        let call_count = Arc::clone(&call_count);
+        move |items| {
+            let call = call_count.fetch_add(1, Ordering::SeqCst);
+            match call {
+                0 => assert!(items.is_empty(), "omitted optional must not be sent"),
+                1 => {
+                    let Some(baml_outbound_value::Value::UnionVariantValue(union)) =
+                        items.first().and_then(|value| value.value.as_ref())
+                    else {
+                        panic!("expected supplied optional union envelope")
+                    };
+                    assert_eq!(union.value_option_name, "string");
+                    assert!(matches!(
+                        union
+                            .value
+                            .as_deref()
+                            .and_then(|value| value.value.as_ref()),
+                        Some(baml_outbound_value::Value::StringValue(value))
+                            if value == "supplied"
+                    ));
+                }
+                _ => panic!("callback invoked more than twice"),
+            }
+            FakeReturn::Ok(BexExternalValue::Int(
+                i64::try_from(call).expect("test callback count fits in i64"),
+            ))
+        }
+    });
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+    let result = engine
+        .call_function(
+            "invoke",
+            vec![BexExternalValue::HostCallable {
+                handle: Arc::clone(&arc),
+                params: Box::new([WireFunctionParamTy::optional(
+                    Some(Name::new("value")),
+                    WireTy::Union(Box::new([WireTy::Int, WireTy::String])),
+                )]),
+                ret: Box::new(WireTy::int()),
+                throws: Box::new(WireTy::unknown()),
+            }],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("optional union callback should succeed");
+    assert!(matches!(
+        result,
+        BexExternalValue::Array { ref items, .. }
+            if matches!(items.as_slice(), [BexExternalValue::Int(0), BexExternalValue::Int(1)])
+    ));
     drop(arc);
 }
 
@@ -413,7 +902,7 @@ async fn host_callable_invoked_from_native_map_continuation() {
     );
 
     let xs = BexExternalValue::Array {
-        element_type: baml_type::RuntimeTy::int(),
+        element_type: baml_type::WireTy::int(),
         items: vec![
             BexExternalValue::Int(1),
             BexExternalValue::Int(2),
@@ -423,7 +912,10 @@ async fn host_callable_invoked_from_native_map_continuation() {
     let result = engine
         .call_function(
             "map_double",
-            vec![BexExternalValue::HostValue(Arc::clone(&arc)), xs],
+            vec![
+                callable(&arc, &[WireTy::int()], WireTy::int(), WireTy::unknown()),
+                xs,
+            ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
             true,
         )
@@ -470,7 +962,7 @@ async fn host_callable_invoked_from_native_map_continuation() {
 //     values are exactly the user args, in order: `[Int(7), Int(8)]`. If
 //     `args[1]` carried the ret_ty `Object::Type` instead, the glue's
 //     `BexExternalValue::Array` extraction would fail.
-//   * `args[2]` (ret_ty) — proven to carry the declared return `RuntimeTy` (`int`):
+//   * `args[2]` (ret_ty) — proven to carry the declared return `WireTy` (`int`):
 //     the host returns the sum (an `Int`), which only passes return-type
 //     validation if `type_arg_0` decoded to `int`. If `args[2]` carried the
 //     args pack instead, `as_baml_type_owned` would fail and the call would
@@ -523,7 +1015,12 @@ async fn host_callable_sysop_operand_layout_is_pinned() {
         .call_function(
             "add_two",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(
+                    &arc,
+                    &[WireTy::int(), WireTy::int()],
+                    WireTy::int(),
+                    WireTy::unknown(),
+                ),
                 BexExternalValue::Int(7),
                 BexExternalValue::Int(8),
             ],
@@ -542,6 +1039,217 @@ async fn host_callable_sysop_operand_layout_is_pinned() {
         other => panic!("expected Int(15), got {other:?}"),
     }
     drop(arc);
+}
+
+/// A host callable's return value inhabits its declared type as it is: an
+/// integer where a `float` is declared is no float, at the root or in a class
+/// field, and the engine converts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_callable_int_returned_for_float_is_a_contract_violation() {
+    let source = r#"
+        class Size {
+            width float
+        }
+        function measure(f: () -> float, g: () -> Size) -> float {
+            return f() + g().width;
+        }
+    "#;
+
+    let float = register_host_callable(|_items| FakeReturn::Ok(BexExternalValue::Float(1.0)));
+    let size = register_host_callable(|_items| {
+        FakeReturn::Ok(BexExternalValue::Instance {
+            class_name: "Size".to_string(),
+            type_args: vec![],
+            fields: IndexMap::from([("width".to_string(), BexExternalValue::Int(612))]),
+        })
+    });
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let result = engine
+        .call_function(
+            "measure",
+            vec![
+                callable(&float, &[], WireTy::Float, WireTy::Unknown),
+                callable(&size, &[], WireTy::static_class("Size"), WireTy::unknown()),
+            ],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+
+    match result {
+        Err(EngineError::UnhandledThrow { value, .. }) => match value.as_ref() {
+            BexExternalValue::Instance {
+                class_name, fields, ..
+            } => {
+                assert_eq!(class_name, "baml.panics.HostContractViolation");
+                match fields.get("message") {
+                    Some(BexExternalValue::String(m)) => assert!(
+                        m.contains("float") && m.contains("int"),
+                        "message should describe the float/int mismatch, got {m:?}"
+                    ),
+                    other => panic!("expected a message field, got {other:?}"),
+                }
+            }
+            other => panic!("expected Instance, got {other:?}"),
+        },
+        other => panic!("expected UnhandledThrow(HostContractViolation), got {other:?}"),
+    }
+    drop((float, size));
+}
+
+// ============================================================================
+// Nested panic: a host that rethrows a BAML panic through its callback keeps
+// the panic. A `baml.panics.Exit` thrown by a callable whose slot declares
+// `throws never` is still the Exit, not a contract violation, and escaping
+// every handler it still terminates the program with its code.
+// ============================================================================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_thrown_panic_stays_a_panic_whatever_the_callable_declares() {
+    let source = r#"
+        function run(f: () -> int throws never) -> int {
+            return f();
+        }
+    "#;
+
+    let exits = register_host_callable(|_items| {
+        FakeReturn::Throw(BexExternalValue::Instance {
+            class_name: "baml.panics.Exit".to_string(),
+            type_args: vec![],
+            fields: IndexMap::from([("code".to_string(), BexExternalValue::Int(3))]),
+        })
+    });
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let result = engine
+        .call_function(
+            "run",
+            vec![callable(&exits, &[], WireTy::int(), WireTy::Never)],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+
+    assert!(
+        matches!(result, Err(EngineError::Exit { code: 3 })),
+        "a host-thrown Exit panic surfaces as the Exit, got {result:?}"
+    );
+    drop(exits);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_thrown_user_panic_bypasses_throws_never_while_user_error_triggers_contract_violation()
+{
+    let source = r#"
+        class MyPanic {
+            code: int,
+            implements baml.panics.Panic {}
+        }
+
+        class MyError {
+            code: int,
+        }
+
+        function run(f: () -> int throws never) -> int throws never {
+            return f();
+        }
+    "#;
+
+    let throws_user_panic = register_host_callable(|_items| {
+        FakeReturn::Throw(BexExternalValue::Instance {
+            class_name: "MyPanic".to_string(),
+            type_args: vec![],
+            fields: IndexMap::from([("code".to_string(), BexExternalValue::Int(99))]),
+        })
+    });
+    let throws_user_error = register_host_callable(|_items| {
+        FakeReturn::Throw(BexExternalValue::Instance {
+            class_name: "MyError".to_string(),
+            type_args: vec![],
+            fields: IndexMap::from([("code".to_string(), BexExternalValue::Int(400))]),
+        })
+    });
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    // User-defined panic bypasses `throws never` and surfaces cleanly as MyPanic (is_panic = true).
+    let panic_res = engine
+        .call_function(
+            "run",
+            vec![callable(
+                &throws_user_panic,
+                &[],
+                WireTy::int(),
+                WireTy::Never,
+            )],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+    match panic_res {
+        Err(EngineError::UnhandledThrow {
+            value, is_panic, ..
+        }) => {
+            assert!(
+                is_panic,
+                "user panic thrown from host callback must be a panic"
+            );
+            match value.as_ref() {
+                BexExternalValue::Instance {
+                    class_name, fields, ..
+                } => {
+                    assert_eq!(class_name, "user.MyPanic");
+                    assert_eq!(fields.get("code"), Some(&BexExternalValue::Int(99)));
+                }
+                other => panic!("expected MyPanic instance, got {other:?}"),
+            }
+        }
+        other => panic!("expected UnhandledThrow(MyPanic), got {other:?}"),
+    }
+
+    // Non-panic MyError violates `throws never` and becomes HostContractViolation.
+    let err_res = engine
+        .call_function(
+            "run",
+            vec![callable(
+                &throws_user_error,
+                &[],
+                WireTy::int(),
+                WireTy::Never,
+            )],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+    match err_res {
+        Err(EngineError::UnhandledThrow {
+            value, is_panic, ..
+        }) => {
+            assert!(is_panic, "HostContractViolation must be a panic");
+            match value.as_ref() {
+                BexExternalValue::Instance { class_name, .. } => {
+                    assert_eq!(class_name, "baml.panics.HostContractViolation");
+                }
+                other => panic!("expected HostContractViolation, got {other:?}"),
+            }
+        }
+        other => panic!("expected UnhandledThrow(HostContractViolation), got {other:?}"),
+    }
+
+    drop((throws_user_panic, throws_user_error));
 }
 
 // ============================================================================
@@ -574,7 +1282,7 @@ async fn host_callable_wrong_return_type_panics_as_host_contract_violation() {
         .call_function(
             "add_one",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(&arc, &[WireTy::int()], WireTy::int(), WireTy::unknown()),
                 BexExternalValue::Int(41),
             ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -651,7 +1359,12 @@ async fn host_callable_wrong_return_with_declared_throws_keeps_return_diagnostic
         .call_function(
             "add_one",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(
+                    &arc,
+                    &[WireTy::int()],
+                    WireTy::int(),
+                    WireTy::static_class("ParseError"),
+                ),
                 BexExternalValue::Int(41),
             ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -719,6 +1432,16 @@ fn assert_host_callable_throw(result: &Result<BexExternalValue, EngineError>) {
                     ),
                     "expected a non-empty message field, got {:?}",
                     fields.get("message")
+                );
+                // The host's own exception rides along by key, never as a
+                // handle-table entry.
+                assert!(
+                    matches!(
+                        fields.get("_handle"),
+                        Some(BexExternalValue::HostValue(host)) if host.kind == HostValueKind::Opaque
+                    ),
+                    "expected the opaque host value, got {:?}",
+                    fields.get("_handle")
                 );
             }
             other => panic!("expected Instance, got {other:?}"),
@@ -802,7 +1525,12 @@ async fn host_callable_wrong_class_field_type_panics_as_host_contract_violation(
     let result = engine
         .call_function(
             "make_point",
-            vec![BexExternalValue::HostValue(Arc::clone(&arc))],
+            vec![callable(
+                &arc,
+                &[],
+                WireTy::static_class("Point"),
+                WireTy::unknown(),
+            )],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
             true,
         )
@@ -839,7 +1567,7 @@ async fn host_callable_wrong_generic_class_field_type_panics_as_host_contract_vi
         );
         FakeReturn::Ok(BexExternalValue::Instance {
             class_name: "Box".to_string(),
-            type_args: vec![],
+            type_args: vec![WireTy::int()],
             fields,
         })
     });
@@ -853,7 +1581,15 @@ async fn host_callable_wrong_generic_class_field_type_panics_as_host_contract_vi
     let result = engine
         .call_function(
             "make_box",
-            vec![BexExternalValue::HostValue(Arc::clone(&arc))],
+            vec![callable(
+                &arc,
+                &[],
+                WireTy::Class(
+                    WireHead::Static(TypeName::from_dotted_path("Box")),
+                    Box::new([WireTy::int()]),
+                ),
+                WireTy::unknown(),
+            )],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
             true,
         )
@@ -865,15 +1601,15 @@ async fn host_callable_wrong_generic_class_field_type_panics_as_host_contract_vi
 
 // ============================================================================
 // Bridge-wire-protocol bug: the host bridge synthesises
-//         `VmInternalError::BridgeFailure` (e.g. an empty
-//         `complete_host_call(is_error=1)` payload, or an `is_error` outside
-//         `{0, 1}`). This is *infrastructure*, not a user contract violation:
+//         `VmInternalError::BridgeFailure` (e.g. a completion payload the
+//         engine cannot decode, or one that carries no outcome). This is
+//         *infrastructure*, not a user contract violation:
 //         it must surface as a fatal `EngineError::VmInternalError` /
 //         `TracedVmInternalError`, NOT as an `UnhandledThrow` of
 //         `baml.panics.HostContractViolation` (which would falsely accuse
 //         the user's callable of returning the wrong shape).
 //
-//         The host SDKs (bridge_python / bridge_nodejs) then render this
+//         The host SDKs (bridge_python / bridge_typescript) then render this
 //         internal error as `baml.panics.SdkPanic` on their side, but that
 //         translation is the bridge SDK's responsibility; the engine's
 //         contract is only to surface it as an internal error.
@@ -901,7 +1637,7 @@ async fn host_callable_bridge_failure_surfaces_as_internal_error() {
         .call_function(
             "call_cb",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(&arc, &[WireTy::int()], WireTy::int(), WireTy::unknown()),
                 BexExternalValue::Int(1),
             ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -977,7 +1713,12 @@ async fn host_callable_off_contract_throw_panics_as_host_contract_violation() {
         .call_function(
             "call_typed",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(
+                    &arc,
+                    &[WireTy::int()],
+                    WireTy::int(),
+                    WireTy::static_class("ParseError"),
+                ),
                 BexExternalValue::Int(1),
             ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -990,9 +1731,183 @@ async fn host_callable_off_contract_throw_panics_as_host_contract_violation() {
 }
 
 // ============================================================================
+// On-contract throw via interface membership: a callback declares
+//         `throws HasMessage` (an interface) and the host throws a
+//         `baml.errors.HostCallable`, which *implements* `HasMessage` (via a
+//         standalone `implement HasMessage for baml.errors.HostCallable` block).
+//         The throws-contract check must see the membership and treat the throw
+//         as on-contract — surfacing it as a catchable `HostCallable`, NOT a
+//         `HostContractViolation` panic.
+//
+//         Pins the fix that routes the contract check through the canonical,
+//         program-aware type algebra (`baml_type::normalize::is_subtype` over the
+//         VM as its `TypeContext`), which resolves interface membership. The prior
+//         context-free `WireTy::is_subtype_of` fork saw no membership —
+//         `Class <: Interface` was simply `false` — and would have wrongly
+//         rejected this throw as a contract violation.
+// ============================================================================
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_callable_throw_implementing_interface_contract_is_on_contract() {
+    // A method interface (not a field interface — those may only be implemented
+    // in-body, E0126) so `HostCallable` can implement it out-of-body.
+    let source = r#"
+        interface Failure {
+            function kind(self) -> string throws never
+        }
+        implement Failure for baml.errors.HostCallable {
+            function kind(self) -> string throws never { "host" }
+        }
+        function call_typed(f: (int) -> int throws Failure, x: int) -> int {
+            return f(x);
+        }
+    "#;
+
+    // The fake dispatch materializes every throw as a `baml.errors.HostCallable`
+    // instance (per `complete_with_test_error`). `HostCallable` implements the
+    // declared `throws Failure` interface, so the throw is on-contract and must
+    // propagate as a catchable value rather than a contract-violation panic.
+    let arc = register_host_callable(|_items| FakeReturn::Err {
+        class_name: "RuntimeError".to_string(),
+        message: "boom".to_string(),
+    });
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let result = engine
+        .call_function(
+            "call_typed",
+            vec![
+                callable(&arc, &[WireTy::int()], WireTy::int(), interface("Failure")),
+                BexExternalValue::Int(1),
+            ],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+
+    assert_host_callable_throw(&result);
+    drop(arc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unhandled_throw_selects_implemented_interface_arm_in_throws_union() {
+    let source = r#"
+        interface Failure {
+            function kind(self) -> string throws never
+        }
+        implement Failure for baml.errors.HostCallable {
+            function kind(self) -> string throws never { "host" }
+        }
+        function call_typed(
+            f: (int) -> int throws Failure,
+            x: int,
+        ) -> int throws Failure | baml.errors.UnknownError {
+            return f(x);
+        }
+    "#;
+
+    let arc = register_host_callable(|_items| FakeReturn::Err {
+        class_name: "RuntimeError".to_string(),
+        message: "boom".to_string(),
+    });
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let result = engine
+        .call_function(
+            "call_typed",
+            vec![
+                callable(&arc, &[WireTy::int()], WireTy::int(), interface("Failure")),
+                BexExternalValue::Int(1),
+            ],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+
+    match result {
+        Err(EngineError::UnhandledThrow { value, .. }) => match value.as_ref() {
+            BexExternalValue::Union { value, metadata } => {
+                assert!(
+                    matches!(
+                        &metadata.selected_option,
+                        WireTy::Interface(WireHead::Static(name), _, _) if name.to_string() == "user.Failure"
+                    ),
+                    "expected the Failure interface arm, got {:?}",
+                    metadata.selected_option,
+                );
+                assert!(
+                    matches!(
+                        value.as_ref(),
+                        BexExternalValue::Instance { class_name, .. }
+                            if class_name == "baml.errors.HostCallable"
+                    ),
+                    "expected the concrete HostCallable throw, got {value:?}",
+                );
+            }
+            other => panic!("expected union-wrapped HostCallable throw, got {other:?}"),
+        },
+        other => panic!("expected UnhandledThrow, got {other:?}"),
+    }
+    drop(arc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn root_return_selects_implemented_interface_arm_in_union() {
+    let source = r#"
+        interface Failure {}
+        class ProviderFailure {
+            message string
+        }
+        implement Failure for ProviderFailure {}
+
+        function provider_failure() -> Failure | string {
+            ProviderFailure { message: "boom" }
+        }
+    "#;
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let result = engine
+        .call_function(
+            "provider_failure",
+            vec![],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("interface-union return should succeed");
+
+    let BexExternalValue::Union { value, metadata } = result else {
+        panic!("expected selected interface-union return")
+    };
+    assert!(matches!(
+        &metadata.selected_option,
+        WireTy::Interface(WireHead::Static(name), _, _) if name.to_string() == "user.Failure"
+    ));
+    assert!(matches!(
+        value.as_ref(),
+        BexExternalValue::Instance { class_name, .. }
+            if class_name == "user.ProviderFailure"
+    ));
+}
+
+// ============================================================================
 // Undeclared callback ⇒ `throws unknown` contract accepts a native throw as
-//         opaque. The FFI entry boundary normalizes the synthesized effect
-//         param (post-MIR `RuntimeTy::Void`) to `RuntimeTy::BuiltinUnknown` so the contract
+//         opaque. The synthesized effect param has no frame slot, so it
+//         reaches the FFI entry boundary as `WireTy::Unknown` and the contract
 //         check at `materialize_host_throw` treats any thrown value as
 //         on-contract — including the opaque `baml.errors.HostCallable`
 //         Instance the bridge synthesizes for a native host exception. The
@@ -1003,8 +1918,8 @@ async fn host_callable_off_contract_throw_panics_as_host_contract_violation() {
 //         This pins the "throws unknown" fallback: a host-provided callable
 //         whose error contract is undeclared must NOT be admitted by a
 //         concrete-throws check (that's the off-contract case above) and
-//         must NOT be rejected by an over-strict `RuntimeTy::Void` validator (the
-//         pre-D1 erasure path). Both failure modes are guarded against.
+//         must NOT be rejected by an over-strict validator. Both failure modes
+//         are guarded against.
 // ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1017,9 +1932,9 @@ async fn host_callable_undeclared_callback_accepts_native_throw_as_opaque() {
 
     // Behaviour: throw a generic native exception. With no declared throws
     // on `f`, the synthesized effect param normalizes to `unknown` at the
-    // FFI boundary — `validate_host_return` accepts any value against
-    // `BuiltinUnknown`, so the throw propagates as the catchable
-    // `HostCallable` instance the fake dispatch builds.
+    // FFI boundary, and `unknown` admits every value, so the throw
+    // propagates as the catchable `HostCallable` instance the fake dispatch
+    // builds.
     let arc = register_host_callable(|_items| FakeReturn::Err {
         class_name: "ValueError".to_string(),
         message: "native exception from host".to_string(),
@@ -1035,7 +1950,7 @@ async fn host_callable_undeclared_callback_accepts_native_throw_as_opaque() {
         .call_function(
             "call_untyped",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(&arc, &[WireTy::int()], WireTy::int(), WireTy::unknown()),
                 BexExternalValue::Int(1),
             ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -1095,7 +2010,15 @@ async fn host_callable_throw_caught_in_baml() {
         .call_function(
             "call_and_catch",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(
+                    &arc,
+                    &[WireTy::int()],
+                    WireTy::string(),
+                    WireTy::Class(
+                        WireHead::Static(TypeName::from_dotted_path("baml.errors.HostCallable")),
+                        Box::new([]),
+                    ),
+                ),
                 BexExternalValue::Int(1),
             ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -1112,6 +2035,91 @@ async fn host_callable_throw_caught_in_baml() {
             );
         }
         other => panic!("expected the catch's recovery string, got {other:?}"),
+    }
+    drop(arc);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_callable_throw_normalized_as_unknown_error_preserves_context() {
+    let source = r#"
+        function invoke_host(
+            f: (int) -> string throws baml.errors.HostCallable,
+            x: int,
+        ) -> string {
+            f(x)
+        }
+
+        function normalize_host_throw(
+            f: (int) -> string throws baml.errors.HostCallable,
+            x: int,
+        ) -> string throws baml.errors.UnknownError {
+            invoke_host(f, x) catch_all (error) {
+                _ => throw baml.errors.UnknownError.with_message<never>(
+                    error,
+                    "host callback failed",
+                ),
+            }
+        }
+    "#;
+
+    let arc = register_host_callable(|_items| FakeReturn::Err {
+        class_name: "RuntimeError".to_string(),
+        message: "boom".to_string(),
+    });
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let result = engine
+        .call_function(
+            "normalize_host_throw",
+            vec![
+                callable(
+                    &arc,
+                    &[WireTy::int()],
+                    WireTy::string(),
+                    WireTy::Class(
+                        WireHead::Static(TypeName::from_dotted_path("baml.errors.HostCallable")),
+                        Box::new([]),
+                    ),
+                ),
+                BexExternalValue::Int(1),
+            ],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+
+    match result {
+        Err(EngineError::UnhandledThrow { value, trace, .. }) => {
+            let BexExternalValue::Instance {
+                class_name, fields, ..
+            } = value.as_ref()
+            else {
+                panic!("expected UnknownError instance, got {value:?}");
+            };
+            assert_eq!(class_name, "baml.errors.UnknownError");
+            assert!(matches!(
+                fields.get("data"),
+                Some(BexExternalValue::Instance { class_name, .. })
+                    if class_name == "baml.errors.HostCallable"
+            ));
+            assert!(matches!(
+                fields.get("message"),
+                Some(BexExternalValue::Array { items, .. })
+                    if matches!(items.as_slice(), [BexExternalValue::String(message)] if &**message == "host callback failed")
+            ));
+            assert!(
+                trace
+                    .iter()
+                    .any(|frame| frame.function_name.ends_with("invoke_host")),
+                "expected the original host-call frame in {trace:?}"
+            );
+        }
+        other => panic!("expected UnhandledThrow(UnknownError), got {other:?}"),
     }
     drop(arc);
 }
@@ -1138,7 +2146,7 @@ async fn host_callable_cancel_evicts_in_flight_entry() {
 
     // Behaviour: never complete — model a hung host.
     let arc = register_host_callable(|_items| FakeReturn::NeverComplete);
-    pending_call_ids().lock().unwrap().insert(arc.key, tx);
+    pending_call_ids().lock().unwrap().insert(arc.key.get(), tx);
 
     let snapshot = compile_for_engine(source);
     let engine = Arc::new(
@@ -1158,7 +2166,7 @@ async fn host_callable_cancel_evicts_in_flight_entry() {
             .call_function(
                 "add_one",
                 vec![
-                    BexExternalValue::HostValue(arc_for_call),
+                    callable(&arc_for_call, &[WireTy::Int], WireTy::Int, WireTy::Unknown),
                     BexExternalValue::Int(41),
                 ],
                 ctx,
@@ -1192,7 +2200,7 @@ async fn host_callable_cancel_evicts_in_flight_entry() {
     );
 
     // Tidy up the global channel slot so it does not dangle into other tests.
-    pending_call_ids().lock().unwrap().remove(&arc.key);
+    pending_call_ids().lock().unwrap().remove(&arc.key.get());
     drop(arc);
 }
 
@@ -1233,7 +2241,12 @@ async fn host_callable_wrong_enum_identity_panics_as_host_contract_violation() {
     let result = engine
         .call_function(
             "pick_color",
-            vec![BexExternalValue::HostValue(Arc::clone(&arc))],
+            vec![callable(
+                &arc,
+                &[],
+                WireTy::Enum(WireHead::Static(TypeName::from_dotted_path("Color"))),
+                WireTy::unknown(),
+            )],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
             true,
         )
@@ -1245,27 +2258,23 @@ async fn host_callable_wrong_enum_identity_panics_as_host_contract_violation() {
 
 // ============================================================================
 // Function-typed return: the callback's declared return type is itself a
-//         callable (`() -> int`) and the host returns a `HostValue`. The engine
-//         can't materialize a *returned* callable (the result-push has no
-//         declared type to bind an `Object::HostClosure`), so the validator
-//         rejects it as a `baml.panics.HostContractViolation` rather than
-//         letting it die downstream as a raw `CannotConvert`.
+// callable (`() -> int`) and the host returns a second `HostValue`. The engine
+// binds that result to a `HostClosure`, which can be invoked immediately.
 // ============================================================================
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn host_callable_returning_a_callable_is_rejected() {
+async fn host_callable_returning_a_callable_can_be_invoked() {
     let source = r#"
-        function call_returns_callable(f: (int) -> (() -> int), x: int) -> int {
-            f(x);
-            return 0;
+        function call_returns_callable(f: (int) -> (() -> int throws never), x: int) -> int {
+            return f(x)();
         }
     "#;
 
     // The callback returns *another* host callable (a function-typed value).
-    let returned = HostValueArc::new(next_host_key(), HostValueKind::Callable);
+    let returned = register_host_callable(|_items| FakeReturn::Ok(BexExternalValue::Int(99)));
     let returned_for_cb = Arc::clone(&returned);
     let arc = register_host_callable(move |_items| {
-        FakeReturn::Ok(BexExternalValue::HostValue(Arc::clone(&returned_for_cb)))
+        FakeReturn::Ok(callable(&returned_for_cb, &[], WireTy::Int, WireTy::Never))
     });
 
     let snapshot = compile_for_engine(source);
@@ -1278,7 +2287,16 @@ async fn host_callable_returning_a_callable_is_rejected() {
         .call_function(
             "call_returns_callable",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(
+                    &arc,
+                    &[WireTy::int()],
+                    WireTy::Function {
+                        params: Box::new([]),
+                        ret: Box::new(WireTy::int()),
+                        throws: Box::new(WireTy::Never),
+                    },
+                    WireTy::unknown(),
+                ),
                 BexExternalValue::Int(1),
             ],
             FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -1286,31 +2304,10 @@ async fn host_callable_returning_a_callable_is_rejected() {
         )
         .await;
 
-    // Returning a callable where a non-function type is declared is a
-    // wrong-return-type contract violation — surfaces as
-    // `baml.panics.HostContractViolation` rather than a raw `CannotConvert`.
-    match result {
-        Err(EngineError::UnhandledThrow { value, .. }) => match value.as_ref() {
-            BexExternalValue::Instance {
-                class_name, fields, ..
-            } => {
-                assert_eq!(class_name, "baml.panics.HostContractViolation");
-                match fields.get("message") {
-                    Some(BexExternalValue::String(m)) => assert!(
-                        // The diagnostic comes from `validate_host_return`'s
-                        // type-mismatch message and surfaces the actual
-                        // value-tree name ("function") rather than literally
-                        // "callable", so check for any non-empty message.
-                        !m.is_empty(),
-                        "expected a non-empty message field, got {m:?}"
-                    ),
-                    other => panic!("expected a message field, got {other:?}"),
-                }
-            }
-            other => panic!("expected Instance, got {other:?}"),
-        },
-        other => panic!("expected UnhandledThrow(HostCallable), got {other:?}"),
-    }
+    assert!(
+        matches!(result, Ok(BexExternalValue::Int(99))),
+        "returned host callable should remain callable, got {result:?}"
+    );
     drop(arc);
     drop(returned);
 }
@@ -1318,7 +2315,7 @@ async fn host_callable_returning_a_callable_is_rejected() {
 // ============================================================================
 // A moving GC during the host-call await must not invalidate return-type
 //         validation. The engine captures the declared return type as an owned
-//         `RuntimeTy` before the await; if it instead re-read the raw `args[2]` heap
+//         `WireTy` before the await; if it instead re-read the raw `args[2]` heap
 //         pointer afterward, a GC during the await could relocate/collect that
 //         `Object::Type` (the engine-local `args` Vec is not a GC root and is
 //         never forwarded), so schema validation would read a dangling pointer
@@ -1340,7 +2337,7 @@ async fn host_call_ret_ty_survives_gc_during_await() {
 
     // Park the host call (don't complete) so we can run a GC during the await.
     let arc = register_host_callable(|_items| FakeReturn::NeverComplete);
-    pending_call_ids().lock().unwrap().insert(arc.key, tx);
+    pending_call_ids().lock().unwrap().insert(arc.key.get(), tx);
 
     let snapshot = compile_for_engine(source);
     let engine = Arc::new(
@@ -1355,7 +2352,7 @@ async fn host_call_ret_ty_survives_gc_during_await() {
             .call_function(
                 "add_one",
                 vec![
-                    BexExternalValue::HostValue(arc_for_call),
+                    callable(&arc_for_call, &[WireTy::Int], WireTy::Int, WireTy::Unknown),
                     BexExternalValue::Int(41),
                 ],
                 FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -1374,9 +2371,7 @@ async fn host_call_ret_ty_survives_gc_during_await() {
 
     // Force a moving GC while the engine is parked — relocates the `ret_ty`
     // `Object::Type` that `args[2]` points at.
-    engine
-        .collect_garbage(bex_heap::CollectionLevel::Major)
-        .await;
+    engine.collect_garbage().await;
 
     // Complete the parked call with a TYPE-VIOLATING value (a string where `int`
     // is declared). With the fix, the pre-captured `ret_ty` drives schema
@@ -1389,11 +2384,11 @@ async fn host_call_ret_ty_survives_gc_during_await() {
 
     let result = call.await.expect("join call task");
     // Wrong-return-type after a GC-relocated retty must still be caught by
-    // the pre-captured owned `RuntimeTy`; the visible effect is the same as any
+    // the pre-captured owned `WireTy`; the visible effect is the same as any
     // other wrong-return-type violation — `HostContractViolation` panic.
     assert_host_contract_violation_panic(&result);
 
-    pending_call_ids().lock().unwrap().remove(&arc.key);
+    pending_call_ids().lock().unwrap().remove(&arc.key.get());
     drop(arc);
 }
 
@@ -1429,7 +2424,7 @@ async fn host_callable_throw_in_spawn_settles_child_does_not_hang() {
     let call = engine.call_function(
         "spawn_and_await",
         vec![
-            BexExternalValue::HostValue(Arc::clone(&arc)),
+            callable(&arc, &[WireTy::int()], WireTy::int(), WireTy::unknown()),
             BexExternalValue::Int(1),
         ],
         FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
@@ -1448,8 +2443,8 @@ async fn host_callable_throw_in_spawn_settles_child_does_not_hang() {
 
 // ============================================================================
 // A host callable bound to a generic function-typed parameter is rejected at
-//         call setup. A generic parameter's type variables erase to `RuntimeTy::Void`
-//         at runtime, which the return validator treats as "accept anything" —
+//         call setup. A generic parameter's type variable gives the return
+//         validator nothing to check the host's value against,
 //         so the host could return a value of any type into a position BAML
 //         treats as the instantiated type. Rather than admit that unvalidatable
 //         return, binding the callable fails up front.
@@ -1477,7 +2472,7 @@ async fn host_callable_with_generic_return_is_rejected() {
         .call_function(
             "apply_generic",
             vec![
-                BexExternalValue::HostValue(Arc::clone(&arc)),
+                callable(&arc, &[WireTy::int()], WireTy::int(), WireTy::unknown()),
                 BexExternalValue::Int(1),
             ],
             // No `_types=` bindings: `T` is left unbound. The generic return
@@ -1495,4 +2490,342 @@ async fn host_callable_with_generic_return_is_rejected() {
         "a generic-return host callable must be rejected at bind, got {result:?}"
     );
     drop(arc);
+}
+
+// ============================================================================
+// Regression: a spawned child that AWAITS a future which settles to an
+// `InternalError` must not leak its own future as `Pending` forever.
+// ============================================================================
+
+// Root cause (engine-shutdown wedge, reproduced from the live `baml test`
+// sweep): when a spawned awaiter is PARKED on a future and that future settles
+// to `InternalError`, the engine's `Await`/`AwaitAny` arm resolves the
+// awaiter's `SetOnce` wait with an `Err(EngineError)` and propagates it via
+// `AwaitOutcome::Done(r) => r?`. That bubbles the error out of
+// `run_thread_event_loop` WITHOUT any `settle_child_*` running, so
+// `spawn_thread_inner` used to only *log* it — leaving the awaiter's heap
+// `Future` `Pending`. Its `ready` wake never fires, so ITS awaiter (and,
+// transitively, the root's B-650 end-of-run wait) parks forever: the VM did all
+// its work but the engine never observes quiescence and the process wedges.
+//
+// The live trigger was a VM `TracedVmInternalError` surfaced on live data (its
+// `Display` renders with a Python-style `Traceback (most recent call last):`
+// header — BAML's own internal-error formatter, not an actual Python
+// exception). Here we seed the SAME leak deterministically and offline with a
+// host-bridge fault (`FakeReturn::BridgeFailure`), which the engine surfaces as
+// an uncatchable `EngineError::VmInternalError { BridgeFailure }` — a permanent
+// host surface, so this regression test does not rot when unrelated language
+// features change (unlike a type-soundness-hole seed; see Linear B-797).
+//
+// The 50ms sleep forces the "awaiter parked first" ordering the leak needs.
+// The load-bearing assertion is COMPLETION, not a value: before the fix
+// `call_function` never resolves (the wedge), so the test hangs and the
+// `timeout` fires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn spawned_awaiter_of_internal_error_future_does_not_wedge() {
+    let source = r#"
+        function main(boom: () -> string) -> string {
+            // `f` yields (so its awaiter parks) then hits an uncatchable
+            // host-bridge internal error.
+            let f = spawn {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
+                boom()
+            };
+            // `g` is a SPAWN that awaits `f`: its `r?`-propagated engine error
+            // is what used to leak. Nesting under a spawn is essential — a plain
+            // root `await` surfaces the error fine.
+            let g = spawn { await f };
+            await g
+        }
+    "#;
+
+    // The host callable faults with a fatal BridgeFailure → uncatchable
+    // `EngineError::VmInternalError` in whichever thread invokes it (here, `f`).
+    let arc = register_host_callable(|_items| FakeReturn::BridgeFailure {
+        message: "boom".to_string(),
+    });
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let call = engine.call_function(
+        "main",
+        vec![callable(&arc, &[], WireTy::string(), WireTy::unknown())],
+        FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+        true,
+    );
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
+
+    // Load-bearing: the engine future RESOLVED (no wedge).
+    let result =
+        outcome.expect("engine wedged: call_function never resolved (the spawn-leak regressed)");
+    // With the fix the uncatchable internal error propagates deterministically
+    // up the await chain, so `main` returns an internal error rather than hanging.
+    assert!(
+        matches!(
+            result,
+            Err(
+                EngineError::VmInternalError(sys_types::VmInternalError::BridgeFailure { .. })
+                    | EngineError::TracedVmInternalError {
+                        source: sys_types::VmInternalError::BridgeFailure { .. },
+                        ..
+                    }
+            )
+        ),
+        "expected the `BridgeFailure` internal error to surface after the fix, got {result:?}"
+    );
+    drop(arc);
+}
+
+/// The scenario-15 "concurrent guards" topology: children spawned inside a
+/// closure (capturing a linked `CancelToken`), joined with `baml.future.all`
+/// under a spawned parent — and ONE child hitting an uncatchable engine error
+/// while its siblings are parked. Before the spawn-leak fix this parked at
+/// 0% CPU forever (the guardrail deadlock documented in
+/// `ns_ai_scenarios/15_guardrails`); with it, the error propagates and the
+/// call resolves. Kept alongside the minimal nested-spawn repro because the
+/// closure + `all()` + cancel-token topology exercises the settle path
+/// through `future.all`'s cancel-the-rest arm as well.
+///
+/// NOTE vs #3959's verbatim form: the closure's typed effects are caught
+/// inside the spawn bodies and the futures annotated `never` — the original
+/// `Future<string, null>` claim is now rejected by (intentionally) stricter
+/// effect inference, and the host-callable `callback` effect is not nameable
+/// in user source while futures are invariant in the error parameter. The
+/// bridge fault this test pins is an UNCATCHABLE engine error, which strikes
+/// regardless of the catches. The `.map`-spawned shape itself also exercises
+/// the closure-signature deduction fix (an annotated lambda argument commits
+/// its written signature into the callee's expected function type), without
+/// which the `.map` call's `U` stays unsolved during the walk and the body
+/// miscompiles.
+#[tokio::test]
+async fn spawn_in_map_closure_with_erroring_child_does_not_wedge() {
+    let source = r#"
+        function main(boom: () -> string) -> string {
+            let parent = spawn {
+                let tok = baml.spawn.CancelToken.new();
+                let items = [1, 2, 3];
+                let futures = items.map((n: int) -> baml.future.Future<string, never> {
+                    spawn with tok {
+                        if (n == 2) {
+                            // parks the awaiter first, then faults the bridge
+                            baml.sys.sleep(baml.time.Duration.from_milliseconds(50n)) catch_all (e) {
+                                _ => null
+                            };
+                            boom() catch_all (e) {
+                                _ => "boom-absorbed"
+                            }
+                        } else {
+                            baml.sys.sleep(baml.time.Duration.from_milliseconds(150n)) catch_all (e) {
+                                _ => null
+                            };
+                            "guard-" + n.to_string()
+                        }
+                    }
+                });
+                let all = (await baml.future.all(futures)) catch_all (e) {
+                    _ => ["all-failed"]
+                };
+                tok.cancel();
+                all.join(",")
+            };
+            await parent
+        }
+    "#;
+
+    let arc = register_host_callable(|_items| FakeReturn::BridgeFailure {
+        message: "guard boom".to_string(),
+    });
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let call = engine.call_function(
+        "main",
+        vec![callable(&arc, &[], WireTy::string(), WireTy::unknown())],
+        FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+        true,
+    );
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
+
+    // Load-bearing assertion: the engine RESOLVED (no 0%-CPU park). The exact
+    // shape of the result is secondary — an uncatchable bridge fault may
+    // surface as an engine error or be absorbed by the catch_all depending on
+    // scheduling; the deadlock is what this test pins.
+    let _result = outcome.expect(
+        "engine wedged: spawn-in-map guard topology never resolved (the spawn-leak regressed)",
+    );
+}
+
+/// Shutdown-deadline regression: a fire-and-forget spawn that outlives its
+/// call (the mock-server-leak shape — a test finishes but its background task
+/// never settles) must not park shutdown forever. With a grace of 500ms,
+/// `shutdown_with_deadline` cancels the straggler, force-settles it if it
+/// ignores the token, reports its spawn provenance, and returns. Without the
+/// deadline this waited the full sleep (60s) — the "Waiting for N remaining
+/// BAML futures" forever-loop, in miniature.
+#[tokio::test]
+async fn shutdown_deadline_abandons_leaked_spawn_and_reports_origin() {
+    let source = r#"
+        function main() -> string {
+            let _leak = spawn {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n)) catch_all (e) {
+                    _ => null
+                };
+                "never observed"
+            };
+            "done"
+        }
+    "#;
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let result = engine
+        .call_function(
+            "main",
+            Vec::new(),
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await
+        .expect("main should return");
+    assert_eq!(result, BexExternalValue::String("done".into()));
+
+    let started = std::time::Instant::now();
+    let leaks: Arc<std::sync::Mutex<Vec<bex_engine::LeakedFuture>>> = Arc::default();
+    let leaks_out = Arc::clone(&leaks);
+    let shutdown = engine.shutdown_with_deadline(
+        Some(std::time::Duration::from_millis(500)),
+        |_count| {},
+        move |observed| {
+            leaks_out
+                .lock()
+                .expect("leak sink lock")
+                .extend(observed.iter().cloned());
+        },
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(20), shutdown)
+        .await
+        .expect("shutdown wedged: the deadline did not bound the leaked-spawn wait");
+    // Well under the leaked sleep's 60s: the deadline (0.5s) plus the bounded
+    // cooperative-settle window, not the sleep, decides the wall clock.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "shutdown took {:?}",
+        started.elapsed()
+    );
+
+    let leaks = leaks.lock().expect("leak sink lock");
+    assert_eq!(leaks.len(), 1, "expected exactly one leaked future");
+    assert_eq!(
+        leaks[0].origin.as_ref(),
+        "user.main",
+        "leak should be attributed to the spawning function"
+    );
+}
+
+/// Shutdown-deadline regression: an in-flight call may not finish in time
+/// once cancelled, because cancellation unwinds a call and its cleanup can
+/// take as long as it likes (a `defer` body runs shielded; a call can also
+/// catch its own `Cancelled` and keep going). The deadline bounds the wait for
+/// in-flight calls too: once it passes, the call's token fires, it gets one
+/// settle window, and shutdown stops waiting for it. Before, shutdown waited
+/// for in-flight calls with no bound, whatever the deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_deadline_abandons_a_call_whose_cleanup_outlasts_it() {
+    let source = r#"
+        function slow_cleanup() -> int {
+            defer {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n));
+            }
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n));
+            0
+        }
+    "#;
+
+    let snapshot = compile_for_engine(source);
+    let engine = Arc::new(
+        BexEngine::new(snapshot, Arc::new(sys_native::SysOps::native()), Vec::new())
+            .expect("Failed to create engine"),
+    );
+
+    let call_engine = Arc::clone(&engine);
+    let call = tokio::spawn(async move {
+        call_engine
+            .call_function(
+                "slow_cleanup",
+                Vec::new(),
+                FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+                true,
+            )
+            .await
+    });
+    // Let the call reach its first sleep.
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(!call.is_finished(), "the call should still be running");
+
+    let started = std::time::Instant::now();
+    let shutdown = engine.shutdown_with_deadline(
+        Some(std::time::Duration::from_millis(300)),
+        |_count| {},
+        |_leaks| {},
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(30), shutdown)
+        .await
+        .expect("shutdown wedged: the deadline did not bound the in-flight call");
+    // The deadline (0.3s) plus the bounded settle window decide the wall
+    // clock, not the cleanup's 60s sleep.
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "shutdown took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        !call.is_finished(),
+        "the call's cleanup should still be running"
+    );
+    call.abort();
+}
+
+/// `throws never` is a declared contract, not an absent one: a callback that
+/// promises it cannot throw must not have a native exception laundered into
+/// an accepted `unknown` throw.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_never_host_callback_rejects_native_throw() {
+    let source = r#"
+        function invoke(f: () -> int throws never) -> int throws never {
+            f()
+        }
+    "#;
+    let arc = register_host_callable(|_items| FakeReturn::Err {
+        class_name: "ValueError".to_string(),
+        message: "unexpected native exception".to_string(),
+    });
+    let engine = Arc::new(
+        BexEngine::new(
+            compile_for_engine(source),
+            Arc::new(sys_native::SysOps::native()),
+            Vec::new(),
+        )
+        .expect("Failed to create engine"),
+    );
+    let result = engine
+        .call_function(
+            "invoke",
+            vec![callable(&arc, &[], WireTy::int(), WireTy::Never)],
+            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            true,
+        )
+        .await;
+    assert_host_contract_violation_panic(&result);
 }

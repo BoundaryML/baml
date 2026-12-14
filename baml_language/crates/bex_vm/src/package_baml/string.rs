@@ -3,33 +3,89 @@ use bex_vm_types::types::Value;
 
 use super::{BamlClassString, PackageBamlImpl};
 use crate::{
-    VmPanic,
     array_index::{resolve_index, resolve_slice_bound},
     errors::{VmBamlError, VmRustFnError},
 };
+
+/// Whether `byte` is a whitespace character by `char::is_whitespace`. The
+/// ASCII whitespace that `u8::is_ascii_whitespace` leaves out is the vertical
+/// tab (`\x0B`), which Unicode counts.
+fn is_ascii_whitespace_char(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ')
+}
+
+/// Byte offset where `s.trim_start()` begins. Skips ASCII whitespace a byte
+/// at a time and hands the rest to `str` only at a non-ASCII byte, which may
+/// start Unicode whitespace.
+fn trim_start_offset(s: &str) -> usize {
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    while start < bytes.len() && is_ascii_whitespace_char(bytes[start]) {
+        start += 1;
+    }
+    if start < bytes.len() && !bytes[start].is_ascii() {
+        let rest = &s[start..];
+        start += rest.len() - rest.trim_start().len();
+    }
+    start
+}
+
+/// Byte offset where `s[start..].trim_end()` ends, the mirror of
+/// [`trim_start_offset`].
+fn trim_end_offset(s: &str, start: usize) -> usize {
+    let bytes = s.as_bytes();
+    let mut end = bytes.len();
+    while end > start && is_ascii_whitespace_char(bytes[end - 1]) {
+        end -= 1;
+    }
+    if end > start && !bytes[end - 1].is_ascii() {
+        end = start + s[start..end].trim_end().len();
+    }
+    end
+}
+
+/// `string` without the bytes outside `start..end`: the string itself when
+/// nothing was trimmed, otherwise a zero-copy slice of it.
+fn trimmed(string: &BexStr, start: usize, end: usize) -> BexStr {
+    if start == 0 && end == string.byte_len() {
+        return string.clone();
+    }
+    string.byte_slice(start..end)
+}
+
+/// Push the segments of `string` between the non-overlapping delimiter
+/// matches starting at `matches`, each `delimiter_len` bytes long.
+fn split_at_matches(
+    string: &BexStr,
+    matches: impl Iterator<Item = usize>,
+    delimiter_len: usize,
+    parts: &mut Vec<BexStr>,
+) {
+    let mut start = 0;
+    for end in matches {
+        parts.push(string.byte_slice(start..end));
+        start = end + delimiter_len;
+    }
+    parts.push(string.byte_slice(start..string.byte_len()));
+}
 
 fn char_substrings(string: &BexStr) -> Vec<BexStr> {
     string
         .as_str()
         .char_indices()
-        .map(|(start, ch)| string.substring(start, start + ch.len_utf8()))
+        .map(|(start, ch)| string.byte_slice(start..start + ch.len_utf8()))
         .collect()
 }
 
 impl BamlClassString for PackageBamlImpl {
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(clippy::cast_possible_wrap)]
     fn length(string: &BexStr) -> i64 {
-        string.char_count() as i64
+        string.char_len() as i64
     }
 
-    #[allow(clippy::cast_possible_wrap)]
-    fn char_count(string: &BexStr) -> i64 {
-        string.char_count() as i64
-    }
-
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(clippy::cast_possible_wrap)]
     fn byte_length(string: &BexStr) -> i64 {
-        string.len() as i64
+        string.byte_len() as i64
     }
 
     fn to_lower_case(string: &BexStr) -> BexStr {
@@ -43,31 +99,20 @@ impl BamlClassString for PackageBamlImpl {
     // Zero-copy: returns a Slice into the original string when whitespace is trimmed.
     fn trim(string: &BexStr) -> BexStr {
         let s = string.as_str();
-        let trimmed = s.trim();
-        if trimmed.len() == s.len() {
-            return string.clone();
-        }
-        let start = trimmed.as_ptr() as usize - s.as_ptr() as usize;
-        string.substring(start, start + trimmed.len())
+        let start = trim_start_offset(s);
+        trimmed(string, start, trim_end_offset(s, start))
     }
 
     fn trim_start(string: &BexStr) -> BexStr {
-        let s = string.as_str();
-        let trimmed = s.trim_start();
-        if trimmed.len() == s.len() {
-            return string.clone();
-        }
-        let start = trimmed.as_ptr() as usize - s.as_ptr() as usize;
-        string.substring(start, string.len())
+        trimmed(
+            string,
+            trim_start_offset(string.as_str()),
+            string.byte_len(),
+        )
     }
 
     fn trim_end(string: &BexStr) -> BexStr {
-        let s = string.as_str();
-        let trimmed = s.trim_end();
-        if trimmed.len() == s.len() {
-            return string.clone();
-        }
-        string.substring(0, trimmed.len())
+        trimmed(string, 0, trim_end_offset(string.as_str(), 0))
     }
 
     fn includes(string: &BexStr, search: &BexStr) -> bool {
@@ -84,18 +129,24 @@ impl BamlClassString for PackageBamlImpl {
 
     // Zero-copy: each segment is a zero-copy substring Slice into the original.
     fn split(string: &BexStr, delimiter: &BexStr) -> Vec<BexStr> {
-        let s = string.as_str();
-        let d = delimiter.as_str();
-        if d.is_empty() {
-            return char_substrings(string);
+        let bytes = string.as_bytes();
+        // A valid UTF-8 delimiter only matches at char boundaries, so the
+        // byte searches below split exactly where `str::split` would.
+        match *delimiter.as_bytes() {
+            [] => char_substrings(string),
+            // One byte (ASCII, so `" "`, `","`, `"\n"`): sized up front.
+            [byte] => {
+                let mut parts = Vec::with_capacity(1 + memchr::memchr_iter(byte, bytes).count());
+                split_at_matches(string, memchr::memchr_iter(byte, bytes), 1, &mut parts);
+                parts
+            }
+            ref needle => {
+                let mut parts = Vec::new();
+                let matches = memchr::memmem::find_iter(bytes, needle);
+                split_at_matches(string, matches, needle.len(), &mut parts);
+                parts
+            }
         }
-        let base = s.as_ptr() as usize;
-        s.split(d)
-            .map(|part| {
-                let start = part.as_ptr() as usize - base;
-                string.substring(start, start + part.len())
-            })
-            .collect()
     }
 
     fn chars(string: &BexStr) -> Vec<BexStr> {
@@ -108,21 +159,21 @@ impl BamlClassString for PackageBamlImpl {
         s.lines()
             .map(|line| {
                 let start = line.as_ptr() as usize - base;
-                string.substring(start, start + line.len())
+                string.byte_slice(start..start + line.len())
             })
             .collect()
     }
 
-    fn substring(string: &BexStr, start: i64, end: i64) -> BexStr {
+    fn slice(string: &BexStr, start: i64, end: i64) -> BexStr {
         // Codepoint-indexed, not byte-indexed; a negative index counts from the end.
-        let len = string.char_count();
+        let len = string.char_len();
         let start = resolve_slice_bound(start, len);
         // An `end` resolving before `start` yields an empty string.
         let end = resolve_slice_bound(end, len).max(start);
-        string.substring_by_char(start, end)
+        string.char_slice(start..end)
     }
 
-    fn replace(string: &BexStr, search: &BexStr, replacement: &BexStr) -> BexStr {
+    fn _replace_literal(string: &BexStr, search: &BexStr, replacement: &BexStr) -> BexStr {
         BexStr::from(
             string
                 .as_str()
@@ -130,44 +181,28 @@ impl BamlClassString for PackageBamlImpl {
         )
     }
 
-    #[allow(clippy::cast_possible_wrap)]
+    #[expect(clippy::cast_possible_wrap)]
     fn index_of(string: &BexStr, search: &BexStr) -> Option<i64> {
-        string.char_index_of(search.as_str()).map(|i| i as i64)
+        string.char_find(search.as_str()).map(|i| i as i64)
     }
 
-    fn char_at(string: &BexStr, index: i64) -> Result<BexStr, VmRustFnError> {
-        // Codepoint-indexed, not byte-indexed. A negative index counts from the
-        // end; an out-of-bounds index raises `IndexOutOfBounds` (like `array[i]`),
-        // so success always yields exactly one codepoint.
-        let len = string.char_count();
-        resolve_index(index, len)
-            .and_then(|i| string.char_at_codepoint(i))
-            .ok_or_else(|| VmPanic::IndexOutOfBounds { index, length: len }.into())
+    #[expect(clippy::cast_possible_wrap)]
+    fn last_index_of(string: &BexStr, search: &BexStr) -> Option<i64> {
+        string.char_rfind(search.as_str()).map(|i| i as i64)
     }
 
-    fn code_point_at(string: &BexStr, index: i64) -> Result<i64, VmRustFnError> {
-        // The numeric counterpart of `char_at`: same codepoint-indexing and
-        // bounds rules (negative counts from the end, out-of-range raises
-        // `IndexOutOfBounds`), but yields the code point's value rather than a
-        // one-character string. A `char` is always in `[0, 0x10FFFF]`, so the
-        // widening to `i64` is lossless.
-        let len = string.char_count();
-        resolve_index(index, len)
-            .and_then(|i| string.as_str().chars().nth(i))
+    fn code_point_at(string: &BexStr, index: i64) -> Option<i64> {
+        // The numeric counterpart of `at`: same codepoint-indexing and bounds
+        // rules (negative counts from the end, out of range yields `null`), but
+        // yields the code point's value rather than a one-character string. A
+        // `char` is always in `[0, 0x10FFFF]`, so the widening to `i64` is
+        // lossless.
+        resolve_index(index, string.char_len())
+            .and_then(|i| string.char_at(i))
             .map(|c| i64::from(u32::from(c)))
-            .ok_or_else(|| VmPanic::IndexOutOfBounds { index, length: len }.into())
     }
 
-    fn repeat(string: &BexStr, count: i64) -> BexStr {
-        let count = usize::try_from(count.max(0)).unwrap_or(0);
-        string.repeat(count)
-    }
-
-    fn matches(string: &BexStr, pattern: &BexStr) -> bool {
-        string.as_str().contains(pattern.as_str())
-    }
-
-    fn replace_all(string: &BexStr, search: &BexStr, replacement: &BexStr) -> BexStr {
+    fn _replace_all_literal(string: &BexStr, search: &BexStr, replacement: &BexStr) -> BexStr {
         BexStr::from(
             string
                 .as_str()
@@ -307,5 +342,91 @@ impl BamlClassString for PackageBamlImpl {
             result.push(cp);
         }
         Ok(BexStr::from(result))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bex_str::BexStr;
+
+    use super::{BamlClassString, PackageBamlImpl};
+
+    /// Every whitespace character `char::is_whitespace` knows, ASCII first.
+    fn whitespace() -> Vec<char> {
+        (0..=u32::from(char::MAX))
+            .filter_map(char::from_u32)
+            .filter(|c| c.is_whitespace())
+            .collect()
+    }
+
+    /// Inputs that mix ASCII and Unicode whitespace on either side of text
+    /// that itself starts and ends with ASCII, non-ASCII and whitespace-like
+    /// characters.
+    fn trim_inputs() -> Vec<String> {
+        let mut inputs = vec![
+            String::new(),
+            " ".to_string(),
+            "x".to_string(),
+            "é".to_string(),
+            "\u{0B}\u{0C} vertical tab and form feed \u{0B}".to_string(),
+            "\u{85}next line\u{85}".to_string(),
+        ];
+        for ws in whitespace() {
+            for core in ["hi", "é", "a b", "\u{200B}zero width\u{200B}"] {
+                inputs.push(format!("{ws}{core}{ws}"));
+                inputs.push(format!("  {ws} \t{core}\n{ws}  "));
+                inputs.push(format!("{ws}{ws}"));
+                inputs.push(format!("{ws} {}", core.repeat(30)));
+            }
+        }
+        inputs
+    }
+
+    #[test]
+    fn trims_like_str() {
+        for input in trim_inputs() {
+            let string = BexStr::from(input.as_str());
+            assert_eq!(
+                PackageBamlImpl::trim(&string).as_str(),
+                input.trim(),
+                "{input:?}"
+            );
+            assert_eq!(
+                PackageBamlImpl::trim_start(&string).as_str(),
+                input.trim_start(),
+                "{input:?}"
+            );
+            assert_eq!(
+                PackageBamlImpl::trim_end(&string).as_str(),
+                input.trim_end(),
+                "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn splits_like_str() {
+        let long = "the quick brown fox jumps over the lazy dog ".repeat(4);
+        let texts = [
+            "",
+            ",",
+            ",,",
+            "a,b,,c,",
+            ",leading",
+            "héllo,wörld,😀,",
+            "no delimiter here",
+            "aaaa",
+            "aaa",
+            long.as_str(),
+        ];
+        for text in texts {
+            for delimiter in [",", " ", "o", "a", "aa", "é", "😀", ", ", "the"] {
+                let string = BexStr::from(text);
+                let parts = PackageBamlImpl::split(&string, &BexStr::from(delimiter));
+                let parts: Vec<&str> = parts.iter().map(BexStr::as_str).collect();
+                let expected: Vec<&str> = text.split(delimiter).collect();
+                assert_eq!(parts, expected, "{text:?}.split({delimiter:?})");
+            }
+        }
     }
 }

@@ -10,18 +10,29 @@
 // Both flows share the same writer (`scaffold`) so the produced layout
 // stays consistent — only the directory precondition differs.
 
-#![allow(clippy::print_stdout, clippy::print_stderr)]
-
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context as _, Result};
 use clap::Args;
 
-use crate::reporter::Reporter;
+use crate::{
+    output::{Command, CommandContext, Outcome},
+    reporter::Reporter,
+};
 
-/// `baml init` — scaffold a new project under the given directory
+/// Scaffold a new BAML project under the given directory
 /// (default `.`). Refuses to clobber an existing `baml.toml`.
+///
+/// Creates `baml.toml` and `baml_src/main.baml`. The destination directory may
+/// already exist, but it must not already contain a BAML manifest.
 #[derive(Args, Clone, Debug)]
+#[command(after_long_help = "\
+Examples:
+  Initialize the current directory:
+    baml init
+
+  Initialize a directory with an explicit project name:
+    baml init ./my-project --name my_project")]
 pub struct InitArgs {
     /// Directory to initialize. Defaults to the current directory.
     #[arg(value_name = "PATH", default_value = ".")]
@@ -29,24 +40,22 @@ pub struct InitArgs {
 
     /// Project name written to `baml.toml`'s `[package].name`. Defaults
     /// to the basename of `<PATH>` (or `baml-project` for `.`).
-    #[arg(long)]
+    #[arg(long, help_heading = "Project options")]
     pub name: Option<String>,
 }
 
-impl InitArgs {
-    pub fn run(&self) -> Result<crate::ExitCode> {
-        let reporter = Reporter::new();
-        self.run_with_reporter(&reporter)
-    }
+impl Command for InitArgs {
+    type Output = ();
 
-    fn run_with_reporter(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
+    fn run(&self, _cx: &CommandContext) -> Result<Outcome<()>> {
+        let reporter = &Reporter::new();
         // `init` is in-place: create-or-reuse the directory, then
         // refuse if `baml.toml` already exists so we never clobber a
         // project the user already initialized.
         std::fs::create_dir_all(&self.path)
-            .with_context(|| format!("Failed to create directory {}", self.path.display()))?;
+            .with_context(|| format!("failed to create directory {}", self.path.display()))?;
         let canonical = std::fs::canonicalize(&self.path)
-            .with_context(|| format!("Failed to canonicalize path {}", self.path.display()))?;
+            .with_context(|| format!("failed to canonicalize path {}", self.path.display()))?;
         if canonical.join("baml.toml").exists() {
             anyhow::bail!(
                 "`{}` already exists. Refusing to overwrite an existing project.",
@@ -57,10 +66,20 @@ impl InitArgs {
     }
 }
 
-/// `baml new <PATH>` — create a fresh directory at `<PATH>` and
+/// Create a fresh directory at `<PATH>` and
 /// scaffold a project inside. Refuses to run if `<PATH>` already exists,
 /// the same way `cargo new` does.
+///
+/// Creates the destination directory, `baml.toml`, and
+/// `baml_src/main.baml`. Use `baml init` when the directory already exists.
 #[derive(Args, Clone, Debug)]
+#[command(after_long_help = "\
+Examples:
+  Create a project directory:
+    baml new ./my-project
+
+  Set an explicit project name:
+    baml new ./my-project --name my_project")]
 pub struct NewArgs {
     /// Directory to create. Errors if it already exists.
     #[arg(value_name = "PATH")]
@@ -68,17 +87,15 @@ pub struct NewArgs {
 
     /// Project name written to `baml.toml`'s `[package].name`. Defaults
     /// to the basename of `<PATH>`.
-    #[arg(long)]
+    #[arg(long, help_heading = "Project options")]
     pub name: Option<String>,
 }
 
-impl NewArgs {
-    pub fn run(&self) -> Result<crate::ExitCode> {
-        let reporter = Reporter::new();
-        self.run_with_reporter(&reporter)
-    }
+impl Command for NewArgs {
+    type Output = ();
 
-    fn run_with_reporter(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
+    fn run(&self, _cx: &CommandContext) -> Result<Outcome<()>> {
+        let reporter = &Reporter::new();
         if self.path.exists() {
             anyhow::bail!(
                 "destination `{}` already exists. Use `baml init` to initialize \
@@ -87,9 +104,9 @@ impl NewArgs {
             );
         }
         std::fs::create_dir(&self.path)
-            .with_context(|| format!("Failed to create directory {}", self.path.display()))?;
+            .with_context(|| format!("failed to create directory {}", self.path.display()))?;
         let canonical = std::fs::canonicalize(&self.path)
-            .with_context(|| format!("Failed to canonicalize path {}", self.path.display()))?;
+            .with_context(|| format!("failed to canonicalize path {}", self.path.display()))?;
         scaffold(&canonical, self.name.as_deref(), reporter, "Created")
     }
 }
@@ -103,7 +120,7 @@ fn scaffold(
     explicit_name: Option<&str>,
     reporter: &Reporter,
     verb: &str,
-) -> Result<crate::ExitCode> {
+) -> Result<Outcome<()>> {
     let name = explicit_name
         .map(str::to_string)
         .or_else(|| default_project_name(canonical))
@@ -113,21 +130,21 @@ fn scaffold(
     let toml_path = canonical.join("baml.toml");
     reporter.spin("Creating", format!("baml.toml ({name})"));
     std::fs::write(&toml_path, render_baml_toml(&name))
-        .with_context(|| format!("Failed to write {}", toml_path.display()))?;
+        .with_context(|| format!("failed to write {}", toml_path.display()))?;
 
     let src_dir = canonical.join("baml_src");
     std::fs::create_dir_all(&src_dir)
-        .with_context(|| format!("Failed to create {}", src_dir.display()))?;
+        .with_context(|| format!("failed to create {}", src_dir.display()))?;
 
     let main_path = src_dir.join("main.baml");
     if !main_path.exists() {
         reporter.spin("Creating", "baml_src/main.baml");
         std::fs::write(&main_path, STARTER_MAIN_BAML)
-            .with_context(|| format!("Failed to write {}", main_path.display()))?;
+            .with_context(|| format!("failed to write {}", main_path.display()))?;
     }
 
     reporter.finish(verb, format!("{} ({name})", canonical.display()));
-    Ok(crate::ExitCode::Success)
+    Ok(Outcome::ok(()))
 }
 
 /// Derive a project name from the canonical path's basename. Returns
@@ -147,7 +164,7 @@ fn default_project_name(canonical: &Path) -> Option<String> {
 /// (or any control char) in the name produces an unparseable manifest.
 fn validate_project_name(name: &str) -> Result<()> {
     if name.is_empty() {
-        anyhow::bail!("Project name cannot be empty.");
+        anyhow::bail!("project name cannot be empty");
     }
     let bad: Vec<char> = name
         .chars()
@@ -155,7 +172,7 @@ fn validate_project_name(name: &str) -> Result<()> {
         .collect();
     if !bad.is_empty() {
         anyhow::bail!(
-            "Project name `{name}` contains invalid character(s) {bad:?}. \
+            "project name `{name}` contains invalid character(s) {bad:?}. \
              Use ASCII letters, digits, `-`, `_`, or `.`."
         );
     }
@@ -170,30 +187,11 @@ name = "{name}"
 # [scripts]
 # dev = "-f main"
 
-# Uncomment this to generate the Python SDK.
+# Add a client generator, then generate its SDK:
+#   baml generate add python/pydantic2
+#   baml generate
 #
-# Note: you also need to install the BAML runtime bridge for Python:
-#   uv add baml_core
-#   pip install baml_core
-#   conda install -c conda-forge baml_core
-#
-# [generator.python_client]
-# output_type = "python/pydantic"
-# output_dir = "./baml_python"
-# naming_convention = "preserve-case"
-
-# Uncomment this to generate the Node SDK.
-#
-# Note: you also need to install the BAML runtime bridge for Node.js:
-#   npm install @boundaryml/baml-core-node
-#   pnpm add @boundaryml/baml-core-node
-#   yarn add @boundaryml/baml-core-node
-#   bun add @boundaryml/baml-core-node
-#
-# [generator.node_client]
-# output_type = "typescript/node"
-# output_dir = "./baml_ts"
-# naming_convention = "preserve-case"
+# Run `baml generate add --help` to see every supported output type.
 "#,
     )
 }
@@ -215,10 +213,13 @@ mod tests {
     #[test]
     fn init_creates_baml_toml_and_starter_file() {
         let tmp = tempfile::tempdir().unwrap();
-        init_args(tmp.path().to_path_buf()).run().unwrap();
+        init_args(tmp.path().to_path_buf())
+            .run(&CommandContext::for_test(None))
+            .unwrap();
         let toml = std::fs::read_to_string(tmp.path().join("baml.toml")).unwrap();
         assert!(toml.contains("[package]"));
         assert!(toml.contains("name = "));
+        assert!(toml.contains("baml generate add python/pydantic2"));
         assert!(tmp.path().join("baml_src/main.baml").exists());
     }
 
@@ -228,7 +229,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sub = tmp.path().join("my-cool-app");
         std::fs::create_dir(&sub).unwrap();
-        init_args(sub.clone()).run().unwrap();
+        init_args(sub.clone())
+            .run(&CommandContext::for_test(None))
+            .unwrap();
         let toml = std::fs::read_to_string(sub.join("baml.toml")).unwrap();
         assert!(
             toml.contains("name = \"my-cool-app\""),
@@ -242,7 +245,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut args = init_args(tmp.path().to_path_buf());
         args.name = Some("explicit".to_string());
-        args.run().unwrap();
+        args.run(&CommandContext::for_test(None)).unwrap();
         let toml = std::fs::read_to_string(tmp.path().join("baml.toml")).unwrap();
         assert!(toml.contains("name = \"explicit\""));
     }
@@ -252,7 +255,9 @@ mod tests {
     fn init_refuses_to_clobber_existing_baml_toml() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("baml.toml"), "[package]\nname=\"prior\"\n").unwrap();
-        let err = init_args(tmp.path().to_path_buf()).run().unwrap_err();
+        let err = init_args(tmp.path().to_path_buf())
+            .run(&CommandContext::for_test(None))
+            .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("already exists"), "got: {msg}");
 
@@ -274,7 +279,9 @@ mod tests {
         )
         .unwrap();
 
-        init_args(tmp.path().to_path_buf()).run().unwrap();
+        init_args(tmp.path().to_path_buf())
+            .run(&CommandContext::for_test(None))
+            .unwrap();
 
         let content = std::fs::read_to_string(tmp.path().join("baml_src/main.baml")).unwrap();
         assert_eq!(content, "// pre-existing content");
@@ -286,7 +293,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut args = init_args(tmp.path().to_path_buf());
         args.name = Some("bad name".to_string());
-        let err = args.run().unwrap_err();
+        let err = args.run(&CommandContext::for_test(None)).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("invalid character"), "got: {msg}");
     }
@@ -346,7 +353,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut args = init_args(tmp.path().to_path_buf());
         args.name = Some(r#"my"app"#.into());
-        let err = args.run().unwrap_err();
+        let err = args.run(&CommandContext::for_test(None)).unwrap_err();
         assert!(format!("{err}").contains("invalid character"));
     }
 
@@ -362,7 +369,9 @@ mod tests {
     fn new_creates_directory_and_scaffolds() {
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("brand-new-app");
-        new_args(target.clone()).run().unwrap();
+        new_args(target.clone())
+            .run(&CommandContext::for_test(None))
+            .unwrap();
         assert!(target.is_dir());
         let toml = std::fs::read_to_string(target.join("baml.toml")).unwrap();
         assert!(toml.contains("name = \"brand-new-app\""));
@@ -378,7 +387,9 @@ mod tests {
         let target = tmp.path().join("already-here");
         std::fs::create_dir(&target).unwrap();
 
-        let err = new_args(target).run().unwrap_err();
+        let err = new_args(target)
+            .run(&CommandContext::for_test(None))
+            .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("already exists"), "got: {msg}");
         assert!(msg.contains("baml init"), "got: {msg}");
@@ -393,7 +404,9 @@ mod tests {
         let target = tmp.path().join("blocking-file");
         std::fs::write(&target, "").unwrap();
 
-        let err = new_args(target).run().unwrap_err();
+        let err = new_args(target)
+            .run(&CommandContext::for_test(None))
+            .unwrap_err();
         assert!(format!("{err}").contains("already exists"));
     }
 
@@ -405,7 +418,7 @@ mod tests {
         let target = tmp.path().join("brand-new-app");
         let mut args = new_args(target.clone());
         args.name = Some("renamed".into());
-        args.run().unwrap();
+        args.run(&CommandContext::for_test(None)).unwrap();
         let toml = std::fs::read_to_string(target.join("baml.toml")).unwrap();
         assert!(toml.contains("name = \"renamed\""));
     }
@@ -419,7 +432,7 @@ mod tests {
         let target = tmp.path().join("bad-name-test");
         let mut args = new_args(target.clone());
         args.name = Some("bad name".into());
-        let err = args.run().unwrap_err();
+        let err = args.run(&CommandContext::for_test(None)).unwrap_err();
         assert!(format!("{err}").contains("invalid character"));
         // The dir was created (we can't avoid that without a more
         // involved pre-check), but no manifest landed inside.

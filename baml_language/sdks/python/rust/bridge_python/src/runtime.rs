@@ -1,12 +1,12 @@
 //! BamlRuntime PyO3 class - wraps `Arc<dyn Bex>`.
 
-use bridge_ctypes::{HANDLE_TABLE, kwargs_to_bex_values};
+use bridge_ctypes::baml_bridge::cffi::CallFunctionArgs;
 use prost::Message;
 use pyo3::{
-    Py, Python,
+    Bound, IntoPyObjectExt, Py, Python,
     prelude::{PyResult, pyfunction, pymethods},
     pyclass,
-    types::PyAny,
+    types::{PyAny, PyDict},
 };
 use pyo3_stub_gen::{
     derive::{gen_methods_from_python, gen_stub_pyclass, gen_stub_pyfunction, gen_stub_pymethods},
@@ -14,20 +14,9 @@ use pyo3_stub_gen::{
 };
 
 use crate::{
+    callback_dispatch::{DispatchScope, SyncMessage},
     errors::{bridge_error_to_sdk_panic, py_sdk_panic},
-    types::collector::Collector,
 };
-
-struct DecodedCallArgs {
-    kwargs: bex_project::BexArgs,
-    call_id: bex_project::CallId,
-    /// Explicit, named `TypeVar` bindings for a generic call (`_types=` + a
-    /// generic receiver's class type args): `TypeVar name -> concrete type`,
-    /// insertion order is De Bruijn order. Empty for non-generic calls. The
-    /// engine maps each name onto the entry-frame `type_args` slot by matching
-    /// the callee's generic params.
-    type_args: indexmap::IndexMap<String, bex_project::RuntimeTy>,
-}
 
 /// The main BAML runtime. A zero-sized handle: the single source of truth for
 /// the `Arc<dyn Bex>` singleton is `bridge_cffi`, fetched via
@@ -72,12 +61,14 @@ impl BamlRuntime {
     /// # Arguments
     /// * `bytecode` - borsh-encoded BAML bytecode program
     #[staticmethod]
-    fn initialize_runtime_from_bytecode(bytecode: Vec<u8>) -> PyResult<Self> {
-        match bridge_cffi::initialize_runtime_from_bytecode(&bytecode) {
+    #[pyo3(signature = (bytecode, embedded_baml_toml=None))]
+    fn initialize_runtime_from_blob(
+        bytecode: Vec<u8>,
+        embedded_baml_toml: Option<String>,
+    ) -> PyResult<Self> {
+        match bridge_cffi::initialize_runtime_from_blob(&bytecode, embedded_baml_toml.as_deref()) {
             Ok(_bex) => Ok(BamlRuntime),
-            // Handle-returning site: can't hand back envelope bytes, so an
-            // SDK setup failure surfaces as BamlPanic(SdkPanic) (32c).
-            Err(e) => Err(bridge_error_to_sdk_panic(e)),
+            Err(e) => Err(crate::errors::bridge_error_to_initialization_error(e)),
         }
     }
 }
@@ -90,10 +81,10 @@ submit! {
         import typing
 
         class BamlRuntime:
-            def call_function(self, function_name: str, args_proto: bytes, ctx: typing.Optional["HostSpanManager"] = None, collectors: typing.Optional[typing.Sequence["Collector"]] = None) -> typing.Any:
+            def call_function(self, args_proto: bytes, kwargs: typing.Optional[dict] = None, cancel: typing.Any = None, *, stream: bool = False) -> typing.Any:
                 """Call a BAML function asynchronously."""
 
-            def call_function_sync(self, function_name: str, args_proto: bytes, ctx: typing.Optional["HostSpanManager"] = None, collectors: typing.Optional[typing.Sequence["Collector"]] = None) -> bytes:
+            def call_function_sync(self, args_proto: bytes, kwargs: typing.Optional[dict] = None, cancel: typing.Any = None, *, stream: bool = False) -> typing.Any:
                 """Call a BAML function synchronously (blocking)."""
         "#
     }
@@ -104,48 +95,55 @@ impl BamlRuntime {
     /// Call a BAML function asynchronously.
     ///
     /// # Arguments
-    /// * `function_name` - Name of the BAML function to call
-    /// * `args_proto` - Protobuf-encoded HostFunctionArguments bytes
-    /// * `ctx` - Accepted for ABI compatibility; currently ignored
-    /// * `collectors` - Accepted for ABI compatibility; currently ignored
-    #[pyo3(signature = (function_name, args_proto, ctx=None, collectors=None))]
+    /// * `args_proto` - Protobuf-encoded `CallFunctionArgs` with its target and
+    ///   controls but no `kwargs`
+    /// * `kwargs` - The arguments by declared parameter name, as Python values;
+    ///   encoded here against the target's declared types
+    /// * `cancel` - The `_baml.cancel` token, if any
+    /// * `stream` - Whether the call pulls a stream step
+    #[pyo3(signature = (args_proto, kwargs=None, cancel=None, *, stream=false))]
     fn call_function<'py>(
         &self,
         py: Python<'py>,
-        function_name: String,
         args_proto: Vec<u8>,
-        ctx: Option<&crate::types::HostSpanManager>,
-        collectors: Option<Vec<pyo3::PyRef<'py, Collector>>>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+        cancel: Option<&Bound<'py, PyAny>>,
+        stream: bool,
     ) -> PyResult<Py<PyAny>> {
-        // Byte-returning site (32c): pre-call host-boundary failures don't
-        // raise — they become a structured BamlOutboundResult envelope so the
-        // future yields bytes that decode_call_result raises uniformly (same
-        // BamlError(baml.errors.*) as an engine failure).
-        let prepared = (|| -> Result<_, bridge_cffi::BridgeError> {
-            let runtime = bridge_cffi::get_runtime()?;
-            let decoded = decode_args(&args_proto, &function_name)?;
-            Ok((runtime, decoded))
-        })();
+        // A value that does not fit its declared type is the caller's error
+        // and raises here, before anything is sent. Byte-returning site (32c)
+        // otherwise: pre-call host-boundary failures don't raise — they become
+        // a structured BamlOutboundResult envelope so the future yields bytes
+        // that decode_call_result raises uniformly (same BamlError(baml.errors.*)
+        // as an engine failure).
+        // `decode_invocation_request` pins a handle target before we yield to the event
+        // loop, so a Python-side release of that handle cannot race the call.
+        let args_proto = encode_request(py, args_proto, kwargs, cancel)?;
+        let request = bridge_cffi::decode_invocation_request(&args_proto);
 
-        // Tracing is a no-op: `ctx`/`collectors` are accepted for ABI
-        // stability but no longer wired into the call context.
-        let _ = (&ctx, &collectors);
+        let environment = match &request {
+            Ok(call) => Some(DispatchScope::asynchronous(py, call.host_call_id())?),
+            Err(_) => None,
+        };
 
         // The whole Result -> BamlOutboundResult translation (incl. the
         // catch_unwind -> SdkPanic boundary) lives in bridge_cffi; we just
         // return the encoded envelope bytes for Python to decode + raise.
+        #[cfg(unix)]
+        if let Some((event_loop, queue)) = crate::async_completion::running_loop_queue(py)? {
+            return crate::async_completion::start(
+                &event_loop,
+                queue,
+                request,
+                stream,
+                environment,
+            );
+        }
+        share_tokio_runtime();
         pyo3_async_runtimes::tokio::future_into_py(py, async move {
-            let bytes = match prepared {
-                Ok((runtime, decoded)) => {
-                    let call_ctx = bridge_cffi::function_call_context_builder(decoded.call_id)
-                        .with_type_args(decoded.type_args)
-                        .build();
-                    bridge_cffi::call_and_encode(runtime, function_name, decoded.kwargs, call_ctx)
-                        .await
-                }
-                Err(e) => bridge_cffi::error_to_outbound(e),
-            };
-            Ok(bytes)
+            let _environment = environment;
+            let (bytes, retained) = execute_python_invocation(request, stream).await;
+            Python::attach(|py| result_with_stream(py, bytes, retained, stream))
         })
         .map(pyo3::Bound::into)
     }
@@ -153,88 +151,134 @@ impl BamlRuntime {
     /// Call a BAML function synchronously (blocking).
     ///
     /// # Arguments
-    /// * `function_name` - Name of the BAML function to call
-    /// * `args_proto` - Protobuf-encoded HostFunctionArguments bytes
-    /// * `ctx` - Accepted for ABI compatibility; currently ignored
-    /// * `collectors` - Accepted for ABI compatibility; currently ignored
-    #[pyo3(signature = (function_name, args_proto, ctx=None, collectors=None))]
+    /// * `args_proto` - Protobuf-encoded `CallFunctionArgs` with its target and
+    ///   controls but no `kwargs`
+    /// * `kwargs` - The arguments by declared parameter name, as Python values;
+    ///   encoded here against the target's declared types
+    /// * `cancel` - The `_baml.cancel` token, if any
+    /// * `stream` - Whether the call pulls a stream step
+    #[pyo3(signature = (args_proto, kwargs=None, cancel=None, *, stream=false))]
     fn call_function_sync(
         &self,
         py: Python<'_>,
-        function_name: String,
         args_proto: Vec<u8>,
-        ctx: Option<&crate::types::HostSpanManager>,
-        collectors: Option<Vec<pyo3::PyRef<'_, Collector>>>,
-    ) -> PyResult<Vec<u8>> {
-        // Byte-returning site (32c): pre-call host-boundary failures
+        kwargs: Option<&Bound<'_, PyDict>>,
+        cancel: Option<&Bound<'_, PyAny>>,
+        stream: bool,
+    ) -> PyResult<Py<PyAny>> {
+        // A value that does not fit its declared type raises here. Otherwise
+        // byte-returning site (32c): pre-call host-boundary failures
         // (uninitialized runtime, malformed call-args, no tokio runtime) don't
         // raise — they become a structured BamlOutboundResult envelope so the
         // returned bytes decode + raise uniformly via decode_call_result.
-        let prepared = (|| -> Result<_, bridge_cffi::BridgeError> {
-            let runtime = bridge_cffi::get_runtime()?;
-            let decoded = decode_args(&args_proto, &function_name)?;
+        let args_proto = encode_request(py, args_proto, kwargs, cancel)?;
+        let request = (|| -> Result<_, bridge_cffi::BridgeError> {
+            let request = bridge_cffi::decode_invocation_request(&args_proto)?;
             let rt = bridge_cffi::get_tokio_runtime()?;
-            Ok((runtime, decoded, rt))
+            Ok((request, rt))
         })();
 
-        let (runtime, decoded, rt) = match prepared {
+        let (request, rt) = match request {
             Ok(v) => v,
-            Err(e) => return Ok(bridge_cffi::error_to_outbound(e)),
+            Err(e) => {
+                return result_with_stream(py, bridge_cffi::error_to_outbound(e), None, stream);
+            }
         };
 
-        // Tracing is a no-op: `ctx`/`collectors` are accepted for ABI
-        // stability but no longer wired into the call context.
-        let _ = (&ctx, &collectors);
-        let call_ctx = bridge_cffi::function_call_context_builder(decoded.call_id)
-            .with_type_args(decoded.type_args)
-            .build();
-
-        // Same shared call_and_encode as the async + C-ABI paths — returns the
+        // Same shared execute_invocation as the async + C-ABI paths — returns the
         // encoded BamlOutboundResult envelope bytes.
-        let bytes = py.detach(|| {
-            rt.block_on(bridge_cffi::call_and_encode(
-                runtime,
-                function_name,
-                decoded.kwargs,
-                call_ctx,
-            ))
+        let call_id = request.host_call_id();
+        let (sender, mut receiver) = std::sync::mpsc::channel();
+        let _environment = DispatchScope::synchronous(call_id, sender.clone())?;
+        let (retained_sender, retained_receiver) = std::sync::mpsc::channel();
+        let task = rt.spawn(async move {
+            let (bytes, retained) = execute_python_invocation(Ok(request), stream).await;
+            let _ = retained_sender.send(retained);
+            bytes
         });
-
-        Ok(bytes)
+        // Observe panics/cancellation of the engine task as well as normal
+        // results; a producer disappearing must never strand the caller queue.
+        rt.spawn(async move {
+            let bytes = match task.await {
+                Ok(bytes) => bytes,
+                Err(error) => bridge_cffi::error_to_outbound(bridge_cffi::BridgeError::Internal(
+                    format!("BAML execution task failed: {error}"),
+                )),
+            };
+            let _ = sender.send(SyncMessage::Finished(bytes));
+        });
+        loop {
+            let message = py.detach({
+                let receiver = &mut receiver;
+                move || receiver.recv_timeout(std::time::Duration::from_millis(100))
+            });
+            if let Err(error) = py.check_signals() {
+                bridge_cffi::cancel_function_call_by_id(call_id);
+                return Err(error);
+            }
+            match message {
+                Ok(SyncMessage::Dispatch(dispatch)) => crate::host_value::dispatch_sync(dispatch),
+                Ok(SyncMessage::Finished(bytes)) => {
+                    return result_with_stream(
+                        py,
+                        bytes,
+                        retained_receiver.try_recv().ok().flatten(),
+                        stream,
+                    );
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(py_sdk_panic(
+                        "BAML callback queue disconnected before completion",
+                    ));
+                }
+            }
+        }
     }
 }
 
-/// Decode protobuf-encoded function arguments into `BexArgs`.
+/// Have pyo3-async-runtimes run async calls on bridge_cffi's runtime, the one
+/// sync calls use, instead of building a second worker pool of its own.
+/// Called before the first async call: pyo3-async-runtimes takes a runtime only
+/// before it has built one, and building ours at import would start its
+/// threads before a `fork()`.
+fn share_tokio_runtime() {
+    static SHARED: std::sync::Once = std::sync::Once::new();
+    SHARED.call_once(|| {
+        if let Ok(runtime) = bridge_cffi::shared_tokio_runtime() {
+            let _ = pyo3_async_runtimes::tokio::init_with_runtime(runtime);
+        }
+    });
+}
+
+/// Fill the request's `kwargs` (and cancel token) from Python values encoded
+/// against the target's declared types, and return the complete request.
 ///
-/// Returns a `BridgeError` (not a `PyErr`) so the byte-returning call sites can
-/// route the failure through `bridge_cffi::error_to_outbound` into the
-/// structured `BamlOutboundResult` envelope (32c) rather than raising.
-fn decode_args(
-    args_proto: &[u8],
-    _function_name: &str,
-) -> Result<DecodedCallArgs, bridge_cffi::BridgeError> {
-    let args = bridge_ctypes::baml_core::cffi::CallFunctionArgs::decode(args_proto)
-        .map_err(bridge_ctypes::CtypesError::from)?;
-
-    if args.call_id == 0 {
-        return Err(bridge_cffi::BridgeError::InvalidCallId);
+/// A failed encode has already released every owner it created; the
+/// identified call allocation is retired here so the failure does not strand
+/// it.
+fn encode_request(
+    py: Python<'_>,
+    args_proto: Vec<u8>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+    cancel: Option<&Bound<'_, PyAny>>,
+) -> PyResult<Vec<u8>> {
+    // Always re-encoded, kwargs or not: the call's type arguments are
+    // restated with references of the call's own, so the `BamlType` wrappers'
+    // keys are never drained out from under them.
+    let mut call = CallFunctionArgs::decode(args_proto.as_slice())
+        .map_err(|error| py_sdk_panic(format!("malformed CallFunctionArgs: {error}")))?;
+    if let Err(error) = crate::encode::encode_call_kwargs(py, &mut call, kwargs, cancel) {
+        bridge_cffi::release_function_call_by_id(call.call_id);
+        return Err(error);
     }
-
-    let call_id = bex_project::CallId(args.call_id);
-    let type_args = bridge_ctypes::proto_ty_args_to_named(&args.type_args)?;
-    let kwargs = kwargs_to_bex_values(args.kwargs, &HANDLE_TABLE)?;
-
-    Ok(DecodedCallArgs {
-        kwargs: kwargs.into(),
-        call_id,
-        type_args,
-    })
+    Ok(call.encode_to_vec())
 }
 
 /// Return the process-global `BamlRuntime`, or raise `BamlError` if
 /// `BamlRuntime.initialize_runtime(...)` has not been called yet.
 ///
-/// Used by the pure-Python factories in `baml_core` so generated
+/// Used by the pure-Python factories in `baml_bridge` so generated
 /// leaves don't have to thread a runtime reference through every call
 /// site.
 #[gen_stub_pyfunction]
@@ -252,4 +296,58 @@ pub fn get_runtime() -> PyResult<BamlRuntime> {
         other => bridge_error_to_sdk_panic(other),
     })?;
     Ok(BamlRuntime)
+}
+
+/// A stream's retained execution, its inherited-state handle, and the encoded
+/// `CancelToken` its pulls hold.
+pub(crate) type RetainedStream = (
+    bex_project::HostInvocation,
+    crate::py_handle::BamlPyHandle,
+    Vec<u8>,
+);
+
+pub(crate) async fn execute_python_invocation(
+    request: Result<bridge_cffi::InvocationRequest, bridge_cffi::BridgeError>,
+    stream: bool,
+) -> (Vec<u8>, Option<RetainedStream>) {
+    let mut request = match request {
+        Ok(request) => request,
+        Err(error) => return (bridge_cffi::error_to_outbound(error), None),
+    };
+    let retained = if stream {
+        let (execution, key) = match request.retain_stream().await {
+            Ok(retained) => retained,
+            Err(error) => return (bridge_cffi::error_to_outbound(error), None),
+        };
+        // The key is owned before anything else can fail, so a refusal
+        // releases it.
+        let state = crate::py_handle::BamlPyHandle::new(
+            key,
+            bridge_ctypes::baml_bridge::cffi::BamlHandleType::InvocationState as u64,
+        );
+        let cancel = match bridge_cffi::host_instrumentation::cancel_token(&execution) {
+            Ok(cancel) => cancel,
+            Err(error) => return (bridge_cffi::error_to_outbound(error), None),
+        };
+        Some((execution, state, cancel))
+    } else {
+        None
+    };
+    (bridge_cffi::execute_invocation(request).await, retained)
+}
+
+pub(crate) fn result_with_stream(
+    py: Python<'_>,
+    bytes: Vec<u8>,
+    retained: Option<RetainedStream>,
+    stream: bool,
+) -> PyResult<Py<PyAny>> {
+    if stream {
+        let frame = retained.map(|(execution, key, cancel)| {
+            crate::invocation::stream_frame(execution, key, cancel)
+        });
+        (bytes, frame).into_py_any(py)
+    } else {
+        bytes.into_py_any(py)
+    }
 }

@@ -10,35 +10,57 @@ use baml_base::Name;
 use baml_compiler2_ast::{ExprId, LoweringDiagnostic, PatId, StmtId};
 use text_size::{TextRange, TextSize};
 
-// ── PathResolution ────────────────────────────────────────────────────────────
+// Expression identity and path resolution
 
-/// Scope-level resolution of a multi-segment `Path` expression's root segment.
+/// Namespace for arena-local expression IDs.
 ///
-/// Produced during HIR scope building for `Path` nodes with ≥ 2 segments.
-/// Only distinguishes whether the root is a locally-declared variable/param
-/// (in which case segments[1..] are field accesses on the local) or not
-/// (in which case the path is a package-qualified name, to be resolved by TIR).
-///
-/// Note: Package-item resolution requires cross-file `package_items` queries
-/// that are not available during HIR building (would create a circular
-/// dependency: `file_semantic_index` → `package_items` → `file_semantic_index`).
-/// Full resolution (namespace vs package-item vs unknown) is done in TIR.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PathResolution {
-    /// Root segment is a local variable, parameter, or capture in the current scope.
-    /// Segments[1..] are field/method accesses on the local, resolved by TIR type
-    /// checking.
-    Local { name: Name },
-    /// Root segment is not a known local. May be a package name, namespace
-    /// shorthand, or truly unresolved — TIR determines which.
-    Unknown,
+/// A function or lambda body and its parameter-default expressions use
+/// separate `ExprBody` arenas, and every nested lambda starts another pair of
+/// arenas. Pairing the arena owner with `ExprId` makes expression identity
+/// unique within a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ExprMetadataScope {
+    Body(FileScopeId),
+    ParameterDefault(FileScopeId),
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ExprMetadataKey {
+    pub scope: ExprMetadataScope,
+    pub expr: ExprId,
+}
+
+impl ExprMetadataKey {
+    pub fn new(scope: ExprMetadataScope, expr: ExprId) -> Self {
+        Self { scope, expr }
+    }
+}
+
+/// HIR's reading of a value path's first segment, recorded for every
+/// `Path` expression while the lexical scope stack is active.
+///
+/// A binding wins over everything (`#4543`: a local named `reflect` shadows
+/// the package). Otherwise the head is a package or a plain name
+/// ([`PathHead`]); which ITEM a plain name or a package path reaches is the
+/// checker's to complete — looking a package's items up here would cycle
+/// `file_semantic_index` through `package_items`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathResolution {
+    /// A binding or parameter in scope; every later segment is a member of
+    /// its value.
+    Local(BindingId),
+    /// Not a binding: an item path starting at `head`.
+    Item(PathHead),
+}
+
+use rustc_hash::FxHashMap;
 
 use crate::{
     contributions::FileSymbolContributions,
     diagnostic::Hir2Diagnostic,
     item_tree::{ItemTree, ItemTreeSourceMap},
-    scope::{FileScopeId, Scope, ScopeId, ScopeKind},
+    package::PathHead,
+    scope::{FileScopeId, ItemScopeOwner, Scope, ScopeId, ScopeKind},
 };
 
 // ── DefinitionSite ───────────────────────────────────────────────────────────
@@ -50,8 +72,12 @@ pub enum DefinitionSite {
     Statement(StmtId),
     /// Defined as a function parameter (with its index).
     Parameter(usize),
-    /// Defined by a pattern binding (match arm, catch arm, catch clause, etc.).
+    /// Defined by a pattern binding (match arm, if-let, etc.).
     PatternBinding(PatId),
+    /// The error (and optional stack-trace) binding of a `catch (e) { … }`
+    /// clause. Like a function parameter — a value bound by the clause and
+    /// scoped to its body — so it is highlighted as a parameter.
+    CatchBinding(PatId),
 }
 
 // ── BindingId ────────────────────────────────────────────────────────────────
@@ -101,7 +127,15 @@ impl BindingId {
 pub struct LocalBinding {
     pub name: Name,
     pub site: DefinitionSite,
+    /// The ROOT pattern the binding was registered under (the whole
+    /// destructure for `let Pack { value }`). MIR's binding lookups key on
+    /// this.
     pub pattern: PatId,
+    /// The `Pattern::Bind` node that introduces THIS name - equal to
+    /// `pattern` for a bare `let x`, the inner bind for destructures. The
+    /// per-name identity type inference keys binding types on. For an
+    /// or-pattern, the first alternative's bind is representative.
+    pub bind_pattern: PatId,
     pub name_range: TextRange,
     pub visible_from: TextSize,
 }
@@ -201,14 +235,14 @@ pub struct FileSemanticIndex<'db> {
     /// Scope tree — arena of `Scope` nodes indexed by `FileScopeId`.
     pub scopes: Vec<Scope>,
 
-    /// Expression → owning scope mapping.
+    /// Expression to owning lexical scope mapping.
     ///
     /// Every `ExprId` in the file's `ExprBody` arenas is mapped to the
     /// `FileScopeId` of its innermost containing scope. Built during the
     /// `SemanticIndexBuilder` walk.
     ///
-    /// Sorted by `ExprId` for binary search (more compact than `HashMap`).
-    pub expr_scopes: Vec<(ExprId, FileScopeId)>,
+    /// Sorted by arena-safe expression key for binary search.
+    pub expr_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
 
     /// Per-scope local bindings, indexed by `FileScopeId`.
     /// Parallel to `scopes` — `scope_bindings[i]` holds bindings for `scopes[i]`.
@@ -218,7 +252,18 @@ pub struct FileSemanticIndex<'db> {
     /// Avoids repeated Salsa interning at query time.
     pub scope_ids: Vec<ScopeId<'db>>,
 
+    /// Item → the scope it opened. The inverse of `Scope::owner`.
+    ///
+    /// Recorded by the builder, which creates the scope in the same step that
+    /// allocates the item. Replaces the `item.span == scope.range` join that
+    /// consumers used to do, and is what lets item spans move into the source map.
+    pub item_scopes: FxHashMap<ItemScopeOwner, FileScopeId>,
+
     /// Per-file item tree — maps `LocalItemId` to item data.
+    ///
+    /// Reachable only inside this crate: the `file_item_tree` door is
+    /// `pub(crate)` and everything downstream uses the [`crate::item_data`]
+    /// firewall queries instead.
     pub item_tree: Arc<ItemTree>,
 
     /// Source map for item tree — field/variant name spans.
@@ -231,47 +276,23 @@ pub struct FileSemanticIndex<'db> {
     /// following Ty's `Option<Box<Extra>>` pattern.
     pub extra: Option<Box<SemanticIndexExtra>>,
 
-    /// Root-segment resolution for multi-segment `Path` expressions.
-    ///
-    /// For each `Path` with ≥ 2 segments, records whether the root is a local
-    /// variable/parameter (`PathResolution::Local`) or not
-    /// (`PathResolution::Unknown`). Sorted by `ExprId` for binary-search lookup.
-    ///
-    /// Package-item resolution (namespace, split point) is deferred to TIR
-    /// since it requires cross-file `package_items` queries.
-    pub path_resolutions: Vec<(ExprId, PathResolution)>,
+    /// Root resolution for every value `Path` expression, sorted by its
+    /// arena-safe expression key for binary-search lookup.
+    pub path_resolutions: Vec<(ExprMetadataKey, PathResolution)>,
 
-    /// Environment variable references (`env.X`) found in this file's expression bodies.
-    pub env_var_refs: Vec<baml_compiler2_ast::EnvVarRef>,
+    /// Lambda expression -> the `Lambda` scope it opened, sorted by the
+    /// arena-safe expression key - the SPAN-FREE join (the
+    /// `lambda_scope_for*` span matches tie consumers to source maps;
+    /// type inference must not depend on spans).
+    pub lambda_scopes: Vec<(ExprMetadataKey, FileScopeId)>,
 }
 
-// ── salsa::Update impl ────────────────────────────────────────────────────────
+// ── Salsa retention safety ────────────────────────────────────────────────
 
-/// # Safety
-///
-/// This impl is required for `FileSemanticIndex` to be returned from a
-/// `#[salsa::tracked(no_eq)]` query. With `no_eq`, Salsa never calls
-/// `values_equal` so the actual equality logic doesn't matter — but the
-/// `maybe_update` function must correctly transfer ownership of `new_value`
-/// into `old_pointer` and return whether a change occurred.
-///
-/// We always return `true` (always mark as changed), matching the `no_eq`
-/// semantics. The `*old_pointer = new_value` write is safe because `old_pointer`
-/// points to valid allocated memory that Salsa owns.
+// SAFETY: This type owns its data. Its database lifetime only appears
+// in Salsa identities; it contains no references into query storage.
 #[allow(unsafe_code)]
-unsafe impl salsa::Update for FileSemanticIndex<'_> {
-    #[allow(unsafe_code)]
-    unsafe fn maybe_update(old_pointer: *mut Self, new_value: Self) -> bool {
-        // SAFETY: `old_pointer` is valid, aligned, and points to memory Salsa
-        // has previously initialized. We drop the old value and write the new one.
-        #[allow(unsafe_code)]
-        unsafe {
-            std::ptr::drop_in_place(old_pointer);
-            std::ptr::write(old_pointer, new_value);
-        }
-        true
-    }
-}
+unsafe impl salsa::SalsaValue for FileSemanticIndex<'_> {}
 
 impl FileSemanticIndex<'_> {
     /// Find the `Lambda` scope whose range exactly matches `span`.
@@ -286,6 +307,32 @@ impl FileSemanticIndex<'_> {
             .map(|(i, _)| {
                 #[allow(clippy::cast_possible_truncation)]
                 FileScopeId::new(i as u32)
+            })
+    }
+
+    /// Find a `Lambda` scope with `span` inside `owner_scope`.
+    ///
+    /// Restricting the search to the owner's DFS subtree disambiguates
+    /// synthesized companion functions that share source ranges.
+    pub fn lambda_scope_for_within(
+        &self,
+        owner_scope: FileScopeId,
+        span: text_size::TextRange,
+    ) -> Option<FileScopeId> {
+        let descendants = self
+            .scopes
+            .get(owner_scope.index() as usize)?
+            .descendants
+            .clone();
+        let start = descendants.start.index() as usize;
+        let end = descendants.end.index() as usize;
+        self.scopes[start..end]
+            .iter()
+            .enumerate()
+            .find(|(_, scope)| matches!(scope.kind, ScopeKind::Lambda) && scope.range == span)
+            .map(|(offset, _)| {
+                #[allow(clippy::cast_possible_truncation)]
+                FileScopeId::new((start + offset) as u32)
             })
     }
 
@@ -342,12 +389,27 @@ impl FileSemanticIndex<'_> {
         FileScopeId::ROOT
     }
 
-    /// Look up which scope owns an expression.
-    pub fn expression_scope(&self, expr_id: ExprId) -> Option<FileScopeId> {
+    /// Look up which lexical scope owns an expression.
+    pub fn expression_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
         self.expr_scopes
-            .binary_search_by_key(&expr_id, |(id, _)| *id)
+            .binary_search_by_key(&key, |(candidate, _)| *candidate)
             .ok()
             .map(|idx| self.expr_scopes[idx].1)
+    }
+
+    /// The `Lambda` scope a lambda expression opened (span-free).
+    pub fn lambda_scope(&self, key: ExprMetadataKey) -> Option<FileScopeId> {
+        self.lambda_scopes
+            .binary_search_by_key(&key, |(candidate, _)| *candidate)
+            .ok()
+            .map(|idx| self.lambda_scopes[idx].1)
+    }
+
+    pub fn path_resolution(&self, key: ExprMetadataKey) -> Option<PathResolution> {
+        self.path_resolutions
+            .binary_search_by_key(&key, |(candidate, _)| *candidate)
+            .ok()
+            .map(|idx| self.path_resolutions[idx].1)
     }
 
     /// Walk ancestor scopes from `scope_id` upward to the root.
@@ -388,11 +450,14 @@ impl FileSemanticIndex<'_> {
             .get(idx)
     }
 
-    pub fn binding_site(&self, binding_id: BindingId) -> Option<DefinitionSite> {
-        match binding_id.kind {
-            BindingKind::Local(_) => self.local_binding(binding_id).map(|binding| binding.site),
-            BindingKind::Parameter(param_idx) => Some(DefinitionSite::Parameter(param_idx)),
-        }
+    /// The scope opened for `owner`, if it opened one.
+    pub fn item_scope(&self, owner: ItemScopeOwner) -> Option<FileScopeId> {
+        self.item_scopes.get(&owner).copied()
+    }
+
+    /// The item `scope` was opened for, if it belongs to one.
+    pub fn scope_owner(&self, scope: FileScopeId) -> Option<ItemScopeOwner> {
+        self.scopes.get(scope.index() as usize)?.owner
     }
 
     pub fn diagnostics(&self) -> &[Hir2Diagnostic] {
@@ -400,16 +465,5 @@ impl FileSemanticIndex<'_> {
             .as_ref()
             .map(|e| e.diagnostics.as_slice())
             .unwrap_or(&[])
-    }
-
-    /// Look up the path resolution for a multi-segment `Path` expression.
-    ///
-    /// Returns `None` if `expr_id` was not a multi-segment path (i.e., single-
-    /// segment paths and non-path expressions are not recorded here).
-    pub fn path_resolution(&self, expr_id: ExprId) -> Option<&PathResolution> {
-        self.path_resolutions
-            .binary_search_by_key(&expr_id, |(id, _)| *id)
-            .ok()
-            .map(|idx| &self.path_resolutions[idx].1)
     }
 }

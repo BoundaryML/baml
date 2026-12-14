@@ -12,11 +12,11 @@ from baml_sdk.complex_models import (
     PostalAddress,
     ProfileOwner,
     WirePayment,
-    round_trip_complex_profile,
+    round_trip_complex_profile_sync,
 )
 
 
-def test_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class():
+def test_complex_models_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class():
     home = PostalAddress(
         line1="1 Compiler Way",
         line2=None,
@@ -96,4 +96,4 @@ def test_round_trip_complex_profile_preserves_deeply_nested_mixed_shape_class():
         flags=[7, "manual-review", True],
     )
 
-    assert round_trip_complex_profile(profile) == profile
+    assert round_trip_complex_profile_sync(profile) == profile

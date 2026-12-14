@@ -1,4 +1,12 @@
-//! Unified tests for HTTP operations.
+//! Tests for HTTP operations.
+//!
+//! Tests here use insta snapshots (bytecode and/or traceback text), which
+//! cannot be expressed in BAML.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
@@ -59,7 +67,7 @@ async fn http_fetch_and_text() {
         load_const "{URI}/data"
         load_const <omitted>
         call baml.http.fetch
-        sys_op baml.http.Response.text
+        call baml.http.Response.text
         return
     }
     "#);
@@ -71,43 +79,15 @@ async fn http_fetch_and_text() {
     );
 }
 
-#[tokio::test]
-async fn http_response_status() {
-    let (_server, uri) = mock(&[MockEndpoint {
-        path: "/status",
-        status: 201,
-        body: None,
-    }])
-    .await;
-
-    let output = baml_test!(&format!(
-        r#"
-            function main() -> int {{
-                let response = baml.http.fetch("{uri}/status");
-                response.status_code
-            }}
-        "#
-    ));
-
-    insta::assert_snapshot!(stabilize_bytecode(&output.bytecode, &uri), @r#"
-    function main() -> int {
-        load_const "{URI}/status"
-        load_const <omitted>
-        call baml.http.fetch
-        load_field .status_code
-        return
-    }
-    "#);
-    assert_eq!(output.result, Ok(BexExternalValue::Int(201)));
-}
-
 /// Regression test: field access on a foreign class instance must compile
 /// as `load_field`, NOT `load_map_element`.
 #[tokio::test]
 async fn foreign_class_field_access_compiles_correctly() {
     let (_server, uri) = mock(&[MockEndpoint {
         path: "/test",
-        status: 200,
+        // A non-default success status preserves the old status-code propagation
+        // assertion while this regression pins the stronger bytecode contract.
+        status: 201,
         body: Some("ok"),
     }])
     .await;
@@ -132,7 +112,7 @@ async fn foreign_class_field_access_compiles_correctly() {
         return
     }
     "#);
-    assert_eq!(output.result, Ok(BexExternalValue::Int(200)));
+    assert_eq!(output.result, Ok(BexExternalValue::Int(201)));
 }
 
 #[tokio::test]
@@ -253,6 +233,12 @@ async fn http_fetch_network_error() {
     assert_eq!(output.result, Ok(BexExternalValue::Int(0)));
 }
 
+// Kept in Rust (not the baml_src corpus): the silent peer must be a controlled
+// Rust listener that accepts and holds the connection open. A corpus version
+// using `baml.http.Server.bind` as the silent peer is flaky — the BAML
+// listener object can be GC-collected between building the request and the
+// throwing `fetch`, resetting the connection into an `Io` error instead of the
+// expected `Timeout`, intermittently under load.
 #[tokio::test]
 async fn http_fetch_timeout_fires() {
     // A raw TCP listener that accepts connections but never writes an HTTP
@@ -322,16 +308,261 @@ async fn http_response_text_consumed() {
         call baml.http.fetch
         store_var response
         load_var response
-        sys_op baml.http.Response.text
+        call baml.http.Response.text
         store_var first
         load_var response
-        sys_op baml.http.Response.text
+        call baml.http.Response.text
         return
     }
     "#);
     insta::assert_snapshot!(output.result.unwrap_err().to_string(), @r#"
     Traceback (most recent call last):
       File "test.baml", line 5, in user.main
-    uncaught throw: Instance { class_name: "baml.errors.Io", type_args: [], fields: {"message": String("Response body has already been consumed")} }
+    uncaught throw: baml.errors.Io {message: "Response body has already been consumed"}
     "#);
+}
+
+/// A listener that accepts connections and then says nothing, so a request
+/// hangs after connecting. Kept in Rust for the reason given on
+/// `http_fetch_timeout_fires`.
+async fn silent_server() -> (tokio::task::JoinHandle<()>, std::net::SocketAddr) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            if let Ok((conn, _)) = listener.accept().await {
+                held.push(conn);
+            }
+        }
+    });
+    (server, addr)
+}
+
+/// BAML that labels the `Timeout` thrown by `call`: which deadline fired and
+/// the limit it reports.
+fn timeout_label_program(call: &str) -> String {
+    format!(
+        r#"
+        function main() -> string {{
+            {call} catch_all (e) {{
+                let t: baml.errors.Timeout => {{
+                    return `${{t.timeout_type}}:${{t.duration?.to_milliseconds() ?? -1n}}`;
+                }},
+                _ => {{ return `other:${{e.to_string()}}`; }},
+            }};
+            "unexpected success"
+        }}
+        "#
+    )
+}
+
+#[tokio::test]
+async fn http_send_uses_request_timeout() {
+    let (server, addr) = silent_server().await;
+    let output = baml_test!(&timeout_label_program(&format!(
+        r#"baml.http.send(
+            baml.http.Request.from_url("http://{addr}/")
+                .set_method("GET")
+                .set_timeout(baml.time.Duration.from_milliseconds(100))
+        )"#
+    )));
+    server.abort();
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::String("timeout:100".into()))
+    );
+}
+
+#[tokio::test]
+async fn http_send_timeout_argument_overrides_request_timeout() {
+    let (server, addr) = silent_server().await;
+    // The request's own limit is an hour; the argument wins.
+    let output = baml_test!(&timeout_label_program(&format!(
+        r#"baml.http.send(
+            baml.http.Request.from_url("http://{addr}/")
+                .set_method("GET")
+                .set_timeout(baml.time.Duration.from_hours(1)),
+            timeout = baml.time.Duration.from_milliseconds(150),
+        )"#
+    )));
+    server.abort();
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::String("timeout:150".into()))
+    );
+}
+
+#[tokio::test]
+async fn http_send_sse_uses_request_timeout() {
+    let (server, addr) = silent_server().await;
+    let output = baml_test!(&timeout_label_program(&format!(
+        r#"baml.http.send_sse(
+            baml.http.Request {{
+                method: "GET",
+                url: "http://{addr}/",
+                headers: {{}},
+                body: "",
+                timeout: baml.time.Duration.from_milliseconds(100),
+            }}
+        )"#
+    )));
+    server.abort();
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::String("timeout:100".into()))
+    );
+}
+
+#[tokio::test]
+async fn http_connect_timeout_includes_tls_handshake() {
+    // TCP succeeds, but the peer never answers the TLS ClientHello. This
+    // exercises connection establishment deterministically, without a
+    // blackhole IP. The total is left at its default, so only the connect
+    // limit can fire.
+    let (server, addr) = silent_server().await;
+    let output = baml_test!(&timeout_label_program(&format!(
+        r#"baml.http.send(
+            baml.http.Request.from_url("https://{addr}/")
+                .set_method("GET")
+                .set_connect_timeout(baml.time.Duration.from_milliseconds(100))
+        )"#
+    )));
+    server.abort();
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::String("connect_timeout:100".into()))
+    );
+}
+
+#[tokio::test]
+async fn http_non_positive_timeout_is_no_limit() {
+    // A zero total opts out of the default instead of failing immediately.
+    let (_server, uri) = mock(&[MockEndpoint {
+        path: "/ok",
+        status: 200,
+        body: Some("body"),
+    }])
+    .await;
+    let output = baml_test!(&format!(
+        r#"
+        function main() -> string {{
+            let zero = baml.http.fetch("{uri}/ok", timeout = baml.time.Duration.from_seconds(0)).text();
+            let negative = baml.http.send(
+                baml.http.Request.from_url("{uri}/ok")
+                    .set_method("GET")
+                    .set_timeout(baml.time.Duration.from_seconds(-1))
+                    .set_connect_timeout(baml.time.Duration.from_seconds(0))
+            ).text();
+            `${{zero}}|${{negative}}`
+        }}
+        "#
+    ));
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::String("body|body".into()))
+    );
+}
+
+/// A keep-alive HTTP/1.1 server that answers every request with `ok`, and the
+/// number of connections it has accepted.
+async fn counting_server() -> (
+    tokio::task::JoinHandle<()>,
+    std::net::SocketAddr,
+    Arc<AtomicUsize>,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepted);
+    let server = tokio::spawn(async move {
+        while let Ok((mut conn, _)) = listener.accept().await {
+            counter.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                // The requests are bodiless GETs, so each ends at a blank line.
+                let mut pending = Vec::new();
+                let mut buf = [0; 1024];
+                while let Ok(n @ 1..) = conn.read(&mut buf).await {
+                    pending.extend_from_slice(&buf[..n]);
+                    while let Some(end) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                        pending.drain(..end + 4);
+                        let response = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
+                        if conn.write_all(response).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    (server, addr, accepted)
+}
+
+#[tokio::test]
+async fn http_requests_reuse_connections() {
+    let (server, addr, accepted) = counting_server().await;
+
+    // `fetch` and `send` under the default limits share one connection.
+    let output = baml_test!(&format!(
+        r#"
+        function main() -> int {{
+            let ok = 0;
+            for (let i = 0; i < 5; i += 1) {{
+                if (baml.http.fetch("http://{addr}/").text() == "ok") {{ ok += 1; }}
+                let req = baml.http.Request.from_url("http://{addr}/").set_method("GET");
+                if (baml.http.send(req).text() == "ok") {{ ok += 1; }}
+            }}
+            ok
+        }}
+        "#
+    ));
+    assert_eq!(output.result, Ok(BexExternalValue::Int(10)));
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    // The total limit is set per request, so changing it keeps the
+    // connection. A different connect limit opens one more connection, and
+    // later requests with that limit reuse it.
+    let output = baml_test!(&format!(
+        r#"
+        function main() -> int {{
+            let ok = 0;
+            for (let i = 0; i < 3; i += 1) {{
+                let total = baml.time.Duration.from_seconds(7);
+                if (baml.http.fetch("http://{addr}/", timeout = total).text() == "ok") {{ ok += 1; }}
+                let req = baml.http.Request.from_url("http://{addr}/")
+                    .set_method("GET")
+                    .set_connect_timeout(baml.time.Duration.from_seconds(3));
+                if (baml.http.send(req).text() == "ok") {{ ok += 1; }}
+            }}
+            ok
+        }}
+        "#
+    ));
+    server.abort();
+    assert_eq!(output.result, Ok(BexExternalValue::Int(6)));
+    assert_eq!(accepted.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn http_request_from_url_needs_a_method() {
+    // `from_url` leaves the method unset, and sending that is an error.
+    let output = baml_test!(
+        r#"
+        function main() -> string {
+            baml.http.send(baml.http.Request.from_url("http://127.0.0.1:9/")) catch_all (e) {
+                let invalid: baml.errors.InvalidArgument => { return invalid.message; },
+                _ => { return `other:${e.to_string()}`; },
+            };
+            "unexpected success"
+        }
+        "#
+    );
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::String(
+            "Invalid HTTP method '': the request has no method set".into()
+        ))
+    );
 }

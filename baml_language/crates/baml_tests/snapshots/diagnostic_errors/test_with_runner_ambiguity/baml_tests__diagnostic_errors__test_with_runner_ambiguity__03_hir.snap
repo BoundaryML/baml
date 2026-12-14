@@ -1,10 +1,10 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
 ---
-=== HIR2 ===
+=== HIR ===
 class user.MyRunner {
   threshold: float
 }
-function user.$init_test_main(registry: testing.TestCollector) -> ?  [expr] {
-  { registry.register_test("simple runner", () -> void { {  } assert.is_true(true) }, my_runner); registry.register_test("call runner", () -> void { {  } assert.is_true(true) }, testing.Quorum(5, 3)); registry.register_test("constructor runner", () -> void { {  } assert.is_true(true) }, user.MyRunner { threshold: 0.5 }) } null
+function user.$init_test_main( __registry: testing.TestCollector) -> null  [expr] {
+  {  __registry.register_test_at("root", "simple runner", () -> null { {  } assert.is_true(true) }, my_runner, "main#0");  __registry.register_test_at("root", "call runner", () -> null { {  } assert.is_true(true) }, testing.Quorum(5, 3), "main#1");  __registry.register_test_at("root", "constructor runner", () -> null { {  } assert.is_true(true) }, user.MyRunner { threshold: 0.5 }, "main#2") } null
 }

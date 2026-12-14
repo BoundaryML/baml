@@ -4,7 +4,12 @@
 //! compiler error across all phases (parsing, HIR lowering, type checking).
 //! This enables centralized rendering and consistent error handling.
 
+use std::borrow::Cow;
+
 use baml_base::{FileId, Span};
+use borsh::{BorshDeserialize, BorshSerialize};
+
+use crate::message::{DiagnosticMessageHighlight, DiagnosticText};
 
 // ============================================================================
 // DiagnosticPhase - Tracks which compiler phase produced a diagnostic
@@ -13,8 +18,11 @@ use baml_base::{FileId, Span};
 /// The compiler phase that produced a diagnostic.
 ///
 /// This enables grouping diagnostics by phase for display purposes
-/// (e.g., in `tools_onionskin` TUI or `baml_tests` snapshots).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// (e.g., in `baml_tests` snapshots).
+///
+/// The Borsh derives serialize the variant as a declaration-order
+/// discriminant; reordering variants changes the wire format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, BorshSerialize, BorshDeserialize)]
 pub enum DiagnosticPhase {
     /// Parsing phase errors (syntax errors from the parser)
     #[default]
@@ -27,20 +35,12 @@ pub enum DiagnosticPhase {
     Type,
 }
 
-impl DiagnosticPhase {
-    /// Get a short display name for the phase.
-    pub fn name(&self) -> &'static str {
-        match self {
-            DiagnosticPhase::Parse => "parse",
-            DiagnosticPhase::Hir => "hir",
-            DiagnosticPhase::Validation => "validation",
-            DiagnosticPhase::Type => "type",
-        }
-    }
-}
-
 /// Unique identifier for a diagnostic category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// The Borsh derives serialize the variant as a declaration-order
+/// discriminant; reordering variants changes the wire format. A new variant is
+/// therefore appended at the end, whichever group below it belongs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum DiagnosticId {
     // Parse errors (E0009, E0010)
     UnexpectedEof,
@@ -61,7 +61,7 @@ pub enum DiagnosticId {
     // Name errors (E0011)
     DuplicateName,
 
-    // HIR diagnostics (E0012-E0027)
+    // HIR diagnostics (E0012-E0021)
     DuplicateField,
     DuplicateVariant,
     DuplicateMethod,
@@ -89,32 +89,6 @@ pub enum DiagnosticId {
     InvalidGeneratorPropertyValue,
     ReservedFieldName,
     FieldNameMatchesTypeName,
-    InvalidClientResponseType,
-    HttpConfigNotBlock,
-    UnknownHttpConfigField,
-    NegativeTimeout,
-    MissingProvider,
-    UnknownClientProperty,
-    /// `remap_roles` must be a map.
-    RemapRolesNotMap,
-    /// `remap_role` values must be strings.
-    RemapRoleValueNotString,
-    /// Invalid role not in `allowed_roles` list.
-    RemapRoleNotAllowed,
-    /// `allowed_roles` must not be empty.
-    AllowedRolesEmpty,
-    /// `allowed_roles` values must be strings.
-    AllowedRoleNotString,
-    /// Unknown provider in client definition.
-    UnknownProvider,
-    /// Missing required client option(s).
-    MissingClientOptions,
-    /// Composite client has empty strategy.
-    EmptyStrategy,
-    /// Unknown retry policy reference.
-    UnknownRetryPolicy,
-    /// Strategy array element is not a valid client name.
-    InvalidStrategyElement,
 
     // Pattern matching errors (E0062-E0066)
     NonExhaustiveMatch,
@@ -122,8 +96,6 @@ pub enum DiagnosticId {
     NonExhaustiveCatch,
     UnreachableCatchArm,
     UnknownEnumVariant,
-    WatchOnNonVariable,
-    WatchOnUnwatchedVariable,
 
     // Control-flow diagnostics (E0146)
     UnreachableCode,
@@ -146,7 +118,8 @@ pub enum DiagnosticId {
     // Type literal errors (E0033)
     UnsupportedFloatLiteral,
 
-    // Integer literal out of `int` (i63) range (E0139)
+    // Integer literal out of `int` range (E0150). No longer emitted: every
+    // `int` literal that parses is in range. The code stays reserved.
     IntegerLiteralOutOfRange,
 
     // Map type errors (E0039)
@@ -158,38 +131,12 @@ pub enum DiagnosticId {
     TestFieldAttribute,
     UnknownFunctionInTest,
 
-    // Type builder diagnostics (E0040-E0043)
-    TypeBuilderInNonTestContext,
-    DuplicateTypeBuilderBlock,
-    IncompleteDynamicDefinition,
-    TypeBuilderSyntaxError,
-
     // Reserved prefix diagnostics
     ReservedStreamPrefix,
 
     // Cycle detection diagnostics (E0068-E0069)
     AliasCycle,
     ClassCycle,
-
-    // Jinja template diagnostics (E0070-E0086)
-    JinjaUnresolvedVariable,
-    JinjaFunctionReferenceWithoutCall,
-    JinjaInvalidFilter,
-    JinjaInvalidType,
-    JinjaPropertyNotDefined,
-    JinjaEnumValuePropertyAccess,
-    JinjaEnumStringComparison,
-    JinjaPropertyNotFoundInUnion,
-    JinjaPropertyTypeMismatchInUnion,
-    JinjaNonClassInUnion,
-    JinjaWrongArgCount,
-    JinjaMissingArg,
-    JinjaUnknownArg,
-    JinjaWrongArgType,
-    JinjaParseError,
-    JinjaUnsupportedFeature,
-    JinjaInvalidSyntax,
-    JinjaInvalidTest,
 
     // Catch binding errors (E0093)
     InvalidCatchBindingType,
@@ -201,32 +148,32 @@ pub enum DiagnosticId {
     // VIR lowering errors (E0089)
     LoweringError,
 
-    // Removed feature errors (E0098)
-    InstanceofRemoved,
+    // Removed feature errors (E0098) — shared by all removed-syntax
+    // diagnostics (`instanceof`, legacy BEP-066 TypeBuilder syntax, ...).
+    RemovedFeature,
 
     // Namespace diagnostics (E0099)
-    NamespaceShadow,
+    NamespaceNameCollision,
 
-    // Lowering diagnostics (E0101-E0105)
+    // Lowering diagnostics (E0103-E0105)
     MissingName,
     UnparseableType,
     MissingConfigBlock,
     MissingConfigKey,
     MalformedAttribute,
 
-    // Attribute disambiguation (E0106)
-    FieldAttributeInTypePosition,
+    // String literal escape errors (E0109): an unknown or malformed escape
+    // sequence in a `"..."`, backtick, or `b"..."` literal, or a non-ASCII
+    // character in a byte string.
+    InvalidStringEscape,
 
-    // Byte string literal errors (E0109)
-    InvalidByteStringEscape,
-
-    // Void type position errors (E0110)
-    VoidInNonReturnPosition,
+    // E0110 is retired and not to be reused: it reported `void` outside a
+    // return position, and `void` is a type like any other (BEP-079).
 
     // Wildcard `_` type in a non-inferable position (E0147)
     WildcardTypeNotAllowed,
 
-    // Interface diagnostics (BEP-044; E0112-E0120)
+    // Interface diagnostics (BEP-044)
     /// `implements I {}` references an interface that does not exist.
     UnknownInterface,
     /// A class is missing the body of a required interface method.
@@ -246,6 +193,11 @@ pub enum DiagnosticId {
     /// A method body in `implements I {}` has a signature that doesn't match
     /// the interface's declared signature for that method.
     InterfaceMethodSignatureMismatch,
+    /// Retired (E0153): an IO rust function in an `implements` block that
+    /// declared its own generic parameters. Nothing produces it since a rust
+    /// function may not appear in an `implements` block; the variant stays so
+    /// later variants keep their cached discriminants.
+    GenericSysOpMethodInInterfaceImpl,
     /// Two `implements` blocks on the same class declare methods with the
     /// same name — unqualified calls would be ambiguous (BEP-044
     /// §"Method Disambiguation").
@@ -262,6 +214,10 @@ pub enum DiagnosticId {
     UnconstrainedImplTypeParam,
     /// `Self` used in an interface FIELD type (only valid in method signatures).
     SelfInInterfaceField,
+    /// Bare `Self` used in an associated type's DEFAULT. `Self` is universal, so it
+    /// cannot be resolved where the interface is used as an interface-existential
+    /// type (the implementor is hidden).
+    SelfInAssociatedTypeDefault,
     /// An `implements … for <target>` whose `for` target is not a single concrete
     /// type — a union, optional, interface ("dyn"), or `unknown`. Interfaces can
     /// only be implemented for a concrete type (or a concrete type constructor
@@ -270,6 +226,7 @@ pub enum DiagnosticId {
     /// `return`/`break`/`continue` inside a `defer` body that would escape the
     /// defer (BEP-042). Only `throw` may leave a defer.
     DeferControlFlowEscape,
+
     /// An out-of-body `implement<P..> I<args..> for T` violates the orphan rule
     /// (BEP-044, Rust's RFC 2451 "covered" rule): the interface is foreign and no
     /// type local to this package appears in `[T, args..]` before any uncovered
@@ -282,7 +239,7 @@ pub enum DiagnosticId {
     MissingRequiredInterface,
     /// Top-level `implements I for T` attempted to implement an interface
     /// that declares fields.
-    OutOfBodyImplementsFieldInterface,
+    OutOfBodyImplementsInClassOnlyInterface,
     /// A field declaration appeared inside an `implements` block.
     InterfaceFieldDeclaredInImplementsBlock,
     /// The left side of `field as class_field` is not an interface field.
@@ -309,8 +266,10 @@ pub enum DiagnosticId {
     /// A class declares a `from_json` method directly; it must be provided by
     /// implementing the `baml.FromJson` interface instead.
     FromJsonMustImplementInterface,
-    /// A class declares a `cleanup` method whose signature is not the reserved
-    /// magic-finalizer shape `cleanup(self) -> void` (BEP-042).
+    /// Retired (E0144): a class declared a `cleanup` method whose signature
+    /// was not the magic-finalizer shape `cleanup(self) -> void`. Nothing
+    /// produces it since `baml.Cleanup` replaced the magic method; the variant
+    /// stays so later variants keep their cached discriminants.
     CleanupMagicMethodSignature,
 
     // Aliasing lints (E0148)
@@ -320,13 +279,200 @@ pub enum DiagnosticId {
     /// is a lint (warning), not a type error.
     ArrayFilledAliasing,
 
+    // Function-type throws requirement (E0151)
+    /// A function type in a position where its error type cannot be inferred
+    /// (type alias, class field, `let` annotation, nested or return position)
+    /// omits its `throws` clause (`TYPE_SYSTEM.md` rule 5). Only an immediate
+    /// callback parameter of a function declaration may omit it (rule 4).
+    FunctionTypeMissingThrows,
+
     // Serialized-key collision (E0149)
     /// Two or more fields of a class serialize to the same JSON key — either two
     /// fields share an `@alias`, or one field's name equals another field's
     /// `@alias`. Such a schema is unsatisfiable: an aliased field's real name is
-    /// never matched, so `ctx.output_format` renders duplicate keys and a
+    /// never matched, so `ctx.output_format()` renders duplicate keys and a
     /// required shadowed field can never be parsed (Linear B-615).
     DuplicateFieldAlias,
+
+    // Numeric literal validation (E0152)
+    /// A numeric literal token failed validation in `baml_base::num_lit`:
+    /// uppercase base prefix (`0X1F`), no digits after the prefix (`0x`),
+    /// a digit invalid for the base (`0b12`), or an integer literal whose
+    /// magnitude exceeds `i64::MAX`.
+    InvalidNumericLiteral,
+
+    // Builtin interfaces (BEP-062, E0153/E0154)
+    /// An `implements` block targets a compiler-builtin interface
+    /// (`reflect.AnyFunction`), whose conformance is derived by the compiler
+    /// (every function type implements it) and cannot be written by hand.
+    BuiltinInterfaceNotImplementable,
+    /// A generic parameter's bound (`T extends X`) names a compiler-builtin
+    /// interface (`reflect.AnyFunction`) that is only legal as a value type
+    /// (an existential), never as a bound.
+    BuiltinInterfaceNotABound,
+
+    // Mounted packages (BEP-066 mounted-package linking, E0158)
+    /// A call whose callee resolves into a MOUNTED (source-less) dependency
+    /// package. References type from the mounted interface; callables without
+    /// a loc-free bytecode link contract report this diagnostic.
+    MountedPackageCallUnsupported,
+
+    // Projection bases (E0156)
+    /// The dotted projection shorthand (`Base.Member`) was written with the
+    /// interface itself as the base (`Iterator.Element`). A projection's base
+    /// is an implementor type, a bounded type variable, or `Self` — naming
+    /// the interface explicitly takes a qualified projection
+    /// (`(Base as Iterator).Element`). Rust's E0223 analog.
+    InterfaceProjectionBase,
+
+    // Reflection render diagnostics (BEP-066, E0159+).
+    /// An enum definition reached an LLM schema boundary without any values.
+    /// Empty enums are legal declarations/constructions, but have no output
+    /// representation and therefore fail at render time (BEP-066 R-4).
+    EmptyEnumAtRender,
+    /// An interface method (required or default) omits its `throws` clause.
+    InterfaceMethodMissingThrows,
+
+    /// A runtime reflection union constructor received no members. Static
+    /// source cannot spell this defect, so BEP-066 reserves a surface code.
+    RuntimeEmptyUnion,
+
+    /// An interface-typed occurrence reached an LLM output schema renderer.
+    OpenInterfaceAtRender,
+
+    /// Two non-equivalent definitions with the same displayed qualified name
+    /// reached one LLM render/parse context.
+    ConflictingTypeDefinitionAtRender,
+    /// A top-level declaration ($init) can reach a yielding io sysop.
+    InitIoNotAllowed,
+
+    /// A non-data type reached an LLM output schema renderer. These types are
+    /// valid in BAML's type system but have no output-format representation.
+    NonDataTypeAtRender,
+    /// Reflection attempted to extract or dynamically invoke a generic
+    /// callable without a complete runtime type-argument frame.
+    UnspecializedReflectedGeneric,
+    /// A class literal named one of the builtin companion carriers
+    /// (`baml.Int`, `baml.Map`, …). They exist to hang methods on a builtin
+    /// type, never to be instantiated.
+    CannotConstructBuiltinCompanion,
+    /// A condition whose static type decides the branch (always truthy /
+    /// always falsy) - B-1563 truthiness.
+    ConditionAlwaysConstant,
+    /// Retired (E0168): `unreflect(value)` written anywhere other than as the
+    /// whole right-hand side of a body-level `type T = …;` binding. Nothing
+    /// produces it since `let type T = value;` replaced both spellings (their
+    /// removal reports E0098); the variant stays so later variants keep their
+    /// cached discriminants.
+    RuntimeTypeMustBeNamed,
+    /// `reflect.Function.specialize` was given type arguments the
+    /// callable cannot accept: the wrong number of them, one that fails a
+    /// declared interface bound, or any at all for a callable with nothing
+    /// left to bind.
+    ReflectSpecializationFailed,
+    /// An ordinary inference variable remained unresolved at writeback (E0155).
+    TypeMustBeKnown,
+    /// A builtin type spelling was written with type arguments or
+    /// associated-type bindings it does not take (`image<string>`,
+    /// `map<string>`), diagnosed at AST lowering before the arguments could
+    /// be silently erased.
+    InvalidBuiltinTypeArguments,
+    /// A value typed by a body-scoped `let type T = …` binding would be
+    /// observable outside the block that binds `T`: the block's value, a
+    /// thrown type a published clause would carry, or a type still being
+    /// inferred that would be decided as one.
+    ScopedTypeEscapesBlock,
+    /// A binding, item, type parameter, or namespace was named `root`, the
+    /// path to the package itself.
+    RootIsReserved,
+    /// A class literal named a `rust class`. Its state is created only
+    /// by the class's own native functions.
+    CannotConstructOpaqueClass,
+    /// Reserved (E0178): a value path into a package served from its
+    /// compiled interface that names a declaration the interface does not
+    /// carry. Not produced today — the interface cannot yet tell such a
+    /// declaration from a misspelling, so the path reports as an unresolved
+    /// name, as in source. Returns once the interface carries the names of
+    /// its unexported declarations. (Landed as E0173, which
+    /// `CannotConstructOpaqueClass` now uses, then held E0175, which
+    /// `AmbiguousUnion` now uses: a reserved code nothing produces is the one
+    /// safe to move.)
+    ServedInterfaceExportsFunctionsOnly,
+    /// A constant pattern passed to `baml.regex.new` does not compile (E0174).
+    InvalidRegexPattern,
+    /// A `rust class` declared a field. Its state lives in Rust, so it has
+    /// no fields: a field there would be a second, unrelated store (E0189).
+    RustClassHasFields,
+    /// An unparenthesized function/union boundary has two syntactic owners (E0175).
+    AmbiguousUnion,
+    /// Retired (E0177): a builtin the compiler lowers where it is called was
+    /// referenced as a value. Nothing produces it since such builtins became
+    /// ordinary functions; the variant stays so later variants keep their
+    /// cached discriminants.
+    CallSiteBuiltinValue,
+    /// An assignment (`=`, `+=`, ...) targeted a top-level binding: a global
+    /// variable or a client. Globals are set once, by
+    /// `$init`, and every request shares them, so the binding itself is
+    /// immutable; what it holds can still be changed through its fields or
+    /// elements.
+    AssignmentToGlobal,
+    /// A `return` in an expression that is not a function body - a global
+    /// variable's initializer, a parameter default, a template
+    /// interpolation. Each is an expression whose value is its last
+    /// expression; there is nothing for a `return` to leave.
+    ReturnOutsideFunctionBody,
+    /// Global variables whose initializers depend on each other, directly or
+    /// through the functions they call, so no initialization order exists.
+    GlobalInitializationCycle,
+    /// A top-level initializer reaches `spawn` or `await`. `$init` runs while
+    /// the engine is being created, where nothing can be scheduled or waited
+    /// on.
+    InitSuspendNotAllowed,
+    /// A global variable's initializer can throw, and nothing catches it
+    /// (a warning). An uncaught throw in `$init` stops the engine from being
+    /// created at all.
+    InitThrowNotHandled,
+    /// A member of an LLM function's return type that a model's JSON answer
+    /// can never be, such as `uint8array` in `uint8array | string` (a
+    /// warning). The runtime drops it from the output schema.
+    LlmOutputMemberDropped,
+    /// An optional field of an LLM output class that a model's JSON answer
+    /// can never fill, so it is always `null` (a warning).
+    LlmOutputFieldAlwaysNull,
+    /// `@json` attributes that cannot hold: on a class with a `baml.ToJson` or
+    /// `baml.FromJson` override, on the wrong field, or on a union whose
+    /// `@json.fallback` member another member would shadow.
+    InvalidJsonAttribute,
+    /// `break`/`continue` with no loop to leave: written outside every loop,
+    /// or inside a lambda body or template interpolation, which cannot leave
+    /// a loop enclosing it.
+    LoopControlOutsideLoop,
+    /// `break`/`continue` inside a loop's header - a `while` condition, a
+    /// `while let` scrutinee or a C-style `for` update expression - which
+    /// the loop evaluates itself; a loop is left from its body.
+    LoopControlInLoopHeader,
+    /// The operand of a `...spread` in a list literal is statically no list,
+    /// or in a map literal no map (E0190). A nullable container, a union with
+    /// any other member and `unknown` are all rejected: nothing is spread
+    /// dynamically.
+    InvalidSpreadOperand,
+    /// A `rust function` declaring a default for a parameter: only a BAML
+    /// body can compute one.
+    RustFunctionDefault,
+    /// A namespace or class that declares a rust function named `Rust` or
+    /// `Natives`, the names generated Rust bindings take (E0192).
+    RustNameReserved,
+    /// A `rust "<crate>"` declaration specifies an invalid Rust crate
+    /// identifier (E0193).
+    InvalidRustCrateName,
+    /// A `self` method on a `rust class` explicitly specifies a different rust
+    /// crate than the enclosing `rust class` (E0194).
+    RustMethodCrateMismatch,
+    /// User code explicitly invoked or referenced `baml.Cleanup.cleanup` (E0195);
+    /// cleanup finalizers are invoked automatically by the garbage collector.
+    ExplicitCleanupCall,
+    /// A `rust class` directly declared `implements baml.Cleanup` (E0196).
+    RustClassImplementsCleanup,
 }
 
 impl DiagnosticId {
@@ -370,22 +516,6 @@ impl DiagnosticId {
             DiagnosticId::InvalidGeneratorPropertyValue => "E0019",
             DiagnosticId::ReservedFieldName => "E0020",
             DiagnosticId::FieldNameMatchesTypeName => "E0021",
-            DiagnosticId::InvalidClientResponseType => "E0022",
-            DiagnosticId::HttpConfigNotBlock => "E0023",
-            DiagnosticId::UnknownHttpConfigField => "E0024",
-            DiagnosticId::NegativeTimeout => "E0025",
-            DiagnosticId::MissingProvider => "E0026",
-            DiagnosticId::UnknownClientProperty => "E0027",
-            DiagnosticId::RemapRolesNotMap
-            | DiagnosticId::RemapRoleValueNotString
-            | DiagnosticId::RemapRoleNotAllowed
-            | DiagnosticId::AllowedRolesEmpty
-            | DiagnosticId::AllowedRoleNotString => "E0044",
-            DiagnosticId::UnknownProvider => "E0102",
-            DiagnosticId::MissingClientOptions => "E0101",
-            DiagnosticId::EmptyStrategy => "E0090",
-            DiagnosticId::UnknownRetryPolicy => "E0091",
-            DiagnosticId::InvalidStrategyElement => "E0092",
 
             // Pattern matching errors
             DiagnosticId::NonExhaustiveMatch => "E0062",
@@ -393,8 +523,6 @@ impl DiagnosticId {
             DiagnosticId::NonExhaustiveCatch => "E0094",
             DiagnosticId::UnreachableCatchArm => "E0095",
             DiagnosticId::UnknownEnumVariant => "E0064",
-            DiagnosticId::WatchOnNonVariable => "E0065",
-            DiagnosticId::WatchOnUnwatchedVariable => "E0066",
 
             // Control-flow diagnostics
             DiagnosticId::UnreachableCode => "E0146",
@@ -416,7 +544,9 @@ impl DiagnosticId {
 
             // Type literal errors
             DiagnosticId::UnsupportedFloatLiteral => "E0033",
-            DiagnosticId::IntegerLiteralOutOfRange => "E0139",
+            // E0139 is the orphan-rule code (`ImplViolatesOrphanRule`, BEP-044); this
+            // literal error previously collided with it — moved to the next free code.
+            DiagnosticId::IntegerLiteralOutOfRange => "E0150",
 
             // Map type errors
             DiagnosticId::InvalidMapArity => "E0039",
@@ -427,35 +557,9 @@ impl DiagnosticId {
             DiagnosticId::TestFieldAttribute => "E0036",
             DiagnosticId::UnknownFunctionInTest => "E0088",
 
-            // Type builder diagnostics
-            DiagnosticId::TypeBuilderInNonTestContext => "E0040",
-            DiagnosticId::DuplicateTypeBuilderBlock => "E0041",
-            DiagnosticId::IncompleteDynamicDefinition => "E0042",
-            DiagnosticId::TypeBuilderSyntaxError => "E0043",
-
             // Cycle detection diagnostics
             DiagnosticId::AliasCycle => "E0068",
             DiagnosticId::ClassCycle => "E0069",
-
-            // Jinja template diagnostics
-            DiagnosticId::JinjaUnresolvedVariable => "E0070",
-            DiagnosticId::JinjaFunctionReferenceWithoutCall => "E0071",
-            DiagnosticId::JinjaInvalidFilter => "E0072",
-            DiagnosticId::JinjaInvalidType => "E0073",
-            DiagnosticId::JinjaPropertyNotDefined => "E0074",
-            DiagnosticId::JinjaEnumValuePropertyAccess => "E0075",
-            DiagnosticId::JinjaEnumStringComparison => "E0076",
-            DiagnosticId::JinjaPropertyNotFoundInUnion => "E0077",
-            DiagnosticId::JinjaPropertyTypeMismatchInUnion => "E0078",
-            DiagnosticId::JinjaNonClassInUnion => "E0079",
-            DiagnosticId::JinjaWrongArgCount => "E0080",
-            DiagnosticId::JinjaMissingArg => "E0081",
-            DiagnosticId::JinjaUnknownArg => "E0082",
-            DiagnosticId::JinjaWrongArgType => "E0083",
-            DiagnosticId::JinjaParseError => "E0084",
-            DiagnosticId::JinjaUnsupportedFeature => "E0085",
-            DiagnosticId::JinjaInvalidSyntax => "E0086",
-            DiagnosticId::JinjaInvalidTest => "E0087",
 
             // Reserved prefix errors
             DiagnosticId::ReservedStreamPrefix => "E0100",
@@ -471,9 +575,9 @@ impl DiagnosticId {
             DiagnosticId::LoweringError => "E0089",
 
             // Removed feature errors
-            DiagnosticId::InstanceofRemoved => "E0098",
+            DiagnosticId::RemovedFeature => "E0098",
 
-            DiagnosticId::NamespaceShadow => "E0099",
+            DiagnosticId::NamespaceNameCollision => "E0099",
 
             // Lowering diagnostics
             DiagnosticId::MissingName => "E0107",
@@ -482,14 +586,9 @@ impl DiagnosticId {
             DiagnosticId::MissingConfigKey => "E0104",
             DiagnosticId::MalformedAttribute => "E0105",
 
-            // Attribute disambiguation
-            DiagnosticId::FieldAttributeInTypePosition => "E0106",
+            // String literal escape errors
+            DiagnosticId::InvalidStringEscape => "E0109",
 
-            // Byte string literal errors
-            DiagnosticId::InvalidByteStringEscape => "E0109",
-
-            // Void type position errors
-            DiagnosticId::VoidInNonReturnPosition => "E0110",
             DiagnosticId::WildcardTypeNotAllowed => "E0147",
 
             // Interface diagnostics
@@ -507,7 +606,7 @@ impl DiagnosticId {
             DiagnosticId::DefaultOnRequiredMethod => "E0123",
             DiagnosticId::MissingInterfaceField => "E0124",
             DiagnosticId::MissingRequiredInterface => "E0125",
-            DiagnosticId::OutOfBodyImplementsFieldInterface => "E0126",
+            DiagnosticId::OutOfBodyImplementsInClassOnlyInterface => "E0126",
             DiagnosticId::InterfaceFieldDeclaredInImplementsBlock => "E0127",
             DiagnosticId::UnknownInterfaceFieldLink => "E0128",
             DiagnosticId::UnknownClassFieldInInterfaceLink => "E0129",
@@ -522,23 +621,81 @@ impl DiagnosticId {
             DiagnosticId::ImplTargetNotConcrete => "E0138",
             DiagnosticId::ImplViolatesOrphanRule => "E0139",
             DiagnosticId::ToStringMustImplementInterface => "E0140",
+            DiagnosticId::SelfInAssociatedTypeDefault => "E0157",
             DiagnosticId::DeferControlFlowEscape => "E0141",
             DiagnosticId::ToJsonMustImplementInterface => "E0142",
             DiagnosticId::FromJsonMustImplementInterface => "E0143",
             DiagnosticId::CleanupMagicMethodSignature => "E0144",
+            DiagnosticId::RuntimeEmptyUnion => "E0160",
+            DiagnosticId::OpenInterfaceAtRender => "E0161",
+            DiagnosticId::ConflictingTypeDefinitionAtRender => "E0162",
+            DiagnosticId::InitIoNotAllowed => "E0163",
+            DiagnosticId::NonDataTypeAtRender => "E0164",
+            DiagnosticId::ConditionAlwaysConstant => "E0167",
             DiagnosticId::GenericBoundNotInterface => "E0145",
+            DiagnosticId::GenericSysOpMethodInInterfaceImpl => "E0153",
 
             // Aliasing lints
             DiagnosticId::ArrayFilledAliasing => "E0148",
 
             // Serialized-key collision
             DiagnosticId::DuplicateFieldAlias => "E0149",
+
+            // Function-type throws requirement
+            DiagnosticId::FunctionTypeMissingThrows => "E0151",
+
+            // Numeric literal validation
+            DiagnosticId::InvalidNumericLiteral => "E0152",
+            // E0153 is also the retired `GenericSysOpMethodInInterfaceImpl`'s
+            // code; nothing reports that one any more.
+            DiagnosticId::BuiltinInterfaceNotImplementable => "E0153",
+            DiagnosticId::BuiltinInterfaceNotABound => "E0154",
+            DiagnosticId::InterfaceProjectionBase => "E0156",
+            DiagnosticId::MountedPackageCallUnsupported => "E0158",
+            DiagnosticId::EmptyEnumAtRender => "E0159",
+            // E0164 is owned by the non-data output-format diagnostic in #4470.
+            DiagnosticId::UnspecializedReflectedGeneric => "E0165",
+            DiagnosticId::CannotConstructBuiltinCompanion => "E0166",
+            // E0167 is owned by the always-constant-condition lint in #4498.
+            DiagnosticId::RuntimeTypeMustBeNamed => "E0168",
+            DiagnosticId::ReflectSpecializationFailed => "E0169",
+            DiagnosticId::InterfaceMethodMissingThrows => "E0170",
+            DiagnosticId::InvalidRegexPattern => "E0174",
+            DiagnosticId::AmbiguousUnion => "E0175",
+            DiagnosticId::TypeMustBeKnown => "E0155",
+            DiagnosticId::InvalidBuiltinTypeArguments => "E0171",
+            DiagnosticId::ScopedTypeEscapesBlock => "E0172",
+            DiagnosticId::CannotConstructOpaqueClass => "E0173",
+            DiagnosticId::RootIsReserved => "E0176",
+            DiagnosticId::ServedInterfaceExportsFunctionsOnly => "E0178",
+            DiagnosticId::CallSiteBuiltinValue => "E0177",
+            DiagnosticId::AssignmentToGlobal => "E0179",
+            DiagnosticId::ReturnOutsideFunctionBody => "E0180",
+            DiagnosticId::GlobalInitializationCycle => "E0181",
+            DiagnosticId::InitSuspendNotAllowed => "E0182",
+            DiagnosticId::InitThrowNotHandled => "E0183",
+            DiagnosticId::LlmOutputMemberDropped => "E0184",
+            DiagnosticId::LlmOutputFieldAlwaysNull => "E0185",
+            DiagnosticId::InvalidJsonAttribute => "E0186",
+            DiagnosticId::LoopControlOutsideLoop => "E0187",
+            DiagnosticId::LoopControlInLoopHeader => "E0188",
+            DiagnosticId::RustClassHasFields => "E0189",
+            DiagnosticId::InvalidSpreadOperand => "E0190",
+            DiagnosticId::RustFunctionDefault => "E0191",
+            DiagnosticId::RustNameReserved => "E0192",
+            DiagnosticId::InvalidRustCrateName => "E0193",
+            DiagnosticId::RustMethodCrateMismatch => "E0194",
+            DiagnosticId::ExplicitCleanupCall => "E0195",
+            DiagnosticId::RustClassImplementsCleanup => "E0196",
         }
     }
 }
 
 /// Severity level of a diagnostic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// The Borsh derives serialize the variant as a declaration-order
+/// discriminant; reordering variants changes the wire format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Severity {
     /// An error that prevents compilation.
     Error,
@@ -555,34 +712,41 @@ pub struct Annotation {
     pub span: Span,
     /// Message for this annotation (optional).
     pub message: Option<String>,
+    /// Styled ranges within `message`.
+    pub message_highlights: Vec<DiagnosticMessageHighlight>,
     /// Whether this is the primary annotation.
     pub is_primary: bool,
 }
 
 impl Annotation {
     /// Create a primary annotation with a message.
-    pub fn primary(span: Span, message: impl Into<String>) -> Self {
+    pub fn primary(span: Span, message: impl Into<DiagnosticText>) -> Self {
+        let (message, message_highlights) = message.into().into_parts();
         Self {
             span,
-            message: Some(message.into()),
+            message: Some(message),
+            message_highlights,
             is_primary: true,
         }
     }
 
-    /// Create a primary annotation without a message.
-    pub fn primary_no_msg(span: Span) -> Self {
+    /// Create a primary annotation without a label.
+    pub fn primary_span(span: Span) -> Self {
         Self {
             span,
             message: None,
+            message_highlights: Vec::new(),
             is_primary: true,
         }
     }
 
     /// Create a secondary annotation with a message.
-    pub fn secondary(span: Span, message: impl Into<String>) -> Self {
+    pub fn secondary(span: Span, message: impl Into<DiagnosticText>) -> Self {
+        let (message, message_highlights) = message.into().into_parts();
         Self {
             span,
-            message: Some(message.into()),
+            message: Some(message),
+            message_highlights,
             is_primary: false,
         }
     }
@@ -595,26 +759,21 @@ pub struct RelatedInfo {
     pub span: Span,
     /// The message describing this related location.
     pub message: String,
+    /// Styled ranges within `message`.
+    pub message_highlights: Vec<DiagnosticMessageHighlight>,
     /// Optional file path for display purposes.
     pub file_path: Option<String>,
 }
 
 impl RelatedInfo {
     /// Create a new related info with a span and message.
-    pub fn new(span: Span, message: impl Into<String>) -> Self {
+    pub fn new(span: Span, message: impl Into<DiagnosticText>) -> Self {
+        let (message, message_highlights) = message.into().into_parts();
         Self {
             span,
-            message: message.into(),
+            message,
+            message_highlights,
             file_path: None,
-        }
-    }
-
-    /// Create a new related info with file path for display.
-    pub fn with_path(span: Span, message: impl Into<String>, path: impl Into<String>) -> Self {
-        Self {
-            span,
-            message: message.into(),
-            file_path: Some(path.into()),
         }
     }
 }
@@ -623,7 +782,7 @@ impl RelatedInfo {
 ///
 /// This type is inspired by `ruff_db::Diagnostic` and enables:
 /// - Centralized diagnostic collection via `Project::check()`
-/// - Multi-format rendering (Ariadne for CLI, LSP types for editors)
+/// - Multi-format rendering (Miette for CLI, LSP types for editors)
 /// - Consistent error handling across all compiler phases
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -633,6 +792,8 @@ pub struct Diagnostic {
     pub severity: Severity,
     /// The main error message.
     pub message: String,
+    /// Styled ranges within `message`.
+    pub message_highlights: Vec<DiagnosticMessageHighlight>,
     /// Annotations pointing to relevant source locations.
     pub annotations: Vec<Annotation>,
     /// Related information (e.g., "first defined here").
@@ -643,11 +804,13 @@ pub struct Diagnostic {
 
 impl Diagnostic {
     /// Create a new diagnostic with a single primary span.
-    pub fn new(id: DiagnosticId, severity: Severity, message: impl Into<String>) -> Self {
+    pub fn new(id: DiagnosticId, severity: Severity, message: impl Into<DiagnosticText>) -> Self {
+        let (message, message_highlights) = message.into().into_parts();
         Self {
             id,
             severity,
-            message: message.into(),
+            message,
+            message_highlights,
             annotations: Vec::new(),
             related_info: Vec::new(),
             phase: DiagnosticPhase::default(),
@@ -655,12 +818,12 @@ impl Diagnostic {
     }
 
     /// Create an error diagnostic.
-    pub fn error(id: DiagnosticId, message: impl Into<String>) -> Self {
+    pub fn error(id: DiagnosticId, message: impl Into<DiagnosticText>) -> Self {
         Self::new(id, Severity::Error, message)
     }
 
     /// Create a warning diagnostic.
-    pub fn warning(id: DiagnosticId, message: impl Into<String>) -> Self {
+    pub fn warning(id: DiagnosticId, message: impl Into<DiagnosticText>) -> Self {
         Self::new(id, Severity::Warning, message)
     }
 
@@ -673,7 +836,7 @@ impl Diagnostic {
 
     /// Add a primary annotation at a span with a message.
     #[must_use]
-    pub fn with_primary(mut self, span: Span, message: impl Into<String>) -> Self {
+    pub fn with_primary(mut self, span: Span, message: impl Into<DiagnosticText>) -> Self {
         self.annotations.push(Annotation::primary(span, message));
         self
     }
@@ -681,35 +844,21 @@ impl Diagnostic {
     /// Add a primary annotation at a span using the main message.
     #[must_use]
     pub fn with_primary_span(mut self, span: Span) -> Self {
-        self.annotations
-            .push(Annotation::primary(span, self.message.clone()));
+        self.annotations.push(Annotation::primary_span(span));
         self
     }
 
     /// Add a secondary annotation at a span.
     #[must_use]
-    pub fn with_secondary(mut self, span: Span, message: impl Into<String>) -> Self {
+    pub fn with_secondary(mut self, span: Span, message: impl Into<DiagnosticText>) -> Self {
         self.annotations.push(Annotation::secondary(span, message));
         self
     }
 
     /// Add related information.
     #[must_use]
-    pub fn with_related(mut self, span: Span, message: impl Into<String>) -> Self {
+    pub fn with_related(mut self, span: Span, message: impl Into<DiagnosticText>) -> Self {
         self.related_info.push(RelatedInfo::new(span, message));
-        self
-    }
-
-    /// Add related information with file path.
-    #[must_use]
-    pub fn with_related_path(
-        mut self,
-        span: Span,
-        message: impl Into<String>,
-        path: impl Into<String>,
-    ) -> Self {
-        self.related_info
-            .push(RelatedInfo::with_path(span, message, path));
         self
     }
 
@@ -724,6 +873,19 @@ impl Diagnostic {
             .iter()
             .find(|a| a.is_primary)
             .map(|a| a.span)
+    }
+
+    /// Return the headline plus a distinct primary annotation label.
+    pub fn message_with_primary_label(&self) -> Cow<'_, str> {
+        self.annotations
+            .iter()
+            .find(|annotation| annotation.is_primary)
+            .and_then(|annotation| annotation.message.as_deref())
+            .filter(|message| *message != self.message)
+            .map_or_else(
+                || Cow::Borrowed(self.message.as_str()),
+                |message| Cow::Owned(format!("{}: {message}", self.message)),
+            )
     }
 
     /// Get the primary file ID.
@@ -780,6 +942,17 @@ mod tests {
     }
 
     #[test]
+    fn message_with_primary_label_preserves_span_detail() {
+        let diag = Diagnostic::error(DiagnosticId::TypeMismatch, "mismatched types")
+            .with_primary(test_span(), "expected `int`, found `string`");
+
+        assert_eq!(
+            diag.message_with_primary_label(),
+            "mismatched types: expected `int`, found `string`"
+        );
+    }
+
+    #[test]
     fn test_all_error_codes() {
         // Ensure all DiagnosticId variants have unique error codes
         let ids = vec![
@@ -795,13 +968,102 @@ mod tests {
             DiagnosticId::UnexpectedToken,
             DiagnosticId::DuplicateName,
             DiagnosticId::LoweringError,
-            DiagnosticId::InstanceofRemoved,
-            DiagnosticId::NamespaceShadow,
+            DiagnosticId::RemovedFeature,
+            DiagnosticId::NamespaceNameCollision,
         ];
 
         for id in ids {
             let code = id.code();
             assert!(code.starts_with('E'), "Code should start with E: {code}");
         }
+    }
+
+    #[test]
+    fn borsh_discriminants_are_stable() {
+        // Borsh serializes these fieldless enums as a declaration-order
+        // discriminant (single byte). A snapshot of representative variants
+        // guards against a silent reorder.
+        assert_eq!(
+            borsh::to_vec(&DiagnosticId::UnexpectedEof).unwrap(),
+            vec![0]
+        );
+        assert_eq!(borsh::to_vec(&DiagnosticId::TypeMismatch).unwrap(), vec![3]);
+        // A late variant, so an insertion anywhere before it is caught too:
+        // new variants are appended.
+        assert_eq!(
+            borsh::to_vec(&DiagnosticId::ScopedTypeEscapesBlock).unwrap(),
+            vec![123]
+        );
+        assert_eq!(borsh::to_vec(&Severity::Error).unwrap(), vec![0]);
+        assert_eq!(borsh::to_vec(&Severity::Warning).unwrap(), vec![1]);
+        assert_eq!(borsh::to_vec(&DiagnosticPhase::Parse).unwrap(), vec![0]);
+        assert_eq!(borsh::to_vec(&DiagnosticPhase::Type).unwrap(), vec![3]);
+
+        // Round-trip every representative id to prove deserialize is the inverse.
+        for id in [
+            DiagnosticId::TypeMismatch,
+            DiagnosticId::DuplicateFieldAlias,
+            DiagnosticId::OverlappingImplements,
+        ] {
+            let bytes = borsh::to_vec(&id).unwrap();
+            assert_eq!(borsh::from_slice::<DiagnosticId>(&bytes).unwrap(), id);
+        }
+    }
+
+    /// Every variant, recovered from the declaration-order discriminant the
+    /// Borsh derive assigns. Deserializing `[i]` for ascending `i` enumerates
+    /// the enum without a hand-maintained list to fall out of date.
+    fn all_diagnostic_ids() -> Vec<DiagnosticId> {
+        (0..=u8::MAX)
+            .map_while(|byte| borsh::from_slice::<DiagnosticId>(&[byte]).ok())
+            .collect()
+    }
+
+    #[test]
+    fn a_code_is_shared_only_where_this_test_says_so() {
+        // Two ids may map to one code only when they are the same error to a
+        // reader. Everything else here is a pre-existing collision between
+        // unrelated errors: two authors reached for the next free number at
+        // the same time, and nothing failed. Adding a row is a decision, not
+        // a formality - a new id takes a fresh code.
+        const SHARED: &[(&str, &[&str])] = &[
+            ("E0010", &["UnexpectedToken", "InvalidSyntax"]),
+            ("E0093", &["DuplicateMethod", "InvalidCatchBindingType"]),
+            ("E0094", &["DuplicateBinding", "NonExhaustiveCatch"]),
+            ("E0112", &["IrrefutablePatternInIfLet", "UnknownInterface"]),
+            ("E0113", &["LetElseMustDiverge", "MissingInterfaceMethod"]),
+            (
+                "E0114",
+                &["IrrefutablePatternInLetElse", "DuplicateImplementsBlock"],
+            ),
+            (
+                "E0153",
+                &[
+                    "GenericSysOpMethodInInterfaceImpl",
+                    "BuiltinInterfaceNotImplementable",
+                ],
+            ),
+        ];
+
+        let mut by_code: std::collections::BTreeMap<&str, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for id in all_diagnostic_ids() {
+            by_code
+                .entry(id.code())
+                .or_default()
+                .push(format!("{id:?}"));
+        }
+        let shared: Vec<(&str, Vec<String>)> = by_code
+            .into_iter()
+            .filter(|(_, ids)| ids.len() > 1)
+            .collect();
+        let expected: Vec<(&str, Vec<String>)> = SHARED
+            .iter()
+            .map(|(code, ids)| (*code, ids.iter().map(ToString::to_string).collect()))
+            .collect();
+        assert_eq!(
+            shared, expected,
+            "a diagnostic code is shared by ids this test does not list; give the new id its own code"
+        );
     }
 }

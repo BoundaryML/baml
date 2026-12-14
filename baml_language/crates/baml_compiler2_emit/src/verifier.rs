@@ -5,9 +5,9 @@
 
 use std::collections::HashSet;
 
-use baml_compiler2_mir::{BlockId, Local, MirFunctionBody, StatementKind, Terminator};
+use baml_compiler2_mir::{BlockId, MirFunctionBody, Terminator};
 
-use crate::analysis::{self, AnalysisResult, LocalClassification};
+use crate::analysis::{self, AnalysisResult};
 
 /// Verify MIR + analysis invariants required by bytecode emission.
 ///
@@ -77,58 +77,14 @@ pub(crate) fn verify_mir_emit_invariants(
             );
         }
     }
-
-    // Watched locals must always be real so Watch/Unwatch have stable slots.
-    for (idx, decl) in body.locals.iter().enumerate() {
-        if decl.is_watched {
-            let local = Local(idx);
-            assert!(
-                decl.name.is_some(),
-                "watched local {local} must have a user-visible name",
-            );
-            let class = analysis
-                .classifications
-                .get(&local)
-                .copied()
-                .unwrap_or_else(|| panic!("missing classification for watched local {local}"));
-            assert!(
-                class == LocalClassification::Real,
-                "watched local {local} classified as {class:?} (expected Real)",
-            );
-        }
-    }
-
-    // Watch-manipulation statements must only reference watched locals.
-    for block in &body.blocks {
-        for stmt in &block.statements {
-            let Some(local) = (match &stmt.kind {
-                StatementKind::Unwatch(local)
-                | StatementKind::WatchNotify(local)
-                | StatementKind::WatchOptions { local, .. } => Some(*local),
-                _ => None,
-            }) else {
-                continue;
-            };
-
-            let decl = body.local(local);
-            assert!(
-                decl.is_watched,
-                "watch statement references non-watched local {local}",
-            );
-            assert!(
-                decl.name.is_some(),
-                "watch statement references unnamed watched local {local}",
-            );
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use baml_compiler2_mir::{
-        BasicBlock, Constant, LocalDecl, MirFunctionBody, Operand, Place, Rvalue, Statement,
+        BasicBlock, Constant, Local, LocalDecl, MirFunctionBody, Operand, Place, RuntimeTy, Rvalue,
+        Statement, StatementKind,
     };
-    use baml_type::RuntimeTy;
 
     use super::*;
     use crate::analysis::AnalysisResult;
@@ -136,26 +92,12 @@ mod tests {
     fn local(name: &str) -> LocalDecl {
         LocalDecl {
             name: Some(baml_base::Name::new(name)),
-            ty: RuntimeTy::Int {
-                attr: baml_type::TyAttr::default(),
-            },
+            ty: RuntimeTy::Int,
             span: None,
             scope_span: None,
-            is_watched: false,
             is_captured: false,
-        }
-    }
-
-    fn local_watched(name: &str) -> LocalDecl {
-        LocalDecl {
-            name: Some(baml_base::Name::new(name)),
-            ty: RuntimeTy::Int {
-                attr: baml_type::TyAttr::default(),
-            },
-            span: None,
-            scope_span: None,
-            is_watched: true,
-            is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
@@ -172,20 +114,24 @@ mod tests {
     #[test]
     fn verifier_allows_exhaustive_switch_with_unreachable_default() {
         let mut body = MirFunctionBody {
-            catch_regions: vec![],
             blocks: vec![
                 BasicBlock {
                     id: BlockId(0),
                     statements: vec![],
                     terminator: Some(Terminator::Switch {
                         discriminant: Operand::Constant(Constant::Int(0)),
-                        arms: vec![(0, BlockId(1))],
+                        arms: vec![(baml_compiler2_mir::SwitchKey::Int(0), BlockId(1))],
                         otherwise: BlockId(2),
                         exhaustive: true,
                         arm_names: vec![],
                     }),
                     span: None,
                     terminator_span: None,
+                    unwind: None,
+                    handling: None,
+                    landing: None,
+                    shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -193,6 +139,11 @@ mod tests {
                     terminator: Some(Terminator::Return),
                     span: None,
                     terminator_span: None,
+                    unwind: None,
+                    handling: None,
+                    landing: None,
+                    shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -200,11 +151,16 @@ mod tests {
                     terminator: Some(Terminator::Unreachable),
                     span: None,
                     terminator_span: None,
+                    unwind: None,
+                    handling: None,
+                    landing: None,
+                    shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local("ret")],
-            viz_nodes: vec![],
         };
         // Ensure IDs/indexes stay coherent for this synthetic MIR.
         for (i, block) in body.blocks.iter_mut().enumerate() {
@@ -219,20 +175,24 @@ mod tests {
     #[should_panic(expected = "exhaustive switch")]
     fn verifier_rejects_exhaustive_switch_with_reachable_default() {
         let mut body = MirFunctionBody {
-            catch_regions: vec![],
             blocks: vec![
                 BasicBlock {
                     id: BlockId(0),
                     statements: vec![],
                     terminator: Some(Terminator::Switch {
                         discriminant: Operand::Constant(Constant::Int(0)),
-                        arms: vec![(0, BlockId(1))],
+                        arms: vec![(baml_compiler2_mir::SwitchKey::Int(0), BlockId(1))],
                         otherwise: BlockId(2),
                         exhaustive: true,
                         arm_names: vec![],
                     }),
                     span: None,
                     terminator_span: None,
+                    unwind: None,
+                    handling: None,
+                    landing: None,
+                    shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -240,6 +200,11 @@ mod tests {
                     terminator: Some(Terminator::Return),
                     span: None,
                     terminator_span: None,
+                    unwind: None,
+                    handling: None,
+                    landing: None,
+                    shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -247,34 +212,16 @@ mod tests {
                     terminator: Some(Terminator::Goto { target: BlockId(1) }),
                     span: None,
                     terminator_span: None,
+                    unwind: None,
+                    handling: None,
+                    landing: None,
+                    shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local("ret")],
-            viz_nodes: vec![],
-        };
-        for (i, block) in body.blocks.iter_mut().enumerate() {
-            block.id = BlockId(i);
-        }
-        let arity = 0usize;
-        let analysis = AnalysisResult::analyze(&body, arity, crate::analysis::OptLevel::One);
-        verify_mir_emit_invariants(&body, arity, &analysis);
-    }
-
-    #[test]
-    fn verifier_accepts_watched_locals_classified_real() {
-        let mut body = MirFunctionBody {
-            catch_regions: vec![],
-            blocks: vec![BasicBlock {
-                id: BlockId(0),
-                statements: vec![],
-                terminator: Some(Terminator::Return),
-                span: None,
-                terminator_span: None,
-            }],
-            entry: BlockId(0),
-            locals: vec![local("ret"), local_watched("x")],
-            viz_nodes: vec![],
         };
         for (i, block) in body.blocks.iter_mut().enumerate() {
             block.id = BlockId(i);

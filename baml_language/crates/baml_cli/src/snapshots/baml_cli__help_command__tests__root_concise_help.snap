@@ -1,0 +1,47 @@
+---
+source: crates/baml_cli/src/help_command.rs
+expression: concise
+---
+Build and run BAML projects.
+
+Usage: baml [OPTIONS] <COMMAND>
+
+Commands:
+  new          Create a new BAML project directory
+  init         Initialize a new BAML project (creates baml.toml)
+  check        Check BAML source files for compiler errors
+  fmt          Format BAML source files
+  test         Run BAML tests
+  run          Run a BAML function or script
+  pack         Package a BAML target as a standalone executable
+  generate     Generate client code from BAML definitions
+  describe     Describe a BAML symbol
+  codequality  Show code quality metrics
+  playground   Open the BAML playground in a browser
+  local        Commands that also exist under `baml cloud`, run on this machine
+  cloud        Boundary Cloud: everything that needs an account
+  query        Shortcut for `recordings query`: cloud when logged in, otherwise local
+  login        Shortcut for `baml cloud auth login`
+  logout       Shortcut for `baml cloud auth logout`
+  ide          Install or manage IDE integration assets
+  agent        Install the toolchain's BAML agent skill for this project
+  telemetry    Show or change BAML CLI telemetry preferences
+  help         Display documentation for a command
+  lsp          Start a language server
+
+Global options:
+      --project-dir <PATH>          Discover the BAML project from this path
+  -q, --quiet                       Print no status or progress on stderr
+      --output-format <FORMAT>      What goes to stdout [default: text] [possible values: text,
+                                    json, jsonl]
+      --color <WHEN>                Control ANSI colors [possible values: auto, always, never]
+      --output-preset <PRESET>      Select output defaults [default: auto] [possible values: auto,
+                                    human, agent]
+      --hyperlinks <WHEN>           Control terminal hyperlinks [possible values: auto, always,
+                                    never]
+      --diagnostic-format <FORMAT>  Select the diagnostic format [possible values: human, agent,
+                                    concise]
+  -h, --help                        Display concise help for this command
+  -V, --version                     Print version
+
+Use `baml help <command>` for more details.

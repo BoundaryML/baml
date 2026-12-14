@@ -3,7 +3,7 @@ use std::{
     fmt::Display,
     mem::MaybeUninit,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicU8, Ordering},
     },
 };
@@ -11,9 +11,9 @@ use std::{
 use borsh::{BorshDeserialize, BorshSerialize};
 use tokio_util::sync::CancellationToken;
 
-use crate::{HeapPtr, Value};
+use crate::{RealizedTy, Value, errors::StackFrame};
 
-/// Error payload carried by a future's [`Future::ready`] `SetOnce` when the
+/// Error payload carried by a future's [`Future::ready_waiter`] `SetOnce` when the
 /// underlying engine produced an unrecoverable internal error.
 ///
 /// Type-erased so this crate doesn't have to pull in `bex_engine`'s
@@ -28,10 +28,9 @@ pub type FutureInternalError = Box<dyn std::error::Error + Send + Sync>;
 ///
 /// Holds the cross-thread state-machine for one `spawn { ... }` body:
 /// atomic discriminant, optional result value, cancellation token, and a
-/// `SetOnce` that wakes any consumer blocked in `await`. All synchronization
-/// primitives live on the heap object itself — there is no central
-/// `FutureManager` registry — so producer (spawned task) and consumer
-/// (awaiter / `f.cancel()` caller) communicate directly through the heap.
+/// `SetOnce` that wakes any consumer blocked in `await`. The engine registry
+/// only roots pending futures and looks them up by id; producer and consumer
+/// state is synchronized through this heap object.
 ///
 /// Concretely:
 ///
@@ -65,21 +64,39 @@ pub struct Future {
     /// stored with `Release`. The first thread to successfully transition
     /// `Pending → terminal` via `compare_exchange` is the unique writer.
     state: AtomicU8,
+    /// Metadata orthogonal to the terminal state. `observed` is set when an
+    /// await delivers an error. `cancelled` records that cancellation reached
+    /// the producer (see [`Future::was_cancelled`]); `f.cancel()` sets it even
+    /// when the future already settled and cancellation cannot change it.
+    /// `reported` is set when GC transfers an unreachable error to the
+    /// engine-owned reporting queue.
+    flags: AtomicU8,
     /// Set at construction; never modified. Purely for debug/tracing.
     id: FutureId,
+    /// The return/throws types that the value will match.
+    /// Used for reflection/pattern matching.
+    /// Set once when the future is created; the GC repoints the heads inside
+    /// through [`Future::visit_heads_mut`] when their declarations move.
+    /// `Box`, not `Arc`: a shared allocation cannot be soundly head-walked
+    /// (repointing would either fork it or mutate every holder), so each
+    /// future owns the types the GC fixes up in place.
+    types: Box<FutureOutputTypes>,
     /// Written at most once by whichever writer wins the `state` CAS.
     /// Valid only when `state` indicates `Ready` or `Error`. For
     /// `Cancelled` / `InternalError`, this stays uninitialized.
     value: UnsafeCell<MaybeUninit<Value>>,
+    /// Trace captured when this future settles to `Error`. Kept separately
+    /// from `value` because stack frames contain no GC-managed pointers.
+    error_trace: Arc<OnceLock<Arc<[StackFrame]>>>,
     /// Cancellation signal observed by the producer. Fired by
     /// `f.cancel()` or by parent-cascade when an ancestor is cancelled.
     pub cancel: CancellationToken,
-    /// Cross-task wake: producer (or cancel) sets it on terminal
+    /// Cross-task settlement state: producer (or cancel) sets `ready` on terminal
     /// transition; awaiter clones the Arc and `.wait().await`s.
     /// `Ok(())` is "look at `state` for the actual outcome"; `Err(_)`
     /// carries an unrecoverable engine error for surfacing through the
     /// engine's `Await` resume path.
-    pub ready: Arc<tokio::sync::SetOnce<Result<(), FutureInternalError>>>,
+    ready: Arc<tokio::sync::SetOnce<Result<(), FutureInternalError>>>,
 }
 
 // SAFETY: All access to `value` is gated by the Acquire/Release handshake
@@ -108,29 +125,6 @@ impl BorshDeserialize for Future {
     }
 }
 
-// `UnscheduledFuture` is a runtime spawn-request slot — same lifecycle
-// shape as `Future`, never appears in a compiled `Program`. The pack
-// envelope (`baml_exec::PackEnvelope`) serializes the bytecode + the
-// constant heap; if an `UnscheduledFuture` ever reaches the serializer
-// that's a malformed program and we want to fail fast.
-impl BorshSerialize for UnscheduledFuture {
-    fn serialize<W: std::io::Write>(&self, _writer: &mut W) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "UnscheduledFuture cannot be serialized",
-        ))
-    }
-}
-
-impl BorshDeserialize for UnscheduledFuture {
-    fn deserialize_reader<R: std::io::Read>(_reader: &mut R) -> std::io::Result<Self> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "UnscheduledFuture cannot be deserialized",
-        ))
-    }
-}
-
 // `Future::read` calls `MaybeUninit::<Value>::assume_init_read`, which is
 // sound only because `Value: Copy`. If `Value` ever gains a non-trivial
 // `Drop` (e.g. by holding an `Arc<…>` or `Box<…>`), `assume_init_read`
@@ -148,12 +142,12 @@ enum FutureTag {
     Error = 2,
     Cancelled = 3,
     InternalError = 4,
-    /// The future HAS failed but the error value is parked engine-side
-    /// (BEP-034 fire-and-forget deferral) awaiting its first observer.
-    /// State queries report it as an error; awaiting routes through the
-    /// engine (like `Pending`) so `future_ready` can consume the stash.
-    ErrorPending = 5,
 }
+
+const FUTURE_FLAG_OBSERVED: u8 = 1 << 0;
+/// Cancellation reached the producer: see [`Future::was_cancelled`].
+const FUTURE_FLAG_CANCELLED: u8 = 1 << 1;
+const FUTURE_FLAG_REPORTED: u8 = 1 << 2;
 
 /// Snapshot view of a [`Future`] used for pattern matching at read sites.
 ///
@@ -188,14 +182,6 @@ pub enum FutureRead {
     /// error from the `FutureManager`'s registry. Such entries are leaked from
     /// `FutureManager::active_futures` by design.
     InternalError(FutureId),
-
-    /// The future HAS failed, but its error value is parked engine-side
-    /// (BEP-034 fire-and-forget deferral) until first observed. State
-    /// queries (`is_error()`, `state()`) treat this as `Error`; `await`
-    /// treats it like `Pending` and yields to the engine, whose
-    /// `future_ready` consumes the parked error and settles the real
-    /// `Error` value.
-    ErrorPending(FutureId),
 }
 
 impl Display for FutureRead {
@@ -210,9 +196,6 @@ impl Display for FutureRead {
             FutureRead::InternalError(id) => {
                 write!(f, "<internal error: future #{}>", id.id)
             }
-            FutureRead::ErrorPending(id) => {
-                write!(f, "<error (unobserved): future #{}>", id.id)
-            }
         }
     }
 }
@@ -223,19 +206,56 @@ impl Future {
     /// `cancel` is the future's own cancel token — fired by `f.cancel()`
     /// and observed by the producer. The caller is responsible for deriving
     /// it from the spawning thread's token so cascade cancellation works.
-    pub fn pending(id: FutureId, cancel: CancellationToken) -> Self {
+    pub fn pending(
+        id: FutureId,
+        returns: RealizedTy,
+        throws: RealizedTy,
+        cancel: CancellationToken,
+    ) -> Self {
         Self {
             state: AtomicU8::new(FutureTag::Pending as u8),
+            flags: AtomicU8::new(0),
             id,
+            types: Box::new(FutureOutputTypes { returns, throws }),
             value: UnsafeCell::new(MaybeUninit::uninit()),
+            error_trace: Arc::new(OnceLock::new()),
             cancel,
             ready: Arc::new(tokio::sync::SetOnce::new()),
         }
     }
 
+    /// Clone the wake signal used by an engine awaiter.
+    pub fn ready_waiter(&self) -> Arc<tokio::sync::SetOnce<Result<(), FutureInternalError>>> {
+        Arc::clone(&self.ready)
+    }
+
     /// `FutureId` for debug/tracing purposes.
     pub fn id(&self) -> FutureId {
         self.id
+    }
+
+    pub fn returns(&self) -> &RealizedTy {
+        &self.types.returns
+    }
+
+    /// Every head the output types reach — the `Future<T, E>` the spawn site
+    /// was typed at. Named like the generated family walks so
+    /// `visit_object_heads(_mut)` can call it uniformly: the declarations
+    /// these heads name must stay live, and be repointed, for as long as the
+    /// future itself — independent of the settled value.
+    pub fn visit_heads(&self, f: &mut impl FnMut(&crate::TypeHead)) {
+        self.types.returns.visit_heads(f);
+        self.types.throws.visit_heads(f);
+    }
+
+    /// Mutable twin of [`Self::visit_heads`], for the GC's repoint pass.
+    pub fn visit_heads_mut(&mut self, f: &mut impl FnMut(&mut crate::TypeHead)) {
+        self.types.returns.visit_heads_mut(f);
+        self.types.throws.visit_heads_mut(f);
+    }
+
+    pub fn throws(&self) -> &RealizedTy {
+        &self.types.throws
     }
 
     /// Read the current state with appropriate atomic ordering.
@@ -262,9 +282,60 @@ impl Future {
             }
             t if t == FutureTag::Cancelled as u8 => FutureRead::Cancelled,
             t if t == FutureTag::InternalError as u8 => FutureRead::InternalError(self.id),
-            t if t == FutureTag::ErrorPending as u8 => FutureRead::ErrorPending(self.id),
             other => unreachable!("invalid Future discriminant byte: {other}"),
         }
+    }
+
+    /// Mark this future's terminal error as delivered to an awaiter.
+    pub fn mark_observed(&self) {
+        self.flags.fetch_or(FUTURE_FLAG_OBSERVED, Ordering::AcqRel);
+    }
+
+    /// Report what this future keeps alive outside its slot: its output
+    /// types, the `ready` signal shared with whoever resolves it, and an error
+    /// trace once one has been recorded.
+    pub(crate) fn measure(&self, meter: &mut crate::Meter) {
+        meter.bytes(size_of::<FutureOutputTypes>());
+        meter.shared(&self.ready, |_| {});
+        meter.shared(&self.error_trace, |meter| {
+            if let Some(trace) = self.error_trace.get() {
+                meter.shared(trace, |_| {});
+            }
+        });
+    }
+
+    pub fn is_observed(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & FUTURE_FLAG_OBSERVED != 0
+    }
+
+    /// Whether cancellation reached this future's producer: `f.cancel()` was
+    /// called on it (at any time, even after it settled), or the task's
+    /// cancellation fired by another route (a linked token, its parent's
+    /// cancellation, shutdown) before it settled with an error. An unobserved
+    /// error from such a future is not a failure of the program.
+    pub fn was_cancelled(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & FUTURE_FLAG_CANCELLED != 0
+    }
+
+    /// Record that the producer's cancellation had fired before it failed.
+    /// Called before the error settles, so whoever reads the `Error` state
+    /// also reads this.
+    pub fn mark_cancelled(&self) {
+        self.flags.fetch_or(FUTURE_FLAG_CANCELLED, Ordering::AcqRel);
+    }
+
+    /// Mark this future's error as transferred to the engine reporting queue.
+    /// Returns `true` exactly once.
+    pub fn try_mark_reported(&self) -> bool {
+        self.flags.fetch_or(FUTURE_FLAG_REPORTED, Ordering::AcqRel) & FUTURE_FLAG_REPORTED == 0
+    }
+
+    pub fn error_trace(&self) -> Vec<StackFrame> {
+        self.error_trace
+            .get()
+            .map(Arc::as_ref)
+            .unwrap_or_default()
+            .to_vec()
     }
 
     /// Mutable access to the embedded `Value` for `Ready`/`Error` states.
@@ -303,34 +374,15 @@ impl Future {
     /// are the only ones for which GC traces the cell, and our state is
     /// not Ready, so the cell shouldn't claim to hold a tracked Value).
     ///
-    /// Fires the generational write barrier on `heap` for `self_ptr`
-    /// before the value write. This is required because a `Future` can
-    /// survive across GCs (rooted by `FutureManagerInner::active_futures`)
-    /// and may end up in Gen2; if `value` carries a heap-object pointer
-    /// (`value.is_object()`) to a younger-generation object, the next Minor GC's
-    /// dirty-card scan must find this reference. Without the barrier the
-    /// young object would be reclaimed and the `Future`'s `value` left
-    /// dangling.
-    ///
     /// # Safety
     ///
     /// Caller must hold the heap permit (to keep `value`'s embedded
-    /// `HeapPtr`, if any, valid against concurrent GC moves). `self_ptr`
-    /// must be the [`HeapPtr`] under which `self` lives, so the write
-    /// barrier marks the correct card.
-    pub unsafe fn settle_ready(
-        &self,
-        heap: &impl crate::WriteBarrier,
-        self_ptr: HeapPtr,
-        value: Value,
-    ) -> bool {
-        // Fire the generational write barrier BEFORE the speculative
-        // value write. If `value` is a young heap pointer and our CAS
-        // later wins, the card mark is what tells the next minor GC
-        // to find this reference. (If the CAS loses, the rollback
-        // below reverts the value cell but the spurious card mark is
-        // benign — the GC will simply rescan it.)
-        heap.write_barrier(self_ptr, value);
+    /// `HeapPtr`, if any, valid against concurrent GC moves), and must be the
+    /// future's one value writer: the speculative write and its rollback are
+    /// plain writes to the cell, so two settlers racing would corrupt it (a
+    /// loser's rollback could clear the winner's published value).
+    /// [`Self::settle_cancelled`] writes no value and may race freely.
+    pub unsafe fn settle_ready(&self, value: Value) -> bool {
         // SAFETY: speculative write; observed by readers only if our CAS
         // wins (Release synchronizes the write to subsequent Acquire-loads).
         unsafe { (*self.value.get()).write(value) };
@@ -358,39 +410,19 @@ impl Future {
     /// Attempt to transition `Pending → Error`, writing the error value
     /// and firing the wake signal. Mirror of [`Self::settle_ready`].
     ///
-    /// Fires the generational write barrier — see [`Self::settle_ready`].
-    ///
     /// # Safety
     ///
     /// See [`Self::settle_ready`].
-    pub unsafe fn settle_error(
-        &self,
-        heap: &impl crate::WriteBarrier,
-        self_ptr: HeapPtr,
-        value: Value,
-    ) -> bool {
-        heap.write_barrier(self_ptr, value);
+    pub unsafe fn settle_error(&self, value: Value, trace: Vec<StackFrame>) -> bool {
+        let _ = self.error_trace.set(Arc::from(trace));
         // SAFETY: see settle_ready.
         unsafe { (*self.value.get()).write(value) };
-        // `Pending → Error` (direct settle) or `ErrorPending → Error` (the
-        // engine consuming a parked fire-and-forget error on first
-        // observation; see `mark_error_pending`).
-        let transitioned = self
-            .state
-            .compare_exchange(
-                FutureTag::Pending as u8,
-                FutureTag::Error as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .or_else(|_| {
-                self.state.compare_exchange(
-                    FutureTag::ErrorPending as u8,
-                    FutureTag::Error as u8,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
-            });
+        let transitioned = self.state.compare_exchange(
+            FutureTag::Pending as u8,
+            FutureTag::Error as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
         match transitioned {
             Ok(_) => {
                 let _ = self.ready.set(Ok(()));
@@ -404,28 +436,6 @@ impl Future {
         }
     }
 
-    /// Attempt to transition `Pending → ErrorPending`: the producing task
-    /// failed, but the error VALUE is parked engine-side (BEP-034
-    /// fire-and-forget deferral) until first observed. Fires the wake
-    /// signal so a current awaiter resumes (and yields to the engine,
-    /// whose `future_ready` consumes the parked error via `settle_error`).
-    ///
-    /// Returns `true` if the transition was performed.
-    pub fn mark_error_pending(&self) -> bool {
-        match self.state.compare_exchange(
-            FutureTag::Pending as u8,
-            FutureTag::ErrorPending as u8,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
-                let _ = self.ready.set(Ok(()));
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
     /// Attempt to transition `Pending → Cancelled`. Fires the cancel
     /// token (so the producer's next await checkpoint observes it) and
     /// the wake signal (so any current awaiter resumes).
@@ -434,12 +444,6 @@ impl Future {
     /// sense that repeated calls all return `false` after the first
     /// successful one.
     pub fn settle_cancelled(&self) -> bool {
-        // `ErrorPending` is deliberately NOT cancellable: the future has
-        // already FAILED — its error value is merely parked until observed —
-        // and cancelling any settled future is a no-op. Allowing the
-        // transition would orphan the parked error (the spawner's drain
-        // would surface it as unhandled even though a combinator was about
-        // to consume it).
         match self.state.compare_exchange(
             FutureTag::Pending as u8,
             FutureTag::Cancelled as u8,
@@ -453,6 +457,24 @@ impl Future {
             }
             Err(_) => false,
         }
+    }
+
+    /// Record an explicit `f.cancel()` request and fire the cancel token, so
+    /// the producer observes it at its next checkpoint. The state stays the
+    /// producer's to settle: `Pending` until its body unwinds with
+    /// `Cancelled`, throws, or — with no checkpoint left — completes with its
+    /// value. Returns `true` when this call fired the token: no earlier call
+    /// had requested cancellation and the future was still pending. The
+    /// request is recorded even when a terminal state has already won the
+    /// race (an unobserved error whose future was then cancelled reports as
+    /// a non-fatal cancellation).
+    pub fn request_cancel(&self) -> bool {
+        let previous = self.flags.fetch_or(FUTURE_FLAG_CANCELLED, Ordering::AcqRel);
+        if previous & FUTURE_FLAG_CANCELLED != 0 || !matches!(self.read(), FutureRead::Pending(_)) {
+            return false;
+        }
+        self.cancel.cancel();
+        true
     }
 
     /// Attempt to transition `Pending → InternalError`, carrying `err`
@@ -479,17 +501,14 @@ impl Future {
 impl Clone for Future {
     fn clone(&self) -> Self {
         // Snapshot the current state and clone the corresponding payload.
-        // The only legitimate caller is the GC's heap-relocation copy
-        // (`gc.rs` `copy_object_to_inactive`), which clones the heap object
-        // into the inactive space.
+        // This exists so `Object` can derive `Clone`; the GC relocates a
+        // future by moving it, not by calling this.
         //
         // The `cancel` token and `ready` SetOnce are reference-counted
         // (CancellationToken has internal `Arc`, `ready` is wrapped in an
-        // explicit `Arc`), so the clone shares the same underlying sync
-        // primitives. Producers that hold a clone of `ready` from before
-        // the GC move continue to wake the same set of waiters, and the
-        // moved heap copy observes the same `ready.set(...)` because both
-        // copies' `Arc<SetOnce>` point at the same allocation.
+        // explicit `Arc`), so a clone shares the same underlying sync
+        // primitives: both copies wake the same set of waiters and observe
+        // the same `ready.set(...)` through the shared `ready` allocation.
         //
         // Futures are conceptually *handles*, not values: there is no
         // "the same future, but a copy" at the user level. User-side
@@ -499,8 +518,11 @@ impl Clone for Future {
         let read = self.read();
         let cloned = Self {
             state: AtomicU8::new(0), // placeholder; rewritten below
+            flags: AtomicU8::new(self.flags.load(Ordering::Acquire)),
             id: self.id,
+            types: self.types.clone(),
             value: UnsafeCell::new(MaybeUninit::uninit()),
+            error_trace: Arc::clone(&self.error_trace),
             cancel: self.cancel.clone(),
             ready: Arc::clone(&self.ready),
         };
@@ -519,9 +541,6 @@ impl Clone for Future {
             }
             FutureRead::Cancelled => FutureTag::Cancelled as u8,
             FutureRead::InternalError(_) => FutureTag::InternalError as u8,
-            // No payload to copy: the parked error lives in the engine's
-            // GC-rooted stash, keyed by the (unchanged) FutureId.
-            FutureRead::ErrorPending(_) => FutureTag::ErrorPending as u8,
         };
         cloned.state.store(tag, Ordering::Release);
         cloned
@@ -536,57 +555,8 @@ impl std::fmt::Debug for Future {
             FutureRead::Error(v) => f.debug_tuple("Error").field(&v).finish(),
             FutureRead::Cancelled => f.write_str("Cancelled"),
             FutureRead::InternalError(id) => f.debug_tuple("InternalError").field(&id).finish(),
-            FutureRead::ErrorPending(id) => f.debug_tuple("ErrorPending").field(&id).finish(),
         }
     }
-}
-
-/// Runtime payload behind a `baml.spawn.SpawnConfig` instance's `_handle`
-/// (`Object::RustData`). Produced by `baml.spawn.options(...)` and read by the
-/// engine when dispatching a `spawn ... with` clause to derive the spawned
-/// task's effective cancel token. BEP-034 "spawn options".
-///
-/// PR1 carries only the optional cancel token; `group` (rate limiting) and
-/// `detach` are added as those features are wired, so the engine's downcast
-/// target stays stable across PRs.
-#[derive(Debug, Clone, Default)]
-pub struct SpawnConfigData {
-    /// User-provided cancel token from `options(cancel = ...)`, if any. Linked
-    /// into the spawn's effective token by the engine.
-    pub cancel: Option<CancellationToken>,
-    /// `detach = true`: the spawn opts out of the parent→child cancel cascade
-    /// (its effective token is independent of the parent's) and its unhandled
-    /// errors route to the root task rather than the spawner.
-    pub detach: bool,
-    /// `TaskGroup` from `options(group = ...)`, if any. The engine acquires a
-    /// concurrency slot from it before running the spawned body (BEP-034 rate
-    /// limiting).
-    pub group: Option<std::sync::Arc<crate::task_group::TaskGroupInner>>,
-}
-
-/// A pending user `spawn { body }` request that the engine still has to
-/// dispatch on a fresh `BexThread`.
-///
-/// BEP-034 phase D′: this struct used to also carry sys-op invocations
-/// (`kind: SysOp { ... }`), but sys-ops now go through the single-yield
-/// `VmExecState::SysOp` path without allocating a heap object. Only the
-/// spawn case survives.
-#[derive(Clone, Debug)]
-pub struct UnscheduledFuture {
-    /// Pointer to an `Object::Closure` carrying the spawn body.
-    pub closure: HeapPtr,
-    /// Optional human-readable name attached at the spawn site. Surfaces in
-    /// debug, stack traces, and the playground. Held here as a `HeapPtr` so
-    /// the GC keeps the underlying string alive while the unscheduled
-    /// future is on the heap.
-    pub name: Option<HeapPtr>,
-    /// Optional `baml.spawn.SpawnConfig` instance from a `spawn ... with
-    /// baml.spawn.options(...)` clause (BEP-034 "spawn options"). Held as a
-    /// `HeapPtr` — like `name` — so the GC keeps the config (and the
-    /// `CancelToken`/`TaskGroup` it references) alive while this slot is on the
-    /// heap. `None` when the spawn had no `with` clause. The engine reads the
-    /// config's `_handle` (`SpawnConfigData`) when dispatching the spawn.
-    pub config: Option<HeapPtr>,
 }
 
 /// A unique identifier for a future.
@@ -647,9 +617,7 @@ impl FutureType {
         match future.read() {
             FutureRead::Pending(_) => Self::Pending,
             FutureRead::Ready(_) => Self::Ready,
-            // An unobserved fire-and-forget failure IS an error from the
-            // user's point of view.
-            FutureRead::Error(_) | FutureRead::ErrorPending(_) => Self::Error,
+            FutureRead::Error(_) => Self::Error,
             FutureRead::Cancelled => Self::Cancelled,
             FutureRead::InternalError(_) => Self::InternalError,
         }
@@ -673,4 +641,10 @@ impl From<&Future> for FutureType {
     fn from(value: &Future) -> Self {
         Self::of(value)
     }
+}
+
+#[derive(Clone)]
+struct FutureOutputTypes {
+    returns: RealizedTy,
+    throws: RealizedTy,
 }

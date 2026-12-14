@@ -150,6 +150,10 @@ pyvenv.cfg
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 sample/baml_client/*target
 test_logs/**
+baml_language/sdk_tests/crates/parity_analysis.new.md
+# BAML-authored tools' local compile caches (baml-cli run/test)
+tools/*/.baml/
+/profiles/*.bamlprof
 tmp
 tmp/
 vendor/
@@ -172,6 +176,8 @@ third_party
 
 baml_repl_history.txt
 trace_events_debug.json
+**/.baml/btel/recordings/
+**/.baml/btel/cas/
 debug_events*
 
 result
@@ -180,15 +186,24 @@ target/
 
 baml-graph/_site/
 
-# claude
-.claude/
+# claude (shared project settings are checked in; everything else is per-user).
+# `**/` keeps nested `.claude/` directories ignored too: a pattern with a
+# slash in it otherwise matches only at the repository root.
+**/.claude/*
+!/.claude/settings.json
 rpi/
 
 # Riptide artifacts (cloud-synced)
 .humanlayer/tasks/
 .codeboarding/
 
-# Track generated Node bridge package JS/TS dist outputs, but not native addons.
-!baml_language/sdks/nodejs/bridge_nodejs/dist/
-!baml_language/sdks/nodejs/bridge_nodejs/dist/**
-baml_language/sdks/nodejs/bridge_nodejs/dist/*.node
+# Local developer-docs planning artifacts
+/DEVELOPER_DOCS_*.md
+
+# Pinned vendored dependencies (source and license only).
+!/baml_language/vendor/
+/baml_language/vendor/*
+!/baml_language/vendor/libsui/
+!/baml_language/vendor/quanta/
+!/baml_language/vendor/cranelift-codegen/
+!/baml_language/vendor/cranelift-codegen-meta/

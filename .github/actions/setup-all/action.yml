@@ -10,7 +10,8 @@ inputs:
   node-version:
     description: "Node.js version to install"
     required: false
-    default: "20"
+    # Includes the eMudhra CA distrust and CVE-2026-111497 Brotli fix.
+    default: "22.23.4"
   pnpm-version:
     description: "pnpm version to install"
     required: false
@@ -32,7 +33,7 @@ inputs:
   rust-toolchain:
     description: "Rust toolchain version"
     required: false
-    default: "stable"
+    default: "1.98.0"
   rust-enable-wasm:
     description: "Enable WASM support for Rust"
     required: false
@@ -45,10 +46,6 @@ inputs:
     description: "Rust workspace path for caching"
     required: false
     default: "engine"
-  rust-wasm-pack-version:
-    description: "wasm-pack version to install (only used when enable-wasm is true)"
-    required: false
-    default: "0.14.0"
   rust-enable-cross:
     description: "Enable cross-rs for cross-compilation"
     required: false
@@ -76,7 +73,8 @@ inputs:
   go-version:
     description: "Go version to install"
     required: false
-    default: "1.24"
+    # Includes crypto/x509 distrust of the compromised eMudhra intermediates.
+    default: "1.26.10"
   go-install-goimports:
     description: "Install goimports"
     required: false
@@ -103,7 +101,7 @@ runs:
 
     - name: Setup Node.js
       if: inputs.setup-node == 'true'
-      uses: ./.github/actions/setup-node
+      uses: ./.github/actions/engine-setup-node
       with:
         node-version: ${{ inputs.node-version }}
         pnpm-version: ${{ inputs.pnpm-version }}
@@ -112,13 +110,12 @@ runs:
 
     - name: Setup Rust
       if: inputs.setup-rust == 'true'
-      uses: ./.github/actions/setup-rust
+      uses: ./.github/actions/engine-setup-rust
       with:
         toolchain: ${{ inputs.rust-toolchain }}
         enable-wasm: ${{ inputs.rust-enable-wasm }}
         targets: ${{ inputs.rust-targets }}
         workspace: ${{ inputs.rust-workspace }}
-        wasm-pack-version: ${{ inputs.rust-wasm-pack-version }}
         enable-cross: ${{ inputs.rust-enable-cross }}
 
     - name: Setup Go

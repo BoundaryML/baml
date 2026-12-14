@@ -3,8 +3,17 @@
 # Supports glob patterns (*, **)
 # Only long-term informational .md files should be listed here
 
+# Release documentation
+CHANGELOG.md
+RELEASING.md
+
+# Environment variable reference
+ENV_VARS.md
+
 # Test documentation
 crates/baml_tests/BENCHMARKS.md
+crates/baml_tests/NATIVE_BAML_TEST_MIGRATION_SURVEY.md
+crates/baml_tests/NATIVE_BAML_TEST_RUST_SURVIVORS.md
 crates/baml_tests/benches/incremental/*/description.md
 
 # LSP documentation
@@ -13,6 +22,7 @@ crates/baml_lsp_server/CONTRIBUTING.md
 # Test instructions
 TEST_INSTRUCTIONS.md
 sdk_tests/DEVELOPMENT.md
+sdk_tests/crates/parity_analysis.md
 
 # Type simplification test cases
 crates/baml_type/tests/simplify_sap_tests.md
@@ -20,6 +30,9 @@ crates/baml_type/tests/simplify_sap_tests.md
 # Architecture
 ARCHITECTURE_MINI.md
 ARCHITECTURE.md
+FUNCTION_SPEC_STREAMING_DESIGN.md
+architecture/test-profiles.md
+crates/baml_builtins2/STDLIB_RUBRIC.md
 
 # Type System Documentation
 TYPE_SYSTEM.md
@@ -36,3 +49,26 @@ TASK/REVIEW.md
 TASK/REVIEW-RESPONSE.md
 TASK/POST-IMPLEMENTATION-NOTES.md
 TASK/RECONCILIATION.md
+sdks/agent-docs/bridge-ref/ref-java-codegen-conventions.md
+sdks/agent-docs/bridge-ref/ref-java-state-of-completeness.md
+sdks/agent-docs/bridge-ref/ref-java-packaging.md
+sdks/agent-docs/bridge-ref/ref-java-examples.md
+sdks/agent-docs/bridge-ref/ref-java-inbound-encoding.md
+sdks/agent-docs/bridge-ref/ref-java-outbound-decoding.md
+sdks/agent-docs/bridge-ref/ref-java-type-mappings.md
+sdks/java/baml_bridge/PUBLISHING.md
+sdks/java/examples/quickstart/README.md
+
+# C++ SDK style guide
+sdks/cpp/STYLE.md
+
+# C# SDK documentation
+sdks/csharp/ABI.md
+sdks/csharp/DEVELOPMENT.md
+
+# Type-system quiz ledgers
+tools/type_quiz/SPEC_GAPS.md
+tools/type_quiz/COMPILER_DIVERGENCE.md
+
+# Vendored crate patch logs
+vendor/cranelift-codegen/PATCHES.md

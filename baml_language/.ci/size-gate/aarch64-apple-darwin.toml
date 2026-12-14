@@ -1,12 +1,12 @@
 version = 1
-recorded_at = "2026-06-27T09:59:43Z"
-git_sha = "18e49eefcbac896307c61050a78fb595d7fc79f4"
+recorded_at = "2026-09-16T09:30:03Z"
+git_sha = "085b565a3b51019736bbab66e36df6db4882955a"
 
 [artifacts.baml-cli]
-file_bytes = 16555760
-stripped_bytes = 16555792
-gzip_bytes = 7995187
+file_bytes = "60.7 MiB"
+stripped_bytes = "60.7 MiB"
+gzip_bytes = "23.9 MiB"
 
 [artifacts.packed-program]
-file_bytes = 12109410
-gzip_bytes = 5741271
+file_bytes = "25.1 MiB"
+gzip_bytes = "9.9 MiB"

@@ -1,14 +1,15 @@
-//! Negative-index resolution for sequence operations (`at`, subscript `[]`,
-//! `slice`, `remove_at`, `insert`, and `splice`) on arrays and byte arrays.
+//! Negative-index resolution for sequence operations (`code_point_at`,
+//! subscript `[]`, `slice`, `remove_at`, `insert`, and `splice`) on arrays,
+//! byte arrays, and strings.
 //!
 //! All of them follow the JavaScript/Python convention: a negative index counts
 //! back from the end, so `-1` is the last element. They differ only in how an
 //! index that still falls outside the sequence is handled:
 //!
-//! - [`resolve_index`] (used by `at`, subscript `[]`, and `remove_at`) requires
-//!   an exact in-bounds element offset in `[0, len)`. `at`/`remove_at` map the
-//!   out-of-range `None` to `null`; the subscript operator maps it to an
-//!   `IndexOutOfBounds` panic.
+//! - [`resolve_index`] (used by `code_point_at`, subscript `[]`, and
+//!   `remove_at`) requires an exact in-bounds element offset in `[0, len)`.
+//!   `code_point_at`/`remove_at` map the out-of-range `None` to `null`; the
+//!   subscript operator maps it to an `IndexOutOfBounds` panic.
 //! - [`resolve_insert_index`] (used by `insert` and `splice`'s `start`) accepts
 //!   the *insertion* range `[0, len]` — the end slot is valid because it denotes
 //!   "after the last element". Callers surface the out-of-range `None` as an
@@ -24,6 +25,7 @@
 ///
 /// Returns `None` only when `len` does not fit in `i64`, which never happens for
 /// a real slice (its length cannot exceed `isize::MAX`).
+#[inline]
 fn count_from_end(index: i64, len: usize) -> Option<i64> {
     let len_i64 = i64::try_from(len).ok()?;
     // `index < 0` ⟹ `index + len_i64` moves toward zero, so it cannot overflow.

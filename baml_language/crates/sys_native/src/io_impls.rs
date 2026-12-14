@@ -7,11 +7,19 @@
 use std::sync::{Arc, OnceLock};
 
 use bex_heap::{BexExternalValue, BexHeap};
-// Only the non-`bundle-http` HTTP stubs use `VmPanic` (to surface an
-// unsupported-platform panic); under `bundle-http` the real impls run instead.
-#[cfg(not(feature = "bundle-http"))]
-use sys_ops::io::VmPanic;
-use sys_ops::io::{self, CallId, SysOpContext, SysOpOutput, VmBamlError, VmRustFnError, owned};
+use sys_ops::io::{
+    self, CallId, SysOpContext, SysOpOutput, VmBamlError, VmPanic, VmRustFnError, owned,
+};
+use sys_types::{
+    OpOutput,
+    resource::{
+        ChildProcessResource, Datagram, FileResource, FileSeekFromWhence, GlobResource,
+        GlobScanStart, ProcessExit, ReadPipeResource, TcpListenerResource, TcpStreamResource,
+        UdpSocketResource, WritePipeResource,
+    },
+};
+
+const MAX_READ_CHUNK: usize = 64 * 1024;
 
 // Process-level shared BufReader for stdin, preventing data loss when
 // BufReader over-reads into its internal buffer across multiple io.input() calls.
@@ -23,7 +31,31 @@ fn shared_stdin() -> &'static tokio::sync::Mutex<tokio::io::BufReader<tokio::io:
         .get_or_init(|| tokio::sync::Mutex::new(tokio::io::BufReader::new(tokio::io::stdin())))
 }
 
-use crate::NativeSysOps;
+use crate::{
+    NativeSysOps, WorkingDir,
+    process_signals::{self, ForwardSignals},
+};
+
+// Runtime compilation is intercepted by BexEngine and delegated to the
+// compiler trait injected by bex_project. This provider implementation is the
+// closed fallback required by the generated IO trait hierarchy.
+impl io::IoClassReflectPackage for NativeSysOps {
+    fn _compile(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _files: indexmap::IndexMap<String, String>,
+        _packages: indexmap::IndexMap<String, io::owned::reflect::Package>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<io::owned::reflect::CompileArtifact> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "runtime-compiler".to_string(),
+            message: "runtime compiler is not installed".to_string(),
+        })
+    }
+}
+
+impl io::IoNamespaceReflect for NativeSysOps {}
 
 // ============================================================================
 // Environment
@@ -37,10 +69,10 @@ impl io::IoNamespaceEnv for NativeSysOps {
         key: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<Option<String>> {
-        match std::env::var(&key) {
-            Ok(val) => SysOpOutput::ok(Some(val)),
-            Err(std::env::VarError::NotPresent) => SysOpOutput::ok(None),
-            Err(std::env::VarError::NotUnicode(_)) => SysOpOutput::err(VmBamlError::ParseError {
+        match baml_env::os_var(&key).map(std::ffi::OsString::into_string) {
+            Some(Ok(val)) => SysOpOutput::ok(Some(val)),
+            None => SysOpOutput::ok(None),
+            Some(Err(_)) => SysOpOutput::err(VmBamlError::ParseError {
                 message: format!("Environment variable '{key}' is not valid UTF-8"),
             }),
         }
@@ -165,8 +197,77 @@ impl io::IoNamespaceTime for NativeSysOps {
 }
 
 // ============================================================================
+// Random (operating-system entropy)
+// ============================================================================
+
+impl io::IoClassRandomSystemRandom for NativeSysOps {
+    fn _random(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        bytes: i64,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Vec<u8>> {
+        let Ok(n) = usize::try_from(bytes) else {
+            return SysOpOutput::err(VmPanic::UserPanic {
+                message: format!("Rng.random: byte count must be non-negative, got {bytes}"),
+            });
+        };
+        // Allocate fallibly so an unsatisfiable request is a catchable
+        // `AllocFailure` panic, not a host-process abort.
+        let mut buf = Vec::new();
+        if buf.try_reserve(n).is_err() {
+            return SysOpOutput::err(VmPanic::AllocFailure {
+                message: format!("Rng.random: allocation of {n} bytes failed"),
+            });
+        }
+        buf.resize(n, 0u8);
+        match getrandom::getrandom(&mut buf) {
+            Ok(()) => SysOpOutput::ok(buf),
+            Err(e) => SysOpOutput::err(VmPanic::HostUnavailable {
+                resource: "randomness".to_string(),
+                message: format!("SystemRandom.random: system entropy unavailable: {e}"),
+            }),
+        }
+    }
+
+    fn _random_int(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<i64> {
+        let mut buf = [0u8; 8];
+        match getrandom::getrandom(&mut buf) {
+            Ok(()) => SysOpOutput::ok(i64::from_le_bytes(buf)),
+            Err(e) => SysOpOutput::err(VmPanic::HostUnavailable {
+                resource: "randomness".to_string(),
+                message: format!("SystemRandom.random_int: system entropy unavailable: {e}"),
+            }),
+        }
+    }
+}
+
+impl io::IoNamespaceRandom for NativeSysOps {}
+
+// ============================================================================
 // IO (stdin input)
 // ============================================================================
+
+/// A write to stdout/stderr failed.
+///
+/// `baml.io.print`/`println`/`eprint`/`eprintln` declare `throws never`, so a
+/// dead output stream is not something they can report as an error value.
+/// Following Rust — whose `println!` panics on write failure — a broken pipe
+/// or closed console panics with `baml.panics.HostUnavailable` naming the
+/// stream. `baml.io.input` is the deliberate exception: reading input is an
+/// operation callers want to handle, so it declares `throws root.errors.Io`.
+fn output_stream_unavailable(stream: &'static str, context: &str, e: &std::io::Error) -> VmPanic {
+    VmPanic::HostUnavailable {
+        resource: stream.to_string(),
+        message: format!("{context}: {e}"),
+    }
+}
 
 impl io::IoNamespaceIo for NativeSysOps {
     fn input(
@@ -224,36 +325,11 @@ impl io::IoNamespaceIo for NativeSysOps {
             stdout
                 .write_all(s.as_bytes())
                 .await
-                .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to write stdout: {e}"),
-                })?;
-            stdout.flush().await.map_err(|e| VmBamlError::Io {
-                message: format!("Failed to flush stdout: {e}"),
-            })?;
-            Ok(())
-        })
-    }
-
-    fn println(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
-            use tokio::io::AsyncWriteExt;
-            let mut stdout = tokio::io::stdout();
-            // Single write_all so concurrent calls from spawned threads don't
-            // interleave on a line boundary.
-            let mut buf = s.into_bytes();
-            buf.push(b'\n');
-            stdout.write_all(&buf).await.map_err(|e| VmBamlError::Io {
-                message: format!("Failed to write stdout: {e}"),
-            })?;
-            stdout.flush().await.map_err(|e| VmBamlError::Io {
-                message: format!("Failed to flush stdout: {e}"),
-            })?;
+                .map_err(|e| output_stream_unavailable("stdout", "failed to write stdout", &e))?;
+            stdout
+                .flush()
+                .await
+                .map_err(|e| output_stream_unavailable("stdout", "failed to flush stdout", &e))?;
             Ok(())
         })
     }
@@ -271,34 +347,11 @@ impl io::IoNamespaceIo for NativeSysOps {
             stderr
                 .write_all(s.as_bytes())
                 .await
-                .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to write stderr: {e}"),
-                })?;
-            stderr.flush().await.map_err(|e| VmBamlError::Io {
-                message: format!("Failed to flush stderr: {e}"),
-            })?;
-            Ok(())
-        })
-    }
-
-    fn eprintln(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
-            use tokio::io::AsyncWriteExt;
-            let mut stderr = tokio::io::stderr();
-            let mut buf = s.into_bytes();
-            buf.push(b'\n');
-            stderr.write_all(&buf).await.map_err(|e| VmBamlError::Io {
-                message: format!("Failed to write stderr: {e}"),
-            })?;
-            stderr.flush().await.map_err(|e| VmBamlError::Io {
-                message: format!("Failed to flush stderr: {e}"),
-            })?;
+                .map_err(|e| output_stream_unavailable("stderr", "failed to write stderr", &e))?;
+            stderr
+                .flush()
+                .await
+                .map_err(|e| output_stream_unavailable("stderr", "failed to flush stderr", &e))?;
             Ok(())
         })
     }
@@ -308,151 +361,89 @@ impl io::IoNamespaceIo for NativeSysOps {
 // File System
 // ============================================================================
 
-type FsFileHandle = tokio::sync::Mutex<Option<tokio::fs::File>>;
-
-fn downcast_handle(file: &owned::fs::File) -> Result<Arc<FsFileHandle>, VmBamlError> {
-    file._handle
-        .clone()
-        .downcast::<FsFileHandle>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "Invalid file handle type".into(),
-        })
-}
+/// An open file: a `baml.fs.File`'s payload. Closing takes the file out,
+/// and dropping the last holder closes it.
+struct FsFileHandle(tokio::sync::Mutex<Option<tokio::fs::File>>);
 
 fn closed_err() -> VmBamlError {
-    VmBamlError::InvalidArgument {
+    VmBamlError::Io {
         message: "File is closed".into(),
     }
 }
 
-impl io::IoClassFsFile for NativeSysOps {
-    fn text(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        file: owned::fs::File,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        use tokio::io::AsyncReadExt;
+impl FileResource for FsFileHandle {
+    fn _read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
+        let limit = match limit {
+            ..=0 => return OpOutput::ok(Some(Vec::new())),
+            1.. => usize::try_from(limit)
+                .unwrap_or(MAX_READ_CHUNK)
+                .min(MAX_READ_CHUNK),
+        };
+        OpOutput::async_op(async move {
+            use tokio::io::AsyncReadExt;
 
-        SysOpOutput::async_op(async move {
-            let handle = downcast_handle(&file)?;
-            let mut guard = handle.lock().await;
+            let mut buf = Vec::new();
+            buf.try_reserve(limit).map_err(|e| VmPanic::AllocFailure {
+                message: e.to_string(),
+            })?;
+            buf.resize(limit, 0);
+
+            let mut guard = self.0.lock().await;
             let f = guard.as_mut().ok_or_else(closed_err)?;
-            let mut contents = String::new();
-            f.read_to_string(&mut contents)
-                .await
-                .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to read file: {e}"),
-                })?;
-            Ok(contents)
+            let len = f.read(&mut buf).await.map_err(|e| VmBamlError::Io {
+                message: format!("Failed to read file: {e}"),
+            })?;
+            match len {
+                0 => Ok(None),
+                // `buf` was sized to `limit` up front; a short read leaves the
+                // tail as the zero fill, so it has to be cut back to what was
+                // actually read.
+                _ => {
+                    buf.truncate(len);
+                    Ok(Some(buf))
+                }
+            }
         })
     }
 
-    fn bytes(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        file: owned::fs::File,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
-        use tokio::io::AsyncReadExt;
+    fn _bytes(self: Arc<Self>) -> OpOutput<Vec<u8>> {
+        OpOutput::async_op(async move {
+            use tokio::io::AsyncReadExt;
 
-        SysOpOutput::async_op(async move {
-            let handle = downcast_handle(&file)?;
-            let mut guard = handle.lock().await;
+            let mut guard = self.0.lock().await;
             let f = guard.as_mut().ok_or_else(closed_err)?;
-            let mut contents = Vec::new();
-            f.read_to_end(&mut contents)
-                .await
-                .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to read file: {e}"),
-                })?;
-            Ok(contents)
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).await.map_err(|e| VmBamlError::Io {
+                message: format!("Failed to read file: {e}"),
+            })?;
+            Ok(buf)
         })
     }
 
-    fn read(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        file: owned::fs::File,
-        n: i64,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        SysOpOutput::async_op(async move {
-            let bytes = read_up_to(&file, n).await?;
-            String::from_utf8(bytes)
-                .map_err(|e| VmBamlError::ParseError {
-                    message: format!("Invalid UTF-8 in file: {e}"),
-                })
-                .map_err(VmRustFnError::from)
-        })
-    }
-
-    fn read_bytes(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        file: owned::fs::File,
-        n: i64,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
-        SysOpOutput::async_op(
-            async move { read_up_to(&file, n).await.map_err(VmRustFnError::from) },
-        )
-    }
-
-    fn close(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        file: owned::fs::File,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
-            let handle = downcast_handle(&file)?;
-            handle.lock().await.take();
+    fn close(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
+            self.0.lock().await.take();
             Ok(())
         })
     }
 
-    fn seek_from(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        file: owned::fs::File,
-        whence: BexExternalValue,
-        offset: i64,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
+    fn seek_from(self: Arc<Self>, whence: FileSeekFromWhence, offset: i64) -> OpOutput<i64> {
         use tokio::io::AsyncSeekExt;
 
-        SysOpOutput::async_op(async move {
-            let BexExternalValue::String(whence) = whence else {
-                return Err(VmRustFnError::from(VmBamlError::InvalidArgument {
-                    message: "Invalid whence type".into(),
-                }));
-            };
-            let from = match whence.as_str() {
-                "start" => {
-                    let off = u64::try_from(offset).map_err(|_| VmBamlError::InvalidArgument {
+        let from = match whence {
+            FileSeekFromWhence::Start => match u64::try_from(offset) {
+                Ok(offset) => std::io::SeekFrom::Start(offset),
+                Err(_) => {
+                    return OpOutput::err(VmBamlError::InvalidArgument {
                         message: format!("Negative offset with whence=\"start\": {offset}"),
-                    })?;
-                    std::io::SeekFrom::Start(off)
+                    });
                 }
-                "current" => std::io::SeekFrom::Current(offset),
-                "end" => std::io::SeekFrom::End(offset),
-                _ => {
-                    return Err(VmRustFnError::from(VmBamlError::InvalidArgument {
-                        message: format!(
-                            "Unsupported whence '{whence}': expected \"start\", \"current\", or \"end\""
-                        ),
-                    }));
-                }
-            };
-            let handle = downcast_handle(&file)?;
-            let mut guard = handle.lock().await;
+            },
+            FileSeekFromWhence::Current => std::io::SeekFrom::Current(offset),
+            FileSeekFromWhence::End => std::io::SeekFrom::End(offset),
+        };
+        OpOutput::async_op(async move {
+            let mut guard = self.0.lock().await;
             let f = guard.as_mut().ok_or_else(closed_err)?;
             let pos = f.seek(from).await.map_err(|e| VmBamlError::Io {
                 message: format!("Failed to seek: {e}"),
@@ -465,74 +456,105 @@ impl io::IoClassFsFile for NativeSysOps {
         })
     }
 
-    fn write(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        file: owned::fs::File,
-        data: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::async_op(async move {
-            write_all_bytes(&file, data.into_bytes())
-                .await
-                .map_err(VmRustFnError::from)
+    fn _write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
+        OpOutput::async_op(async move {
+            use tokio::io::AsyncWriteExt;
+
+            let mut guard = self.0.lock().await;
+            let f = guard.as_mut().ok_or_else(closed_err)?;
+            let len = f.write(&data).await.map_err(|e| VmBamlError::Io {
+                message: format!("Failed to write: {e}"),
+            })?;
+            // `tokio::fs::File` buffers: `write` copies into its buffer and
+            // dispatches the real write to the blocking pool, so a rejection
+            // (a read-only handle, a full disk) would otherwise surface on a
+            // *later* call or be lost entirely. Settling it here keeps
+            // `write_some` an unbuffered primitive, matching this interface's
+            // other implementors and every other language's raw file handle.
+            f.flush().await.map_err(|e| VmBamlError::Io {
+                message: format!("Failed to write: {e}"),
+            })?;
+            let len = i64::try_from(len)
+                .unwrap_or_else(|_| unreachable!("There are no systems with this much memory"));
+            Ok(len)
         })
     }
 
-    fn write_bytes(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        file: owned::fs::File,
-        data: Vec<u8>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::async_op(async move {
-            write_all_bytes(&file, data)
-                .await
-                .map_err(VmRustFnError::from)
+    fn _flush(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
+            use tokio::io::AsyncWriteExt;
+
+            let mut guard = self.0.lock().await;
+            let f = guard.as_mut().ok_or_else(closed_err)?;
+            f.flush().await.map_err(|e| VmBamlError::Io {
+                message: format!("Failed to flush: {e}"),
+            })?;
+            Ok(())
         })
     }
-}
 
-async fn read_up_to(file: &owned::fs::File, n: i64) -> Result<Vec<u8>, VmBamlError> {
-    use tokio::io::AsyncReadExt;
-
-    let cap = u64::try_from(n).map_err(|_| VmBamlError::InvalidArgument {
-        message: format!("Negative read length: {n}"),
-    })?;
-    let handle = downcast_handle(file)?;
-    let mut guard = handle.lock().await;
-    let f = guard.as_mut().ok_or_else(closed_err)?;
-    let mut buf = Vec::new();
-    f.take(cap)
-        .read_to_end(&mut buf)
-        .await
-        .map_err(|e| VmBamlError::Io {
-            message: format!("Failed to read file: {e}"),
-        })?;
-    Ok(buf)
-}
-
-async fn write_all_bytes(file: &owned::fs::File, data: Vec<u8>) -> Result<i64, VmBamlError> {
-    use tokio::io::AsyncWriteExt;
-
-    let handle = downcast_handle(file)?;
-    let mut guard = handle.lock().await;
-    let f = guard.as_mut().ok_or_else(closed_err)?;
-    #[allow(clippy::cast_possible_wrap)]
-    let len = data.len() as i64;
-    f.write_all(&data).await.map_err(|e| VmBamlError::Io {
-        message: format!("Failed to write: {e}"),
-    })?;
-    f.flush().await.map_err(|e| VmBamlError::Io {
-        message: format!("Failed to write: {e}"),
-    })?;
-    Ok(len)
+    fn measure(&self, _: &mut sys_types::Meter) {}
 }
 
 impl io::IoNamespaceFs for NativeSysOps {
+    fn metadata(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        path: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<owned::fs::Metadata> {
+        crate::installation::fs_metadata(self, &path)
+    }
+    fn rename(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        source: String,
+        destination: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        crate::installation::fs_rename(self, &source, &destination)
+    }
+    fn canonicalize(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        path: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        crate::installation::fs_canonicalize(self, &path)
+    }
+    fn write_atomic(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        path: String,
+        content: Vec<u8>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        crate::installation::fs_write_atomic(self, &path, content)
+    }
+    fn make_temp_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        prefix: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        crate::installation::fs_make_temp_dir(self, prefix)
+    }
+    fn lock(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        path: String,
+        timeout_ms: i64,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<owned::fs::Lock> {
+        crate::installation::fs_lock(self, &path, timeout_ms)
+    }
+
     fn open(
         &self,
         _heap: &Arc<BexHeap>,
@@ -541,6 +563,7 @@ impl io::IoNamespaceFs for NativeSysOps {
         mode: BexExternalValue,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<owned::fs::File> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             let BexExternalValue::String(mode) = mode else {
                 return Err(VmRustFnError::from(VmBamlError::InvalidArgument {
@@ -551,13 +574,14 @@ impl io::IoNamespaceFs for NativeSysOps {
             // matching Bun's `Bun.write` behavior.
             let creates = matches!(mode.as_str(), "w" | "w+" | "a" | "a+");
             if creates {
-                if let Some(parent) = std::path::Path::new(&path).parent() {
+                if let Some(parent) = path.parent() {
                     if !parent.as_os_str().is_empty() {
                         tokio::fs::create_dir_all(parent)
                             .await
                             .map_err(|e| VmBamlError::Io {
                                 message: format!(
-                                    "Failed to create parent directories for '{path}': {e}"
+                                    "Failed to create parent directories for '{}': {e}",
+                                    path.display()
                                 ),
                             })?;
                     }
@@ -613,11 +637,10 @@ impl io::IoNamespaceFs for NativeSysOps {
                 }
             }
             .map_err(|e| VmBamlError::Io {
-                message: format!("Failed to open file '{path}': {e}"),
+                message: format!("Failed to open file '{}': {e}", path.display()),
             })?;
-            let handle: Arc<dyn std::any::Any + Send + Sync> =
-                Arc::new(tokio::sync::Mutex::new(Some(file)));
-            Ok(owned::fs::File { _handle: handle })
+            let file: owned::fs::File = Arc::new(FsFileHandle(tokio::sync::Mutex::new(Some(file))));
+            Ok(file)
         })
     }
 
@@ -628,11 +651,12 @@ impl io::IoNamespaceFs for NativeSysOps {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<bool> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             tokio::fs::try_exists(&path)
                 .await
                 .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to check existence of '{path}': {e}"),
+                    message: format!("Failed to check existence of '{}': {e}", path.display()),
                 })
                 .map_err(VmRustFnError::from)
         })
@@ -645,6 +669,7 @@ impl io::IoNamespaceFs for NativeSysOps {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => Ok(()),
@@ -662,13 +687,13 @@ impl io::IoNamespaceFs for NativeSysOps {
                     {
                         return Err(VmBamlError::Io {
                             message: format!(
-                                "Failed to remove '{path}': it is a directory; use baml.fs.remove_dir or baml.fs.remove_dir_all to delete directories"
+                                "Failed to remove '{}': it is a directory; use baml.fs.remove_dir or baml.fs.remove_dir_all to delete directories", path.display()
                             ),
                         }
                         .into());
                     }
                     Err(VmBamlError::Io {
-                        message: format!("Failed to remove file '{path}': {e}"),
+                        message: format!("Failed to remove file '{}': {e}", path.display()),
                     }
                     .into())
                 }
@@ -683,11 +708,12 @@ impl io::IoNamespaceFs for NativeSysOps {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             tokio::fs::remove_dir(&path)
                 .await
                 .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to remove directory '{path}': {e}"),
+                    message: format!("Failed to remove directory '{}': {e}", path.display()),
                 })
                 .map_err(VmRustFnError::from)
         })
@@ -700,13 +726,14 @@ impl io::IoNamespaceFs for NativeSysOps {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             match tokio::fs::remove_dir_all(&path).await {
                 Ok(()) => Ok(()),
                 // `force: true` semantics: a missing path is not an error.
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(VmBamlError::Io {
-                    message: format!("Failed to remove directory '{path}': {e}"),
+                    message: format!("Failed to remove directory '{}': {e}", path.display()),
                 }
                 .into()),
             }
@@ -720,15 +747,16 @@ impl io::IoNamespaceFs for NativeSysOps {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<i64> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             let metadata = tokio::fs::metadata(&path)
                 .await
                 .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to stat '{path}': {e}"),
+                    message: format!("Failed to stat '{}': {e}", path.display()),
                 })?;
             i64::try_from(metadata.len())
                 .map_err(|_| VmBamlError::Io {
-                    message: format!("File '{path}' size exceeds i64::MAX"),
+                    message: format!("File '{}' size exceeds i64::MAX", path.display()),
                 })
                 .map_err(VmRustFnError::from)
         })
@@ -741,27 +769,13 @@ impl io::IoNamespaceFs for NativeSysOps {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<String> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             tokio::fs::read_to_string(&path)
                 .await
                 .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to read file '{path}': {e}"),
+                    message: format!("Failed to read file '{}': {e}", path.display()),
                 })
-                .map_err(VmRustFnError::from)
-        })
-    }
-
-    fn write(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        path: String,
-        content: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
-        SysOpOutput::async_op(async move {
-            write_path(&path, content.as_bytes())
-                .await
                 .map_err(VmRustFnError::from)
         })
     }
@@ -774,6 +788,7 @@ impl io::IoNamespaceFs for NativeSysOps {
         content: Vec<u8>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<i64> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             write_path(&path, &content)
                 .await
@@ -788,15 +803,19 @@ impl io::IoNamespaceFs for NativeSysOps {
         path: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<Vec<owned::fs::DirEntry>> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             let mut rd = tokio::fs::read_dir(&path)
                 .await
                 .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to read directory '{path}': {e}"),
+                    message: format!("Failed to read directory '{}': {e}", path.display()),
                 })?;
             let mut entries = Vec::new();
             while let Some(entry) = rd.next_entry().await.map_err(|e| VmBamlError::Io {
-                message: format!("Failed to read directory entry in '{path}': {e}"),
+                message: format!(
+                    "Failed to read directory entry in '{}': {e}",
+                    path.display()
+                ),
             })? {
                 let ft = entry.file_type().await.map_err(|e| VmBamlError::Io {
                     message: format!(
@@ -823,6 +842,7 @@ impl io::IoNamespaceFs for NativeSysOps {
         options: owned::fs::MkdirOptions,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
+        let path = self.working_dir.resolve(&path);
         SysOpOutput::async_op(async move {
             if options.recursive {
                 tokio::fs::create_dir_all(&path).await
@@ -830,28 +850,158 @@ impl io::IoNamespaceFs for NativeSysOps {
                 tokio::fs::create_dir(&path).await
             }
             .map_err(|e| VmBamlError::Io {
-                message: format!("Failed to create directory '{path}': {e}"),
+                message: format!("Failed to create directory '{}': {e}", path.display()),
             })
             .map_err(VmRustFnError::from)
         })
     }
+
+    fn chmod(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        path: String,
+        mode: i64,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        let mode = match permission_bits(mode) {
+            Ok(mode) => mode,
+            Err(err) => return SysOpOutput::err(err),
+        };
+        let path = self.working_dir.resolve(&path);
+        SysOpOutput::async_op(async move { chmod_path(&path, mode).await })
+    }
+
+    fn symlink(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        target: String,
+        path: String,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        let path = self.working_dir.resolve(&path);
+        SysOpOutput::async_op(async move {
+            symlink_path(&target, &path)
+                .await
+                .map_err(|e| VmBamlError::Io {
+                    message: format!(
+                        "Failed to create symlink '{}' -> '{target}': {e}",
+                        path.display()
+                    ),
+                })
+                .map_err(VmRustFnError::from)
+        })
+    }
+}
+
+/// Narrow a BAML `int` mode to the POSIX permission bits.
+///
+/// The accepted range is the permission triple plus the setuid/setgid/sticky
+/// digit. Everything else — negative values, file-type bits from a `stat`
+/// result, anything past `u32` — is rejected rather than masked, because a mode
+/// outside that range is a caller mistake and the kernel would silently drop the
+/// extra bits (`chmod_common` masks with `S_IALLUGO`).
+fn permission_bits(mode: i64) -> Result<u32, VmBamlError> {
+    u32::try_from(mode)
+        .ok()
+        .filter(|mode| *mode <= 0o7777)
+        .ok_or_else(|| VmBamlError::InvalidArgument {
+            // `{:#o}` renders a negative `i64` as its 64-bit two's complement,
+            // which reads as a nonsensically large mode; show those in decimal.
+            message: match mode {
+                0.. => {
+                    format!("Invalid file mode {mode:#o}: expected a permission mask in 0..=0o7777")
+                }
+                _ => format!("Invalid file mode {mode}: expected a permission mask in 0..=0o7777"),
+            },
+        })
+}
+
+#[cfg(unix)]
+async fn chmod_path(path: &std::path::Path, mode: u32) -> Result<(), VmRustFnError> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .await
+        .map_err(|e| VmBamlError::Io {
+            message: format!("Failed to set permissions on '{}': {e}", path.display()),
+        })
+        .map_err(VmRustFnError::from)
+}
+
+/// Windows has no mode bits — `Permissions` carries a single read-only flag —
+/// so the owner-write bit decides it and the rest of `mode` is ignored. This
+/// matches libuv (and therefore Node's `fs.chmod`), which tests exactly
+/// `_S_IWRITE`.
+///
+/// Reading the current permissions first is what makes a missing `path` fail
+/// here as it does on unix, rather than silently succeeding.
+#[cfg(windows)]
+async fn chmod_path(path: &std::path::Path, mode: u32) -> Result<(), VmRustFnError> {
+    let mut permissions = tokio::fs::metadata(path)
+        .await
+        .map_err(|e| VmBamlError::Io {
+            message: format!("Failed to read permissions of '{}': {e}", path.display()),
+        })?
+        .permissions();
+    permissions.set_readonly((mode & 0o200) == 0);
+    tokio::fs::set_permissions(path, permissions)
+        .await
+        .map_err(|e| VmBamlError::Io {
+            message: format!("Failed to set permissions on '{}': {e}", path.display()),
+        })
+        .map_err(VmRustFnError::from)
+}
+
+#[cfg(unix)]
+async fn symlink_path(target: &str, path: &std::path::Path) -> std::io::Result<()> {
+    tokio::fs::symlink(target, path).await
+}
+
+/// Windows picks the link flavor at creation time and cannot change it later,
+/// so `target` is resolved the way the OS will resolve it — a relative target
+/// hangs off the link's own directory — and a directory link is created only
+/// when that resolves to a directory today. A dangling link becomes a file
+/// link, matching Node's autodetect.
+#[cfg(windows)]
+async fn symlink_path(target: &str, path: &std::path::Path) -> std::io::Result<()> {
+    let target_path = std::path::Path::new(target);
+    let resolved = if target_path.is_absolute() {
+        target_path.to_path_buf()
+    } else {
+        path.parent()
+            .unwrap_or_else(|| std::path::Path::new(""))
+            .join(target_path)
+    };
+    if tokio::fs::metadata(&resolved)
+        .await
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        tokio::fs::symlink_dir(target, path).await
+    } else {
+        tokio::fs::symlink_file(target, path).await
+    }
 }
 
 // Auto-creates missing parent dirs, matching Bun's `Bun.write` behavior.
-async fn write_path(path: &str, data: &[u8]) -> Result<i64, VmBamlError> {
-    if let Some(parent) = std::path::Path::new(path).parent() {
+async fn write_path(path: &std::path::Path, data: &[u8]) -> Result<i64, VmBamlError> {
+    if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             tokio::fs::create_dir_all(parent)
                 .await
                 .map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to create parent directories for '{path}': {e}"),
+                    message: format!(
+                        "Failed to create parent directories for '{}': {e}",
+                        path.display()
+                    ),
                 })?;
         }
     }
     tokio::fs::write(path, data)
         .await
         .map_err(|e| VmBamlError::Io {
-            message: format!("Failed to write file '{path}': {e}"),
+            message: format!("Failed to write file '{}': {e}", path.display()),
         })?;
     i64::try_from(data.len()).map_err(|_| VmBamlError::Io {
         message: format!("Write size {} exceeds i64::MAX", data.len()),
@@ -864,15 +1014,11 @@ async fn write_path(path: &str, data: &[u8]) -> Result<i64, VmBamlError> {
 
 use sys_glob::GlobPattern;
 
-type GlobHandle = GlobPattern;
-
-fn downcast_glob_handle(glob: &owned::glob::Glob) -> Result<Arc<GlobHandle>, VmBamlError> {
-    glob._handle
-        .clone()
-        .downcast::<GlobHandle>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "Invalid glob handle type".into(),
-        })
+/// A compiled pattern: a `baml.glob.Glob`'s payload. It scans from the
+/// working directory of the runtime that compiled it.
+struct GlobHandle {
+    pattern: GlobPattern,
+    working_dir: WorkingDir,
 }
 
 impl io::IoNamespaceGlob for NativeSysOps {
@@ -884,68 +1030,35 @@ impl io::IoNamespaceGlob for NativeSysOps {
         _ctx: &SysOpContext,
     ) -> SysOpOutput<owned::glob::Glob> {
         match GlobPattern::new(&pattern) {
-            Ok(gp) => {
-                let handle: Arc<dyn std::any::Any + Send + Sync> = Arc::new(gp);
-                SysOpOutput::ok(owned::glob::Glob { _handle: handle })
-            }
+            Ok(pattern) => SysOpOutput::ok(Arc::new(GlobHandle {
+                pattern,
+                working_dir: self.working_dir.clone(),
+            })),
             Err(e) => SysOpOutput::err(VmBamlError::ParseError { message: e }),
         }
     }
 }
 
-impl io::IoClassGlobGlob for NativeSysOps {
-    fn scan(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        glob: owned::glob::Glob,
-        root: BexExternalValue,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<String>> {
-        SysOpOutput::async_op(async move {
-            let handle = downcast_glob_handle(&glob)?;
-
-            let (cwd, dot, absolute, follow_symlinks, throw_on_broken, only_files) = match &root {
-                BexExternalValue::String(s) => (s.to_string(), false, false, false, false, true),
-                BexExternalValue::Instance { fields, .. } => {
-                    let get_string = |key: &str, default: &str| {
-                        fields
-                            .get(key)
-                            .and_then(BexExternalValue::as_string)
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| default.to_string())
-                    };
-                    let get_bool = |key: &str, default: bool| {
-                        fields
-                            .get(key)
-                            .and_then(BexExternalValue::as_bool)
-                            .unwrap_or(default)
-                    };
-                    let cwd = get_string("cwd", ".");
-                    let dot = get_bool("dot", false);
-                    let absolute = get_bool("absolute", false);
-                    let follow_symlinks = get_bool("follow_symlinks", false);
-                    let throw_on_broken = get_bool("throw_error_on_broken_symlink", false);
-                    let only_files = get_bool("only_files", true);
-                    (
-                        cwd,
-                        dot,
-                        absolute,
-                        follow_symlinks,
-                        throw_on_broken,
-                        only_files,
-                    )
-                }
-                _ => {
-                    return Err(VmRustFnError::from(VmBamlError::InvalidArgument {
-                        message: "scan argument must be a string or ScanOptions".into(),
-                    }));
-                }
+impl GlobResource for GlobHandle {
+    fn scan(self: Arc<Self>, start: GlobScanStart) -> OpOutput<Vec<String>> {
+        OpOutput::async_op(async move {
+            let (cwd, dot, absolute, follow_symlinks, throw_on_broken, only_files) = match start {
+                GlobScanStart::String(cwd) => (cwd, false, false, false, false, true),
+                GlobScanStart::ScanOptions(options) => (
+                    options.cwd.unwrap_or_else(|| ".".to_string()),
+                    options.dot.unwrap_or(false),
+                    options.absolute.unwrap_or(false),
+                    options.follow_symlinks.unwrap_or(false),
+                    options.throw_error_on_broken_symlink.unwrap_or(false),
+                    options.only_files.unwrap_or(true),
+                ),
             };
+            let working_dir = &self.working_dir;
+            let handle = &self.pattern;
 
-            let cwd_path = std::path::Path::new(&cwd);
+            let cwd_path = working_dir.resolve(&cwd);
             let abs_cwd = if cwd_path.is_absolute() {
-                cwd_path.to_path_buf()
+                cwd_path
             } else {
                 std::env::current_dir()
                     .map_err(|e| VmBamlError::Io {
@@ -1033,18 +1146,12 @@ impl io::IoClassGlobGlob for NativeSysOps {
         })
     }
 
-    fn matches(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        glob: owned::glob::Glob,
-        path: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<bool> {
-        match downcast_glob_handle(&glob) {
-            Ok(handle) => SysOpOutput::ok(handle.is_match(&path)),
-            Err(e) => SysOpOutput::err(e),
-        }
+    fn matches(self: Arc<Self>, path: String) -> OpOutput<bool> {
+        OpOutput::ok(self.pattern.is_match(&path))
+    }
+
+    fn measure(&self, _: &mut sys_types::Meter) {
+        // Bounded by the pattern text; the regex crate does not report its size.
     }
 }
 
@@ -1052,172 +1159,786 @@ impl io::IoClassGlobGlob for NativeSysOps {
 // System
 // ============================================================================
 
-/// Shared helper: apply `ProcessOptions` to a `tokio::process::Command`, run
-/// it, and collect its output. Both `exec()` and `shell()` use this.
+type NativeProcessResult = Result<owned::sys::ProcessExit, VmBamlError>;
+type ProcessKillRequest = tokio::sync::oneshot::Sender<Result<(), VmBamlError>>;
+
+struct LiveProcessHandle {
+    kill_tx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<ProcessKillRequest>>>,
+    exit_rx: tokio::sync::watch::Receiver<Option<NativeProcessResult>>,
+    label: String,
+}
+
+struct ReadPipeHandle {
+    reader: tokio::sync::Mutex<Option<Box<dyn tokio::io::AsyncRead + Send + Unpin>>>,
+    close_tx: tokio::sync::watch::Sender<bool>,
+    label: String,
+}
+
+struct WritePipeHandle {
+    close_tx: tokio::sync::watch::Sender<bool>,
+    writer: tokio::sync::Mutex<Option<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
+    label: String,
+}
+
+fn process_stdio(mode: &BexExternalValue) -> Result<std::process::Stdio, VmRustFnError> {
+    let value = match mode {
+        BexExternalValue::String(value) => value.as_str(),
+        BexExternalValue::Union { value, .. } => return process_stdio(value),
+        _ => {
+            return Err(VmBamlError::InvalidArgument {
+                message: "Invalid process stream mode".into(),
+            }
+            .into());
+        }
+    };
+    match value {
+        "inherit" => Ok(std::process::Stdio::inherit()),
+        "pipe" => Ok(std::process::Stdio::piped()),
+        "ignore" => Ok(std::process::Stdio::null()),
+        _ => Err(VmBamlError::InvalidArgument {
+            message: format!("Invalid process stream mode '{value}'"),
+        }
+        .into()),
+    }
+}
+
+#[cfg_attr(
+    unix,
+    expect(
+        unsafe_code,
+        reason = "setsid runs in an async-signal-safe pre-exec hook"
+    )
+)]
+fn configure_process(
+    cmd: &mut tokio::process::Command,
+    options: &owned::sys::ProcessOptions,
+    working_dir: &WorkingDir,
+) -> Result<(), VmRustFnError> {
+    if let Some(dir) = working_dir.for_child(options.cwd.as_deref()) {
+        cmd.current_dir(dir);
+    }
+    if !options.inherit_env {
+        cmd.env_clear();
+    }
+    if let Some(env) = &options.env {
+        for (name, value) in env {
+            match value {
+                Some(value) => {
+                    cmd.env(name, value);
+                }
+                None => {
+                    cmd.env_remove(name);
+                }
+            }
+        }
+    }
+    cmd.stdin(process_stdio(&options.stdin)?)
+        .stdout(process_stdio(&options.stdout)?)
+        .stderr(process_stdio(&options.stderr)?)
+        .kill_on_drop(false);
+    if options.input.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    }
+    if options.detached {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            // SAFETY: this hook only performs the async-signal-safe setsid syscall
+            // and reads errno. It does not allocate, acquire locks or touch the VM.
+            unsafe {
+                cmd.as_std_mut().pre_exec(|| {
+                    if libc::setsid() == -1 {
+                        Err(std::io::Error::last_os_error())
+                    } else {
+                        Ok(())
+                    }
+                });
+            }
+        }
+        #[cfg(windows)]
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200);
+    }
+    Ok(())
+}
+
+fn read_pipe(
+    reader: impl tokio::io::AsyncRead + Send + Unpin + 'static,
+    label: String,
+) -> Arc<ReadPipeHandle> {
+    let (close_tx, _close_rx) = tokio::sync::watch::channel(false);
+    Arc::new(ReadPipeHandle {
+        reader: tokio::sync::Mutex::new(Some(Box::new(reader))),
+        close_tx,
+        label,
+    })
+}
+
+fn read_pipe_closed_error(label: &str) -> VmBamlError {
+    VmBamlError::Io {
+        message: format!("Read pipe for '{label}' is closed"),
+    }
+}
+
+async fn close_read_pipe(handle: &ReadPipeHandle) {
+    handle.close_tx.send_replace(true);
+    handle.reader.lock().await.take();
+}
+
+fn write_pipe(
+    writer: impl tokio::io::AsyncWrite + Send + Unpin + 'static,
+    label: String,
+) -> Arc<WritePipeHandle> {
+    let (close_tx, _) = tokio::sync::watch::channel(false);
+    Arc::new(WritePipeHandle {
+        close_tx,
+        writer: tokio::sync::Mutex::new(Some(Box::new(writer))),
+        label,
+    })
+}
+
+fn process_exit_from_status(status: std::process::ExitStatus) -> owned::sys::ProcessExit {
+    #[cfg(unix)]
+    let signal = {
+        use std::os::unix::process::ExitStatusExt as _;
+        status.signal()
+    };
+    #[cfg(not(unix))]
+    let signal: Option<i32> = None;
+
+    owned::sys::ProcessExit {
+        exit_code: i64::from(status.code().unwrap_or(128 + signal.unwrap_or(0))),
+        signal: signal.map(i64::from),
+    }
+}
+
+fn process_input(options: &owned::sys::ProcessOptions) -> Result<Option<Vec<u8>>, VmRustFnError> {
+    fn bytes(input: &BexExternalValue) -> Result<Vec<u8>, VmRustFnError> {
+        match input {
+            BexExternalValue::String(text) => Ok(text.as_bytes().to_vec()),
+            BexExternalValue::Uint8Array(data) => Ok(data.clone()),
+            BexExternalValue::Union { value, .. } => bytes(value),
+            _ => Err(VmBamlError::InvalidArgument {
+                message: "Process stdin must be text or bytes".into(),
+            }
+            .into()),
+        }
+    }
+    options.input.as_ref().map(bytes).transpose()
+}
+
+fn process_timeout(
+    duration: Option<&BexExternalValue>,
+) -> Result<Option<std::time::Duration>, VmRustFnError> {
+    fn nanos(value: &BexExternalValue) -> Option<&num_bigint::BigInt> {
+        match value {
+            BexExternalValue::Instance { fields, .. } => match fields.get("_nanoseconds") {
+                Some(BexExternalValue::Bigint(n)) => Some(n),
+                _ => None,
+            },
+            BexExternalValue::Union { value, .. } => nanos(value),
+            _ => None,
+        }
+    }
+    match duration {
+        None => Ok(None),
+        Some(duration) => match nanos(duration) {
+            Some(nanos) => wait_timeout(Some(nanos)),
+            None => Err(invalid_timeout().into()),
+        },
+    }
+}
+
+/// A `Subprocess.wait` timeout, from its nanoseconds; `None` waits without a
+/// limit.
+fn wait_timeout(
+    nanos: Option<&num_bigint::BigInt>,
+) -> Result<Option<std::time::Duration>, VmRustFnError> {
+    nanos
+        .map(|nanos| {
+            u64::try_from(nanos)
+                .map(std::time::Duration::from_nanos)
+                .map_err(|_| invalid_timeout().into())
+        })
+        .transpose()
+}
+
+fn invalid_timeout() -> VmBamlError {
+    VmBamlError::InvalidArgument {
+        message: "Process timeout must be a nonnegative duration representable in nanoseconds"
+            .into(),
+    }
+}
+
+fn process_timeout_error(label: &str, timeout: Option<std::time::Duration>) -> VmBamlError {
+    VmBamlError::Timeout {
+        message: format!(
+            "Command '{label}' timed out after {}ms",
+            timeout.unwrap_or_default().as_millis()
+        ),
+        duration: timeout,
+        timeout_type: "timeout".to_string(),
+    }
+}
+
+async fn receive_process_exit(
+    mut exit_rx: tokio::sync::watch::Receiver<Option<NativeProcessResult>>,
+) -> Result<owned::sys::ProcessExit, VmRustFnError> {
+    loop {
+        if let Some(result) = exit_rx.borrow().clone() {
+            return result.map_err(Into::into);
+        }
+        exit_rx.changed().await.map_err(|_| VmBamlError::Io {
+            message: "Process monitor stopped before reporting an exit status".into(),
+        })?;
+    }
+}
+
+impl ReadPipeResource for ReadPipeHandle {
+    fn _read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
+        use tokio::io::AsyncReadExt as _;
+
+        let limit = match limit {
+            ..=0 => return OpOutput::ok(Some(Vec::new())),
+            1.. => usize::try_from(limit)
+                .unwrap_or(MAX_READ_CHUNK)
+                .min(MAX_READ_CHUNK),
+        };
+        OpOutput::async_op(async move {
+            let mut close_rx = self.close_tx.subscribe();
+            if *close_rx.borrow() {
+                return Err(read_pipe_closed_error(&self.label).into());
+            }
+            let mut guard = self.reader.lock().await;
+            if *close_rx.borrow() {
+                return Err(read_pipe_closed_error(&self.label).into());
+            }
+            let reader = guard
+                .as_mut()
+                .ok_or_else(|| read_pipe_closed_error(&self.label))?;
+            let mut buffer = vec![0u8; limit];
+            let read = tokio::select! {
+                biased;
+                _ = close_rx.changed() => {
+                    guard.take();
+                    return Err(read_pipe_closed_error(&self.label).into());
+                }
+                result = reader.read(&mut buffer) => result.map_err(|error| VmBamlError::Io {
+                    message: format!("Failed to read from '{}': {error}", self.label),
+                })?,
+            };
+            if read == 0 {
+                return Ok(None);
+            }
+            buffer.truncate(read);
+            Ok(Some(buffer))
+        })
+    }
+
+    fn close(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
+            close_read_pipe(&self).await;
+            Ok(())
+        })
+    }
+
+    fn measure(&self, meter: &mut sys_types::Meter) {
+        meter.bytes(self.label.capacity());
+    }
+}
+
+impl WritePipeResource for WritePipeHandle {
+    fn _write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
+        use tokio::io::AsyncWriteExt as _;
+
+        OpOutput::async_op(async move {
+            let mut guard = self.writer.lock().await;
+            let writer = guard.as_mut().ok_or_else(|| VmBamlError::Io {
+                message: format!("Write pipe for '{}' is closed", self.label),
+            })?;
+            let mut closed = self.close_tx.subscribe();
+            if *closed.borrow() {
+                return Err(VmBamlError::Io {
+                    message: "Write pipe closed".into(),
+                }
+                .into());
+            }
+            let written = tokio::select! {
+                _ = closed.changed() => { guard.take(); return Err(VmBamlError::Io { message: "Write pipe closed".into() }.into()); },
+                result = writer.write(&data) => result.map_err(|error| VmBamlError::Io {
+                    message: format!("Failed to write to '{}': {error}", self.label),
+                })?,
+            };
+            i64::try_from(written).map_err(|_| {
+                VmRustFnError::from(VmBamlError::Io {
+                    message: "pipe write count exceeds int range".to_string(),
+                })
+            })
+        })
+    }
+
+    fn _flush(self: Arc<Self>) -> OpOutput<()> {
+        use tokio::io::AsyncWriteExt as _;
+
+        OpOutput::async_op(async move {
+            let mut guard = self.writer.lock().await;
+            let writer = guard.as_mut().ok_or_else(|| VmBamlError::Io {
+                message: format!("Write pipe for '{}' is closed", self.label),
+            })?;
+            let mut closed = self.close_tx.subscribe();
+            if *closed.borrow() {
+                return Err(VmBamlError::Io {
+                    message: "Write pipe closed".into(),
+                }
+                .into());
+            }
+            tokio::select! {
+                _ = closed.changed() => { guard.take(); return Err(VmBamlError::Io { message: "Write pipe closed".into() }.into()); },
+                result = writer.flush() => result.map_err(|error| VmBamlError::Io {
+                    message: format!("Failed to flush '{}': {error}", self.label),
+                })?,
+            };
+            Ok(())
+        })
+    }
+
+    fn close(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
+            self.close_tx.send_replace(true);
+            self.writer.lock().await.take();
+            Ok(())
+        })
+    }
+
+    fn measure(&self, meter: &mut sys_types::Meter) {
+        meter.bytes(self.label.capacity());
+    }
+}
+
+impl ChildProcessResource for LiveProcessHandle {
+    fn wait(
+        self: Arc<Self>,
+        timeout_nanos: Option<Arc<num_bigint::BigInt>>,
+    ) -> OpOutput<ProcessExit> {
+        let timeout = match wait_timeout(timeout_nanos.as_deref()) {
+            Ok(timeout) => timeout,
+            Err(error) => return OpOutput::err(error),
+        };
+        OpOutput::async_op(async move {
+            if let Some(result) = self.exit_rx.borrow().clone() {
+                return result.map(Into::into).map_err(Into::into);
+            }
+            let exit = if let Some(timeout) = timeout {
+                tokio::time::timeout(timeout, receive_process_exit(self.exit_rx.clone()))
+                    .await
+                    .map_err(|_| process_timeout_error(&self.label, Some(timeout)))??
+            } else {
+                receive_process_exit(self.exit_rx.clone()).await?
+            };
+            Ok(exit.into())
+        })
+    }
+
+    fn kill(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
+            if self.exit_rx.borrow().is_some() {
+                return Ok(());
+            }
+            let tx = self
+                .kill_tx
+                .lock()
+                .expect("process control lock poisoned")
+                .clone();
+            if let Some(tx) = tx {
+                let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+                if tx.send(ack_tx).is_ok() {
+                    // Acknowledge the OS termination request, without waiting for
+                    // exit. This also prevents VM shutdown from losing the request.
+                    if let Ok(result) = ack_rx.await {
+                        result?;
+                    }
+                }
+                Ok(())
+            } else {
+                Err(VmBamlError::Io {
+                    message: "Subprocess handle is closed".into(),
+                }
+                .into())
+            }
+        })
+    }
+
+    fn close(self: Arc<Self>) -> OpOutput<()> {
+        // Closing a control handle must never signal termination. The reaper
+        // continues independently until the OS process exits.
+        self.kill_tx
+            .lock()
+            .expect("process control lock poisoned")
+            .take();
+        // Stream objects own their pipe handles independently. Releasing this
+        // process handle must not close a stream another BAML value still owns.
+        OpOutput::ok(())
+    }
+
+    fn measure(&self, meter: &mut sys_types::Meter) {
+        meter.bytes(self.label.capacity());
+    }
+}
+
+/// Run a command while writing input and draining both outputs concurrently.
+/// The reaper owns the OS child independently of the caller's VM handle.
 async fn run_process(
     cmd: &mut tokio::process::Command,
-    options: Option<owned::sys::ProcessOptions>,
+    options: owned::sys::ProcessOptions,
+    working_dir: &WorkingDir,
     label: &str,
-) -> Result<owned::sys::ShellOutput, VmRustFnError> {
-    use std::process::Stdio;
-
-    use tokio::io::AsyncWriteExt as _;
-
-    if let Some(ref opts) = options {
-        if let Some(ref cwd) = opts.cwd {
-            cmd.current_dir(cwd);
-        }
-        if let Some(ref env) = opts.env {
-            cmd.env_clear();
-            cmd.envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
-        }
-        if opts.stdin.is_some() {
-            cmd.stdin(Stdio::piped());
-        }
-    }
-
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.kill_on_drop(true);
-
-    let mut child = cmd.spawn().map_err(|e| VmBamlError::Io {
-        message: format!("Failed to spawn '{label}': {e}"),
+) -> Result<owned::sys::ProcessOutput, VmRustFnError> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let timeout = process_timeout(options.timeout.as_ref())?;
+    let mut forwarding = ForwardSignals::new(options.forward_signals, options.detached)?;
+    configure_process(cmd, &options, working_dir)?;
+    let input = process_input(&options)?;
+    let mut child = cmd.spawn().map_err(|error| VmBamlError::Io {
+        message: format!("Failed to spawn '{label}': {error}"),
     })?;
-
-    // Write stdin if provided
-    if let Some(ref opts) = options {
-        if let Some(ref stdin_data) = opts.stdin {
-            if let Some(mut stdin_pipe) = child.stdin.take() {
-                let _ = stdin_pipe.write_all(stdin_data.as_bytes()).await;
-                // Drop stdin_pipe to close the pipe (child gets EOF)
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (kill_tx, mut kill_rx) = tokio::sync::mpsc::unbounded_channel::<ProcessKillRequest>();
+    let (status_tx, status_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => break status,
+                signal = ForwardSignals::recv(&mut forwarding) => {
+                    process_signals::forward(&child, signal);
+                },
+                // Closing the control channel disables this branch; keep
+                // waiting for the child and forwarding host signals.
+                Some(ack) = kill_rx.recv() => {
+                    let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
+                    let _ = ack.send(result);
+                }
             }
-        }
-    }
-
-    // Apply timeout if specified
-    let timeout_ms = options.as_ref().and_then(|o| o.timeout_ms);
-    let output = if let Some(ms) = timeout_ms {
-        let duration = std::time::Duration::from_millis(ms.max(0).cast_unsigned());
-        // Spawn the wait in a separate task so we can kill regardless of ownership
-        let task_child = child;
-        let mut wait_task = tokio::spawn(async move { task_child.wait_with_output().await });
-        match tokio::time::timeout(duration, &mut wait_task).await {
-            Ok(Ok(result)) => result.map_err(|e| VmBamlError::Io {
-                message: format!("Failed to wait on '{label}': {e}"),
-            })?,
-            Ok(Err(join_err)) => {
-                return Err(VmRustFnError::from(VmBamlError::Io {
-                    message: format!("Task join error waiting on '{label}': {join_err}"),
-                }));
-            }
-            Err(_elapsed) => {
-                // Abort the task so task_child is dropped, triggering kill_on_drop
-                wait_task.abort();
-                return Err(VmRustFnError::from(VmBamlError::Timeout {
-                    message: format!("Command '{label}' timed out after {ms}ms"),
-                    duration_ms: i64::try_from(duration.as_millis()).ok(),
-                }));
-            }
-        }
-    } else {
-        child
-            .wait_with_output()
-            .await
-            .map_err(|e| VmBamlError::Io {
-                message: format!("Failed to wait on '{label}': {e}"),
-            })?
-    };
-
-    let exit_code = i64::from(output.status.code().unwrap_or(-1));
-    Ok(owned::sys::ShellOutput {
-        stdout: output.stdout,
-        stderr: output.stderr,
-        exit_code,
+        };
+        drop(forwarding);
+        let _ = status_tx.send(status);
+    });
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    let label = label.to_owned();
+    // Caller cancellation drops only its receiver. This task and the reaper
+    // continue without making cancellation an implicit termination request.
+    tokio::spawn(async move {
+        let operation = async move {
+            let write = async move {
+                if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                    // A command can finish without consuming all supplied input.
+                    // Still return its output/status when it closes stdin early.
+                    if let Err(error) = stdin.write_all(&input).await
+                        && !matches!(
+                            error.kind(),
+                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                        )
+                    {
+                        return Err(error);
+                    }
+                }
+                Ok::<_, std::io::Error>(())
+            };
+            let out = async move {
+                let mut bytes = Vec::new();
+                if let Some(mut pipe) = stdout {
+                    pipe.read_to_end(&mut bytes).await?;
+                }
+                Ok::<_, std::io::Error>(bytes)
+            };
+            let err = async move {
+                let mut bytes = Vec::new();
+                if let Some(mut pipe) = stderr {
+                    pipe.read_to_end(&mut bytes).await?;
+                }
+                Ok::<_, std::io::Error>(bytes)
+            };
+            let (write, stdout, stderr, status) = tokio::join!(write, out, err, status_rx);
+            let io_error = |error: std::io::Error| VmBamlError::Io {
+                message: error.to_string(),
+            };
+            write.map_err(io_error)?;
+            let status = status
+                .map_err(|_| VmBamlError::Io {
+                    message: "Process reaper stopped before reporting completion".into(),
+                })?
+                .map_err(io_error)?;
+            Ok::<_, VmRustFnError>((stdout.map_err(io_error)?, stderr.map_err(io_error)?, status))
+        };
+        let result = match timeout {
+            Some(timeout) => match tokio::time::timeout(timeout, operation).await {
+                Ok(result) => result,
+                Err(_) => {
+                    // An explicitly configured run timeout requests termination.
+                    // Reaping continues independently; pipe draining cannot extend
+                    // the deadline when descendants still hold their ends open.
+                    let (ack_tx, ack_rx) = tokio::sync::oneshot::channel();
+                    if kill_tx.send(ack_tx).is_ok() {
+                        let _ = ack_rx.await;
+                    }
+                    Err(process_timeout_error(&label, Some(timeout)).into())
+                }
+            },
+            None => operation.await,
+        };
+        let _ = result_tx.send(result);
+    });
+    let (stdout, stderr, status) = result_rx.await.map_err(|_| VmBamlError::Io {
+        message: "Process recording stopped before reporting completion".into(),
+    })??;
+    let status = process_exit_from_status(status);
+    Ok(owned::sys::ProcessOutput {
+        stdout,
+        stderr,
+        exit_code: status.exit_code,
+        signal: status.signal,
     })
 }
 
 impl io::IoNamespaceSys for NativeSysOps {
-    fn exec(
+    fn host_info(
+        &self,
+        _: &Arc<BexHeap>,
+        _: CallId,
+        _: &SysOpContext,
+    ) -> SysOpOutput<owned::sys::HostInfo> {
+        use std::io::IsTerminal as _;
+        SysOpOutput::ok(owned::sys::HostInfo {
+            platform: std::env::consts::OS.to_string(),
+            architecture: std::env::consts::ARCH.to_string(),
+            cpu_count: std::thread::available_parallelism()
+                .ok()
+                .and_then(|n| i64::try_from(n.get()).ok())
+                .unwrap_or(0),
+            stderr_is_terminal: std::io::stderr().is_terminal(),
+        })
+    }
+
+    fn current_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        crate::installation::sys_current_dir(self)
+    }
+    fn current_exe(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        crate::installation::sys_current_exe(self)
+    }
+    fn home_dir(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        crate::installation::sys_home_dir(self)
+    }
+    fn platform(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        crate::installation::sys_platform(self)
+    }
+    fn host_target(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        crate::installation::sys_host_target(self)
+    }
+
+    fn collect_garbage(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<()> {
+        // BexEngine intercepts this operation before ordinary sys-op dispatch
+        // so it can release the calling VM's heap permit and coordinate a
+        // stop-the-world collection. This fallback keeps the generated IO
+        // contract complete for alternate dispatchers.
+        SysOpOutput::ok(())
+    }
+
+    fn _run(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
         program: String,
-        args: Option<Vec<String>>,
-        options: Option<owned::sys::ProcessOptions>,
+        args: Vec<String>,
+        options: owned::sys::ProcessOptions,
         _ctx: &SysOpContext,
-    ) -> SysOpOutput<owned::sys::ShellOutput> {
+    ) -> SysOpOutput<owned::sys::ProcessOutput> {
+        let working_dir = self.working_dir.clone();
         SysOpOutput::async_op(async move {
-            let mut cmd = tokio::process::Command::new(&program);
-            if let Some(ref a) = args {
-                cmd.args(a);
-            }
-            run_process(&mut cmd, options, &program).await
+            let executable = working_dir
+                .resolve_program(&program, options.cwd.as_deref())
+                .map_err(|error| VmBamlError::Io {
+                    message: format!("Failed to resolve '{program}': {error}"),
+                })?;
+            let mut cmd = tokio::process::Command::new(executable);
+            cmd.args(&args);
+            run_process(&mut cmd, options, &working_dir, &program).await
         })
     }
 
-    fn shell(
+    fn _subprocess(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        program: String,
+        args: Vec<String>,
+        options: owned::sys::ProcessOptions,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<owned::sys::Subprocess> {
+        let working_dir = self.working_dir.clone();
+        SysOpOutput::async_op(async move {
+            use tokio::io::AsyncWriteExt as _;
+            let executable = working_dir
+                .resolve_program(&program, options.cwd.as_deref())
+                .map_err(|error| VmBamlError::Io {
+                    message: format!("Failed to resolve '{program}': {error}"),
+                })?;
+            let mut cmd = tokio::process::Command::new(executable);
+            cmd.args(&args);
+            let mut forwarding = ForwardSignals::new(options.forward_signals, options.detached)?;
+            configure_process(&mut cmd, &options, &working_dir)?;
+            let input = process_input(&options)?;
+            let mut child = cmd.spawn().map_err(|error| VmBamlError::Io {
+                message: format!("Failed to spawn '{program}': {error}"),
+            })?;
+            let pid = i64::from(child.id().ok_or_else(|| VmBamlError::Io {
+                message: "Missing child PID".into(),
+            })?);
+            let stdin = child
+                .stdin
+                .take()
+                .map(|pipe| write_pipe(pipe, format!("{program} stdin")));
+            let stdout = child
+                .stdout
+                .take()
+                .map(|pipe| read_pipe(pipe, format!("{program} stdout")));
+            let stderr = child
+                .stderr
+                .take()
+                .map(|pipe| read_pipe(pipe, format!("{program} stderr")));
+            let (kill_tx, mut kill_rx) =
+                tokio::sync::mpsc::unbounded_channel::<ProcessKillRequest>();
+            let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
+            // Input delivery is independent of waiting for the OS process. A
+            // descendant may inherit stdin after the direct child has exited.
+            if let (Some(data), Some(pipe)) = (input, stdin.as_ref()) {
+                let pipe = Arc::clone(pipe);
+                tokio::spawn(async move {
+                    let mut closed = pipe.close_tx.subscribe();
+                    let mut guard = pipe.writer.lock().await;
+                    if *closed.borrow() {
+                        guard.take();
+                        return;
+                    }
+                    if let Some(mut writer) = guard.take() {
+                        tokio::select! {
+                            _ = closed.changed() => {},
+                            result = writer.write_all(&data) => {
+                                if let Err(error) = result
+                                    && !matches!(error.kind(), std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset)
+                                {
+                                    tracing::warn!(%error, "Failed to deliver subprocess input");
+                                }
+                            },
+                        }
+                    }
+                });
+            }
+            tokio::spawn(async move {
+                let result = {
+                    let status = loop {
+                        tokio::select! {
+                            status = child.wait() => break status,
+                            signal = ForwardSignals::recv(&mut forwarding) => {
+                                process_signals::forward(&child, signal);
+                            },
+                            // Handle release doesn't stop signal forwarding.
+                            Some(ack) = kill_rx.recv() => {
+                                let result = child.start_kill().map_err(|error| VmBamlError::Io { message: format!("Failed to terminate process: {error}") });
+                                let _ = ack.send(result);
+                            },
+                        }
+                    };
+                    status
+                        .map(process_exit_from_status)
+                        .map_err(|error| VmBamlError::Io {
+                            message: format!("Failed to wait on process: {error}"),
+                        })
+                };
+                drop(forwarding);
+                let _ = exit_tx.send(Some(result));
+            });
+
+            let state: owned::sys::SubprocessState = Arc::new(LiveProcessHandle {
+                kill_tx: std::sync::Mutex::new(Some(kill_tx)),
+                exit_rx,
+                label: program,
+            });
+            Ok(owned::sys::Subprocess {
+                _state: state,
+                _pid: pid,
+                stdin: stdin.map(|pipe| pipe as owned::sys::WritePipe),
+                stdout: stdout.map(|pipe| pipe as owned::sys::ReadPipe),
+                stderr: stderr.map(|pipe| pipe as owned::sys::ReadPipe),
+            })
+        })
+    }
+
+    fn _shell(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
         command: String,
-        options: Option<owned::sys::ProcessOptions>,
+        options: owned::sys::ProcessOptions,
         _ctx: &SysOpContext,
-    ) -> SysOpOutput<owned::sys::ShellOutput> {
+    ) -> SysOpOutput<owned::sys::ProcessOutput> {
+        let working_dir = self.working_dir.clone();
         SysOpOutput::async_op(async move {
             let resolved = crate::shell::default_shell();
             let mut cmd = tokio::process::Command::new(&resolved.path);
             resolved.apply(&mut cmd, &command);
-            run_process(&mut cmd, options, &command).await
+            run_process(&mut cmd, options, &working_dir, &command).await
         })
     }
 
-    fn sleep(
+    fn _sleep(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
-        delay: BexExternalValue,
+        delay_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        let nanos = match sleep_nanos_from_delay(delay) {
-            Ok(nanos) => nanos,
-            Err(err) => return SysOpOutput::err(err),
-        };
+        // Zero or negative does not wait; past `u64` nanoseconds clamps.
+        let delay = timeout_from_nanos(&delay_nanos).unwrap_or_default();
         SysOpOutput::async_op(async move {
-            tokio::time::sleep(std::time::Duration::from_nanos(nanos)).await;
+            tokio::time::sleep(delay).await;
             Ok(())
         })
     }
-}
 
-fn sleep_nanos_from_delay(delay: BexExternalValue) -> Result<u64, VmRustFnError> {
-    match delay {
-        BexExternalValue::Instance {
-            class_name,
-            mut fields,
-            ..
-        } if class_name == "baml.time.Duration" => {
-            let Some(nanos) = fields.swap_remove("_nanoseconds") else {
-                return Err(VmRustFnError::from(VmBamlError::Io {
-                    message: "sleep delay is missing Duration._nanoseconds".to_string(),
-                }));
-            };
-            let BexExternalValue::Bigint(nanos) = nanos else {
-                return Err(VmRustFnError::from(VmBamlError::Io {
-                    message: "sleep delay Duration._nanoseconds is not a bigint".to_string(),
-                }));
-            };
-            if nanos.sign() == num_bigint::Sign::Plus {
-                Ok(u64::try_from(&nanos).unwrap_or(u64::MAX))
-            } else {
-                Ok(0)
-            }
-        }
-        BexExternalValue::Union { value, .. } => sleep_nanos_from_delay(*value),
-        other => Err(VmRustFnError::from(VmBamlError::Io {
-            message: format!(
-                "sleep delay must be baml.time.Duration, got {}",
-                other.type_name()
-            ),
-        })),
+    fn pid(&self, _heap: &Arc<BexHeap>, _call_id: CallId, _ctx: &SysOpContext) -> SysOpOutput<i64> {
+        // `std::process::id` is a `u32` on every platform this crate builds
+        // for, so the widening into BAML's `int` is always exact.
+        SysOpOutput::ok(i64::from(std::process::id()))
     }
 }
 
@@ -1225,18 +1946,26 @@ fn sleep_nanos_from_delay(delay: BexExternalValue) -> Result<u64, VmRustFnError>
 // Network
 // ============================================================================
 
-// Network handles mirror `FsFileHandle`: the socket lives inside a
-// `Mutex<Option<_>>` so `close()` can `take()` it, after which every other
-// reference to the same handle deterministically observes a closed socket.
+// Network handles keep each socket in an optional slot so `close()` can take
+// it, after which every other reference observes a closed socket.
 //
-// `TcpStream` ops need `&mut` access, so (like `fs::File`) we hold the guard
-// across the await. `TcpListener`/`UdpSocket` ops only need `&self`, so we keep
-// each socket behind an inner `Arc` and clone it out under a brief lock — that
-// way `close()` stays deterministic without serializing concurrent
+// `TcpStream` ops need `&mut` access, so they hold the guard across the await
+// and select against a close notification. `TcpListener`/`UdpSocket` ops only
+// need `&self`, so each socket has an inner `Arc` cloned under a brief lock.
+// This keeps `close()` deterministic without serializing concurrent
 // `accept`/`recv_from`/`send_to` on the same socket.
-type NetTcpStreamHandle = tokio::sync::Mutex<Option<tokio::net::TcpStream>>;
-type NetTcpListenerHandle = tokio::sync::Mutex<Option<Arc<tokio::net::TcpListener>>>;
-type NetUdpSocketHandle = tokio::sync::Mutex<Option<Arc<tokio::net::UdpSocket>>>;
+
+/// A connection: a `baml.net.TcpStream`'s payload.
+struct NetTcpStreamHandle {
+    stream: tokio::sync::Mutex<Option<tokio::net::TcpStream>>,
+    close_tx: tokio::sync::watch::Sender<bool>,
+}
+
+/// A bound listener: a `baml.net.TcpListener`'s payload.
+struct NetTcpListenerHandle(tokio::sync::Mutex<Option<Arc<tokio::net::TcpListener>>>);
+
+/// A bound socket: a `baml.net.UdpSocket`'s payload.
+struct NetUdpSocketHandle(tokio::sync::Mutex<Option<Arc<tokio::net::UdpSocket>>>);
 
 /// Convert a `Duration._nanoseconds` value (carried as a bigint across the
 /// sys-op boundary) into an operation timeout. Zero or negative disables it
@@ -1253,40 +1982,18 @@ pub(crate) fn timeout_from_nanos(nanos: &num_bigint::BigInt) -> Option<std::time
     ))
 }
 
-fn downcast_tcpstream(
-    stream: &owned::net::TcpStream,
-) -> Result<Arc<NetTcpStreamHandle>, VmBamlError> {
-    stream
-        ._handle
-        .clone()
-        .downcast::<NetTcpStreamHandle>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "Invalid TcpStream handle type".to_string(),
-        })
+fn net_tcp_stream(stream: tokio::net::TcpStream) -> owned::net::TcpStream {
+    let (close_tx, _close_rx) = tokio::sync::watch::channel(false);
+    Arc::new(NetTcpStreamHandle {
+        stream: tokio::sync::Mutex::new(Some(stream)),
+        close_tx,
+    })
 }
 
-fn downcast_tcplistener(
-    listener: &owned::net::TcpListener,
-) -> Result<Arc<NetTcpListenerHandle>, VmBamlError> {
-    listener
-        ._handle
-        .clone()
-        .downcast::<NetTcpListenerHandle>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "Invalid TcpListener handle type".to_string(),
-        })
-}
-
-fn downcast_udpsocket(
-    socket: &owned::net::UdpSocket,
-) -> Result<Arc<NetUdpSocketHandle>, VmBamlError> {
-    socket
-        ._handle
-        .clone()
-        .downcast::<NetUdpSocketHandle>()
-        .map_err(|_| VmBamlError::DevOther {
-            message: "Invalid UdpSocket handle type".to_string(),
-        })
+fn tcp_stream_closed_error() -> VmBamlError {
+    VmBamlError::Io {
+        message: "TcpStream is closed".to_string(),
+    }
 }
 
 impl io::IoClassNetTcpStream for NativeSysOps {
@@ -1310,7 +2017,8 @@ impl io::IoClassNetTcpStream for NativeSysOps {
                     Err(_elapsed) => {
                         return Err(VmBamlError::Timeout {
                             message: format!("Connecting to '{addr}' timed out"),
-                            duration_ms: i64::try_from(dur.as_millis()).ok(),
+                            duration: Some(dur),
+                            timeout_type: "timeout".to_string(),
                         }
                         .into());
                     }
@@ -1320,111 +2028,87 @@ impl io::IoClassNetTcpStream for NativeSysOps {
             .map_err(|e| VmBamlError::Io {
                 message: format!("Failed to connect to '{addr}': {e}"),
             })?;
-            let handle: Arc<dyn std::any::Any + Send + Sync> =
-                Arc::new(tokio::sync::Mutex::new(Some(stream)));
-            Ok(owned::net::TcpStream { _handle: handle })
+            Ok(net_tcp_stream(stream))
         })
     }
+}
 
-    fn _read(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        stream: owned::net::TcpStream,
-        timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
+impl TcpStreamResource for NetTcpStreamHandle {
+    fn _read(self: Arc<Self>, limit: i64) -> OpOutput<Option<Vec<u8>>> {
         use tokio::io::AsyncReadExt;
 
-        let timeout = timeout_from_nanos(&timeout_nanos);
-        SysOpOutput::async_op(async move {
-            let handle = downcast_tcpstream(&stream)?;
-            let mut guard = handle.lock().await;
-            let stream = guard.as_mut().ok_or_else(|| VmBamlError::Io {
-                message: "TcpStream is closed".to_string(),
-            })?;
-            let mut buffer = vec![0u8; 4096];
-            let read = stream.read(&mut buffer);
-            let n = match timeout {
-                Some(dur) => match tokio::time::timeout(dur, read).await {
-                    Ok(result) => result,
-                    Err(_elapsed) => {
-                        return Err(VmBamlError::Timeout {
-                            message: "Reading from socket timed out".to_string(),
-                            duration_ms: i64::try_from(dur.as_millis()).ok(),
-                        }
-                        .into());
-                    }
-                },
-                None => read.await,
+        let limit = match limit {
+            ..=0 => return OpOutput::ok(Some(Vec::new())),
+            1.. => usize::try_from(limit)
+                .unwrap_or(MAX_READ_CHUNK)
+                .min(MAX_READ_CHUNK),
+        };
+        OpOutput::async_op(async move {
+            let mut close_rx = self.close_tx.subscribe();
+            if *close_rx.borrow() {
+                return Err(tcp_stream_closed_error().into());
             }
-            .map_err(|e| VmBamlError::Io {
-                message: format!("Failed to read from socket: {e}"),
-            })?;
-            buffer.truncate(n);
-            Ok(buffer)
-        })
-    }
-
-    fn _write(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        stream: owned::net::TcpStream,
-        data: Vec<u8>,
-        timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        use tokio::io::AsyncWriteExt;
-
-        let timeout = timeout_from_nanos(&timeout_nanos);
-        SysOpOutput::async_op(async move {
-            let handle = downcast_tcpstream(&stream)?;
-            let mut guard = handle.lock().await;
-            let stream = guard.as_mut().ok_or_else(|| VmBamlError::Io {
-                message: "TcpStream is closed".to_string(),
-            })?;
-            // The whole write (every byte flushed) shares one deadline.
-            let write = async {
-                stream.write_all(&data).await.map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to write to socket: {e}"),
-                })?;
-                stream.flush().await.map_err(|e| VmBamlError::Io {
-                    message: format!("Failed to flush socket: {e}"),
-                })?;
-                Ok::<(), VmBamlError>(())
+            let mut guard = self.stream.lock().await;
+            if *close_rx.borrow() {
+                return Err(tcp_stream_closed_error().into());
+            }
+            let stream = guard.as_mut().ok_or_else(tcp_stream_closed_error)?;
+            let mut buffer = vec![0u8; limit];
+            let read = tokio::select! {
+                biased;
+                _ = close_rx.changed() => {
+                    return Err(tcp_stream_closed_error().into());
+                }
+                result = stream.read(&mut buffer) => result.map_err(|e| VmBamlError::Io {
+                    message: format!("Failed to read from socket: {e}"),
+                })?,
             };
-            match timeout {
-                Some(dur) => match tokio::time::timeout(dur, write).await {
-                    Ok(result) => result?,
-                    Err(_elapsed) => {
-                        return Err(VmBamlError::Timeout {
-                            message: "Writing to socket timed out".to_string(),
-                            duration_ms: i64::try_from(dur.as_millis()).ok(),
-                        }
-                        .into());
-                    }
-                },
-                None => write.await?,
+            if read == 0 {
+                return Ok(None);
             }
-            Ok(())
+            buffer.truncate(read);
+            Ok(Some(buffer))
         })
     }
 
-    fn close(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        stream: owned::net::TcpStream,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
+    fn _write_some(self: Arc<Self>, data: Vec<u8>) -> OpOutput<i64> {
         use tokio::io::AsyncWriteExt;
 
-        SysOpOutput::async_op(async move {
-            let handle = downcast_tcpstream(&stream)?;
+        OpOutput::async_op(async move {
+            let mut close_rx = self.close_tx.subscribe();
+            if *close_rx.borrow() {
+                return Err(tcp_stream_closed_error().into());
+            }
+            let mut guard = self.stream.lock().await;
+            if *close_rx.borrow() {
+                return Err(tcp_stream_closed_error().into());
+            }
+            let stream = guard.as_mut().ok_or_else(tcp_stream_closed_error)?;
+            let written = tokio::select! {
+                biased;
+                _ = close_rx.changed() => {
+                    return Err(tcp_stream_closed_error().into());
+                }
+                result = stream.write(&data) => result.map_err(|e| VmBamlError::Io {
+                    message: format!("Failed to write to socket: {e}"),
+                })?,
+            };
+            i64::try_from(written).map_err(|_| {
+                VmRustFnError::from(VmBamlError::Io {
+                    message: "socket write count exceeds int range".to_string(),
+                })
+            })
+        })
+    }
+
+    fn close(self: Arc<Self>) -> OpOutput<()> {
+        use tokio::io::AsyncWriteExt;
+
+        OpOutput::async_op(async move {
+            self.close_tx.send_replace(true);
             // Take the stream out of the shared handle so any other reference
             // observes a closed socket on its next op. Already-closed is a no-op.
-            let Some(mut stream) = handle.lock().await.take() else {
+            let Some(mut stream) = self.stream.lock().await.take() else {
                 return Ok(());
             };
             // shutdown() flushes pending writes and closes the write half, so
@@ -1441,6 +2125,8 @@ impl io::IoClassNetTcpStream for NativeSysOps {
             .map_err(VmRustFnError::from)
         })
     }
+
+    fn measure(&self, _: &mut sys_types::Meter) {}
 }
 
 impl io::IoClassNetTcpListener for NativeSysOps {
@@ -1458,24 +2144,21 @@ impl io::IoClassNetTcpListener for NativeSysOps {
                     .map_err(|e| VmBamlError::Io {
                         message: format!("Failed to bind '{addr}': {e}"),
                     })?;
-            let handle: Arc<dyn std::any::Any + Send + Sync> =
-                Arc::new(tokio::sync::Mutex::new(Some(Arc::new(listener))));
-            Ok(owned::net::TcpListener { _handle: handle })
+            let listener: owned::net::TcpListener = Arc::new(NetTcpListenerHandle(
+                tokio::sync::Mutex::new(Some(Arc::new(listener))),
+            ));
+            Ok(listener)
         })
     }
+}
 
-    fn accept(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        listener: owned::net::TcpListener,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<owned::net::TcpStream> {
-        SysOpOutput::async_op(async move {
-            let handle = downcast_tcplistener(&listener)?;
+impl TcpListenerResource for NetTcpListenerHandle {
+    fn accept(self: Arc<Self>) -> OpOutput<owned::net::TcpStream> {
+        OpOutput::async_op(async move {
             // Clone the inner socket out under a brief lock so concurrent
             // accepts aren't serialized and close() stays deterministic.
-            let inner = handle
+            let inner = self
+                .0
                 .lock()
                 .await
                 .as_ref()
@@ -1486,30 +2169,34 @@ impl io::IoClassNetTcpListener for NativeSysOps {
             let (stream, _peer) = inner.accept().await.map_err(|e| VmBamlError::Io {
                 message: format!("Failed to accept connection: {e}"),
             })?;
-            let sock_handle: Arc<dyn std::any::Any + Send + Sync> =
-                Arc::new(tokio::sync::Mutex::new(Some(stream)));
-            Ok(owned::net::TcpStream {
-                _handle: sock_handle,
-            })
+            Ok(net_tcp_stream(stream))
         })
     }
 
-    fn close(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        listener: owned::net::TcpListener,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
+    fn local_addr(self: Arc<Self>) -> OpOutput<String> {
+        OpOutput::async_op(async move {
+            let guard = self.0.lock().await;
+            let inner = guard.as_ref().ok_or_else(|| VmBamlError::Io {
+                message: "TcpListener is closed".to_string(),
+            })?;
+            let addr = inner.local_addr().map_err(|e| VmBamlError::Io {
+                message: format!("Failed to read the listener's address: {e}"),
+            })?;
+            Ok(addr.to_string())
+        })
+    }
+
+    fn close(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
             // Drop the listener out of the shared handle; subsequent accepts on
             // any reference return a closed error. Dropping the last Arc closes
             // the OS socket.
-            let handle = downcast_tcplistener(&listener)?;
-            handle.lock().await.take();
+            self.0.lock().await.take();
             Ok(())
         })
     }
+
+    fn measure(&self, _: &mut sys_types::Meter) {}
 }
 
 impl io::IoClassNetUdpSocket for NativeSysOps {
@@ -1526,33 +2213,51 @@ impl io::IoClassNetUdpSocket for NativeSysOps {
                 .map_err(|e| VmBamlError::Io {
                     message: format!("Failed to bind UDP '{addr}': {e}"),
                 })?;
-            let handle: Arc<dyn std::any::Any + Send + Sync> =
-                Arc::new(tokio::sync::Mutex::new(Some(Arc::new(socket))));
-            Ok(owned::net::UdpSocket { _handle: handle })
+            let socket: owned::net::UdpSocket = Arc::new(NetUdpSocketHandle(
+                tokio::sync::Mutex::new(Some(Arc::new(socket))),
+            ));
+            Ok(socket)
+        })
+    }
+}
+
+impl NetUdpSocketHandle {
+    /// The open socket, or the error every operation on a closed one throws.
+    async fn open(&self) -> Result<Arc<tokio::net::UdpSocket>, VmBamlError> {
+        self.0
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| VmBamlError::Io {
+                message: "UdpSocket is closed".to_string(),
+            })
+    }
+}
+
+impl UdpSocketResource for NetUdpSocketHandle {
+    fn local_addr(self: Arc<Self>) -> OpOutput<String> {
+        OpOutput::async_op(async move {
+            let addr = self
+                .open()
+                .await?
+                .local_addr()
+                .map_err(|e| VmBamlError::Io {
+                    message: format!("Failed to read the socket's address: {e}"),
+                })?;
+            Ok(addr.to_string())
         })
     }
 
     fn _send_to(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        socket: owned::net::UdpSocket,
+        self: Arc<Self>,
         data: Vec<u8>,
         addr: String,
         timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<i64> {
+    ) -> OpOutput<i64> {
         let timeout = timeout_from_nanos(&timeout_nanos);
-        SysOpOutput::async_op(async move {
-            let handle = downcast_udpsocket(&socket)?;
-            let inner = handle
-                .lock()
-                .await
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| VmBamlError::Io {
-                    message: "UdpSocket is closed".to_string(),
-                })?;
+        OpOutput::async_op(async move {
+            let inner = self.open().await?;
             let send = inner.send_to(&data, &addr);
             let n = match timeout {
                 Some(dur) => match tokio::time::timeout(dur, send).await {
@@ -1560,7 +2265,8 @@ impl io::IoClassNetUdpSocket for NativeSysOps {
                     Err(_elapsed) => {
                         return Err(VmBamlError::Timeout {
                             message: format!("Sending to '{addr}' timed out"),
-                            duration_ms: i64::try_from(dur.as_millis()).ok(),
+                            duration: Some(dur),
+                            timeout_type: "timeout".to_string(),
                         }
                         .into());
                     }
@@ -1574,25 +2280,10 @@ impl io::IoClassNetUdpSocket for NativeSysOps {
         })
     }
 
-    fn _recv_from(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        socket: owned::net::UdpSocket,
-        timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<owned::net::Datagram> {
+    fn _recv_from(self: Arc<Self>, timeout_nanos: Arc<num_bigint::BigInt>) -> OpOutput<Datagram> {
         let timeout = timeout_from_nanos(&timeout_nanos);
-        SysOpOutput::async_op(async move {
-            let handle = downcast_udpsocket(&socket)?;
-            let inner = handle
-                .lock()
-                .await
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| VmBamlError::Io {
-                    message: "UdpSocket is closed".to_string(),
-                })?;
+        OpOutput::async_op(async move {
+            let inner = self.open().await?;
             // A single datagram can be up to 65507 bytes for IPv4; size the
             // buffer to the max so we never silently truncate a packet.
             let mut buffer = vec![0u8; 65_536];
@@ -1603,7 +2294,8 @@ impl io::IoClassNetUdpSocket for NativeSysOps {
                     Err(_elapsed) => {
                         return Err(VmBamlError::Timeout {
                             message: "Receiving datagram timed out".to_string(),
-                            duration_ms: i64::try_from(dur.as_millis()).ok(),
+                            duration: Some(dur),
+                            timeout_type: "timeout".to_string(),
                         }
                         .into());
                     }
@@ -1614,28 +2306,23 @@ impl io::IoClassNetUdpSocket for NativeSysOps {
                 message: format!("Failed to receive datagram: {e}"),
             })?;
             buffer.truncate(n);
-            Ok(owned::net::Datagram {
+            Ok(Datagram {
                 data: buffer,
                 addr: peer.to_string(),
             })
         })
     }
 
-    fn close(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        socket: owned::net::UdpSocket,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
+    fn close(self: Arc<Self>) -> OpOutput<()> {
+        OpOutput::async_op(async move {
             // Drop the socket out of the shared handle; subsequent send_to /
             // recv_from on any reference return a closed error.
-            let handle = downcast_udpsocket(&socket)?;
-            handle.lock().await.take();
+            self.0.lock().await.take();
             Ok(())
         })
     }
+
+    fn measure(&self, _: &mut sys_types::Meter) {}
 }
 
 impl io::IoNamespaceNet for NativeSysOps {}
@@ -1645,67 +2332,6 @@ impl io::IoNamespaceNet for NativeSysOps {}
 // ============================================================================
 
 impl io::IoClassHttpResponse for NativeSysOps {
-    #[cfg(feature = "bundle-http")]
-    fn text(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        response: owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        SysOpOutput::async_op(async move {
-            crate::http_server::downcast_body(&response._body)?
-                .read_text()
-                .await
-                .map_err(VmRustFnError::from)
-        })
-    }
-
-    #[cfg(not(feature = "bundle-http"))]
-    fn text(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _response: owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<String> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "http".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-
-    #[cfg(feature = "bundle-http")]
-    fn bytes(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        response: owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
-        SysOpOutput::async_op(async move {
-            crate::http_server::downcast_body(&response._body)?
-                .read_bytes()
-                .await
-                .map(|b| b.to_vec())
-                .map_err(VmRustFnError::from)
-        })
-    }
-
-    #[cfg(not(feature = "bundle-http"))]
-    fn bytes(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _response: owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Vec<u8>> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "http".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-
     #[cfg(feature = "bundle-http")]
     fn new(
         &self,
@@ -1768,108 +2394,174 @@ impl io::IoClassHttpResponse for NativeSysOps {
             message: "Operation not supported on this platform".to_string(),
         })
     }
-
-    #[cfg(feature = "bundle-http")]
-    fn write(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        response: owned::http::Response,
-        data: Vec<u8>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
-            crate::http_server::downcast_body(&response._body)?
-                .write_chunk(data)
-                .await
-                .map_err(VmRustFnError::from)
-        })
-    }
-
-    #[cfg(not(feature = "bundle-http"))]
-    fn write(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _response: owned::http::Response,
-        _data: Vec<u8>,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "http".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-
-    #[cfg(feature = "bundle-http")]
-    fn end(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        response: owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::async_op(async move {
-            crate::http_server::downcast_body(&response._body)?
-                .end_stream()
-                .await
-                .map_err(VmRustFnError::from)
-        })
-    }
-
-    #[cfg(not(feature = "bundle-http"))]
-    fn end(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _response: owned::http::Response,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "http".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
 }
 
 /// Map a `reqwest` transport error to a category the HTTP ops declare they can
 /// throw (`baml.errors.Io | baml.errors.Timeout`), so BAML `catch` clauses can
 /// handle network failures instead of them surfacing as an uncatchable host
-/// error.
+/// error. The message names the request URL without its credential-bearing
+/// parts (see [`transport_error_text`]).
 #[cfg(feature = "bundle-http")]
-fn http_transport_error(context: &str, e: &reqwest::Error) -> VmBamlError {
+pub(crate) fn http_transport_error(
+    context: &str,
+    e: &reqwest::Error,
+    timeout_options: HttpTimeoutOptions,
+) -> VmBamlError {
+    let message = format!("{context}: {}", transport_error_text(e));
     if e.is_timeout() {
+        // reqwest doesn't say which of its deadlines elapsed. Only the connect
+        // deadline fails inside the connector, so a timeout that is also a
+        // connect error is that one; anything else is the total.
+        let (timeout_type, duration) = if e.is_connect() && timeout_options.connect.is_some() {
+            ("connect_timeout", timeout_options.connect)
+        } else {
+            ("timeout", timeout_options.total)
+        };
         VmBamlError::Timeout {
-            message: format!("{context}: {e}"),
-            // reqwest doesn't expose the configured timeout on the error, so
-            // the elapsed duration is unknown.
-            duration_ms: None,
+            message,
+            duration,
+            timeout_type: timeout_type.to_string(),
         }
     } else {
-        VmBamlError::Io {
-            message: format!("{context}: {e}"),
+        VmBamlError::Io { message }
+    }
+}
+
+/// `e`'s text with its request URL sanitized for logs
+/// (`btel_settings::network::Scrub::Log`): reqwest renders the full URL, and
+/// providers authenticate through it (Vertex express mode's `?key=`, a
+/// presigned URL's signature), so credential-named query values, userinfo and
+/// the fragment are redacted. Every transport error a BAML caller sees, `Io`
+/// or `Timeout`, is built here.
+#[cfg(feature = "bundle-http")]
+fn transport_error_text(e: &reqwest::Error) -> String {
+    let text = e.to_string();
+    match e.url() {
+        Some(url) => text.replace(
+            url.as_str(),
+            &btel_settings::network::sanitize_url(url.as_str(), btel_settings::network::Scrub::Log),
+        ),
+        None => text,
+    }
+}
+
+/// Parses `Request.method`. A request built with `Request.from_url` has no
+/// method until `set_method` is called, and sending it is an error.
+#[cfg(feature = "bundle-http")]
+fn http_method(method: &str) -> Result<reqwest::Method, VmBamlError> {
+    if method.is_empty() {
+        return Err(VmBamlError::InvalidArgument {
+            message: "Invalid HTTP method '': the request has no method set".to_string(),
+        });
+    }
+    reqwest::Method::from_bytes(method.as_bytes()).map_err(|e| VmBamlError::InvalidArgument {
+        message: format!("Invalid HTTP method '{method}': {e}"),
+    })
+}
+
+/// The environment variables reqwest reads when it builds a client: the proxy
+/// settings (`REQUEST_METHOD` marks a CGI process, where `HTTP_PROXY` is
+/// ignored) and, on Linux, where the CA certificates are.
+#[cfg(feature = "bundle-http")]
+const HTTP_CLIENT_ENV: [&str; 11] = [
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "REQUEST_METHOD",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
+/// The deadlines one outgoing HTTP request runs under, as `baml.http` resolved
+/// them: `total` is `Request.timeout` (end to end, connecting included) and
+/// `connect` is `Request.connect_timeout`. `None` is no limit.
+#[cfg(feature = "bundle-http")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HttpTimeoutOptions {
+    pub(crate) total: Option<std::time::Duration>,
+    pub(crate) connect: Option<std::time::Duration>,
+}
+
+#[cfg(feature = "bundle-http")]
+impl HttpTimeoutOptions {
+    /// Both deadlines cross the sys-op boundary as bigint nanos; `0n`/negative
+    /// means no limit (`timeout_from_nanos` returns `None`).
+    fn from_nanos(
+        timeout_nanos: &num_bigint::BigInt,
+        connect_timeout_nanos: &num_bigint::BigInt,
+    ) -> Self {
+        Self {
+            total: timeout_from_nanos(timeout_nanos),
+            connect: timeout_from_nanos(connect_timeout_nanos),
+        }
+    }
+
+    /// A client that enforces the connect deadline (TCP and TLS).
+    ///
+    /// A client owns its connection pool, so one is shared per connect
+    /// deadline: requests reuse open connections instead of connecting (and
+    /// handshaking TLS) every time. reqwest reads `HTTP_CLIENT_ENV` when it
+    /// builds a client, so those values are part of the key: setting a proxy
+    /// between requests applies to the next one.
+    fn client(self) -> Result<reqwest::Client, VmBamlError> {
+        use std::{
+            collections::HashMap,
+            sync::{LazyLock, Mutex, PoisonError},
+        };
+
+        type Key = (
+            Option<std::time::Duration>,
+            [Option<std::ffi::OsString>; HTTP_CLIENT_ENV.len()],
+        );
+        // Keys rarely vary. A program that derives a new connect deadline for
+        // every request starts the cache over rather than growing it forever.
+        const MAX_CLIENTS: usize = 32;
+        static CLIENTS: LazyLock<Mutex<HashMap<Key, reqwest::Client>>> =
+            LazyLock::new(Default::default);
+
+        let key = (self.connect, HTTP_CLIENT_ENV.map(baml_env::os_var));
+        let mut clients = CLIENTS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = clients.get(&key) {
+            return Ok(client.clone());
+        }
+        let mut builder = reqwest::Client::builder();
+        if let Some(connect) = self.connect {
+            builder = builder.connect_timeout(connect);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| http_transport_error("HTTP client initialization failed", &e, self))?;
+        if clients.len() >= MAX_CLIENTS {
+            clients.clear();
+        }
+        clients.insert(key, client.clone());
+        Ok(client)
+    }
+
+    /// Applies the total deadline to a request. One that elapses surfaces as
+    /// `reqwest::Error::is_timeout`, which `http_transport_error` maps to
+    /// `baml.errors.Timeout`.
+    fn apply(self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match self.total {
+            Some(total) => builder.timeout(total),
+            None => builder,
         }
     }
 }
 
-/// Applies the optional total-request timeout (carried as bigint nanos across
-/// the sys-op boundary) to a `reqwest` request builder. `0n`/negative means no
-/// deadline (`timeout_from_nanos` returns `None`); a configured deadline that
-/// elapses surfaces as `reqwest::Error::is_timeout`, which `http_transport_error`
-/// maps to `baml.errors.Timeout`.
 #[cfg(feature = "bundle-http")]
-fn apply_http_timeout(
-    builder: reqwest::RequestBuilder,
-    timeout_nanos: &num_bigint::BigInt,
-) -> reqwest::RequestBuilder {
-    match timeout_from_nanos(timeout_nanos) {
-        Some(dur) => builder.timeout(dur),
-        None => builder,
-    }
-}
-
-#[cfg(feature = "bundle-http")]
-fn build_io_http_response(response: reqwest::Response, url: String) -> owned::http::Response {
+fn build_io_http_response(
+    response: reqwest::Response,
+    url: String,
+    timeout_options: HttpTimeoutOptions,
+    network: Option<sys_types::network::NetworkContext>,
+    readers: &sys_types::http_readers::HttpReaders,
+) -> owned::http::Response {
     let status = i64::from(response.status().as_u16());
     let headers: indexmap::IndexMap<String, String> = response
         .headers()
@@ -1880,7 +2572,31 @@ fn build_io_http_response(response: reqwest::Response, url: String) -> owned::ht
         status_code: status,
         headers,
         url,
-        _body: crate::http_server::HttpBody::client(response),
+        _body: crate::http_server::HttpBody::client(response, timeout_options, network, readers),
+    }
+}
+
+/// Queue a traced request's status and headers, as they arrived.
+#[cfg(feature = "bundle-http")]
+fn push_connection(
+    network: Option<&sys_types::network::NetworkContext>,
+    response: &reqwest::Response,
+) {
+    if let Some(network) = network {
+        network.set_response_url(response.url().to_string());
+        network.push(sys_types::network::NetworkEventKind::Connection {
+            status: response.status().as_u16(),
+            headers: response
+                .headers()
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.as_str().to_owned(),
+                        String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                    )
+                })
+                .collect(),
+        });
     }
 }
 
@@ -1935,9 +2651,12 @@ impl io::IoClassHttpServer for NativeSysOps {
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
-        server: owned::http::Server,
+        state: owned::http::ServerState,
         handler: bex_external_types::Handle,
-        tls_config: Option<owned::http::TlsConfig>,
+        websocket: bex_external_types::Handle,
+        tls_keys: Option<owned::http::TlsKeys>,
+        allow_tls1_2: bool,
+        tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
         allow_http1: bool,
         allow_http2: bool,
         max_body_size: i64,
@@ -1946,9 +2665,12 @@ impl io::IoClassHttpServer for NativeSysOps {
         ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
         crate::http_server::serve(
-            server,
+            state,
             handler,
-            tls_config,
+            websocket,
+            tls_keys,
+            allow_tls1_2,
+            tls_handshake_timeout_nanos,
             allow_http1,
             allow_http2,
             max_body_size,
@@ -1979,9 +2701,12 @@ impl io::IoClassHttpServer for NativeSysOps {
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
-        _server: owned::http::Server,
+        _state: owned::http::ServerState,
         _handler: bex_external_types::Handle,
-        _tls_config: Option<owned::http::TlsConfig>,
+        _websocket: bex_external_types::Handle,
+        _tls_keys: Option<owned::http::TlsKeys>,
+        _allow_tls1_2: bool,
+        _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
         _allow_http1: bool,
         _allow_http2: bool,
         _max_body_size: i64,
@@ -1996,96 +2721,6 @@ impl io::IoClassHttpServer for NativeSysOps {
     }
 }
 
-impl io::IoClassHttpSseStream for NativeSysOps {
-    #[cfg(feature = "bundle-http")]
-    fn next(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        sse_stream: owned::http::SseStream,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        use std::sync::atomic::Ordering;
-
-        SysOpOutput::async_op(async move {
-            let handle = sse_stream
-                ._handle
-                .downcast::<bex_resource_types::ResourceHandle>()
-                .map_err(|_| VmBamlError::DevOther {
-                    message: "Invalid SSE stream handle type".into(),
-                })?;
-
-            let (buffer, notify, closed) = crate::registry::REGISTRY
-                .get_sse_stream(handle.key())
-                .ok_or_else(|| VmBamlError::DevOther {
-                message: "SSE stream handle is invalid".into(),
-            })?;
-
-            loop {
-                let notified = notify.notified();
-                {
-                    let mut buf = buffer.lock().await;
-                    if closed.load(Ordering::Acquire) {
-                        buf.done = true;
-                        buf.error = None;
-                        return Ok(None);
-                    }
-                    if !buf.events.is_empty() {
-                        let events: Vec<serde_json::Value> = std::mem::take(&mut buf.events)
-                            .into_iter()
-                            .map(|e| {
-                                serde_json::json!({
-                                    "event": e.event,
-                                    "data": e.data,
-                                    "id": e.id,
-                                })
-                            })
-                            .collect();
-                        return Ok(Some(serde_json::to_string(&events).map_err(|e| {
-                            VmBamlError::DevOther {
-                                message: format!("Failed to serialize SSE events: {e}"),
-                            }
-                        })?));
-                    }
-                    if let Some(err) = buf.error.take() {
-                        return Err(VmRustFnError::from(VmBamlError::Io { message: err }));
-                    }
-                    if buf.done {
-                        return Ok(None);
-                    }
-                }
-                notified.await;
-            }
-        })
-    }
-
-    #[cfg(not(feature = "bundle-http"))]
-    fn next(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _sse_stream: owned::http::SseStream,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<Option<String>> {
-        SysOpOutput::err(VmPanic::HostUnavailable {
-            resource: "http".to_string(),
-            message: "Operation not supported on this platform".to_string(),
-        })
-    }
-
-    fn close(
-        &self,
-        _heap: &Arc<BexHeap>,
-        _call_id: CallId,
-        _sse_stream: owned::http::SseStream,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        // Dropping the owned SseStream drops its ResourceHandle, which
-        // triggers cleanup via ResourceRegistryRef::remove.
-        SysOpOutput::ok(())
-    }
-}
-
 impl io::IoNamespaceHttp for NativeSysOps {
     #[cfg(feature = "bundle-http")]
     fn _fetch(
@@ -2094,17 +2729,30 @@ impl io::IoNamespaceHttp for NativeSysOps {
         _call_id: CallId,
         url: String,
         timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
+        connect_timeout_nanos: Arc<num_bigint::BigInt>,
+        ctx: &SysOpContext,
     ) -> SysOpOutput<owned::http::Response> {
+        let network = ctx.network.clone();
+        let readers = ctx.http_readers.clone();
         SysOpOutput::async_op(async move {
             crate::ensure_rustls_crypto_provider();
-            let client = reqwest::Client::new();
-            let response = apply_http_timeout(client.get(&url), &timeout_nanos)
+            let timeout_options =
+                HttpTimeoutOptions::from_nanos(&timeout_nanos, &connect_timeout_nanos);
+            let client = timeout_options.client()?;
+            let response = timeout_options
+                .apply(client.get(&url))
                 .send()
                 .await
-                .map_err(|e| http_transport_error("HTTP fetch failed", &e))?;
+                .map_err(|e| http_transport_error("HTTP fetch failed", &e, timeout_options))?;
+            push_connection(network.as_ref(), &response);
             let final_url = response.url().to_string();
-            Ok(build_io_http_response(response, final_url))
+            Ok(build_io_http_response(
+                response,
+                final_url,
+                timeout_options,
+                network,
+                &readers,
+            ))
         })
     }
 
@@ -2115,6 +2763,7 @@ impl io::IoNamespaceHttp for NativeSysOps {
         _call_id: CallId,
         _url: String,
         _timeout_nanos: Arc<num_bigint::BigInt>,
+        _connect_timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<owned::http::Response> {
         SysOpOutput::err(VmPanic::HostUnavailable {
@@ -2130,17 +2779,18 @@ impl io::IoNamespaceHttp for NativeSysOps {
         _call_id: CallId,
         request: owned::http::Request,
         timeout_nanos: Arc<num_bigint::BigInt>,
-        _ctx: &SysOpContext,
+        connect_timeout_nanos: Arc<num_bigint::BigInt>,
+        ctx: &SysOpContext,
     ) -> SysOpOutput<owned::http::Response> {
+        let network = ctx.network.clone();
+        let readers = ctx.http_readers.clone();
         SysOpOutput::async_op(async move {
-            let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| {
-                VmBamlError::InvalidArgument {
-                    message: format!("Invalid HTTP method '{}': {e}", request.method),
-                }
-            })?;
+            let method = http_method(&request.method)?;
 
             crate::ensure_rustls_crypto_provider();
-            let client = reqwest::Client::new();
+            let timeout_options =
+                HttpTimeoutOptions::from_nanos(&timeout_nanos, &connect_timeout_nanos);
+            let client = timeout_options.client()?;
             let mut builder = client.request(method, &request.url);
 
             for (k, v) in &request.headers {
@@ -2151,12 +2801,20 @@ impl io::IoNamespaceHttp for NativeSysOps {
                 builder = builder.body(request.body);
             }
 
-            let response = apply_http_timeout(builder, &timeout_nanos)
+            let response = timeout_options
+                .apply(builder)
                 .send()
                 .await
-                .map_err(|e| http_transport_error("HTTP send failed", &e))?;
+                .map_err(|e| http_transport_error("HTTP send failed", &e, timeout_options))?;
+            push_connection(network.as_ref(), &response);
             let final_url = response.url().to_string();
-            Ok(build_io_http_response(response, final_url))
+            Ok(build_io_http_response(
+                response,
+                final_url,
+                timeout_options,
+                network,
+                &readers,
+            ))
         })
     }
 
@@ -2167,6 +2825,7 @@ impl io::IoNamespaceHttp for NativeSysOps {
         _call_id: CallId,
         _request: owned::http::Request,
         _timeout_nanos: Arc<num_bigint::BigInt>,
+        _connect_timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<owned::http::Response> {
         SysOpOutput::err(VmPanic::HostUnavailable {
@@ -2176,30 +2835,47 @@ impl io::IoNamespaceHttp for NativeSysOps {
     }
 
     #[cfg(feature = "bundle-http")]
-    fn fetch_sse(
+    fn _send_sse(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
         request: owned::http::Request,
-        _ctx: &SysOpContext,
+        timeout_nanos: Arc<num_bigint::BigInt>,
+        connect_timeout_nanos: Arc<num_bigint::BigInt>,
+        ctx: &SysOpContext,
     ) -> SysOpOutput<owned::http::SseStream> {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use futures::StreamExt;
-        use sys_types::sse::SseParser;
+        use sys_types::{network::NetworkEventKind, sse::StreamDecoder};
         use tokio::sync::{Mutex as TokioMutex, Notify};
 
-        use crate::registry::{REGISTRY, SseBuffer};
+        use crate::sse::{SseBuffer, SseStreamState};
 
-        SysOpOutput::async_op(async move {
-            let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| {
-                VmBamlError::InvalidArgument {
-                    message: format!("Invalid HTTP method '{}': {e}", request.method),
+        // Each parsed event, queued on the request's span when it is traced.
+        fn push_events(
+            network: Option<&sys_types::network::NetworkContext>,
+            events: &[sys_types::sse::SseEvent],
+        ) {
+            if let Some(network) = network {
+                for event in events {
+                    network.push(NetworkEventKind::SseEvent {
+                        event: (!event.event.is_empty()).then(|| event.event.clone()),
+                        data: event.data.clone(),
+                        id: event.id.clone(),
+                    });
                 }
-            })?;
+            }
+        }
+
+        let network = ctx.network.clone();
+        SysOpOutput::async_op(async move {
+            let method = http_method(&request.method)?;
 
             crate::ensure_rustls_crypto_provider();
-            let client = reqwest::Client::new();
+            let timeout_options =
+                HttpTimeoutOptions::from_nanos(&timeout_nanos, &connect_timeout_nanos);
+            let client = timeout_options.client()?;
             let mut builder = client.request(method, &request.url);
 
             for (key, value) in &request.headers {
@@ -2210,28 +2886,56 @@ impl io::IoNamespaceHttp for NativeSysOps {
                 builder = builder.body(request.body.clone());
             }
 
-            let response = builder
-                .send()
-                .await
-                .map_err(|e| http_transport_error("SSE connection failed", &e))?;
+            let response =
+                timeout_options.apply(builder).send().await.map_err(|e| {
+                    http_transport_error("SSE connection failed", &e, timeout_options)
+                })?;
+            push_connection(network.as_ref(), &response);
 
             if !response.status().is_success() {
                 let status = response.status().as_u16();
-                let body = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "<could not read body>".to_string());
+                // Lossy UTF-8, as `reqwest`'s `text()` without `charset`.
+                let body = match response.bytes().await {
+                    Ok(body) => {
+                        if let Some(network) = &network {
+                            network.push(NetworkEventKind::Body(body.clone()));
+                        }
+                        String::from_utf8_lossy(&body).into_owned()
+                    }
+                    Err(error) if error.is_timeout() => {
+                        return Err(VmRustFnError::from(http_transport_error(
+                            "SSE error response body failed",
+                            &error,
+                            timeout_options,
+                        )));
+                    }
+                    Err(_) => "<could not read body>".to_string(),
+                };
                 return Err(VmRustFnError::from(VmBamlError::Io {
                     message: format!("SSE request failed with status {status}: {body}"),
                 }));
             }
 
             let url = response.url().to_string();
-
+            let status_code = i64::from(response.status().as_u16());
+            let headers: indexmap::IndexMap<String, String> = response
+                .headers()
+                .iter()
+                .map(|(k, v)| (k.as_str().to_string(), v.to_str().unwrap_or("").to_string()))
+                .collect();
+            // Text SSE, or a binary AWS event stream (Bedrock ConverseStream)
+            // surfaced as the same events.
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let retained = Arc::new(sys_types::RetainedBytes::new(0));
             let buffer = Arc::new(TokioMutex::new(SseBuffer {
                 events: Vec::new(),
                 done: false,
                 error: None,
+                retained: Arc::clone(&retained),
             }));
             let closed = Arc::new(AtomicBool::new(false));
             let notify = Arc::new(Notify::new());
@@ -2239,6 +2943,7 @@ impl io::IoNamespaceHttp for NativeSysOps {
             let buf_clone = buffer.clone();
             let closed_clone = closed.clone();
             let notify_clone = notify.clone();
+            let consumer_network = network.clone();
             let consumer = tokio::spawn(async move {
                 struct SseDropGuard {
                     buffer: Arc<TokioMutex<SseBuffer>>,
@@ -2253,7 +2958,9 @@ impl io::IoNamespaceHttp for NativeSysOps {
                             if let Ok(mut buf) = self.buffer.try_lock() {
                                 if !buf.done {
                                     if !self.closed.load(Ordering::Acquire) {
-                                        buf.error = Some("SSE stream task was cancelled".into());
+                                        buf.error = Some(VmBamlError::Io {
+                                            message: "SSE stream task was cancelled".into(),
+                                        });
                                     }
                                     buf.done = true;
                                 }
@@ -2263,6 +2970,7 @@ impl io::IoNamespaceHttp for NativeSysOps {
                     }
                 }
 
+                let network = consumer_network.as_ref();
                 let mut guard = SseDropGuard {
                     buffer: buf_clone.clone(),
                     closed: closed_clone.clone(),
@@ -2270,22 +2978,44 @@ impl io::IoNamespaceHttp for NativeSysOps {
                     completed: false,
                 };
 
-                let mut parser = SseParser::new();
+                let mut parser = StreamDecoder::for_content_type(content_type.as_deref());
                 let mut byte_stream = response.bytes_stream();
 
-                while let Some(chunk_result) = byte_stream.next().await {
+                loop {
+                    let next_chunk = byte_stream.next().await;
+                    let Some(chunk_result) = next_chunk else {
+                        break;
+                    };
                     match chunk_result {
                         Ok(bytes) => {
-                            let events = parser.feed(&bytes);
+                            let events = match parser.feed(&bytes) {
+                                Ok(events) => events,
+                                Err(e) => {
+                                    let mut buf = buf_clone.lock().await;
+                                    buf.error = Some(VmBamlError::Io {
+                                        message: e.to_string(),
+                                    });
+                                    buf.done = true;
+                                    notify_clone.notify_waiters();
+                                    guard.completed = true;
+                                    return;
+                                }
+                            };
                             if !events.is_empty() {
+                                push_events(network, &events);
                                 let mut buf = buf_clone.lock().await;
                                 buf.events.extend(events);
+                                buf.publish_retained();
                                 notify_clone.notify_waiters();
                             }
                         }
                         Err(e) => {
                             let mut buf = buf_clone.lock().await;
-                            buf.error = Some(format!("SSE stream error: {e}"));
+                            buf.error = Some(http_transport_error(
+                                "SSE stream failed",
+                                &e,
+                                timeout_options,
+                            ));
                             buf.done = true;
                             notify_clone.notify_waiters();
                             guard.completed = true;
@@ -2296,37 +3026,57 @@ impl io::IoNamespaceHttp for NativeSysOps {
 
                 // Stream ended cleanly — flush any event buffered without a
                 // trailing blank line (some servers omit the final delimiter).
-                let final_events = parser.finish();
+                let final_events = match parser.finish() {
+                    Ok(events) => events,
+                    Err(e) => {
+                        let mut buf = buf_clone.lock().await;
+                        buf.error = Some(VmBamlError::Io {
+                            message: e.to_string(),
+                        });
+                        buf.done = true;
+                        notify_clone.notify_waiters();
+                        guard.completed = true;
+                        return;
+                    }
+                };
+                push_events(network, &final_events);
+                if let Some(network) = network {
+                    network.push(NetworkEventKind::StreamEnd);
+                }
                 let mut buf = buf_clone.lock().await;
                 if !final_events.is_empty() {
                     buf.events.extend(final_events);
+                    buf.publish_retained();
                 }
                 buf.done = true;
                 notify_clone.notify_waiters();
                 guard.completed = true;
             });
 
-            let handle = REGISTRY.register_sse_stream(
-                buffer,
-                closed,
-                notify,
-                consumer.abort_handle(),
-                url.clone(),
-            );
-            let handle: Arc<dyn std::any::Any + Send + Sync> = Arc::new(handle);
             Ok(owned::http::SseStream {
                 url,
-                _handle: handle,
+                status_code,
+                headers,
+                _state: Arc::new(SseStreamState {
+                    buffer,
+                    closed,
+                    notify,
+                    reader: consumer.abort_handle(),
+                    retained,
+                    carrier: network.map(sys_types::network::NetworkCarrier::new),
+                }),
             })
         })
     }
 
     #[cfg(not(feature = "bundle-http"))]
-    fn fetch_sse(
+    fn _send_sse(
         &self,
         _heap: &Arc<BexHeap>,
         _call_id: CallId,
         _request: owned::http::Request,
+        _timeout_nanos: Arc<num_bigint::BigInt>,
+        _connect_timeout_nanos: Arc<num_bigint::BigInt>,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<owned::http::SseStream> {
         SysOpOutput::err(VmPanic::HostUnavailable {
@@ -2336,7 +3086,296 @@ impl io::IoNamespaceHttp for NativeSysOps {
     }
 }
 
+impl io::IoNamespaceWs for NativeSysOps {
+    #[cfg(feature = "bundle-http")]
+    fn _connect(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        url: String,
+        headers: indexmap::IndexMap<String, String>,
+        timeout_nanos: Arc<num_bigint::BigInt>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<owned::ws::WebSocket> {
+        use futures::StreamExt;
+        use tokio_tungstenite::tungstenite::{
+            client::IntoClientRequest,
+            http::{HeaderName, HeaderValue},
+        };
+
+        let timeout = timeout_from_nanos(&timeout_nanos);
+        SysOpOutput::async_op(async move {
+            crate::ensure_rustls_crypto_provider();
+
+            let mut request =
+                url.as_str()
+                    .into_client_request()
+                    .map_err(|error| VmBamlError::Io {
+                        message: format!("invalid WebSocket URL '{url}': {error}"),
+                    })?;
+            for (name, value) in &headers {
+                let name =
+                    HeaderName::from_bytes(name.as_bytes()).map_err(|error| VmBamlError::Io {
+                        message: format!("invalid WebSocket header name '{name}': {error}"),
+                    })?;
+                let value = HeaderValue::from_str(value).map_err(|error| VmBamlError::Io {
+                    message: format!("invalid WebSocket header value for '{name}': {error}"),
+                })?;
+                request.headers_mut().insert(name, value);
+            }
+
+            let connect = tokio_tungstenite::connect_async(request);
+            let connected = match timeout {
+                Some(duration) => match tokio::time::timeout(duration, connect).await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        return Err(VmBamlError::Timeout {
+                            message: format!("Connecting WebSocket to '{url}' timed out"),
+                            duration: Some(duration),
+                            timeout_type: "timeout".to_string(),
+                        }
+                        .into());
+                    }
+                },
+                None => connect.await,
+            };
+            let (transport, _) = connected.map_err(|error| VmBamlError::Io {
+                message: format!("WebSocket connect failed: {error}"),
+            })?;
+            let (sink, source) = transport.split();
+            Ok(
+                crate::ws::WebSocketHandle::new(Box::new(sink), Box::new(source))
+                    as owned::ws::WebSocket,
+            )
+        })
+    }
+
+    #[cfg(not(feature = "bundle-http"))]
+    fn _connect(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        _url: String,
+        _headers: indexmap::IndexMap<String, String>,
+        _timeout_nanos: Arc<num_bigint::BigInt>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<owned::ws::WebSocket> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "websocket".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+}
+
+// ============================================================================
+// Provider auth (GCP OAuth2 tokens, AWS SigV4)
+// ============================================================================
+
+/// Surface a `sys_auth` failure as the matching `baml.errors.*` class: a bad or
+/// missing credential is an `AccessError` (retrying will not help), a transport
+/// failure while resolving one is `Io`.
+fn auth_error(err: sys_auth::AuthError) -> VmBamlError {
+    match err {
+        sys_auth::AuthError::Access(message) => VmBamlError::AccessError { message },
+        sys_auth::AuthError::Io(message) => VmBamlError::Io { message },
+    }
+}
+
+impl io::IoNamespaceAiInternal for NativeSysOps {
+    fn render_output_format(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        return_type: ::sys_types::SapTy,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        sys_ops::render_output_format_op(&return_type, ctx)
+    }
+
+    fn build_output_format(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        return_type: ::sys_types::SapTy,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<owned::ai::OutputFormat> {
+        sys_ops::build_output_format_op(&return_type, ctx)
+    }
+
+    fn reaches_media(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        t: ::sys_types::SapTy,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<bool> {
+        sys_ops::reaches_media_op(&t, ctx)
+    }
+
+    fn get_return_type(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        function_name: String,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<::sys_types::SapTy> {
+        sys_ops::get_return_type_op(&function_name, ctx)
+    }
+
+    fn _gcp_access_token(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        credentials_json: Option<String>,
+        scope: String,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<String> {
+        let runtime_io = ctx.runtime_io.clone();
+        SysOpOutput::async_op(async move {
+            sys_auth::access_token(runtime_io, credentials_json, &scope)
+                .await
+                .map_err(|e| auth_error(e).into())
+        })
+    }
+
+    fn _gcp_project_id(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        credentials_json: Option<String>,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        let runtime_io = ctx.runtime_io.clone();
+        SysOpOutput::async_op(async move {
+            sys_auth::project_id(runtime_io, credentials_json)
+                .await
+                .map_err(|e| auth_error(e).into())
+        })
+    }
+
+    fn _gcp_quota_project_id(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        credentials_json: Option<String>,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        let runtime_io = ctx.runtime_io.clone();
+        SysOpOutput::async_op(async move {
+            Ok(sys_auth::quota_project_id(runtime_io, credentials_json).await)
+        })
+    }
+
+    fn _aws_sign_request(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        request: BexExternalValue,
+        service: String,
+        region: Option<String>,
+        profile: Option<String>,
+        access_key_id: Option<String>,
+        secret_access_key: Option<String>,
+        session_token: Option<String>,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<BexExternalValue> {
+        // `baml.http.Request` crosses the sys-op boundary untyped (the
+        // generated marshaller only maps classes from the sysop's own
+        // namespace), so decode it here. The type checker guarantees the shape,
+        // so a failure here is a marshalling bug; it is reported as an
+        // `AccessError` because that is what the op's declared contract allows.
+        let mut request = match owned::http::Request::from_external(request) {
+            Ok(request) => request,
+            Err(e) => {
+                return SysOpOutput::err(VmBamlError::AccessError {
+                    message: format!(
+                        "ai.internal._aws_sign_request: argument is not a baml.http.Request: {e:?}"
+                    ),
+                });
+            }
+        };
+        let runtime_io = ctx.runtime_io.clone();
+        SysOpOutput::async_op(async move {
+            let opts = sys_auth::AwsSignOptions {
+                region,
+                profile,
+                access_key_id,
+                secret_access_key,
+                session_token,
+                service,
+            };
+            let headers: Vec<(String, String)> = request
+                .headers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let signed = sys_auth::sign_request(
+                runtime_io,
+                &request.method,
+                &request.url,
+                &headers,
+                request.body.as_bytes(),
+                &opts,
+            )
+            .await
+            .map_err(auth_error)?;
+            for (name, value) in signed {
+                request.headers.insert(name, value);
+            }
+            Ok(sys_ops::io::AsBexExternalValue::into_bex_external_value(
+                request,
+            ))
+        })
+    }
+
+    fn _aws_resolve_region(
+        &self,
+        _heap: &Arc<BexHeap>,
+        _call_id: CallId,
+        region: Option<String>,
+        profile: Option<String>,
+        ctx: &SysOpContext,
+    ) -> SysOpOutput<Option<String>> {
+        let runtime_io = ctx.runtime_io.clone();
+        SysOpOutput::async_op(async move {
+            Ok(sys_auth::resolve_region(runtime_io, region, profile).await)
+        })
+    }
+}
+
 // BEP-034 Future methods live on the heap `Object::Future` itself (atomic
 // state + SetOnce + cancel token) and are dispatched via the native-call
-// path (`$rust_function` in `ns_future/future.baml`), not through sys-ops.
+// path (`rust function` in `ns_future/future.baml`), not through sys-ops.
 // See `bex_vm::package_baml` for the trait impl.
+
+#[cfg(all(test, feature = "bundle-http"))]
+mod tests {
+    use super::*;
+
+    /// A transport error names its request URL with credential-named query
+    /// values, userinfo and the fragment redacted, where providers put credentials (Vertex
+    /// express mode's `?key=`, a presigned URL's signature). Port 1 on
+    /// loopback refuses the connection, so the failure is immediate and
+    /// deterministic.
+    #[tokio::test]
+    async fn transport_errors_drop_url_credentials() {
+        let e = reqwest::Client::new()
+            .get("http://user:hunter2@127.0.0.1:1/v1/m:generateContent?key=SEKRIT&alt=sse#frag")
+            .send()
+            .await
+            .unwrap_err();
+        let text = transport_error_text(&e);
+        for secret in ["SEKRIT", "hunter2", "frag"] {
+            assert!(
+                !text.contains(secret),
+                "transport error leaks {secret:?}: {text}"
+            );
+        }
+        assert!(
+            text.contains(
+                "(http://127.0.0.1:1/v1/m:generateContent?key=REDACTED&alt=sse#REDACTED)"
+            ),
+            "{text}"
+        );
+    }
+}

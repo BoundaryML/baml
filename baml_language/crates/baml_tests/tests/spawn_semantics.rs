@@ -1,10 +1,6 @@
 //! BEP-034: spawn/await semantic invariants beyond the basic round-trip.
 //!
-//! `parent_throw_cancels_running_children` asserts on wall-clock timing, which
-//! is not expressible in a BAML test block. The `never_awaited_*` tests below
-//! exercise the end-of-run drain (B-612): a fire-and-forget child that throws
-//! must surface its error when the root finalizes, and a successful one must
-//! not false-surface.
+//! Spawn/await lifecycle and cancellation invariants.
 
 use std::time::{Duration, Instant};
 
@@ -59,17 +55,11 @@ async fn parent_throw_cancels_running_children() {
     );
 }
 
-/// B-612: a fire-and-forget child that throws must surface its error at the
-/// root's end-of-run drain, not be silently swallowed.
-///
-/// A default `spawn` whose spawner never `await`s it parks its unhandled error
-/// on the root thread's `pending_child_errors` queue. That queue used to be
-/// drained ONLY at `Await` opcodes, so a root that completes normally dropped
-/// the parked error and exited 0. The `sleep` guarantees the child has thrown
-/// (and enqueued) before the root reaches `Complete`, so the drain must find
-/// it and surface it as an unhandled `baml.errors.Io`.
+/// B-405: an unobserved child error is not attached to the completing call.
+/// This stays in Rust because the native test runner independently reports the
+/// child as `testing::unhandled_spawn_error`, obscuring the call-result oracle.
 #[tokio::test]
-async fn never_awaited_spawn_error_surfaces_at_completion() {
+async fn never_awaited_spawn_error_does_not_replace_call_result() {
     let program = compile_source_with_opt(
         r#"
         function main() -> string {
@@ -81,23 +71,20 @@ async fn never_awaited_spawn_error_surfaces_at_completion() {
         OptLevel::One,
     );
     let output = run_compiled(program, "main", IndexMap::new(), false).await;
-    let err = output
+    let value = output
         .result
-        .expect_err("never-awaited spawn throw must surface at completion");
-    let msg = format!("{err:?}");
-    assert!(msg.contains("baml.errors.Io"), "got {msg}");
+        .expect("unobserved spawn error must not replace the call result");
+    assert_eq!(value, BexExternalValue::String("done".into()));
 }
 
-/// B-612: same as above but with `detach = true`, which per the documented
-/// `spawn`/`detach` contract "routes its unhandled errors to the root task
-/// instead of the spawner". A detached child's error lands on the root queue,
-/// so the end-of-run drain must surface it too.
+/// B-405: detached errors use global reporting too, not call attribution.
+/// Native tests likewise receive a separate unhandled-spawn failure.
 #[tokio::test]
-async fn never_awaited_detached_spawn_error_surfaces_at_completion() {
+async fn never_awaited_detached_spawn_error_does_not_replace_call_result() {
     let program = compile_source_with_opt(
         r#"
         function main() -> string {
-            let f = spawn with baml.spawn.options(detach = true) {
+            let f = spawn with baml.spawn.Root.new() {
                 throw baml.errors.Io { message: "boom" }
             };
             baml.sys.sleep(baml.time.Duration.from_milliseconds(250n));
@@ -107,23 +94,20 @@ async fn never_awaited_detached_spawn_error_surfaces_at_completion() {
         OptLevel::One,
     );
     let output = run_compiled(program, "main", IndexMap::new(), false).await;
-    let err = output
+    let value = output
         .result
-        .expect_err("never-awaited detached spawn throw must surface at completion");
-    let msg = format!("{err:?}");
-    assert!(msg.contains("baml.errors.Io"), "got {msg}");
+        .expect("detached spawn error must not replace the call result");
+    assert_eq!(value, BexExternalValue::String("done".into()));
 }
 
-/// B-612 negative guard: the end-of-run drain must not false-surface. A
-/// never-awaited child that completes *successfully* enqueues nothing, so the
-/// root must return its value cleanly.
+/// B-405: a racing child does not delay or replace the call result. Native
+/// tests cannot suppress the runner's separate unhandled-spawn report.
 #[tokio::test]
-async fn never_awaited_successful_spawn_returns_cleanly() {
+async fn racing_never_awaited_spawn_error_does_not_replace_call_result() {
     let program = compile_source_with_opt(
         r#"
         function main() -> string {
-            let f = spawn { 42 };
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(250n));
+            let f = spawn { throw baml.errors.Io { message: "boom" } };
             "done"
         }
         "#,
@@ -132,9 +116,132 @@ async fn never_awaited_successful_spawn_returns_cleanly() {
     let output = run_compiled(program, "main", IndexMap::new(), false).await;
     let value = output
         .result
-        .expect("successful never-awaited spawn must return cleanly");
+        .expect("racing spawn error must not replace the call result");
+    assert_eq!(value, BexExternalValue::String("done".into()));
+}
+
+/// B-650 SDK-hang regression: a `Root` spawn that NEVER settles (an
+/// infinite sleep, standing in for the SDK's detached `server.serve(...)`) must
+/// NOT block the root's completion. A detached spawn is decoupled from its
+/// spawner and outlives the run, so root completion does not join it. Before
+/// the fix the wait treated detached spawns like any other outstanding future
+/// and froze the SDK's `replay_serve_detached` server, which
+/// returns immediately and is torn down only by a later, separate bridge call).
+/// Wall-clock timeout-guarded because the pre-fix failure mode is a hang.
+#[tokio::test]
+async fn detached_infinite_spawn_does_not_block_root_completion() {
+    let program = compile_source_with_opt(
+        r#"
+        function main() -> string {
+            let f = spawn with baml.spawn.Root.new() {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(600000n));
+                "never"
+            };
+            "done"
+        }
+        "#,
+        OptLevel::One,
+    );
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        run_compiled(program, "main", IndexMap::new(), false),
+    )
+    .await
+    .expect("detached infinite spawn must not block root completion (B-650 sdk hang)");
+    let value = output
+        .result
+        .expect("root should return cleanly without waiting on the detached spawn");
     let BexExternalValue::String(s) = value else {
         panic!("expected String, got {value:?}");
     };
     assert_eq!(s.to_string(), "done");
+}
+
+/// B-405: function completion does not join a delayed unobserved child. Native
+/// tests cannot suppress the runner's separate unhandled-spawn report.
+#[tokio::test]
+async fn never_awaited_delayed_throw_does_not_replace_call_result() {
+    let program = compile_source_with_opt(
+        r#"
+        function main() -> string {
+            let f = spawn {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(200n));
+                throw baml.errors.Io { message: "boom" }
+            };
+            "done"
+        }
+        "#,
+        OptLevel::One,
+    );
+    let output = run_compiled(program, "main", IndexMap::new(), false).await;
+    let value = output
+        .result
+        .expect("delayed spawn error must not replace the call result");
+    assert_eq!(value, BexExternalValue::String("done".into()));
+}
+
+/// A delayed detached child does not delay the call either.
+#[tokio::test]
+async fn detached_delayed_throw_is_not_waited_and_root_returns_cleanly() {
+    let program = compile_source_with_opt(
+        r#"
+        function main() -> string {
+            let f = spawn with baml.spawn.Root.new() {
+                baml.sys.sleep(baml.time.Duration.from_milliseconds(200n));
+                throw baml.errors.Io { message: "boom" }
+            };
+            "done"
+        }
+        "#,
+        OptLevel::One,
+    );
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        run_compiled(program, "main", IndexMap::new(), false),
+    )
+    .await
+    .expect("detached delayed throw must not block the root (B-650 detach exemption)");
+    let value = output
+        .result
+        .expect("root should return cleanly; the detached delayed throw is not waited-for");
+    let BexExternalValue::String(s) = value else {
+        panic!("expected String, got {value:?}");
+    };
+    assert_eq!(s.to_string(), "done");
+}
+
+/// Nested host callables must not join unrelated spawned work.
+#[tokio::test]
+async fn serve_then_fetch_then_cancel_does_not_hang() {
+    // Compile OUTSIDE the timed region (stdlib compile is seconds and is not
+    // what this test measures).
+    let program = compile_source_with_opt(
+        r#"
+        function main() -> int {
+            let server = baml.http.Server.bind("127.0.0.1:0");
+            let task = spawn {
+                server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+                    baml.http.Response.new(503, { }, "down".to_utf8())
+                })
+            };
+            let resp = baml.http.fetch("http://" + server.addr() + "/");
+            task.cancel();
+            resp.status_code
+        }
+        "#,
+        OptLevel::One,
+    );
+    let output = tokio::time::timeout(
+        Duration::from_secs(30),
+        run_compiled(program, "main", IndexMap::new(), false),
+    )
+    .await
+    .expect("serve+fetch+cancel must not hang (B-650 root misclassification)");
+    let value = output
+        .result
+        .expect("serve+fetch+cancel run should succeed");
+    let BexExternalValue::Int(status) = value else {
+        panic!("expected Int status code, got {value:?}");
+    };
+    assert_eq!(status, 503);
 }

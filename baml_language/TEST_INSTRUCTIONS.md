@@ -1,98 +1,197 @@
 # BAML Language Testing Guide
 
+## Where does a new test go?
+
+Answer one question first: **what is the test actually about?**
+
+| The subject of the test | Where it goes |
+|---|---|
+| BAML *behavior* — run code, assert a value or a catchable throw | `crates/baml_tests/baml_src/ns_<topic>/` as a `test` block |
+| A compile **error** (or intentionally broken syntax) | `crates/baml_tests/projects/diagnostic_errors/` or `projects/broken_syntax/` |
+| Compiler IR — HIR/MIR/bytecode/diagnostics of code that compiles | `crates/baml_tests/baml_src/ns_fixtures/ns_<topic>/`; IR goldens are opt-in via `src/corpus_snapshot_policy.rs` |
+| Something only Rust can see — VM/heap/GC state, host arg marshalling, wall-clock timing, salsa invalidation, CLI/LSP/FFI surface | a Rust test in the owning crate |
+
+**The default is a BAML `test` block.** If you find yourself writing a Rust test
+that compiles a BAML string, runs a function, and asserts the returned value,
+stop — that test belongs in `baml_src/`. The whole corpus compiles *once* for
+the entire suite, while each Rust test pays its own full compile (stdlib
+included). That difference is why the old per-project snapshot tier cost ~23 CPU
+minutes and its replacement costs well under one.
+
+Writing one is just:
+
+```baml
+// crates/baml_tests/baml_src/ns_<topic>/<topic>.baml
+function add(a: int, b: int) -> int { a + b }
+
+test "adds two ints" {
+  assert.equal(add(2, 3), 5)
+}
+```
+
+Run it with `target/debug/baml-cli test --all --project-dir crates/baml_tests/baml_src`
+(add `-i "<name>"` to select one). See `crates/baml_tests/README.md` for the
+corpus layout and the "END-TO-END TESTING" section below for the CLI workflow
+and the language traps worth knowing.
+
+A Rust test is the right call when BAML genuinely cannot observe the thing —
+and when that is so, say why in a comment, the way
+`crates/bex_vm/tests/bigint_equality.rs` does (equal literals may share a
+constant-pool entry, so BAML source cannot force two distinct allocations).
+
+## Rust tests: import the prefixed compile helpers
+
+A fresh `ProjectDatabase` re-derives the whole stdlib, repeating much more work
+than a small test snippet needs. `cargo nextest` runs each
+test in its own process, so no in-process cache can amortize that; the stdlib
+slice is compiled **once at build time** by `baml_test_support`'s build script
+instead.
+
+Add `baml_test_support` as a dev dependency and import its compile helpers.
+It depends only on the compiler/database and VM types, so runtime tests do not
+need a dependency on the full `baml_tests` harness. Existing harness callers
+can also use its `baml_tests::stdlib_prefix` re-export.
+
+```rust
+// slow — re-derives the stdlib on every test
+use baml_db::{collect_diagnostics, testing::setup_test_db};
+
+// fast — splices in the build-time stdlib slice
+use baml_test_support::{check_user_files, setup_test_db};
+```
+
+| Need | Use |
+|---|---|
+| compile a snippet to bytecode | `baml_test_support::compile_source{,_with_opt}` |
+| several files in one project | `baml_test_support::compile_multi_file` / `setup_multi_file_db` |
+| a database to collect diagnostics from | `baml_test_support::setup_test_db` |
+| the diagnostics themselves | `baml_test_support::check_user_files` (**not** `collect_diagnostics`) |
+
+`check_user_files` checks only the project's own files plus the package-level
+pass, instead of re-checking all ~50 stdlib files whose diagnostics every caller
+then filters out anyway. That narrowing is sound here because a test database is
+written once and read once, so nothing can go stale — it is *not* safe on the
+LSP's long-lived database, which is why `collect_diagnostics` still checks
+everything.
+
+Emitted bytecode is **byte-identical** either way, at every optimization level;
+`tests/stdlib_prefix_equivalence.rs` compiles a corpus both ways and compares
+the serialized programs, so a divergence fails CI. That oracle is why the honest
+helpers in `baml_db::testing` still exist — they are its control arm, not
+dead code.
+
+One thing deliberately *not* done: mounting the stdlib as a source-less
+precompiled package (what runtime `reflect.Package.compile` does) is faster
+again, but without stdlib bodies a direct sysop call is emitted as `Call` instead
+of `SysOp`, and checks that walk stdlib bodies or declaration sites (E0153, E0163)
+go silent. Speed there would mean testing a different artifact than we ship.
+
 ## Test Suites
 
 | Suite | Location | Purpose |
 |-------|----------|---------|
-| `baml_tests` | `crates/baml_tests/` | Snapshot tests with detailed CST/HIR/THIR output |
-| `lsp_actions_tests` | `crates/lsp_actions_tests/` | LSP integration tests with inline expectations |
+| `baml_tests` | `crates/baml_tests/` | Snapshot tests with detailed compiler IR output |
+| `baml_ide` | `crates/baml_ide/` | Editor/agent query surface: hover, definition, references, tokens, describe |
+| `baml_lsp` / `baml_lsp_server` | `crates/baml_lsp*/` | Protocol layer and transport, including the stdio end-to-end transcript |
 
 ## Workflow: Debugging a Failing Test
 
-### 1. Identify the issue in lsp_actions_tests
+### 1. Identify the issue in the editor surface
 
 ```bash
-cargo test --package lsp_actions_tests
+cargo nextest run -p baml_ide -p baml_lsp -p baml_lsp_server
 ```
 
-Look for errors in `crates/lsp_actions_tests/test_files/syntax/`.
+Cursor-position fixtures live inline in each `baml_ide` feature module.
 
 ### 2. Create a minimal repro in baml_tests
 
-Create a new project directory:
+If the repro **compiles cleanly** and you want its IR, add it to the fixture
+corpus:
 ```bash
-mkdir -p crates/baml_tests/projects/my_repro/
+mkdir -p crates/baml_tests/baml_src/ns_fixtures/ns_my_repro/
+# ...write crates/baml_tests/baml_src/ns_fixtures/ns_my_repro/repro.baml
 ```
 
-Add a `.baml` file with the minimal repro case:
+If the repro **must fail to compile**, add a project instead:
 ```bash
-# crates/baml_tests/projects/my_repro/repro.baml
+mkdir -p crates/baml_tests/projects/diagnostic_errors/my_repro/   # semantic errors
+mkdir -p crates/baml_tests/projects/broken_syntax/my_repro/       # parse errors
 ```
 
-### 3. Run and generate snapshots
+### 3. Select golden coverage, then run
+
+All corpus files are checked and emitted, but only examples explicitly listed
+in `crates/baml_tests/src/corpus_snapshot_policy.rs` get IR/formatter goldens.
+Prefer focused assertions. For a necessary golden, select its phase, document
+the regression it protects, and select exact MIR/bytecode function names.
+Diagnostics remain exhaustive. Do not add blanket snapshots of new namespaces
+or stdlib packages.
 
 ```bash
-cargo test --package baml_tests my_repro
-```
-
-Accept new snapshots:
-```bash
-cargo insta accept --all
+cargo insta test --test-runner=nextest --accept -p baml_tests
 ```
 
 ### 4. Inspect the output
 
-Snapshots are created in `crates/baml_tests/snapshots/my_repro/`:
+Selected fixture snapshots land in the mirrored snapshot tree,
+`crates/baml_tests/snapshots/baml_src/ns_fixtures/ns_my_repro/`:
 
 | Snapshot | Contents |
 |----------|----------|
-| `*_01_lexer_*.snap` | Token stream from lexer |
-| `*_02_parser_*.snap` | CST (Concrete Syntax Tree) |
-| `*_03_hir.snap` | HIR (High-level IR) |
-| `*_04_thir.snap` | THIR (Typed HIR) with type inference |
-| `*_05_diagnostics.snap` | All errors and warnings |
-| `*_06_codegen.snap` | Generated bytecode |
+| `hir.snap` | HIR (canonical item tree) |
+| `mir.snap` | MIR |
+| `bytecode.snap` | Generated bytecode |
+| `diagnostics.snap` | Warnings for that namespace (errors fail the run) |
+
+Failing-to-compile projects snapshot under
+`crates/baml_tests/snapshots/{diagnostic_errors,broken_syntax}/my_repro/`.
 
 ### 5. Fix the issue
 
-Edit the relevant crate (`baml_compiler_parser`, `baml_compiler_syntax`, `baml_compiler2_hir`, etc.).
+Edit the relevant crate (`baml_parser`, `baml_syntax`, `baml_compiler2_ast`, `baml_compiler2_hir`, etc.).
 
 ### 6. Re-run and update snapshots
 
 ```bash
 # Update baml_tests snapshots
-cargo test --package baml_tests my_repro
-cargo insta accept --all
+cargo insta test --test-runner=nextest --accept -p baml_tests
 
-# Update lsp_actions_tests inline expectations
-UPDATE_EXPECT=1 cargo test --package lsp_actions_tests
+# Update baml_ide snapshots
+cargo insta test --test-runner=nextest --accept -p baml_ide
 ```
 
 ### 7. Verify all tests pass
 
 ```bash
-# Run all tests (can skip slow parser_stress with --skip parser_stress)
-cargo test --package baml_tests -- --skip parser_stress
-cargo test --package lsp_actions_tests
+# Library unit tests — always run these when Rust code changes
+cargo test --lib
+
+# Run all tests
+cargo nextest run -p baml_tests
+cargo nextest run -p baml_ide -p baml_lsp -p baml_lsp_server
 ```
 
 ## Quick Commands
 
 ```bash
 # Run specific test project
-cargo test --package baml_tests my_project_name
+cargo nextest run -p baml_tests -E 'test(/my_project_name/)'
 
 # Run all snapshot tests
-cargo test --package baml_tests
+cargo nextest run -p baml_tests
 
-# Run all snapshot tests (skip slow parser_stress tests)
-cargo test --package baml_tests -- --skip parser_stress
+# Run just the corpus snapshot pass (HIR/MIR/bytecode/diagnostics, one compile)
+cargo nextest run -p baml_tests --lib -E 'test(/corpus_/)'
 
-# Run LSP tests and auto-update expectations
-UPDATE_EXPECT=1 cargo test --package lsp_actions_tests
+# Execute the BAML corpus the way CI does
+target/debug/baml-cli test --all --project-dir crates/baml_tests/baml_src
+
+# Run the editor-surface tests
+cargo nextest run -p baml_ide -p baml_lsp -p baml_lsp_server
 
 # Accept all pending snapshots
-cargo insta accept --all
+cargo insta test --test-runner=nextest --accept -p baml_tests
 
 # Review snapshots interactively
 cargo insta review
@@ -100,21 +199,21 @@ cargo insta review
 
 ## Key Files
 
-- **Lexer**: `crates/baml_compiler_lexer/src/tokens.rs`
-- **Parser**: `crates/baml_compiler_parser/src/parser.rs`
-- **Syntax kinds**: `crates/baml_compiler_syntax/src/syntax_kind.rs`
-- **AST helpers**: `crates/baml_compiler_syntax/src/ast.rs`
+- **Token table and lexer**: `crates/baml_syntax/src/token.rs`, `crates/baml_syntax/src/lexer.rs`
+- **Syntax nodes**: `crates/baml_syntax/src/nodes/`
+- **Parser**: `crates/baml_parser/src/` (`items.rs`, `types.rs`, `expr.rs`, `stmts.rs`, `patterns.rs`, `templates.rs`)
+- **AST lowering**: `crates/baml_compiler2_ast/src/lower_tree/`
 - **HIR lowering**: `crates/baml_compiler2_hir/src/body.rs`
 - **Type checking**: `crates/baml_compiler2_tir/src/builder.rs`
 
 
-DO NOT EDIT the diagnostics manually in lsp_actions_tests. Use update_expect=1
+DO NOT EDIT the diagnostics manually in the corpus fixtures. Use `cargo insta … --accept`
 
 Find the base-case that makes syntax fail and add that to baml_test with a good name and good folder organization.
 
-A good place to start when given a diagnostic failure or some parser issue is to look at the snapshot test (create one if missing) and checking the .snap files for CST/HIR etc.
+A good place to start when given a diagnostic failure or parser issue is to create a focused compiler test and inspect its diagnostics and IR snapshots.
 
-BEFORE you run these lsp tests with update_expect, make sure to just run without it and figure out if the new results are what you expect.
+BEFORE you run these lsp tests with UPDATE_EXPECT, make sure to just run without it and figure out if the new results are what you expect.
 
 Just because the existing file may say 'no diagnostics expected' doesn't mean it is correct by the way. We haven't finished implementing all diagnostics. You have to see if we added some other comments elsewhere in the file to see what we should sort of expect, or just inspect the behavior manually.
 
@@ -134,7 +233,7 @@ Build and use the local dev CLI (do **not** use a `brew`-installed `baml` — yo
 
 ```bash
 cargo build -p baml_cli           # produces target/debug/baml-cli
-BAML=/Users/aaron/projects/baml/baml_language/target/debug/baml-cli
+BAML="$PWD/target/debug/baml-cli"   # run from baml_language/
 ```
 
 It prints `warning: using the internal BAML toolchain binary directly is not recommended` on
@@ -152,13 +251,13 @@ $BAML describe baml                 # ← THE FULL PICTURE: every namespace, typ
                                     #   http, json, math, net, time, toml, yaml, iter, …)
 $BAML describe baml.json            # drill into a namespace → its types + function signatures
 $BAML describe Array                # drill into a type → full method list + docs
-$BAML describe String --budget 200  # output is line-budgeted; raise --budget to see all methods
+$BAML describe String --limit 200  # output is line-limited; raise --limit to see all methods
 $BAML describe <YourSymbol>         # also works on symbols in the loaded project
 ```
 
 `describe` resolves symbols against a project. From inside a project dir it just works; from
-elsewhere pass `--from <project-dir>`. Output is capped by `--budget` (default 30) and tells
-you "… N more lines (re-run with a higher --budget)" — raise it to see everything. Anything
+elsewhere pass `--project-dir <project-dir>`. Output is capped by `--limit` (default 30) and tells
+you "… N more lines (re-run with a higher --limit)" — raise it to see everything. Anything
 you can't see, `describe` it; do not guess stdlib names or signatures.
 
 ## Setting up a project
@@ -216,7 +315,7 @@ $BAML test -i "<testset>::<case>"    # run a single test by id
   "baml.panics.UserPanic", … } }` with a stack trace pointing into `testing/registry.baml`.
 - LLM functions (`client:` + `prompt:`) hit the network — **do not** rely on live LLM calls in
   e2e tests. Test the deterministic logic, and for parsing use the generated `Fn$parse(raw)`
-  companion against a canned string (or `baml.json.from_string<T>(...)`).
+  companion against a canned string (or `baml.json.decode<T>(...)`).
 
 ## A known-good reference program
 
@@ -242,7 +341,8 @@ bite first — everything else, `baml describe` it:
 1. **Class fields are `name: type,`** (trailing comma); construct with `Point { x: 1 }`.
    Methods take an explicit `self`; static factories don't. `baml fmt` normalizes layout.
 2. **Last expression in a block is its value** (Rust-style). Early exit is `return x;` (with
-   trailing `;`). A no-value function is `-> null` with a trailing `null`.
+   trailing `;`). A no-value function is `-> void` and ends in a statement: a value left as
+   its last expression is an error (and so is one ending a `test` body), so end it with `;`.
 3. **`for (let x in xs)`** iterates values and requires `let`. `if` / `match` / blocks are
    expressions; `match (v) { 0 => "a", _ => "b" }`.
 4. **No implicit string coercion** — `"n=" + 5` will NOT compile; use `baml.unstable.string(5)`.
@@ -250,7 +350,9 @@ bite first — everything else, `baml describe` it:
    Closures are `(x: T) -> R { ... }`; the `=>` arrow is **match-only**. `.map`/`.filter`
    return arrays directly (no `.collect()`). **Map keys must be `string`.**
 5. **`catch` arms are type-only and non-exhaustive**: `f(x) catch (e) { BadInput => fallback }`.
-   `throws T` is part of a function's signature; **panics are not catchable**.
+   `catch_all` must cover every error (E0062). `throws T` is part of a function's signature;
+   **panics are not errors**: `_` lets them pass, so catch one by naming it
+   (`baml.panics.IndexOutOfBounds => …`) or at a `catch_all_panics` boundary.
 
 ## Recommended workflow
 

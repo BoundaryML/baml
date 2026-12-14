@@ -1,7 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Context, Result};
-use aws_smithy_runtime_api::client::orchestrator::HttpRequest;
 use baml_types::{
     tracing::events::{ClientDetails, HTTPBody, HTTPRequest, HTTPResponse, TraceEvent},
     BamlMap,
@@ -519,6 +518,16 @@ pub async fn make_parsed_request(
         ),
         ResponseType::OpenAIResponses => {
             super::openai::response_handler::parse_openai_responses_response(
+                client,
+                prompt,
+                response_body,
+                system_now,
+                instant_now,
+                model_name,
+            )
+        }
+        ResponseType::OpenAITranscription => {
+            super::openai::response_handler::parse_openai_transcription_response(
                 client,
                 prompt,
                 response_body,

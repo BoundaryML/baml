@@ -9,7 +9,7 @@
 // `stringify_pretty_multiline`: The Rust test checks s.contains('\n'). BAML has
 // string.includes, so we call it directly on the stringify_pretty result.
 //
-// `parse_throws_on_garbage`: checks that parsing "{[" raises JsonParseError.
+// `parse_throws_on_garbage`: checks that parsing "{[" raises baml.json.ParseError.
 // `roundtrip_nested_object`: uses a string local, moved to helper to avoid boxing.
 
 // ─── 2.1 Parse an array of ints ──────────────────────────────────────────────
@@ -24,7 +24,7 @@ function parse_array_len() -> int {
 }
 
 test "parse_array_of_ints" {
-    assert.is_true(baml.deep_equals(parse_array_len(), 3))
+    assert.equal(parse_array_len(), 3)
 }
 
 // ─── 2.2 Parse then match: array arm ─────────────────────────────────────────
@@ -38,13 +38,13 @@ function parse_then_match_array_len() -> int {
 }
 
 test "parse_then_match_array" {
-    assert.is_true(baml.deep_equals(parse_then_match_array_len(), 3))
+    assert.equal(parse_then_match_array_len(), 3)
 }
 
 // ─── 2.3 Roundtrip: stringify(parse(s)) ──────────────────────────────────────
 
 test "roundtrip_stringify_parse" {
-    assert.is_true(baml.deep_equals(baml.json.stringify(baml.json.parse("[1,2,3]")), "[1,2,3]"))
+    assert.equal(baml.json.stringify(baml.json.parse("[1,2,3]")), "[1,2,3]")
 }
 
 // ─── 2.4 Int/float disambiguation ────────────────────────────────────────────
@@ -57,7 +57,7 @@ function parse_is_int() -> bool {
 }
 
 test "parse_int_disambiguation" {
-    assert.is_true(baml.deep_equals(parse_is_int(), true))
+    assert.is_true(parse_is_int())
 }
 
 function parse_is_float() -> bool {
@@ -68,7 +68,41 @@ function parse_is_float() -> bool {
 }
 
 test "parse_float_disambiguation" {
-    assert.is_true(baml.deep_equals(parse_is_float(), true))
+    assert.is_true(parse_is_float())
+}
+
+function parse_is_bigint() -> bool {
+    match (baml.json.parse("123123123123123123123123")) {
+        let n: bigint => n == 123123123123123123123123n
+        _ => false
+    }
+}
+
+test "parse_bigint_disambiguation" {
+    assert.is_true(parse_is_bigint())
+}
+
+// `int` is 64-bit: an integral number up to `i64` is an `int`, past it a
+// `bigint`.
+function parse_kind(text: string) -> string {
+    match (baml.json.parse(text)) {
+        let n: int => `int ${n}`
+        let n: bigint => `bigint ${n}`
+        _ => "other"
+    }
+}
+
+test "parse_int_up_to_64_bits" {
+    assert.equal(parse_kind("4611686018427387904"), "int 4611686018427387904");
+    assert.equal(parse_kind("9223372036854775807"), "int 9223372036854775807");
+    assert.equal(parse_kind("-9223372036854775808"), "int -9223372036854775808");
+    assert.equal(parse_kind("9223372036854775808"), "bigint 9223372036854775808");
+    assert.equal(baml.json.stringify(baml.json.parse("[9223372036854775807]")), "[9223372036854775807]")
+}
+
+test "roundtrip_nested_bigint" {
+    let source = "{\"foo\":123123123123123123123123}";
+    assert.equal(baml.json.stringify(baml.json.parse(source)), source)
 }
 
 // ─── 2.5 Parse throws on garbage input ───────────────────────────────────────
@@ -78,7 +112,7 @@ test "parse_throws_on_garbage" {
         baml.json.parse("{[");
         baml.sys.panic("expected parse to throw")
     } catch (e) {
-        baml.json.JsonParseError => null
+        baml.json.ParseError => null
     }
 }
 
@@ -87,7 +121,7 @@ test "parse_throws_on_garbage" {
 // The Rust test checks s.contains('\n'). BAML has string.includes, so we call
 // it directly on the stringify_pretty result.
 test "stringify_pretty_multiline" {
-    assert.is_true(baml.json.stringify_pretty(baml.json.parse("{\"a\":1}")).includes("\n"))
+    assert.is_true(baml.json.stringify(baml.json.parse("{\"a\":1}"), indent = 2).includes("\n"))
 }
 
 // ─── 2.7 Roundtrip a nested object ───────────────────────────────────────────
@@ -99,5 +133,5 @@ function roundtrip_nested() -> string {
 }
 
 test "roundtrip_nested_object" {
-    assert.is_true(baml.deep_equals(roundtrip_nested(), "{\"x\":1,\"y\":[2,3]}"))
+    assert.equal(roundtrip_nested(), "{\"x\":1,\"y\":[2,3]}")
 }

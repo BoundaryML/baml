@@ -1,8 +1,8 @@
 <div align="center">
 <a href="https://boundaryml.com?utm_source=github" target="_blank" rel="noopener noreferrer">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="fern/assets/baml-logo-white.png">
-    <img src="fern/assets/baml-logo-white.png" height="220" id="top" alt="BAML logo">
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/baml-logomark-white.svg">
+    <img src=".github/assets/baml-logomark-black.svg" height="220" id="top" alt="BAML logo">
   </picture>
 </a>
 
@@ -12,24 +12,28 @@ BAML is the programming language for agents.
 
 [![BAML Version](https://img.shields.io/pypi/v/baml-py?color=006dad&label=BAML%20Version)](https://pypi.org/project/baml-py/)
 
-[Homepage](https://www.boundaryml.com/) | [Explore BAML](https://www.boundaryml.com/explore) | [Discord](https://www.boundaryml.com/discord)
+[Homepage](https://www.boundaryml.com/) | [Docs](https://developer.boundaryml.com/) | [Explore BAML](https://www.boundaryml.com/explore) | [Discord](https://www.boundaryml.com/discord)
 
 </div>
 
 BAML looks like TypeScript, but every feature is built so agents make fewer mistakes:
 
-- Statically typed like Rust, with colorless concurrency like Go.
-- Types persist at runtime. There is no `any`.
+- It has a type system like Rust, but compiles even faster than Go.
+- Types persist at runtime. There is no `any` nor casting dangerously to any type.
 - Errors are typed and statically analyzed.
 - The filesystem describes the modules/namespaces.
-- Run BAML standalone, or call it from any language of your choice (Python, TypeScript, Go, and more).
+- Has green threads, and colorless concurrency like Go
+- Built-in tests / eval framework
+- Built-in stdlib for agents
+- Every baml tool is natively designed for agents, with no garbage outputs, etc.
+- Can be run standalone or adopt incrementally (you can call a BAML function from TS, Py, Go, C#, Java, etc).
 
 [Explore the website and examples](https://www.boundaryml.com/explore).
 
 ## Try it out
 
 ```bash
-brew install boundaryml/tap/baml
+brew install baml
 baml agent install
 baml init
 baml ide install --code

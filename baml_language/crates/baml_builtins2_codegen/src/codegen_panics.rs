@@ -1,11 +1,13 @@
-//! Code generation for the `PanicClass` enum.
+//! Code generation for the `PanicClass` enum (VM-constructed stdlib panics).
 //!
 //! Reads `NativeClassDef` entries whose `namespace_prefix` is `"baml.panics"`
 //! and generates a `PanicClass` fieldless enum with `fqn()`, `name()`, `ALL`,
 //! `ALL_NAMES`, and `from_name()`.
 //!
-//! Generated from `panics.baml` class definitions so that adding a new panic
-//! type only requires editing the `.baml` file.
+//! Used strictly so the runtime can allocate and recognize specific stdlib
+//! panic classes (such as `DivisionByZero`, `Cancelled`, `Exit`, `StackOverflow`,
+//! `HostContractViolation`, `SdkPanic`). General panic-ness is defined by
+//! `baml.panics.Panic` (`Class.is_panic`), not by this enum.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -39,6 +41,10 @@ fn generate_panic_class_enum(panics: &[&NativeClassDef]) -> TokenStream {
         .map(|p| format!("{PANICS_NAMESPACE}.{}", p.name))
         .collect();
     let names: Vec<&str> = panics.iter().map(|p| p.name.as_str()).collect();
+    let items: Vec<TokenStream> = panics
+        .iter()
+        .map(|p| crate::lang_item::lang_item_tokens(PANICS_NAMESPACE, &p.name))
+        .collect();
 
     quote! {
         /// Panic class tag — one variant per `baml.panics.*` class.
@@ -61,6 +67,14 @@ fn generate_panic_class_enum(panics: &[&NativeClassDef]) -> TokenStream {
             pub const fn name(&self) -> &'static str {
                 match self {
                     #(PanicClass::#variant_idents => #names,)*
+                }
+            }
+
+            /// The class by identity: its item in the `baml` language package,
+            /// which is how the runtime reaches it.
+            pub const fn item(&self) -> ::baml_base::LangItem {
+                match self {
+                    #(PanicClass::#variant_idents => #items,)*
                 }
             }
 

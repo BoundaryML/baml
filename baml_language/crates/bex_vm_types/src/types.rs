@@ -6,33 +6,54 @@
 //! argument; the unsafe code here is intentional and necessary.
 
 #![allow(unsafe_code)]
+mod cell;
 mod class;
+mod const_value;
 mod containers;
+mod decl_path;
 mod enums;
 mod function;
 mod future;
+mod instance;
 mod interface;
 mod object;
+mod owner;
 mod package;
+mod rust_instance;
+mod type_alias;
+mod type_value;
 mod value;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use baml_type::RuntimeTy;
+/// Re-exported from `baml_type`, which owns the naming vocabulary; the
+/// runtime spells it unqualified everywhere it builds a declaration.
+pub use baml_type::DeclarationName;
 use borsh::{BorshDeserialize, BorshSerialize};
+pub use cell::*;
 pub use class::*;
+pub use const_value::*;
 pub use containers::*;
+pub use decl_path::*;
 pub use enums::*;
 pub use function::*;
 pub use future::*;
 use indexmap::IndexMap;
+pub use instance::*;
 pub use interface::*;
 pub use object::*;
+pub use owner::*;
 pub use package::*;
+pub use rust_instance::*;
 pub use tokio_util::sync::CancellationToken;
+pub use type_alias::*;
+pub use type_value::*;
 pub use value::*;
 
-use crate::{heap_ptr::HeapPtr, indexable::ObjectPool};
+use crate::{
+    heap_ptr::HeapPtr,
+    indexable::{GlobalIndex, ObjectIndex, ObjectPool},
+};
 
 // ============================================================================
 // Type Tags for Jump Table Dispatch
@@ -68,81 +89,529 @@ pub struct Program {
     /// `StoreGlobal` against the still-mutable pool. See `Instruction::StoreGlobal`.
     pub globals: Vec<ConstValue>,
 
-    /// Maps function names to their object indices.
-    pub function_indices: HashMap<String, usize>,
+    /// Per-package program structure (global-index-keyed), by package
+    /// ordinal. A package's identity in the executable is its position here;
+    /// its `name` is display metadata (and the spelling the prelude is bound
+    /// by at load). In program order — the language packages first, then the
+    /// root and every package it reaches breadth-first by edge name: a
+    /// function of the world graph, an order and not a key. Holds each
+    /// package's classes, enums, interfaces, impl rules, and
+    /// recursive type aliases. The loader allocates the heap `Object::Package`
+    /// / `Object::Interface` / `Object::ImplRule` objects and the `vm.packages`
+    /// index from this, resolving each `ObjectIndex` to a compile-time
+    /// `HeapPtr` (every slot is pre-allocated, so cross-package references are
+    /// order-independent). The single source of truth for interface dispatch,
+    /// named-item lookup, and recursive-alias rendering.
+    pub packages: Vec<ProgramPackage>,
+    /// The packages whose `$init` runs, as ordinals into [`Self::packages`],
+    /// in initialization order: every package after each package with `let`s
+    /// it reaches, directly or through packages without any; packages free to
+    /// initialize together go by position in the link set.
+    pub init_order: Vec<u32>,
+    /// The package the program was compiled for — the world's root — as an
+    /// ordinal into [`Self::packages`]: the viewpoint every host-supplied
+    /// name resolves from, and whose tests a test run collects. Always
+    /// linked, even when it declares nothing yet.
+    pub root: u32,
 
-    /// Maps function names to their global indices.
-    /// Used for dynamic function lookup at runtime.
-    pub function_global_indices: HashMap<String, usize>,
-
-    /// Maps let-binding fully-qualified names to their global slot indices.
-    /// E.g., `"user.my_const" -> 5`. Populated in Pass 1; slots hold `ConstValue::Null`
-    /// until `$init` runs at load time via `StoreGlobal`.
-    pub let_global_indices: HashMap<String, usize>,
-
-    /// Pre-formatted Jinja `{% macro %}` definitions for all `template_strings`.
-    /// Prepended to function prompt templates by `get_jinja_template`.
-    pub template_strings_macros: String,
-
-    /// Client build metadata for constructing full client trees at runtime.
-    /// Keyed by client name.
-    pub client_metadata: HashMap<String, ClientBuildMeta>,
-
-    /// Compiled test cases.
-    pub test_cases: Vec<TestCase>,
-
-    /// Ordered list of `$init` function names to run at load time.
-    /// E.g., `["baml.$init", "$init"]` — builtins before user package.
-    /// Empty when there are no top-level let bindings in any package.
-    pub package_init_order: Vec<String>,
-
-    /// Per-package program structure (global-index-keyed), sorted by package name
-    /// for deterministic output. Holds each package's classes, enums, interfaces,
-    /// impl rules, and recursive type aliases. The loader allocates the heap
-    /// `Object::Package` / `Object::Interface` / `Object::ImplRule` objects and the
-    /// `vm.packages` index from this, resolving each `ObjectIndex` to a
-    /// compile-time `HeapPtr` (every slot is pre-allocated, so cross-package
-    /// references are order-independent). The single source of truth for interface
-    /// dispatch, named-item lookup, and recursive-alias rendering.
-    pub packages: IndexMap<baml_type::Name, ProgramPackage>,
+    /// Conservative source-content identity of the compiled file set
+    /// (streams spec §2.3): SHA-256 over the domain string, compiler
+    /// version, and every (path, bytes) pair. `None` when the compiling
+    /// host chose not to provide one (e.g. mounted-unit links) — the
+    /// profiler then falls back to a random per-engine `ProgramId`, which
+    /// over-splits (the safe direction).
+    ///
+    /// In-memory metadata, NOT compiled content: it is `borsh(skip)`ped so
+    /// program/unit byte-identity oracles compare compiled output only,
+    /// and per-file `CompilationUnit`s never carry project-wide state. A
+    /// host that materializes a `Program` from stored bytes can restamp it
+    /// from the project files it validated; a host that cannot leaves `None`.
+    #[borsh(skip)]
+    pub source_content_hash: Option<[u8; 32]>,
 }
 
-/// Metadata for building a client tree at runtime.
-///
-/// Stored on `Program` during compilation, transferred to `SysOpContext` during engine construction.
-#[derive(Debug, Clone, Default, BorshSerialize, BorshDeserialize)]
-pub struct ClientBuildMeta {
-    /// Provider type mapped to client type enum.
-    pub client_type: ClientBuildType,
-    /// Sub-client names (for composite clients).
-    pub sub_client_names: Vec<String>,
-    /// Retry policy metadata, if specified.
-    pub retry_policy: Option<RetryPolicyMeta>,
-    /// Optional round-robin start index (`options { start ... }`).
-    pub round_robin_start: Option<i32>,
-}
-
-/// Client type for build metadata (mirrors runtime `LlmClientType`).
-#[derive(Debug, Clone, Default, BorshSerialize, BorshDeserialize)]
-pub enum ClientBuildType {
-    #[default]
-    Primitive,
-    Fallback,
-    RoundRobin,
-}
-
-/// Retry policy metadata stored at compile time.
-#[derive(Debug, Clone, BorshSerialize, BorshDeserialize)]
-pub struct RetryPolicyMeta {
-    pub max_retries: i64,
-    pub initial_delay_ms: i64,
-    pub multiplier: f64,
-    pub max_delay_ms: i64,
-}
+/// An executable that breaks the format's laws: an index outside its pool, a
+/// table naming an object of another kind, a head or switch the loader
+/// could not bind. See [`Program::validate`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("invalid program: {0}")]
+pub struct InvalidProgram(pub String);
 
 impl Program {
+    /// The program's content identity
+    /// ([`crate::identity::linked_program_id`]): `None` when a package in it
+    /// carries no metadata, which leaves it without one.
+    #[must_use]
+    pub fn linked_id(&self) -> Option<[u8; 16]> {
+        let packages = self
+            .packages
+            .iter()
+            .map(|package| {
+                Some(crate::identity::LinkedPackage {
+                    unit: package.metadata.as_ref()?.compilation_unit_hash,
+                    edges: &package.edges,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(crate::identity::linked_program_id(self.root, &packages))
+    }
+
+    /// Names `build` as the build that produced the root package, and no
+    /// build for any other: one run of the compiler builds one package
+    /// (BEP-088). `None` clears what a cached or decoded program carried.
+    pub fn set_build(&mut self, build: Option<btel_types::BuildRecord>) {
+        for package in &mut self.packages {
+            package.build = None;
+        }
+        if let Some(root) = self.packages.get_mut(self.root as usize) {
+            root.build = build;
+        }
+    }
+
+    /// The build that produced the root package, when one is named
+    /// ([`Self::set_build`]).
+    #[must_use]
+    pub fn build(&self) -> Option<&btel_types::BuildRecord> {
+        self.packages.get(self.root as usize)?.build.as_ref()
+    }
+
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The names a host can call the program's declarations by, built once
+    /// from the package tables: every pooled declaration a package the root
+    /// reaches lists, spelled as the ROOT reaches that package — the same
+    /// view [`Self::rendered_callables`] gives a function, and the only one a
+    /// host has. A pooled declaration carries its path alone; which package
+    /// declares it, and what the root calls that package, is read here.
+    pub fn host_declaration_names(&self) -> HostDeclarationNames<'_> {
+        let mut by_object = HashMap::new();
+        for (spelling, package) in self.root_viewpoint() {
+            for (path, object) in [
+                &package.classes,
+                &package.enums,
+                &package.interfaces,
+                &package.type_aliases,
+            ]
+            .into_iter()
+            .flat_map(IndexMap::iter)
+            {
+                // The root first, then its edges: the first spelling is the
+                // nearest one, as in `rendered_callables`.
+                by_object
+                    .entry(object.raw())
+                    .or_insert_with(|| path.under(spelling));
+            }
+        }
+        HostDeclarationNames {
+            program: self,
+            by_object,
+        }
+    }
+
+    /// The rendered name of the function at `index` as the loader will render
+    /// it: under the display label of the package that placed it
+    /// ([`ProgramPackage::objects`]), which the loader binds as the
+    /// function's owner. `None` when `index` is not a function.
+    pub fn function_name(&self, index: ObjectIndex) -> Option<String> {
+        let Object::Function(function) = &self.objects[index] else {
+            return None;
+        };
+        let owner = self.package_placing(index);
+        Some(function.identity.render(owner.map(|package| &package.name)))
+    }
+
+    /// The package whose placed objects hold `index`, if any package does
+    /// (a hand-built program may list no ranges).
+    pub fn package_placing(&self, index: ObjectIndex) -> Option<&ProgramPackage> {
+        let raw = u32::try_from(index.raw()).ok()?;
+        self.packages
+            .iter()
+            .find(|package| package.objects.contains(&raw))
+    }
+
+    /// Check the executable against the format's laws — every index within
+    /// its pool, every table naming an object of the kind it says, every
+    /// head bindable to the declaration its tag encodes, every type switch
+    /// solved, the init order exactly the packages with an `$init` — so that
+    /// nothing downstream indexes into a program that breaks them. A linked
+    /// program satisfies them by construction; a decoded one is checked here,
+    /// at the one road into a VM, so a corrupt or forged artifact is refused
+    /// rather than a panic in the loader.
+    ///
+    /// # Errors
+    ///
+    /// The first law broken, named.
+    pub fn validate(&self) -> Result<(), InvalidProgram> {
+        let invalid = |message: String| InvalidProgram(message);
+        let object_count = self.objects.len();
+        let object = |index: ObjectIndex, role: &str| -> Result<&Object, InvalidProgram> {
+            self.objects.get(index.raw()).ok_or_else(|| {
+                invalid(format!(
+                    "{role} names object {} of {object_count}",
+                    index.raw()
+                ))
+            })
+        };
+        let function =
+            |index: ObjectIndex, role: &str, is_body: bool| -> Result<(), InvalidProgram> {
+                match object(index, role)? {
+                    Object::Function(function) if function.is_interface_body() == is_body => Ok(()),
+                    other => Err(invalid(format!(
+                        "{role} names a {:?} object where {} is required",
+                        ObjectType::of(other),
+                        if is_body {
+                            "an interface body"
+                        } else {
+                            "a function"
+                        }
+                    ))),
+                }
+            };
+
+        for (index, pooled) in self.objects.iter().enumerate() {
+            if let Object::Class(class) = pooled
+                && let Some(cleanup) = &class.cleanup
+            {
+                function(
+                    cleanup.function,
+                    &format!("class object {index} finalizer"),
+                    true,
+                )?;
+            }
+            if let Object::Function(function) = pooled
+                && matches!(function.identity, FunctionIdentity::Entry(_))
+            {
+                return Err(invalid(format!(
+                    "function object {index} is an entry trampoline, which the VM synthesizes and \
+                     no executable carries"
+                )));
+            }
+        }
+
+        let package_count = self.packages.len();
+        if self.root as usize >= package_count {
+            return Err(invalid(format!(
+                "the root is package {} of {package_count}",
+                self.root
+            )));
+        }
+        // The packages' placed objects are disjoint and contiguous from the
+        // start of the pool: every object the linker placed belongs to
+        // exactly one package. Objects after the last range belong to none
+        // — the linker places none, but a program a test extends by hand
+        // may hold some.
+        let mut placed: Vec<&ProgramPackage> = self.packages.iter().collect();
+        placed.sort_by_key(|package| (package.objects.start, package.objects.end));
+        let mut next = 0u32;
+        for package in placed {
+            let objects = &package.objects;
+            if objects.start != next || objects.end < objects.start {
+                return Err(invalid(format!(
+                    "package `{}` places objects {}..{} where {next} was expected next",
+                    package.name, objects.start, objects.end
+                )));
+            }
+            next = objects.end;
+        }
+        if next as usize > object_count {
+            return Err(invalid(format!(
+                "the packages place {next} objects of {object_count}"
+            )));
+        }
+        // The runtime finds each language package by what it is, so an
+        // executable holds at most one of each.
+        let mut language_packages = HashSet::new();
+        for package in &self.packages {
+            let name = &package.name;
+            if let PackageKind::Language(language) = package.kind
+                && !language_packages.insert(language)
+            {
+                return Err(invalid(format!(
+                    "package `{name}` is a second `{}` language package",
+                    language.manifest_name()
+                )));
+            }
+            let placed_here = |index: ObjectIndex, role: &str| -> Result<(), InvalidProgram> {
+                let raw = u32::try_from(index.raw()).expect("object pools fit u32");
+                if package.objects.contains(&raw) {
+                    Ok(())
+                } else {
+                    Err(invalid(format!(
+                        "{role} names object {raw}, which the package did not place"
+                    )))
+                }
+            };
+            if let Some(index) = package.init {
+                function(index, &format!("package `{name}` `$init`"), false)?;
+                placed_here(index, &format!("package `{name}` `$init`"))?;
+            }
+            for (path, ordinal) in &package.globals {
+                let slot = package.slot_base.raw() + *ordinal as usize;
+                if let Some(ConstValue::Object(index)) = self.globals.get(slot) {
+                    placed_here(*index, &format!("package `{name}` cell `{path}`"))?;
+                }
+            }
+            let mut edge_names = HashSet::new();
+            for edge in &package.edges {
+                if edge.target as usize >= package_count {
+                    return Err(invalid(format!(
+                        "package `{name}` edge `{}` names package {} of {package_count}",
+                        edge.name, edge.target
+                    )));
+                }
+                if !edge_names.insert(&edge.name) {
+                    return Err(invalid(format!(
+                        "package `{name}` reaches two packages as `{}`",
+                        edge.name
+                    )));
+                }
+            }
+            let declarations = |kind: &str,
+                                table: &IndexMap<LocalName, ObjectIndex>,
+                                holds: fn(&Object) -> bool|
+             -> Result<(), InvalidProgram> {
+                for (item, &index) in table {
+                    let role = format!("package `{name}` {kind} `{item}`");
+                    let pooled = object(index, &role)?;
+                    if !holds(pooled) {
+                        return Err(invalid(format!(
+                            "{role} names a {:?} object",
+                            ObjectType::of(pooled)
+                        )));
+                    }
+                    placed_here(index, &role)?;
+                }
+                Ok(())
+            };
+            declarations("class", &package.classes, |object| {
+                matches!(object, Object::Class(_))
+            })?;
+            declarations("enum", &package.enums, |object| {
+                matches!(object, Object::Enum(_))
+            })?;
+            declarations("interface", &package.interfaces, |object| {
+                matches!(object, Object::Interface(_))
+            })?;
+            declarations("type alias", &package.type_aliases, |object| {
+                matches!(object, Object::TypeAlias(_))
+            })?;
+            for (&interface, rules) in &package.impl_rules {
+                let role = format!("package `{name}` implements object {}", interface.raw());
+                if !matches!(object(interface, &role)?, Object::Interface(_)) {
+                    return Err(invalid(format!("{role}, which is not an interface")));
+                }
+                for rule in rules {
+                    if rule.interface_head != interface {
+                        return Err(invalid(format!(
+                            "{role} with a rule whose head is object {}",
+                            rule.interface_head.raw()
+                        )));
+                    }
+                    for (method, body) in &rule.methods {
+                        function(body.fqn, &format!("{role}, method `{method}`,"), true)?;
+                    }
+                }
+            }
+            if let Some(init) = package.init {
+                function(init, &format!("package `{name}` `$init`"), false)?;
+            }
+            for (path, &ordinal) in &package.globals {
+                if !path.owns_global_slot() {
+                    return Err(invalid(format!(
+                        "package `{name}` slots {path}, which owns no cell"
+                    )));
+                }
+                let slot = package.slot_base.raw() + ordinal as usize;
+                let Some(cell) = self.globals.get(slot) else {
+                    return Err(invalid(format!(
+                        "package `{name}` slots {path} at cell {slot} of {}",
+                        self.globals.len()
+                    )));
+                };
+                match path {
+                    DeclPath::Function(_) | DeclPath::InterfaceBody(_) => {
+                        let ConstValue::Object(index) = cell else {
+                            return Err(invalid(format!(
+                                "package `{name}` cell for {path} holds no object"
+                            )));
+                        };
+                        function(
+                            *index,
+                            &format!("package `{name}` cell for {path}"),
+                            matches!(path, DeclPath::InterfaceBody(_)),
+                        )?;
+                    }
+                    DeclPath::Let(_) => {}
+                    DeclPath::Class(_)
+                    | DeclPath::Enum(_)
+                    | DeclPath::Interface(_)
+                    | DeclPath::TypeAlias(_) => {
+                        unreachable!("a type owns no cell: checked above")
+                    }
+                }
+            }
+        }
+
+        let with_init: BTreeSet<usize> = self
+            .packages
+            .iter()
+            .enumerate()
+            .filter(|(_, package)| package.init.is_some())
+            .map(|(ordinal, _)| ordinal)
+            .collect();
+        let mut ordered = BTreeSet::new();
+        for &ordinal in &self.init_order {
+            let ordinal = ordinal as usize;
+            if ordinal >= package_count {
+                return Err(invalid(format!(
+                    "the init order names package {ordinal} of {package_count}"
+                )));
+            }
+            if !ordered.insert(ordinal) {
+                return Err(invalid(format!(
+                    "the init order names package {ordinal} twice"
+                )));
+            }
+        }
+        if ordered != with_init {
+            return Err(invalid(
+                "the init order is not exactly the packages with an `$init`".to_string(),
+            ));
+        }
+
+        for (slot, cell) in self.globals.iter().enumerate() {
+            if let ConstValue::Object(index) = cell {
+                object(*index, &format!("cell {slot}"))?;
+            }
+        }
+
+        for (index, pooled) in self.objects.iter().enumerate() {
+            let role = format!("object {index}");
+            let mut failure = None;
+            crate::head_walk::visit_object_heads(pooled, &mut |head| {
+                if failure.is_some() {
+                    return;
+                }
+                let tag = head.tag();
+                let bound = tag
+                    .static_index()
+                    .and_then(|declaration| self.objects.get(declaration))
+                    .is_some_and(|declaration| declaration.declaration_tag() == Some(tag));
+                if !bound {
+                    failure = Some(invalid(format!(
+                        "{role} carries a head with tag {tag:?}, which names no declaration"
+                    )));
+                }
+            });
+            if let Some(failure) = failure {
+                return Err(failure);
+            }
+            match pooled {
+                Object::Function(function) => {
+                    crate::relink::visit_index_operands_ref(function, |operand| {
+                        if failure.is_some() {
+                            return;
+                        }
+                        let in_range = match operand {
+                            crate::relink::IndexOperandRef::Object(index) => {
+                                index.raw() < object_count
+                            }
+                            crate::relink::IndexOperandRef::Global(slot) => {
+                                slot.raw() < self.globals.len()
+                            }
+                        };
+                        if !in_range {
+                            failure = Some(invalid(format!(
+                                "{role} (function `{}`) references an operand outside the program",
+                                function.name()
+                            )));
+                        }
+                    });
+                    if let Some(failure) = failure {
+                        return Err(failure);
+                    }
+                    for instruction in &function.bytecode.instructions {
+                        match instruction {
+                            crate::bytecode::Instruction::LoadCurrentPackage(package)
+                                if *package >= package_count =>
+                            {
+                                return Err(invalid(format!(
+                                    "{role} (function `{}`) loads package {package} of \
+                                     {package_count}",
+                                    function.name()
+                                )));
+                            }
+                            // The VM reads the dispatch value at `args_offset +
+                            // self_arg`; past `nargs` that is past the stack.
+                            crate::bytecode::Instruction::VirtualCall {
+                                nargs, self_arg, ..
+                            } if self_arg >= nargs => {
+                                return Err(invalid(format!(
+                                    "{role} (function `{}`) dispatches a virtual call on \
+                                     argument {self_arg} of {nargs}",
+                                    function.name()
+                                )));
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some((table, _)) = function
+                        .bytecode
+                        .switch_tables
+                        .iter()
+                        .enumerate()
+                        .find(|(_, table)| !table.dispatch.is_dispatchable())
+                    {
+                        return Err(invalid(format!(
+                            "{role} (function `{}`) switch table {table} is not solved",
+                            function.name()
+                        )));
+                    }
+                }
+                Object::Interface(interface) => {
+                    if let Some(default) = &interface.structural_default {
+                        for (mname, func) in &default.methods {
+                            function(
+                                *func,
+                                &format!("{role} structural default `{mname}`"),
+                                false,
+                            )?;
+                        }
+                    }
+                    for method in &interface.methods {
+                        if let Some(default) = method.default {
+                            function(
+                                default,
+                                &format!("{role} (interface) default of `{}`", method.name),
+                                true,
+                            )?;
+                        }
+                    }
+                }
+                Object::Class(class) => {
+                    for (name, method) in &class.methods {
+                        function(
+                            method.function,
+                            &format!("{role} (class) method `{name}`"),
+                            false,
+                        )?;
+                    }
+                }
+                Object::GenericFunction(generic)
+                    if generic.function.raw() >= self.globals.len() =>
+                {
+                    return Err(invalid(format!(
+                        "{role} (generic value) references cell {} of {}",
+                        generic.function.raw(),
+                        self.globals.len()
+                    )));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Add an object to the pool and return its index.
@@ -152,34 +621,125 @@ impl Program {
         idx
     }
 
-    /// Flatten every package's recursive type aliases into one
-    /// `TypeName → RuntimeTy` map (only recursive aliases survive; non-recursive
-    /// ones are expanded inline), reconstructing each qualified name from its
-    /// package + `LocalName`. The shape output-format rendering consumes.
-    pub fn recursive_type_aliases(&self) -> IndexMap<baml_type::TypeName, RuntimeTy> {
-        let mut out = IndexMap::new();
-        for (pkg_name, package) in &self.packages {
-            for (local, ty) in &package.recursive_type_aliases {
-                let qtn = baml_type::TypeName::new(
-                    pkg_name.clone(),
-                    local.namespace.clone(),
-                    local.name.clone(),
-                );
-                out.insert(qtn, ty.clone());
-            }
-        }
-        out
-    }
-
     /// Add a global value (`ConstValue`, converted to Value at load time).
     pub fn add_global(&mut self, value: ConstValue) {
         self.globals.push(value);
     }
 
-    /// Look up a function's object index by name.
-    pub fn function_index(&self, name: &str) -> Option<usize> {
-        self.function_indices.get(name).copied()
+    /// The packages a host can name, as the root reaches them: the root under
+    /// its own name, then each package under the root's edge to it. A package
+    /// the root reaches only transitively has no host-facing name.
+    fn root_viewpoint(&self) -> impl Iterator<Item = (&baml_base::Name, &ProgramPackage)> {
+        let root = &self.packages[self.root as usize];
+        std::iter::once((&root.name, root)).chain(
+            root.edges
+                .iter()
+                .map(|edge| (&edge.name, &self.packages[edge.target as usize])),
+        )
     }
+
+    /// The executable's callables by rendered name — `pkg.ns.name` for a free
+    /// function, `pkg.ns.Class.name` for a method, `pkg` being how the root
+    /// reaches the package (the root by its own name, a dependency by the
+    /// root's edge to it; a transitively reached package has no host-facing
+    /// name). The view behind the
+    /// surfaces that legitimately start from a host-supplied name (the run
+    /// entry point, test discovery, reflection by name), derived from the
+    /// package tables: the executable carries no such spelling, and nothing
+    /// resolves through it internally.
+    pub fn rendered_callables(&self) -> HashMap<String, RenderedCallable> {
+        let mut out = HashMap::new();
+        for (spelling, package) in self.root_viewpoint() {
+            for path in package.globals.keys() {
+                let name = match path {
+                    DeclPath::Function(FnPath::Free(local)) => format!("{spelling}.{local}"),
+                    DeclPath::Function(FnPath::Method { class, name }) => {
+                        format!("{spelling}.{class}.{name}")
+                    }
+                    DeclPath::Let(_) | DeclPath::InterfaceBody(_) => continue,
+                    DeclPath::Class(_)
+                    | DeclPath::Enum(_)
+                    | DeclPath::Interface(_)
+                    | DeclPath::TypeAlias(_) => unreachable!("a type owns no cell"),
+                };
+                let slot = package
+                    .global_slot(path)
+                    .unwrap_or_else(|| unreachable!("the path was read from the slot map"));
+                let ConstValue::Object(object) = self.globals[slot.raw()] else {
+                    unreachable!("a callable's cell holds its object")
+                };
+                out.insert(name, RenderedCallable { object, slot });
+            }
+        }
+        out
+    }
+
+    /// The executable's top-level `let`s by rendered name (`pkg.ns.name`) to
+    /// the global slot each holds — derived like [`Self::rendered_callables`].
+    pub fn rendered_lets(&self) -> HashMap<String, GlobalIndex> {
+        let mut out = HashMap::new();
+        for (spelling, package) in self.root_viewpoint() {
+            for path in package.globals.keys() {
+                if let DeclPath::Let(local) = path {
+                    let slot = package
+                        .global_slot(path)
+                        .unwrap_or_else(|| unreachable!("the path was read from the slot map"));
+                    out.insert(format!("{spelling}.{local}"), slot);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The host-facing names of a program's declarations, by pool index. See
+/// [`Program::host_declaration_names`].
+pub struct HostDeclarationNames<'a> {
+    program: &'a Program,
+    by_object: HashMap<usize, baml_type::TypeName>,
+}
+
+impl HostDeclarationNames<'_> {
+    /// Name a compiled type head without binding it to a heap: the pooled
+    /// declaration the tag's static index names, as the root spells it.
+    ///
+    /// Like the loader, the static index is trusted only when the pooled
+    /// declaration carries that exact tag. Never dereferences a head's
+    /// pointer.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::UnnameableHead`] if the tag does not identify a declaration of
+    /// this program's pool, or if no package the root reaches declares it (a
+    /// package reached only transitively has no host-facing name).
+    pub fn type_head_name(
+        &self,
+        head: &crate::TypeHead,
+    ) -> Result<baml_type::TypeName, crate::UnnameableHead> {
+        let tag = head.tag();
+        let index = tag
+            .static_index()
+            .filter(|index| {
+                self.program
+                    .objects
+                    .get(*index)
+                    .and_then(Object::declaration_tag)
+                    == Some(tag)
+            })
+            .ok_or(crate::UnnameableHead(tag))?;
+        self.by_object
+            .get(&index)
+            .cloned()
+            .ok_or(crate::UnnameableHead(tag))
+    }
+}
+
+/// A callable of the executable as a host names it: its function object and
+/// the cell it links as, which holds that object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderedCallable {
+    pub object: ObjectIndex,
+    pub slot: GlobalIndex,
 }
 
 // ============================================================================
@@ -204,13 +764,11 @@ pub enum SysOpErrorCategory {
     /// stream we tried to parse are malformed".
     ParseError,
     Unsupported,
-    NotImplemented,
     AccessError,
     RenderPrompt,
     LlmClient,
-    /// Wildcard for development convenience. Must be explicitly declared in
-    /// `#[throws(DevOther)]` and should be migrated to named categories.
-    DevOther,
+    /// Runtime source compilation was rejected with compiler diagnostics.
+    CompilationError,
     /// A host-language callable raised an exception or invalid-argument error.
     HostCallable,
 }
@@ -223,11 +781,10 @@ impl std::fmt::Display for SysOpErrorCategory {
             Self::InvalidArgument => write!(f, "InvalidArgument"),
             Self::ParseError => write!(f, "ParseError"),
             Self::Unsupported => write!(f, "Unsupported"),
-            Self::NotImplemented => write!(f, "NotImplemented"),
             Self::AccessError => write!(f, "AccessError"),
             Self::RenderPrompt => write!(f, "RenderPrompt"),
             Self::LlmClient => write!(f, "LlmClient"),
-            Self::DevOther => write!(f, "DevOther"),
+            Self::CompilationError => write!(f, "CompilationError"),
             Self::HostCallable => write!(f, "HostCallable"),
         }
     }
@@ -253,79 +810,109 @@ impl std::fmt::Display for SysOpPanicCategory {
 
 // System operations that run outside the VM.
 //
-// Generated from `.baml` `$rust_io_function` definitions in `baml_builtins2`.
+// Generated from `.baml` IO `rust function` definitions in `baml_builtins2`.
 // The enum, `path()`, `sys_op_for_path()`, and `Display` are all generated
 // by `baml_builtins2_codegen` at build time.
 // SysOp enum, path(), allowed_error_categories(), allowed_panic_categories(),
-// Display, and sys_op_for_path() — generated from .baml $rust_io_function definitions.
+// Display, and sys_op_for_path() — generated from .baml IO rust function definitions.
 include!(concat!(env!("OUT_DIR"), "/sys_op_generated.rs"));
 
 #[cfg(feature = "heap_debug")]
 #[derive(Clone, Debug)]
 pub enum SentinelKind {
     Uninit,
-    FromSpacePoison {
-        epoch: u32,
-    },
     TlabCanary {
         chunk_start: usize,
         chunk_end: usize,
     },
 }
 
-/// Box every unique `ConstValue::Float` reachable from `compile_time_objects`
-/// (in `Object::Function` constants) and `globals` into a fresh
-/// `Object::Float` entry appended to `compile_time_objects`, and rewrite the
-/// function `ConstValue::Float` entries to `ConstValue::Object(idx)`. Returns
-/// the bit-pattern → object-index map so callers can rewrite their globals.
+/// A numeric constant with no inline `Value` encoding, by content.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BoxedConstant {
+    Float(FloatBits),
+    Int(i64),
+}
+
+impl BoxedConstant {
+    /// The constant's box key, or `None` when it resolves to an inline
+    /// `Value` (or is not numeric).
+    fn of(cv: &ConstValue) -> Option<Self> {
+        match cv {
+            ConstValue::Float(f) if Value::try_inline_float(f.get()).is_none() => {
+                Some(Self::Float(*f))
+            }
+            ConstValue::Int(i) if !Value::fits_inline(*i) => Some(Self::Int(*i)),
+            _ => None,
+        }
+    }
+
+    fn object(self) -> Object {
+        match self {
+            Self::Float(float) => Object::Float(float.get()),
+            Self::Int(i) => Object::Int(i),
+        }
+    }
+}
+
+/// The compile-time objects [`box_compile_time_constants`] appended, by
+/// constant.
+pub struct BoxedConstants(HashMap<BoxedConstant, usize>);
+
+impl BoxedConstants {
+    /// The compile-time object index holding `cv`, when `cv` was boxed.
+    pub fn index_of(&self, cv: &ConstValue) -> Option<usize> {
+        self.0.get(&BoxedConstant::of(cv)?).copied()
+    }
+}
+
+/// Box every unique numeric constant with no inline `Value` encoding (floats:
+/// NaN, `±inf`, extreme magnitudes, see [`Value::try_inline_float`]; ints
+/// outside [`Value::fits_inline`]) reachable from `compile_time_objects` (in
+/// `Object::Function` constants) and `globals` into a fresh `Object::Float`
+/// or `Object::Int` entry appended to `compile_time_objects`, and rewrite
+/// those function constants to `ConstValue::Object(idx)`. Returns the
+/// constant → object-index map so callers can rewrite their globals.
 ///
-/// Required because the tagged-pointer `Value` encoding can no longer hold a
-/// float inline.
+/// Every other numeric constant stays as it is and resolves to an inline
+/// `Value` in [`ConstValue::to_value`], so a representable value is never
+/// boxed.
 ///
 /// Globals are *not* rewritten in place — callers typically need to consume
 /// them by value (to convert `ConstValue` → `Value`) and rewrite during that
 /// pass.
-pub fn box_compile_time_floats(
+pub fn box_compile_time_constants(
     compile_time_objects: &mut Vec<Object>,
     globals: &[crate::ConstValue],
-) -> HashMap<u64, usize> {
-    let mut float_indices: HashMap<u64, usize> = HashMap::new();
-    // Pre-scan to discover unique floats.
-    for obj in &*compile_time_objects {
-        if let Object::Function(func) = obj {
-            for cv in &func.bytecode.constants {
-                if let ConstValue::Float(f) = cv {
-                    let next_idx = compile_time_objects.len() + float_indices.len();
-                    float_indices.entry(f.to_bits()).or_insert(next_idx);
-                }
-            }
+) -> BoxedConstants {
+    let mut indices: HashMap<BoxedConstant, usize> = HashMap::new();
+    let mut order: Vec<BoxedConstant> = Vec::new();
+    let base = compile_time_objects.len();
+    let function_constants = compile_time_objects.iter().flat_map(|obj| match obj {
+        Object::Function(func) => func.bytecode.constants.as_slice(),
+        _ => &[],
+    });
+    // Pre-scan to discover unique constants, in first-seen order.
+    for cv in function_constants.chain(globals) {
+        if let Some(key) = BoxedConstant::of(cv) {
+            indices.entry(key).or_insert_with(|| {
+                order.push(key);
+                base + order.len() - 1
+            });
         }
     }
-    for cv in globals {
-        if let ConstValue::Float(f) = cv {
-            let next_idx = compile_time_objects.len() + float_indices.len();
-            float_indices.entry(f.to_bits()).or_insert(next_idx);
-        }
-    }
-    // Append boxes in index order.
-    let mut float_entries: Vec<(u64, usize)> =
-        float_indices.iter().map(|(k, v)| (*k, *v)).collect();
-    float_entries.sort_by_key(|(_, idx)| *idx);
-    for (bits, _) in float_entries {
-        compile_time_objects.push(Object::Float(f64::from_bits(bits)));
-    }
-    // Rewrite each function-constant ConstValue::Float -> ConstValue::Object(idx).
+    compile_time_objects.extend(order.into_iter().map(BoxedConstant::object));
+    // Rewrite each boxed function constant to ConstValue::Object(idx).
     for obj in compile_time_objects.iter_mut() {
         if let Object::Function(func) = obj {
             for cv in &mut func.bytecode.constants {
-                if let ConstValue::Float(f) = cv {
-                    let idx = float_indices[&f.to_bits()];
+                if let Some(&idx) = BoxedConstant::of(cv).and_then(|key| indices.get(&key)) {
                     *cv = ConstValue::Object(crate::indexable::ObjectIndex::from_raw(idx));
                 }
             }
         }
     }
-    float_indices
+    BoxedConstants(indices)
 }
 
 /// Format an f64 to string, following JS/TS conventions for special values
@@ -357,144 +944,6 @@ include!(concat!(env!("OUT_DIR"), "/errors_generated.rs"));
 // Panic class / instance enums — generated from `panics.baml` class definitions.
 // PanicClass (tag enum), PanicInstance (with Value fields), associated methods.
 include!(concat!(env!("OUT_DIR"), "/panics_generated.rs"));
-
-// ============================================================================
-// Test Cases
-// ============================================================================
-
-/// A constant value for test arguments.
-///
-/// Self-contained type with no dependency on HIR or external types.
-/// Converted from HIR's `TestArgValue` during emission, and converted
-/// to `BexExternalValue` in the engine for function calls.
-#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
-pub enum TestArgValue {
-    Null,
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    String(String),
-    Array {
-        element_type: RuntimeTy,
-        items: Vec<TestArgValue>,
-    },
-    Map {
-        key_type: RuntimeTy,
-        value_type: RuntimeTy,
-        entries: IndexMap<String, TestArgValue>,
-    },
-}
-
-/// A compiled test case, ready for execution.
-#[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
-pub struct TestCase {
-    /// Test name (e.g., "`TestAddOne`").
-    pub name: String,
-    /// Function names this test targets.
-    pub function_names: Vec<String>,
-    /// Test arguments, keyed by parameter name.
-    pub args: IndexMap<String, TestArgValue>,
-}
-
-/// Compile-time constant values.
-///
-/// Similar to `Value` but uses `ObjectIndex` for object references instead of `HeapPtr`.
-/// Used in bytecode constants which are converted to `Value` when loading into the engine.
-///
-/// Note: `ConstValue::Type` is intentionally excluded from the `to_value` conversion — the
-/// `LoadType` instruction reads the `TyTemplate` directly from the constant pool at execution
-/// time and substitutes type arguments from `frame.type_args` before allocating an
-/// `Object::Type` on the heap.
-#[derive(Clone, Debug, PartialEq, BorshSerialize, BorshDeserialize)]
-pub enum ConstValue {
-    OmittedArg,
-    Null,
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    /// Index into the object pool (converted to `HeapPtr` at load time).
-    Object(crate::ObjectIndex),
-    /// A type template for use by the `LoadType` instruction.
-    ///
-    /// Unlike the other variants, this constant is **not** pre-resolved at load
-    /// time — `LoadType` reads the template here and performs substitution at
-    /// runtime (using the current frame's `type_args`).
-    Type(baml_type::TyTemplate),
-    /// A parametric-class `IsType` check constant.
-    ///
-    /// Used by `Instruction::IsType` when the expected type is a generic class
-    /// instantiation (e.g. `Foo<int>` or `Foo<T>`).  Like `ConstValue::Type`,
-    /// this constant is **not** pre-resolved: the `IsType` VM dispatch reads it
-    /// directly from the raw constant pool and resolves the `class_obj` index to
-    /// a `HeapPtr` at execution time.
-    ClassWithTypeArgs {
-        /// Compile-time index of the class object in the object pool.
-        class_obj: crate::ObjectIndex,
-        /// Templates for the class-level type args, in De Bruijn order.
-        /// `TypeArgRef(n)` refers to `frame.type_args[n]`.
-        type_args_templates: Vec<baml_type::TyTemplate>,
-    },
-}
-
-impl ConstValue {
-    /// Convert to a runtime `Value` using a function to resolve object indices to heap pointers.
-    ///
-    /// # Panics
-    ///
-    /// Panics if called on `ConstValue::Type` — type-template constants are
-    /// handled at runtime by the `LoadType` instruction, not pre-resolved at
-    /// load time.
-    pub fn to_value<F>(&self, resolve: F) -> Value
-    where
-        F: Fn(crate::ObjectIndex) -> HeapPtr,
-    {
-        match self {
-            ConstValue::OmittedArg => Value::OMITTED_ARG,
-            ConstValue::Null => Value::NULL,
-            ConstValue::Int(v) => Value::int(*v),
-            ConstValue::Float(_) => panic!(
-                "ConstValue::Float must be heap-boxed at engine load time — \
-                 use the float-allocating conversion path, not to_value"
-            ),
-            ConstValue::Bool(v) => Value::bool(*v),
-            ConstValue::Object(idx) => Value::object(resolve(*idx)),
-            ConstValue::Type(_) => {
-                panic!(
-                    "ConstValue::Type must not be pre-resolved via to_value — \
-                     use the LoadType instruction instead"
-                )
-            }
-            ConstValue::ClassWithTypeArgs { .. } => {
-                panic!(
-                    "ConstValue::ClassWithTypeArgs must not be pre-resolved via to_value — \
-                     use the IsType instruction instead"
-                )
-            }
-        }
-    }
-}
-
-/// Media value.
-///
-/// Kept as a type alias for compatibility with downstream crates that still use it.
-/// Within `bex_vm`, media is now stored as `Object::Instance` with a `$rust_type` `_data` field.
-pub type MediaValue = std::sync::Arc<baml_builtins2::MediaValue>;
-
-/// Prompt AST tree node.
-pub type PromptAst = std::sync::Arc<baml_builtins2::PromptAst>;
-
-/// Opaque handle to a `Collector` object from `bex_events`.
-///
-/// Uses `Arc<dyn Any + Send + Sync>` to avoid a dependency from `bex_vm_types` on `bex_events`.
-/// Downcast to `bex_events::Collector` at the `bex_engine` layer.
-#[derive(Clone, Debug)]
-pub struct CollectorRef(pub std::sync::Arc<dyn std::any::Any + Send + Sync>);
-
-impl PartialEq for CollectorRef {
-    fn eq(&self, other: &Self) -> bool {
-        std::sync::Arc::ptr_eq(&self.0, &other.0)
-    }
-}
 
 /// A mutable cell wrapping a single captured value.
 ///
@@ -557,8 +1006,8 @@ impl<O: Into<ObjectType>> From<O> for Type {
 impl Type {
     /// Get the type of a value.
     ///
-    /// Heap-boxed floats are normalised back to the top-level `Type::Float`
-    /// so callers comparing `expected` against `got` see the same variant
+    /// Floats, inline or heap-boxed, report the top-level `Type::Float` so
+    /// callers comparing `expected` against `got` see the same variant
     /// regardless of which side originated as an inline label vs. a
     /// runtime heap deref.
     pub fn of(value: &Value, when_object: impl FnOnce(HeapPtr) -> ObjectType) -> Self {
@@ -566,8 +1015,10 @@ impl Type {
             ValueKind::OmittedArg => Type::OmittedArg,
             ValueKind::Int(_) => Type::Int,
             ValueKind::Bool(_) => Type::Bool,
+            ValueKind::Float(_) => Type::Float,
             ValueKind::Object(ptr) => match when_object(ptr) {
                 ObjectType::Float => Type::Float,
+                ObjectType::Int => Type::Int,
                 other => Type::Object(other),
             },
             // TODO: Actually?
@@ -578,7 +1029,101 @@ impl Type {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstValue, HeapPtr, Instance, Type, Value, format_float};
+    use super::{ConstValue, Program, Type, Value, format_float};
+
+    #[test]
+    fn compiled_head_names_require_a_matching_named_declaration() {
+        use baml_base::Name;
+        use baml_type::{TypeName, typetag::TypeTag};
+
+        use crate::{
+            Enum, Object, TypeHead,
+            types::{LocalName, Owner, ProgramPackage},
+        };
+
+        let mut program = Program::default();
+        program.packages.push(ProgramPackage {
+            name: Name::new("user"),
+            ..ProgramPackage::default()
+        });
+        let tag = TypeTag::of_static_index(0);
+        let head = TypeHead::unresolved(tag);
+        assert!(
+            program
+                .host_declaration_names()
+                .type_head_name(&head)
+                .is_err()
+        );
+
+        program
+            .objects
+            .push(Object::String("not a declaration".into()));
+        assert!(
+            program
+                .host_declaration_names()
+                .type_head_name(&head)
+                .is_err()
+        );
+
+        let path = LocalName::new(Vec::new(), Name::new("Status"));
+        program.objects[crate::ObjectIndex::from_raw(0)] = Object::Enum(Box::new(Enum {
+            path: path.clone(),
+            type_tag: TypeTag::of_static_index(1),
+            variants: vec![],
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::new(),
+            owner: Owner::anonymous(),
+            telemetry_definition: crate::DefinitionCell::default(),
+            shared_variants: Box::default(),
+        }));
+        assert!(
+            program
+                .host_declaration_names()
+                .type_head_name(&head)
+                .is_err()
+        );
+
+        // The pool knows the declaration; only a package the root reaches
+        // can say what it is called.
+        program.objects[crate::ObjectIndex::from_raw(0)].assign_declaration_tag(tag);
+        assert!(
+            program
+                .host_declaration_names()
+                .type_head_name(&head)
+                .is_err()
+        );
+        program.packages[0]
+            .enums
+            .insert(path, crate::ObjectIndex::from_raw(0));
+        assert_eq!(
+            program.host_declaration_names().type_head_name(&head),
+            Ok(TypeName::from_dotted_path("user.Status"))
+        );
+        assert!(!head.is_resolved());
+        assert!(head.to_name().is_err());
+
+        // A declaration no package table lists has no host-facing name.
+        program.packages[0].enums.clear();
+        let names = program.host_declaration_names();
+        assert!(names.type_head_name(&head).is_err());
+        assert!(
+            names
+                .type_head_name(&TypeHead::unresolved(TypeTag::fresh_dynamic()))
+                .is_err()
+        );
+    }
+
+    /// The empty program names a root it does not have; nothing may index
+    /// into it, and the check says so instead.
+    #[test]
+    fn an_empty_program_is_refused_for_its_root() {
+        let error = Program::default()
+            .validate()
+            .expect_err("no package for the root");
+        assert!(error.0.contains("the root is package 0 of 0"), "{error}");
+    }
 
     #[test]
     fn test_format_float() {
@@ -610,31 +1155,5 @@ mod tests {
             Type::OmittedArg
         );
         assert_eq!(value.to_string(), "<omitted>");
-    }
-
-    #[test]
-    fn instance_field_helpers_load_and_store_checked_slots() {
-        let instance = Instance::new(
-            HeapPtr::null(),
-            vec![],
-            vec![Value::int(10), Value::int(20)],
-        );
-
-        assert_eq!(instance.field_len(), 2);
-        assert_eq!(instance.try_load_field(0), Some(Value::int(10)));
-        assert_eq!(instance.try_load_field(2), None);
-        assert_eq!(instance.load_field(1), Value::int(20));
-
-        assert_eq!(instance.try_store_field(1, Value::int(99)), Ok(()));
-        assert_eq!(instance.try_load_field(1), Some(Value::int(99)));
-        assert_eq!(instance.try_store_field(2, Value::int(123)), Err(2));
-    }
-
-    #[test]
-    #[should_panic(expected = "index out of bounds")]
-    fn instance_load_field_panics_for_invalid_slot() {
-        let instance = Instance::new(HeapPtr::null(), vec![], vec![Value::int(10)]);
-
-        let _ = instance.load_field(1);
     }
 }

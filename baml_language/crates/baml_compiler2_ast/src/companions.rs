@@ -5,203 +5,310 @@
 //! `FunctionDef`. Companions are complete, self-contained AST items that flow
 //! through HIR → TIR → MIR → emit with zero special-casing.
 //!
-//! Adding a new companion = writing one `fn(&FunctionDef) -> Option<FunctionDef>`
-//! and appending it to `COMPANIONS`.
+//! Adding a new companion = writing one expander returning `Option<FunctionDef>`
+//! and adding it to `expand_companions`.
+//!
+//! Every LLM function lives in the single-path ai world and gets its
+//! companions: `@spec` (the bound, unrun `ai.FunctionSpec<Out>`), `@render_prompt`
+//! (the spec's prompt rendered with the return type's output-format text),
+//! `@build_request` (a network-free provider request preview), `@parse`
+//! (a network-free `baml.sap.parse<Out>` of an existing reply), and `@stream`
+//! (one-turn streaming over the spec, for functions that cannot hold tools).
 
 use baml_base::Name;
 
 use crate::{
     DeclarativeMeta,
-    ast::{FunctionBodyDef, FunctionDef, Param, TypeExpr, TypeExprKind},
-    lower_cst::{synthesize_llm_builtin_call, synthesize_llm_parse_call},
+    ast::{FunctionBodyDef, FunctionDef, Param, TypeExprKind},
+    lower_expr_body,
 };
-
-type CompanionExpander = fn(&FunctionDef) -> Option<FunctionDef>;
-
-// NOTE: the `$stream` and `$parse_stream` companions are synthesized at PPIR
-// level (`baml_compiler2_ppir::ppir_expansion_items`), not here — their
-// bodies need the stream-expanded return type, which only PPIR can compute.
-// `$parse` (below) is defined here but likewise *invoked* from PPIR, with the
-// stream-expanded type passed in.
-const COMPANIONS: &[CompanionExpander] = &[
-    llm_render_prompt,
-    llm_build_request,
-    llm_build_request_stream,
-];
 
 /// Run all companion expanders on the given function.
 /// Works identically for top-level functions and class methods.
-pub(crate) fn expand_companions(func: &FunctionDef) -> Vec<FunctionDef> {
-    COMPANIONS
+pub(crate) fn expand_companions(
+    func: &FunctionDef,
+    owner_class_name: Option<&Name>,
+    owner_generic_param_names: &[Name],
+) -> Vec<FunctionDef> {
+    [
+        llm_spec(func),
+        llm_render_prompt(func, owner_class_name, owner_generic_param_names),
+        llm_build_request(func, owner_class_name, owner_generic_param_names),
+        llm_parse(func),
+        llm_stream(func, owner_class_name, owner_generic_param_names),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The parent's LLM metadata when its spec desugar succeeded — the gate for
+/// every companion. `None` for non-LLM functions and for LLM functions whose
+/// prompt/client was unusable (a migration diagnostic already fired; extra
+/// companions would only cascade).
+fn spec_llm_meta(parent: &FunctionDef) -> Option<&crate::ast::LlmBodyDef> {
+    match &parent.declarative_meta {
+        Some(DeclarativeMeta::Llm(llm))
+            if llm.companion_bodies.iter().any(|(t, _)| t == "spec") =>
+        {
+            Some(llm)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `name` is one of the parameters the compiler injects into every
+/// LLM function: the `client` and `on_event` per-call overrides.
+pub fn is_injected_llm_param(name: &str) -> bool {
+    name == "client" || name == "on_event"
+}
+
+/// The function's own parameters — the compiler-injected `client` and
+/// `on_event` overrides belong to the runner, never to a companion's surface.
+fn own_params(parent: &FunctionDef) -> Vec<Param> {
+    parent
+        .params
         .iter()
-        .filter_map(|expand| expand(func))
+        .filter(|p| !is_injected_llm_param(&p.name))
+        .cloned()
         .collect()
 }
 
-fn llm_render_prompt(parent: &FunctionDef) -> Option<FunctionDef> {
-    // Only LLM functions get render_prompt / build_request companions.
-    if !matches!(&parent.declarative_meta, Some(DeclarativeMeta::Llm(_))) {
-        return None;
-    }
-    Some(make_llm_companion(
-        parent,
-        "render_prompt",
-        &["baml", "llm", "PromptAst"],
-    ))
-}
-
-fn llm_build_request(parent: &FunctionDef) -> Option<FunctionDef> {
-    // Only LLM functions get render_prompt / build_request companions.
-    if !matches!(&parent.declarative_meta, Some(DeclarativeMeta::Llm(_))) {
-        return None;
-    }
-    Some(make_llm_companion(
-        parent,
-        "build_request",
-        &["baml", "http", "Request"],
-    ))
-}
-
-fn llm_build_request_stream(parent: &FunctionDef) -> Option<FunctionDef> {
-    if !matches!(&parent.declarative_meta, Some(DeclarativeMeta::Llm(_))) {
-        return None;
-    }
-    Some(make_llm_companion(
-        parent,
-        "build_request_stream",
-        &["baml", "http", "Request"],
-    ))
-}
-
-/// Build the `$parse` companion for an LLM function.
-///
-/// Unlike the expanders in `COMPANIONS`, this is invoked from PPIR
-/// (`ppir_expansion_items`), not at CST-lowering time: the companion body
-/// passes `<STREAM_EXPANDED, ORIGINAL>` as explicit type args
-/// (`baml.llm.parse<...>(json)`), and the stream-expanded return type is
-/// only computable with PPIR context (package items, block attrs, alias
-/// bodies) — hence the extra `type_args` parameter.
-pub fn llm_parse(parent: &FunctionDef, type_args: Vec<TypeExpr>) -> Option<FunctionDef> {
-    // Only LLM functions get a parse companion.
-    if !matches!(&parent.declarative_meta, Some(DeclarativeMeta::Llm(_))) {
-        return None;
-    }
-
-    let name = Name::new(format!("{}$parse", parent.name));
-
-    // Parse takes a `json: string` parameter instead of the parent's prompt
-    // params, but keeps the LLM client's default override for API consistency.
-    let json_param = Param {
-        name: Name::new("json"),
-        type_expr: Some((TypeExprKind::String { attrs: vec![] }).at(parent.span)),
-        default: None,
-        span: parent.span,
-        name_span: parent.name_span,
-    };
-
-    // Return type is the same as the parent function.
-    let return_type = parent.return_type.clone();
-
-    let (body, source_map) = synthesize_llm_parse_call(type_args, parent.span);
-    let mut params = vec![json_param];
-    if let Some(client_param) = parent.params.iter().find(|p| p.name.as_str() == "client") {
-        params.push(client_param.clone());
-    }
-
-    Some(FunctionDef {
+fn companion_def(
+    parent: &FunctionDef,
+    name: Name,
+    params: Vec<Param>,
+    return_type: Option<crate::ast::TypeExpr>,
+    body: (crate::ast::ExprBody, crate::ast::AstSourceMap),
+) -> FunctionDef {
+    let trace_passthrough = name.as_str().ends_with("@spec") || name.as_str().ends_with("@stream");
+    FunctionDef {
         name,
         generic_params: parent.generic_params.clone(),
-        generic_param_bounds: parent.generic_param_bounds.clone(),
         params,
         defaults: parent.defaults.clone(),
         return_type,
         throws: None,
-        body: Some(FunctionBodyDef::Expr(body, source_map)),
+        body: Some(FunctionBodyDef::Expr(body.0, body.1)),
         declarative_meta: None,
-        origin: crate::ast::FunctionOrigin::Companion,
-        attributes: vec![],
+        metadata: crate::ast::FunctionMetadata {
+            trace_passthrough,
+            ..crate::ast::FunctionMetadata::user_facing(crate::ast::FunctionOrigin::Companion)
+        },
         docstring: parent.docstring.clone(),
+        header_title: None,
         is_tagged_template_tag: parent.is_tagged_template_tag,
-        span: parent.span,
-        name_span: parent.name_span,
-    })
-}
-
-fn make_llm_companion(
-    parent: &FunctionDef,
-    target: &str,
-    return_type_path: &[&str],
-) -> FunctionDef {
-    let name = Name::new(format!("{}${}", parent.name, target));
-    let return_type = (TypeExprKind::Path {
-        segments: return_type_path.iter().map(Name::new).collect(),
-        generic_args: vec![],
-        associated_type_bindings: vec![],
-        attrs: vec![],
-    })
-    .at(parent.span);
-    let param_names: Vec<Name> = parent
-        .params
-        .iter()
-        .filter(|p| p.name.as_str() != "client")
-        .map(|p| p.name.clone())
-        .collect();
-    // Extract client name from parent's LLM declarative meta.
-    let client_arg_name = match &parent.declarative_meta {
-        Some(DeclarativeMeta::Llm(_))
-            if parent.params.iter().any(|p| p.name.as_str() == "client") =>
-        {
-            Some("client")
-        }
-        Some(DeclarativeMeta::Llm(llm)) => llm.client.as_ref().map(smol_str::SmolStr::as_str),
-        _ => None,
-    };
-    // New-mode (backtick) parents stashed a closure-carrying companion body for
-    // this target during CST lowering (the backtick CST isn't reachable here);
-    // use it so the companion renders the prompt through its closure — matching
-    // execution. Legacy Jinja parents fall back to the plain 3-arg builtin call.
-    let (body, source_map) = llm_companion_body(parent, target).unwrap_or_else(|| {
-        synthesize_llm_builtin_call(
-            target,
-            parent.name.as_str(),
-            &param_names,
-            client_arg_name,
-            Vec::new(),
-            parent.span,
-        )
-    });
-    FunctionDef {
-        name,
-        generic_params: parent.generic_params.clone(),
-        generic_param_bounds: parent.generic_param_bounds.clone(),
-        params: parent.params.clone(),
-        defaults: parent.defaults.clone(),
-        return_type: Some(return_type),
-        throws: None,
-        body: Some(FunctionBodyDef::Expr(body, source_map)),
-        declarative_meta: None,
-        origin: crate::ast::FunctionOrigin::Companion,
-        attributes: vec![],
-        docstring: parent.docstring.clone(),
-        is_tagged_template_tag: parent.is_tagged_template_tag,
+        trust_me_bro: None,
+        directives: crate::ast::RustDirectives::NONE,
+        effects: None,
+        dispatches: None,
+        rust_crate: None,
+        rust_crate_span: None,
+        trace_hook: None,
         span: parent.span,
         name_span: parent.name_span,
     }
 }
 
-/// The pre-lowered, closure-carrying companion body for `target` that a new-mode
-/// (backtick) LLM parent stashed during CST lowering (see
-/// [`LlmBodyDef::companion_bodies`](crate::ast::LlmBodyDef::companion_bodies)),
-/// or `None` for a legacy Jinja parent (which renders via the 3-arg builtin).
-fn llm_companion_body(
-    parent: &FunctionDef,
-    target: &str,
-) -> Option<(crate::ast::ExprBody, crate::ast::AstSourceMap)> {
-    let Some(DeclarativeMeta::Llm(llm)) = &parent.declarative_meta else {
-        return None;
-    };
-    llm.companion_bodies
+/// Build the `<Fn>@spec` companion: the function's parameters in, an
+/// `ai.FunctionSpec<Out>` out. The body was pre-lowered in `lower_cst` (the
+/// CST backtick is unreachable here) and stashed under the `"spec"` key.
+fn llm_spec(parent: &FunctionDef) -> Option<FunctionDef> {
+    let llm = spec_llm_meta(parent)?;
+    let (body, source_map) = llm
+        .companion_bodies
         .iter()
-        .find(|(t, _)| t == target)
-        .map(|(_, body)| body.clone())
+        .find(|(t, _)| t == "spec")
+        .map(|(_, b)| b.clone())?;
+    let out = parent.return_type.clone()?;
+
+    let return_type = (TypeExprKind::Path {
+        path: baml_base::compiler_path!(ai.FunctionSpec),
+        generic_args: vec![out],
+        associated_type_bindings: vec![],
+    })
+    .at(parent.span);
+
+    Some(companion_def(
+        parent,
+        Name::new(format!("{}@spec", parent.name)),
+        own_params(parent),
+        Some(return_type),
+        (body, source_map),
+    ))
+}
+
+/// Build the `<Fn>@render_prompt` companion: the spec's prompt rendered with
+/// the return type's output-format text as a structural `ai.Prompt`.
+fn llm_render_prompt(
+    parent: &FunctionDef,
+    owner_class_name: Option<&Name>,
+    owner_generic_param_names: &[Name],
+) -> Option<FunctionDef> {
+    spec_llm_meta(parent)?;
+    parent.return_type.as_ref()?;
+    let params = own_params(parent);
+    let generic_param_names: Vec<Name> = parent
+        .generic_params
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    let body = lower_expr_body::synthesize_spec_render_prompt_body(
+        parent.name.as_str(),
+        &params,
+        &generic_param_names,
+        owner_class_name,
+        owner_generic_param_names,
+        parent.span,
+    );
+    let return_type = TypeExprKind::named(baml_base::compiler_path!(ai.Prompt)).at(parent.span);
+    Some(companion_def(
+        parent,
+        Name::new(format!("{}@render_prompt", parent.name)),
+        params,
+        Some(return_type),
+        body,
+    ))
+}
+
+/// Build the `<Fn>@build_request` companion. It accepts the same parameters as
+/// the parent plus its injected `client` override and delegates to the spec's
+/// pure `FunctionSpec.build_request` method. This keeps request construction
+/// provider-neutral while preserving the parent's default-client semantics.
+fn llm_build_request(
+    parent: &FunctionDef,
+    owner_class_name: Option<&Name>,
+    owner_generic_param_names: &[Name],
+) -> Option<FunctionDef> {
+    spec_llm_meta(parent)?;
+    // Keep the injected `client` (default-client semantics) but not
+    // `on_event`: a network-free request preview never runs the agent, so
+    // there are no events to listen to.
+    let params: Vec<Param> = parent
+        .params
+        .iter()
+        .filter(|p| p.name.as_str() != "on_event")
+        .cloned()
+        .collect();
+    let body = lower_expr_body::synthesize_spec_build_request_body(
+        parent.name.as_str(),
+        &own_params(parent),
+        &parent
+            .generic_params
+            .iter()
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>(),
+        owner_class_name,
+        owner_generic_param_names,
+        parent.span,
+    );
+    Some(companion_def(
+        parent,
+        Name::new(format!("{}@build_request", parent.name)),
+        params,
+        Some(TypeExprKind::named(baml_base::compiler_path!(baml.http.Request)).at(parent.span)),
+        body,
+    ))
+}
+
+/// Build the `<Fn>@parse` companion: a network-free parse of an existing
+/// reply string into the function's return type.
+fn llm_parse(parent: &FunctionDef) -> Option<FunctionDef> {
+    spec_llm_meta(parent)?;
+    let return_type = parent.return_type.clone()?;
+    let json_param = Param {
+        name: Name::new("json"),
+        type_expr: Some((TypeExprKind::String).at(parent.span)),
+        default: None,
+        span: parent.span,
+        name_span: parent.name_span,
+    };
+    let body = lower_expr_body::synthesize_spec_parse_body(Some(return_type.clone()), parent.span);
+    Some(companion_def(
+        parent,
+        Name::new(format!("{}@parse", parent.name)),
+        vec![json_param],
+        Some(return_type),
+        body,
+    ))
+}
+
+/// Build the `<Fn>@stream` companion: one-turn streaming over the function's
+/// own spec, returning `ai.stream.Stream<Out>`. It takes the parent's
+/// parameters with the injected `client` narrowed to
+/// `ai.stream.StreamingClient?`. A function that can hold tools gets none:
+/// streaming does not run the tool loop.
+fn llm_stream(
+    parent: &FunctionDef,
+    owner_class_name: Option<&Name>,
+    owner_generic_param_names: &[Name],
+) -> Option<FunctionDef> {
+    let llm = spec_llm_meta(parent)?;
+    if llm.has_tools {
+        return None;
+    }
+    let out = parent.return_type.clone()?;
+    let span = parent.span;
+    // Partial and final values share the return type: there is no separate
+    // stream-shaped type.
+    let type_args = vec![out];
+    let return_type = (TypeExprKind::Path {
+        path: baml_base::compiler_path!(ai.stream.Stream),
+        generic_args: type_args.clone(),
+        associated_type_bindings: vec![],
+    })
+    .at(span);
+
+    let params = parent
+        .params
+        .iter()
+        .cloned()
+        .map(|mut param| {
+            if param.name.as_str() == "client" {
+                let streaming_client =
+                    TypeExprKind::named(baml_base::compiler_path!(ai.stream.StreamingClient))
+                        .at(span);
+                param.type_expr = Some(
+                    (TypeExprKind::Optional {
+                        inner: Box::new(streaming_client),
+                    })
+                    .at(span),
+                );
+            }
+            param
+        })
+        .collect();
+
+    let body = lower_expr_body::synthesize_spec_stream_body(
+        parent.name.as_str(),
+        &own_params(parent),
+        &parent
+            .generic_params
+            .iter()
+            .map(|p| p.name.clone())
+            .collect::<Vec<_>>(),
+        owner_class_name,
+        owner_generic_param_names,
+        type_args,
+        span,
+    );
+    let mut stream = companion_def(
+        parent,
+        Name::new(format!("{}@stream", parent.name)),
+        params,
+        Some(return_type),
+        body,
+    );
+    // `@stream` is the LLM call when a caller streams, so it carries the
+    // parent's client for telemetry. It keeps none of the parent's companion
+    // bodies or prompt geometry: those belong to the declaration.
+    stream.declarative_meta = Some(DeclarativeMeta::Llm(crate::ast::LlmBodyDef {
+        client: llm.client.clone(),
+        companion_bodies: vec![],
+        prompt_spans: None,
+        prompt_segments: vec![],
+        has_tools: llm.has_tools,
+        span: llm.span,
+    }));
+    Some(stream)
 }

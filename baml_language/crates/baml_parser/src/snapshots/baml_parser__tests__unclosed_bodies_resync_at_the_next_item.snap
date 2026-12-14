@@ -1,0 +1,59 @@
+---
+source: crates/baml_parser/src/tests.rs
+expression: "tree(\"function f() -> int {\\n\\nclass Foo { a int }\\nconst X = 1;\\n\\nretry_policy R {\\n\\nenum E { A }\\n\")"
+---
+SourceFile@0..87
+  items: FunctionDef@0..21
+    kw: Function "function" @0..8
+    name: Name@9..10
+      token: Word "f" @9..10
+    params: ParamList@10..12
+      l: LParen "(" @10..11
+      r: RParen ")" @11..12
+    ret: ReturnType@13..19
+      arrow: Arrow "->" @13..15
+      ty: PathType@16..19
+        head: Name@16..19
+          token: Word "int" @16..19
+    body: Block@20..21
+      l: LBrace "{" @20..21
+      r: <missing @23>
+  items: ClassDef@23..42
+    kw: Class "class" @23..28
+    name: Name@29..32
+      token: Word "Foo" @29..32
+    l: LBrace "{" @33..34
+    members: Field@35..40
+      name: Name@35..36
+        token: Word "a" @35..36
+      ty: PathType@37..40
+        head: Name@37..40
+          token: Word "int" @37..40
+    r: RBrace "}" @41..42
+  items: LetItem@43..55
+    stmt: LetStmt@43..55
+      introducer: Const "const" @43..48
+      pattern: BindingPattern@49..50
+        name: Name@49..50
+          token: Word "X" @49..50
+      eq: Equals "=" @51..52
+      init: LiteralExpr@53..54
+        token: Integer "1" @53..54
+      semi: Semicolon ";" @54..55
+  items: RemovedItem@57..73
+    kw: RetryPolicy "retry_policy" @57..69
+    name: Name@70..71
+      token: Word "R" @70..71
+    body: LBrace "{" @72..73
+  items: EnumDef@75..87
+    kw: Enum "enum" @75..79
+    name: Name@80..81
+      token: Word "E" @80..81
+    l: LBrace "{" @82..83
+    members: EnumVariant@84..85
+      name: Name@84..85
+        token: Word "A" @84..85
+    r: RBrace "}" @86..87
+---
+UnexpectedToken { expected: "'}'", found: "class", range: 23..28 }
+UnexpectedToken { expected: "'}'", found: "enum", range: 75..79 }

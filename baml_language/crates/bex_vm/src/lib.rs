@@ -10,24 +10,46 @@
 //!
 //! The instructions that the VM runs are defined in [`bex_vm_types::bytecode::Instruction`] enum.
 
-pub(crate) mod array_index;
-pub mod debug;
-pub mod errors;
-pub mod indexable;
-pub mod kperf;
-pub mod package_baml;
-pub mod package_boundary;
-pub mod package_load;
-mod type_context;
-pub mod types;
-pub mod vm;
-pub mod watch;
+#![warn(clippy::disallowed_methods)]
 
+pub(crate) mod array_index;
+mod call_specialize;
+pub mod compile_artifact;
+pub mod debug;
+pub mod definitions;
+pub mod errors;
+pub mod hotswap;
+mod impl_cache;
+pub mod indexable;
+mod json_defs;
+pub mod kperf;
+pub mod lang_items;
+pub mod llm_shape;
+mod model_usage;
+#[cfg(feature = "kperf")]
+pub mod op_mix;
+#[cfg(debug_assertions)]
+pub mod opcode_coverage;
+pub mod package_ai;
+pub mod package_baml;
+pub mod package_load;
+pub mod package_reflect;
+pub mod package_trace;
+pub mod reachable;
+pub mod telemetry;
+mod type_context;
+mod type_match;
+pub mod types;
+mod vec_ext;
+pub mod vm;
+
+pub use compile_artifact::{PinnedArtifact, RuntimeCompileArtifact, RuntimeCompileArtifactSlot};
 pub use errors::{StackFrame, VmPanic, format_traceback};
 pub use indexable::EvalStack;
 pub use package_baml::NativeFunction;
+pub use type_match::{Primitive, value_is_member, value_primitive};
+#[doc(hidden)]
 pub use vm::{
-    BexVm, BytecodeFrame, BytecodeProgram, Frame, VmCallCaptureEvent, VmCallCaptureKind,
-    VmCallInputCapture, VmCallInputCaptureHook, VmCaptureMask, VmEventSourceLocation, VmExecState,
-    convert_program,
+    BexVm, BoundCheck, BoundParts, BytecodeFrame, BytecodeProgram, Frame, FrameTypeArgs,
+    VmEventSourceLocation, VmExecState, convert_program, prepare_compact_code,
 };

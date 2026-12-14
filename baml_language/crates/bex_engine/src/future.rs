@@ -44,15 +44,29 @@ use ::bex_heap::{
     HeapPermit, HeapPermitManager, InactiveHeapPermit, PermitProof, Tlab, TlabHolder,
 };
 use ::bex_vm_types::{
-    FutureRead, HeapPtr, Object, ObjectType, RootHaver, Value,
-    types::{FutureId, FutureType},
+    FutureRead, HeapPtr, Object, ObjectType, RootHaver, RootVisitor, Value,
+    errors::StackFrame,
+    types::{FutureId, FutureInternalError, FutureType},
 };
 use ::core::sync::atomic::AtomicUsize;
 use ::std::{collections::HashMap, sync::Arc};
 use ::sys_types::CancellationToken;
-use ::tokio::sync::{Mutex, MutexGuard};
+use ::tokio::sync::{Mutex, MutexGuard, SetOnce};
 
 use crate::EngineError;
+
+/// One outstanding future's `ready` wake handle, snapshotted for shutdown.
+pub(crate) type PendingJoinHandle = Arc<SetOnce<Result<(), FutureInternalError>>>;
+
+/// A still-pending background future observed at the shutdown deadline: work
+/// some test or call spawned and never awaited or cleaned up. `origin` is the
+/// spawn's declared name, or the function containing the spawn expression.
+#[derive(Debug, Clone)]
+pub struct LeakedFuture {
+    pub origin: Arc<str>,
+    /// Where its task was when the deadline passed, if it had started.
+    pub task: Option<crate::StuckTask>,
+}
 
 /// Manages all futures for the Bex engine.
 ///
@@ -95,7 +109,7 @@ impl FutureManager {
         }
     }
 
-    /// Number of `Pending` futures currently tracked.
+    /// Number of tracked registry entries, including retained engine errors.
     ///
     /// Takes a one-shot heap permit internally so external diagnostic callers
     /// (notably tests) don't need to construct a `PermitProof` themselves.
@@ -104,6 +118,43 @@ impl FutureManager {
         let active = inactive.acquire().await;
         let guard = self.acquire(active.proof()).await;
         guard.active_future_count()
+    }
+
+    pub async fn pending_join_handles(&self, mgr: &HeapPermitManager) -> Vec<PendingJoinHandle> {
+        let inactive = mgr.new_permit(()).await;
+        let active = inactive.acquire().await;
+        let mut guard = self.acquire(active.proof()).await;
+        guard.pending_join_handles()
+    }
+
+    /// Fire every still-`Pending` future's cancellation token and return one
+    /// [`LeakedFuture`] per fired token. First phase of the shutdown
+    /// deadline: cooperative — producers observing their token unwind and
+    /// settle on their own.
+    /// Each [`LeakedFuture`] carries its task from `report`, when the report
+    /// found it.
+    pub async fn cancel_pending_futures(
+        &self,
+        mgr: &HeapPermitManager,
+        report: &crate::TaskReport,
+    ) -> Vec<LeakedFuture> {
+        let inactive = mgr.new_permit(()).await;
+        let active = inactive.acquire().await;
+        let mut guard = self.acquire(active.proof()).await;
+        guard.cancel_pending_futures(report)
+    }
+
+    /// Force-settle every still-`Pending` future to `Cancelled` (the same CAS
+    /// transition `f.cancel()` uses, safe against racing producers). Second
+    /// phase of the shutdown deadline, for producers that ignored their
+    /// token: settling fires the ready waiters so the join-handle wait
+    /// drains, letting shutdown complete; the abandoned tasks die with the
+    /// process. Returns how many futures were force-settled.
+    pub async fn force_settle_pending(&self, mgr: &HeapPermitManager) -> usize {
+        let inactive = mgr.new_permit(()).await;
+        let active = inactive.acquire().await;
+        let mut guard = self.acquire(active.proof()).await;
+        guard.force_settle_pending()
     }
 }
 
@@ -115,13 +166,24 @@ pub struct FutureManagerGuard<'a> {
 }
 
 impl FutureManagerGuard<'_> {
-    /// Number of `Pending` futures currently tracked by the manager.
+    /// Number of tracked registry entries, including retained engine errors.
     pub fn active_future_count(&self) -> usize {
         self.holder().active_future_count()
     }
 
     /// Registers a future with the future manager and returns a unique ID.
-    pub fn new_future(&mut self, cancel: CancellationToken) -> (FutureId, HeapPtr) {
+    ///
+    /// `returns` / `throws` are the `Future<T, E>` type arguments the spawn
+    /// site was typed at, already resolved against the spawning frame. They are
+    /// stored on the heap `Future` so reflection and `is`/`match` can see the
+    /// future's generic parameters rather than only "some future".
+    pub fn new_future(
+        &mut self,
+        returns: bex_vm_types::RealizedTy,
+        throws: bex_vm_types::RealizedTy,
+        cancel: CancellationToken,
+        origin: std::sync::Arc<str>,
+    ) -> (FutureId, HeapPtr) {
         // The contract on `FutureId::from_usize` is "no two live ids share a
         // usize". We satisfy this by drawing the value from the manager's
         // monotonic `AtomicUsize`; uniqueness is preserved as long as the
@@ -132,103 +194,69 @@ impl FutureManagerGuard<'_> {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id = FutureId::from_usize(id);
 
+        let work_guard = inner.bex_work.register_work();
         let ptr = inner
             .tlab
-            .alloc_future(::bex_vm_types::Future::pending(id, cancel));
+            .alloc_future(::bex_vm_types::Future::pending(id, returns, throws, cancel));
 
-        inner.active_futures.insert(id, FutureState { future: ptr });
+        inner
+            .active_futures
+            .insert(id, FutureWork::new(work_guard, ptr, origin));
         (id, ptr)
     }
 
-    /// Look up the heap pointer for `id`, or `None` if the future is
-    /// no longer in `active_futures`. Used by the engine's
-    /// fire-and-forget propagation path to capture the soon-to-settle
-    /// future's pointer before the terminal helper removes the entry.
-    pub fn future_heap_ptr(&self, id: FutureId) -> Option<HeapPtr> {
-        self.holder().active_futures.get(&id).map(|s| s.future)
-    }
-
     pub fn fulfill_future(&mut self, id: FutureId, value: Value) -> Result<(), EngineError> {
-        // Snapshot the heap Arc before borrowing self mutably for take_pending;
-        // settle_ready needs it to fire the generational write barrier.
-        let heap = ::std::sync::Arc::clone(self.tlab().heap());
-        if let Some((fut, self_ptr)) = self.take_pending(id, false)? {
-            // SAFETY: caller holds the heap permit (witnessed by `self.proof`).
-            // `settle_ready` CAS-transitions Pending → Ready; the producer is
-            // the unique writer reaching this path (cancel uses its own CAS).
-            // The write barrier marks `self_ptr`'s card so the next minor GC
-            // finds any young-gen ptr embedded in `value`.
-            let _ = unsafe { fut.settle_ready(heap.as_ref(), self_ptr, value) };
+        if let Some(work) = self.take_pending(id)? {
+            // SAFETY: this guard holds the heap permit (`self.proof`), so the
+            // future is alive and does not move. `settle_ready` CAS-transitions
+            // Pending → Ready; `take_pending` removed the entry under the
+            // `FutureManager` mutex, so this is the one value writer (cancel
+            // uses its own CAS).
+            let fut = unsafe { work.future_ref() }?;
+            // SAFETY: as above.
+            let _ = unsafe { fut.settle_ready(value) };
         }
         Ok(())
     }
 
     /// Transition a future to `Future::Error(value)` with the given BAML
     /// error/panic value.
-    pub fn err_future(&mut self, id: FutureId, err: Value) -> Result<(), EngineError> {
-        let heap = ::std::sync::Arc::clone(self.tlab().heap());
-        // `true`: this is the single path allowed to claim an ErrorPending
-        // future (consuming its parked fire-and-forget error).
-        if let Some((fut, self_ptr)) = self.take_pending(id, true)? {
+    pub fn err_future(
+        &mut self,
+        id: FutureId,
+        err: Value,
+        trace: Vec<StackFrame>,
+    ) -> Result<(), EngineError> {
+        if let Some(work) = self.take_pending(id)? {
             // SAFETY: see `fulfill_future`.
-            let _ = unsafe { fut.settle_error(heap.as_ref(), self_ptr, err) };
+            let fut = unsafe { work.future_ref() }?;
+            // SAFETY: see `fulfill_future`.
+            let _ = unsafe { fut.settle_error(err, trace) };
         }
         Ok(())
-    }
-
-    /// BEP-034 fire-and-forget: park `err` as `id`'s *deferred* error instead
-    /// of settling the heap `Future`.
-    ///
-    /// The future stays `Pending` but its wake signal fires, so parked
-    /// awaiters resume, re-yield their `Await`/`AwaitAny`, and route through
-    /// [`Self::future_ready`] — the single observation point that settles the
-    /// future from the stash and consumes the entry. An error consumed there
-    /// was (potentially) handled by the awaiter's `catch` and must not
-    /// re-surface at the spawner; the spawner's drain only surfaces errors
-    /// still in the stash. See `FutureManagerInner::deferred_errors`.
-    ///
-    /// A future already settled out-of-band (e.g. a concurrent `f.cancel()`)
-    /// wins the race: the error is dropped, mirroring `err_future`'s no-op.
-    pub fn defer_error(&mut self, id: FutureId, err: Value) -> Result<(), EngineError> {
-        let still_pending = {
-            let Some(entry) = self.holder().active_futures.get(&id) else {
-                // Settled and cleaned up out-of-band — nothing to defer.
-                return Ok(());
-            };
-            // SAFETY: caller holds the heap permit via `self.proof`.
-            let fut = unsafe { entry.future_ref() }?;
-            // `Pending → ErrorPending`: the heap future now READS as failed
-            // (`is_error()`, `state()`) while the error value stays parked
-            // here until first observed — `await` routes ErrorPending through
-            // the engine exactly like Pending, and `future_ready` consumes
-            // the stash. Also fires the wake signal so parked awaiters
-            // re-yield and observe.
-            fut.mark_error_pending()
-        };
-        if still_pending {
-            self.holder_mut().deferred_errors.insert(id, err);
-        }
-        Ok(())
-    }
-
-    /// Take `id`'s deferred error, if any, settling the heap `Future` to
-    /// `Error` so subsequent reads observe the terminal state. Returns the
-    /// error value when `id` had an unobserved deferred error.
-    pub fn take_deferred_error(&mut self, id: FutureId) -> Result<Option<Value>, EngineError> {
-        let Some(err) = self.holder_mut().deferred_errors.remove(&id) else {
-            return Ok(None);
-        };
-        self.err_future(id, err)?;
-        Ok(Some(err))
     }
 
     pub fn cancel_future(&mut self, id: FutureId) -> Result<(), EngineError> {
-        if let Some((fut, _self_ptr)) = self.take_pending(id, false)? {
+        if let Some(work) = self.take_pending(id)? {
             // `settle_cancelled` fires the cancel token and the wake signal
             // internally. CAS-based, so this races safely with the producer's
-            // settle_ready/settle_error. No value payload → no write barrier.
-            let _ = fut.settle_cancelled();
+            // settle_ready/settle_error.
+            // SAFETY: see `fulfill_future`.
+            let _ = unsafe { work.future_ref() }?.settle_cancelled();
         }
+        Ok(())
+    }
+
+    /// Record that the producer of pending `id` had been cancelled when it
+    /// failed; see [`bex_vm_types::Future::was_cancelled`]. Call before
+    /// settling its error.
+    pub fn mark_cancelled(&mut self, id: FutureId) -> Result<(), EngineError> {
+        let Some(entry) = self.holder().active_futures.get(&id) else {
+            return Ok(());
+        };
+        // SAFETY: caller holds the heap permit via `self.proof`.
+        let future = unsafe { entry.future_ref() }?;
+        future.mark_cancelled();
         Ok(())
     }
 
@@ -239,21 +267,23 @@ impl FutureManagerGuard<'_> {
     /// `Future` (and its `SetOnce`-with-error) so a later `Await` resumes
     /// against the same heap object and the engine can surface the original
     /// `EngineError` to the host. Internal errors are by-construction bugs;
-    /// the leak buys us never losing the error.
+    /// the leak buys us never losing the error. Once settled, the retained
+    /// entry releases its work guard so it cannot keep the engine busy.
     pub fn internal_error_future(
         &mut self,
         id: FutureId,
         err: EngineError,
     ) -> Result<(), EngineError> {
         let entry = self
-            .holder()
+            .holder_mut()
             .active_futures
-            .get(&id)
+            .get_mut(&id)
             .ok_or(EngineError::FutureNotFound { future_id: id })?;
         // SAFETY: caller holds the heap permit via `self.proof`.
         let fut = unsafe { entry.future_ref() }?;
         let observed = FutureType::of(fut);
         if !matches!(fut.read(), FutureRead::Pending(_)) {
+            entry.finish_work();
             debug_assert!(
                 false,
                 "internal_error_future called on non-Pending future {id:?} \
@@ -272,7 +302,7 @@ impl FutureManagerGuard<'_> {
         //
         // The CAS can lose if a concurrent `f.cancel()` (or, in the future,
         // any other non-FutureManager writer) transitioned `Pending` →
-        // `Cancelled` between the pre-check on line 209 and this call. In
+        // `Cancelled` between the pre-check and this call. In
         // that case the user-initiated cancellation already represents an
         // intentional terminal state and the awaiter will see `Cancelled`
         // — the engine error is dropped on the floor. We log it instead of
@@ -288,10 +318,56 @@ impl FutureManagerGuard<'_> {
                  transition (likely f.cancel()); engine error discarded"
             );
         }
+        entry.finish_work();
         Ok(())
     }
 
-    /// Remove and return the heap `Future` for `id` if it's still
+    /// Settle `id` to `InternalError` from the spawn task's terminal
+    /// engine-error path, where the child thread (and its heap permit) are
+    /// already gone.
+    ///
+    /// Tolerant counterpart to [`Self::internal_error_future`]: that helper
+    /// runs on the still-live child thread, where a non-`Pending` future is an
+    /// invariant violation worth asserting. Here the thread died on an
+    /// arbitrary engine-error escape path, so the future may legitimately
+    /// already be settled (the error can strike after a successful settle) —
+    /// an already-settled or unknown future is left as-is and the error only
+    /// logged. Like `internal_error_future`, the `active_futures` entry is
+    /// retained so a later `Await` resumes against the same heap object and
+    /// surfaces the original [`EngineError`] instead of parking forever.
+    pub fn settle_spawn_engine_error(&mut self, id: FutureId, err: EngineError) {
+        let Some(entry) = self.holder_mut().active_futures.get_mut(&id) else {
+            tracing::error!(
+                ?id,
+                ?err,
+                "spawn thread terminated with an engine error but its future \
+                 is not active; error dropped"
+            );
+            return;
+        };
+        // SAFETY: caller holds the heap permit via `self.proof`.
+        let fut = match unsafe { entry.future_ref() } {
+            Ok(fut) => fut,
+            Err(handle_err) => {
+                tracing::error!(
+                    ?id,
+                    ?err,
+                    ?handle_err,
+                    "spawn thread terminated with an engine error but its \
+                     future handle is unreadable; error dropped"
+                );
+                return;
+            }
+        };
+        // A lost CAS means the future already reached a terminal state (a
+        // settle that preceded the error, or a concurrent `f.cancel()`);
+        // that state is the one the awaiter observes, and it is already a
+        // wake-up — no parked parent is left behind either way.
+        let _ = fut.settle_internal_error(Box::new(err));
+        entry.finish_work();
+    }
+
+    /// Remove and return the entry of the `Future` for `id` if it's still
     /// `Pending`. Returns `Ok(None)` if the future has already been
     /// settled out-of-band (e.g. via BAML's `f.cancel()` which transitions
     /// the heap state directly without going through `FutureManager`),
@@ -300,57 +376,31 @@ impl FutureManagerGuard<'_> {
     /// The cleanup-on-already-settled path also drops the leftover entry
     /// from `active_futures` so the GC anchor doesn't leak.
     ///
-    /// Returns the heap `HeapPtr` alongside the `Future` ref so callers
-    /// can pass it to `settle_ready` / `settle_error` for the
-    /// generational write barrier.
-    fn take_pending(
-        &mut self,
-        id: FutureId,
-        claim_error_pending: bool,
-    ) -> Result<Option<(&'static bex_vm_types::Future, HeapPtr)>, EngineError> {
+    /// Once removed, the future is rooted only by whoever else holds it (an
+    /// awaiter's stack, a host handle), so the caller settles it at once,
+    /// under this guard.
+    fn take_pending(&mut self, id: FutureId) -> Result<Option<FutureWork>, EngineError> {
         // Phase 1: peek. Already-removed entries → Ok(None).
         let already_settled = {
             let Some(entry_ref) = self.holder().active_futures.get(&id) else {
                 return Ok(None);
             };
-            // SAFETY: caller holds the heap permit via `self.proof`.
+            // SAFETY: this guard holds the heap permit (`self.proof`).
             let fut = unsafe { entry_ref.future_ref() }?;
-            // ErrorPending is claimable ONLY by the error-consumption path
-            // (`err_future` → `settle_error`, which accepts the
-            // `ErrorPending → Error` transition). For fulfill/cancel it is a
-            // SETTLED-failed future: treating it as claimable would drop the
-            // bookkeeping while the heap future never advances (awaiter
-            // livelock) or orphan the parked error.
-            match fut.read() {
-                FutureRead::Pending(_) => false,
-                FutureRead::ErrorPending(_) => !claim_error_pending,
-                _ => true,
-            }
+            !matches!(fut.read(), FutureRead::Pending(_))
         };
         if already_settled {
             // Heap state moved on without us — drop the bookkeeping entry
             // and return None so the caller treats this as a no-op.
-            let _ = self.holder_mut().active_futures.remove(&id);
+            let _ = self.holder_mut().remove_future(id);
             return Ok(None);
         }
-        // Phase 2: still Pending. Remove and return the heap Future ref.
-        // Once removed, GC rooting is whoever holds the HeapPtr
-        // (typically `BexThread.settles_future` or the awaiter's stack).
+        // Phase 2: still Pending. Remove the entry and hand it back.
         let entry = self
             .holder_mut()
-            .active_futures
-            .remove(&id)
+            .remove_future(id)
             .expect("entry was present in phase 1 and we hold the `FutureManager` Mutex");
-        let self_ptr = entry.future;
-        // SAFETY: heap permit witnessed by `self.proof`. The returned ref
-        // outlives `entry` because the heap object is rooted elsewhere
-        // (BexThread.settles_future / awaiter stack) — the caller uses it
-        // only for an immediate `settle_*` call and never escapes the borrow.
-        // The `'static` lifetime is a documented lie that the borrow checker
-        // can't see through here; callers must not store the reference.
-        let fut: &bex_vm_types::Future = unsafe { entry.future_ref() }?;
-        let fut_static: &'static bex_vm_types::Future = unsafe { std::mem::transmute(fut) };
-        Ok(Some((fut_static, self_ptr)))
+        Ok(Some(entry))
     }
     /// Returns a Rust future that resolves when the BAML future is ready.
     /// Once it is resolved, the future on the heap will be in a terminal
@@ -372,19 +422,12 @@ impl FutureManagerGuard<'_> {
         &mut self,
         id: FutureId,
     ) -> Result<impl Future<Output = Result<(), EngineError>> + use<>, EngineError> {
-        // BEP-034 fire-and-forget: observing a deferred-errored future settles
-        // it. This is the single observation point for both `Await` and
-        // `AwaitAny`; consuming the stash entry here marks the error as
-        // awaited (and possibly `catch`-handled), so the spawner's drain no
-        // longer surfaces it. After the settle the `active_futures` entry is
-        // gone and the lookup below takes the already-resolved path.
-        let _ = self.take_deferred_error(id)?;
         let inner = self.holder();
         let waiter = match inner.active_futures.get(&id) {
             Some(entry) => {
                 // SAFETY: caller holds the heap permit via `self.proof`.
                 let fut = unsafe { entry.future_ref() }?;
-                Some(Arc::clone(&fut.ready))
+                Some(fut.ready_waiter())
             }
             None => {
                 // Relaxed is fine: ordering with respect to the
@@ -419,6 +462,68 @@ impl FutureManagerGuard<'_> {
             }
         })
     }
+
+    /// Snapshot every pending future for the explicit engine shutdown wait.
+    pub(crate) fn cancel_pending_futures(
+        &mut self,
+        report: &crate::TaskReport,
+    ) -> Vec<LeakedFuture> {
+        self.holder()
+            .active_futures
+            .iter()
+            .filter_map(|(id, state)| {
+                // SAFETY: caller holds the heap permit via `self.proof`.
+                let fut = unsafe { state.future_ref() }.ok()?;
+                if !matches!(fut.read(), FutureRead::Pending(_)) {
+                    return None;
+                }
+                fut.cancel.cancel();
+                Some(LeakedFuture {
+                    origin: std::sync::Arc::clone(&state.origin),
+                    task: report.task_settling(*id).cloned(),
+                })
+            })
+            .collect()
+    }
+
+    pub(crate) fn force_settle_pending(&mut self) -> usize {
+        self.holder()
+            .active_futures
+            .values()
+            .filter(|state| {
+                // SAFETY: caller holds the heap permit via `self.proof`.
+                let Ok(fut) = (unsafe { state.future_ref() }) else {
+                    return false;
+                };
+                matches!(fut.read(), FutureRead::Pending(_)) && fut.settle_cancelled()
+            })
+            .count()
+    }
+
+    pub(crate) fn pending_join_handles(&mut self) -> Vec<PendingJoinHandle> {
+        let settled: Vec<_> = self
+            .holder()
+            .active_futures
+            .iter()
+            .filter_map(|(id, state)| {
+                // SAFETY: caller holds the heap permit via `self.proof`.
+                let future = unsafe { state.future_ref() }.ok()?;
+                (!matches!(future.read(), FutureRead::Pending(_))).then_some(*id)
+            })
+            .collect();
+        for id in settled {
+            self.holder_mut().remove_future(id);
+        }
+        self.holder()
+            .active_futures
+            .values()
+            .filter_map(|state| {
+                // SAFETY: caller holds the heap permit via `self.proof`.
+                let fut = unsafe { state.future_ref() }.ok()?;
+                matches!(fut.read(), FutureRead::Pending(_)).then(|| fut.ready_waiter())
+            })
+            .collect()
+    }
 }
 impl TlabHolder for FutureManagerGuard<'_> {
     fn tlab(&self) -> &Tlab {
@@ -450,71 +555,71 @@ impl HeapPermit<FutureManagerInner> for FutureManagerGuard<'_> {
 pub struct FutureManagerInner {
     tlab: Tlab,
     next_future_id: AtomicUsize,
-    active_futures: HashMap<FutureId, FutureState>,
-    /// BEP-034 deferred fire-and-forget errors (see [`FutureManagerGuard::defer_error`]).
-    ///
-    /// A spawned child's unhandled throw is parked here (keyed by its
-    /// `FutureId`) instead of settling the heap `Future` to `Error`
-    /// immediately. The future stays `Pending` (its wake signal fired), so
-    /// *every* observation — `await` or `__await_any`, from any task — routes
-    /// back through the engine via [`FutureManagerGuard::future_ready`], which
-    /// settles the future from this stash and removes the entry. The
-    /// spawner's fire-and-forget drain only surfaces errors still present
-    /// here, i.e. genuinely unobserved ones; an error consumed by an awaiter
-    /// (and possibly `catch`-handled) never re-surfaces at the spawner.
-    ///
-    /// GC: the parked error `Value`s are rooted/forwarded via this struct's
-    /// `RootHaver` impl. The corresponding heap `Future` stays rooted through
-    /// its still-live `active_futures` entry.
-    deferred_errors: HashMap<FutureId, Value>,
+    active_futures: HashMap<FutureId, FutureWork>,
+    // Mandatory bookkeeping on both targets. Only the native build contains
+    // the background worker; WASM consumes the state at call entry.
+    bex_work: Arc<crate::bex_work::BexWork>,
 }
 impl FutureManagerInner {
-    pub fn new(tlab: Tlab) -> Self {
+    pub(crate) fn new(tlab: Tlab, bex_work: Arc<crate::bex_work::BexWork>) -> Self {
         Self {
             tlab,
             next_future_id: AtomicUsize::new(0),
             active_futures: HashMap::new(),
-            deferred_errors: HashMap::new(),
+            bex_work,
         }
     }
 
-    /// Number of `Pending` futures currently tracked by the manager. This is
-    /// the same as the number of futures whose heap object is in
-    /// `Future::Pending(_)`. Intended for tests and telemetry.
+    fn remove_future(&mut self, id: FutureId) -> Option<FutureWork> {
+        let entry = self.active_futures.remove(&id)?;
+        // Pending entries notify through their work guard on drop. Retained
+        // settled entries already released it, so root removal needs its own
+        // notification even if the producer ended and GC ran long ago.
+        if entry.work_guard.is_none() {
+            self.tlab.heap().notify_root_released();
+        }
+        Some(entry)
+    }
+
+    /// Number of tracked registry entries, including retained engine errors.
+    /// Intended for tests and telemetry; this is not a count of only pending futures.
     pub fn active_future_count(&self) -> usize {
         self.active_futures.len()
     }
 }
+impl FutureManagerInner {
+    /// Where each pending future's task was spawned, for the stuck-task
+    /// report.
+    pub(crate) fn origins(&self) -> impl Iterator<Item = (FutureId, Arc<str>)> + '_ {
+        self.active_futures
+            .iter()
+            .map(|(id, work)| (*id, Arc::clone(&work.origin)))
+    }
+}
+
 impl RootHaver for FutureManagerInner {
-    fn collect_roots(&self, roots: &mut Vec<HeapPtr>) {
-        // blocking is fine since we should only ever call this while holding exclusive heap access
-        for future in self.active_futures.values() {
-            future.collect_roots(roots);
-        }
-        // Deferred fire-and-forget error payloads stay alive until an awaiter
-        // (or the spawner's drain) consumes them.
-        for value in self.deferred_errors.values() {
-            if let Some(ptr) = value.as_object_ptr() {
-                roots.push(ptr);
-            }
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self {
+            tlab: _,
+            next_future_id: _,
+            active_futures,
+            bex_work: _,
+        } = self;
+        for work in active_futures.values_mut() {
+            work.visit_roots(visitor);
         }
     }
-    fn forward_roots(&mut self, roots: &HashMap<HeapPtr, HeapPtr>) {
+
+    fn relocated(&mut self) {
         // Drop the cached TLAB cursor — GC has swapped semispaces and our
         // `alloc_ptr`/`alloc_limit` now point into a region the heap will
         // hand out as a fresh chunk. The next `alloc_future` must refill
-        // from the post-GC cursor. Mirrors `BexVm::forward_roots`.
+        // from the post-GC cursor. Mirrors `BexVm::relocated`.
         self.tlab.invalidate();
-        for future in self.active_futures.values_mut() {
-            future.forward_roots(roots);
-        }
-        for value in self.deferred_errors.values_mut() {
-            if let Some(ptr) = value.as_object_ptr()
-                && let Some(new_ptr) = roots.get(&ptr)
-            {
-                *value = Value::object(*new_ptr);
-            }
-        }
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 impl TlabHolder for FutureManagerInner {
@@ -526,14 +631,40 @@ impl TlabHolder for FutureManagerInner {
     }
 }
 
-struct FutureState {
+/// Roots a registered future; counts its work until settlement or removal.
+struct FutureWork {
+    // Every new entry starts with a guard. A retained settled entry releases
+    // it without losing its GC root or the original error for later awaiters.
+    work_guard: Option<crate::bex_work::BexWorkGuard>,
     /// Heap pointer to the `Object::Future`. Rooted via `RootHaver` so
     /// the heap object survives even when no awaiter / producer stack
     /// holds it directly (fire-and-forget spawn before the producer task
     /// gets scheduled).
     future: HeapPtr,
+    /// Provenance label for shutdown leak reports: the spawn's declared
+    /// name when one was written, otherwise the function the spawn
+    /// expression appeared in. Engine-side bookkeeping only — deliberately
+    /// NOT a field on the heap `Future`, whose size is an interpreter
+    /// hot-loop budget.
+    origin: std::sync::Arc<str>,
 }
-impl FutureState {
+impl FutureWork {
+    fn new(
+        work_guard: crate::bex_work::BexWorkGuard,
+        future: HeapPtr,
+        origin: std::sync::Arc<str>,
+    ) -> Self {
+        Self {
+            work_guard: Some(work_guard),
+            future,
+            origin,
+        }
+    }
+
+    fn finish_work(&mut self) {
+        drop(self.work_guard.take());
+    }
+
     /// Returns an immutable reference to the heap-allocated `Future`.
     ///
     /// The [`bex_vm_types::Future`] uses interior mutability (`AtomicU8` +
@@ -556,14 +687,14 @@ impl FutureState {
         }
     }
 }
-impl RootHaver for FutureState {
-    fn collect_roots(&self, roots: &mut Vec<HeapPtr>) {
-        roots.push(self.future);
-    }
-    fn forward_roots(&mut self, roots: &HashMap<HeapPtr, HeapPtr>) {
-        if let Some(new_result) = roots.get(&self.future) {
-            self.future = *new_result;
-        }
+impl RootHaver for FutureWork {
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self {
+            work_guard: _,
+            future,
+            origin: _,
+        } = self;
+        future.visit_roots(visitor);
     }
 }
 
@@ -582,7 +713,10 @@ mod tests {
         let heap = BexHeap::new(Vec::new());
         let permit_manager = Arc::new(HeapPermitManager::new());
         let permit = permit_manager
-            .new_permit(FutureManagerInner::new(Tlab::new_empty(Arc::clone(&heap))))
+            .new_permit(FutureManagerInner::new(
+                Tlab::new_empty(Arc::clone(&heap)),
+                crate::bex_work::BexWork::new(&heap),
+            ))
             .await;
         (FutureManager::new(permit), permit_manager)
     }
@@ -591,15 +725,41 @@ mod tests {
         pm.new_permit(()).await.acquire().await
     }
 
+    /// Register a future typed as `Future<int, never>` — the shape a
+    /// non-throwing `spawn { 1 }` produces. These tests exercise registry
+    /// bookkeeping, so the types are inert here; a concrete pair is used
+    /// anyway so nothing reads as "type unknown by design".
+    fn new_int_future(
+        guard: &mut FutureManagerGuard<'_>,
+        cancel: CancellationToken,
+    ) -> (FutureId, HeapPtr) {
+        guard.new_future(
+            bex_vm_types::RealizedTy::int(),
+            bex_vm_types::RealizedTy::never(),
+            cancel,
+            "test".into(),
+        )
+    }
+
     #[tokio::test]
     async fn fulfill_removes_entry() {
         let (mgr, pm) = make_manager().await;
         let temp = temp_permit(&pm).await;
         let mut guard = mgr.acquire(temp.proof()).await;
-        let (id, _ptr) = guard.new_future(CancellationToken::new());
+        let (id, _ptr) = new_int_future(&mut guard, CancellationToken::new());
         assert_eq!(guard.active_future_count(), 1);
         guard.fulfill_future(id, Value::int(42)).unwrap();
         assert_eq!(guard.active_future_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn pending_join_handles_includes_all_pending_futures() {
+        let (mgr, pm) = make_manager().await;
+        let temp = temp_permit(&pm).await;
+        let mut guard = mgr.acquire(temp.proof()).await;
+        new_int_future(&mut guard, CancellationToken::new());
+        new_int_future(&mut guard, CancellationToken::new());
+        assert_eq!(guard.pending_join_handles().len(), 2);
     }
 
     #[tokio::test]
@@ -608,7 +768,7 @@ mod tests {
         let temp = temp_permit(&pm).await;
         let mut guard = mgr.acquire(temp.proof()).await;
         let token = CancellationToken::new();
-        let (id, _ptr) = guard.new_future(token.clone());
+        let (id, _ptr) = new_int_future(&mut guard, token.clone());
         assert!(!token.is_cancelled());
         guard.cancel_future(id).unwrap();
         assert_eq!(guard.active_future_count(), 0);
@@ -624,10 +784,10 @@ mod tests {
         let (mgr, pm) = make_manager().await;
         let temp = temp_permit(&pm).await;
         let mut guard = mgr.acquire(temp.proof()).await;
-        let (id_a, _) = guard.new_future(CancellationToken::new());
-        let (id_b, _) = guard.new_future(CancellationToken::new());
+        let (id_a, _) = new_int_future(&mut guard, CancellationToken::new());
+        let (id_b, _) = new_int_future(&mut guard, CancellationToken::new());
         assert_eq!(guard.active_future_count(), 2);
-        guard.err_future(id_a, Value::int(7)).unwrap();
+        guard.err_future(id_a, Value::int(7), Vec::new()).unwrap();
         guard
             .internal_error_future(
                 id_b,
@@ -650,7 +810,7 @@ mod tests {
         let (mgr, pm) = make_manager().await;
         let temp = temp_permit(&pm).await;
         let mut guard = mgr.acquire(temp.proof()).await;
-        let (id, _) = guard.new_future(CancellationToken::new());
+        let (id, _) = new_int_future(&mut guard, CancellationToken::new());
         let original = EngineError::TypeMismatch {
             message: "synthetic op error".into(),
         };
@@ -684,7 +844,7 @@ mod tests {
         let (mgr, pm) = make_manager().await;
         let temp = temp_permit(&pm).await;
         let mut guard = mgr.acquire(temp.proof()).await;
-        let (id, _) = guard.new_future(CancellationToken::new());
+        let (id, _) = new_int_future(&mut guard, CancellationToken::new());
         let original = EngineError::TypeMismatch {
             message: "stale".into(),
         };
@@ -726,7 +886,7 @@ mod tests {
         let (mgr, pm) = make_manager().await;
         let temp = temp_permit(&pm).await;
         let mut guard = mgr.acquire(temp.proof()).await;
-        let (id, _) = guard.new_future(CancellationToken::new());
+        let (id, _) = new_int_future(&mut guard, CancellationToken::new());
         guard.fulfill_future(id, Value::int(1)).unwrap();
         let again = guard.fulfill_future(id, Value::int(2));
         assert!(again.is_ok(), "second fulfill should be idempotent no-op");
@@ -737,7 +897,7 @@ mod tests {
         let (mgr, pm) = make_manager().await;
         let temp = temp_permit(&pm).await;
         let mut guard = mgr.acquire(temp.proof()).await;
-        let (id, _) = guard.new_future(CancellationToken::new());
+        let (id, _) = new_int_future(&mut guard, CancellationToken::new());
         guard.fulfill_future(id, Value::int(1)).unwrap();
         // Entry is gone; future_ready should treat it as already-resolved.
         let waiter = guard.future_ready(id).expect("expected immediate Ok");
@@ -768,7 +928,7 @@ mod tests {
         let (mgr, pm) = make_manager().await;
         let temp = temp_permit(&pm).await;
         let mut guard = mgr.acquire(temp.proof()).await;
-        let (id, _) = guard.new_future(CancellationToken::new());
+        let (id, _) = new_int_future(&mut guard, CancellationToken::new());
         let waiter = guard.future_ready(id).expect("waiter should be created");
         drop(guard);
 

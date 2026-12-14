@@ -1,0 +1,24 @@
+{
+  "recording": {
+    "recording_id": "07070707070707070707070707070707",
+    "recording_file_sequence": 1,
+    "encoded_length": 304,
+    "sha256": "5afdde3bf2a78e29469bdfa5b43d012cbd501e03640eec9d787774249f0074da"
+  },
+  "candidates": [
+    {"snapshot_id": "d9f22247966309704806d4be5c69dbfc", "snapshot_format_version": 6},
+    {"snapshot_id": "b4dee55730ea935a9d48e88d1779342a", "snapshot_format_version": 6},
+    {"snapshot_id": "b8cbd5bb1b208da9e2d05fb971a764ae", "snapshot_format_version": 6},
+    {"snapshot_id": "f748287a6576ec6e8b03baf9ea57cd50", "snapshot_format_version": 6, "size_class": "LARGE"},
+    {"snapshot_id": "826dc2c26fe531c980216e702a3fef2f", "snapshot_format_version": 6}
+  ],
+  "proposed_uploads": [
+    {"client_target_id": 0, "kind": "recording", "candidate_indices": [0]},
+    {"client_target_id": 1, "kind": "cas_batch", "candidate_indices": [1, 2]},
+    {"client_target_id": 2, "kind": "cas_object", "candidate_indices": [3]},
+    {"client_target_id": 3, "kind": "cas_batch", "candidate_indices": [4]}
+  ],
+  "producer_session_id": "11111111-2222-4333-8444-555555555555",
+  "liveness_sequence": 1,
+  "state": "RUNNING"
+}
