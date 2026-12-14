@@ -1,4 +1,4 @@
-// Learn more about clients at https://docs.boundaryml.com/docs/snippets/clients/overview
+// LLM clients
 
 function add(a: int, b: int) -> int {
     a + b
@@ -107,7 +107,7 @@ client<llm> CustomHaiku {
 //   }
 // }
 
-// https://docs.boundaryml.com/docs/snippets/clients/round-robin
+// Round-robin client
 client<llm> CustomFast {
     provider: round-robin,
     options: {
@@ -116,7 +116,7 @@ client<llm> CustomFast {
     },
 }
 
-// https://docs.boundaryml.com/docs/snippets/clients/fallback
+// Fallback client
 client<llm> OpenaiFallback {
     provider: fallback,
     options: {
@@ -125,7 +125,7 @@ client<llm> OpenaiFallback {
     },
 }
 
-// https://docs.boundaryml.com/docs/snippets/clients/retry
+// Retry policy
 retry_policy Constant {
     max_retries: 3,
     strategy: {

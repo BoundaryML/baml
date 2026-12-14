@@ -64,7 +64,7 @@ edition = "2024"
 rust-version = "1.91.1"
 authors = [ "Vaibhav Gupta <vbv@boundaryml.com>" ]
 homepage = "https://github.com/BoundaryML/baml"
-documentation = "https://docs.boundaryml.com"
+documentation = "https://developer.boundaryml.com"
 repository = "https://github.com/BoundaryML/baml"
 license = "Apache-2.0"
 # This needs to be updated manually when bumping the version

@@ -192,9 +192,8 @@ impl Walk<'_, '_> {
         aliases: &mut FxHashSet<DeclName>,
     ) -> RuntimeTy<DeclName> {
         match ty {
-            RuntimeTy::Union(members) => {
-                let mut flat = Vec::new();
-                baml_type::json_inhabit::flatten_union(members, &mut flat);
+            RuntimeTy::Union(_) => {
+                let flat = ty.union_members();
                 let mut kept = Vec::new();
                 for member in flat {
                     match self.json.status(member) {
@@ -284,9 +283,8 @@ impl Walk<'_, '_> {
     /// `null` as written.
     fn only_null(&self, ty: &RuntimeTy<DeclName>, aliases: &mut FxHashSet<DeclName>) -> bool {
         match ty {
-            RuntimeTy::Union(members) => {
-                let mut flat = Vec::new();
-                baml_type::json_inhabit::flatten_union(members, &mut flat);
+            RuntimeTy::Union(_) => {
+                let flat = ty.union_members();
                 flat.iter().any(|member| member.is_null())
                     && flat.iter().any(|member| !member.is_null())
                     && flat

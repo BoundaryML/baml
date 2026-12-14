@@ -1,13 +1,9 @@
-//! Differential coherence tests (I7): hir_ty's
-//! `package_coherence_violations` / `package_orphan_violations` against
-//! TIR's `package_coherence_diagnostics` / orphan diagnostics over the
-//! same sources. Violations are compared as sets of
-//! `(primary range, secondary range, indeterminate)` - the two engines
-//! must agree pair-for-pair, and each case pins the expected set so the
-//! agreement is never vacuous.
+//! Coherence tests (I7): `package_coherence_diagnostics` over each source,
+//! with the expected set of `(definite, indeterminate)` violations pinned
+//! per case, and the orphan rule's E0139 outcomes from
+//! `validate_impl_signatures`.
 
 use baml_db::ProjectDatabase;
-use text_size::TextRange;
 
 use crate::engine::TestDbExt;
 
@@ -15,97 +11,44 @@ fn user_package(db: &ProjectDatabase, file: baml_base::SourceFile) -> baml_base:
     baml_compiler2_hir::file_package::file_package(db, file).root
 }
 
-fn hir_ty_pairs(source: &str) -> Vec<(TextRange, TextRange, bool)> {
-    let mut db = crate::compiler2_tir::support::make_db();
-    let file = db.file("test.baml", source);
-    let pkg = user_package(&db, file);
-    let mut pairs: Vec<(TextRange, TextRange, bool)> =
-        baml_compiler2_hir_ty::coherence::package_coherence_violations(&db, pkg)
-            .0
-            .iter()
-            .map(|violation| {
-                let span_of = |loc: baml_compiler2_hir::loc::ImplLoc<'_>| {
-                    baml_compiler2_hir::item_data::impl_block_source_map(&db, loc).span
-                };
-                (
-                    span_of(violation.primary),
-                    span_of(violation.secondary),
-                    violation.indeterminate,
-                )
-            })
-            .collect();
-    pairs.sort_by_key(|(p, s, _)| (p.start(), p.end(), s.start(), s.end()));
-    pairs
-}
-
-fn tir_pairs(source: &str) -> Vec<(TextRange, TextRange, bool)> {
-    let mut db = crate::compiler2_tir::support::make_db();
-    let file = db.file("test.baml", source);
-    let pkg = user_package(&db, file);
-    let mut pairs: Vec<(TextRange, TextRange, bool)> =
-        baml_compiler2_hir_ty::interfaces::package_coherence_diagnostics(&db, pkg)
-            .iter()
-            .map(|violation| {
-                (
-                    violation.primary.range,
-                    violation.secondary.range,
-                    violation.indeterminate,
-                )
-            })
-            .collect();
-    pairs.sort_by_key(|(p, s, _)| (p.start(), p.end(), s.start(), s.end()));
-    pairs
-}
-
-/// Both engines over `source`; assert they agree AND match the expected
+/// Assert the coherence check over `source` reports the expected
 /// (definite, indeterminate) violation counts.
-///
-/// Span comparison is by CONTAINMENT, not equality: hir_ty is
-/// location-keyed (this test maps a violation to its whole impl-block
-/// span) while TIR anchors some diagnostics on a sub-span of the block
-/// (an in-body violation points at the interface-target name). The
-/// semantic identity is the block; S17 picks the rendering anchor.
 #[track_caller]
 fn check_coherence(source: &str, definite: usize, indeterminate: usize) {
-    let hir = hir_ty_pairs(source);
-    let tir = tir_pairs(source);
-    let agree = hir.len() == tir.len()
-        && hir.iter().zip(tir.iter()).all(|(h, t)| {
-            let contains = |outer: TextRange, inner: TextRange| {
-                outer.start() <= inner.start() && inner.end() <= outer.end()
-            };
-            contains(h.0, t.0) && contains(h.1, t.1) && h.2 == t.2
-        });
-    assert!(
-        agree,
-        "engines disagree on coherence violations\n  hir_ty: {hir:?}\n  tir: {tir:?}"
-    );
-    let got_definite = hir.iter().filter(|(_, _, ind)| !ind).count();
-    let got_indeterminate = hir.iter().filter(|(_, _, ind)| *ind).count();
+    let mut db = crate::compiler2_tir::support::make_db();
+    let file = db.file("test.baml", source);
+    let pkg = user_package(&db, file);
+    let violations = baml_compiler2_hir_ty::interfaces::package_coherence_diagnostics(&db, pkg);
+    let got_definite = violations.iter().filter(|v| !v.indeterminate).count();
+    let got_indeterminate = violations.iter().filter(|v| v.indeterminate).count();
     assert_eq!(
         (got_definite, got_indeterminate),
         (definite, indeterminate),
-        "violation counts (definite, indeterminate) mismatch: {hir:?}"
+        "violation counts (definite, indeterminate) mismatch: {violations:?}"
     );
 }
 
-/// hir_ty orphan outcomes: `(uncovered_param?)` per violation, source order.
+/// Orphan outcomes: `(uncovered_param?)` per E0139 violation, source order.
 #[track_caller]
 fn check_orphans(source: &str, expected: &[Option<&str>]) {
     let mut db = crate::compiler2_tir::support::make_db();
     let file = db.file("test.baml", source);
     let pkg = user_package(&db, file);
-    let got: Vec<Option<String>> =
-        baml_compiler2_hir_ty::coherence::package_orphan_violations(&db, pkg)
-            .0
-            .iter()
-            .map(|violation| {
-                violation
-                    .uncovered_param
+    let got: Vec<Option<String>> = baml_compiler2_hir_ty::impls::package_impl_locs(&db, pkg)
+        .iter()
+        .flat_map(|&loc| baml_compiler2_hir_ty::interfaces::validate_impl_signatures(&db, loc))
+        .filter_map(|(error, _)| match error {
+            baml_compiler2_hir_ty::diagnostics::TirTypeError::ImplViolatesOrphanRule {
+                uncovered_param,
+                ..
+            } => Some(
+                uncovered_param
                     .as_ref()
-                    .map(|name| name.as_str().to_string())
-            })
-            .collect();
+                    .map(|name| name.as_str().to_string()),
+            ),
+            _ => None,
+        })
+        .collect();
     let expected: Vec<Option<String>> = expected
         .iter()
         .map(|param| param.map(str::to_string))
@@ -280,4 +223,52 @@ implement<T> baml.ops.Equals for T {}
 "#,
         &[Some("T")],
     );
+}
+
+/// The E0132 diagnostics of `user` compiled against `lib`, the dependency
+/// `app` mounted from its interface blob.
+fn mounted_overlap_errors(lib: &str, user: &str) -> Vec<String> {
+    let root = std::path::Path::new("/coherence-mounted");
+    let mut lib_db = ProjectDatabase::new();
+    lib_db.workspace(root);
+    lib_db.dependency("app");
+    lib_db.file("<builtin>/app/lib.baml", lib);
+    let app = lib_db.dependency_named("app");
+    let interface = baml_compiler2_hir_ty::package_interface::export_interface(&lib_db, app);
+    let blob = baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, &interface)
+        .expect("serialize app package interface");
+    let mut db = ProjectDatabase::new();
+    db.workspace(root);
+    db.mount("app", blob);
+    db.file("main.baml", user);
+    baml_db::collect_diagnostics(&db)
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code() == "E0132")
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
+#[test]
+fn mounted_partner_keeps_tuple_bindings_past_a_disjoint_element() {
+    // The source impl's `Iter<(string, T, AI[])>` meets the mounted row's
+    // `AI = Iter<(int, string, AI[])>` in a union. Their tuples are disjoint
+    // at the first element, yet the covering search takes the pair as a
+    // possible member, keeping `T := string` from the second element. With
+    // `U := T = string`, the mounted impl's `U extends Bound` fails (only
+    // `int` implements `Bound`), so the pair is disjoint. (Two source impls
+    // stop at the disjoint element and report this pair.)
+    let lib = r#"
+interface Iter<X> {}
+interface Bound {}
+interface Foo<A, B> {}
+class Box<T> { value T }
+type AI = Iter<(int, string, AI[])>
+implement Bound for int {}
+implement<U extends Bound, V> Foo<AI | Box<int> | Box<string>, U> for V {}
+"#;
+    let user = r#"
+class Mine { x int }
+implement<T> app.Foo<app.Iter<(string, T, app.AI[])> | app.Box<T>, T> for Mine {}
+"#;
+    assert_eq!(mounted_overlap_errors(lib, user), Vec::<String>::new());
 }
