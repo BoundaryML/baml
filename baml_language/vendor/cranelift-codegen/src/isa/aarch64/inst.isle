@@ -2598,6 +2598,12 @@
 (decl stack_reg () Reg)
 (extern constructor stack_reg stack_reg)
 
+(decl pinned_reg () Reg)
+(extern constructor pinned_reg pinned_reg)
+
+(decl pure pinned_reg_holds (Value) bool)
+(extern constructor pinned_reg_holds pinned_reg_holds)
+
 (decl writable_link_reg () WritableReg)
 (extern constructor writable_link_reg writable_link_reg)
 
@@ -4272,6 +4278,14 @@
 (rule 7 (amode_no_more_iconst ty (iadd _ (ishl shift_ty y (iconst _ (u64_from_imm64 n))) x) offset)
         (if-let true (u64_eq (ty_bytes ty) (u64_wrapping_shl 1 (shift_masked_imm shift_ty n))))
         (amode_reg_scaled (amode_add x offset) y))
+
+;; An access addressed off the pinned register uses it as the base directly
+;; instead of first copying it into a fresh register, when the register still
+;; holds the value `get_pinned_reg` read (see `pinned_reg_holds`).
+(rule 9 (amode_no_more_iconst ty val @ (get_pinned_reg _) offset)
+        (if-let true (pinned_reg_holds val))
+        (if-let uimm12 (uimm12_scaled_from_i64 offset ty))
+        (AMode.UnsignedOffset (pinned_reg) uimm12))
 
 ;; Highest priority: a non-zero uimm12 offset folds into the load's immediate,
 ;; keeping `val` (e.g. a shared `base + index`) CSE-able across offsets instead

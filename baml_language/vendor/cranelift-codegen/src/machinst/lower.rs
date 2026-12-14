@@ -1494,6 +1494,11 @@ impl<'func, I: VCodeInst> Lower<'func, I> {
         &self.f.dfg
     }
 
+    /// The IR instruction being lowered, if any.
+    pub fn cur_inst(&self) -> Option<Inst> {
+        self.cur_inst
+    }
+
     /// Get the `Callee`.
     pub fn abi(&self) -> &Callee<I::ABIMachineSpec> {
         self.vcode.abi()

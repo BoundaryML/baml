@@ -495,6 +495,44 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
         fp_reg()
     }
 
+    fn pinned_reg(&mut self) -> Reg {
+        super::regs::pinned_reg()
+    }
+
+    /// Whether the pinned register, at the instruction being lowered, still
+    /// holds the value `val` read from it: `val` is a `get_pinned_reg` earlier
+    /// in the same block, and no call (which may move the task to another
+    /// worker) and no `set_pinned_reg` sits in between. The walk is bounded.
+    fn pinned_reg_holds(&mut self, val: Value) -> bool {
+        let f = self.lower_ctx.f;
+        let Some(def) = f.dfg.value_def(val).inst() else {
+            return false;
+        };
+        let Some(user) = self.lower_ctx.cur_inst() else {
+            return false;
+        };
+        if f.dfg.insts[def].opcode() != crate::ir::Opcode::GetPinnedReg
+            || f.layout.inst_block(def) != f.layout.inst_block(user)
+        {
+            return false;
+        }
+        let mut inst = def;
+        for _ in 0..32 {
+            let Some(next) = f.layout.next_inst(inst) else {
+                return false;
+            };
+            if next == user {
+                return true;
+            }
+            let op = f.dfg.insts[next].opcode();
+            if op.is_call() || op == crate::ir::Opcode::SetPinnedReg {
+                return false;
+            }
+            inst = next;
+        }
+        false
+    }
+
     fn writable_link_reg(&mut self) -> WritableReg {
         writable_link_reg()
     }
