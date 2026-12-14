@@ -2079,4 +2079,99 @@ mod tests {
             }
         }
     }
+
+    /// A remembered array `(len, storage)` pair is sound only if it is
+    /// forgotten after every call (`ArraySnapshot` in `lower.rs`). The
+    /// safepoint verifier proves that per function in debug builds; release
+    /// builds rely on every call instruction being emitted in `gc_guard`, by a
+    /// `FuncLowerer` method that forgets, or by a helper function only such
+    /// methods use.
+    #[test]
+    fn every_call_instruction_forgets_remembered_arrays() {
+        const FORGET: &str = "self.forget_array_snapshots()";
+        let source = include_str!("lower.rs");
+        let lines: Vec<&str> = source.lines().collect();
+        let guard_start = lines
+            .iter()
+            .position(|line| *line == "mod gc_guard {")
+            .expect("gc_guard module");
+        let guard_end = guard_start
+            + lines[guard_start..]
+                .iter()
+                .position(|line| *line == "}")
+                .expect("end of gc_guard");
+        let guard = guard_start..guard_end;
+
+        // The `fn` enclosing line `index` of `gc_guard`: its name, indentation
+        // (4 for a helper function, 8 for a method) and lines.
+        let enclosing_fn = |index: usize| {
+            let start = lines[..=index]
+                .iter()
+                .rposition(|line| {
+                    let code = line.trim_start();
+                    code.starts_with("fn ") || code.starts_with("pub(super) fn ")
+                })
+                .expect("enclosing fn");
+            let indent = lines[start].len() - lines[start].trim_start().len();
+            let end = start
+                + lines[start..]
+                    .iter()
+                    .position(|line| *line == format!("{}}}", " ".repeat(indent)))
+                    .expect("end of enclosing fn");
+            let name = lines[start]
+                .split("fn ")
+                .nth(1)
+                .and_then(|rest| rest.split(['(', '<']).next())
+                .expect("fn name");
+            (name, indent, start..end)
+        };
+        let forgets = |body: &std::ops::Range<usize>| {
+            lines[body.clone()].iter().any(|line| line.contains(FORGET))
+        };
+
+        for (index, line) in lines.iter().enumerate() {
+            let code = line.split("//").next().unwrap();
+            let emits_call = [
+                ".call(",
+                ".call_indirect(",
+                ".return_call(",
+                ".return_call_indirect(",
+                ".try_call(",
+                ".try_call_indirect(",
+            ]
+            .iter()
+            .any(|call| code.contains(call));
+            if !emits_call {
+                continue;
+            }
+            assert!(
+                guard.contains(&index),
+                "lower.rs:{}: a call instruction outside `gc_guard`",
+                index + 1
+            );
+            let (name, indent, body) = enclosing_fn(index);
+            if indent > 4 {
+                assert!(
+                    forgets(&body),
+                    "lower.rs:{}: `{name}` emits a call and does not forget remembered arrays",
+                    index + 1
+                );
+                continue;
+            }
+            // A helper function: every method that uses it must forget.
+            let use_of = format!("{name}(");
+            for (user, user_line) in lines.iter().enumerate() {
+                if !guard.contains(&user) || user == body.start || !user_line.contains(&use_of) {
+                    continue;
+                }
+                let (user_name, user_indent, user_body) = enclosing_fn(user);
+                assert!(
+                    user_indent > 4 && forgets(&user_body),
+                    "lower.rs:{}: `{user_name}` calls `{name}`, which emits a call, and does not \
+                     forget remembered arrays",
+                    user + 1
+                );
+            }
+        }
+    }
 }

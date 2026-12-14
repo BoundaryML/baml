@@ -33,6 +33,7 @@ mod o2_tests;
 mod tests;
 
 pub use optimize::{
+    escape_local::TaskLocalArrays,
     inline::{MAX_CALLEE_SIZE, MAX_DEPTH, MAX_GROWTH},
     optimize, optimize_with_options,
 };

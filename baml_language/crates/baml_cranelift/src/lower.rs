@@ -23,7 +23,7 @@ use baml_bcu::{
         TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
     },
 };
-use baml_mir_linker::LinkedMirProgram;
+use baml_mir_linker::{LinkedMirProgram, TaskLocalArrays};
 use baml_type::typetag;
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_SIZE, ARRAY_STORAGE_CAPACITY_OFFSET,
@@ -186,11 +186,13 @@ pub(crate) struct LoweredFunction {
 
 /// Lowers one reachable MIR function (or flattened lambda) into a finalized
 /// Cranelift [`ir::Function`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_mir_function(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     spec: &CompiledFuncSpec,
+    task_local_arrays: &TaskLocalArrays,
     profile: RuntimeProfile,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
@@ -215,6 +217,8 @@ pub(crate) fn lower_mir_function(
         closure_var: None,
         type_arg_vars: Vec::with_capacity(spec.type_arity),
         local_vars: Vec::with_capacity(body.locals.len()),
+        array_snapshots: Vec::new(),
+        block_copies: Vec::new(),
         blocks: Vec::with_capacity(body.blocks.len()),
         func_refs: FxHashMap::default(),
         data_gvs: FxHashMap::default(),
@@ -229,7 +233,7 @@ pub(crate) fn lower_mir_function(
         call_output_slots: rustc_hash::FxHashSet::default(),
     };
 
-    lowerer.lower_body()?;
+    lowerer.lower_body(task_local_arrays)?;
     #[cfg(any(debug_assertions, test))]
     let known_scalar_values = lowerer.known_scalar_values;
     #[cfg(any(debug_assertions, test))]
@@ -703,7 +707,7 @@ mod gc_guard {
             args: &[RtArg<'_>],
         ) -> Called {
             let fref = self.func_ref(spec.call_target());
-            match spec.ret {
+            let called = match spec.ret {
                 RtRet::Out => {
                     let (slot, addr) = zeroed_out_slot(self.builder);
                     let mut raw = expand_rt_args(self.builder, args);
@@ -734,7 +738,9 @@ mod gc_guard {
                         _ => Called::Void,
                     }
                 }
-            }
+            };
+            self.forget_array_snapshots();
+            called
         }
 
         /// Calls an internal `CallConv::Tail` BAML function, or tail-calls it.
@@ -749,7 +755,9 @@ mod gc_guard {
             if tail {
                 self.builder.ins().return_call(fref, &raw)
             } else {
-                self.builder.ins().call(fref, &raw)
+                let call = self.builder.ins().call(fref, &raw);
+                self.forget_array_snapshots();
+                call
             }
         }
 
@@ -762,7 +770,9 @@ mod gc_guard {
         ) -> GcVal {
             let sig = self.trampoline_sig_ref();
             let out = zeroed_out_slot(self.builder);
-            emit_trampoline_call(self.builder, sig, out, fn_ptr, argv, type_argv)
+            let result = emit_trampoline_call(self.builder, sig, out, fn_ptr, argv, type_argv);
+            self.forget_array_snapshots();
+            result
         }
 
         /// Runs a resumable runtime operation (`baml_rt_*_start`) and, while it
@@ -873,6 +883,7 @@ mod gc_guard {
             b.ins().jump(check_bb, &[next_status.into()]);
 
             b.switch_to_block(done_bb);
+            self.forget_array_snapshots();
             result_val
         }
     }
@@ -1151,6 +1162,10 @@ mod gc_guard {
         pub(super) fn use_var(&mut self, var: Variable) -> ir::Value {
             self.builder.use_var(var)
         }
+
+        pub(super) fn def_var(&mut self, var: Variable, val: ir::Value) {
+            self.builder.def_var(var, val);
+        }
     }
 }
 
@@ -1183,6 +1198,34 @@ impl NoSafepoint<'_, '_> {
         )
     }
 
+    /// The `(len, storage)` of an array, read as one tear-free 16-byte snapshot.
+    ///
+    /// Branches to `slow_bb` unless `base_val` is an `ObjectLayout::Array`.
+    /// Returns with the builder in the block where the pair is valid, which the
+    /// storage address is until the next safepoint.
+    ///
+    /// The layout is checked even if `known_list`: MIR can still give a value a
+    /// type it does not have (`retyping-copy` in the MIR contract is counted, not
+    /// asserted), and the fast path would read such an object as an array.
+    fn array_snapshot(
+        &mut self,
+        base_val: GcVal,
+        known_list: bool,
+        slow_bb: ir::Block,
+    ) -> (ir::Value, ir::Value) {
+        let (ah, ap) = self.unpack_val(base_val);
+        let is_array = if known_list {
+            self.layout_is(ap, ObjectLayout::Array)
+        } else {
+            self.emit_is_object_with_layout(ah, ap, ObjectLayout::Array)
+        };
+        let snapshot_bb = self.create_block();
+        self.ins().brif(is_array, snapshot_bb, &[], slow_bb, &[]);
+
+        self.switch_to_block(snapshot_bb);
+        self.snapshot_array(ap)
+    }
+
     /// The address of element `idx_i64` of an array, for a tear-free load or store.
     ///
     /// Branches to `slow_bb` unless `base_val` is an `ObjectLayout::Array` and
@@ -1198,32 +1241,40 @@ impl NoSafepoint<'_, '_> {
     /// length changed, the storage half still comes from the same single-copy-atomic
     /// 16-byte write as the length half, which the bounds check already relies on.
     ///
-    /// The layout is checked even if `known_list`: MIR can still give a value a
-    /// type it does not have (`retyping-copy` in the MIR contract is counted, not
-    /// asserted), and the fast path would read such an object as an array.
+    /// With `remembered`, the snapshot is taken only when `idx_i64` is not below
+    /// the remembered length, and is remembered: see [`ArraySnapshot`].
     fn array_slot_addr(
         &mut self,
         base_val: GcVal,
         known_list: bool,
+        remembered: Option<ArraySnapshot>,
         idx_i64: ir::Value,
         slow_bb: ir::Block,
     ) -> ir::Value {
-        let (ah, ap) = self.unpack_val(base_val);
-        let is_array = if known_list {
-            self.layout_is(ap, ObjectLayout::Array)
-        } else {
-            self.emit_is_object_with_layout(ah, ap, ObjectLayout::Array)
-        };
-        let bounds_bb = self.create_block();
-        self.ins().brif(is_array, bounds_bb, &[], slow_bb, &[]);
-
-        self.switch_to_block(bounds_bb);
-        let (len_u64, storage_ptr) = self.snapshot_array(ap);
         let slot_bb = self.create_block();
+        let Some(remembered) = remembered else {
+            let (len_u64, storage_ptr) = self.array_snapshot(base_val, known_list, slow_bb);
+            let in_bounds = self.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len_u64);
+            self.ins().brif(in_bounds, slot_bb, &[], slow_bb, &[]);
+
+            self.switch_to_block(slot_bb);
+            return self.array_elem_addr(storage_ptr, idx_i64);
+        };
+
+        let refresh_bb = self.create_block();
+        let len_u64 = self.use_var(remembered.len);
+        let in_bounds = self.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len_u64);
+        self.ins().brif(in_bounds, slot_bb, &[], refresh_bb, &[]);
+
+        self.switch_to_block(refresh_bb);
+        let (len_u64, storage_ptr) = self.array_snapshot(base_val, known_list, slow_bb);
+        self.def_var(remembered.len, len_u64);
+        self.def_var(remembered.storage, storage_ptr);
         let in_bounds = self.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len_u64);
         self.ins().brif(in_bounds, slot_bb, &[], slow_bb, &[]);
 
         self.switch_to_block(slot_bb);
+        let storage_ptr = self.use_var(remembered.storage);
         self.array_elem_addr(storage_ptr, idx_i64)
     }
 }
@@ -1291,6 +1342,38 @@ enum LoweredVal {
     Bool(ir::Value),
 }
 
+/// The `(len, storage)` pair compiled code remembers for a local that holds
+/// an array only the running task can reach, so that an element access is a
+/// bounds check and a load or store, with no read of the array object.
+///
+/// Both variables are zero when nothing is remembered: no index is below a
+/// length of zero, so the access takes the snapshot again.
+///
+/// Invariant: when `len` is not zero, the local holds an array whose
+/// `(len, storage)` is this pair. A fresh snapshot can differ from the
+/// remembered one only if the array's 16-byte `(len, storage)` word was
+/// written, or the storage moved, or the local was assigned, since the pair
+/// was remembered:
+/// - No other task writes the word: no other task can reach the array
+///   (`baml_mir_linker::TaskLocalArrays`).
+/// - The running task writes it in the runtime's resize operations and in
+///   whatever a callee does, which are calls, and in the inline `push` and
+///   `pop`. `FuncLowerer::forget_array_snapshots` runs after every call
+///   instruction and after both inline paths. It forgets every local's pair,
+///   so two locals that hold the same array need no alias reasoning.
+/// - The collector moves storage, and only while this task is at a safepoint,
+///   which is a call. In debug builds `gc_verify` rejects a storage address
+///   that is live across a safepoint call, so a call that did not forget is a
+///   compile error, not a stale read.
+/// - `FuncLowerer::write_local_val` forgets the pair of the local it assigns.
+///
+/// Element stores, by this task or through any alias, never write the word.
+#[derive(Clone, Copy)]
+struct ArraySnapshot {
+    len: Variable,
+    storage: Variable,
+}
+
 struct FuncLowerer<'a, 'b> {
     program: &'a LinkedMirProgram,
     reach: &'a ReachableSet,
@@ -1303,6 +1386,14 @@ struct FuncLowerer<'a, 'b> {
     closure_var: Option<Variable>,
     type_arg_vars: Vec<Variable>,
     local_vars: Vec<LocalVar>,
+    /// By local: the remembered `(len, storage)` of the array it holds.
+    array_snapshots: Vec<Option<ArraySnapshot>>,
+    /// `(copy, source)` for each `copy = copy source` between two locals
+    /// lowered so far in the current MIR block, neither assigned since: the
+    /// two hold the same value. An index expression reads its array through
+    /// such a copy (`_9 = copy _2; _9[_10]`), and the array's snapshot is
+    /// remembered under the source.
+    block_copies: Vec<(Local, Local)>,
     blocks: Vec<ir::Block>,
 
     func_refs: FxHashMap<CraneliftFuncId, ir::FuncRef>,
@@ -1644,11 +1735,48 @@ impl<'a> FuncLowerer<'a, '_> {
         self.write_local_val(l, LoweredVal::Boxed(val));
     }
 
+    /// Forgets every remembered array `(len, storage)`: see [`ArraySnapshot`].
+    fn forget_array_snapshots(&mut self) {
+        if self.array_snapshots.iter().all(Option::is_none) {
+            return;
+        }
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        for snapshot in self.array_snapshots.iter().flatten() {
+            self.builder.def_var(snapshot.len, zero);
+            self.builder.def_var(snapshot.storage, zero);
+        }
+    }
+
+    /// The remembered `(len, storage)` of the array `base` holds, if `base`
+    /// is a local that has one.
+    fn array_snapshot(&self, base: &Place) -> Option<ArraySnapshot> {
+        match base {
+            Place::Local(l) => self.array_snapshots[self.copied_from(*l).0],
+            _ => None,
+        }
+    }
+
+    /// The local `l` was copied from earlier in this block, if both still
+    /// hold that value; otherwise `l`.
+    fn copied_from(&self, l: Local) -> Local {
+        self.block_copies
+            .iter()
+            .find(|(copy, _)| *copy == l)
+            .map_or(l, |(_, source)| *source)
+    }
+
     fn write_local_val(&mut self, l: Local, val: LoweredVal) {
+        self.block_copies
+            .retain(|(copy, source)| *copy != l && *source != l);
         let (var, v) = match (self.local_vars[l.0], val) {
             (LocalVar::Boxed(v), lv) => {
                 let boxed = self.box_lowered_val(lv);
                 self.def_gc_var(v, boxed);
+                if let Some(snapshot) = self.array_snapshots[l.0] {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    self.builder.def_var(snapshot.len, zero);
+                    self.builder.def_var(snapshot.storage, zero);
+                }
                 return;
             }
             (LocalVar::Int(v), LoweredVal::Int(n)) | (LocalVar::Float(v), LoweredVal::Float(n)) => {
@@ -1676,7 +1804,7 @@ impl<'a> FuncLowerer<'a, '_> {
         var
     }
 
-    fn lower_body(&mut self) -> Result<(), UnsupportedMir> {
+    fn lower_body(&mut self, task_local_arrays: &TaskLocalArrays) -> Result<(), UnsupportedMir> {
         // 1. Pre-create Cranelift blocks for every MIR basic block + one prologue entry block.
         let prologue = self.builder.create_block();
         self.builder
@@ -1734,9 +1862,21 @@ impl<'a> FuncLowerer<'a, '_> {
             };
             self.local_vars.push(lv);
         }
+        self.array_snapshots = task_local_arrays
+            .indexed_locals(self.program, self.body, self.spec.arity())
+            .into_iter()
+            .zip(&self.local_vars)
+            .map(|(remember, lv)| {
+                (remember && matches!(lv, LocalVar::Boxed(_))).then(|| ArraySnapshot {
+                    len: self.builder.declare_var(types::I64),
+                    storage: self.builder.declare_var(types::I64),
+                })
+            })
+            .collect();
 
         // 3. Emit entry prologue.
         self.builder.switch_to_block(prologue);
+        self.forget_array_snapshots();
         let mut params = self.builder.block_params(prologue).to_vec().into_iter();
         let mut param = || params.next().expect("signature declares every word");
 
@@ -1833,6 +1973,7 @@ impl<'a> FuncLowerer<'a, '_> {
         for bb_idx in 0..self.body.blocks.len() {
             let mir_bb = &self.body.blocks[bb_idx];
             self.builder.switch_to_block(self.blocks[bb_idx]);
+            self.block_copies.clear();
             self.current_block_shielded = mir_bb.shielded;
             self.emit_sync_shielded_state(mir_bb.shielded);
             self.emit_sync_handling_ctx(mir_bb.handling);
@@ -2113,6 +2254,13 @@ impl<'a> FuncLowerer<'a, '_> {
             StatementKind::Assign { destination, value } => {
                 let val = self.lower_rvalue(value, Some(destination), unwind)?;
                 self.write_place(destination, val, unwind)?;
+                if let (Place::Local(copy), Rvalue::Use(Operand::Copy(Place::Local(source)))) =
+                    (destination, value)
+                    && copy != source
+                {
+                    let source = self.copied_from(*source);
+                    self.block_copies.push((*copy, source));
+                }
             }
             StatementKind::FreshCell { local, carry_value } => {
                 let init_val = if *carry_value {
@@ -2568,6 +2716,7 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
     ) {
         let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
+        let remembered = self.array_snapshot(base);
         let may_be_object = matches!(val, LoweredVal::Boxed(_));
         let val = self.box_lowered_val(val);
         let (slow_bb, done_bb) = self.no_safepoint(|ns| {
@@ -2577,7 +2726,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
             // No fence: the store's address depends on the snapshot load, which
             // already orders the two.
-            let elem_addr = ns.array_slot_addr(base_val, known_list, idx_i64, slow_bb);
+            let elem_addr = ns.array_slot_addr(base_val, known_list, remembered, idx_i64, slow_bb);
             if may_be_object {
                 ns.store_value_atomic(elem_addr, 0, val);
             } else {
@@ -2621,6 +2770,7 @@ impl<'a> FuncLowerer<'a, '_> {
         const _: () = assert!(VALUE_SIZE == 16);
 
         let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
+        let remembered = self.array_snapshot(base);
         let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
             let slow_bb = ns.create_block();
             let merge_bb = ns.create_block();
@@ -2630,7 +2780,7 @@ impl<'a> FuncLowerer<'a, '_> {
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             // No fence between the snapshot and this load: see `array_slot_addr`.
             let miss_bb = ns.create_block();
-            let elem_addr = ns.array_slot_addr(base_val, known_list, idx_i64, miss_bb);
+            let elem_addr = ns.array_slot_addr(base_val, known_list, remembered, idx_i64, miss_bb);
             let fast_val = ns.load_value_atomic(elem_addr, 0);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
@@ -2824,6 +2974,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .jump(merge_bb, &[slow_val.as_block_arg()]);
 
         self.builder.switch_to_block(merge_bb);
+        self.forget_array_snapshots();
         merge_val
     }
 
@@ -2928,6 +3079,7 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().jump(merge_bb, &[slow_len.into()]);
 
         self.builder.switch_to_block(merge_bb);
+        self.forget_array_snapshots();
         self.scalar_val(ScalarAbi::Int, merge_len)
     }
 
