@@ -49,8 +49,8 @@ use bex2_abi::{
     VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
 };
 use bex2_heap_types::{
-    FUTURE_READY, ObjectHeaderFlags, ObjectLayout, THIN_ARC_BYTES_DATA_OFFSET, TruncatedTypeTag,
-    TypeTag,
+    FUTURE_READY, ObjectHeaderFlags, ObjectLayout, THIN_ARC_BYTES_DATA_OFFSET,
+    THIN_ARC_STRONG_OFFSET, TruncatedTypeTag, TypeTag,
 };
 use cranelift_codegen::{
     ir::{
@@ -1225,6 +1225,102 @@ impl NoSafepoint<'_, '_> {
 
         self.switch_to_block(slot_bb);
         self.array_elem_addr(storage_ptr, idx_i64)
+    }
+
+    /// `bytes[idx] = val` for a `uint8array` in bounds, as `array_set` does it:
+    /// under the container lock, and only while the backing bytes are not shared.
+    ///
+    /// The lock is what keeps a shared buffer unchanged. A native that borrows a
+    /// `uint8array` clones its `ThinArc` under the lock and reads the bytes as a
+    /// plain `&[u8]` (`BytesLease`), so a writer must see the clone and copy the
+    /// buffer instead of writing into it, and the clone must not happen between a
+    /// writer's check and its store. Taking the lock, checking that the strong
+    /// count is one (an acquire load, so a lease dropped on another thread
+    /// finished its reads first), storing the byte and releasing the lock is that
+    /// protocol. A shared buffer, a held lock, a value that is not an `int`, an
+    /// index out of bounds or an object that is not a `uint8array` goes to
+    /// `slow_bb` with the lock released. `payload` is the `int` when the value is
+    /// known to be one.
+    ///
+    /// The byte store is a release store, as the runtime's is: a byte has nothing
+    /// to publish, but a reader that loads it with acquire may rely on seeing what
+    /// this thread wrote before it.
+    fn bytes_set(
+        &mut self,
+        base_val: GcVal,
+        idx_i64: ir::Value,
+        val: GcVal,
+        payload: Option<ir::Value>,
+        slow_bb: ir::Block,
+        done_bb: ir::Block,
+    ) {
+        const LOCKED: u8 = ObjectHeaderFlags::LOCKED.bits();
+        let mem = MemFlagsData::trusted();
+        let (ah, ap) = self.unpack_val(base_val);
+        let is_bytes = self.emit_is_object_with_layout(ah, ap, ObjectLayout::Bytes);
+        let lock_bb = self.create_block();
+        let locked_bb = self.create_block();
+        let check_bb = self.create_block();
+        let store_bb = self.create_block();
+        let unlock_slow_bb = self.create_block();
+        self.set_cold_block(unlock_slow_bb);
+
+        let byte = match payload {
+            Some(n) => {
+                self.ins().brif(is_bytes, lock_bb, &[], slow_bb, &[]);
+                n
+            }
+            None => {
+                let int_bb = self.create_block();
+                self.ins().brif(is_bytes, int_bb, &[], slow_bb, &[]);
+                self.switch_to_block(int_bb);
+                let (vh, vp) = self.unpack_val(val);
+                let is_int = self.has_tag(vh, TruncatedTypeTag::INT);
+                self.ins().brif(is_int, lock_bb, &[], slow_bb, &[]);
+                vp
+            }
+        };
+
+        self.switch_to_block(lock_bb);
+        let flags_addr = self.ins().iadd_imm_s(ap, imm(OBJECT_HEADER_FLAGS_OFFSET));
+        let lock_bit = self.ins().iconst(types::I8, i64::from(LOCKED));
+        let before = self
+            .ins()
+            .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
+        let held = self.ins().band_imm_u(before, i64::from(LOCKED));
+        self.ins().brif(held, slow_bb, &[], locked_bb, &[]);
+
+        // The backing bytes and the length change only under the lock.
+        self.switch_to_block(locked_bb);
+        let text = self.ins().load(types::I64, mem, ap, off(BYTES_TEXT_OFFSET));
+        let len = self.ins().load(types::I64, mem, ap, off(BYTES_LEN_OFFSET));
+        let below_len = self.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len);
+        let has_bytes = self.ins().icmp_imm_s(IntCC::NotEqual, text, 0);
+        let in_bounds = self.ins().band(below_len, has_bytes);
+        self.ins()
+            .brif(in_bounds, check_bb, &[], unlock_slow_bb, &[]);
+
+        self.switch_to_block(check_bb);
+        let strong_addr = self.ins().iadd_imm_s(text, imm(THIN_ARC_STRONG_OFFSET));
+        let strong = self.ins().atomic_load(types::I64, mem, strong_addr);
+        let unique = self.ins().icmp_imm_s(IntCC::Equal, strong, 1);
+        self.ins().brif(unique, store_bb, &[], unlock_slow_bb, &[]);
+
+        self.switch_to_block(store_bb);
+        let data = self.ins().iadd_imm_s(text, imm(THIN_ARC_BYTES_DATA_OFFSET));
+        let byte_addr = self.ins().iadd(data, idx_i64);
+        let byte8 = self.ins().ireduce(types::I8, byte);
+        self.ins().atomic_store(mem, byte8, byte_addr);
+        let unlock_mask = self.ins().iconst(types::I8, i64::from(!LOCKED));
+        self.ins()
+            .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+        self.ins().jump(done_bb, &[]);
+
+        self.switch_to_block(unlock_slow_bb);
+        let unlock_mask = self.ins().iconst(types::I8, i64::from(!LOCKED));
+        self.ins()
+            .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+        self.ins().jump(slow_bb, &[]);
     }
 }
 
@@ -2557,8 +2653,9 @@ impl<'a> FuncLowerer<'a, '_> {
     /// A store that races with `push`, `insert`, `remove` or `sort` on the same
     /// array can be lost. Code that needs it kept must hold a lock of its own.
     ///
-    /// Negative indices, OOB errors, `uint8array`, and any other layout fall
-    /// back to the cold `baml_rt_array_set` helper.
+    /// An `int` stored into a `uint8array` in bounds is inline too, under the
+    /// lock (`NoSafepoint::bytes_set`). Negative indices, OOB errors, and any other
+    /// layout fall back to the cold `baml_rt_array_set` helper.
     fn emit_array_set_fast(
         &mut self,
         base: &Place,
@@ -2567,23 +2664,50 @@ impl<'a> FuncLowerer<'a, '_> {
         val: LoweredVal,
         unwind: Option<ValidUnwindTarget>,
     ) {
-        let known_list = matches!(self.static_place_ty(base), Some(RuntimeTy::List(_)));
+        let base_ty = self.static_place_ty(base);
+        let known_list = matches!(base_ty, Some(RuntimeTy::List(_)));
+        let known_bytes = matches!(base_ty, Some(RuntimeTy::Uint8Array));
         let may_be_object = matches!(val, LoweredVal::Boxed(_));
+        let byte_payload = match val {
+            LoweredVal::Int(n) => Some(Some(n)),
+            LoweredVal::Boxed(_) => Some(None),
+            LoweredVal::Float(_) | LoweredVal::Bool(_) => None,
+        };
         let val = self.box_lowered_val(val);
         let (slow_bb, done_bb) = self.no_safepoint(|ns| {
             let slow_bb = ns.create_block();
             let done_bb = ns.create_block();
             ns.set_cold_block(slow_bb);
 
-            // No fence: the store's address depends on the snapshot load, which
-            // already orders the two.
-            let elem_addr = ns.array_slot_addr(base_val, known_list, idx_i64, slow_bb);
-            if may_be_object {
-                ns.store_value_atomic(elem_addr, 0, val);
-            } else {
-                ns.store_scalar_atomic(elem_addr, val);
+            let bytes_bb = match byte_payload {
+                Some(_) if !known_list => Some(ns.create_block()),
+                _ => None,
+            };
+            if !known_bytes {
+                // No fence: the store's address depends on the snapshot load,
+                // which already orders the two.
+                let miss_bb = bytes_bb.unwrap_or(slow_bb);
+                let elem_addr = ns.array_slot_addr(base_val, known_list, idx_i64, miss_bb);
+                if may_be_object {
+                    ns.store_value_atomic(elem_addr, 0, val);
+                } else {
+                    ns.store_scalar_atomic(elem_addr, val);
+                }
+                ns.ins().jump(done_bb, &[]);
             }
-            ns.ins().jump(done_bb, &[]);
+            match (bytes_bb, byte_payload) {
+                (Some(bytes_bb), Some(payload)) => {
+                    if known_bytes {
+                        ns.ins().jump(bytes_bb, &[]);
+                    }
+                    ns.switch_to_block(bytes_bb);
+                    ns.bytes_set(base_val, idx_i64, val, payload, slow_bb, done_bb);
+                }
+                _ if known_bytes => {
+                    ns.ins().jump(slow_bb, &[]);
+                }
+                _ => {}
+            }
             (slow_bb, done_bb)
         });
 
