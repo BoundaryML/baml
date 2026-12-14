@@ -37,8 +37,10 @@ const _: () = assert!(align_of::<Value>() == VALUE_ALIGN);
 // ============================================================================
 
 pub const OBJECT_HEADER_LAYOUT_OFFSET: usize = offset_of!(ObjectHeader, layout);
+pub const OBJECT_HEADER_FLAGS_OFFSET: usize = offset_of!(ObjectHeader, flags);
 
 const _: () = assert!(OBJECT_HEADER_LAYOUT_OFFSET == 0);
+const _: () = assert!(OBJECT_HEADER_FLAGS_OFFSET == 1);
 
 // ============================================================================
 // InstanceObject & RustInstanceObject

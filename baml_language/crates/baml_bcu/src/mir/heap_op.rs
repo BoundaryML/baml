@@ -109,7 +109,7 @@ macro_rules! heap_op_table {
             ///
             /// Has observable side effects and may trigger GC (and thus `baml.Cleanup` hooks).
             InPlaceMutAlloc(InPlaceMutAllocHeapOp) {
-                ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1))];
+                ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push_fast];
                 SyncEnter = sync_enter(key) => [sync_enter(M, V(0))];
                 SemaphoreAdmit = semaphore_admit(sem) => [semaphore_admit(M, Class(Permit), V(0))];
             }

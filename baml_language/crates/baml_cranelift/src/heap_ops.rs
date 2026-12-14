@@ -111,6 +111,9 @@ pub(crate) enum Lowering {
     },
     /// The inline wait-free `array_at` fast path.
     ArrayAtFast,
+    /// The inline `array_push` fast path, calling `baml_rt_array_push` when
+    /// the lock is held or the storage is full.
+    ArrayPushFast,
     /// No runtime helper yet: raises through `baml_rt_unimplemented_native_stdlib`
     /// with the op's MIR name.
     Unimplemented(&'static str),
@@ -124,6 +127,9 @@ pub(crate) trait HeapLowering {
 macro_rules! lowering {
     ($name:ident [array_at_fast]) => {
         Lowering::ArrayAtFast
+    };
+    ($name:ident [array_push_fast]) => {
+        Lowering::ArrayPushFast
     };
     ($name:ident [unimplemented]) => {
         Lowering::Unimplemented(stringify!($name))
