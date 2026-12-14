@@ -444,6 +444,96 @@ function main(dir: string) -> string throws baml.errors.Io | baml.errors.ParseEr
     assert!(r.stderr.contains("error (uncaught exception)"), "{r:?}");
 }
 
+/// Changes under a mount are reconciled with the final VFS tree: a file
+/// written and then renamed arrives with its contents, a renamed directory
+/// arrives whole, a file moved in from outside the mount is created, and a
+/// file moved out is removed without touching the host outside the mount.
+#[test]
+fn pack_wasm_mount_writeback_follows_renames() {
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function main(dir: string, outside: string) -> string throws baml.errors.Io | baml.errors.ParseError {
+    baml.fs.write(`${dir}/a.txt`, "fresh");
+    baml.fs.rename(`${dir}/a.txt`, `${dir}/b.txt`);
+    baml.fs.mkdir(`${dir}/d`, baml.fs.MkdirOptions { recursive: true });
+    baml.fs.write(`${dir}/d/x.txt`, "inner");
+    baml.fs.rename(`${dir}/d`, `${dir}/e`);
+    baml.fs.mkdir(outside, baml.fs.MkdirOptions { recursive: true });
+    baml.fs.write(`${outside}/in.txt`, "from outside");
+    baml.fs.rename(`${outside}/in.txt`, `${dir}/moved_in.txt`);
+    baml.fs.rename(`${dir}/input.txt`, `${outside}/out.txt`);
+    "ok"
+}
+"#,
+    );
+    let p = pack_both(project.path(), "renames", &["main"]);
+
+    let data = tempfile::tempdir().unwrap();
+    let data_dir = data.path().canonicalize().unwrap();
+    let mount = data_dir.join("mount");
+    let outside = data_dir.join("outside");
+    fs::create_dir(&mount).unwrap();
+    fs::write(mount.join("input.txt"), "hello").unwrap();
+    let dir = mount.to_str().unwrap();
+    let r = run_mjs(
+        &p.mjs,
+        &["--dir", dir, "--outside", outside.to_str().unwrap()],
+        &[("BAML_WASM_MOUNT", dir)],
+    );
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.stdout, "ok\n", "{r:?}");
+    assert_eq!(fs::read_to_string(mount.join("b.txt")).unwrap(), "fresh");
+    assert_eq!(fs::read_to_string(mount.join("e/x.txt")).unwrap(), "inner");
+    assert_eq!(
+        fs::read_to_string(mount.join("moved_in.txt")).unwrap(),
+        "from outside"
+    );
+    for gone in ["a.txt", "d", "input.txt"] {
+        assert!(!mount.join(gone).exists(), "{gone} should not exist");
+    }
+    // Nothing outside the mount is created on the host.
+    assert!(!outside.exists(), "{r:?}");
+}
+
+/// A symbolic link inside a mount does not let a program write outside it:
+/// the write is refused, the run fails, and other changes still arrive.
+#[test]
+fn pack_wasm_mount_writeback_refuses_symlink_escape() {
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function main(dir: string) -> string throws baml.errors.Io | baml.errors.ParseError {
+    baml.fs.mkdir(`${dir}/link`, baml.fs.MkdirOptions { recursive: true });
+    baml.fs.write(`${dir}/link/escaped.txt`, "x");
+    baml.fs.write(`${dir}/fine.txt`, "y");
+    "ok"
+}
+"#,
+    );
+    let p = pack_both(project.path(), "escape", &["main"]);
+
+    let data = tempfile::tempdir().unwrap();
+    let data_dir = data.path().canonicalize().unwrap();
+    let mount = data_dir.join("mount");
+    let outside = data_dir.join("outside");
+    fs::create_dir(&mount).unwrap();
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, mount.join("link")).unwrap();
+    let dir = mount.to_str().unwrap();
+    let r = run_mjs(&p.mjs, &["--dir", dir], &[("BAML_WASM_MOUNT", dir)]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert!(
+        r.stderr
+            .contains("could not write file changes back to the mounted directories"),
+        "{r:?}"
+    );
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "{r:?}");
+    assert_eq!(fs::read_to_string(mount.join("fine.txt")).unwrap(), "y");
+}
+
 // ============================================================================
 // sleep, spawn, and await
 // ============================================================================

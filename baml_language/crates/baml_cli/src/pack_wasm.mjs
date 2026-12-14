@@ -278,6 +278,96 @@ async function pack$run(argv, options, { before, after }) {
   }
 }
 
+/**
+ * Brings the host directories under `mounts` up to date with the final VFS
+ * tree for every path in `changes` (the VFS change log), and returns one
+ * message per path that could not be updated.
+ *
+ * Paths are reconciled against the final tree rather than by replaying the
+ * log, so a file written and then renamed arrives with its contents. A path
+ * is only touched when it lies under a mount and no symbolic link takes it
+ * outside one. After a change-log overflow, the mounts and every path in
+ * `snapshot` (what was copied into the VFS at start) are reconciled.
+ */
+function pack$reconcile(fs, path, rt, mounts, snapshot, changes) {
+  const under = (root, p) => p === root || p.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  const underMount = (p) => mounts.some((m) => under(m, p));
+  const realMounts = [];
+  for (const m of mounts) {
+    try {
+      realMounts.push(fs.realpathSync(m));
+    } catch {
+      // A mount that no longer exists accepts no writes.
+    }
+  }
+  const lstat = (p) => {
+    try {
+      return fs.lstatSync(p);
+    } catch {
+      return null;
+    }
+  };
+  // The nearest existing ancestor of `p` must resolve inside a mount.
+  const checkConfined = (p) => {
+    let dir = path.dirname(p);
+    while (lstat(dir) === null && path.dirname(dir) !== dir) dir = path.dirname(dir);
+    const real = fs.realpathSync(dir);
+    if (!realMounts.some((m) => under(m, real))) throw new Error("resolves outside the mounted directories");
+  };
+  const vfsType = (p) => {
+    try {
+      return rt.stat(p).type;
+    } catch {
+      return null;
+    }
+  };
+  const copyOut = (p, type) => {
+    checkConfined(p);
+    const host = lstat(p);
+    if (host?.isSymbolicLink()) throw new Error("is a symbolic link on the host");
+    if (type === "dir") {
+      if (host !== null && !host.isDirectory()) fs.rmSync(p, { force: true });
+      fs.mkdirSync(p, { recursive: true });
+      for (const entry of rt.readDir(p)) copyOut(path.join(p, entry.name), entry.type);
+    } else {
+      if (host?.isDirectory()) fs.rmSync(p, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, rt.readFile(p));
+    }
+  };
+
+  const touched = new Set();
+  let overflow = false;
+  for (const c of changes) {
+    if (c.kind === "overflow") {
+      overflow = true;
+      continue;
+    }
+    if (underMount(c.path)) touched.add(c.path);
+    if (c.to !== undefined && underMount(c.to)) touched.add(c.to);
+  }
+  if (overflow) {
+    for (const m of mounts) touched.add(m);
+    for (const p of snapshot) touched.add(p);
+  }
+  const failures = [];
+  // Parents before children, so a directory is in place before its entries.
+  for (const p of [...touched].sort()) {
+    try {
+      const type = vfsType(p);
+      if (type !== null) {
+        copyOut(p, type);
+      } else if (!mounts.includes(p) && lstat(p) !== null) {
+        checkConfined(p);
+        fs.rmSync(p, { recursive: true, force: true });
+      }
+    } catch (e) {
+      failures.push(`${p}: ${e?.message ?? e}`);
+    }
+  }
+  return failures;
+}
+
 /** `node PROGRAM.mjs [args...]`: run like the natively packed executable. */
 async function pack$main() {
   const fs = await import("node:fs");
@@ -307,7 +397,7 @@ async function pack$main() {
     .split(path.delimiter)
     .filter(Boolean)
     .map((d) => path.resolve(d));
-  const underMount = (p) => mounts.some((m) => p === m || p.startsWith(m + path.sep));
+  const underMount = (p) => mounts.some((m) => p === m || p.startsWith(m.endsWith(path.sep) ? m : m + path.sep));
   const own = new Set([fileURLToPath(import.meta.url)]);
   if (pack$program.wasm !== null) own.add(fileURLToPath(new URL(pack$program.wasm, import.meta.url)));
   const files = {};
@@ -327,34 +417,9 @@ async function pack$main() {
   }
 
   // Applies the program's file-system changes under the mounts to the host.
+  let syncFailures = [];
   const syncBack = (rt) => {
-    for (const c of rt.drainChanges()) {
-      if (c.kind === "overflow") {
-        stderr(new TextEncoder().encode("warning: the virtual file system change log overflowed; host copies may be stale\n"));
-        continue;
-      }
-      if (!underMount(c.path) && !(c.to && underMount(c.to))) continue;
-      try {
-        switch (c.kind) {
-          case "write":
-            fs.mkdirSync(path.dirname(c.path), { recursive: true });
-            fs.writeFileSync(c.path, rt.readFile(c.path));
-            break;
-          case "mkdir":
-            fs.mkdirSync(c.path, { recursive: true });
-            break;
-          case "remove":
-            fs.rmSync(c.path, { recursive: true, force: true });
-            break;
-          case "rename":
-            fs.renameSync(c.path, c.to);
-            break;
-        }
-      } catch {
-        // The path changed again later in the log; a later entry brings the
-        // host copy up to date.
-      }
-    }
+    syncFailures = pack$reconcile(fs, path, rt, mounts, [...Object.keys(files), ...dirs], rt.drainChanges());
   };
 
   const options = {
@@ -384,6 +449,11 @@ async function pack$main() {
       fail(`${e.message.replace(/ Raise it with .*$/, "")} Set BAML_MAX_HEAP_BYTES to raise it.`);
     }
     fail(e?.message ?? String(e));
+  }
+  if (syncFailures.length > 0) {
+    const list = syncFailures.map((f) => `  ${f}\n`).join("");
+    stderr(new TextEncoder().encode(`error: could not write file changes back to the mounted directories:\n${list}`));
+    if (code === 0) code = 1;
   }
   process.exit(code);
 }
