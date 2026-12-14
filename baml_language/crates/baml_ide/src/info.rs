@@ -2166,13 +2166,13 @@ pub(crate) fn type_impl_label(
     self_ty: &baml_type::Ty,
     resolved: &baml_compiler2_hir_ty::impls::ResolvedImpl<'_>,
 ) -> String {
-    let head = render_impl_head(reader, resolved.facts.interface());
+    let head = render_impl_head(reader, &resolved.facts.interface);
     if impl_is_for_type(self_ty, resolved) {
         head
     } else {
         format!(
             "{head} for {}",
-            render_impl_target(reader, resolved.facts.for_ty_pattern())
+            render_impl_target(reader, &resolved.facts.for_ty_pattern)
         )
     }
 }
@@ -2233,7 +2233,7 @@ pub(crate) fn impl_is_for_type(
     resolved: &baml_compiler2_hir_ty::impls::ResolvedImpl<'_>,
 ) -> bool {
     use baml_type::Ty;
-    match (&resolved.facts.for_ty_pattern().to_plain(), self_ty) {
+    match (&resolved.facts.for_ty_pattern.to_plain(), self_ty) {
         (Ty::Class(pattern, ..), Ty::Class(own, ..)) | (Ty::Enum(pattern), Ty::Enum(own)) => {
             pattern == own
         }
@@ -2258,7 +2258,7 @@ pub(crate) fn impl_method_row<'db>(
     use baml_compiler2_hir::{item_data::MethodOwner, loc::DeclRef};
     use baml_compiler2_hir_ty::{
         extern_loc::{exported_impl_identity, extern_function_row, impl_identity},
-        impls::{ResolvedImplFacts, impl_facts},
+        impls::impl_facts,
     };
 
     match func {
@@ -2268,7 +2268,7 @@ pub(crate) fn impl_method_row<'db>(
                 return None;
             };
             let facts = impl_facts(db, block).resolved()?;
-            let identity = impl_identity(&ResolvedImplFacts::Source { block, facts });
+            let identity = impl_identity(facts);
             let root = baml_compiler2_hir::file_package::file_package(db, block.file(db)).root;
             let name = &item_data::function_data(db, method).name;
             baml_compiler2_hir_ty::package_interface::package_interface(db, root)
@@ -2333,14 +2333,14 @@ pub(crate) fn type_impls<'db>(
         .map(|resolved| {
             let display = render_impl_row(
                 reader,
-                resolved.facts.generic_params(),
-                resolved.facts.interface(),
-                resolved.facts.for_ty_pattern(),
+                &resolved.facts.generic_params,
+                &resolved.facts.interface,
+                &resolved.facts.for_ty_pattern,
             );
             let label = type_impl_label(reader, &self_ty, &resolved);
             let associated_types = resolved
                 .facts
-                .associated_types()
+                .associated_types
                 .iter()
                 .map(|(name, ty)| {
                     (

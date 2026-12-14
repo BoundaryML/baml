@@ -1597,9 +1597,16 @@ async fn required_content_type_is_sent_once_and_short_recording_url_uses_actual_
     assert_eq!(put.headers["x-amz-content-sha256"], "UNSIGNED-PAYLOAD");
 }
 
+/// Long enough for a loaded CI runner to get a request to the mock server
+/// before the client gives up on it. The server records a request only once
+/// it has read the whole body, so at 100 ms a retry could time out before it
+/// was recorded, and the test that counts attempts saw one where two were
+/// sent.
+const LARGE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// A plan with one file and one 64 KiB blob uploaded on its own, against a
 /// server that takes `delay` to accept the blob and lets its URL live for
-/// `lifetime`.
+/// `lifetime`. Each request is given [`LARGE_UPLOAD_TIMEOUT`].
 async fn large_upload(
     delay: Duration,
     lifetime: Duration,
@@ -1632,7 +1639,7 @@ async fn large_upload(
         .mount(&server)
         .await;
     let mut settings = config(&server);
-    settings.request_timeout = Duration::from_millis(100);
+    settings.request_timeout = LARGE_UPLOAD_TIMEOUT;
     settings.min_upload_bytes_per_second = min_upload_bytes_per_second;
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
     let pool = SnapshotPool::unbounded(Limits::default());
@@ -1663,9 +1670,12 @@ async fn large_upload(
 #[tokio::test]
 async fn a_slow_upload_is_given_time_for_its_body_and_no_more() {
     let hour = Duration::from_secs(3600);
-    let slow = Duration::from_millis(500);
-    // 64 KiB at 64 KiB a second: a second on top of the request timeout.
-    let (result, puts) = large_upload(slow, hour, 64 * 1024).await;
+    // Twice the request timeout: an attempt with no time for its body times
+    // out first.
+    let slow = 2 * LARGE_UPLOAD_TIMEOUT;
+    // 64 KiB at 16 KiB a second: four seconds on top of the request timeout,
+    // so the attempt outlasts the server's delay.
+    let (result, puts) = large_upload(slow, hour, 16 * 1024).await;
     assert_eq!(result, Ok(()));
     assert_eq!(puts.len(), 2);
     // At a rate that gives the body no time of its own, each attempt at the
