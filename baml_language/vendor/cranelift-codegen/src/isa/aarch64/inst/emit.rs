@@ -2288,8 +2288,10 @@ impl MachInstEmit for Inst {
                 relaxed,
             } => {
                 if relaxed {
-                    // dmb ishst (Store-Store publication barrier for freshly initialized objects)
-                    sink.put4(enc_dmb_ishst());
+                    if !flags.nopublish() {
+                        // dmb ishst (Store-Store publication barrier for freshly initialized objects)
+                        sink.put4(enc_dmb_ishst());
+                    }
                 } else {
                     // dmb ish
                     sink.put4(enc_dmb_ish());

@@ -1985,13 +1985,15 @@ impl Inst {
                 rt1,
                 rt2,
                 rn,
+                flags,
                 relaxed,
-                ..
             } => {
                 let rt1 = pretty_print_ireg(rt1, OperandSize::Size64);
                 let rt2 = pretty_print_ireg(rt2, OperandSize::Size64);
                 let rn = pretty_print_ireg(rn, OperandSize::Size64);
-                if relaxed {
+                if relaxed && flags.nopublish() {
+                    format!("stp {rt1}, {rt2}, [{rn}]")
+                } else if relaxed {
                     format!("dmb ishst ; stp {rt1}, {rt2}, [{rn}]")
                 } else {
                     format!("dmb ish ; stp {rt1}, {rt2}, [{rn}] ; dmb ish")

@@ -3,6 +3,7 @@
 Upstream base:
 - `cranelift-codegen 0.138.0` (from crates.io / `bytecodealliance/wasmtime`)
 - `cranelift-codegen-meta 0.138.0` (from crates.io / `bytecodealliance/wasmtime`)
+- `cranelift-frontend 0.138.0` (from crates.io / `bytecodealliance/wasmtime`)
 
 Wired via `[patch.crates-io]` in `baml_language/Cargo.toml` and excluded from the
 workspace so upstream formatting and lints stay isolated.
@@ -78,6 +79,31 @@ workspace so upstream formatting and lints stay isolated.
       followed by `mfence` (full `SeqCst`, loop-free, no fixed register clobbers).
   - Priority-1 `lock cmpxchg16b` rules remain the fallback when `has_avx` is
     `false`.
+
+## Patch 4: `MemFlags` `nopublish` bit (Bit 6)
+
+- `vendor/cranelift-codegen/src/machinst/mod.rs`
+- `vendor/cranelift-codegen/src/ir/memflags.rs`
+- `vendor/cranelift-codegen/src/isa/aarch64/inst/emit.rs`
+- `vendor/cranelift-codegen/src/isa/aarch64/inst/mod.rs`
+  - A `relaxed nopublish` 128-bit store is for a value that points to nothing
+    (an `int`, `float` or `bool`). It is as tear-free as a `relaxed` one, but
+    has no earlier writes to publish, so FEAT_LSE2 emits a bare `stp` without
+    the `dmb ishst`. Other lowerings ignore the flag: they have no separate
+    fence to leave out.
+
+## Patch 5: spill around cold safepoints only
+
+- `vendor/cranelift-frontend/src/frontend/safepoints/rare.rs` (new)
+- `vendor/cranelift-frontend/src/frontend/safepoints.rs`
+  - Upstream spills a stack-map value at its definition and reloads it at every
+    use as soon as it is live across any safepoint. `rewrite_rare` runs first
+    and takes the values that are live across safepoints in cold blocks only.
+    It spills and reloads them there, and merges the reloaded value with the
+    original one through block parameters. All other values are rewritten as
+    upstream does.
+  - Under debug assertions, the pass reruns its liveness analysis on the result
+    and panics if any stack-map value is still live across a safepoint.
 
 ## Hygiene
 

@@ -225,6 +225,7 @@ impl MemFlagsData {
             "can_move" => self.with_can_move(true),
             "volatile" => self.with_volatile(true),
             "relaxed" => self.with_relaxed(true),
+            "nopublish" => self.with_nopublish(true),
 
             other => match TrapCode::from_str(other) {
                 Ok(code) => self.with_trap_code(Some(code)),
@@ -414,6 +415,21 @@ impl MemFlagsData {
     /// Set or clear the `relaxed` flag, returning new flags.
     pub const fn with_relaxed(mut self, enabled: bool) -> Self {
         self.flags = self.flags.with_relaxed(enabled);
+        self
+    }
+
+    /// Test if the `nopublish` flag is set.
+    ///
+    /// Marks a `relaxed` store of a value that points to nothing. The store is
+    /// still tear-free, but has no earlier writes to publish, so AArch64
+    /// `FEAT_LSE2` emits a bare `stp` without the `dmb ishst`.
+    pub const fn nopublish(self) -> bool {
+        self.flags.nopublish()
+    }
+
+    /// Set or clear the `nopublish` flag, returning new flags.
+    pub const fn with_nopublish(mut self, enabled: bool) -> Self {
+        self.flags = self.flags.with_nopublish(enabled);
         self
     }
 
