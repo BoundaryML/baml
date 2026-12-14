@@ -85,6 +85,10 @@ pub enum TupleElements {
 pub trait AliasMap {
     fn get(&self, name: &DeclName) -> Option<&Ty>;
 
+    fn get_generic(&self, _name: &DeclName) -> Option<(&[ParamTy], &Ty)> {
+        None
+    }
+
     fn contains_key(&self, name: &DeclName) -> bool {
         self.get(name).is_some()
     }
@@ -103,6 +107,11 @@ impl crate::normalize::TypeContext for AliasEquivCtx<'_> {
 
     fn alias_def(&self, name: &DeclName) -> Option<Ty> {
         self.aliases.get(name).cloned()
+    }
+
+    fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, Ty)> {
+        let (params, body) = self.aliases.get_generic(name)?;
+        Some((params.to_vec(), body.clone()))
     }
 
     fn implements_interface(&self, _concrete: &Ty, _interface: &crate::Interface) -> bool {
@@ -211,7 +220,10 @@ pub const MAX_UNIFY_DEPTH: usize = 256;
 pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => generic_params.contains(name),
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => args
+        Ty::Class(_, args)
+        | Ty::GenericTypeAlias(_, args)
+        | Ty::Union(args)
+        | Ty::Tuple(args) => args
             .iter()
             .any(|arg| contains_bound_typevar(arg, generic_params)),
         Ty::Interface(_, args, associated_bindings) => {
@@ -252,7 +264,10 @@ pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
 pub fn all_typevars_within(ty: &Ty, vars: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => vars.contains(name),
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
+        Ty::Class(_, args)
+        | Ty::GenericTypeAlias(_, args)
+        | Ty::Union(args)
+        | Ty::Tuple(args) => {
             args.iter().all(|arg| all_typevars_within(arg, vars))
         }
         Ty::Interface(_, args, associated_bindings) => {
@@ -304,7 +319,9 @@ pub fn var_under_union(param: &ParamTy, ty: &Ty) -> bool {
         match ty {
             Ty::TypeVar(candidate) => in_union && candidate == param,
             Ty::Union(members) => members.iter().any(|m| occurs(param, m, true)),
-            Ty::Class(_, args) | Ty::Tuple(args) => args.iter().any(|a| occurs(param, a, in_union)),
+            Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Tuple(args) => {
+                args.iter().any(|a| occurs(param, a, in_union))
+            }
             Ty::Interface(_, args, assoc) => {
                 args.iter().any(|a| occurs(param, a, in_union))
                     || assoc.iter().any(|(_, t)| occurs(param, t, in_union))
@@ -383,6 +400,10 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             Box::new(nf(error, enum_variants)),
         ),
         Ty::Class(name, args) => Ty::Class(
+            name.clone(),
+            args.iter().map(|a| nf(a, enum_variants)).collect(),
+        ),
+        Ty::GenericTypeAlias(name, args) => Ty::GenericTypeAlias(
             name.clone(),
             args.iter().map(|a| nf(a, enum_variants)).collect(),
         ),
@@ -518,12 +539,16 @@ fn fold_finite_bases(flat: &mut Vec<Ty>, enum_variants: EnumVariants) {
 pub fn expand_alias_head(ty: &Ty, env: &AliasEquivCtx<'_>) -> Ty {
     let mut current = ty.clone();
     for _ in 0..64 {
-        let Ty::TypeAlias(qtn) = &current else {
-            break;
-        };
-        match env.aliases.get(qtn) {
-            Some(next) => current = next.clone(),
-            None => break,
+        match &current {
+            Ty::TypeAlias(qtn) => match env.aliases.get(qtn) {
+                Some(next) => current = next.clone(),
+                None => break,
+            },
+            Ty::GenericTypeAlias(qtn, args) => match env.generic_alias_def(qtn, args) {
+                Some(next) => current = next,
+                None => break,
+            },
+            _ => break,
         }
     }
     current
@@ -752,6 +777,7 @@ fn unify_into_at(
             | Ty::Resource
             | Ty::PromptAst
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::TypeVar(..)
             | Ty::Unknown
             | Ty::Never
@@ -1009,6 +1035,11 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
             let rebuilt_args: Box<[Ty<N>]> =
                 type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
             Ty::Class(name.clone(), rebuilt_args)
+        }
+        Ty::GenericTypeAlias(name, type_args) => {
+            let rebuilt_args: Box<[Ty<N>]> =
+                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
+            Ty::GenericTypeAlias(name.clone(), rebuilt_args)
         }
         Ty::Interface(name, type_args, associated_bindings) => {
             let rebuilt_args: Box<[Ty<N>]> =
@@ -1279,7 +1310,10 @@ fn occurs_in(n: &ParamTy, t: &Ty, vars: &[ParamTy], bindings: &TypeBindings) -> 
     let t = chase_var(t, vars, bindings);
     match &t {
         Ty::TypeVar(m) => m == n,
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
+        Ty::Class(_, args)
+        | Ty::GenericTypeAlias(_, args)
+        | Ty::Union(args)
+        | Ty::Tuple(args) => {
             args.iter().any(|a| occurs_in(n, a, vars, bindings))
         }
         Ty::Interface(_, args, assoc) => {

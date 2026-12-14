@@ -2562,9 +2562,11 @@ fn verify_mir<'db>(
         let Some(function) = lookup.resolve_function_ref(*func_id) else {
             return false;
         };
-        let declared =
-            &baml_compiler2_hir_ty::callable::callable_signature(db, function).return_type;
-        DeclRuntimeTy::try_from(declared).is_ok_and(|declared| excludes_null(&declared))
+        let declared = baml_compiler2_hir_ty::facts::expand_generic_aliases(
+            db,
+            &baml_compiler2_hir_ty::callable::callable_signature(db, function).return_type,
+        );
+        DeclRuntimeTy::try_from(&declared).is_ok_and(|declared| excludes_null(&declared))
     });
 
     // 13. No local is typed as a builtin's carrier class.
@@ -2876,7 +2878,8 @@ fn verify_operand_types<'db>(
             continue;
         }
         for (index, (param, argument)) in signature.params.iter().zip(values).enumerate() {
-            let Ok(wanted) = DeclRuntimeTy::try_from(&param.ty) else {
+            let expanded = baml_compiler2_hir_ty::facts::expand_generic_aliases(db, &param.ty);
+            let Ok(wanted) = DeclRuntimeTy::try_from(&expanded) else {
                 continue;
             };
             if let Some(held) = local_ty(argument)

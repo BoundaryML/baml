@@ -281,6 +281,7 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
             | Ty::Resource
             | Ty::PromptAst
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::TypeVar(..)
             | Ty::Never,
             _,

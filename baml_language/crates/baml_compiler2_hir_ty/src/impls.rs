@@ -84,12 +84,18 @@ fn subject_head_is_implementor(db: &dyn baml_compiler2_hir::Db, ty: &baml_type::
     let mut head = ty.clone();
     // Bounded: a cyclic alias is rejected at its declaration (E0068).
     for _ in 0..64 {
-        let baml_type::Ty::TypeAlias(name) = &head else {
-            break;
-        };
-        match crate::facts::uncached_alias_def(db, name) {
-            Some(expanded) => head = expanded,
-            None => break,
+        match &head {
+            baml_type::Ty::TypeAlias(name) => match crate::facts::uncached_alias_def(db, name) {
+                Some(expanded) => head = expanded,
+                None => break,
+            },
+            baml_type::Ty::GenericTypeAlias(name, args) => {
+                match crate::facts::uncached_generic_alias_def(db, name, args) {
+                    Some(expanded) => head = expanded,
+                    None => break,
+                }
+            }
+            _ => break,
         }
     }
     head.is_valid_impl_subject()
@@ -220,36 +226,15 @@ pub fn impl_facts<'db>(
     // The generic frame and for-target. Both spellings arrive in one shape
     // (an in-body block carries its class's generics and the class as its
     // for-target), so this is the one path.
-    let frame: Vec<ParamTy> = data
-        .generics
+    let frame = crate::lower::impl_frame(db, block);
+    let bounds_map = crate::lower::impl_generic_bounds(db, block);
+    let param_bounds: Vec<Vec<baml_type::Interface>> = frame
         .iter()
-        .enumerate()
-        .map(|(index, param)| {
-            ParamTy::new(
-                u32::try_from(index).expect("impl generic index overflow"),
-                param.name.clone(),
-            )
-        })
+        .map(|param| bounds_map.get(param).cloned().unwrap_or_default())
         .collect();
-    let ctx = crate::lower::lower_ctx_for_file(db, file).with_frame(frame.clone());
-    let param_bounds: Vec<Vec<baml_type::Interface>> = data
-        .generics
-        .iter()
-        .map(|param| {
-            param
-                .bounds
-                .iter()
-                .filter_map(|&type_ref| {
-                    crate::lower::reject_holes(&ctx.lower_type_ref_at(
-                        &data.type_refs,
-                        type_ref,
-                        crate::lower::TypePosition::ConstraintHead,
-                    ))
-                    .as_interface()
-                })
-                .collect()
-        })
-        .collect();
+    let ctx = crate::lower::lower_ctx_for_file(db, file)
+        .with_frame(frame.clone())
+        .with_bounds(bounds_map.clone());
     let for_ty_plain =
         crate::lower::reject_holes(&ctx.lower_type_ref(&data.type_refs, data.for_target));
     // E0138, decided on the LOWERED form — never the normalized one.
@@ -271,18 +256,6 @@ pub fn impl_facts<'db>(
         ClosedTy::from_plain(&baml_type::Ty::error())
     };
     let params = frame;
-
-    // The impl's own bounds ride along: `type Output = T.Item` must
-    // find `Item`'s declaring interface through `T`'s declared bound.
-    let bounds_map: FxHashMap<ParamTy, Vec<baml_type::Interface>> = params
-        .iter()
-        .cloned()
-        .zip(param_bounds.iter())
-        .map(|(param, bounds)| (param, bounds.clone()))
-        .collect();
-    let ctx = crate::lower::lower_ctx_for_file(db, file)
-        .with_frame(params.clone())
-        .with_bounds(bounds_map.clone());
     // An impl names its interface by path. A path headed by an item of this
     // namespace (`baml.ToString` beside a `class baml`) is a projection off
     // that item, which names no interface — and determining what it does
@@ -555,6 +528,12 @@ impl TypeContext for AliasOnlyFacts<'_> {
         self.memoized.as_ref().map_or_else(
             || crate::facts::uncached_alias_def(self.db, name),
             |facts| facts.alias_def(name),
+        )
+    }
+    fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, baml_type::Ty)> {
+        self.memoized.as_ref().map_or_else(
+            || crate::facts::uncached_generic_alias_template(self.db, name),
+            |facts| facts.generic_alias_template(name),
         )
     }
     fn enum_variants(&self, name: &DeclName) -> Option<Vec<Name>> {
@@ -1720,12 +1699,20 @@ pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
     // Bounded: an alias chain leading back to itself is rejected at its
     // declaration (E0068).
     for _ in 0..64 {
-        let InferTy::TypeAlias(name) = head.kind() else {
-            break;
-        };
-        match aliases.alias_def(name) {
-            Some(expanded) => head = Ty::from_plain(&expanded),
-            None => break,
+        match head.kind() {
+            InferTy::TypeAlias(name) => match aliases.alias_def(name) {
+                Some(expanded) => head = Ty::from_plain(&expanded),
+                None => break,
+            },
+            InferTy::GenericTypeAlias(name, args) => match aliases.generic_alias_template(name) {
+                Some((params, body)) => {
+                    let bindings: FxHashMap<ParamTy, Ty> =
+                        params.into_iter().zip(args.iter().cloned()).collect();
+                    head = Ty::from_plain(&body).substitute_bindings(&bindings);
+                }
+                None => break,
+            },
+            _ => break,
         }
     }
     head
@@ -1845,7 +1832,8 @@ fn collect_packages(lang: baml_base::LangRoots, ty: &Ty, out: &mut Vec<baml_base
         | InferTy::Interface(qtn, ..)
         | InferTy::Enum(qtn)
         | InferTy::EnumVariant(qtn, ..)
-        | InferTy::TypeAlias(qtn) => out.push(qtn.root()),
+        | InferTy::TypeAlias(qtn)
+        | InferTy::GenericTypeAlias(qtn, ..) => out.push(qtn.root()),
         _ => {}
     }
     // Primitives and structural types live in the stdlib package.
@@ -1908,7 +1896,8 @@ fn match_impl_head(
         return None;
     }
     for (pattern, target) in facts.interface.generics.iter().zip(&interface.generics) {
-        if !match_pattern(pattern, target, &params, &mut bindings, eq) {
+        let target = reduce_ground_projections(db, target, 8);
+        if !match_pattern(pattern, &target, &params, &mut bindings, eq) {
             return None;
         }
     }
@@ -2339,7 +2328,13 @@ pub(crate) fn head_satisfies(
     want: &InferInterface,
     eq: &AliasOnlyFacts<'_>,
 ) -> bool {
-    head_matches(have, want, eq)
+    have.name == want.name
+        && have.generics.len() == want.generics.len()
+        && have.generics.iter().zip(&want.generics).all(|(a, b)| {
+            let a = reduce_ground_projections(db, a, 8);
+            let b = reduce_ground_projections(db, b, 8);
+            eq_admitted(&a, &b, eq)
+        })
         && want.associated_types.iter().all(|(name, want_pin)| {
             have.associated_types.iter().any(|(have_name, have_pin)| {
                 if have_name != name {

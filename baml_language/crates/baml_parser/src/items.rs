@@ -1974,6 +1974,10 @@ impl Parse for TypeAliasDef {
         let docs = alloc_docs(p, docs, DocOwner::Other);
         let docs = p.out.alloc_list(docs);
         let name = expect_name(p, "type alias name");
+        let generics = p
+            .cur
+            .eat::<punct::Less>()
+            .map(|l| GenericParamList::parse(p, l));
         let eq = p.expect::<punct::Equals>();
         // Runtime type atoms are accepted here too; the declaration checker
         // reports that they have no lexical scope.
@@ -1986,6 +1990,7 @@ impl Parse for TypeAliasDef {
                 docs,
                 kw,
                 name,
+                generics,
                 eq,
                 ty,
                 semi,

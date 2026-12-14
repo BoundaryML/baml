@@ -107,6 +107,7 @@ fn primitive_member(vm: &BexVm, value: Value, ty: &Ty) -> Option<bool> {
         | Ty::Resource
         | Ty::PromptAst
         | Ty::TypeAlias(_)
+        | Ty::GenericTypeAlias(..)
         | Ty::TypeVar(_)
         | Ty::AssociatedTypeProjection { .. }
         | Ty::Never

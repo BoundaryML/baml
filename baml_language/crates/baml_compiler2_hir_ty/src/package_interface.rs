@@ -734,7 +734,12 @@ fn validate_row_identities(
                     param_bounds,
                     ..
                 } => (generic_params.len(), param_bounds.len()),
-                ExportedType::Enum { .. } | ExportedType::TypeAlias { .. } => (0, 0),
+                ExportedType::TypeAlias {
+                    generic_params,
+                    generic_param_bounds,
+                    ..
+                } => (generic_params.len(), generic_param_bounds.len()),
+                ExportedType::Enum { .. } => (0, 0),
             };
             if params != bound_lists {
                 return Err(ImportError::UnpairedBounds {
@@ -1318,9 +1323,19 @@ fn lower_alias_export<'db>(
     name: &Name,
 ) -> ExportedType {
     let _ = pkg_items;
+    let generic_params = crate::lower::type_alias_generic_frame(db, ta_loc);
+    let generic_param_bounds = plain_bounds(
+        &generic_params,
+        &crate::lower::type_alias_generic_bounds(db, ta_loc),
+    );
     let resolved = crate::lower::type_alias_value(db, ta_loc);
     let qtn = qualify_def(db, Definition::TypeAlias(ta_loc), name);
-    ExportedType::TypeAlias { qtn, resolved }
+    ExportedType::TypeAlias {
+        qtn,
+        generic_params,
+        generic_param_bounds,
+        resolved,
+    }
 }
 
 /// Lower an interface at its declaration scope. Every row is span-free and

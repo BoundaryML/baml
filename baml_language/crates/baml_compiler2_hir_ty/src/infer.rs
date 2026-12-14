@@ -26,6 +26,7 @@ pub(crate) mod truthy;
 pub mod unify;
 
 use std::{cell::RefCell, path::PathBuf, sync::Arc};
+use baml_type::interned::TyVocabulary as _;
 
 use baml_compiler2_ast::{
     ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprField, PatId, Pattern,
@@ -90,7 +91,19 @@ use crate::{
 #[derive(Clone, Copy)]
 enum OwnArgs {
     Call(ExprId),
+    /// A call whose first `usize` explicit type arguments were already
+    /// consumed by a generic class-alias qualifier (e.g. `Box<int>.new(1)`).
+    CallSkip(ExprId, usize),
     Fresh,
+}
+
+impl OwnArgs {
+    fn call_id(self) -> Option<ExprId> {
+        match self {
+            OwnArgs::Call(call) | OwnArgs::CallSkip(call, _) => Some(call),
+            OwnArgs::Fresh => None,
+        }
+    }
 }
 
 /// The written halves of a fully-qualified item reference's qualifier — the
@@ -2210,7 +2223,7 @@ fn checked_function_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_function_body(db, function))
+    checked_body_impl(db, infer_function_body(db, function))
 }
 
 #[salsa::tracked(returns(ref))]
@@ -2218,7 +2231,7 @@ fn checked_let_body<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_let_body(db, let_binding))
+    checked_body_impl(db, infer_let_body(db, let_binding))
 }
 
 #[salsa::tracked(returns(ref))]
@@ -2226,10 +2239,11 @@ fn checked_parameter_defaults<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: baml_compiler2_hir::loc::FunctionLoc<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
-    checked_body_impl(infer_parameter_defaults(db, function))
+    checked_body_impl(db, infer_parameter_defaults(db, function))
 }
 
 fn checked_body_impl<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
     result: &InferenceResult<'db>,
 ) -> Result<CheckedInferenceResult<'db>, UncheckedBody> {
     if result
@@ -2249,7 +2263,10 @@ fn checked_body_impl<'db>(
     }
     Ok(result
         .clone()
-        .try_map_types(baml_type::RuntimeTy::try_from)
+        .try_map_types(|ty| {
+            let expanded = crate::facts::expand_generic_aliases(db, &ty);
+            baml_type::RuntimeTy::try_from(expanded)
+        })
         .unwrap_or_else(|_| unreachable!("no recorded type carries the error sentinel")))
 }
 
@@ -3991,12 +4008,14 @@ impl<'db> InferenceContext<'db> {
         // errors never falsely diverge.
         let resolved = self.table.resolve_completely(&ty);
         let is_never = matches!(resolved.kind(), InferTy::Never)
-            || (matches!(resolved.kind(), InferTy::TypeAlias(_))
-                && matches!(
-                    self.resolve_structure_operand(&resolved, &mut FxHashSet::default())
-                        .kind(),
-                    InferTy::Never
-                ));
+            || (matches!(
+                resolved.kind(),
+                InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
+            ) && matches!(
+                self.resolve_structure_operand(&resolved, &mut FxHashSet::default())
+                    .kind(),
+                InferTy::Never
+            ));
         if is_never {
             self.set_diverges(Diverges::Always);
         }
@@ -5240,14 +5259,35 @@ impl<'db> InferenceContext<'db> {
         // Keep the normalization shape-directed: expanding every alias here
         // would erase nominal alias identity from unrelated diagnostics.
         if matches!(actual.kind(), InferTy::Function { .. })
-            && matches!(expected.kind(), InferTy::TypeAlias(..))
+            && matches!(
+                expected.kind(),
+                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..)
+            )
         {
             expected = self.expand_alias_ty(&expected);
         }
-        if matches!(actual.kind(), InferTy::TypeAlias(..))
-            && matches!(expected.kind(), InferTy::Function { .. })
+        if matches!(
+            actual.kind(),
+            InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..)
+        ) && matches!(expected.kind(), InferTy::Function { .. })
         {
             actual = self.expand_alias_ty(&actual);
+        }
+        // Generic type aliases are always acyclic and transparent; when
+        // inference variables are present and neither side is a bare var
+        // (which should preserve the alias name as its bound), unfold
+        // generic aliases so structural rules (union arms, classes, lists,
+        // tuples, etc.) can infer through them.
+        if !matches!(actual.kind(), InferTy::InferVar { .. })
+            && !matches!(expected.kind(), InferTy::InferVar { .. })
+            && (actual.has_infer() || expected.has_infer())
+        {
+            if matches!(actual.kind(), InferTy::GenericTypeAlias(..)) {
+                actual = self.expand_alias_ty(&actual);
+            }
+            if matches!(expected.kind(), InferTy::GenericTypeAlias(..)) {
+                expected = self.expand_alias_ty(&expected);
+            }
         }
         // Normalize-then-relate (rustc's FnCtxt normalize-before-unify;
         // r-a's `normalize_projection_ty` during unification): a GROUND
@@ -5689,10 +5729,15 @@ impl<'db> InferenceContext<'db> {
     /// a mismatch whose two sides FINALIZE to the same type - the first
     /// catch of the error-channel contract.
     fn eq_piece(&mut self, a: &Ty, b: &Ty) -> bool {
-        let a = self.table.resolve_completely(a);
-        let b = self.table.resolve_completely(b);
+        let mut a = self.table.resolve_completely(a);
+        let mut b = self.table.resolve_completely(b);
         if !a.has_infer() && !b.has_infer() {
             return self.cached_equivalent(&a, &b);
+        }
+        let bare_var = |ty: &Ty| matches!(ty.kind(), InferTy::InferVar { .. });
+        if !bare_var(&a) && !bare_var(&b) {
+            a = self.expand_generic_aliases_deep(&a, 16);
+            b = self.expand_generic_aliases_deep(&b, 16);
         }
         // A projection whose base still carries variables cannot relate
         // structurally - rustc keeps the pair as a lazy `Projection`
@@ -8461,7 +8506,12 @@ impl<'db> InferenceContext<'db> {
         position: crate::lower::TypePosition,
     ) -> Vec<Ty> {
         match own {
-            OwnArgs::Call(call) => self.instantiation_args_at(call, params, Some(callee), position),
+            OwnArgs::Call(call) => {
+                self.instantiation_args_at_offset(call, 0, params, Some(callee), position)
+            }
+            OwnArgs::CallSkip(call, skip) => {
+                self.instantiation_args_at_offset(call, skip, params, Some(callee), position)
+            }
             OwnArgs::Fresh => params
                 .iter()
                 .map(|param| self.fresh_required_arg(param, anchor))
@@ -8634,7 +8684,7 @@ impl<'db> InferenceContext<'db> {
         );
         instantiation.extend(own_args);
         match own {
-            OwnArgs::Call(call) => {
+            OwnArgs::Call(call) | OwnArgs::CallSkip(call, _) => {
                 instantiation = self.write_call_type_args(call, &instantiation, 0);
             }
             OwnArgs::Fresh => {
@@ -8883,13 +8933,18 @@ impl<'db> InferenceContext<'db> {
     ) -> Option<Ty> {
         // The qualifier is resolved ONCE, to the class it denotes wherever
         // that class is declared; each tier below then reads that class.
-        let Some((class, pinned)) = self.static_class_for(head, prefix) else {
+        let Some((class, pinned, consumed)) = self.static_class_for(head, prefix, own, anchor)
+        else {
             let written = self.lower_scoped_type_path(head, prefix);
             if written.contains_error() {
                 return None;
             }
             let target = crate::impls::interned_ty(&crate::lower::reject_holes(&written));
             return self.impl_static_value(target, member, own, anchor, record_at);
+        };
+        let own = match (own, consumed) {
+            (OwnArgs::Call(call), skip) if skip > 0 => OwnArgs::CallSkip(call, skip),
+            (own, _) => own,
         };
         let inherent = match class {
             DeclRef::Source(class) => self.source_class_static_value(
@@ -8940,8 +8995,26 @@ impl<'db> InferenceContext<'db> {
         };
         let (instantiation, own_offset) = match (own, pinned) {
             (OwnArgs::Call(call), Some(owner_args)) => {
-                let own_args =
-                    self.instantiation_args_at(call, &row.generic_params, Some(member), position);
+                let own_args = self.instantiation_args_at_offset(
+                    call,
+                    0,
+                    &row.generic_params,
+                    Some(member),
+                    position,
+                );
+                let own_offset = owner_args.len();
+                let mut instantiation = owner_args;
+                instantiation.extend(own_args);
+                (instantiation, own_offset)
+            }
+            (OwnArgs::CallSkip(call, skip), Some(owner_args)) => {
+                let own_args = self.instantiation_args_at_offset(
+                    call,
+                    skip,
+                    &row.generic_params,
+                    Some(member),
+                    position,
+                );
                 let own_offset = owner_args.len();
                 let mut instantiation = owner_args;
                 instantiation.extend(own_args);
@@ -8950,6 +9023,16 @@ impl<'db> InferenceContext<'db> {
             (OwnArgs::Call(call), None) => {
                 let instantiation =
                     self.instantiation_args_at(call, &frame, Some(member), position);
+                (instantiation, 0)
+            }
+            (OwnArgs::CallSkip(call, skip), None) => {
+                let instantiation = self.instantiation_args_at_offset(
+                    call,
+                    skip,
+                    &frame,
+                    Some(member),
+                    position,
+                );
                 (instantiation, 0)
             }
             (OwnArgs::Fresh, Some(mut owner_args)) => {
@@ -8969,7 +9052,7 @@ impl<'db> InferenceContext<'db> {
                 0,
             ),
         };
-        let instantiation = if let OwnArgs::Call(call) = own {
+        let instantiation = if let Some(call) = own.call_id() {
             let instantiation = self.write_call_type_args(call, &instantiation, own_offset);
             self.register_callable_instantiation(callable, &instantiation, anchor);
             instantiation
@@ -9179,7 +9262,7 @@ impl<'db> InferenceContext<'db> {
                 0,
             ),
         };
-        if let OwnArgs::Call(call) = own {
+        if let Some(call) = own.call_id() {
             let instantiation = self.write_call_type_args(call, &instantiation, own_offset);
             self.register_callable_instantiation(DeclRef::Source(method), &instantiation, anchor);
             if let Some(record_at) = record_at {
@@ -9295,10 +9378,12 @@ impl<'db> InferenceContext<'db> {
     /// vars); `Some` pins it (an alias expansion carries its target's
     /// args).
     fn static_class_for(
-        &self,
+        &mut self,
         head: PathHead,
         prefix: &[baml_type::Name],
-    ) -> Option<(ClassRef<'db>, Option<Vec<Ty>>)> {
+        own: OwnArgs,
+        anchor: ExprId,
+    ) -> Option<(ClassRef<'db>, Option<Vec<Ty>>, usize)> {
         use baml_compiler2_hir::contributions::Definition;
 
         use crate::{lower::ResolvedTypeDefinition, package_interface::ExportedType};
@@ -9306,26 +9391,104 @@ impl<'db> InferenceContext<'db> {
         if self.scoped_type_param_heads(head, prefix) {
             return None;
         }
-        match self.lower.resolve_type(head, prefix) {
+        let alias_info = match self.lower.resolve_type(head, prefix) {
             Some(ResolvedTypeDefinition::Source(Definition::Class(class))) => {
-                return Some((DeclRef::Source(class), None));
+                return Some((DeclRef::Source(class), None, 0));
             }
-            Some(ResolvedTypeDefinition::Exported(exported)) => {
-                if let ExportedType::Class { qtn, .. } = exported.as_ref()
-                    && let Some(class) = mounted_class_loc(self.db, qtn)
-                {
-                    return Some((DeclRef::External(class), None));
+            Some(ResolvedTypeDefinition::Source(Definition::TypeAlias(alias))) => {
+                let params = crate::lower::type_alias_generic_frame(self.db, alias);
+                if !params.is_empty() {
+                    let bounds = crate::lower::type_alias_generic_bounds(self.db, alias);
+                    let body = crate::lower::type_alias_value(self.db, alias);
+                    Some((params, bounds, body))
+                } else {
+                    None
                 }
             }
-            Some(ResolvedTypeDefinition::Source(_)) | None => {}
+            Some(ResolvedTypeDefinition::Exported(exported)) => match exported.as_ref() {
+                ExportedType::Class { qtn, .. } => {
+                    if let Some(class) = mounted_class_loc(self.db, qtn) {
+                        return Some((DeclRef::External(class), None, 0));
+                    }
+                    None
+                }
+                ExportedType::TypeAlias {
+                    generic_params,
+                    generic_param_bounds,
+                    resolved,
+                    ..
+                } if !generic_params.is_empty() => {
+                    let bounds: FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>> =
+                        generic_params
+                            .iter()
+                            .cloned()
+                            .zip(generic_param_bounds.iter().cloned())
+                            .collect();
+                    Some((generic_params.clone(), bounds, resolved.clone()))
+                }
+                _ => None,
+            },
+            Some(ResolvedTypeDefinition::Source(_)) | None => None,
+        };
+        if let Some((alias_params, alias_bounds, alias_body)) = alias_info {
+            let (class_head, class_arg_plains) = self.class_denoted_by(alias_body)?;
+            let short = prefix
+                .last()
+                .cloned()
+                .unwrap_or_else(|| baml_type::Name::new(""));
+            let written = own
+                .call_id()
+                .and_then(|call| self.type_refs.expr_type_args.get(&call).cloned())
+                .unwrap_or_default();
+            let consumed = written.len().min(alias_params.len());
+            if !written.is_empty() && written.len() < alias_params.len() {
+                self.report(PendingDiag::WrongTypeArgArity {
+                    expr: anchor,
+                    callee: short,
+                    expected: alias_params.len(),
+                    got: written.len(),
+                });
+            }
+            let mut alias_args = Vec::with_capacity(alias_params.len());
+            for (idx, param) in alias_params.iter().enumerate() {
+                if let Some(&type_ref) = written.get(idx) {
+                    let (lowered, diagnostics) = self.lower_body_type_ref_at(
+                        type_ref,
+                        crate::lower::TypePosition::Existential,
+                        crate::lower::HolePolicy::Allowed,
+                    );
+                    self.queue_body_lowering_diagnostics(diagnostics);
+                    alias_args.push(self.reject_expr_position_holes(&lowered, anchor));
+                } else if !written.is_empty() {
+                    alias_args.push(Ty::error());
+                } else {
+                    alias_args.push(self.fresh_required_arg(param, anchor));
+                }
+            }
+            self.register_type_alias_bounds(&alias_bounds, &alias_args, anchor);
+            let bindings: FxHashMap<baml_type::ParamTy, Ty> = alias_params
+                .iter()
+                .cloned()
+                .zip(alias_args.iter().cloned())
+                .collect();
+            let pinned: Vec<Ty> = class_arg_plains
+                .iter()
+                .map(|arg| crate::impls::interned_ty(arg).substitute_bindings(&bindings))
+                .collect();
+            let class_ref = match crate::facts::definition_of(self.db, &class_head) {
+                Some(Definition::Class(class)) => DeclRef::Source(class),
+                Some(_) => return None,
+                None => DeclRef::External(mounted_class_loc(self.db, &class_head)?),
+            };
+            return Some((class_ref, Some(pinned), consumed));
         }
         let ty = self.static_qualifier_ty(head, prefix)?;
         if let Some((class, args)) = crate::method_resolution::receiver_class(&self.facts, &ty, 8) {
-            return Some((DeclRef::Source(class), Some(args)));
+            return Some((DeclRef::Source(class), Some(args), 0));
         }
         let (qtn, args) = crate::method_resolution::external_class_for_type(&self.facts, &ty, 8)?;
         let class = mounted_class_loc(self.db, &qtn)?;
-        Some((DeclRef::External(class), Some(args)))
+        Some((DeclRef::External(class), Some(args), 0))
     }
 
     /// A class's generic frame, wherever it is declared.
@@ -9400,12 +9563,45 @@ impl<'db> InferenceContext<'db> {
                 let method = self.interface_method_loc(interface, member)?;
                 Some((DeclRef::Source(interface), DeclRef::Source(method)))
             }
+            ResolvedTypeDefinition::Source(Definition::TypeAlias(alias)) => {
+                let body = crate::lower::type_alias_value(self.db, alias);
+                let baml_type::Ty::Interface(qtn, ..) = body else {
+                    return None;
+                };
+                match self.interface_ref_for(&qtn)? {
+                    DeclRef::Source(interface) => {
+                        let method = self.interface_method_loc(interface, member)?;
+                        Some((DeclRef::Source(interface), DeclRef::Source(method)))
+                    }
+                    DeclRef::External(interface) => {
+                        let method =
+                            extern_interface_method(self.db, interface.head(self.db), member)?;
+                        Some((DeclRef::External(interface), DeclRef::External(method)))
+                    }
+                }
+            }
             ResolvedTypeDefinition::Source(_) => None,
             ResolvedTypeDefinition::Exported(exported) => match exported.as_ref() {
                 crate::package_interface::ExportedType::Interface { qtn, .. } => {
                     let interface = crate::extern_loc::mounted_interface_loc(self.db, qtn)?;
                     let method = extern_interface_method(self.db, interface.head(self.db), member)?;
                     Some((DeclRef::External(interface), DeclRef::External(method)))
+                }
+                crate::package_interface::ExportedType::TypeAlias { resolved, .. } => {
+                    let baml_type::Ty::Interface(qtn, ..) = resolved else {
+                        return None;
+                    };
+                    match self.interface_ref_for(qtn)? {
+                        DeclRef::Source(interface) => {
+                            let method = self.interface_method_loc(interface, member)?;
+                            Some((DeclRef::Source(interface), DeclRef::Source(method)))
+                        }
+                        DeclRef::External(interface) => {
+                            let method =
+                                extern_interface_method(self.db, interface.head(self.db), member)?;
+                            Some((DeclRef::External(interface), DeclRef::External(method)))
+                        }
+                    }
                 }
                 _ => None,
             },
@@ -9793,6 +9989,41 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
+    fn register_type_alias_bounds(
+        &mut self,
+        bounds: &FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>,
+        instantiation: &[Ty],
+        at: ExprId,
+    ) {
+        for (param, param_bounds) in bounds {
+            let Some(arg) = instantiation.get(param.index() as usize) else {
+                continue;
+            };
+            for bound in param_bounds {
+                let bound = InferInterface::from_constraint(bound);
+                let interface = baml_type::interned::InferInterface::new(
+                    bound.name.clone(),
+                    bound
+                        .generics
+                        .iter()
+                        .map(|generic| substitute_params(generic, instantiation))
+                        .collect(),
+                    bound
+                        .associated_types
+                        .iter()
+                        .map(|(name, ty)| (name.clone(), substitute_params(ty, instantiation)))
+                        .collect(),
+                );
+                self.register_obligation(obligations::Obligation::implements(
+                    arg.clone(),
+                    interface,
+                    at,
+                    obligations::GoalPurpose::Bound,
+                ));
+            }
+        }
+    }
+
     /// The instantiation vector for a generic item at a use site: explicit
     /// turbofish args (with `_` holes as fresh vars) where written, fresh
     /// variables everywhere else.
@@ -9822,11 +10053,22 @@ impl<'db> InferenceContext<'db> {
         callee: Option<&baml_type::Name>,
         position: crate::lower::TypePosition,
     ) -> Vec<Ty> {
-        let written = self
+        self.instantiation_args_at_offset(site, 0, generic_params, callee, position)
+    }
+
+    fn instantiation_args_at_offset(
+        &mut self,
+        site: ExprId,
+        skip: usize,
+        generic_params: &[baml_type::ParamTy],
+        callee: Option<&baml_type::Name>,
+        position: crate::lower::TypePosition,
+    ) -> Vec<Ty> {
+        let written: Vec<_> = self
             .type_refs
             .expr_type_args
             .get(&site)
-            .cloned()
+            .map(|args| args.get(skip..).unwrap_or(&[]).to_vec())
             .unwrap_or_default();
         // Explicit turbofish counts against the WRITABLE params (synthetic
         // effect params are elaboration's, never spelled).
@@ -10150,14 +10392,19 @@ impl<'db> InferenceContext<'db> {
             return Err(ConstructorMiss::TypeParameter);
         }
         let db = self.db;
-        let alias_value = match self.lower.resolve_type(head, type_name.segments()) {
+        let (alias_params, alias_bounds, alias_value) = match self
+            .lower
+            .resolve_type(head, type_name.segments())
+        {
             None => return Err(ConstructorMiss::Unresolved),
             Some(ResolvedTypeDefinition::Source(Definition::Class(class))) => {
                 return Ok((DeclRef::Source(class), None));
             }
-            Some(ResolvedTypeDefinition::Source(Definition::TypeAlias(alias))) => {
-                crate::lower::type_alias_value(db, alias)
-            }
+            Some(ResolvedTypeDefinition::Source(Definition::TypeAlias(alias))) => (
+                crate::lower::type_alias_generic_frame(db, alias),
+                crate::lower::type_alias_generic_bounds(db, alias),
+                crate::lower::type_alias_value(db, alias),
+            ),
             Some(ResolvedTypeDefinition::Source(_)) => return Err(ConstructorMiss::Unresolved),
             Some(ResolvedTypeDefinition::Exported(exported)) => match exported.as_ref() {
                 ExportedType::Class { qtn, .. } => {
@@ -10165,27 +10412,47 @@ impl<'db> InferenceContext<'db> {
                         .map(|class| (DeclRef::External(class), None))
                         .ok_or(ConstructorMiss::Unresolved);
                 }
-                ExportedType::TypeAlias { resolved, .. } => resolved.clone(),
+                ExportedType::TypeAlias {
+                    generic_params,
+                    generic_param_bounds,
+                    resolved,
+                    ..
+                } => {
+                    let bounds: FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>> =
+                        generic_params
+                            .iter()
+                            .cloned()
+                            .zip(generic_param_bounds.iter().cloned())
+                            .collect();
+                    (generic_params.clone(), bounds, resolved.clone())
+                }
                 ExportedType::Enum { .. } | ExportedType::Interface { .. } => {
                     return Err(ConstructorMiss::Unresolved);
                 }
             },
         };
         let short = baml_type::Name::new(type_name.leaf().as_str());
-        // An alias takes no arguments of its own: written ones are an arity
-        // error, and the class's come from the alias's definition.
-        let written = self
-            .type_refs
-            .expr_type_args
-            .get(&object)
-            .map_or(0, |args| args.len());
-        if written > 0 {
-            self.report(PendingDiag::AliasTakesNoTypeArgs {
-                expr: object,
-                name: short.clone(),
-                got: written,
-            });
-        }
+        let alias_args = if alias_params.is_empty() {
+            // A non-generic alias takes no arguments of its own: written ones
+            // are an arity error, and the class's come from the alias's body.
+            let written = self
+                .type_refs
+                .expr_type_args
+                .get(&object)
+                .map_or(0, |args| args.len());
+            if written > 0 {
+                self.report(PendingDiag::AliasTakesNoTypeArgs {
+                    expr: object,
+                    name: short.clone(),
+                    got: written,
+                });
+            }
+            Vec::new()
+        } else {
+            let args = self.instantiation_args(object, &alias_params, Some(&short));
+            self.register_type_alias_bounds(&alias_bounds, &args, object);
+            args
+        };
         let Some((head, args)) = self.class_denoted_by(alias_value.clone()) else {
             self.report(PendingDiag::AliasNotConstructible {
                 expr: object,
@@ -10194,7 +10461,22 @@ impl<'db> InferenceContext<'db> {
             });
             return Err(ConstructorMiss::Reported);
         };
-        let pinned = Some(args.iter().map(crate::impls::interned_ty).collect());
+        let bindings: FxHashMap<baml_type::ParamTy, Ty> = alias_params
+            .into_iter()
+            .zip(alias_args)
+            .collect();
+        let pinned = Some(
+            args.iter()
+                .map(|arg| {
+                    let interned = crate::impls::interned_ty(arg);
+                    if bindings.is_empty() {
+                        interned
+                    } else {
+                        interned.substitute_bindings(&bindings)
+                    }
+                })
+                .collect(),
+        );
         match crate::facts::definition_of(db, &head) {
             Some(Definition::Class(class)) => Ok((DeclRef::Source(class), pinned)),
             Some(_) => Err(ConstructorMiss::Unresolved),
@@ -10220,6 +10502,13 @@ impl<'db> InferenceContext<'db> {
                         return None;
                     }
                     ty = crate::facts::uncached_alias_def(self.db, &name)?;
+                    visited.push(name);
+                }
+                baml_type::Ty::GenericTypeAlias(name, args) => {
+                    if visited.contains(&name) {
+                        return None;
+                    }
+                    ty = crate::facts::uncached_generic_alias_def(self.db, &name, &args)?;
                     visited.push(name);
                 }
                 _ => return None,
@@ -11338,6 +11627,24 @@ impl<'db> InferenceContext<'db> {
         crate::impls::expand_alias_head(ty, &self.facts)
     }
 
+    /// Recursively expands `GenericTypeAlias` occurrences (bounded by `fuel`)
+    /// so structural unification in `eq_piece` sees through transparent
+    /// generic aliases without touching non-generic (potentially recursive)
+    /// `TypeAlias` heads.
+    fn expand_generic_aliases_deep(&self, ty: &Ty, fuel: u8) -> Ty {
+        if fuel == 0 {
+            return ty.clone();
+        }
+        if matches!(ty.kind(), InferTy::GenericTypeAlias(..)) {
+            let expanded = self.expand_alias_ty(ty);
+            if expanded == *ty {
+                return expanded;
+            }
+            return self.expand_generic_aliases_deep(&expanded, fuel - 1);
+        }
+        ty.map_children(|child| self.expand_generic_aliases_deep(child, fuel))
+    }
+
     /// The sole concrete function type at a callback root: `ty` itself, or
     /// the unique function member nested through unions and type aliases.
     ///
@@ -11371,7 +11678,7 @@ impl<'db> InferenceContext<'db> {
                         .iter()
                         .all(|member| collect(this, member, callback, fuel.saturating_sub(1)))
                 }
-                InferTy::TypeAlias(..) => false,
+                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) => false,
                 _ => true,
             }
         }
@@ -11657,6 +11964,24 @@ impl<'db> InferenceContext<'db> {
                             expanded,
                             found,
                         ),
+                        None => true,
+                    }
+                }
+                InferTy::GenericTypeAlias(name, args) => {
+                    if expanded.contains(name) {
+                        return true;
+                    }
+                    expanded.push(name.clone());
+                    match baml_type::normalize::TypeContext::generic_alias_template(
+                        &this.facts,
+                        name,
+                    ) {
+                        Some((params, body)) => {
+                            let bindings: FxHashMap<baml_type::ParamTy, Ty> =
+                                params.into_iter().zip(args.iter().cloned()).collect();
+                            let expansion = Ty::from_plain(&body).substitute_bindings(&bindings);
+                            search(this, &expansion, pick, same, expanded, found)
+                        }
                         None => true,
                     }
                 }
@@ -12002,6 +12327,12 @@ impl<'db> InferenceContext<'db> {
                     .collect(),
             ),
             LoweringTyShape::Class(name, args) => InferTy::Class(
+                name.clone(),
+                args.iter()
+                    .map(|arg| self.ingest_lowered(arg, policy))
+                    .collect(),
+            ),
+            LoweringTyShape::GenericTypeAlias(name, args) => InferTy::GenericTypeAlias(
                 name.clone(),
                 args.iter()
                     .map(|arg| self.ingest_lowered(arg, policy))
@@ -12714,14 +13045,28 @@ impl<'db> InferenceContext<'db> {
             out: &mut std::collections::BTreeSet<baml_type::Ty>,
         ) {
             for leaf in crate::throw_facts::flatten_declared_ty_to_facts(ty) {
-                let baml_type::Ty::TypeAlias(name) = &leaf else {
-                    out.insert(leaf);
-                    continue;
-                };
-                if seen.insert(leaf.clone())
-                    && let Some(target) = baml_type::normalize::TypeContext::alias_def(facts, name)
-                {
-                    visit(facts, &target, seen, out);
+                match &leaf {
+                    baml_type::Ty::TypeAlias(name) => {
+                        if seen.insert(leaf.clone())
+                            && let Some(target) =
+                                baml_type::normalize::TypeContext::alias_def(facts, name)
+                        {
+                            visit(facts, &target, seen, out);
+                        }
+                    }
+                    baml_type::Ty::GenericTypeAlias(name, args) => {
+                        if seen.insert(leaf.clone())
+                            && let Some(target) =
+                                baml_type::normalize::TypeContext::generic_alias_def(
+                                    facts, name, args,
+                                )
+                        {
+                            visit(facts, &target, seen, out);
+                        }
+                    }
+                    _ => {
+                        out.insert(leaf);
+                    }
                 }
             }
         }
@@ -12764,7 +13109,12 @@ impl<'db> InferenceContext<'db> {
         let written_aliases: Vec<baml_type::Ty> =
             crate::package_interface::flatten_ty_to_facts(&rendered_plain(&declared))
                 .into_iter()
-                .filter(|fact| matches!(fact, baml_type::Ty::TypeAlias(..)))
+                .filter(|fact| {
+                    matches!(
+                        fact,
+                        baml_type::Ty::TypeAlias(..) | baml_type::Ty::GenericTypeAlias(..)
+                    )
+                })
                 .collect();
         let alias_members: std::collections::BTreeSet<baml_type::Ty> = written_aliases
             .iter()
@@ -12866,7 +13216,10 @@ impl<'db> InferenceContext<'db> {
         let mut extra_types: Vec<String> = declared_facts
             .iter()
             .filter(|decl| {
-                let covered = if matches!(decl, baml_type::Ty::TypeAlias(..)) {
+                let covered = if matches!(
+                    decl,
+                    baml_type::Ty::TypeAlias(..) | baml_type::Ty::GenericTypeAlias(..)
+                ) {
                     // A clause names an alias to share one error set across
                     // functions, so the alias is judged as written: it is
                     // extraneous only when nothing it stands for is thrown.
@@ -13017,7 +13370,7 @@ impl<'db> InferenceContext<'db> {
             match ty.kind() {
                 InferTy::Unknown => true,
                 InferTy::Union(members) => members.iter().any(|member| walk(this, member, fuel)),
-                InferTy::TypeAlias(..) => {
+                InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) => {
                     fuel == 0 || walk(this, &this.expand_alias_ty(ty), fuel - 1)
                 }
                 _ => false,
@@ -16021,7 +16374,10 @@ impl<'db> InferenceContext<'db> {
         // recursive aliases expose their root while keeping back-edges named.
         // Recorded types retain their written names; only structure demands
         // use this spelling. Open/error types stay on the structural path.
-        if matches!(resolved.kind(), InferTy::TypeAlias(..) | InferTy::Union(..)) {
+        if matches!(
+            resolved.kind(),
+            InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..) | InferTy::Union(..)
+        ) {
             if !resolved.has_error()
                 && let Ok(closed) = ClosedTy::try_from(&resolved)
             {
@@ -16182,7 +16538,8 @@ impl<'db> InferenceContext<'db> {
         member: &baml_type::Ty,
     ) -> baml_type::unify::Overlap {
         use baml_type::normalize::TypeContext as _;
-        let aliases = self.overlap_alias_map();
+        let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
+        let aliases = crate::interfaces::normalized_alias_map(self.db, info.root);
         let enum_variants = |qtn: &baml_type::DeclName| self.facts.enum_variants(qtn);
         let implements = |ty: &baml_type::Ty, iface: &baml_type::Interface| {
             self.facts.implements_interface(ty, iface)
@@ -16704,6 +17061,7 @@ fn nearest_scoped_relaxation(ty: &baml_type::Ty, variance: RelaxationVariance) -
         },
         Plain::Tuple(..)
         | Plain::Class(..)
+        | Plain::GenericTypeAlias(..)
         | Plain::Interface(..)
         | Plain::List(..)
         | Plain::Map { .. }
@@ -16929,6 +17287,7 @@ fn may_become_unit(ty: &Ty) -> bool {
         | InferTy::Resource
         | InferTy::PromptAst
         | InferTy::TypeAlias(..)
+        | InferTy::GenericTypeAlias(..)
         | InferTy::TypeVar(..)
         | InferTy::Unknown
         | InferTy::Never

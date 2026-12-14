@@ -144,6 +144,7 @@ pub(crate) fn lower_generic_param_interface_bounds<'db>(
     pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
     ns: &[Name],
     generic_param_names: &[ParamTy],
+    scope_bounds: &TypeVarBoundsMap,
     diags: &mut Vec<TirTypeError>,
 ) -> Vec<baml_type::Interface> {
     let mut ifaces = Vec::new();
@@ -153,7 +154,7 @@ pub(crate) fn lower_generic_param_interface_bounds<'db>(
             package_items: pkg_items,
             ns_context: ns,
             generic_params: generic_param_names,
-            bounds: &TypeVarBoundsMap::default(),
+            bounds: scope_bounds,
             self_ty: None,
         };
         let ty = lower_ref_in_at(
@@ -231,6 +232,7 @@ pub fn impl_data<'db>(
             bound_diags.push(TirTypeError::DuplicateGenericParam { name: name.clone() });
         }
     }
+    let converged_bounds = crate::lower::impl_generic_bounds(db, impl_loc);
     let generic_params: Vec<_> = generics
         .iter()
         .zip(generic_param_names.iter())
@@ -242,6 +244,7 @@ pub fn impl_data<'db>(
                 pkg_items,
                 ns,
                 &generic_param_names,
+                &converged_bounds,
                 &mut bound_diags,
             );
             (param.clone(), ifaces)
@@ -879,39 +882,31 @@ fn split_params(
 /// dropped (already diagnosed at its own declaration).
 fn method_generic_bound_interfaces<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
-    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
-    ns: &[Name],
+    file: baml_base::SourceFile,
     scope_generics: &[ParamTy],
+    owner_bounds: &TypeVarBoundsMap,
     spec: &InterfaceMethodSpec<'_>,
 ) -> Vec<(Name, Vec<baml_type::Interface>)> {
-    let empty = TypeVarBoundsMap::default();
-    spec.generic_bounds()
+    let own_count = spec.generic_bounds().len();
+    let own_start = scope_generics.len().saturating_sub(own_count);
+    let own_params = &scope_generics[own_start..];
+    let converged = crate::lower::lower_generic_bounds_fixpoint(
+        db,
+        file,
+        scope_generics,
+        own_params,
+        spec.generic_bounds(),
+        spec.bound_store(),
+        owner_bounds.clone(),
+    );
+    own_params
         .iter()
-        .map(|declared| {
-            let conjunction = declared
-                .bounds
-                .iter()
-                .filter_map(|&id| {
-                    let mut d = Vec::new();
-                    let scope = LowerScope {
-                        db,
-                        package_items: pkg_items,
-                        ns_context: ns,
-                        generic_params: scope_generics,
-                        bounds: &empty,
-                        self_ty: None,
-                    };
-                    lower_ref_in_at(
-                        &scope,
-                        spec.bound_store(),
-                        id,
-                        crate::lower::TypePosition::ConstraintHead,
-                        &mut d,
-                    )
-                    .as_interface()
-                })
-                .collect();
-            (declared.name.clone(), conjunction)
+        .zip(spec.generic_bounds())
+        .map(|(param, declared)| {
+            (
+                declared.name.clone(),
+                converged.get(param).cloned().unwrap_or_default(),
+            )
         })
         .collect()
 }
@@ -1434,9 +1429,9 @@ pub fn validate_impl_signatures<'db>(
             super::append_params(&iface_generic_params, &iface_spec.generic_param_names());
         let iface_method_bounds = method_generic_bound_interfaces(
             db,
-            iface_pkg_items,
-            &iface_pkg_info.namespace_path,
+            data.interface.file(db),
             &iface_scope_generics,
+            &iface_bounds,
             &iface_spec,
         )
         .into_iter()
@@ -1653,9 +1648,9 @@ impl<'db> OverrideCheck<'_, 'db> {
         // interface method's bound at the same position.
         let impl_bounds = method_generic_bound_interfaces(
             self.db,
-            self.pkg_items,
-            self.namespace,
+            method_loc.file(self.db),
             &impl_scope_generics,
+            self.bounds,
             &impl_spec,
         );
         for (i, (param, impl_conjunction)) in impl_bounds.iter().enumerate() {
@@ -1773,7 +1768,7 @@ fn collect_ty_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
         }
     };
     match ty {
-        Ty::Class(qtn, args) => {
+        Ty::Class(qtn, args) | Ty::GenericTypeAlias(qtn, args) => {
             push(qtn, out);
             for a in args {
                 collect_ty_packages(a, out);

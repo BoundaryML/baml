@@ -236,6 +236,7 @@ impl Restricted {
                 | Ty::Type
                 | Ty::Resource
                 | Ty::PromptAst
+                | Ty::GenericTypeAlias(..)
                 | Ty::AssociatedTypeProjection { .. }
                 | Ty::Never
                 | Ty::Error => {}
@@ -308,7 +309,8 @@ fn mentions_literal(vm: &BexVm, ty: &Ty, seen: &mut Vec<HeapPtr>) -> bool {
         | Ty::Resource
         | Ty::PromptAst
         | Ty::TypeVar(_)
-        | Ty::AssociatedTypeProjection { .. }
+        | Ty::GenericTypeAlias(..)
+                | Ty::AssociatedTypeProjection { .. }
         | Ty::Unknown
         | Ty::Never => {
             let mut found = false;

@@ -260,8 +260,55 @@ pub(crate) fn package_declared_aliases(
     out: &mut std::collections::HashMap<DeclName, Ty>,
 ) {
     for alias in crate::layout::package_aliases(db, pkg) {
-        out.entry(crate::layout::alias_head(db, alias))
-            .or_insert_with(|| crate::layout::alias_value(db, alias));
+        if crate::layout::alias_generic_params(db, alias).is_empty() {
+            out.entry(crate::layout::alias_head(db, alias))
+                .or_insert_with(|| crate::layout::alias_value(db, alias));
+        }
+    }
+}
+
+/// Every generic type alias visible to `pkg_id` (its own plus its dependency
+/// closure's), mapped to `(generic_params, body)`.
+#[salsa::tracked(returns(ref))]
+pub fn package_resolved_generic_aliases(
+    db: &dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+) -> std::collections::HashMap<DeclName, (Vec<ParamTy>, Ty)> {
+    let mut aliases = std::collections::HashMap::new();
+    let mut packages = vec![pkg_id];
+    packages.extend(baml_compiler2_hir::package::package_dependency_closure(
+        db, pkg_id,
+    ));
+    for pkg in packages {
+        for alias in crate::layout::package_aliases(db, pkg) {
+            let params = crate::layout::alias_generic_params(db, alias);
+            if !params.is_empty() {
+                aliases
+                    .entry(crate::layout::alias_head(db, alias))
+                    .or_insert_with(|| (params, crate::layout::alias_value(db, alias)));
+            }
+        }
+    }
+    aliases
+}
+
+/// The pre-normalized alias environment (non-generic + generic) consulted by
+/// coherence and overlap unification.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NormalizedAliasMap {
+    pub aliases: std::collections::HashMap<DeclName, Ty>,
+    pub generic_aliases: std::collections::HashMap<DeclName, (Vec<ParamTy>, Ty)>,
+}
+
+impl baml_type::unify::AliasMap for NormalizedAliasMap {
+    fn get(&self, name: &DeclName) -> Option<&Ty> {
+        self.aliases.get(name)
+    }
+
+    fn get_generic(&self, name: &DeclName) -> Option<(&[ParamTy], &Ty)> {
+        self.generic_aliases
+            .get(name)
+            .map(|(params, body)| (params.as_slice(), body))
     }
 }
 
@@ -274,19 +321,27 @@ pub fn enum_variant_names(
     crate::facts::uncached_enum_variants(db, enum_qtn)
 }
 
-/// [`package_resolved_aliases`] with every body folded toward the union
-/// canonical form the overlap machinery assumes (see `baml_type::unify`).
+/// [`package_resolved_aliases`] + [`package_resolved_generic_aliases`] with
+/// every body folded toward the union canonical form the overlap machinery
+/// assumes (see `baml_type::unify`).
 #[salsa::tracked(returns(ref))]
 pub fn normalized_alias_map(
     db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
-) -> std::collections::HashMap<DeclName, Ty> {
+) -> NormalizedAliasMap {
     let mut aliases = package_resolved_aliases(db, pkg_id).clone();
+    let mut generic_aliases = package_resolved_generic_aliases(db, pkg_id).clone();
     let enum_variants = |qtn: &DeclName| enum_variant_names(db, qtn);
     for body in aliases.values_mut() {
         *body = baml_type::unify::nf(body, &enum_variants);
     }
-    aliases
+    for (_, body) in generic_aliases.values_mut() {
+        *body = baml_type::unify::nf(body, &enum_variants);
+    }
+    NormalizedAliasMap {
+        aliases,
+        generic_aliases,
+    }
 }
 
 // ── Relocated module body ──────────────────────────────────────────────────
@@ -767,7 +822,15 @@ pub fn resolve_interface_required_methods<'db>(
             // bound may reference the interface's parameters).
             let method_generics = append_params(&scope.generics, &spec.generic_param_names());
             let own_params = &method_generics[scope.generics.len()..];
-            let mut bounds = scope.bounds.clone();
+            let bounds = crate::lower::lower_generic_bounds_fixpoint(
+                db,
+                iface_loc.file(db),
+                &method_generics,
+                own_params,
+                spec.generic_bounds(),
+                spec.bound_store(),
+                scope.bounds.clone(),
+            );
             let mut generic_params = Vec::new();
             for (param, data) in own_params.iter().zip(spec.generic_bounds()) {
                 let ifaces = lower_generic_param_interface_bounds(
@@ -777,9 +840,9 @@ pub fn resolve_interface_required_methods<'db>(
                     scope.pkg_items,
                     &scope.ns,
                     &method_generics,
+                    &bounds,
                     &mut diagnostics,
                 );
-                bounds.insert(param.clone(), ifaces.clone());
                 generic_params.push((param.clone(), ifaces));
             }
 
@@ -1593,6 +1656,24 @@ fn collect_type_generic_bound_errors<'db>(
             }
             seen_aliases.remove(qtn);
         }
+        baml_type::LoweringTy::GenericTypeAlias(qtn, args) => {
+            for arg in args {
+                collect_type_generic_bound_errors(db, facts, arg, seen_aliases, errors);
+            }
+            if let Some(Definition::TypeAlias(alias)) = facts.definition_of(qtn) {
+                let params = crate::lower::type_alias_generic_frame(db, alias);
+                let declared = crate::lower::type_alias_generic_bounds(db, alias);
+                check_head_args(db, facts, &params, &declared, args, errors);
+            } else if let Some(crate::package_interface::ExportedType::TypeAlias {
+                generic_params,
+                generic_param_bounds,
+                ..
+            }) = crate::package_interface::mounted_type_row(db, qtn)
+            {
+                let declared = row_param_bounds(generic_params, generic_param_bounds);
+                check_head_args(db, facts, generic_params, &declared, args, errors);
+            }
+        }
         _ => {}
     }
 }
@@ -1640,9 +1721,9 @@ fn check_head_args(
             continue;
         };
         for bound in declared.get(param).into_iter().flatten() {
-            let bound_ty = bound.to_ty();
-            let Some(bound) = baml_type::unify::substitute_ty(&bound_ty, &bindings).as_interface()
-            else {
+            let bound_ty = baml_type::unify::substitute_ty(&bound.to_ty(), &bindings);
+            let bound_ty = facts.normalize(&bound_ty);
+            let Some(bound) = bound_ty.as_interface() else {
                 continue;
             };
             let arg = facts.normalize(actual);
@@ -1945,6 +2026,7 @@ fn determine_interface<'db>(
         Ty::Class(..)
         | Ty::Enum(..)
         | Ty::TypeAlias(..)
+        | Ty::GenericTypeAlias(..)
         | Ty::List(..)
         | Ty::Map { .. }
         | Ty::Tuple(..)

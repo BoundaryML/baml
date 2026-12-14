@@ -213,7 +213,7 @@ fn impls_conflict<'db>(
     pkg_id: baml_base::SourceRoot,
     a: &PreparedImpl<'db>,
     b: &PreparedImpl<'db>,
-    aliases: &std::collections::HashMap<DeclName, Ty>,
+    aliases: &crate::interfaces::NormalizedAliasMap,
 ) -> Overlap {
     let (Some(a_qtn), Some(b_qtn)) = (&a.interface, &b.interface) else {
         return Overlap::No;
@@ -246,8 +246,14 @@ fn impls_conflict<'db>(
         |witness, bound, param_witnesses| {
             let bound = bound.map_tys(|t| substitute_ty(t, param_witnesses));
             bound.tys().all(|t| RealizedTy::try_from(t).is_ok())
-                && crate::interfaces::get_implements_block(db, pkg_id, witness, &bound, aliases)
-                    .is_none()
+                && crate::interfaces::get_implements_block(
+                    db,
+                    pkg_id,
+                    witness,
+                    &bound,
+                    &aliases.aliases,
+                )
+                .is_none()
         },
     )
 }

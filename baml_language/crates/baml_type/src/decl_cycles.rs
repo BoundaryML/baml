@@ -30,7 +30,19 @@ use crate::{DeclName, Ty};
 ///
 ///
 /// Returns a set of qualified type names that should receive cycle diagnostics.
+///
+/// Any Tarjan SCC containing a generic alias is unconditionally rejected
+/// (alias-level recursion on generic aliases is forbidden; class-mediated
+/// recursion like `type Expr<T> = Lit<T> | Add<T>` is not an alias cycle).
+/// Non-generic aliases follow the existing productivity rule (`Json` allowed).
 pub fn find_invalid_alias_cycles(aliases: &HashMap<DeclName, Ty>) -> HashSet<DeclName> {
+    find_invalid_alias_cycles_with_generics(aliases, &HashSet::new())
+}
+
+pub fn find_invalid_alias_cycles_with_generics(
+    aliases: &HashMap<DeclName, Ty>,
+    generic_aliases: &HashSet<DeclName>,
+) -> HashSet<DeclName> {
     let graph = build_alias_graph(aliases);
 
     // 2. Find SCCs via Tarjan's (deterministic, only real cycles)
@@ -40,7 +52,8 @@ pub fn find_invalid_alias_cycles(aliases: &HashMap<DeclName, Ty>) -> HashSet<Dec
 
     let mut invalid = HashSet::new();
     for scc in &sccs {
-        if !scc.iter().all(|name| productive.contains(name)) {
+        let has_generic = scc.iter().any(|name| generic_aliases.contains(name));
+        if has_generic || !scc.iter().all(|name| productive.contains(name)) {
             for name in scc {
                 invalid.insert(name.clone());
             }
@@ -65,6 +78,7 @@ fn productive_aliases(aliases: &HashMap<DeclName, Ty>) -> HashSet<DeclName> {
     fn productive(ty: &Ty, aliases: &HashMap<DeclName, Ty>, known: &HashSet<DeclName>) -> bool {
         match ty {
             Ty::TypeAlias(qn) => !aliases.contains_key(qn) || known.contains(qn),
+            Ty::GenericTypeAlias(qn, _) => !aliases.contains_key(qn) || known.contains(qn),
             Ty::Union(members) => members.iter().any(|m| productive(m, aliases, known)),
             Ty::Tuple(elements) => elements.iter().all(|e| productive(e, aliases, known)),
             Ty::Never => false,
@@ -105,6 +119,18 @@ fn extract_type_alias_deps(
                     guarded.insert(qn.clone());
                 } else {
                     unguarded.insert(qn.clone());
+                }
+            }
+            Ty::GenericTypeAlias(qn, args) => {
+                if aliases.contains_key(qn) {
+                    if in_guard {
+                        guarded.insert(qn.clone());
+                    } else {
+                        unguarded.insert(qn.clone());
+                    }
+                }
+                for arg in args {
+                    visit(arg, aliases, unguarded, guarded, in_guard);
                 }
             }
             Ty::List(inner) => {
@@ -416,7 +442,22 @@ fn extract_required_class_deps(
                 visiting.remove(qn);
             }
         }
-        Ty::TypeAlias(_) => {}
+        Ty::GenericTypeAlias(qn, _) if !optional && !in_list_or_map && !visiting.contains(qn) => {
+            if let Some(alias_ty) = type_aliases.get(qn) {
+                visiting.insert(qn.clone());
+                extract_required_class_deps(
+                    alias_ty,
+                    class_fields,
+                    type_aliases,
+                    deps,
+                    optional,
+                    in_list_or_map,
+                    visiting,
+                );
+                visiting.remove(qn);
+            }
+        }
+        Ty::TypeAlias(_) | Ty::GenericTypeAlias(..) => {}
         // `T?` lowers to `Union([T, Null])` (canary removed the `Ty::Optional`
         // variant), so optionals are handled by the `Ty::Union` arm below —
         // which already yields no hard dependency (Null breaks it).

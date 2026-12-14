@@ -736,13 +736,17 @@ impl FormatNode for TypeAliasDef {
         let node = f.tree.get(id);
         let name = f.tree.present(node.name);
         let eq = f.tree.present(node.eq);
+        let after_head = node
+            .generics
+            .map_or_else(|| AnyNodeId::of(name), AnyNodeId::of);
         f.docs.concat([
             f.docs(node.docs, node.kw.idx),
             f.token(node.kw),
             Doc::SPACE,
             f.node(name),
+            node.generics.map_or(Doc::NIL, |generics| f.node(generics)),
             f.continuation(
-                AnyNodeId::of(name),
+                after_head,
                 f.docs.concat([
                     Doc::SPACE,
                     f.token(eq),

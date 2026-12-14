@@ -341,6 +341,8 @@ fn projected_interface(
             &alias.name,
             ExportedType::TypeAlias {
                 qtn: WireName::own(alias.name.namespace.clone(), alias.name.name.clone()),
+                generic_params: Vec::new(),
+                generic_param_bounds: Vec::new(),
                 resolved,
             },
         )?;

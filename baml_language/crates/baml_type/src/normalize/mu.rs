@@ -531,6 +531,7 @@ impl Builder {
             | NormalTy::Literal(_)
             | NormalTy::TypeVar(_)
             | NormalTy::OpaqueAlias(_)
+            | NormalTy::OpaqueGenericAlias(..)
             | NormalTy::Never
             | NormalTy::Unknown
             | NormalTy::Error) => {

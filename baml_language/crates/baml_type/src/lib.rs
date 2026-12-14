@@ -303,6 +303,7 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Future(..)
             | Ty::Function { .. }
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::Unknown
             | Ty::Error => false,
         }
@@ -364,6 +365,7 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::TypeVar(..)
             | Ty::AssociatedTypeProjection { .. }
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::Error => false,
         }
     }
@@ -647,7 +649,9 @@ impl<N: Clone> LoweringTy<N> {
             LoweringTy::Union(members) | LoweringTy::Tuple(members) => {
                 members.iter().any(|member| member.any_node(pred))
             }
-            LoweringTy::Class(_, args) => args.iter().any(|arg| arg.any_node(pred)),
+            LoweringTy::Class(_, args) | LoweringTy::GenericTypeAlias(_, args) => {
+                args.iter().any(|arg| arg.any_node(pred))
+            }
             LoweringTy::Interface(_, args, pins) => {
                 args.iter().any(|arg| arg.any_node(pred))
                     || pins.iter().any(|(_, ty)| ty.any_node(pred))
@@ -847,7 +851,7 @@ impl<N: Clone> LoweringTy<N> {
     /// funnels through here so the structure is described in exactly one place.
     pub fn render_with(&self, s: &dyn TyRenderStrategy<N>) -> String {
         match self {
-            LoweringTy::Class(qn, type_args) => {
+            LoweringTy::Class(qn, type_args) | LoweringTy::GenericTypeAlias(qn, type_args) => {
                 let mut out = s.qtn(qn);
                 if !type_args.is_empty() {
                     let args: Vec<_> = type_args.iter().map(|a| a.render_with(s)).collect();
@@ -1071,7 +1075,7 @@ impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
                 Literal::Bool(b) => write!(f, "{b}"),
             },
             LoweringTy::Bigint => write!(f, "bigint"),
-            LoweringTy::Class(tn, args) => {
+            LoweringTy::Class(tn, args) | LoweringTy::GenericTypeAlias(tn, args) => {
                 write!(f, "{}", tn.head_display_name())?;
                 if !args.is_empty() {
                     write!(f, "<")?;

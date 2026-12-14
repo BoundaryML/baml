@@ -1294,6 +1294,7 @@ impl<'a> Planner<'a> {
             | Ty::Resource
             | Ty::PromptAst
             | Ty::TypeVar(_)
+            | Ty::GenericTypeAlias(..)
             | Ty::AssociatedTypeProjection { .. }
             | Ty::Unknown
             | Ty::Error => false,
@@ -1720,6 +1721,7 @@ impl<'a> Planner<'a> {
             | Ty::PromptAst
             | Ty::TypeAlias(_)
             | Ty::TypeVar(_)
+            | Ty::GenericTypeAlias(..)
             | Ty::AssociatedTypeProjection { .. }
             | Ty::Unknown
             | Ty::Error => PlannedTy::Any,

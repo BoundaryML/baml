@@ -25,6 +25,8 @@ pub struct Facts<'db> {
     /// times inside one body. Cache the owned plain rows at the oracle boundary
     /// instead of repeatedly materializing them from interned compiler data.
     alias_defs: std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<Ty>>>,
+    generic_alias_templates:
+        std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<(Vec<ParamTy>, Ty)>>>,
     enum_variants: std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<Vec<Name>>>>,
 }
 
@@ -41,6 +43,7 @@ impl<'db> Facts<'db> {
             db,
             bounds,
             alias_defs: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
+            generic_alias_templates: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             enum_variants: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
         }
     }
@@ -49,10 +52,16 @@ impl<'db> Facts<'db> {
     /// `fuel` steps (a cyclic or unknown alias stays as written).
     pub(crate) fn unfold_alias(&self, mut ty: Ty, fuel: usize) -> Ty {
         for _ in 0..fuel {
-            let Ty::TypeAlias(name) = &ty else { break };
-            match self.alias_def(name) {
-                Some(target) => ty = target,
-                None => break,
+            match &ty {
+                Ty::TypeAlias(name) => match self.alias_def(name) {
+                    Some(target) => ty = target,
+                    None => break,
+                },
+                Ty::GenericTypeAlias(name, args) => match self.generic_alias_def(name, args) {
+                    Some(target) => ty = target,
+                    None => break,
+                },
+                _ => break,
             }
         }
         ty
@@ -114,6 +123,59 @@ pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclNam
     }
 }
 
+/// Resolves a generic type alias's `(generic_params, body)` without caching.
+pub(crate) fn uncached_generic_alias_template(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &DeclName,
+) -> Option<(Vec<ParamTy>, Ty)> {
+    if let Some(Definition::TypeAlias(alias)) = definition_of(db, name) {
+        let params = crate::lower::type_alias_generic_frame(db, alias);
+        let body = crate::lower::type_alias_value(db, alias);
+        return Some((params, body));
+    }
+    match crate::package_interface::mounted_type_row(db, name) {
+        Some(crate::package_interface::ExportedType::TypeAlias {
+            generic_params,
+            resolved,
+            ..
+        }) => Some((generic_params.clone(), resolved.clone())),
+        _ => None,
+    }
+}
+
+/// Resolves a generic type alias application `name<args..>` by substituting
+/// `params -> args` into its body, without caching.
+pub fn uncached_generic_alias_def(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &DeclName,
+    args: &[Ty],
+) -> Option<Ty> {
+    let (params, body) = uncached_generic_alias_template(db, name)?;
+    let bindings = baml_type::unify::bind_type_vars(&params, args);
+    Some(baml_type::unify::substitute_ty(&body, &bindings))
+}
+
+/// Recursively expands every `Ty::GenericTypeAlias` application in `ty`
+/// (fuel-bounded against malformed cyclic declarations) so the result can be
+/// narrowed into [`baml_type::RuntimeTy`].
+pub fn expand_generic_aliases(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
+    fn go(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel: u8) -> Ty {
+        if fuel == 0 {
+            return ty.clone();
+        }
+        baml_type::unify::rewrite_ty(ty, &mut |node| {
+            if let Ty::GenericTypeAlias(name, args) = node {
+                let expanded_args: Vec<Ty> = args.iter().map(|a| go(db, a, fuel)).collect();
+                if let Some(expanded) = uncached_generic_alias_def(db, name, &expanded_args) {
+                    return Some(go(db, &expanded, fuel - 1));
+                }
+            }
+            None
+        })
+    }
+    go(db, ty, 32)
+}
+
 /// Resolves enum variants without retaining the result in a memo. One-shot
 /// fact-poor contexts use this directly; repeated scans use a cached context.
 pub(crate) fn uncached_enum_variants(
@@ -148,6 +210,17 @@ impl TypeContext for Facts<'_> {
         }
         let resolved = uncached_alias_def(self.db, name);
         self.alias_defs
+            .borrow_mut()
+            .insert(name.clone(), resolved.clone());
+        resolved
+    }
+
+    fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, Ty)> {
+        if let Some(cached) = self.generic_alias_templates.borrow().get(name) {
+            return cached.clone();
+        }
+        let resolved = uncached_generic_alias_template(self.db, name);
+        self.generic_alias_templates
             .borrow_mut()
             .insert(name.clone(), resolved.clone());
         resolved

@@ -186,15 +186,31 @@ fn rest_attribute(attrs: &ClassFieldAttrs) -> &'static str {
 fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
     let mut seen = Vec::new();
     let mut current = ty.clone();
-    while let Ty::TypeAlias(head) = &current {
-        if crate::impls::is_json_alias(db, head) || seen.contains(head) {
-            break;
+    loop {
+        match &current {
+            Ty::TypeAlias(head) => {
+                if crate::impls::is_json_alias(db, head) || seen.contains(head) {
+                    break;
+                }
+                let Some(alias) = crate::layout::alias_ref_of(db, head) else {
+                    break;
+                };
+                seen.push(head.clone());
+                current = crate::layout::alias_value(db, alias);
+            }
+            Ty::GenericTypeAlias(head, args) => {
+                if seen.contains(head) {
+                    break;
+                }
+                let Some(expanded) = crate::facts::uncached_generic_alias_def(db, head, args)
+                else {
+                    break;
+                };
+                seen.push(head.clone());
+                current = expanded;
+            }
+            _ => break,
         }
-        let Some(alias) = crate::layout::alias_ref_of(db, head) else {
-            break;
-        };
-        seen.push(head.clone());
-        current = crate::layout::alias_value(db, alias);
     }
     current
 }
@@ -264,6 +280,16 @@ fn members_of(
             if let Some(alias) = crate::layout::alias_ref_of(db, head) {
                 unfolding.push(head.clone());
                 members_of(db, &crate::layout::alias_value(db, alias), unfolding, out);
+                unfolding.pop();
+            }
+        }
+        Ty::GenericTypeAlias(head, args) => {
+            if unfolding.contains(head) {
+                return;
+            }
+            if let Some(expanded) = crate::facts::uncached_generic_alias_def(db, head, args) {
+                unfolding.push(head.clone());
+                members_of(db, &expanded, unfolding, out);
                 unfolding.pop();
             }
         }

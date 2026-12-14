@@ -413,7 +413,22 @@ pub fn extern_alias_row<'db>(
 ) -> &'db baml_type::Ty {
     let head = alias.head(db);
     match type_row_at(db, head) {
-        Some(ExportedType::TypeAlias { qtn: _, resolved }) => resolved,
+        Some(ExportedType::TypeAlias { resolved, .. }) => resolved,
+        Some(
+            ExportedType::Class { .. } | ExportedType::Enum { .. } | ExportedType::Interface { .. },
+        )
+        | None => no_type_row(db, "type alias", head),
+    }
+}
+
+/// The generic parameters declared on a mounted type alias row.
+pub fn extern_alias_generic_params<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    alias: ExternTypeAliasLoc<'db>,
+) -> &'db [ParamTy] {
+    let head = alias.head(db);
+    match type_row_at(db, head) {
+        Some(ExportedType::TypeAlias { generic_params, .. }) => generic_params,
         Some(
             ExportedType::Class { .. } | ExportedType::Enum { .. } | ExportedType::Interface { .. },
         )
