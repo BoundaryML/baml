@@ -1,6 +1,6 @@
 // An example of a BAML client with a retry policy
 
-// https://docs.boundaryml.com/docs/snippets/clients/retry
+// Retry policy
 
 
 retry_policy MyPolicyName {
