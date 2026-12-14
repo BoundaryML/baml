@@ -1112,12 +1112,17 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
     let mut module = module(&meta, &["main.baml"]);
 
     let u_val = RuntimeTy::TypeVar(ParamTy::new(2, Name::new("U")));
-    let mut compacted_fn = bytecode(
+    let mut compacted_fn = int_fn(
         0,
-        returns(
-            vec![tmp(RuntimeTy::Int), named("u_val", u_val)],
-            Rvalue::TypeTag(local(1)),
-        ),
+        vec![tmp(RuntimeTy::Int), named("u_val", u_val)],
+        vec![block(
+            0,
+            vec![
+                assign(1, Rvalue::Use(string("u"))),
+                assign(0, Rvalue::TypeTag(local(1))),
+            ],
+            Terminator::Return,
+        )],
     );
     compacted_fn.signature = Some(sig_with_type_params(&["T", "U", "V"]));
 
@@ -1228,7 +1233,11 @@ fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
     // Case A: block 0 unwinds to handler block 1; block 0 also writes `Local(1) = Widget`,
     // and `Local(1)` is a parameter (so `only_class` won't fire either). Walking across
     // the unwind edge from block 1 back to block 0 would unsoundly see `Widget`!
-    let mut b0_a = block(0, new_widget(), Terminator::Return);
+    let mut b0_a = block(
+        0,
+        [new_widget(), vec![assign(0, Rvalue::Use(int(0)))]].concat(),
+        Terminator::Return,
+    );
     b0_a.unwind = Some(BlockId(1));
     let mut b1_a = block(1, vec![], call_val());
     b1_a.landing = Some(Landing {
@@ -1441,6 +1450,8 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
         vec![block(
             0,
             vec![
+                assign(1, new_class(bag, vec![])),
+                assign(2, Rvalue::Use(string("item"))),
                 assign(3, Rvalue::TypeTag(local(1))),
                 assign(4, Rvalue::TypeTag(local(2))),
                 assign(0, bin(BinOp::Add, copy(3), copy(4))),
@@ -1612,4 +1623,29 @@ fn diamond_dependency_unifies_on_single_package_and_digest() {
     .expect("diamond link succeeds purely by digest");
     assert_eq!(program.package(PackageIdx(0)).meta_digest, d_digest);
     assert_eq!(program.type_defs.len(), 1);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "return of _0 in BlockId")]
+fn optimize_rejects_return_slot_read_before_assignment() {
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
+
+    // `f(c: bool)`: only the `then` path writes `_0`, so the `else` path
+    // returns a slot nothing assigned. The linker cannot repair it.
+    module.funcs.push_local(func(
+        free("f"),
+        int_fn(
+            1,
+            vec![tmp(RuntimeTy::Int), named("c", RuntimeTy::Bool)],
+            vec![
+                block(0, vec![], branch(1, 1, 2)),
+                block(1, vec![assign(0, Rvalue::Use(int(1)))], Terminator::Return),
+                ret(2),
+            ],
+        ),
+    ));
+
+    link_and_optimize(&meta, &module, OptLevel::Two);
 }

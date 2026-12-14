@@ -246,7 +246,8 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
     let mut module = module(&meta, &["main.baml"]);
 
     // Callee 0: opaque (large enough not to inline) -> returns int.
-    let mut big_stmts = vec![assign(2, bin(BinOp::Add, copy(2), copy(1))); 30];
+    let mut big_stmts = vec![assign(2, Rvalue::Use(int(0)))];
+    big_stmts.extend(vec![assign(2, bin(BinOp::Add, copy(2), copy(1))); 30]);
     big_stmts.push(assign(0, Rvalue::Use(copy(2))));
     let callee_body = body(
         vec![
@@ -541,9 +542,9 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
         },
         bytecode(
             1,
-            body(
+            returns(
                 vec![tmp(RuntimeTy::Null), named("self", class_rt(finalized_id))],
-                vec![ret(0)],
+                Rvalue::Use(Operand::Constant(Constant::Null)),
             ),
         ),
     ));
@@ -708,7 +709,14 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
             named("sum", RuntimeTy::Int),
         ],
         vec![
-            block(0, vec![assign(3, Rvalue::Use(int(1)))], goto(1)),
+            block(
+                0,
+                vec![
+                    assign(3, Rvalue::Use(int(1))),
+                    assign(7, Rvalue::Use(int(0))),
+                ],
+                goto(1),
+            ),
             block(
                 1,
                 vec![

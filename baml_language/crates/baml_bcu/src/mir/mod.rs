@@ -6,6 +6,7 @@
 //! replaced by [`BcuSpan`].
 
 pub mod cfg;
+pub mod definite_assignment;
 pub mod heap_op;
 pub mod legacy_vm_bridge;
 pub mod memory;
