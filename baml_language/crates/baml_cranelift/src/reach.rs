@@ -2056,6 +2056,9 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
     }
 
     fn visit_type_test(&mut self, test: &'m TypeTest) -> Flow {
+        if let TypeTest::Template(TyTemplate::Literal(Literal::String(s), _)) = test {
+            self.st.strings.insert(s.clone());
+        }
         self.st.register_template(&test.template());
         CONTINUE
     }
