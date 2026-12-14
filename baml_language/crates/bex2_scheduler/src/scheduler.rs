@@ -53,18 +53,20 @@ use crate::{
     stack::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes},
     switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline, enter_task},
     sync::{
-        AtomicLockTable, AtomicWaitTicket, CancelNode, CancelTokenInner, PermitHandle, PermitHold,
-        SemaphoreCoordinator, SemaphoreInner, snapshot_array_len_and_storage,
+        AtomicLockTable, AtomicWaitTicket, CancelNode, CancelTokenInner, ChannelInner,
+        ChannelWaiter, PermitHandle, PermitHold, SemaphoreCoordinator, SemaphoreInner,
+        TryRecvOutcome, TrySendOutcome, WaiterPollResult, snapshot_array_len_and_storage,
     },
     sync_primitives::Ordering as LoomOrdering,
     task::{
-        ActiveWait, BexTask, BexTaskSlab, LOCAL_TASK_CACHE_CAP, NET_WAIT_CLOSED, NET_WAIT_READY,
+        ActiveWait, BexTask, BexTaskSlab, CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK,
+        CHANNEL_WAIT_TIMED_OUT, LOCAL_TASK_CACHE_CAP, NET_WAIT_CLOSED, NET_WAIT_READY,
         NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT,
-        PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_COLLECT_GARBAGE,
-        PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
-        PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD, RunItem, TASK_DEAD, TASK_NOTIFIED,
-        TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow,
-        pack_state_gen, unpack_task_handle,
+        PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_CHANNEL_WAIT,
+        PARK_OP_COLLECT_GARBAGE, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT,
+        PARK_OP_NET_WAIT, PARK_OP_NONE, PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD,
+        RunItem, TASK_DEAD, TASK_NOTIFIED, TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING,
+        catch_unwind_swallow, pack_state_gen, unpack_task_handle,
     },
 };
 
@@ -454,6 +456,9 @@ impl WorkerLocalCaches {
 struct WorkerSlot {
     /// Single-slot LIFO fast path holding a tagged [`RunItem`] raw pointer.
     next_run_item: AtomicPtr<u8>,
+    /// Monotonic counter incremented by the owning worker on every `enqueue_run_item`
+    /// into `next_run_item` so stealers can detect active local handoffs without ABA.
+    next_run_seq: AtomicU64,
     /// 256-slot single-CAS batch work-stealing deque holding tagged [`RunItem`]s.
     deque: ChaseLevDeque<u8>,
     /// Local 4-ary timer min-heap (uncontended when armed/polled by owning `OSWorker`).
@@ -482,6 +487,7 @@ impl WorkerSlot {
     fn new(slot: usize) -> Self {
         Self {
             next_run_item: AtomicPtr::new(ptr::null_mut()),
+            next_run_seq: AtomicU64::new(0),
             deque: ChaseLevDeque::new(),
             timers: Mutex::new(TimerHeap::new()),
             next_deadline_ns: AtomicU64::new(u64::MAX),
@@ -947,6 +953,30 @@ impl BexScheduler {
     #[inline]
     pub fn wake_gate(&self) -> Arc<SchedulerWakeGate> {
         Arc::clone(&self.wake_gate)
+    }
+
+    /// Returns the monotonic `baml.spawn.TaskId` for `task`, lazily assigning one
+    /// from [`Runtime::alloc_task_id`] on first access (zero overhead on `spawn`
+    /// when unused; never reused across slab recycling or scheduler replacement).
+    ///
+    /// # Safety
+    /// If non-null, `task` must point to a live `BexTask` slot owned by this scheduler.
+    #[inline]
+    pub unsafe fn current_task_id(&self, task: *mut BexTask) -> u64 {
+        if task.is_null() {
+            return self.runtime.alloc_task_id();
+        }
+        // SAFETY: `task` is the currently executing non-moving `BexTask`.
+        let atom = unsafe { &(*task).task_id };
+        let existing = atom.load(Ordering::Relaxed);
+        if existing != 0 {
+            return existing;
+        }
+        let fresh = self.runtime.alloc_task_id();
+        match atom.compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => fresh,
+            Err(observed) => observed,
+        }
     }
 
     /// Returns a borrowed reference to the [`BexScheduler`] attached to `worker.runtime`.
@@ -1611,6 +1641,74 @@ impl BexScheduler {
         self.pkg_init.allocate_dynamic_package_id(has_own_init)
     }
 
+    /// Resolves an immediate [`TrySendOutcome`] into `(CHANNEL_WAIT_*, wake)` while
+    /// marking `channel` dirty for Minor GC if a Nursery `Value` was buffered.
+    #[inline]
+    pub(crate) fn apply_try_send_outcome(
+        heap: &bex2_heap::Heap,
+        channel: &ChannelInner,
+        val: Value,
+        outcome: TrySendOutcome,
+    ) -> (u8, Option<(*mut BexTask, u32)>) {
+        match outcome {
+            TrySendOutcome::Sent {
+                wake,
+                stored_in_channel,
+            } => {
+                if stored_in_channel && val.is_object() {
+                    // SAFETY: `channel` lives inside an `Arc<ChannelInner>` that stays alive
+                    // for the duration of this call.
+                    unsafe { heap.mark_traced_payload_ref_dirty_if_nursery(channel, val) };
+                }
+                (CHANNEL_WAIT_OK, wake)
+            }
+            TrySendOutcome::Full => (CHANNEL_WAIT_TIMED_OUT, None),
+            TrySendOutcome::Closed => (CHANNEL_WAIT_CLOSED, None),
+        }
+    }
+
+    /// Resolves an immediate [`TryRecvOutcome`] into `(CHANNEL_WAIT_*, Value, wake)` while
+    /// marking `channel` dirty for Minor GC if a refilled Nursery `Value` was buffered.
+    #[inline]
+    pub(crate) fn apply_try_recv_outcome(
+        heap: &bex2_heap::Heap,
+        channel: &ChannelInner,
+        outcome: TryRecvOutcome,
+    ) -> (u8, Value, Option<(*mut BexTask, u32)>) {
+        match outcome {
+            TryRecvOutcome::Received {
+                value,
+                wake,
+                refilled_val,
+            } => {
+                if let Some(rv) = refilled_val
+                    && rv.is_object()
+                {
+                    // SAFETY: `channel` lives inside an `Arc<ChannelInner>` that stays alive
+                    // for the duration of this call.
+                    unsafe { heap.mark_traced_payload_ref_dirty_if_nursery(channel, rv) };
+                }
+                (CHANNEL_WAIT_OK, value, wake)
+            }
+            TryRecvOutcome::Empty => (CHANNEL_WAIT_TIMED_OUT, Value::NULL, None),
+            TryRecvOutcome::Closed => (CHANNEL_WAIT_CLOSED, Value::NULL, None),
+        }
+    }
+
+    /// Runs `f` with a fresh `direct_task_id` scope on `worker`, restoring the
+    /// prior ID afterwards (used by non-stack-switching direct-call fallbacks).
+    #[inline]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    fn with_fresh_direct_task_id<R>(
+        worker: &mut OSWorker,
+        f: impl FnOnce(&mut OSWorker) -> R,
+    ) -> R {
+        let prev = worker.replace_direct_task_id(0);
+        let res = f(worker);
+        worker.replace_direct_task_id(prev);
+        res
+    }
+
     /// Executes static `baml_program_init` at most once per [`Runtime`] inside a
     /// clean zero-Rust-frame root [`BexTask`].
     pub unsafe fn run_program_init_once(
@@ -1676,13 +1774,15 @@ impl BexScheduler {
         }
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
-            // SAFETY: Fallback for unsupported architectures.
-            unsafe {
-                baml_rt_program_init_once(
-                    ptr::from_mut(worker).cast::<OSWorkerHeader>(),
-                    Some(init_fn),
-                );
-            }
+            Self::with_fresh_direct_task_id(worker, |w| {
+                // SAFETY: Fallback for unsupported architectures.
+                unsafe {
+                    baml_rt_program_init_once(
+                        ptr::from_mut(w).cast::<OSWorkerHeader>(),
+                        Some(init_fn),
+                    );
+                }
+            });
         }
     }
 
@@ -1713,9 +1813,11 @@ impl BexScheduler {
         }
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
-            let mut out = Value::NULL;
-            let _ = unsafe { entry(ptr::from_mut(worker), args_ptr, arg_count, &raw mut out) };
-            out
+            Self::with_fresh_direct_task_id(worker, |w| {
+                let mut out = Value::NULL;
+                let _ = unsafe { entry(ptr::from_mut(w), args_ptr, arg_count, &raw mut out) };
+                out
+            })
         }
     }
 
@@ -1743,18 +1845,20 @@ impl BexScheduler {
         }
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
-            let mut out = Value::NULL;
-            unsafe {
-                trampoline(
-                    ptr::from_mut(worker).cast::<c_void>(),
-                    args_ptr,
-                    arg_count,
-                    &raw mut out,
-                    ptr::null(),
-                    0,
-                );
-            }
-            out
+            Self::with_fresh_direct_task_id(worker, |w| {
+                let mut out = Value::NULL;
+                unsafe {
+                    trampoline(
+                        ptr::from_mut(w).cast::<c_void>(),
+                        args_ptr,
+                        arg_count,
+                        &raw mut out,
+                        ptr::null(),
+                        0,
+                    );
+                }
+                out
+            })
         }
     }
 
@@ -2028,6 +2132,8 @@ impl BexScheduler {
             return;
         }
         if let Some(ws) = self.workers.get(slot) {
+            let next_seq = ws.next_run_seq.load(Ordering::Relaxed).wrapping_add(1);
+            ws.next_run_seq.store(next_seq, Ordering::Relaxed);
             let displaced = ws.next_run_item.swap(item.into_raw(), Ordering::AcqRel);
             if let Some(disp_item) = RunItem::from_raw(displaced)
                 && let Err(overflow) = ws.deque.push_bottom(disp_item.into_raw())
@@ -2309,13 +2415,16 @@ impl BexScheduler {
                 *is_searching = true;
             } else {
                 // Searching budget (`max(1, N/2)`) is full: do one quick steal pass without spinning.
-                return self.steal_once(slot);
+                return self.steal_once(slot, true);
             }
         }
 
         // Searching worker: 4 randomized steal rounds across peer deques + timer heaps.
+        // Only steal peer `next_run_item` on the final round (`round == 3`) so a task
+        // woken right before its peer parks stays cache-hot on the same OSWorker while
+        // CPU-bound single-task spawns are still stolen within ~150-300 ns.
         for round in 0..4usize {
-            if let Some(item) = self.steal_once(slot) {
+            if let Some(item) = self.steal_once(slot, round == 3) {
                 return Some(item);
             }
             // Check global queue, external timers, and non-blocking I/O between rounds.
@@ -2347,7 +2456,7 @@ impl BexScheduler {
         None
     }
 
-    fn steal_once(&self, slot: usize) -> Option<RunItem> {
+    fn steal_once(&self, slot: usize, steal_runnext: bool) -> Option<RunItem> {
         let n = self.workers.len();
         if n <= 1 {
             return None;
@@ -2381,11 +2490,33 @@ impl BexScheduler {
             {
                 return Some(item);
             }
-            // Also check peer's single-slot `next_run_item`.
-            if let Some(rn) =
-                RunItem::from_raw(victim.next_run_item.swap(ptr::null_mut(), Ordering::AcqRel))
-            {
-                return Some(rn);
+            // On the final steal round, check peer's single-slot `next_run_item`.
+            // Wait ~2.5 us without touching shared cache lines, then verify `next_run_seq`
+            // is unchanged before stealing: tight channel handoffs / producer-consumer
+            // ping-pong stay cache-hot on `victim` (zero ABA), while a genuinely CPU-bound
+            // `victim` still yields its untouched `next_run_item` within ~2.5 us.
+            if steal_runnext {
+                let candidate = victim.next_run_item.load(Ordering::Acquire);
+                if !candidate.is_null() {
+                    let seq0 = victim.next_run_seq.load(Ordering::Acquire);
+                    for _ in 0..256 {
+                        core::hint::spin_loop();
+                    }
+                    if victim.next_run_seq.load(Ordering::Acquire) == seq0
+                        && victim
+                            .next_run_item
+                            .compare_exchange(
+                                candidate,
+                                ptr::null_mut(),
+                                Ordering::AcqRel,
+                                Ordering::Relaxed,
+                            )
+                            .is_ok()
+                        && let Some(rn) = RunItem::from_raw(candidate)
+                    {
+                        return Some(rn);
+                    }
+                }
             }
         }
         None
@@ -3811,6 +3942,57 @@ impl BexScheduler {
                     StepNext::YieldToScheduler => WaitResolution::ReParked,
                 }
             }
+            ActiveWait::ChannelWait {
+                channel,
+                waiter,
+                is_send,
+                deadline_ns,
+                timer,
+                shielded,
+            } => {
+                let cancelled = !shielded && t.is_cancelled();
+                let timed_out = deadline_ns != 0
+                    && deadline_ns != u64::MAX
+                    && monotonic_now_ns() >= deadline_ns;
+                // SAFETY: `channel` and `waiter` come from the same `ActiveWait::ChannelWait`
+                // and `task` is the sole consumer of `waiter`.
+                let poll =
+                    unsafe { channel.poll_or_withdraw_waiter(&waiter, cancelled, timed_out) };
+                if matches!(poll, WaiterPollResult::StillWaiting) {
+                    return self.park_channel_waiter(
+                        slot,
+                        worker,
+                        task,
+                        channel,
+                        waiter,
+                        is_send,
+                        deadline_ns,
+                        timer,
+                        shielded,
+                    );
+                }
+                if let Some(h) = timer {
+                    let _ = self.cancel_timer(h);
+                }
+                t.cached_channel_waiter = Some(waiter);
+                match poll {
+                    WaiterPollResult::Completed { value } => {
+                        Self::finish_channel_wait(t, is_send, CHANNEL_WAIT_OK, value);
+                    }
+                    WaiterPollResult::Closed => {
+                        Self::finish_channel_wait(t, is_send, CHANNEL_WAIT_CLOSED, Value::NULL);
+                    }
+                    WaiterPollResult::TimedOut => {
+                        Self::finish_channel_wait(t, is_send, CHANNEL_WAIT_TIMED_OUT, Value::NULL);
+                    }
+                    WaiterPollResult::Cancelled => {
+                        t.park_arg = usize::from(CHANNEL_WAIT_OK);
+                        Self::set_task_cancelled_exception(worker, task);
+                    }
+                    WaiterPollResult::StillWaiting => unreachable!(),
+                }
+                WaitResolution::Resume
+            }
         }
     }
 
@@ -3873,6 +4055,7 @@ impl BexScheduler {
             PARK_OP_SEMAPHORE_WAIT => self.handle_semaphore_wait(slot, worker, task),
             PARK_OP_FINALIZER_NEXT => self.handle_finalizer_next(task),
             PARK_OP_COLLECT_GARBAGE => self.handle_collect_garbage(slot, worker, task),
+            PARK_OP_CHANNEL_WAIT => self.handle_channel_wait(slot, worker, task),
             other => panic!("bex2_scheduler: unknown ParkOp {other}"),
         }
     }
@@ -4801,6 +4984,196 @@ impl BexScheduler {
         }
     }
 
+    #[inline]
+    fn finish_channel_wait(t: &mut BexTask, is_send: bool, status: u8, recv_val: Value) {
+        t.park_arg = usize::from(status);
+        // SAFETY: `t` has a valid `SwitchFrame`.
+        unsafe {
+            t.set_switch_frame_result(if is_send {
+                Value::int(i64::from(status))
+            } else {
+                recv_val
+            });
+        }
+    }
+
+    #[inline]
+    fn wake_channel_tasks(
+        &self,
+        wake: Option<(*mut BexTask, u32)>,
+        skipped_wakes: Vec<(*mut BexTask, u32)>,
+    ) {
+        if let Some((wt, wg)) = wake {
+            self.wake_task(wt, wg);
+        }
+        for (wt, wg) in skipped_wakes {
+            self.wake_task(wt, wg);
+        }
+    }
+
+    /// Shared park / re-park path for `ActiveWait::ChannelWait` (arms optional timer,
+    /// publishes `ActiveWait`, runs the Dekker re-check, and commits `TASK_PARKING -> TASK_PARKED`).
+    #[allow(clippy::too_many_arguments)]
+    fn park_channel_waiter(
+        &self,
+        slot: usize,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+        channel: Arc<ChannelInner>,
+        waiter: Arc<ChannelWaiter>,
+        is_send: bool,
+        deadline_ns: u64,
+        existing_timer: Option<TimerHandle>,
+        shielded: bool,
+    ) -> WaitResolution {
+        let t = unsafe { &mut *task };
+        let task_gen = t.generation(Ordering::Acquire);
+        t.set_state(TASK_PARKING, Ordering::SeqCst);
+        let timer = if deadline_ns != 0 && deadline_ns != u64::MAX {
+            match existing_timer {
+                Some(h) if h.is_valid() => Some(h),
+                _ => Some(self.arm_timer_for_task(Some(slot), deadline_ns, task, task_gen)),
+            }
+        } else {
+            None
+        };
+        let waiter_ptr = Arc::as_ptr(&waiter);
+        t.active_wait = ActiveWait::ChannelWait {
+            channel,
+            waiter,
+            is_send,
+            deadline_ns,
+            timer,
+            shielded,
+        };
+        if unsafe { (*waiter_ptr).is_done() }
+            || (!shielded && t.is_cancelled())
+            || (deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns)
+        {
+            t.set_state(TASK_RUNNABLE, Ordering::Release);
+            return self.resolve_active_wait(slot, worker, task);
+        }
+        if self.commit_park(task) {
+            WaitResolution::ReParked
+        } else {
+            self.resolve_active_wait(slot, worker, task)
+        }
+    }
+
+    /// Naked `PARK_OP_CHANNEL_WAIT`: parks a sender or receiver on `ChannelInner`
+    /// with optional direct 4-ary `TimerHeap` deadline (zero spawned timer tasks).
+    fn handle_channel_wait(
+        &self,
+        slot: usize,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+    ) -> StepNext {
+        // SAFETY: Exclusive runnable ownership of `task`.
+        let t = unsafe { &mut *task };
+        let ch_raw = t.park_arg;
+        let flags = t.park_extra;
+        let is_send = (flags & 1) != 0;
+        let shielded = ((flags >> 1) & 1) != 0 || t.shielded_depth > 0;
+        let deadline_ns = t.park_deadline_ns;
+        let send_val = t.park_val0;
+        t.park_val0 = Value::NULL;
+        t.park_arg = 0;
+        t.park_extra = 0;
+        t.park_deadline_ns = 0;
+
+        // Extract `Arc<ChannelInner>` immediately before any possible allocation/GC.
+        let Some(channel) = (unsafe { extract_channel_from_raw(ch_raw) }) else {
+            Self::finish_channel_wait(t, is_send, CHANNEL_WAIT_CLOSED, Value::NULL);
+            return StepNext::ContinueSameTask;
+        };
+
+        // Parking is a cancellation checkpoint unless already past deadline (non-blocking retry).
+        let already_expired =
+            deadline_ns != 0 && deadline_ns != u64::MAX && monotonic_now_ns() >= deadline_ns;
+        if !already_expired && !shielded && t.is_cancelled() {
+            t.park_arg = usize::from(CHANNEL_WAIT_OK);
+            Self::set_task_cancelled_exception(worker, task);
+            return StepNext::ContinueSameTask;
+        }
+
+        let task_gen = t.generation(Ordering::Acquire);
+        // Set `TASK_PARKING` BEFORE enqueuing the waiter so any concurrent peer
+        // handoff immediately transitions `TASK_PARKING -> TASK_NOTIFIED` (Dekker).
+        t.set_state(TASK_PARKING, Ordering::SeqCst);
+
+        let mut skipped_wakes = Vec::new();
+        let waiter = if is_send {
+            match channel.begin_send_wait(
+                send_val,
+                task,
+                task_gen,
+                deadline_ns,
+                shielded,
+                &mut t.cached_channel_waiter,
+                &mut skipped_wakes,
+            ) {
+                Ok(outcome) => {
+                    t.set_state(TASK_RUNNABLE, Ordering::Release);
+                    let (st, wake) = Self::apply_try_send_outcome(
+                        &self.runtime.heap,
+                        &channel,
+                        send_val,
+                        outcome,
+                    );
+                    self.wake_channel_tasks(wake, skipped_wakes);
+                    Self::finish_channel_wait(t, true, st, Value::NULL);
+                    return StepNext::ContinueSameTask;
+                }
+                Err(w) => {
+                    self.runtime
+                        .heap
+                        .mark_traced_arc_dirty_if_nursery(&channel, send_val);
+                    self.wake_channel_tasks(None, skipped_wakes);
+                    w
+                }
+            }
+        } else {
+            match channel.begin_recv_wait(
+                task,
+                task_gen,
+                deadline_ns,
+                shielded,
+                &mut t.cached_channel_waiter,
+                &mut skipped_wakes,
+            ) {
+                Ok(outcome) => {
+                    t.set_state(TASK_RUNNABLE, Ordering::Release);
+                    let (st, val, wake) =
+                        Self::apply_try_recv_outcome(&self.runtime.heap, &channel, outcome);
+                    self.wake_channel_tasks(wake, skipped_wakes);
+                    Self::finish_channel_wait(t, false, st, val);
+                    return StepNext::ContinueSameTask;
+                }
+                Err(w) => {
+                    self.wake_channel_tasks(None, skipped_wakes);
+                    w
+                }
+            }
+        };
+
+        match self.park_channel_waiter(
+            slot,
+            worker,
+            task,
+            channel,
+            waiter,
+            is_send,
+            deadline_ns,
+            None,
+            shielded,
+        ) {
+            WaitResolution::ReParked => StepNext::YieldToScheduler,
+            WaitResolution::Resume | WaitResolution::FinishedCancelled => {
+                StepNext::ContinueSameTask
+            }
+        }
+    }
+
     // ========================================================================
     // Cancellation Exception Helpers & Future.cancel
     // ========================================================================
@@ -5232,30 +5605,59 @@ pub unsafe extern "C" fn baml_rt_drop_native_future_handle(handle: *mut c_void) 
 // Value Extraction Helpers (RustInstanceObject, Semaphore[], CancelToken[], BigInt)
 // ============================================================================
 
-/// Extracts a cloned `Arc<T>` stored directly inside a [`RustInstanceObject`]
-/// (created via [`OSWorker::alloc_rust_arc`] or [`OSWorker::alloc_rust_handle`]),
-/// type-checking against the payload's [`bex2_heap_types::RustPayloadVTable`].
-pub fn extract_rust_handle_arc<T: Send + Sync + 'static>(val: Value) -> Option<Arc<T>> {
-    if unsafe { value_layout(val) } != Some(ObjectLayout::RustInstance) {
+#[inline]
+unsafe fn extract_rust_payload_ptr<T: Send + Sync + 'static>(
+    obj: ThinPtr<Object>,
+    expected_vtable: &'static bex2_heap_types::RustPayloadVTable,
+) -> Option<*const T> {
+    if unsafe { obj.as_ref() }.layout() != ObjectLayout::RustInstance {
         return None;
     }
-    let obj = val.as_ptr()?;
-    // SAFETY: Verified `ObjectLayout::RustInstance`.
-    let ri = unsafe { obj.cast::<RustInstanceObject>().as_ref() };
-    let payload = ri.payload();
+    let payload = unsafe { obj.cast::<RustInstanceObject>().as_ref() }.payload();
     let vtable = payload.vtable()?;
-    let expected = bex2_heap_types::arc_payload_vtable::<T>();
-    if !ptr::eq(vtable, expected) && (vtable.type_id)() != std::any::TypeId::of::<T>() {
+    if !ptr::eq(vtable, expected_vtable) && (vtable.type_id)() != std::any::TypeId::of::<T>() {
         return None;
     }
     let raw = payload.data().cast::<T>().cast_const();
-    if raw.is_null() {
-        return None;
-    }
-    // SAFETY: Stored by `OSWorker::alloc_rust_arc` / `alloc_rust_handle` via `Arc::into_raw`.
+    (!raw.is_null()).then_some(raw)
+}
+
+/// Borrows `&T` directly out of a [`RustInstanceObject`] without touching `Arc` refcounts.
+///
+/// # Safety
+/// Caller must ensure `val` remains live for `'a`.
+#[inline]
+pub unsafe fn extract_rust_handle_ref<'a, T: Send + Sync + 'static>(
+    val: Value,
+    expected_vtable: &'static bex2_heap_types::RustPayloadVTable,
+) -> Option<&'a T> {
+    let raw = unsafe { extract_rust_payload_ptr::<T>(val.as_ptr()?, expected_vtable)? };
+    Some(unsafe { &*raw })
+}
+
+/// Extracts a cloned `Arc<T>` stored inside a [`RustInstanceObject`], type-checking its vtable.
+pub fn extract_rust_handle_arc<T: Send + Sync + 'static>(val: Value) -> Option<Arc<T>> {
+    let raw = unsafe {
+        extract_rust_payload_ptr::<T>(val.as_ptr()?, bex2_heap_types::arc_payload_vtable::<T>())?
+    };
     unsafe {
         Arc::increment_strong_count(raw);
         Some(Arc::from_raw(raw))
+    }
+}
+
+/// Extracts a cloned `Arc<ChannelInner>` from a raw `RustInstanceObject` pointer before any GC.
+pub(crate) unsafe fn extract_channel_from_raw(raw: usize) -> Option<Arc<ChannelInner>> {
+    let obj = unsafe { ThinPtr::<Object>::from_addr(NonNull::new(raw as *mut ())?) };
+    let data = unsafe {
+        extract_rust_payload_ptr::<ChannelInner>(
+            obj,
+            bex2_heap_types::arc_payload_vtable_traced::<ChannelInner>(),
+        )?
+    };
+    unsafe {
+        Arc::increment_strong_count(data);
+        Some(Arc::from_raw(data))
     }
 }
 

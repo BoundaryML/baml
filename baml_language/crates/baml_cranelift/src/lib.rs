@@ -1713,6 +1713,7 @@ mod tests {
                 "task_report"
                 | "task_stack"
                 | "cancel_token_new"
+                | "task_id_current"
                 | "sys_collect_garbage"
                 | "call_host_value" => (0, true),
                 _ if json => (1, false),

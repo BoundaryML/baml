@@ -151,10 +151,12 @@ pub mod sap {
     pub use ::std_common_bindings::sap::{_NoYield, _ParseCache, _Rejected};
 }
 pub mod spawn {
-    pub use ::std_common_bindings::spawn::{CancelToken, Plan, Root};
+    pub use ::std_common_bindings::spawn::{CancelToken, Plan, Root, TaskId};
 }
 pub mod sync {
-    pub use ::std_common_bindings::sync::{Permit, Semaphore, Ticket};
+    pub use ::std_common_bindings::sync::{
+        Channel, ChannelClosed, ChannelEmpty, ChannelFull, Permit, Semaphore, Ticket,
+    };
 }
 pub mod sys {
     pub use ::std_common_bindings::sys::{

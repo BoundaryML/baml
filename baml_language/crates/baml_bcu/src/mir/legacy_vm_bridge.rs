@@ -11,9 +11,10 @@ use super::{
     InlineHeapOp, PureHeapOp, SuspendHeapOp,
 };
 
-/// Map an [`InlineHeapOp`] to its legacy `bex_vm` `(BuiltinKind, native_key)`.
-pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'static str) {
-    match op {
+/// Map an [`InlineHeapOp`] to its legacy `bex_vm` `(BuiltinKind, native_key)`,
+/// or `None` for native-`bex2`-only ops that have no legacy VM implementation.
+pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKind, &'static str)> {
+    Some(match op {
         InlineHeapOp::Pure(sub) => match sub {
             PureHeapOp::StringLen => (BuiltinKind::Vm, "baml.String.length"),
             PureHeapOp::StringByteLen => (BuiltinKind::Vm, "baml.String.byte_length"),
@@ -32,6 +33,10 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'st
                 (BuiltinKind::Vm, "baml.sync.Semaphore.queued_count")
             }
             PureHeapOp::SyncAdmitted => (BuiltinKind::Vm, "baml.sync._admitted"),
+            PureHeapOp::ChannelIsClosed
+            | PureHeapOp::ChannelLen
+            | PureHeapOp::ChannelCapacity
+            | PureHeapOp::TaskIdEq => return None,
         },
         InlineHeapOp::Alloc(sub) => match sub {
             AllocHeapOp::StringChars => (BuiltinKind::Vm, "baml.String.chars"),
@@ -50,6 +55,10 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'st
             AllocHeapOp::CancelTokenAny => (BuiltinKind::Vm, "baml.spawn.CancelToken.any"),
             AllocHeapOp::SyncHeld => (BuiltinKind::Vm, "baml.sync._held"),
             AllocHeapOp::DeepCopy => (BuiltinKind::Vm, "baml.deep_copy"),
+            AllocHeapOp::ChannelNew
+            | AllocHeapOp::TaskIdCurrent
+            | AllocHeapOp::TaskIdHash
+            | AllocHeapOp::TaskIdToString => return None,
         },
         InlineHeapOp::InPlaceMut(sub) => match sub {
             InPlaceMutHeapOp::ArrayPop => (BuiltinKind::Vm, "baml.Array.pop"),
@@ -63,6 +72,7 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'st
             }
             InPlaceMutHeapOp::PermitRelease => (BuiltinKind::Vm, "baml.sync.Permit.release"),
             InPlaceMutHeapOp::SyncExit => (BuiltinKind::Vm, "baml.sync._exit"),
+            InPlaceMutHeapOp::ChannelClose | InPlaceMutHeapOp::ChannelTrySend => return None,
             InPlaceMutHeapOp::CleanupBegin => (BuiltinKind::Vm, "baml._cleanup_begin"),
             InPlaceMutHeapOp::PreserveErrorContext => (
                 BuiltinKind::Vm,
@@ -76,13 +86,15 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'st
                 (BuiltinKind::Vm, "baml.sync.Semaphore._admit")
             }
         },
-    }
+    })
 }
 
-/// Map a [`CallHeapOp`] to its legacy `bex_vm` `(BuiltinKind, native_key)`.
-pub const fn call_op_legacy_vm_builtin(op: CallHeapOp) -> (BuiltinKind, &'static str) {
-    match op {
+/// Map a [`CallHeapOp`] to its legacy `bex_vm` `(BuiltinKind, native_key)`,
+/// or `None` for native-`bex2`-only ops that have no legacy VM implementation.
+pub const fn call_op_legacy_vm_builtin(op: CallHeapOp) -> Option<(BuiltinKind, &'static str)> {
+    Some(match op {
         CallHeapOp::Fallible(sub) => match sub {
+            FallibleHeapOp::ChannelTryRecv => return None,
             FallibleHeapOp::StringFromUtf8 => (BuiltinKind::Vm, "baml.String.from_utf8"),
             FallibleHeapOp::ArrayInsert => (BuiltinKind::Vm, "baml.Array.insert"),
             FallibleHeapOp::ArraySplice => (BuiltinKind::Vm, "baml.Array.splice"),
@@ -130,9 +142,12 @@ pub const fn call_op_legacy_vm_builtin(op: CallHeapOp) -> (BuiltinKind, &'static
             SuspendHeapOp::AwaitAny => (BuiltinKind::Vm, "baml.future.__await_any"),
             SuspendHeapOp::SyncWait => (BuiltinKind::Io, "baml.sync._wait"),
             SuspendHeapOp::SyncWaitPermit => (BuiltinKind::Io, "baml.sync._wait_permit"),
+            SuspendHeapOp::ChannelSend
+            | SuspendHeapOp::ChannelRecv
+            | SuspendHeapOp::ChannelRecvTimeout => return None,
             SuspendHeapOp::SysSleep => (BuiltinKind::Io, "baml.sys._sleep"),
             SuspendHeapOp::SysCollectGarbage => (BuiltinKind::Io, "baml.sys.collect_garbage"),
             SuspendHeapOp::CallHostValue => (BuiltinKind::Io, "baml.host._call_host_value"),
         },
-    }
+    })
 }

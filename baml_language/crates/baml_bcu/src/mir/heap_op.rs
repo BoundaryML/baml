@@ -66,6 +66,10 @@ macro_rules! heap_op_table {
                 SemaphoreActiveCount = semaphore_active_count(sem) => [semaphore_active_count(V(0))];
                 SemaphoreQueuedCount = semaphore_queued_count(sem) => [semaphore_queued_count(V(0))];
                 SyncAdmitted = sync_admitted(permit) => [semaphore_admitted(V(0))];
+                ChannelIsClosed = channel_is_closed(ch) => [channel_is_closed(V(0))];
+                ChannelLen = channel_len(ch) => [channel_len(V(0))];
+                ChannelCapacity = channel_capacity(ch) => [channel_capacity(V(0))];
+                TaskIdEq = task_id_eq(lhs, rhs) => [task_id_eq(V(0), V(1))];
             }
             /// Read-only on inputs, allocates on the GC heap, never throws on its own.
             ///
@@ -86,6 +90,10 @@ macro_rules! heap_op_table {
                 CancelTokenNew = cancel_token_new() => [cancel_token_new(M, Class(CancelToken))];
                 CancelTokenAny = cancel_token_any(tokens) => [cancel_token_any(M, Class(CancelToken), V(0))];
                 SyncHeld = sync_held(key) => [sync_held(M, V(0))];
+                ChannelNew = channel_new(capacity, elem_ty) => [channel_new(M, Class(Channel), I(0), V(1))];
+                TaskIdCurrent = task_id_current() => [task_id_current(M, Class(TaskId))];
+                TaskIdHash = task_id_hash(id) => [task_id_hash(M, V(0))];
+                TaskIdToString = task_id_to_string(id) => [task_id_to_string(M, V(0))];
                 DeepCopy = deep_copy(val) => [deep_copy(M, V(0))];
             }
             /// In-place mutation, zero GC allocation, infallible.
@@ -102,6 +110,8 @@ macro_rules! heap_op_table {
                 CancelTokenCancel = cancel_token_cancel(tok) => [cancel_token_cancel(M, V(0))];
                 PermitRelease = permit_release(permit) => [permit_release(M, V(0))];
                 SyncExit = sync_exit(key) => [sync_exit(M, V(0))];
+                ChannelClose = channel_close(ch) => [channel_close(M, V(0))];
+                ChannelTrySend = channel_try_send(ch, val) => [channel_try_send_fast(M, V(0), V(1))];
                 CleanupBegin = cleanup_begin(obj) => [cleanup_begin(V(0))];
                 PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1))];
             }
@@ -120,6 +130,7 @@ macro_rules! heap_op_table {
             ///
             /// Never suspends on the scheduler. Always lives in [`super::Terminator::HeapCall`].
             Fallible(FallibleHeapOp) {
+                ChannelTryRecv = channel_try_recv(ch) => [channel_try_recv];
                 StringFromUtf8 = string_from_utf8(bytes) => [string_from_utf8(M, V(0))];
                 ArrayInsert = array_insert(arr, item, idx) escape STORES_ARG1 => [array_insert(M, V(0), V(1), I(2))];
                 ArraySplice = array_splice(arr, start, count, replace) => [array_splice(M, V(0), I(1), I(2), V(3))];
@@ -158,6 +169,9 @@ macro_rules! heap_op_table {
                 AwaitAny = await_any(futures) => [await_any(V(0), Shielded)];
                 SyncWait = sync_wait(ticket) => [sync_atomic_wait(V(0), Shielded)];
                 SyncWaitPermit = sync_wait_permit(permit) => [semaphore_wait_permit(V(0), Shielded)];
+                ChannelSend = channel_send(ch, val, timeout_ns) => [channel_send];
+                ChannelRecv = channel_recv(ch) => [channel_recv];
+                ChannelRecvTimeout = channel_recv_timeout(ch, timeout_ns, duration) => [channel_recv_timeout];
                 SysSleep = sys_sleep(ms) => [sleep(V(0), Shielded)];
                 SysCollectGarbage = sys_collect_garbage() => [collect_garbage(Shielded)];
                 CallHostValue = call_host_value(handle, args) => [unimplemented];

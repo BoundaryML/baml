@@ -30,7 +30,7 @@ use crate::{
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
     stack::BexTaskStack,
-    sync::{AtomicWaitTicket, CancelNode, PermitHold, SemaphoreInner},
+    sync::{AtomicWaitTicket, CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
 };
 
 // ============================================================================
@@ -89,6 +89,13 @@ pub const PARK_OP_ASYNC_AWAIT: u32 = 11;
 pub const PARK_OP_NET_WAIT: u32 = 12;
 pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
 pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
+pub const PARK_OP_CHANNEL_WAIT: u32 = 15;
+
+/// Return statuses written into `BexTask::park_arg` for recv waits (and returned
+/// directly as `Value::int(status)` for send waits).
+pub const CHANNEL_WAIT_OK: u8 = 0;
+pub const CHANNEL_WAIT_TIMED_OUT: u8 = 1;
+pub const CHANNEL_WAIT_CLOSED: u8 = 2;
 
 /// Return statuses written into `SwitchFrame.res_hdr` by `PARK_OP_NET_WAIT`.
 pub const NET_WAIT_READY: i64 = 0;
@@ -1061,6 +1068,15 @@ pub enum ActiveWait {
         target_epoch: u64,
         shielded: bool,
     },
+    /// Waiting on a `baml.sync.Channel<T>` send or receive (with optional deadline timer).
+    ChannelWait {
+        channel: Arc<ChannelInner>,
+        waiter: Arc<ChannelWaiter>,
+        is_send: bool,
+        deadline_ns: u64,
+        timer: Option<TimerHandle>,
+        shielded: bool,
+    },
 }
 
 // SAFETY: Every pointer in `ActiveWait` (`WaiterNode`, `AwaitAnyGroup`, `op_ptr`,
@@ -1116,6 +1132,8 @@ pub struct BexTask {
     pub state_and_gen: AtomicU64,
     /// Dense slab index (`0..MAX_TASK_SLAB_CHUNKS * TASKS_PER_SLAB`).
     pub slab_index: u32,
+    /// Lazily assigned unique monotonic `baml.spawn.TaskId` (`0` = unassigned, reset on slab reuse).
+    pub task_id: AtomicU64,
     /// Set to `true` when an external BEP-092 async waker wakes this task.
     pub io_notified: AtomicBool,
     /// `true` once `enter_task` has run at least once (for cancel-before-start semantics).
@@ -1174,6 +1192,8 @@ pub struct BexTask {
     pub atomic_lock_depth: u32,
     /// Active wait registration while parked.
     pub active_wait: ActiveWait,
+    /// Reusable per-task [`ChannelWaiter`] cache eliminating `Arc::new` allocation per channel park.
+    pub cached_channel_waiter: Option<Arc<ChannelWaiter>>,
     /// Intrusive head of active BEP-092 `NativeAsyncOp`s owning `AsyncRoot` slots for this task
     /// (unconditionally GC-traced in Step 1 of `visit_single_task_roots`, `NB-85`).
     pub active_async_op: *mut c_void,
@@ -1247,6 +1267,7 @@ impl BexTask {
             sched_next: AtomicPtr::new(ptr::null_mut()),
             state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
             slab_index,
+            task_id: AtomicU64::new(0),
             io_notified: AtomicBool::new(false),
             has_started: false,
             has_switch_frame: false,
@@ -1274,6 +1295,7 @@ impl BexTask {
             held_semaphores: Vec::new(),
             atomic_lock_depth: 0,
             active_wait: ActiveWait::None,
+            cached_channel_waiter: None,
             active_async_op: ptr::null_mut(),
             next_free: ptr::null_mut(),
         }
@@ -1416,6 +1438,7 @@ impl BexTask {
         self.boot_type_args_ptr = 0;
         self.boot_type_arg_count = 0;
         self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
+        self.task_id.store(0, Ordering::Relaxed);
         self.io_notified.store(false, Ordering::Relaxed);
         self.has_started = false;
         self.has_switch_frame = false;
@@ -1441,6 +1464,7 @@ impl BexTask {
         self.held_semaphores.clear();
         self.atomic_lock_depth = 0;
         self.active_wait = ActiveWait::None;
+        self.cached_channel_waiter = None;
         self.active_async_op = ptr::null_mut();
     }
 }
@@ -1559,6 +1583,7 @@ impl BexTaskSlab {
         // SAFETY: Caller popped `task_ptr` exclusively from a free list.
         unsafe {
             (*task_ptr).next_free = ptr::null_mut();
+            (*task_ptr).task_id.store(0, Ordering::Relaxed);
             let (_, prev_gen) = (*task_ptr).state_and_gen(Ordering::Relaxed);
             let next_gen = prev_gen.wrapping_add(1).max(1);
             (*task_ptr).cancel.activate(next_gen);
@@ -1786,6 +1811,12 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).transfer_target, false);
         visitor.visit_value(&raw mut (*task).transfer_ctx, false);
         bex2_abi::visit_active_async_op_roots((*task).active_async_op, visitor);
+        if let ActiveWait::ChannelWait {
+            channel, waiter, ..
+        } = &(*task).active_wait
+        {
+            channel.visit_waiter_gc_roots(waiter, visitor);
+        }
 
         // 2. Only walk suspended stack frames when the task is NOT actively executing on
         // an `OSWorker` (`has_switch_frame == true`). (For actively executing tasks,

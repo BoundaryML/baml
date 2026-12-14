@@ -67,37 +67,7 @@ pub enum GcMode {
     Major,
 }
 
-/// Visitor passed to an optional [`ExtraRootVisitorFn`] callback so external
-/// subsystems (such as `bex2_scheduler` walking suspended tasks or `Runtime`
-/// walking global tables) participate in STW GC.
-pub trait RootVisitor {
-    /// Visits an untagged heap-pointer word (`*mut usize`).
-    ///
-    /// # Safety
-    /// `slot` must point to a valid, aligned word holding either `0` or a heap pointer.
-    unsafe fn visit_word(&mut self, slot: *mut usize);
-
-    /// Visits a 16-byte [`Value`] slot (`in_frame = true` permits `Value::OMITTED`).
-    ///
-    /// # Safety
-    /// `slot` must point to a valid, 16-byte-aligned [`Value`].
-    unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool);
-
-    /// Returns `true` during a Minor GC so external root providers (such as
-    /// `bex2_scheduler`) can skip untouched sleeping tasks that hold no Nursery pointers.
-    #[inline]
-    fn is_minor_gc(&self) -> bool {
-        false
-    }
-
-    /// Returns `true` iff `addr` lies in the Nursery VA range (used by
-    /// `#[cfg(feature = "gc_verifier")]` to assert skipped parked tasks hold
-    /// zero Nursery pointers).
-    #[inline]
-    fn is_nursery_addr(&self, _addr: usize) -> bool {
-        false
-    }
-}
+pub use bex2_heap_types::RootVisitor;
 
 /// Optional callback invoked during Stop-The-World GC to trace additional roots
 /// outside registered [`crate::Mutator`]s (e.g., suspended scheduler tasks).
@@ -606,6 +576,39 @@ enum SlotRef {
     Value(*mut Value),
 }
 
+/// If the live heap object at `addr` is a [`RustInstanceObject`] whose vtable
+/// provides `traced`, invokes `visit_roots` during STW GC to trace any
+/// GC-managed [`Value`]s owned inside the Rust payload (e.g., `baml.sync.Channel<T>`).
+/// When `promote_to_old_gen` is `Some(heap)` with `register_cycles`, marks the
+/// payload as Old-Gen and (for Minor GC promotions) registers it in `heap.dirty_traced_payloads`.
+#[inline]
+unsafe fn visit_rust_instance_payload(
+    addr: usize,
+    visitor: &mut dyn RootVisitor,
+    promote_to_old_gen: Option<(&Heap, u8)>,
+) {
+    let obj_ptr = unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
+    if unsafe { obj_ptr.as_ref() }.layout() == ObjectLayout::RustInstance {
+        let ri = unsafe { obj_ptr.cast::<RustInstanceObject>().as_ref() };
+        let payload = ri.payload();
+        if let Some(vt) = payload.vtable()
+            && let Some(traced) = vt.traced
+            && !payload.data().is_null()
+        {
+            unsafe { (traced.visit_roots)(payload.data(), visitor) };
+            if let Some((heap, cycles)) = promote_to_old_gen
+                && let Some(weak) =
+                    unsafe { (traced.on_promote_to_old_gen)(payload.data(), cycles) }
+            {
+                heap.dirty_traced_payloads
+                    .try_lock()
+                    .expect("STW GC: dirty_traced_payloads held across safepoint")
+                    .push(weak);
+            }
+        }
+    }
+}
+
 /// Scans all pointer slots of the live heap object at `addr` that overlap
 /// `[range_start, range_end)` (pass `(0, usize::MAX)` to scan the whole object).
 ///
@@ -1076,12 +1079,14 @@ impl MinorCopier<'_> {
                         }
                     })
                 };
+                unsafe { visit_rust_instance_payload(cur, self, None) };
                 *nursery_scan_ptr += size;
             }
             while let Some(old_obj) = self.promoted_scan_queue.pop() {
                 did_work = true;
                 let cards = &self.heap.cards;
                 let stw = self.stw;
+                let heap = self.heap;
                 unsafe {
                     scan_object_slots(old_obj, 0, usize::MAX, true, |slot| match slot {
                         SlotRef::Word(w) => {
@@ -1095,6 +1100,11 @@ impl MinorCopier<'_> {
                             }
                         }
                     });
+                    visit_rust_instance_payload(
+                        old_obj,
+                        self,
+                        Some((heap, crate::heap::NURSERY_PROMOTION_MINOR_CYCLES)),
+                    );
                 }
             }
             if !did_work {
@@ -1313,6 +1323,29 @@ fn collect_minor_stw(
                 },
             );
         }
+    }
+
+    // 2b. Scan remembered `TraceRustPayload` instances that may hold Nursery `Value`s
+    //     (works on both scheduled and standalone workers without a scheduler).
+    {
+        let mut dirty = heap
+            .dirty_traced_payloads
+            .try_lock()
+            .expect("STW GC: dirty_traced_payloads held across safepoint");
+        dirty.retain(|weak| {
+            let Some(payload) = weak.upgrade() else {
+                return false;
+            };
+            // SAFETY: STW GC holds exclusive world ownership.
+            unsafe { payload.visit_roots(&mut copier) };
+            let prev = payload.gc_nursery_dirty().load(Ordering::Relaxed);
+            let next_count = (prev & bex2_heap_types::TRACE_PAYLOAD_DIRTY_MASK).saturating_sub(1);
+            payload.gc_nursery_dirty().store(
+                (prev & bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT) | next_count,
+                Ordering::Relaxed,
+            );
+            next_count > 0
+        });
     }
 
     // 3. Drain Cheney BFS & newly promoted Old-Gen objects.
@@ -1620,6 +1653,8 @@ impl MajorMarker<'_> {
                         self.visit_value_slot(v, false, "major_mark_scan", Some(obj_addr));
                     }
                 });
+                let heap = self.heap;
+                visit_rust_instance_payload(obj_addr, self, Some((heap, 0)));
             }
         }
     }
@@ -1736,6 +1771,23 @@ fn collect_major_stw(
     heap.large_object_space.lock().unwrap().clear_marks(stw);
 
     // 2. Mark all reachable objects (promoting any Nursery survivors straight to Old-Gen Immix!).
+    //    Clear Minor-GC remembered `TraceRustPayload` entries without tracing them directly:
+    //    live payloads are traced via `RustPayloadVTable::traced`, and all surviving Nursery
+    //    objects are promoted to Old-Gen, so unreachable payloads collect cleanly.
+    {
+        let mut dirty = heap
+            .dirty_traced_payloads
+            .try_lock()
+            .expect("STW GC: dirty_traced_payloads held across safepoint");
+        for weak in dirty.drain(..) {
+            if let Some(payload) = weak.upgrade() {
+                payload.gc_nursery_dirty().fetch_and(
+                    bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT,
+                    Ordering::Relaxed,
+                );
+            }
+        }
+    }
     let mut marker = MajorMarker {
         heap,
         stw,
@@ -1991,6 +2043,7 @@ fn collect_major_stw(
                         SlotRef::Word(w) => fixup.fixup_word(w),
                         SlotRef::Value(v) => fixup.fixup_value(v),
                     });
+                    visit_rust_instance_payload(obj_addr, &mut fixup, None);
                 }
             }
         }
@@ -2008,6 +2061,7 @@ fn collect_major_stw(
                     SlotRef::Word(w) => fixup.fixup_word(w),
                     SlotRef::Value(v) => fixup.fixup_value(v),
                 });
+                visit_rust_instance_payload(large_object_addr, &mut fixup, None);
             }
         }
 

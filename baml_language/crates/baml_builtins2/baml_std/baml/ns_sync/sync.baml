@@ -325,3 +325,347 @@ function _wait_permit(permit: Permit) -> null throws never {
         }
     `
 }
+
+/// Thrown when sending on a closed [`Channel`], or receiving from a closed and
+/// drained [`Channel`].
+class ChannelClosed {
+    message: string,
+
+    implements root.ToString {
+        function to_string(self) -> string throws never {
+            self.message
+        }
+    }
+}
+
+/// Thrown by [`Channel.try_send`] when the channel buffer is full (or a
+/// rendezvous channel has no waiting receiver).
+class ChannelFull {
+    message: string,
+
+    implements root.ToString {
+        function to_string(self) -> string throws never {
+            self.message
+        }
+    }
+}
+
+/// Thrown by [`Channel.try_recv`] when the channel has no buffered item (or a
+/// rendezvous channel has no waiting sender).
+class ChannelEmpty {
+    message: string,
+
+    implements root.ToString {
+        function to_string(self) -> string throws never {
+            self.message
+        }
+    }
+}
+
+/// A FIFO multi-producer, multi-consumer channel supporting bounded,
+/// rendezvous (`capacity == 0`), and unbounded modes with cooperative
+/// backpressure, timeouts, cancellation checkpoints, and `for (let x in ch)`
+/// iteration.
+///
+/// Like [`Semaphore`], `Channel<T>` is an opaque handle: `baml.deep_copy(ch)`
+/// shares the underlying channel rather than copying its buffer.
+rust "baml_runtime" class Channel<T> {
+    /// Creates a bounded FIFO channel holding up to `capacity` buffered items.
+    ///
+    /// - `capacity >= 1`: buffers up to `capacity` items before `send` suspends.
+    /// - `capacity == 0`: rendezvous (unbuffered) channel where `send` and `recv`
+    ///   hand off directly to each other.
+    ///
+    /// # Throws
+    ///
+    /// `baml.errors.InvalidArgument` if `capacity < 0`.
+    function bounded(capacity: int) -> Channel<T> throws root.errors.InvalidArgument {
+        if (capacity < 0) {
+            throw root.errors.InvalidArgument {
+                message: `Channel capacity must be non-negative, got ${capacity}`,
+            };
+        }
+        _channel_new<T>(capacity)
+    }
+
+    /// Creates an unbounded FIFO channel whose buffer grows dynamically.
+    /// `send` never suspends, `capacity()` returns `null`, and `is_full()` is
+    /// always `false`.
+    function unbounded() -> Channel<T> throws never {
+        _channel_new<T>(-1)
+    }
+
+    /// Sends `value` into the channel, suspending if full (or waiting for a
+    /// receiver on a rendezvous channel).
+    ///
+    /// Parking is a cancellation checkpoint (`baml.panics.Cancelled`); taking an
+    /// immediately available slot or receiver is not.
+    ///
+    /// # Throws
+    ///
+    /// `ChannelClosed` if the channel is closed before `value` is accepted.
+    function send(self, value: T) -> void throws ChannelClosed {
+        if (self._send_raw(value, null) == 2) {
+            throw ChannelClosed {
+                message: "channel is closed",
+            };
+        }
+    }
+
+    /// Attempts to send `value` without suspending.
+    ///
+    /// On a rendezvous channel (`capacity == 0`), succeeds only if a receiver is
+    /// already waiting.
+    ///
+    /// # Throws
+    ///
+    /// - `ChannelClosed` if the channel is closed.
+    /// - `ChannelFull` if the buffer is full (or no receiver is waiting on a
+    ///   rendezvous channel).
+    function try_send(self, value: T) -> void throws ChannelFull | ChannelClosed {
+        let st = self._try_send_raw(value);
+        if (st == 2) {
+            throw ChannelClosed {
+                message: "channel is closed",
+            };
+        }
+        if (st == 1) {
+            throw ChannelFull {
+                message: "channel is full",
+            };
+        }
+    }
+
+    /// Sends `value` into the channel, waiting at most `timeout`.
+    ///
+    /// Non-positive timeouts check the non-blocking path first and throw
+    /// `ChannelClosed` if closed or `baml.errors.Timeout` otherwise without
+    /// suspending.
+    ///
+    /// # Throws
+    ///
+    /// - `ChannelClosed` if the channel is closed.
+    /// - `baml.errors.Timeout` (`timeout_type = "channel_send"`) if `timeout`
+    ///   elapses before `value` is accepted.
+    function send_timeout(self, value: T, timeout: root.time.Duration) -> void
+        throws root.errors.Timeout | ChannelClosed
+    {
+        let st = self._send_raw(value, timeout.to_nanoseconds());
+        if (st == 2) {
+            throw ChannelClosed {
+                message: "channel is closed",
+            };
+        }
+        if (st == 1) {
+            throw root.errors.Timeout {
+                message: "channel send timed out",
+                duration: timeout,
+                timeout_type: "channel_send",
+            };
+        }
+    }
+
+    /// Receives the next item from the channel in FIFO order, suspending if
+    /// empty.
+    ///
+    /// Parking is a cancellation checkpoint (`baml.panics.Cancelled`); taking an
+    /// immediately available item is not.
+    ///
+    /// # Throws
+    ///
+    /// `ChannelClosed` once the channel is closed and all buffered items have
+    /// been drained.
+    //baml:effects Suspend
+    //baml:trust_me_bro(suspend)
+    function recv(self) -> T throws ChannelClosed {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call channel_recv(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
+
+    /// Attempts to receive the next item without suspending.
+    ///
+    /// On a rendezvous channel (`capacity == 0`), succeeds only if a sender is
+    /// already waiting.
+    ///
+    /// # Throws
+    ///
+    /// - `ChannelClosed` if the channel is closed and empty.
+    /// - `ChannelEmpty` if the channel is open and no item is immediately
+    ///   available.
+    //baml:trust_me_bro
+    function try_recv(self) -> T throws ChannelEmpty | ChannelClosed {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call channel_try_recv(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
+
+    /// Receives the next item from the channel, waiting at most `timeout`.
+    ///
+    /// Non-positive timeouts check the non-blocking path first and throw
+    /// `ChannelClosed` if closed and empty or `baml.errors.Timeout` otherwise
+    /// without suspending.
+    ///
+    /// # Throws
+    ///
+    /// - `ChannelClosed` if the channel is closed and drained empty.
+    /// - `baml.errors.Timeout` (`timeout_type = "channel_recv"`) if `timeout`
+    ///   elapses before an item arrives.
+    function recv_timeout(self, timeout: root.time.Duration) -> T
+        throws root.errors.Timeout | ChannelClosed
+    {
+        self._recv_timeout_raw(timeout.to_nanoseconds(), timeout)
+    }
+
+    /// Closes the channel (idempotent).
+    ///
+    /// All currently parked senders (and rendezvous offers) wake immediately
+    /// with `ChannelClosed`. Already-buffered items remain receivable until
+    /// drained, after which parked and future receivers throw `ChannelClosed`.
+    //baml:trust_me_bro
+    function close(self) -> void throws never {
+        `
+            bb0: {
+                _0 = heap.channel_close(copy _1);
+                return;
+            }
+        `
+    }
+
+    /// Returns `true` if [`Channel.close`] has been called on this channel.
+    //baml:trust_me_bro
+    function is_closed(self) -> bool throws never {
+        `
+            bb0: {
+                _0 = heap.channel_is_closed(copy _1);
+                return;
+            }
+        `
+    }
+
+    /// Returns the number of items currently buffered in this channel.
+    //baml:trust_me_bro
+    function len(self) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.channel_len(copy _1);
+                return;
+            }
+        `
+    }
+
+    /// Returns the buffer capacity (`null` for unbounded, `0` for rendezvous,
+    /// `n` for bounded).
+    //baml:trust_me_bro
+    function capacity(self) -> int? throws never {
+        `
+            bb0: {
+                _0 = heap.channel_capacity(copy _1);
+                return;
+            }
+        `
+    }
+
+    /// Returns `true` if no items are currently buffered.
+    function is_empty(self) -> bool throws never {
+        self.len() == 0
+    }
+
+    /// Returns `true` if the buffer is at capacity (`false` for unbounded;
+    /// always `true` for rendezvous `bounded(0)`).
+    function is_full(self) -> bool throws never {
+        match (self.capacity()) {
+            null => false,
+            let cap: int => self.len() >= cap,
+        }
+    }
+
+    /// (internal) Non-suspending send returning status (`0` = ok, `1` = full, `2` = closed).
+    //baml:trust_me_bro
+    function _try_send_raw(self, value: T) -> int throws never {
+        `
+            bb0: {
+                _0 = heap.channel_try_send(copy _1, copy _2);
+                return;
+            }
+        `
+    }
+
+    /// (internal) Suspending send returning status (`0` = ok, `1` = timed out, `2` = closed).
+    //baml:effects Suspend
+    //baml:trust_me_bro(suspend)
+    function _send_raw(self, value: T, timeout_ns: bigint?) -> int throws never {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call channel_send(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
+
+    /// (internal) Suspending recv with deadline, throwing `Timeout` or `ChannelClosed` on error.
+    //baml:effects Suspend
+    //baml:trust_me_bro(suspend)
+    function _recv_timeout_raw(self, timeout_ns: bigint?, duration: root.time.Duration) -> T
+        throws root.errors.Timeout | ChannelClosed
+    {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call channel_recv_timeout(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
+
+    implements root.iter.Iterable {
+        type Item = T;
+        type Error = never;
+
+        function iter(self) -> root.iter.Iterator<Item = T, Error = never> throws never {
+            self
+        }
+    }
+
+    /// Iterates items from the channel until closed and drained.
+    ///
+    /// As with all `baml.iter.Iterator` implementations, `baml.iter.Done` is
+    /// reserved as the end-of-stream sentinel; use `recv()` / `try_recv()`
+    /// directly when sending `baml.iter.Done` values through a channel.
+    implements root.iter.Iterator {
+        type Item = T;
+        type Error = never;
+
+        function next(self) -> T | root.iter.Done throws never {
+            self.recv() catch (_) {
+                ChannelClosed => root.iter.Done {},
+            }
+        }
+    }
+}
+
+/// (internal) Allocates a `Channel<T>` (`capacity < 0` for unbounded).
+//baml:trust_me_bro
+function _channel_new<T>(capacity: int) -> Channel<T> throws never {
+    `
+        let _2: type;
+        bb0: {
+            _2 = load_type(T);
+            _0 = heap.channel_new(copy _1, copy _2);
+            return;
+        }
+    `
+}

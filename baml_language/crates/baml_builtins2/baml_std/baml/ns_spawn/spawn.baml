@@ -187,3 +187,71 @@ implement<T, E> Modifier<T, E> for CancelToken {
 ///
 /// Starts `plan` and returns the new task's future. Never throws.
 builtin function __spawn<T, E>(plan: Plan<T, E>) -> root.future.Future<T, E> throws never
+
+/// An opaque, non-numeric identity for a running green thread.
+///
+/// Unique for the lifetime of the runtime (never reused after a task finishes),
+/// stable across `await`, I/O, and helper calls on the same green thread, and
+/// fresh on every `spawn` and every host-initiated call into BAML. Cannot be
+/// forged or constructed directly; [`TaskId.current`] is the only source.
+rust "baml_runtime" class TaskId {
+    /// Returns the opaque `TaskId` of the currently executing task.
+    //baml:trust_me_bro
+    function current() -> TaskId throws never {
+        `
+            bb0: {
+                _0 = heap.task_id_current();
+                return;
+            }
+        `
+    }
+
+    implements root.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            _task_id_eq(self, other)
+        }
+
+        function hash(self, state: root.hash.Hasher) -> void throws never {
+            state.write(_task_id_hash(self))
+        }
+    }
+
+    implements root.ToString {
+        function to_string(self) -> string throws never {
+            _task_id_to_string(self)
+        }
+    }
+}
+
+/// (internal) Compares two `TaskId` handles by their underlying monotonic ID.
+//baml:trust_me_bro
+function _task_id_eq(lhs: TaskId, rhs: TaskId) -> bool throws never {
+    `
+        bb0: {
+            _0 = heap.task_id_eq(copy _1, copy _2);
+            return;
+        }
+    `
+}
+
+/// (internal) Returns domain-tagged hash bytes for a `TaskId`.
+//baml:trust_me_bro
+function _task_id_hash(id: TaskId) -> uint8array throws never {
+    `
+        bb0: {
+            _0 = heap.task_id_hash(copy _1);
+            return;
+        }
+    `
+}
+
+/// (internal) Formats a `TaskId` as `"TaskId(<n>)"`.
+//baml:trust_me_bro
+function _task_id_to_string(id: TaskId) -> string throws never {
+    `
+        bb0: {
+            _0 = heap.task_id_to_string(copy _1);
+            return;
+        }
+    `
+}

@@ -339,12 +339,21 @@ namespace baml.spawn:
   type Modifier
   class Plan<T, E> { methods: [new, wrap, with] }
   class Root { methods: [new] }
+  class TaskId { methods: [current] }
   function __spawn<T, E>
+  function _task_id_eq
+  function _task_id_hash
+  function _task_id_to_string
 namespace baml.sync:
+  class Channel<T> { methods: [bounded, unbounded, send, try_send, send_timeout, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full, _try_send_raw, _send_raw, _recv_timeout_raw] }
+  class ChannelClosed { methods: [] }
+  class ChannelEmpty { methods: [] }
+  class ChannelFull { methods: [] }
   class Permit { methods: [release] }
   class Semaphore { methods: [new, capacity, active_count, queued_count, acquire, with, _admit] }
   class Ticket { methods: [] }
   function _admitted
+  function _channel_new<T>
   function _enter
   function _exit
   function _held<K>

@@ -111,6 +111,14 @@ pub(crate) enum Lowering {
     },
     /// The inline wait-free `array_at` fast path.
     ArrayAtFast,
+    /// Non-blocking `channel_try_recv` returning `T` or throwing `ChannelEmpty | ChannelClosed`.
+    ChannelTryRecv,
+    /// Suspending `channel_send` with zero-switch fast path and `PARK_OP_CHANNEL_WAIT` slow path.
+    ChannelSend,
+    /// Suspending `channel_recv` returning `T` or throwing `ChannelClosed`.
+    ChannelRecv,
+    /// Suspending `channel_recv_timeout` returning `T` or throwing `Timeout | ChannelClosed`.
+    ChannelRecvTimeout,
     /// No runtime helper yet: raises through `baml_rt_unimplemented_native_stdlib`
     /// with the op's MIR name.
     Unimplemented(&'static str),
@@ -124,6 +132,18 @@ pub(crate) trait HeapLowering {
 macro_rules! lowering {
     ($name:ident [array_at_fast]) => {
         Lowering::ArrayAtFast
+    };
+    ($name:ident [channel_try_recv]) => {
+        Lowering::ChannelTryRecv
+    };
+    ($name:ident [channel_send]) => {
+        Lowering::ChannelSend
+    };
+    ($name:ident [channel_recv]) => {
+        Lowering::ChannelRecv
+    };
+    ($name:ident [channel_recv_timeout]) => {
+        Lowering::ChannelRecvTimeout
     };
     ($name:ident [unimplemented]) => {
         Lowering::Unimplemented(stringify!($name))

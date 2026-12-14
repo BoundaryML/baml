@@ -290,8 +290,13 @@ named_types! {
     Plan = ["spawn"] "Plan",
     FutureState = ["future"] "State",
     CancelToken = ["spawn"] "CancelToken",
+    TaskId = ["spawn"] "TaskId",
     Semaphore = ["sync"] "Semaphore",
     Permit = ["sync"] "Permit",
+    Channel = ["sync"] "Channel",
+    ChannelClosed = ["sync"] "ChannelClosed",
+    ChannelEmpty = ["sync"] "ChannelEmpty",
+    Timeout = ["errors"] "Timeout",
     Compare = ["ops"] "Compare",
     Equals = ["ops"] "Equals",
     Hasher = ["hash"] "Hasher",
@@ -1788,7 +1793,21 @@ impl<'a> ReachState<'a> {
     fn visit_heap_op(&mut self, lowering: Lowering) {
         let (args, hint) = match lowering {
             Lowering::Rt { args, hint, .. } => (args, hint),
-            Lowering::ArrayAtFast => return,
+            Lowering::ArrayAtFast | Lowering::ChannelSend => return,
+            Lowering::ChannelTryRecv => {
+                self.enqueue_types(self.lang.named(NamedType::ChannelClosed));
+                self.enqueue_types(self.lang.named(NamedType::ChannelEmpty));
+                return;
+            }
+            Lowering::ChannelRecv => {
+                self.enqueue_types(self.lang.named(NamedType::ChannelClosed));
+                return;
+            }
+            Lowering::ChannelRecvTimeout => {
+                self.enqueue_types(self.lang.named(NamedType::ChannelClosed));
+                self.enqueue_types(self.lang.named(NamedType::Timeout));
+                return;
+            }
             Lowering::Unimplemented(name) => return self.register_raw_bytes(name.as_bytes()),
         };
         for &arg in args {

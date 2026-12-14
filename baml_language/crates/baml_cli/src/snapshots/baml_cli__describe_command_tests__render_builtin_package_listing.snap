@@ -241,10 +241,15 @@ class            baml.spawn.CancelToken           <builtin>/baml/ns_spawn/spawn.
 interface        baml.spawn.Modifier              <builtin>/baml/ns_spawn/spawn.baml:78
 class            baml.spawn.Plan                  <builtin>/baml/ns_spawn/spawn.baml:96
 class            baml.spawn.Root                  <builtin>/baml/ns_spawn/spawn.baml:159
+class            baml.spawn.TaskId                <builtin>/baml/ns_spawn/spawn.baml:197
 function         baml.sync.atomic                 <builtin>/baml/ns_sync/sync.baml:76
 class            baml.sync.Ticket                 <builtin>/baml/ns_sync/sync.baml:130
 class            baml.sync.Semaphore              <builtin>/baml/ns_sync/sync.baml:167
 class            baml.sync.Permit                 <builtin>/baml/ns_sync/sync.baml:281
+class            baml.sync.ChannelClosed          <builtin>/baml/ns_sync/sync.baml:331
+class            baml.sync.ChannelFull            <builtin>/baml/ns_sync/sync.baml:343
+class            baml.sync.ChannelEmpty           <builtin>/baml/ns_sync/sync.baml:355
+class            baml.sync.Channel                <builtin>/baml/ns_sync/sync.baml:372
 type             baml.sys.ProcessInput            <builtin>/baml/ns_sys/sys.baml:2
 type             baml.sys.Stdio                   <builtin>/baml/ns_sys/sys.baml:5
 class            baml.sys.ProcessOutput           <builtin>/baml/ns_sys/sys.baml:24

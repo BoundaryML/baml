@@ -10,7 +10,7 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc, Mutex, OnceLock, PoisonError, RwLock,
-        atomic::{AtomicBool, AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
     },
 };
 
@@ -234,6 +234,9 @@ pub struct Runtime {
     /// Optional per-runtime CLI `argv` override configured by embedders or
     /// `cli_entry`; falls back to `std::env::args()` when `None`.
     argv: RwLock<Option<Vec<String>>>,
+    /// Monotonic `baml.spawn.TaskId` allocator scoped to this [`Runtime`] so IDs
+    /// remain unique across slab recycling and scheduler replacement.
+    next_task_id: AtomicU64,
 }
 
 #[inline]
@@ -306,6 +309,7 @@ impl Runtime {
             anonymous_rust_class,
             synthetic_closure_fns: Mutex::new(HashMap::new()),
             argv: RwLock::new(None),
+            next_task_id: AtomicU64::new(1),
         });
 
         let rt_ptr = Arc::as_ptr(&rt).cast::<c_void>();
@@ -351,6 +355,13 @@ impl Runtime {
         } else {
             std::env::args().collect()
         }
+    }
+
+    /// Allocates the next unique, non-zero, monotonically increasing `TaskId`
+    /// for this [`Runtime`].
+    #[inline]
+    pub fn alloc_task_id(&self) -> u64 {
+        self.next_task_id.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].
@@ -571,6 +582,10 @@ pub struct WorkerRuntimeHeader {
     /// loads every argument before it can allocate, suspend, or make another call. Living
     /// outside the GC heap, it may hold `Value::OMITTED`.
     pub call_args: Vec<Value>,
+    /// Lazily assigned monotonic `TaskId` (`0` = unassigned) for direct invocations
+    /// running without a `BexTask` (e.g., Windows x86-64 CLI entry or standalone
+    /// worker tests). Scoped to one direct invocation and reset on entry/exit.
+    pub direct_task_id: u64,
     /// What `baml_rt_eval_type_template` returned, by the program's address, the template's
     /// index in it and the address of each frame type argument it read.
     ///
@@ -726,6 +741,7 @@ impl OSWorker {
             runtime,
             active_async_op: ptr::null_mut(),
             call_args: Vec::new(),
+            direct_task_id: 0,
             type_template_cache: FxHashMap::default(),
             virtual_cache: FxHashMap::default(),
         };
@@ -766,6 +782,23 @@ impl OSWorker {
     #[inline]
     pub fn runtime(&self) -> &Arc<Runtime> {
         &self.ext.runtime
+    }
+
+    /// Returns a stable monotonic `TaskId` for the current direct (non-`BexTask`)
+    /// invocation on this worker, lazily allocating one from [`Runtime::alloc_task_id`].
+    #[inline]
+    pub fn direct_task_id(&mut self) -> u64 {
+        if self.ext.direct_task_id == 0 {
+            self.ext.direct_task_id = self.ext.runtime.alloc_task_id();
+        }
+        self.ext.direct_task_id
+    }
+
+    /// Replaces this worker's direct-invocation `TaskId` (returning the previous
+    /// value so nested direct invocations can save and restore cleanly).
+    #[inline]
+    pub fn replace_direct_task_id(&mut self, id: u64) -> u64 {
+        std::mem::replace(&mut self.ext.direct_task_id, id)
     }
 
     /// Updates the active task's stack-overflow limit without clobbering STW poison.
@@ -958,6 +991,31 @@ impl OSWorker {
         let payload =
             unsafe { RustInstanceData::new(raw, Some(bex2_heap_types::arc_payload_vtable::<T>())) };
         let ri = unsafe { self.alloc_rust_instance(cls, payload, &[]) };
+        unsafe { rust_instance_to_value(ri) }
+    }
+
+    /// Allocates a `RustInstanceObject` owning a GC-traced `Arc<T>` stored directly
+    /// via `Arc::into_raw` + [`bex2_heap_types::arc_payload_vtable_traced`] with
+    /// reified `type_args`, returned as a [`Value`].
+    pub fn alloc_rust_arc_traced<T: bex2_heap_types::TraceRustPayload>(
+        &mut self,
+        class: Option<ThinPtr<ClassObject>>,
+        arc: Arc<T>,
+        type_args: &[ThinPtr<TypeObject>],
+    ) -> Value {
+        let cls = class.unwrap_or_else(|| self.ext.runtime.anonymous_rust_class());
+        let raw = Arc::into_raw(arc).cast_mut().cast::<c_void>();
+        let payload = unsafe {
+            RustInstanceData::new(raw, Some(bex2_heap_types::arc_payload_vtable_traced::<T>()))
+        };
+        let ri = unsafe { self.alloc_rust_instance(cls, payload, type_args) };
+        if !self.heap().in_nursery(ri.addr().as_ptr() as usize) {
+            // SAFETY: `raw` is live inside `ri` and owned by `Arc<T>`.
+            unsafe { (&*raw.cast::<T>()).gc_nursery_dirty() }.fetch_or(
+                bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT,
+                Ordering::Release,
+            );
+        }
         unsafe { rust_instance_to_value(ri) }
     }
 

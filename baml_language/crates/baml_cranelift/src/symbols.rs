@@ -242,6 +242,7 @@ runtime_funcs! {
     collect_garbage: Naked "baml_rt_collect_garbage" [P] -> Void;
     sync_atomic_wait: Naked "baml_rt_sync_atomic_wait" [P, P, P] -> Pair;
     semaphore_wait_permit: Naked "baml_rt_semaphore_wait_permit" [P, P, P] -> Pair;
+    channel_wait: Naked "baml_rt_channel_wait" [P, P, P, P, P] -> Pair;
     unimplemented_native_stdlib: Anchored "baml_rt_unimplemented_native_stdlib" [P, P, P] -> Out;
     async_await: Naked if native_async "baml_rt_async_await" [P, P] -> Pair;
     // Called directly from C inside `baml_program_init` before any BAML frame
@@ -364,6 +365,21 @@ runtime_funcs! {
     sync_held: Anchored "baml_rt_sync_held" [P, P, P] -> Out;
     sync_enter: Anchored "baml_rt_sync_enter" [P, P, P] -> Out;
     sync_exit: Leaf "baml_rt_sync_exit" [P, P, P] -> Void;
+    channel_new: Anchored "baml_rt_channel_new" [P, P, P, P, P] -> Out;
+    channel_try_send_fast: Leaf "baml_rt_channel_try_send_fast" [P, P, P, P, P] -> Int;
+    channel_try_recv_fast: Leaf "baml_rt_channel_try_recv_fast" [P, P, P, P] -> Int;
+    channel_close: Leaf "baml_rt_channel_close" [P, P, P] -> Void;
+    channel_is_closed: Leaf "baml_rt_channel_is_closed" [P, P] -> Bool;
+    channel_len: Leaf "baml_rt_channel_len" [P, P] -> Int;
+    channel_capacity: Leaf "baml_rt_channel_capacity" [P, P] -> Out;
+    channel_deadline_ns: Leaf "baml_rt_channel_deadline_ns" [P, P] -> Int;
+    channel_last_status: Leaf "baml_rt_channel_last_status" [P] -> Int;
+    channel_throw_recv_err: Anchored "baml_rt_channel_throw_recv_err" [P, P, P, P, P, P] -> Void;
+    channel_wait_unsupported: Anchored "baml_rt_channel_wait_unsupported" [P] -> Void;
+    task_id_current: Anchored "baml_rt_task_id_current" [P, P] -> Out;
+    task_id_eq: Leaf "baml_rt_task_id_eq" [P, P, P, P] -> Bool;
+    task_id_hash: Anchored "baml_rt_task_id_hash" [P, P, P] -> Out;
+    task_id_to_string: Anchored "baml_rt_task_id_to_string" [P, P, P] -> Out;
 }
 
 /// Pre-declared C-ABI hook adapter function IDs for a reachable class.
@@ -422,6 +438,9 @@ impl SymbolDecls {
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledSymbols {
     pub c_conv: CallConv,
+    /// `true` iff `bex2_scheduler::switch` implements green-thread stack switching for this target
+    /// (`aarch64` everywhere, plus non-Windows `x86_64`).
+    pub supports_stack_switch: bool,
     pub runtime: RuntimeFuncs,
 
     /// Internal BAML compiled function IDs, parallel to `reach.funcs`.
@@ -585,6 +604,16 @@ impl CompiledSymbols {
         c_conv: CallConv,
         emit_c_main: bool,
     ) -> EmitResult<Self> {
+        let triple = module.isa().triple();
+        let supports_stack_switch =
+            matches!(
+                triple.architecture,
+                target_lexicon::Architecture::Aarch64(_)
+            ) || (matches!(triple.architecture, target_lexicon::Architecture::X86_64)
+                && !matches!(
+                    triple.operating_system,
+                    target_lexicon::OperatingSystem::Windows
+                ));
         let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
 
         // 1. Internal compiled BAML functions.
@@ -799,6 +828,7 @@ impl CompiledSymbols {
 
         Ok(Self {
             c_conv,
+            supports_stack_switch,
             runtime,
             internal_funcs,
             trampolines,

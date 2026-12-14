@@ -117,6 +117,7 @@ unsafe fn run_driver_in_cli(
         };
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         let hook_ret = {
+            let prev_direct_tid = worker.replace_direct_task_id(0);
             let mut out_val = Value::NULL;
             let w_ptr = ptr::from_mut(worker).cast::<c_void>();
             unsafe {
@@ -129,6 +130,7 @@ unsafe fn run_driver_in_cli(
                     ta_len,
                 );
             }
+            worker.replace_direct_task_id(prev_direct_tid);
             out_val
         };
 
@@ -421,9 +423,11 @@ pub unsafe fn run_packed_cli(
     };
     #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     let out = {
+        let prev_direct_tid = worker.replace_direct_task_id(0);
         let mut out_val = Value::NULL;
         let w_ptr = ptr::from_mut(worker.as_mut()).cast::<c_void>();
         unsafe { (func.trampoline)(w_ptr, args_ptr, args_len, &raw mut out_val, ptr::null(), 0) };
+        worker.replace_direct_task_id(prev_direct_tid);
         out_val
     };
     worker.pop_external_roots_to(ext_mark);
