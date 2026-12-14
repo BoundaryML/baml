@@ -124,16 +124,16 @@ pub struct CollectReport {
 /// - `stack_limit` (+16): active fiber stack-overflow limit, or `usize::MAX` when STW is active
 /// - `anchor_head` (+24): head of active C->BAML [`AnchorSegment`] linked list
 /// - `card_table_bias` (+32): biased 512B card-table base (`card = bias + (slot >> 9)`)
-/// - `_reserved` (+40): reserved for future concurrent-marking flags (keeps 16B alignment)
+/// - `saved_stack_limit` (+40): `stack_limit` without the STW poison; compiled
+///   prologues of large frames check that the frame fits above it
 #[repr(C, align(16))]
-#[expect(clippy::pub_underscore_fields)]
 pub struct MutatorHeader {
     pub tlab_bump: *mut u8,
     pub tlab_limit: *mut u8,
     pub stack_limit: AtomicUsize,
     pub anchor_head: *mut AnchorSegment,
     pub card_table_bias: *mut u8,
-    pub _reserved: usize,
+    pub saved_stack_limit: usize,
 }
 
 pub const MUTATOR_TLAB_BUMP_OFFSET: usize = offset_of!(MutatorHeader, tlab_bump);
@@ -141,6 +141,7 @@ pub const MUTATOR_TLAB_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, tlab_limi
 pub const MUTATOR_STACK_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, stack_limit);
 pub const MUTATOR_ANCHOR_HEAD_OFFSET: usize = offset_of!(MutatorHeader, anchor_head);
 pub const MUTATOR_CARD_TABLE_BIAS_OFFSET: usize = offset_of!(MutatorHeader, card_table_bias);
+pub const MUTATOR_SAVED_STACK_LIMIT_OFFSET: usize = offset_of!(MutatorHeader, saved_stack_limit);
 pub const MUTATOR_HEADER_SIZE: usize = size_of::<MutatorHeader>();
 
 const _: () = assert!(MUTATOR_TLAB_BUMP_OFFSET == 0);
@@ -149,6 +150,7 @@ const _: () = assert!(MUTATOR_STACK_LIMIT_OFFSET == 16);
 const _: () = assert!(MUTATOR_ANCHOR_HEAD_OFFSET == 24);
 // SYNC: `baml_native_rt::__glue::CARD_TABLE_BIAS_OFFSET` mirrors `+32` (asserted in `bex2_runtime/tests/runtime_tests.rs`).
 const _: () = assert!(MUTATOR_CARD_TABLE_BIAS_OFFSET == 32);
+const _: () = assert!(MUTATOR_SAVED_STACK_LIMIT_OFFSET == 40);
 const _: () = assert!(MUTATOR_HEADER_SIZE == 48);
 const _: () = assert!(align_of::<MutatorHeader>() == 16);
 
@@ -808,8 +810,6 @@ pub struct Mutator<Ext: MutatorExt = ()> {
     pub header: MutatorHeader,
     /// Inline runtime/scheduler extension fields starting at offset 32.
     pub ext: Ext,
-    /// Saved non-poisoned `stack_limit` restored after STW unpoisoning.
-    saved_stack_limit: usize,
     /// Current TLAB refill chunk size in bytes.
     tlab_size: usize,
     /// Unique mutator ID assigned on registration.
@@ -893,10 +893,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 stack_limit: AtomicUsize::new(0),
                 anchor_head: ptr::null_mut(),
                 card_table_bias,
-                _reserved: 0,
+                saved_stack_limit: 0,
             },
             ext,
-            saved_stack_limit: 0,
             tlab_size: compute_tlab_size(space_size, 1),
             id: 0,
             safepoint_state: AtomicU32::new(SAFEPOINT_RUNNING),
@@ -914,7 +913,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             RegisteredMutator {
                 identity: raw.cast::<u8>(),
                 header: &raw mut (*raw).header,
-                saved_stack_limit: &raw mut (*raw).saved_stack_limit,
+                saved_stack_limit: &raw mut (*raw).header.saved_stack_limit,
                 tlab_size: &raw mut (*raw).tlab_size,
                 safepoint_state: &raw const (*raw).safepoint_state,
                 root_values: &raw mut (*raw).root_values,
@@ -998,7 +997,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Returns the saved (non-poisoned) fiber stack-limit pointer.
     #[inline]
     pub fn saved_stack_limit(&self) -> *mut u8 {
-        self.saved_stack_limit as *mut u8
+        self.header.saved_stack_limit as *mut u8
     }
 
     /// Updates the logical (non-poisoned) fiber stack-overflow limit using
@@ -1007,7 +1006,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     #[inline]
     pub fn set_stack_limit(&mut self, limit: *mut u8) {
         let raw = limit as usize;
-        self.saved_stack_limit = raw;
+        self.header.saved_stack_limit = raw;
         self.header.stack_limit.store(raw, Ordering::SeqCst);
         if self.safepoint.stw_requested.load(Ordering::SeqCst) {
             self.header.stack_limit.store(usize::MAX, Ordering::SeqCst);
@@ -1019,7 +1018,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn restore_stack_limit(&self) {
         self.header
             .stack_limit
-            .store(self.saved_stack_limit, Ordering::Release);
+            .store(self.header.saved_stack_limit, Ordering::Release);
     }
 
     /// Fast-path safepoint poll (1 atomic load when no STW GC is requested).

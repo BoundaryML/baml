@@ -27,6 +27,18 @@ use crate::isa::aarch64::abi::AArch64MachineDeps;
 
 pub(crate) mod unwind;
 
+/// The out-of-line part of [`Inst::StackBoundExit`].
+#[derive(Clone, Debug)]
+pub struct StackBoundExitInfo {
+    /// The function called, with the pinned register in x0, when the frame
+    /// does not fit.
+    pub overflow: crate::ir::ExternalName,
+    /// The calling convention of `overflow`.
+    pub overflow_conv: CallConv,
+    /// Pops the frame record and returns.
+    pub exit: SmallVec<[Inst; 4]>,
+}
+
 #[cfg(test)]
 mod emit_tests;
 
@@ -1075,6 +1087,8 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_early_def(start);
             collector.reg_use(end);
         }
+        // Only emitted in the prologue, after register allocation.
+        Inst::StackBoundExit { .. } => {}
         Inst::InterruptPoll {
             dst,
             load_ptr,
@@ -3225,6 +3239,18 @@ impl Inst {
                 let end = pretty_print_reg(end);
                 let step = step.pretty_print(0);
                 format!("stack_probe_loop {start}, {end}, {step}")
+            }
+            &Inst::StackBoundExit { ref info } => {
+                let exit: Vec<String> = info
+                    .exit
+                    .iter()
+                    .map(|inst| inst.print_with_state(state))
+                    .collect();
+                format!(
+                    "stack_bound_exit lo, {}, {}",
+                    info.overflow.display(None),
+                    exit.join(" ; ")
+                )
             }
             &Inst::InterruptPoll {
                 dst,

@@ -1123,6 +1123,13 @@
                        (end Reg)
                        (step Imm12))
 
+       ;; The exit of a stack bound check (see `ir::StackBoundCheck`). When the
+       ;; preceding compare says `sp` is below the bound (`lo`), calls the
+       ;; overflow function with the pinned register in x0 and runs the exit
+       ;; sequence, which pops the frame record and returns. Emitted in the
+       ;; prologue, post-regalloc.
+       (StackBoundExit (info BoxStackBoundExitInfo))
+
        ;; A load whose result is discarded; `context` is pinned to x0, `dst`
        ;; to x9, and `next_load_ptr` to x10.
        (InterruptPoll (dst WritableReg)
@@ -1463,6 +1470,7 @@
 (type SImm7Scaled (primitive SImm7Scaled))
 
 (type BoxCallInfo (primitive BoxCallInfo))
+(type BoxStackBoundExitInfo (primitive BoxStackBoundExitInfo))
 (type BoxCallIndInfo (primitive BoxCallIndInfo))
 (type BoxReturnCallInfo (primitive BoxReturnCallInfo))
 (type BoxReturnCallIndInfo (primitive BoxReturnCallIndInfo))

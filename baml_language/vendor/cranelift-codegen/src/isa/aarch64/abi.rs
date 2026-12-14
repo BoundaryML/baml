@@ -801,6 +801,57 @@ impl ABIMachineSpec for AArch64MachineDeps {
         }
     }
 
+    fn gen_stack_bound_check(
+        bound_offset: i32,
+        frame_size: u32,
+        overflow: ir::ExternalName,
+        overflow_conv: isa::CallConv,
+        ret_regs: &[Reg],
+        exit: SmallInstVec<Inst>,
+    ) -> SmallInstVec<Inst> {
+        // ldr x16, [x21, #bound_offset]
+        // add x16, x16, #frame_size     (through x17 when it is not an imm12)
+        // cmp sp, x16
+        // b.hs ok ; mov x0, x21 ; bl overflow ; <exit> ; ok:
+        //
+        // The bound is a real stack address, so `bound + frame_size` does not
+        // wrap.
+        let limit = writable_spilltmp_reg();
+        let mut insts = SmallVec::new();
+        insts.push(Self::gen_load_base_offset(
+            limit,
+            regs::pinned_reg(),
+            bound_offset,
+            I64,
+        ));
+        insts.extend(Self::gen_add_imm(
+            overflow_conv,
+            limit,
+            limit.to_reg(),
+            frame_size,
+        ));
+        insts.push(Inst::AluRRRExtend {
+            alu_op: ALUOp::SubS,
+            size: OperandSize::Size64,
+            rd: writable_zero_reg(),
+            rn: stack_reg(),
+            rm: limit.to_reg(),
+            extendop: ExtendOp::UXTX,
+        });
+        insts.push(Inst::StackBoundExit {
+            info: Box::new(StackBoundExitInfo {
+                overflow,
+                overflow_conv,
+                exit: ret_regs
+                    .iter()
+                    .flat_map(|&r| Inst::load_constant(Writable::from_reg(r), 0))
+                    .chain(exit)
+                    .collect(),
+            }),
+        });
+        insts
+    }
+
     fn gen_clobber_save(
         call_conv: isa::CallConv,
         flags: &settings::Flags,

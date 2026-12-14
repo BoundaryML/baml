@@ -30,6 +30,7 @@ use regalloc2::PReg;
 /// `Box<CallInfo>` field is not used, it's only used by Cranelift. By making it
 /// optional, we reduce the number of heap allocations in Winch.
 type BoxCallInfo = Box<CallInfo<ExternalName>>;
+type BoxStackBoundExitInfo = Box<crate::isa::x64::inst::StackBoundExitInfo>;
 type BoxCallIndInfo = Box<CallInfo<RegMem>>;
 type BoxReturnCallInfo = Box<ReturnCallInfo<ExternalName>>;
 type BoxReturnCallIndInfo = Box<ReturnCallInfo<Reg>>;

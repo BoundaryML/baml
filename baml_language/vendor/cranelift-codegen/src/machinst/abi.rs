@@ -551,6 +551,25 @@ pub trait ABIMachineSpec {
         guard_size: u32,
     );
 
+    /// Generate an [`ir::StackBoundCheck`]: load the bound from
+    /// `[pinned_reg + bound_offset]` and, when the stack pointer is below
+    /// `bound + frame_size`, call `overflow` (with `overflow_conv`, the pinned
+    /// register as its only argument), zero `ret_regs` and run `exit`, which
+    /// pops the frame record and returns. Runs right after the frame record is
+    /// pushed, so it may only use the stack-limit scratch registers before the
+    /// branch; the arguments are dead on the overflow path.
+    fn gen_stack_bound_check(
+        bound_offset: i32,
+        frame_size: u32,
+        overflow: ir::ExternalName,
+        overflow_conv: isa::CallConv,
+        ret_regs: &[Reg],
+        exit: SmallInstVec<Self::I>,
+    ) -> SmallInstVec<Self::I> {
+        let _ = (bound_offset, frame_size, overflow, overflow_conv, ret_regs, exit);
+        unimplemented!("`stack_bound_check` is implemented for AArch64 and x86-64 only")
+    }
+
     /// Generate a clobber-save sequence. The implementation here should return
     /// a sequence of instructions that "push" or otherwise save to the stack all
     /// registers written/modified by the function body that are callee-saved.
@@ -1200,7 +1219,21 @@ pub struct Callee<M: ABIMachineSpec> {
     /// registers and keep nothing live after this sequence of instructions.
     stack_limit: Option<(Reg, SmallInstVec<M::I>)>,
 
+    /// The function's [`ir::StackBoundCheck`], resolved for the prologue.
+    stack_bound_check: Option<StackBoundCheckPlan>,
+
     _mach: PhantomData<M>,
+}
+
+/// An [`ir::StackBoundCheck`] resolved for the prologue.
+struct StackBoundCheckPlan {
+    check: ir::StackBoundCheck,
+    /// `check.overflow`'s name.
+    overflow: ir::ExternalName,
+    /// The platform's default calling convention, which `overflow` uses.
+    overflow_conv: isa::CallConv,
+    /// The function's integer return registers.
+    ret_regs: SmallVec<[Reg; 2]>,
 }
 
 fn get_special_purpose_param_register(
@@ -1353,6 +1386,35 @@ impl<M: ABIMachineSpec> Callee<M> {
             .stack_limit
             .map(|gv| gen_stack_limit::<M>(f, sigs, sig, gv));
 
+        let stack_bound_check = f.stack_bound_check.map(|check| {
+            assert!(
+                flags.enable_pinned_reg(),
+                "`stack_bound_check` reads its bound through the pinned register"
+            );
+            // The integer return registers are zeroed on the overflow path, as
+            // a function that returns with an exception pending returns zeros.
+            let ret_regs = sigs
+                .rets(sig)
+                .iter()
+                .flat_map(|arg| match arg {
+                    ABIArg::Slots { slots, .. } => slots.as_slice(),
+                    _ => &[],
+                })
+                .filter_map(|slot| match slot {
+                    ABIArgSlot::Reg { reg, .. } if reg.class() == RegClass::Int => {
+                        Some(Reg::from(*reg))
+                    }
+                    _ => None,
+                })
+                .collect();
+            StackBoundCheckPlan {
+                check,
+                overflow: f.dfg.ext_funcs[check.overflow].name.clone(),
+                overflow_conv: isa.default_call_conv(),
+                ret_regs,
+            }
+        });
+
         let tail_args_size = sigs[sig].sized_stack_arg_space;
 
         Ok(Self {
@@ -1372,6 +1434,7 @@ impl<M: ABIMachineSpec> Callee<M> {
             flags,
             isa_flags: isa_flags.clone(),
             stack_limit,
+            stack_bound_check,
             _mach: PhantomData,
         })
     }
@@ -2368,6 +2431,39 @@ impl<M: ABIMachineSpec> Callee<M> {
             } else {
                 frame_layout.setup_area_size
             };
+
+        // The stack bound check covers what the prologue writes below the
+        // frame record: the probes, which round the frame up to the probe
+        // size, the register saves and the frame. It runs before any of them.
+        if let Some(plan) = &self.stack_bound_check {
+            let written = frame_layout.setup_area_size + total_stacksize;
+            if written > plan.check.unchecked_bytes {
+                let guard_size = 1u32 << self.flags.probestack_size_log2();
+                let frame_size = total_stacksize
+                    .checked_next_multiple_of(guard_size)
+                    .expect("frame size overflows u32");
+                // Leave the way the epilogue does, minus what has not happened
+                // yet: the register saves, the frame, and the incoming argument
+                // area growth for tail calls.
+                let mut exit_layout = frame_layout.clone();
+                exit_layout.tail_args_size = exit_layout.incoming_args_size;
+                let mut exit = M::gen_epilogue_frame_restore(
+                    self.call_conv,
+                    &self.flags,
+                    &self.isa_flags,
+                    &exit_layout,
+                );
+                exit.extend(M::gen_return(self.call_conv, &self.isa_flags, &exit_layout));
+                insts.extend(M::gen_stack_bound_check(
+                    plan.check.bound_offset,
+                    frame_size,
+                    plan.overflow.clone(),
+                    plan.overflow_conv,
+                    &plan.ret_regs,
+                    exit,
+                ));
+            }
+        }
 
         // Leaf functions with zero stack don't need a stack check if one's
         // specified, otherwise always insert the stack check.

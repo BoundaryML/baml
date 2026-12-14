@@ -38,13 +38,15 @@ use bex2_abi::{
     OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
     OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
     OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
-    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
-    PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
-    PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
-    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET,
-    RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET,
-    TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
+    OS_WORKER_SAVED_STACK_LIMIT_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET,
+    OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT,
+    PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
+    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
+    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
+    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, UNCHECKED_FRAME_BYTES,
+    VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size,
+    truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
 use cranelift_codegen::{
@@ -219,6 +221,17 @@ pub(crate) fn lower_mir_function(
     };
 
     lowerer.lower_body()?;
+
+    // A frame larger than `UNCHECKED_FRAME_BYTES` is checked against the
+    // unpoisoned stack limit before the prologue writes any of it; on overflow
+    // the prologue throws `StackOverflow` and returns to the caller.
+    let overflow = lowerer.func_ref(symbols.runtime.frame_overflow.call_target());
+    lowerer.builder.func.stack_bound_check = Some(ir::StackBoundCheck {
+        bound_offset: off(OS_WORKER_SAVED_STACK_LIMIT_OFFSET),
+        overflow,
+        unchecked_bytes: u32::try_from(UNCHECKED_FRAME_BYTES).unwrap(),
+    });
+
     #[cfg(any(debug_assertions, test))]
     let known_scalar_values = lowerer.known_scalar_values;
 
@@ -273,7 +286,7 @@ fn resolve_and_register_stack_map_values(builder: &mut FunctionBuilder<'_>) {
 
 /// Computed safepoint instrumentation plan for a single MIR function.
 pub(crate) struct SafepointPlan {
-    /// Emit `fp < worker.stack_limit` prologue check (skipped only for tiny pure
+    /// Emit `sp < worker.stack_limit` prologue check (skipped only for tiny pure
     /// leaf functions that contain no calls and no loops).
     pub(crate) needs_prologue_check: bool,
     /// All loop backedges `(src_bb, target_bb)` requiring an unconditional
@@ -1798,10 +1811,13 @@ impl<'a> FuncLowerer<'a, '_> {
     /// runtime and an optional cooperative `baml_rt_yield()` (called directly from
     /// compiled code, so zero Rust frames on `BexTaskStack`).
     ///
-    /// - [`SafepointSite::Prologue`]: `if fp < worker.stack_limit` (unsigned) ->
-    ///   `baml_rt_safepoint_or_overflow`, which may throw `StackOverflow`.
-    ///   Normally `stack_limit == 0` (or `task.stack_lo + 16 KiB` in Phase 2), so
-    ///   `fp < stack_limit` is false.
+    /// - [`SafepointSite::Prologue`]: `if sp < worker.stack_limit` (unsigned) ->
+    ///   `baml_rt_safepoint_or_overflow(sp)`, which may throw `StackOverflow`.
+    ///   `sp` is read after the prologue has allocated the whole frame. A frame
+    ///   larger than `UNCHECKED_FRAME_BYTES` was already checked in the prologue
+    ///   (`ir::StackBoundCheck`); a smaller one wrote at most that much below a
+    ///   caller that passed this check, which the stack keeps above the runtime
+    ///   reserve.
     /// - [`SafepointSite::Backedge`]: `if stack_limit < 0` (signed) ->
     ///   `baml_rt_safepoint_poll`, which never throws.
     ///
@@ -1815,15 +1831,18 @@ impl<'a> FuncLowerer<'a, '_> {
             w,
             off(OS_WORKER_STACK_LIMIT_OFFSET),
         );
-        let tripped = match site {
+        let (tripped, prologue_sp) = match site {
             SafepointSite::Prologue => {
-                let fp = self.builder.ins().get_frame_pointer(types::I64);
-                self.builder.ins().icmp(IntCC::UnsignedLessThan, fp, limit)
+                let sp = self.builder.ins().get_stack_pointer(types::I64);
+                let tripped = self.builder.ins().icmp(IntCC::UnsignedLessThan, sp, limit);
+                (tripped, Some(sp))
             }
             SafepointSite::Backedge => {
-                self.builder
+                let tripped = self
+                    .builder
                     .ins()
-                    .icmp_imm_s(IntCC::SignedLessThan, limit, 0)
+                    .icmp_imm_s(IntCC::SignedLessThan, limit, 0);
+                (tripped, None)
             }
         };
 
@@ -1833,11 +1852,13 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(tripped, slow_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(slow_bb);
-        let should_yield = match site {
-            SafepointSite::Prologue => {
-                self.call_rt_checked(|r| &r.safepoint_or_overflow, &[RtArg::Mutator], None)
-            }
-            SafepointSite::Backedge => self.call_rt(|r| &r.safepoint_poll, &[RtArg::Mutator]),
+        let should_yield = match prologue_sp {
+            Some(sp) => self.call_rt_checked(
+                |r| &r.safepoint_or_overflow,
+                &[RtArg::Mutator, RtArg::Raw(sp)],
+                None,
+            ),
+            None => self.call_rt(|r| &r.safepoint_poll, &[RtArg::Mutator]),
         };
         let do_yield = self
             .builder

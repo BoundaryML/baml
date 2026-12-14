@@ -257,8 +257,11 @@ runtime_funcs! {
     alloc_closure: Anchored "baml_rt_alloc_closure" [P, P, P, P, P, P, P, P] -> Out;
     alloc_cell: Anchored "baml_rt_alloc_cell" [P, P, P] -> Out;
     alloc_bound_method: Anchored "baml_rt_alloc_bound_method" [P, P, P, P, P, P] -> Out;
-    safepoint_or_overflow: Anchored "baml_rt_safepoint_or_overflow" [P] -> Bool;
+    safepoint_or_overflow: Anchored "baml_rt_safepoint_or_overflow" [P, P] -> Bool;
     safepoint_poll: Anchored "baml_rt_safepoint_poll" [P] -> Bool;
+    // Called from the prologue of a function whose frame does not fit (see
+    // `ir::StackBoundCheck`); runs no safepoint, so it needs no anchor.
+    frame_overflow: Leaf "baml_rt_frame_overflow" [P] -> Void;
     driver_resume: Anchored "baml_rt_driver_resume" [P, P, P, P, P, P, P, P] -> Bool;
     string_concat: Anchored "baml_rt_string_concat" [P, P, P, P, P] -> Out;
     string_len: Leaf "baml_rt_string_len" [P, P] -> Int;

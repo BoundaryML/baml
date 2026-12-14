@@ -637,6 +637,82 @@ mod tests {
         );
     }
 
+    /// `atomic_slots_program` with its function replaced by one that builds a
+    /// 2000-element `int` tuple, whose stack buffer gives it a frame of about
+    /// 32 KiB.
+    fn large_frame_program() -> LinkedMirProgram {
+        let mut program = atomic_slots_program();
+        let elems = 2000;
+        let tuple = Rvalue::Aggregate {
+            kind: AggregateKind::Tuple {
+                element_templates: Vec::new(),
+            },
+            fields: (0..elems).map(int).collect(),
+        };
+        let bb0 = block(
+            0,
+            vec![
+                assign(1, tuple),
+                assign(0, Rvalue::Use(Operand::Copy(field(local(1), 7)))),
+            ],
+            Terminator::Return,
+        );
+        let MirFunctionKind::Bytecode(b) = &mut program.funcs[0].1.body.kind else {
+            unreachable!("atomic_slots_program has a bytecode body")
+        };
+        *b = body(
+            vec![
+                tmp(RuntimeTy::Int),
+                tmp(RuntimeTy::Tuple(
+                    (0..elems).map(|_| RuntimeTy::Int).collect(),
+                )),
+            ],
+            vec![bb0],
+        );
+        program
+    }
+
+    /// A frame larger than `UNCHECKED_FRAME_BYTES` is checked against the
+    /// unpoisoned stack limit before the prologue probes or allocates it; a
+    /// small frame is not checked.
+    #[test]
+    fn checks_a_large_frame_before_its_prologue_writes_it() {
+        let opts = CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: false,
+            emit_disassembly: true,
+        };
+        for triple in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+            let target = TargetTriple(triple.to_string());
+            let program = large_frame_program();
+            let roots = CompileRoots::root_package(&program);
+            let native = compile(&program, &roots, None, &target, &opts)
+                .unwrap_or_else(|e| panic!("failed to compile for {triple}: {e}"));
+            let disasm = native.disassembly.as_deref().expect("disassembly emitted");
+            let check = disasm
+                .find("stack_bound_exit")
+                .unwrap_or_else(|| panic!("no stack bound check for {triple}\n{disasm}"));
+            let probe = disasm
+                .find("stack_probe_loop")
+                .unwrap_or_else(|| panic!("no probe loop for {triple}\n{disasm}"));
+            assert!(
+                check < probe,
+                "the stack bound check must precede the probes for {triple}\n{disasm}"
+            );
+
+            let program = atomic_slots_program();
+            let roots = CompileRoots::root_package(&program);
+            let native = compile(&program, &roots, None, &target, &opts)
+                .unwrap_or_else(|e| panic!("failed to compile for {triple}: {e}"));
+            let disasm = native.disassembly.as_deref().expect("disassembly emitted");
+            assert!(
+                !disasm.contains("stack_bound_exit"),
+                "a small frame must not be checked for {triple}\n{disasm}"
+            );
+        }
+    }
+
     #[test]
     fn compiles_i128_atomics_across_all_three_targets_and_verifies_clif() {
         let program = atomic_slots_program();
@@ -1285,11 +1361,11 @@ mod tests {
         let leaf_obj = compile_host(&minimal_int_program(7), opts).expect("compile leaf");
         let leaf_tail_fn = tail_fn(leaf_obj.clif.as_deref().expect("CLIF emitted"));
         assert!(
-            !leaf_tail_fn.contains("get_frame_pointer") && !leaf_tail_fn.contains("call fn"),
+            !leaf_tail_fn.contains("get_stack_pointer") && !leaf_tail_fn.contains("call fn"),
             "tiny call-free, loop-free leaf should skip safepoint poll:\nfunction {leaf_tail_fn}"
         );
 
-        // 2. Loop function must emit BOTH prologue (`get_frame_pointer` + `ult`,
+        // 2. Loop function must emit BOTH prologue (`get_stack_pointer` + `ult`,
         //    calling `baml_rt_safepoint_or_overflow`) and backedge (`slt ..., 0`,
         //    calling `baml_rt_safepoint_poll`).
         let loop_body = body(
@@ -1323,8 +1399,8 @@ mod tests {
             .filter(|l| l.trim().starts_with("call fn"))
             .count();
         assert!(
-            loop_tail_fn.contains("get_frame_pointer.i64"),
-            "expected prologue frame pointer check in tight_loop CLIF:\nfunction {loop_tail_fn}"
+            loop_tail_fn.contains("get_stack_pointer.i64"),
+            "expected prologue stack pointer check in tight_loop CLIF:\nfunction {loop_tail_fn}"
         );
         assert!(
             loop_tail_fn.contains("icmp ult "),

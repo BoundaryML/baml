@@ -31,6 +31,18 @@ pub mod unwind;
 
 use args::*;
 
+/// The out-of-line part of [`Inst::StackBoundExit`].
+#[derive(Clone, Debug)]
+pub struct StackBoundExitInfo {
+    /// The function called, with the pinned register as its first argument,
+    /// when the frame does not fit.
+    pub overflow: ExternalName,
+    /// The calling convention of `overflow`.
+    pub overflow_conv: CallConv,
+    /// Pops the frame record and returns.
+    pub exit: SmallVec<[Inst; 4]>,
+}
+
 //=============================================================================
 // Instructions (top level): definition
 
@@ -93,6 +105,7 @@ impl Inst {
             | Inst::MovFromPReg { .. }
             | Inst::MovToPReg { .. }
             | Inst::StackProbeLoop { .. }
+            | Inst::StackBoundExit { .. }
             | Inst::Args { .. }
             | Inst::Rets { .. }
             | Inst::StackSwitchBasic { .. }
@@ -580,6 +593,16 @@ impl PrettyPrint for Inst {
                 format!("{op} {tmp}, frame_size={frame_size}, guard_size={guard_size}")
             }
 
+            Inst::StackBoundExit { info } => {
+                let exit: Vec<String> = info.exit.iter().map(|i| i.pretty_print(0)).collect();
+                let op = ljustify("stack_bound_exit".to_string());
+                format!(
+                    "{op} nbe, {}, {}",
+                    info.overflow.display(None),
+                    exit.join(" ; ")
+                )
+            }
+
             Inst::CallKnown { info } => {
                 let op = ljustify("call".to_string());
                 let try_call = info
@@ -983,6 +1006,8 @@ fn x64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
         Inst::StackProbeLoop { tmp, .. } => {
             collector.reg_early_def(tmp);
         }
+        // Only emitted in the prologue, after register allocation.
+        Inst::StackBoundExit { .. } => {}
 
         Inst::CallKnown { info } => {
             // Probestack is special and is only inserted after

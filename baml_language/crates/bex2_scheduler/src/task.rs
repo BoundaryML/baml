@@ -1146,7 +1146,7 @@ pub struct BexTask {
     pub current_worker: *mut c_void,
     /// Saved `OSWorkerHeader.anchor_head` while this task is suspended.
     pub saved_anchor_head: *mut AnchorSegment,
-    /// Cached stack limit (`stack_lo + RUNTIME_STACK_RESERVE`) for `OSWorkerHeader.stack_limit`.
+    /// Cached [`BexTaskStack::stack_limit`] for `OSWorkerHeader.stack_limit`.
     pub stack_limit: *mut u8,
     /// Virtual stack slice owned by this task while active.
     pub stack: Option<BexTaskStack>,
