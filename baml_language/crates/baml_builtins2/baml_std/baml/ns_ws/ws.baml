@@ -55,16 +55,20 @@ class CloseEvent {
     reason: string,
 }
 
-/// (internal) Renders a single-element `[url]` array to a string via
-/// `array_join` (which dispatches `baml.ToString`). Annotated
-/// `//baml:dispatches none` because it is only called from `connect` on
-/// `string | baml.url.Url`, both of whose `ToString` implementations are pure.
+/// (internal) Renders `string | baml.url.Url` to its canonical string via
+/// `array_join([url], "")` (which dispatches `baml.ToString`) without
+/// referencing `baml.url.Url` in MIR instructions. Its parameter type is
+/// restricted to `string | root.url.Url`, so `//baml:dispatches none` is sound
+/// at this function's own boundary (both `string` and `baml.url.Url` have pure
+/// `ToString` implementations).
 //baml:dispatches none
 //baml:trust_me_bro
-function _render_url_single(items: unknown[], sep: string) -> string throws never {
+function _render_url_single(url: string | root.url.Url) -> string throws never {
     `
+        let _2: unknown[];
         bb0: {
-            _0 = do_not_use_heap_call array_join(copy _1, copy _2) -> [bb1];
+            _2 = array { copy _1 };
+            _0 = do_not_use_heap_call array_join(copy _2, const "") -> [bb1];
         }
         bb1: {
             return;
@@ -85,10 +89,7 @@ function connect(
 ) -> WebSocket throws root.errors.Io | root.errors.Timeout {
     let raw_url = match (url) {
         let s: string => s,
-        _ => {
-            let erased: unknown = url;
-            _render_url_single([erased], "")
-        },
+        _ => _render_url_single(url),
     };
     _connect(raw_url, headers, timeout.to_nanoseconds())
 }

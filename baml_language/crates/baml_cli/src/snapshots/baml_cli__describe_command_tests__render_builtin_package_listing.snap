@@ -125,9 +125,9 @@ class            baml.http.Request                <builtin>/baml/ns_http/http.ba
 class            baml.http.ServerRequest          <builtin>/baml/ns_http/http.baml:81
 class            baml.http.Response               <builtin>/baml/ns_http/http.baml:89
 class            baml.http.SseStream              <builtin>/baml/ns_http/http.baml:196
-function         baml.http.fetch                  <builtin>/baml/ns_http/http.baml:288
-function         baml.http.send                   <builtin>/baml/ns_http/http.baml:322
-function         baml.http.send_sse               <builtin>/baml/ns_http/http.baml:353
+function         baml.http.fetch                  <builtin>/baml/ns_http/http.baml:289
+function         baml.http.send                   <builtin>/baml/ns_http/http.baml:323
+function         baml.http.send_sse               <builtin>/baml/ns_http/http.baml:354
 class            baml.http.Server                 <builtin>/baml/ns_http/server.baml:10
 type             baml.http.WsAccept               <builtin>/baml/ns_http/server.baml:159
 function         baml.http.reject_websocket       <builtin>/baml/ns_http/server.baml:167
@@ -306,7 +306,7 @@ function         baml.url.form_urlencode          <builtin>/baml/ns_url/url.baml
 function         baml.url.form_urldecode          <builtin>/baml/ns_url/url.baml:543
 class            baml.ws.WebSocket                <builtin>/baml/ns_ws/ws.baml:4
 class            baml.ws.CloseEvent               <builtin>/baml/ns_ws/ws.baml:49
-function         baml.ws.connect                  <builtin>/baml/ns_ws/ws.baml:81
+function         baml.ws.connect                  <builtin>/baml/ns_ws/ws.baml:85
 class            baml.yaml.ParseError             <builtin>/baml/ns_yaml/yaml.baml:5
 function         baml.yaml.parse                  <builtin>/baml/ns_yaml/yaml.baml:29
 function         baml.yaml.decode                 <builtin>/baml/ns_yaml/yaml.baml:43

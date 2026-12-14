@@ -207,17 +207,23 @@ fn from_file_path_impl(path: &str) -> Result<::url::Url, UrlErr> {
 /// password), query parameters, and fragment stripped so conversion and setter
 /// errors never leak credentials or tokens to logs/stderr.
 ///
-/// For `cannot_be_a_base` (opaque) URLs, recursively redacts nested URLs such
-/// as `blob:https://user:pass@host/id` and replaces arbitrary opaque payloads
-/// with `<scheme>:<redacted>` so embedded secrets never leak into diagnostics.
+/// For `cannot_be_a_base` (opaque) URLs, inspects at most one nested
+/// hierarchical URL under `blob:` (e.g. `blob:https://user:pass@host/id` ->
+/// `blob:https://host/id`) and replaces all other opaque payloads with
+/// `<scheme>:<redacted>` so neither secrets nor pathological nested schemes
+/// (`"a:".repeat(N)`) can leak or cause quadratic work.
 fn redacted_url_for_diagnostic(parsed: &::url::Url) -> String {
     if parsed.cannot_be_a_base() {
-        if let Ok(inner) = ::url::Url::parse(parsed.path()) {
-            return format!(
-                "{}:{}",
-                parsed.scheme(),
-                redacted_url_for_diagnostic(&inner)
-            );
+        if parsed.scheme() == "blob"
+            && let Ok(inner) = ::url::Url::parse(parsed.path())
+            && !inner.cannot_be_a_base()
+        {
+            let mut safe_inner = inner;
+            let _ = safe_inner.set_username("");
+            let _ = safe_inner.set_password(None);
+            safe_inner.set_query(None);
+            safe_inner.set_fragment(None);
+            return format!("blob:{safe_inner}");
         }
         return format!("{}:<redacted>", parsed.scheme());
     }
@@ -1210,6 +1216,20 @@ mod tests {
         assert!(!blob_err.message.contains("secret123"));
         assert!(!blob_err.input.contains("supersecret"));
         assert_eq!(blob_err.input, "blob:https://example.com/id");
+
+        // Deeply nested opaque schemes must be bounded in O(1) depth without recursion.
+        let deep_opaque = format!("{}payload", "a:".repeat(2000));
+        let deep_url = parse_url_impl(&deep_opaque, None).unwrap();
+        let deep_err = to_file_path_impl(&deep_url).unwrap_err();
+        assert_eq!(deep_err.kind, ErrorKind::InvalidFilePath);
+        assert_eq!(deep_err.input, "a:<redacted>");
+
+        // Nested blob:blob:... does not recurse past depth 1.
+        let nested_blob =
+            parse_url_impl("blob:blob:https://alice:secret@example.com/id", None).unwrap();
+        let nested_blob_err = to_file_path_impl(&nested_blob).unwrap_err();
+        assert_eq!(nested_blob_err.kind, ErrorKind::InvalidFilePath);
+        assert_eq!(nested_blob_err.input, "blob:<redacted>");
 
         // Arbitrary opaque URLs redact their opaque payload.
         let mailto_url = parse_url_impl("mailto:alice@example.com?subject=secret", None).unwrap();
