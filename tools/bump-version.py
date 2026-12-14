@@ -238,7 +238,7 @@ def main(
 
     handle_changelog(repo_root, new_version)
 
-    run("git add CHANGELOG.md fern/pages/changelog.mdx")
+    run("git add CHANGELOG.md")
     run("git commit --amend --no-edit")
 
     # Run build scripts
@@ -291,12 +291,6 @@ def handle_changelog(repo_root: str, new_version: str) -> None:
                     continue
             break
         print("Please update CHANGELOG.md before proceeding.")
-
-    run("cp CHANGELOG.md fern/pages/changelog.mdx")
-    with open("fern/pages/changelog.mdx", "r") as f:
-        content = f.read()
-    with open("fern/pages/changelog.mdx", "w") as f:
-        f.write("---\ntitle: Changelog\n---\n" + content[content.find("\n") + 1 :])
 
 
 def run_integration_tests(repo_root: str) -> tuple[str, str]:

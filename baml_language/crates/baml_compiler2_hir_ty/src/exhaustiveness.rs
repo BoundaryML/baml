@@ -620,10 +620,10 @@ pub fn render_witness_pat(
     vp: &Viewpoint<'_>,
     w: &WitnessPat,
 ) -> String {
-    use std::fmt::Write as _;
-    match &w.ctor {
-        Ctor::Class(qtn, args) => {
-            let names: Vec<baml_type::Name> = match crate::facts::definition_of(db, qtn) {
+    w.render_with(
+        vp,
+        Some(
+            &|qtn: &DeclName| match crate::facts::definition_of(db, qtn) {
                 Some(baml_compiler2_hir::contributions::Definition::Class(class_loc)) => {
                     baml_compiler2_hir::item_data::class_data(db, class_loc)
                         .fields
@@ -642,47 +642,9 @@ pub fn render_witness_pat(
                             .collect()
                     })
                     .unwrap_or_default(),
-            };
-            let qtn_str = class_witness_head(vp, qtn, args);
-            if w.fields.is_empty() {
-                return format!("{qtn_str} {{}}");
-            }
-            let mut out = format!("{qtn_str} {{ ");
-            for (i, fld) in w.fields.iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                let rendered = render_witness_pat(db, vp, fld);
-                if let Some(name) = names.get(i) {
-                    let _ = write!(out, "{name}: {rendered}");
-                } else {
-                    out.push_str(&rendered);
-                }
-            }
-            out.push_str(" }");
-            out
-        }
-        Ctor::UnionMember(_) => match w.fields.first() {
-            Some(inner) => {
-                let s = render_witness_pat(db, vp, inner);
-                if matches!(s.as_str(), "_") {
-                    w.render(vp)
-                } else {
-                    s
-                }
-            }
-            None => w.render(vp),
-        },
-        Ctor::Tuple(_) => {
-            let fields: Vec<String> = w
-                .fields
-                .iter()
-                .map(|fld| render_witness_pat(db, vp, fld))
-                .collect();
-            baml_type::render_tuple(&fields)
-        }
-        _ => w.render(vp),
-    }
+            },
+        ),
+    )
 }
 
 /// The head of a class witness: the class name, plus its type arguments when it
@@ -706,9 +668,19 @@ pub(crate) fn class_witness_head(vp: &Viewpoint<'_>, qtn: &DeclName, args: &[Ty]
     format!("{name}<{args}>")
 }
 
+/// Looks up a class's field names, to label a class witness's fields.
+type FieldNames<'a> = Option<&'a dyn Fn(&DeclName) -> Vec<baml_type::Name>>;
+
 impl WitnessPat {
     /// The witness as source-like text, with every type spelled from `vp`.
     pub fn render(&self, vp: &Viewpoint<'_>) -> String {
+        self.render_with(vp, None)
+    }
+
+    /// [`Self::render`], labelling class witnesses' fields through
+    /// `field_names`. The labels reach class, tuple and union-member
+    /// witnesses nested in one another, not those under a slice or interface.
+    fn render_with(&self, vp: &Viewpoint<'_>, field_names: FieldNames<'_>) -> String {
         use std::fmt::Write as _;
 
         let mut out = String::new();
@@ -734,42 +706,33 @@ impl WitnessPat {
                             Ctor::Wildcard | Ctor::NonExhaustive | Ctor::Missing
                         ) =>
                     {
-                        write!(f, "{}", inner.render(vp))
+                        write!(f, "{}", inner.render_with(vp, field_names))
                     }
                     _ => write_member_ty_witness(f, vp, member_ty),
                 },
                 Ctor::Type(ty) => write_type_witness(f, vp, ty),
                 Ctor::Class(qtn, args) => {
-                    let qtn = class_witness_head(vp, qtn, args);
-                    if self.fields.is_empty() {
-                        return write!(f, "{qtn} {{}}");
-                    }
-                    write!(f, "{qtn} {{ ")?;
-                    for (i, fld) in self.fields.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
+                    let names = field_names.map(|names| names(qtn)).unwrap_or_default();
+                    let fields = self.fields.iter().enumerate().map(|(i, fld)| {
+                        let rendered = fld.render_with(vp, field_names);
+                        match names.get(i) {
+                            Some(name) => format!("{name}: {rendered}"),
+                            None => rendered,
                         }
-                        write!(f, "{}", fld.render(vp))?;
-                    }
-                    write!(f, " }}")
+                    });
+                    write_struct(f, &class_witness_head(vp, qtn, args), fields)
                 }
-                Ctor::Interface(ty) => {
-                    let ty = ty.spell(vp);
-                    if self.fields.is_empty() {
-                        return write!(f, "{ty} {{}}");
-                    }
-                    write!(f, "{ty} {{ ")?;
-                    for (i, fld) in self.fields.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{}", fld.render(vp))?;
-                    }
-                    write!(f, " }}")
-                }
+                Ctor::Interface(ty) => write_struct(
+                    f,
+                    &ty.spell(vp),
+                    self.fields.iter().map(|fld| fld.render(vp)),
+                ),
                 Ctor::Tuple(_) => {
-                    let fields: Vec<String> =
-                        self.fields.iter().map(|fld| fld.render(vp)).collect();
+                    let fields: Vec<String> = self
+                        .fields
+                        .iter()
+                        .map(|fld| fld.render_with(vp, field_names))
+                        .collect();
                     write!(f, "{}", baml_type::render_tuple(&fields))
                 }
                 Ctor::Slice(shape) => {
@@ -812,6 +775,18 @@ impl WitnessPat {
         })();
         written.unwrap_or_else(|never| unreachable!("writing to a String cannot fail: {never}"));
         out
+    }
+}
+
+/// `head { a, b }`, or `head {}` with no fields.
+fn write_struct(f: &mut String, head: &str, fields: impl Iterator<Item = String>) -> fmt::Result {
+    use std::fmt::Write as _;
+
+    let fields: Vec<String> = fields.collect();
+    if fields.is_empty() {
+        write!(f, "{head} {{}}")
+    } else {
+        write!(f, "{head} {{ {} }}", fields.join(", "))
     }
 }
 
@@ -1502,7 +1477,7 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
     // Slice types need a special split that treats variable-length patterns
     // as covering open-ended length classes — set membership isn't enough.
     if matches!(col_ty, Ty::List(_)) {
-        return split_slice_ctors(&present_no_wild, has_wildcard);
+        return split_slice_ctors(&present_no_wild);
     }
 
     let all = cx.enumerate_ctors(col_ty);
@@ -1584,7 +1559,7 @@ fn split_ctors(cx: &dyn PatCtx, col_ty: &Ty, matrix: &Matrix<'_>) -> CtorSplit {
 /// into a finite set of `Fixed` lengths plus one open-ended `Variable` that
 /// covers all longer lengths. Each output slice is tagged as seen/unseen by
 /// the column.
-fn split_slice_ctors(present: &[Ctor], _has_wildcard: bool) -> CtorSplit {
+fn split_slice_ctors(present: &[Ctor]) -> CtorSplit {
     let column: Vec<&SliceShape> = present
         .iter()
         .filter_map(|c| {
