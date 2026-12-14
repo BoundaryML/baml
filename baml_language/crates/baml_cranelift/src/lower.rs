@@ -5663,21 +5663,29 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(park_bb);
         self.builder.seal_block(park_bb);
-        let flags_val = 1i64 | (i64::from(self.current_block_shielded) << 1);
-        let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
-        let slow_res = self.call_rt_checked(
-            |r| &r.channel_wait,
-            &[
-                RtArg::Val(v),
-                RtArg::Payload(ch),
-                RtArg::Raw(flags_imm),
-                RtArg::Raw(deadline),
-            ],
-            unwind,
-        );
-        self.builder
-            .ins()
-            .jump(merge_bb, &[slow_res.as_block_arg()]);
+        if self.symbols.c_conv == cranelift_codegen::isa::CallConv::WindowsFastcall {
+            self.call_rt_checked(|r| &r.channel_wait_unsupported, &[RtArg::Mutator], unwind);
+            let null_res = self.null_val();
+            self.builder
+                .ins()
+                .jump(merge_bb, &[null_res.as_block_arg()]);
+        } else {
+            let flags_val = 1i64 | (i64::from(self.current_block_shielded) << 1);
+            let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
+            let slow_res = self.call_rt_checked(
+                |r| &r.channel_wait,
+                &[
+                    RtArg::Val(v),
+                    RtArg::Payload(ch),
+                    RtArg::Raw(flags_imm),
+                    RtArg::Raw(deadline),
+                ],
+                unwind,
+            );
+            self.builder
+                .ins()
+                .jump(merge_bb, &[slow_res.as_block_arg()]);
+        }
 
         self.builder.switch_to_block(merge_bb);
         self.builder.seal_block(merge_bb);
@@ -5751,28 +5759,36 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(park_bb);
         self.builder.seal_block(park_bb);
-        let null_v = self.null_val();
-        let flags_val = i64::from(self.current_block_shielded) << 1;
-        let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
-        let slow_recv = self.call_rt_checked(
-            |r| &r.channel_wait,
-            &[
-                RtArg::Val(null_v),
-                RtArg::Payload(ch),
-                RtArg::Raw(flags_imm),
-                RtArg::Raw(deadline),
-            ],
-            unwind,
-        );
-        let wait_status = self.call_rt(|r| &r.channel_last_status, &[RtArg::Mutator]);
-        let wait_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, wait_status, 0);
-        self.builder.ins().brif(
-            wait_ok,
-            merge_bb,
-            &[slow_recv.as_block_arg()],
-            err_bb,
-            &[ir::BlockArg::Value(wait_status)],
-        );
+        if self.symbols.c_conv == cranelift_codegen::isa::CallConv::WindowsFastcall {
+            self.call_rt_checked(|r| &r.channel_wait_unsupported, &[RtArg::Mutator], unwind);
+            let null_res = self.null_val();
+            self.builder
+                .ins()
+                .jump(merge_bb, &[null_res.as_block_arg()]);
+        } else {
+            let null_v = self.null_val();
+            let flags_val = i64::from(self.current_block_shielded) << 1;
+            let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
+            let slow_recv = self.call_rt_checked(
+                |r| &r.channel_wait,
+                &[
+                    RtArg::Val(null_v),
+                    RtArg::Payload(ch),
+                    RtArg::Raw(flags_imm),
+                    RtArg::Raw(deadline),
+                ],
+                unwind,
+            );
+            let wait_status = self.call_rt(|r| &r.channel_last_status, &[RtArg::Mutator]);
+            let wait_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, wait_status, 0);
+            self.builder.ins().brif(
+                wait_ok,
+                merge_bb,
+                &[slow_recv.as_block_arg()],
+                err_bb,
+                &[ir::BlockArg::Value(wait_status)],
+            );
+        }
 
         self.builder.switch_to_block(err_bb);
         self.builder.seal_block(err_bb);

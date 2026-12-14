@@ -2349,8 +2349,8 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
 
         // 4. Trigger 2 Minor GCs + 1 Major GC while items sit in `buf` AND in `waiter.slot`!
         unsafe {
-            (&mut *worker).collect(0);
-            (&mut *worker).collect(0);
+            (&mut *worker).collect_minor(0);
+            (&mut *worker).collect_minor(0);
             (&mut *worker).collect_major(0);
         }
 
@@ -2539,8 +2539,8 @@ fn standalone_worker_promoted_channel_remembers_nursery_refs_across_minor_gc() {
     worker.set_global(0, ch);
 
     // Promote the Channel wrapper itself to Old-Gen (2 Minor GCs).
-    worker.collect(0);
-    worker.collect(0);
+    worker.collect_minor(0);
+    worker.collect_minor(0);
     let ch_old = worker.get_global(0);
     let ch_addr = ch_old.as_ptr().expect("channel ptr").addr().as_ptr() as usize;
     assert!(
@@ -2559,9 +2559,16 @@ fn standalone_worker_promoted_channel_remembers_nursery_refs_across_minor_gc() {
         i64::from(CHANNEL_WAIT_OK)
     );
 
-    // Run 2 Minor GCs so the Nursery string moves in `to_space` and then promotes to Old-Gen.
-    worker.collect(0);
-    worker.collect(0);
+    // Run 2 Minor GCs so the Nursery string moves in `to_space` and then promotes to Old-Gen,
+    // verifying no Major GC escalation occurred (exercising the Minor remembered set).
+    let major_before = worker.heap().major_collections();
+    worker.collect_minor(0);
+    worker.collect_minor(0);
+    assert_eq!(
+        worker.heap().major_collections(),
+        major_before,
+        "expected minor collections without major GC escalation"
+    );
 
     let ch_live = worker.get_global(0);
     let (ch_h, ch_p) = value_to_parts(ch_live);

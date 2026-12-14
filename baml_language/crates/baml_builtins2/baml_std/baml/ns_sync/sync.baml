@@ -640,6 +640,11 @@ rust "baml_runtime" class Channel<T> {
         }
     }
 
+    /// Iterates items from the channel until closed and drained.
+    ///
+    /// As with all `baml.iter.Iterator` implementations, `baml.iter.Done` is
+    /// reserved as the end-of-stream sentinel; use `recv()` / `try_recv()`
+    /// directly when sending `baml.iter.Done` values through a channel.
     implements root.iter.Iterator {
         type Item = T;
         type Error = never;
