@@ -3094,10 +3094,18 @@ impl<'db> InferenceContext<'db> {
             return UnitVerdict::Unjudged;
         };
         let expected = self.table.resolve_completely(expected);
-        if matches!(expected.kind(), InferTy::Error) {
+        let expanded = if matches!(
+            expected.kind(),
+            InferTy::TypeAlias(..) | InferTy::GenericTypeAlias(..)
+        ) {
+            self.expand_alias_ty(&expected)
+        } else {
+            expected.clone()
+        };
+        if matches!(expanded.kind(), InferTy::Error) {
             return UnitVerdict::Admitted;
         }
-        if may_become_unit(&expected) {
+        if may_become_unit(&expanded) {
             UnitVerdict::Pending(expected)
         } else if self.cached_equivalent(&expected, &Ty::null()) {
             UnitVerdict::Admitted
