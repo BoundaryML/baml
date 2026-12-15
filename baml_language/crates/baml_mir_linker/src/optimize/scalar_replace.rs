@@ -198,21 +198,10 @@ impl TypeContext<TypeDefId> for LinkedTypeEnv<'_> {
         else {
             return ProjectionStep::Opaque;
         };
-        let Some(req_assoc): Option<Vec<(Name, RealizedTy)>> = interface
-            .associated_types
-            .iter()
-            .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t).ok()?)))
-            .collect()
-        else {
-            return ProjectionStep::Opaque;
-        };
-        match self.impl_index.reduce_projection(
-            &realized_base,
-            interface.name,
-            &req_args,
-            &req_assoc,
-            member,
-        ) {
+        match self
+            .impl_index
+            .reduce_projection(&realized_base, interface.name, &req_args, member)
+        {
             Some(reduced) => ProjectionStep::Reduced(Ty::from(&reduced)),
             None => ProjectionStep::Opaque,
         }
@@ -977,19 +966,9 @@ fn substitute_template_to_runtime(
                     .iter()
                     .map(|g| RealizedTy::try_from(g.clone()).ok())
                     .collect::<Option<Vec<_>>>()?;
-                let realized_assoc = new_assoc
-                    .iter()
-                    .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t.clone()).ok()?)))
-                    .collect::<Option<Vec<_>>>()?;
                 return env
                     .impl_index
-                    .reduce_projection(
-                        &realized_base,
-                        interface.name,
-                        &realized_generics,
-                        &realized_assoc,
-                        member,
-                    )
+                    .reduce_projection(&realized_base, interface.name, &realized_generics, member)
                     .map(RuntimeTy::from);
             }
             Some(RuntimeTy::AssociatedTypeProjection {
