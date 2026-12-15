@@ -401,21 +401,18 @@ impl GenerateArgs {
             )]);
             embedded_baml_toml = format!("{original}\n{}", toml::to_string(&owned)?);
         }
-        let source_root = from.join("baml_src");
+        let source_root = baml_db::project_source_root(&from);
         let user_baml_files = source_files
             .iter()
             .map(|source_file| {
                 let path = source_file.path(&db);
-                let relative_path = path
-                    .strip_prefix(&source_root)
-                    .or_else(|_| path.strip_prefix(&from))
-                    .with_context(|| {
-                        format!(
-                            "BAML source {} is outside project root {}",
-                            path.display(),
-                            from.display()
-                        )
-                    })?;
+                let relative_path = path.strip_prefix(&source_root).with_context(|| {
+                    format!(
+                        "BAML source {} is outside {}",
+                        path.display(),
+                        source_root.display()
+                    )
+                })?;
                 Ok((
                     relative_path.to_path_buf(),
                     source_file.text(&db).to_string(),

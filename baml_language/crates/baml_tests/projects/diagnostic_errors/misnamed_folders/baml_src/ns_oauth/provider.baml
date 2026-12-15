@@ -1,0 +1,3 @@
+function provider() -> string {
+    "github"
+}

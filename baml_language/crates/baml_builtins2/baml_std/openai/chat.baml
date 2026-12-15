@@ -6,7 +6,7 @@
 /// semantics from OpenAI itself; for any other OpenAI-compatible server use
 /// `openai.GenericClient`, `openai.OllamaClient`, `openai.OpenRouterClient` or
 /// `openai.AzureClient`, which are the same wire core with different compat
-/// flags (`openai/ns_internal/chat.baml`).
+/// flags (`openai/internal/chat.baml`).
 class ChatClient {
     model: string,
     // A literal string, `env.NAME` (a late-bound `baml.env.Ref` read at request

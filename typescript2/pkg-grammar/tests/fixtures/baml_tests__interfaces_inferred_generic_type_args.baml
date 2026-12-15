@@ -20,7 +20,7 @@
 //
 // NOTE: test bodies live in top-level helper functions — locals holding class
 // instances misbehave when compared/passed inside `test { ... }` blocks (the
-// same VM local-boxing caveat documented in `ns_class_type_args_at_runtime`).
+// same VM local-boxing caveat documented in `class_type_args_at_runtime`).
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Showcase: a lazy cursor protocol — the exact shape `baml.iter` needs.

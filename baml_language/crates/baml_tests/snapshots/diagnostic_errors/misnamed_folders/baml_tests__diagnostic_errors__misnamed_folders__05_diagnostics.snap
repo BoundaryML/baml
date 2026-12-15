@@ -1,0 +1,57 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [validation] E0197
+
+  × `baml_src/2fa/` can't be a namespace: `2fa` is not a valid BAML name. Rename it, or call it `_2fa/` if it shouldn't be a namespace
+   ╭─[codes.baml:1:1]
+ 1 │ class Code {
+   · ▲
+   · ╰── this file is in `baml_src/2fa/`
+   ╰────
+
+  [validation] E0197
+
+  × `baml_src/ai/` can't be a namespace: generated clients have a module of their own called `ai`. Rename it, or call it `_ai/` if it shouldn't be a namespace
+   ╭─[baml_src/ai/models.baml:1:1]
+ 1 │ function model() -> int {
+   · ▲
+   · ╰── this file is in `baml_src/ai/`
+   ╰────
+
+  [validation] E0197
+
+  × a namespace is named exactly like its folder: rename `baml_src/ns_oauth/` to `oauth/`
+   ╭─[ns_github/client.baml:1:1]
+ 1 │ class Client {
+   · ▲
+   · ╰── this file is in `baml_src/ns_oauth/`
+   ╰────
+
+  [validation] E0197
+
+  × a namespace is named exactly like its folder: rename `baml_src/ns_oauth/ns_github/` to `github/`
+   ╭─[ns_github/client.baml:1:1]
+ 1 │ class Client {
+   · ▲
+   · ╰── this file is in `baml_src/ns_oauth/ns_github/`
+   ╰────
+
+  [validation] E0197
+
+  × `baml_src/root/` can't be a namespace: `root` is this package. Rename it, or call it `_root/` if it shouldn't be a namespace
+   ╭─[thing.baml:1:1]
+ 1 │ class Thing {
+   · ▲
+   · ╰── this file is in `baml_src/root/`
+   ╰────
+
+  [validation] E0197
+
+  × `baml_src/test/` can't be a namespace: `test` is a BAML keyword, so `root.test` can't be written. Rename it to `tests/`, or call it `_test/` if it shouldn't be a namespace
+   ╭─[test/cases.baml:1:1]
+ 1 │ function case() -> int {
+   · ▲
+   · ╰── this file is in `baml_src/test/`
+   ╰────

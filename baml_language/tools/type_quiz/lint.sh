@@ -2,7 +2,7 @@
 # Structural invariants of this package that BAML itself cannot enforce.
 # Run from anywhere; `mise run type-quiz-lint` and the prek hook call this.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/baml_src"
 status=0
 
 fail() {
@@ -57,16 +57,16 @@ scan() {
 # Generation must be a pure function of the seed. The stdlib's random
 # generators carry hidden mutable state, so only root.engine.Seed may be used.
 scan "the stdlib random package is banned; draw from root.engine.Seed" \
-    'baml\.random' ns_engine ns_algebra ns_bank ns_conformance ns_harness main.baml
+    'baml\.random' engine algebra bank conformance harness main.baml
 
 # Layering: engine <- algebra <- bank <- conformance, never the reverse.
 # BAML namespaces cannot declare a dependency direction, so this does.
-scan "ns_engine must not reference algebra, bank, or conformance" \
-    'root\.(algebra|bank|conformance)([^[:alnum:]_]|$)' ns_engine
-scan "ns_algebra must not reference bank or conformance" \
-    'root\.(bank|conformance)([^[:alnum:]_]|$)' ns_algebra
-scan "ns_bank must not reference conformance" \
-    'root\.conformance([^[:alnum:]_]|$)' ns_bank
+scan "engine must not reference algebra, bank, or conformance" \
+    'root\.(algebra|bank|conformance)([^[:alnum:]_]|$)' engine
+scan "algebra must not reference bank or conformance" \
+    'root\.(bank|conformance)([^[:alnum:]_]|$)' algebra
+scan "bank must not reference conformance" \
+    'root\.conformance([^[:alnum:]_]|$)' bank
 
 # Matches over the language model must stay exhaustive, so that a new type
 # kind or variant is a compile error rather than a silently-taken wildcard
@@ -74,7 +74,7 @@ scan "ns_bank must not reference conformance" \
 # having no arm. The engine is exempt because it never matches over the
 # language model and its wildcards are error catch-alls; every catch arm in
 # the three layers below names the error it handles.
-scan "wildcard match arms are banned outside ns_engine" \
-    '(^|[^[:alnum:]_])_[[:space:]]*(if[^,]*)?=>' ns_algebra ns_bank ns_conformance ns_harness main.baml
+scan "wildcard match arms are banned outside engine" \
+    '(^|[^[:alnum:]_])_[[:space:]]*(if[^,]*)?=>' algebra bank conformance harness main.baml
 
 exit $status

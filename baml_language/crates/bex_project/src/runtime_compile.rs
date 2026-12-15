@@ -15,6 +15,7 @@ use baml_compiler_diagnostics::{
 use baml_compiler2_emit::OptLevel;
 use baml_compiler2_hir_ty::package_interface::{BcuMeta, PackageInterface, interface_digest};
 use baml_db::{CheckedWorld, Dependency, ProjectDatabase, ProjectDiagnostics, SourceRootSpec};
+use baml_parser::names::{Position, why_refused};
 use baml_type::{
     WireName,
     wire::{DepSlot, Digest, Locator},
@@ -490,10 +491,7 @@ fn root_names(
     packages: &IndexMap<bex_vm_types::RuntimePackageIdentity, RuntimePackageMount>,
     aliases: &IndexMap<String, bex_vm_types::RuntimePackageIdentity>,
 ) -> IndexMap<bex_vm_types::RuntimePackageIdentity, Name> {
-    let mut taken: HashSet<Name> = baml_builtins2::RESERVED_EDGE_NAMES
-        .iter()
-        .map(Name::new)
-        .collect();
+    let mut taken: HashSet<Name> = HashSet::new();
     let mut names: IndexMap<bex_vm_types::RuntimePackageIdentity, Name> = IndexMap::new();
     let mut claim = |taken: &mut HashSet<Name>,
                      identity: bex_vm_types::RuntimePackageIdentity,
@@ -503,7 +501,8 @@ fn root_names(
         }
         let mut candidate = preferred.clone();
         let mut suffix = 1;
-        while taken.contains(&candidate) {
+        while taken.contains(&candidate) || why_refused(&candidate, Position::Dependency).is_some()
+        {
             candidate = Name::new(format!("{preferred}${suffix}"));
             suffix += 1;
         }
@@ -799,7 +798,7 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
         }
         for (path, source) in files {
             // Runtime input names are package-relative. Mounting them beneath
-            // the synthetic root makes `ns_foo/` namespace derivation behave
+            // the synthetic root makes `foo/` namespace derivation behave
             // exactly like an ordinary project without exposing the synthetic
             // prefix in diagnostics.
             let virtual_path = runtime_source_virtual_path(&path);
@@ -965,13 +964,54 @@ mod tests {
         assert_eq!(details.related_info[0].span.file, "related.baml");
     }
 
+    /// The errors, as `code message`, of compiling `files` at runtime.
+    fn compile_errors(files: &[(&str, &str)]) -> Vec<String> {
+        let request = RuntimeCompileRequest {
+            files: files
+                .iter()
+                .map(|(path, text)| (path.to_string(), text.to_string()))
+                .collect(),
+            packages: IndexMap::default(),
+            aliases: IndexMap::default(),
+            record_build: None,
+        };
+        match ProjectRuntimeCompiler.compile(request) {
+            Ok(_) => Vec::new(),
+            Err(diagnostics) => diagnostics
+                .into_iter()
+                .map(|diagnostic| format!("{} {}", diagnostic.code, diagnostic.message))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn runtime_folders_are_namespaces() {
+        let main = "function id(c: root.oauth.Client) -> string { c.id }";
+        let client = "class Client { id string }";
+        for folder in ["oauth", "_shared/oauth", "oauth/_client"] {
+            let path = format!("{folder}/client.baml");
+            assert_eq!(
+                compile_errors(&[("main.baml", main), (path.as_str(), client)]),
+                [] as [&str; 0],
+                "{folder}"
+            );
+        }
+        let errors = compile_errors(&[("main.baml", main), ("ns_oauth/client.baml", client)]);
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}");
+        };
+        assert!(
+            error.starts_with(
+                "E0197 a namespace is named exactly like its folder: rename `ns_oauth/` to `oauth/`"
+            ),
+            "{error}"
+        );
+    }
+
     #[test]
     fn runtime_virtual_paths_are_slash_oriented() {
-        let source = runtime_source_virtual_path(r"ns_tools\ns_nested\main.baml");
-        assert_eq!(
-            source.to_string_lossy(),
-            "<runtime>/ns_tools/ns_nested/main.baml"
-        );
+        let source = runtime_source_virtual_path(r"tools\nested\main.baml");
+        assert_eq!(source.to_string_lossy(), "<runtime>/tools/nested/main.baml");
         assert!(!source.to_string_lossy().contains('\\'));
     }
 
@@ -987,7 +1027,7 @@ mod tests {
 
         let source = db.add_or_update_file_in(
             workspace,
-            &runtime_source_virtual_path(r"ns_tools\ns_nested\main.baml"),
+            &runtime_source_virtual_path(r"tools\nested\main.baml"),
             "",
         );
         let source_package = file_package(&db, source);
@@ -1005,8 +1045,8 @@ mod tests {
     #[test]
     fn runtime_diagnostic_paths_tolerate_backslashes() {
         assert_eq!(
-            runtime_relative_virtual_path(Path::new(r"<runtime>\ns_tools\main.baml")),
-            "ns_tools/main.baml"
+            runtime_relative_virtual_path(Path::new(r"<runtime>\tools\main.baml")),
+            "tools/main.baml"
         );
         assert_eq!(
             runtime_relative_virtual_path(Path::new("<runtime>/main.baml")),

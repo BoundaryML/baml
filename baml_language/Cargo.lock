@@ -361,6 +361,7 @@ dependencies = [
 name = "baml_base"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_project_root",
  "borsh",
  "num-bigint",
  "salsa",
@@ -1541,7 +1542,6 @@ dependencies = [
  "async-trait",
  "baml_artifact",
  "baml_base",
- "baml_builtins2",
  "baml_compiler2_emit",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",

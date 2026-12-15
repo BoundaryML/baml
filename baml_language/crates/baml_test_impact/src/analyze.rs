@@ -1854,7 +1854,7 @@ fn token_fingerprint(
                 h.update(&[0xff]);
                 last_newline = false;
                 // A keyword after a dot is a namespace segment:
-                // `root.class.Al` names the alias `Al` in `ns_class/`.
+                // `root.class.Al` names the alias `Al` in `class/`.
                 let keyword_segment =
                     paths.after_dot && s.chars().all(|c| c.is_alphanumeric() || c == '_');
                 if kind == TokenKind::Word

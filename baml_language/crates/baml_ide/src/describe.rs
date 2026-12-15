@@ -2742,7 +2742,7 @@ class Point {
 "#,
         );
         builder.source(
-            "ns_llm/models.baml",
+            "llm/models.baml",
             r#"
 class Config {
     model string

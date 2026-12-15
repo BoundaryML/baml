@@ -348,7 +348,7 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path(), "");
-    let namespace = tmp.path().join("baml_src/ns_deploymentGroups");
+    let namespace = tmp.path().join("baml_src/deploymentGroups");
     std::fs::create_dir_all(&namespace).unwrap();
     std::fs::write(
         namespace.join("tokens.baml"),
@@ -1152,13 +1152,13 @@ test "slow" {
 }
 
 /// The `--project-dir <DIR>` invocation recommended by project discovery accepts
-/// an explicit source directory outside a marked project.
+/// an explicit directory with a `baml_src/` and no `baml.toml`.
 #[test]
-fn test_accepts_explicit_source_directory_as_project() {
+fn test_accepts_explicit_directory_as_project() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    let source_dir = tmp.path().join("sources");
-    std::fs::create_dir(&source_dir).unwrap();
+    let source_dir = tmp.path().join("project/baml_src");
+    std::fs::create_dir_all(&source_dir).unwrap();
     std::fs::write(
         source_dir.join("standalone.baml"),
         r#"
@@ -1171,11 +1171,11 @@ test "adds" {
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "sources"]);
+    let output = run_baml_cli(built, tmp.path(), &["test", "--project-dir", "project"]);
 
     assert!(
         output.status.success(),
-        "Expected explicit source directory to succeed, got: {:?}\nstdout: {}\nstderr: {}",
+        "Expected explicit directory to succeed, got: {:?}\nstdout: {}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -2171,6 +2171,166 @@ fn fmt_keeps_crlf_line_endings() {
 }
 
 // ============================================================================
+// Folders and namespaces
+// ============================================================================
+
+fn write_files(dir: &Path, files: &[(&str, &str)]) {
+    for (path, text) in files {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+/// The same name reaches a function from `run`, `test` and `describe`, and
+/// `_` folders, folders without BAML and nested packages add nothing to it.
+#[test]
+fn folders_are_namespaces_in_every_command() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        "function main() -> int { root.billing.stripe.fee() }\n",
+    );
+    write_files(
+        tmp.path(),
+        &[
+            (
+                "baml_src/billing/stripe/_internal/fee.baml",
+                "function fee() -> int { 3 }\n\ntest \"fee\" { assert.equal(fee(), 3) }\n",
+            ),
+            // No BAML in it, so its name doesn't matter.
+            ("baml_src/test/words.txt", "hello\n"),
+            (
+                "baml_src/vendored/baml.toml",
+                "[package]\nname = \"vendored\"\n",
+            ),
+            (
+                "baml_src/vendored/main.baml",
+                "function main() -> int { missing() }\n",
+            ),
+        ],
+    );
+    let stdout = |args: &[&str]| {
+        let output = run_baml_cli(built, tmp.path(), args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    assert_eq!(stdout(&["run", "main"]).trim(), "3");
+    assert_eq!(stdout(&["run", "billing.stripe.fee"]).trim(), "3");
+    assert!(stdout(&["describe", "root.billing.stripe.fee"]).contains("function fee"));
+    let tests = stdout(&["test", "--list"]);
+    assert!(tests.contains("root.billing.stripe"), "{tests}");
+}
+
+/// One error per folder, and none for the names that don't resolve only
+/// because of it. A file that is run by itself has no folders.
+#[test]
+fn misnamed_folders_are_the_only_errors() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        "function main() -> int { root.my_billing.fee() + root.tools.two() }\n",
+    );
+    write_files(
+        tmp.path(),
+        &[
+            (
+                "baml_src/my-billing/fee.baml",
+                "function fee() -> int { 3 }\nfunction twice() -> int { fee() + fee() }\n",
+            ),
+            (
+                "baml_src/ns_tools/two.baml",
+                "function two() -> int { 2 }\n",
+            ),
+        ],
+    );
+
+    let output = run_baml_cli(built, tmp.path(), &["check"]);
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(errors.matches("E0197").count(), 2, "{errors}");
+    for message in [
+        "`baml_src/my-billing/` can't be a namespace",
+        "rename `baml_src/ns_tools/` to `tools/`",
+    ] {
+        assert!(errors.contains(message), "{errors}");
+    }
+    assert!(!errors.contains("E0003"), "{errors}");
+    assert!(!errors.contains("unresolved"), "{errors}");
+
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &[
+            "run",
+            "--file",
+            "baml_src/my-billing/fee.baml",
+            "-e",
+            "twice()",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "6");
+}
+
+/// Only `baml_src/` is read. Without one, every command that reads the project
+/// gives the same error, however the project is named.
+#[test]
+fn a_project_without_baml_src_says_to_create_it() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    let main = ("main.baml", "function main() -> int { 1 }\n");
+    write_files(
+        tmp.path(),
+        &[("baml.toml", "[package]\nname = \"app\"\n"), main],
+    );
+    let elsewhere = tempfile::tempdir().unwrap();
+    write_files(elsewhere.path(), &[main]);
+    let elsewhere = elsewhere.path().to_str().unwrap();
+
+    for command in ["check", "run", "test", "generate", "describe", "fmt"] {
+        for args in [vec![command], vec![command, "--project-dir", elsewhere]] {
+            let output = run_baml_cli(built, tmp.path(), &args);
+            assert!(!output.status.success(), "{args:?}");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                errors.matches("has no `baml_src/` folder").count(),
+                1,
+                "{args:?}: {errors}"
+            );
+            assert!(
+                errors.contains("move the `.baml` files into it"),
+                "{args:?}: {errors}"
+            );
+        }
+    }
+
+    std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
+    std::fs::rename(
+        tmp.path().join("main.baml"),
+        tmp.path().join("baml_src/main.baml"),
+    )
+    .unwrap();
+    write_files(
+        tmp.path(),
+        &[("stray.baml", "function main() -> int { 2 }\n")],
+    );
+    let output = run_baml_cli(built, tmp.path(), &["run", "main"]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
+}
+
+// ============================================================================
 // Tests for manifest-less execution: `baml.toml` is opt-in, a `baml_src/`
 // directory alone is a valid project for run/test/generate/pack.
 // ============================================================================
@@ -2706,8 +2866,9 @@ fn run_expr_preserves_project_file_named_expr() {
         "[package]\nname = \"test-project\"\n",
     )
     .unwrap();
+    std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
     std::fs::write(
-        tmp.path().join("__expr__.baml"),
+        tmp.path().join("baml_src/__expr__.baml"),
         "function foo() -> int {\n  42\n}\n",
     )
     .unwrap();
@@ -2738,8 +2899,9 @@ fn run_expr_checks_project_file_named_expr() {
         "[package]\nname = \"test-project\"\n",
     )
     .unwrap();
+    std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
     std::fs::write(
-        tmp.path().join("__expr__.baml"),
+        tmp.path().join("baml_src/__expr__.baml"),
         "function broken() -> MissingType {\n  1\n}\n",
     )
     .unwrap();

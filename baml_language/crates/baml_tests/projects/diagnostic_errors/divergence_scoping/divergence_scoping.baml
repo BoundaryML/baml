@@ -2,7 +2,7 @@
 // it does not end the flow around it: the code after it is reachable and
 // its writes are seen. These are the shapes that must stay errors; the types
 // the accepted shapes get are in the type fixture `divergence_scoping`, and
-// their run-time behavior in the corpus namespace `ns_loop_narrowing`.
+// their run-time behavior in the corpus namespace `loop_narrowing`.
 
 class Tag {}
 

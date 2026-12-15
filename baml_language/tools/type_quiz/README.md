@@ -7,12 +7,14 @@ compiler, so the quiz cannot drift from the language without CI noticing.
 
 ## Layers
 
+The BAML is in `baml_src/`, and the paths below are relative to it.
+
 | Namespace | Role | Changes when |
 |---|---|---|
-| `ns_engine` | substrate: seeds, cases, claims, verdicts, the verifier, sampling and sessions | never for a type-system change |
-| `ns_algebra` | tested material: the `Ty` model, rendering, relations, sites | the type system changes |
-| `ns_bank` | tested material: the rule table quoted from the spec, fact generators, items, naive models, features, weights, name pools | what or how we teach changes |
-| `ns_conformance` | the tripwire suites | — |
+| `engine` | substrate: seeds, cases, claims, verdicts, the verifier, sampling and sessions | never for a type-system change |
+| `algebra` | tested material: the `Ty` model, rendering, relations, sites | the type system changes |
+| `bank` | tested material: the rule table quoted from the spec, fact generators, items, naive models, features, weights, name pools | what or how we teach changes |
+| `conformance` | the tripwire suites | — |
 | `main.baml` | the composition root: the only file that knows both the engine and the bank, and the only one that talks to a terminal | — |
 
 Two ledgers sit beside the code. `SPEC_GAPS.md` records principles the spec
@@ -97,7 +99,7 @@ of the forty-one the bank serves answers both ways. The invariant wrappers are
 shapes too: `Box<S>` against `Box<T>` over a strict pair, which is always
 rejected, beside the same over an equivalent pair, which always compiles.
 
-The suite measures the bank against it (`ns_conformance/tells.baml`). Over
+The suite measures the bank against it (`conformance/tells.baml`). Over
 128 seeds of every fact, no feature of a case's surface — a construct, a
 declaration, a site, a word in the source — may compile more than ten points
 more or less often than cases do overall, and that overall rate is within
@@ -232,7 +234,7 @@ twelve now run out of budget.
 ## Interestingness
 
 A case is *interesting* when a plausible wrong intuition predicts the wrong
-verdict. Each naive model in `ns_bank/models.baml` is a sparse list of rules
+verdict. Each naive model in `bank/models.baml` is a sparse list of rules
 it disagrees with; replaying a case's derivation under the model gives the
 model's verdict, and a mismatch makes the case a trap for that model. One of
 them, `shape`, is the learner the near misses are there for: it reads a case
@@ -292,7 +294,7 @@ engine then holds in a slot typed as the enum, where `match` panics and `==`
 quietly answers false. A learner's answer is `Given { said, reasoning, mark }`
 of strings, and `main.baml` turns it into the engine's enums.
 
-The learner model lives in `ns_engine/learner.baml`. A question is answered
+The learner model lives in `engine/learner.baml`. A question is answered
 right when the learner applies every rule its case turns on and gets away
 with it, so the chance of that is the PRODUCT over the rules of how strongly
 they hold each, times a chance of being caught by each trap on the case; the
@@ -324,7 +326,7 @@ rule that is one of mastered, budget, or stalled. Every bound is taken at
 it reads as; `target` is set to what the bank can actually prove, which for a
 perfect learner is about three rules in four, and raising it is a reason to
 write harder items rather than to move the number. Every tunable is a field of
-`Knobs`. The scripted learners in `ns_conformance/learner.baml` are what the
+`Knobs`. The scripted learners in `conformance/learner.baml` are what the
 model is held to: an expert is certified within budget and calibrated, a
 learner who never commits is never certified, a learner who reasons as
 TypeScript does is found out as TypeScript while one answering by an
@@ -414,7 +416,7 @@ provider's client with it, with the header Anthropic documents for a request
 made from a browser where the row says Anthropic, and that one request is the
 only thing it touches. The site is static — it has no server — so there is
 nothing for a key to be sent to but the provider. Nothing in this package reads an environment variable
-on the quiz path. The grader's calibration fixtures (`ns_conformance/
+on the quiz path. The grader's calibration fixtures (`conformance/
 grader.baml`) run only under the `live` profile and only when a provider's
 key — `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` — is in the environment, on
 whichever of the two is set, since calibration is about the prompt and the
@@ -423,7 +425,7 @@ model.
 
 ## Standing a model in for a learner
 
-`ns_harness/take_quiz.baml` has a language model sit the quiz, in mastery
+`harness/take_quiz.baml` has a language model sit the quiz, in mastery
 mode, exactly as the page puts it: the same adaptive selection, the same three
 answers, the same reveal after each one. It drives the quiz in-process through
 `adaptive_step`, so a step costs only what the model takes to answer.
@@ -477,7 +479,7 @@ keeps its number once it has one.
 
 1. **FIXED on canary.** No longer reproduces as of the September 2026 canary
    merge; the closure capture and memory-effect rework in #4891 is the likely
-   cause. `ns_engine/sample.baml` still reaches an item's `generate` and
+   cause. `engine/sample.baml` still reaches an item's `generate` and
    `foil` through free functions, which this forced and no longer does: they
    stayed because they are the surface the composition root and the
    conformance suite are written against, and `sample.baml` says so. **Emit panic on an interface method call on a captured existential
@@ -489,11 +491,11 @@ keeps its number once it has one.
    a method on `item`, which it captures from the outer one. A method call on
    a closure's own parameter works at any depth, and so does handing the
    captured value to a function that makes the call, which is what
-   `root.engine.generate` in `ns_engine/sample.baml` is for.
+   `root.engine.generate` in `engine/sample.baml` is for.
 2. **FIXED by BEP-079.** `void` is now a spelling of the unit type `null`, so
    a test body's value reflects as `() -> null throws never` and is a member
    of the declared `() -> null throws unknown`; `failure_of` in
-   `ns_engine/verify.baml` now looks the test up directly. The diagnosis
+   `engine/verify.baml` now looks the test up directly. The diagnosis
    this entry first carried was half wrong: membership of a function value
    was a subtyping check all along (`never` satisfies `unknown`), and the
    whole mismatch was `void` against `null`, which were one type statically
@@ -515,7 +517,7 @@ keeps its number once it has one.
    `let s = span ?? return null;` becomes two lines with the `??` dangling, and
    `let bytes = (files.get(name) ?? return null).to_utf8();` becomes five,
    with the parenthesised guard split over three and `.to_utf8()` on its own
-   line. See `within` in `ns_engine/verify.baml`. Same policy as 4: kept as
+   line. See `within` in `engine/verify.baml`. Same policy as 4: kept as
    the formatter emits it.
 6. **A function type with a `throws` clause does not parse inside call-site
    angle brackets.** `reflect.Type.of<(int) -> string throws never>()` and
@@ -552,7 +554,7 @@ keeps its number once it has one.
    the method call is fine (`s.score - top` alone checks), copying `top` into
    a fresh local does not help, the same code with `top` a literal works, and
    so does the free-function spelling `baml.Float.exp(s.score - top)`, which
-   `pick` in `ns_engine/sample.baml` and `hundredths` in the conformance
+   `pick` in `engine/sample.baml` and `hundredths` in the conformance
    suite both use. Those workarounds are still load-bearing.
 10. **A local inferred from a `match` with a `.map` arm is typed wrongly, and
    a method call on it fails at run time.** With `type Either = Wrapped |
@@ -569,7 +571,7 @@ keeps its number once it has one.
 11. **String literals have no numeric or unicode escape.** `"\u{1F411}"` is
    nine characters and `"\x41"` is four: only `\\`, `\"`, `\n`, `\r` and `\t`
    are escapes, so a character outside them can only be written as itself. The
-   renderer's `quote` in `ns_algebra/render.baml` therefore cannot spell a
+   renderer's `quote` in `algebra/render.baml` therefore cannot spell a
    control character at all, and the name pools hold the characters they mean.
 12. **An empty class in a union matches any JSON object, so its siblings
    decode as it.** With `type M = Empty | Named`, `baml.json.stringify` writes

@@ -5,7 +5,7 @@
 //! as the gaps get fixed.
 //!
 //! Successful shorthand lookup under pattern binders is exercised by
-//! `baml_src/ns_property_shorthand_binders`; keep diagnostic checks here.
+//! `baml_src/property_shorthand_binders`; keep diagnostic checks here.
 
 use super::support::{make_db, render_tir};
 use crate::engine::TestDbExt;
@@ -171,7 +171,7 @@ fn new_mode_failures_have_good_diagnostics() {
         );
         // Keep every case in its own namespace so one database can share the
         // stdlib setup without duplicate C/Greet declarations.
-        let file = db.file(format!("ns_new_mode_{label}/test.baml"), &src);
+        let file = db.file(format!("new_mode_{label}/test.baml"), &src);
         let tir = render_tir(&db, file);
         let diags: Vec<&str> = tir
             .lines()

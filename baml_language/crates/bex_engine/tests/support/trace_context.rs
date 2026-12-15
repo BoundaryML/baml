@@ -7,7 +7,7 @@ use btel_core::{
 use btel_recorder::proto;
 
 pub(super) const SOURCE: &str =
-    include_str!("../../../baml_tests/baml_src/ns_trace_context/recording.baml");
+    include_str!("../../../baml_tests/baml_src/trace_context/recording.baml");
 
 /// Compile through the shared manifest/claim path so identity hashes also cover
 /// the version, as they do for real CLI and generated SDK programs.

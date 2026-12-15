@@ -593,7 +593,7 @@ function respond(message: string, e: IoError) -> string {
         // token, so this exercises the CST dot-chain rung.
         let mut builder = CursorTest::builder();
         builder.source(
-            "ns_util/helpers.baml",
+            "util/helpers.baml",
             r#"
 class Widget {
     size int
@@ -654,7 +654,7 @@ function example() -> int {
         let loc = test.goto_definition().expect("operator resolves");
         let path = loc.file.path(&test.db);
         assert!(
-            path.to_string_lossy().contains("ns_ops"),
+            path.to_string_lossy().contains("ops/"),
             "the impl method lives in the ops sources, got: {}",
             path.display()
         );

@@ -459,11 +459,8 @@ mod tests {
             normalize_for_unit_hash(&mut objects);
             borsh::to_vec(&objects).unwrap()
         };
-        assert_eq!(
-            function("ns_a\\main.baml", 3),
-            function("ns_a/main.baml", 9)
-        );
-        assert_ne!(function("ns_a/main.baml", 3), function("ns_b/main.baml", 3));
+        assert_eq!(function("a\\main.baml", 3), function("a/main.baml", 9));
+        assert_ne!(function("a/main.baml", 3), function("b/main.baml", 3));
     }
 
     #[test]

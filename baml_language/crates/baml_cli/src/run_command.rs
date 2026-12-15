@@ -563,7 +563,7 @@ impl RunArgs {
         };
         if is_default
             && self.file.is_none()
-            && crate::project_load::resolve_project_layout(self.project_dir.as_deref())?.is_none()
+            && find_project_root_from(self.project_dir.as_deref())?.is_none()
         {
             return print_help();
         }
@@ -759,7 +759,7 @@ impl RunArgs {
         if self.file.is_some() {
             return self.run_single_target(ENTRY_POINT, reporter);
         }
-        if crate::project_load::resolve_project_layout(self.project_dir.as_deref())?.is_none() {
+        if find_project_root_from(self.project_dir.as_deref())?.is_none() {
             return print_help();
         }
         let prepared = self.load_and_compile()?;
@@ -2325,7 +2325,7 @@ mod tests {
     // ── Default-valued `RunArgs` fixture for behavior tests ───────────
 
     /// Signature fixture for namespace tests; `compile_multi_file`
-    /// supports folder-based namespaces (`ns_<name>/foo.baml`) which the
+    /// supports folder-based namespaces (`<name>/foo.baml`) which the
     /// single-source `compile_source` helper can't express.
     fn engine_from_files(files: &[(&str, &str)]) -> UserFunctionCatalog {
         let snapshot = baml_tests::stdlib_prefix::compile_multi_file(files);
@@ -2337,15 +2337,15 @@ mod tests {
         let program = baml_tests::stdlib_prefix::compile_multi_file(&[
             ("main.baml", "function Identity<T>(value: T) -> T { value }"),
             (
-                "ns_nominal/main.baml",
+                "nominal/main.baml",
                 include_str!("../tests/fixtures/catalog_types/baml_src/main.baml"),
             ),
             (
-                "ns_one/main.baml",
+                "one/main.baml",
                 "function Echo(value: string = \"default\") -> string { value }",
             ),
             (
-                "ns_two/main.baml",
+                "two/main.baml",
                 "function Echo(value: int?) -> int? { value }",
             ),
         ]);
@@ -2712,7 +2712,7 @@ mod tests {
         assert!(RunArgs::parse_scripts("").is_empty());
     }
 
-    // ── Namespaced `-f` targets (folder-based `ns_<name>/`) ──────────
+    // ── Namespaced `-f` targets (folder-based `<name>/`) ──────────
 
     /// `baml run -f llm.Summarize` resolves to the namespaced function
     /// and surfaces `Summarize` (the leaf segment) as the subcommand
@@ -2720,7 +2720,7 @@ mod tests {
     #[test]
     fn test_run_subcommand_resolves_namespaced_target() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();
@@ -2739,11 +2739,11 @@ mod tests {
     fn test_run_subcommand_multi_namespaced() {
         let engine = engine_from_files(&[
             (
-                "ns_llm/summarize.baml",
+                "llm/summarize.baml",
                 "function Summarize(text: string) -> string { text }",
             ),
             (
-                "ns_util/greet.baml",
+                "util/greet.baml",
                 "function Greet(name: string) -> string { name }",
             ),
         ]);
@@ -2763,8 +2763,8 @@ mod tests {
     #[test]
     fn test_run_subcommand_namespaced_name_collision_errors() {
         let engine = engine_from_files(&[
-            ("ns_llm/foo.baml", "function Foo() -> int { 1 }"),
-            ("ns_util/foo.baml", "function Foo() -> int { 2 }"),
+            ("llm/foo.baml", "function Foo() -> int { 1 }"),
+            ("util/foo.baml", "function Foo() -> int { 2 }"),
         ]);
         let mut args = run_args();
         args.functions = vec!["llm.Foo".into(), "util.Foo".into()];
@@ -2781,7 +2781,7 @@ mod tests {
     #[test]
     fn test_run_subcommand_namespaced_resolves_via_bare_name() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();
@@ -2796,7 +2796,7 @@ mod tests {
     #[test]
     fn test_run_subcommand_unknown_function_errors() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();

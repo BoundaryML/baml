@@ -143,7 +143,7 @@ pub(crate) fn reject_reserved_llm_params(
 /// and the user-land `resolve()` convention.
 ///
 /// DRIFT HAZARD — this compile-time `"provider/model"` prefix map is mirrored
-/// at runtime by `ai.clients.resolve` (`baml_std/ai/ns_clients/clients.baml`),
+/// at runtime by `ai.clients.resolve` (`baml_std/ai/clients/clients.baml`),
 /// which handles the same shorthand when the `client:` value is a dynamic
 /// string / `baml.env.Ref` instead of a literal. Add a prefix in one place and
 /// you must add it in the other.
@@ -189,7 +189,7 @@ pub const SHORTHAND_PROVIDERS: &[(&str, Path)] = &[
 ];
 
 /// Why a literal `client: "azure/<model>"` is rejected. `ai.clients.resolve`
-/// gives the same reason at runtime (`_from_shorthand` in `ai/ns_internal`).
+/// gives the same reason at runtime (`_from_shorthand` in `ai/internal`).
 const AZURE_SHORTHAND_REMOVED: &str = "there is no \"azure/<model>\" shorthand: an Azure \
      request goes to a deployment, which a model name does not identify; build \
      openai.AzureClient.new(model = ..., deployment_id = ..., resource_name = ...)";
@@ -305,7 +305,7 @@ pub(crate) fn reject_unquoted_client_shorthand(
 /// stable across compilations and free of the checkout's location. A path that
 /// loses information this way (`a/b.baml`, `a-b.baml`, `a.b.baml` all read
 /// `a_b`) also gets a hash of the original, so keys stay unique per file:
-/// `main.baml` -> `main`, `ns_arrays/arrays.baml` -> `ns_arrays_arrays_<hash>`.
+/// `main.baml` -> `main`, `arrays/arrays.baml` -> `arrays_arrays_<hash>`.
 pub fn init_test_key_from_path(path: &std::path::Path) -> String {
     let stem = path.with_extension("").to_string_lossy().replace('\\', "/");
     let mut key: String = stem
@@ -337,40 +337,12 @@ pub fn init_test_key_from_path(path: &std::path::Path) -> String {
 
 /// Public owner of tests declared in `path`. User package names are deliberately
 /// not embedded in test ids: `root` is stable across package renames, while
-/// `ns_<name>` directories retain BAML's dotted namespace qualification.
+/// the file's namespace is spelled as in code (`root.orders.v2`).
 pub(crate) fn test_owner_from_path(path: Option<&std::path::Path>) -> String {
-    let mut namespaces = Vec::new();
-    if let Some(path) = path {
-        for component in path
-            .parent()
-            .into_iter()
-            .flat_map(std::path::Path::components)
-        {
-            let std::path::Component::Normal(component) = component else {
-                continue;
-            };
-            let Some(component) = component.to_str() else {
-                continue;
-            };
-            let Some(name) = component.strip_prefix("ns_") else {
-                continue;
-            };
-            let mut chars = name.chars();
-            let valid = chars
-                .next()
-                .map(|c| c.is_ascii_alphabetic() || c == '_')
-                .unwrap_or(false)
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-            if valid {
-                namespaces.push(name.to_string());
-            }
-        }
-    }
-    if namespaces.is_empty() {
-        "root".to_string()
-    } else {
-        format!("root.{}", namespaces.join("."))
-    }
+    path.map(baml_base::namespace::namespace_path)
+        .unwrap_or_default()
+        .iter()
+        .fold("root".to_string(), |owner, name| format!("{owner}.{name}"))
 }
 
 /// The static site key of the `index`-th top-level `test`/`testset` of the
@@ -693,14 +665,13 @@ mod test_owner_tests {
     }
 
     #[test]
-    fn path_owner_uses_the_same_namespace_identifier_rules_as_hir() {
-        assert_eq!(
-            test_owner_from_path(Some(Path::new("ns_orders/ns_v2/tests.baml"))),
-            "root.orders.v2"
-        );
-        assert_eq!(
-            test_owner_from_path(Some(Path::new("ns_123/tests.baml"))),
-            "root"
-        );
+    fn path_owner_is_the_namespace_of_the_file() {
+        for (path, owner) in [
+            ("tests.baml", "root"),
+            ("orders/v2/tests.baml", "root.orders.v2"),
+            ("orders/_fixtures/tests.baml", "root.orders"),
+        ] {
+            assert_eq!(test_owner_from_path(Some(Path::new(path))), owner);
+        }
     }
 }

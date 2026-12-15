@@ -717,7 +717,7 @@ struct ProcessOptionsOwned {
 fn extract_process_options(
     opts: Ref<'_, _ProcessOptions::Instance>,
 ) -> Result<ProcessOptionsOwned, String> {
-    // `_ProcessOptions` field layout (from `ns_sys/sys.baml`):
+    // `_ProcessOptions` field layout (from `sys/sys.baml`):
     // 0: cwd: string?
     // 1: env: map<string, string?>?
     // 2: inherit_env: bool

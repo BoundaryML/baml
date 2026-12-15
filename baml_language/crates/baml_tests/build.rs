@@ -336,7 +336,7 @@ fn write_formatted_code(path: &Path, code: TokenStream, header: &str) {
 // Test-related structures and functions
 //
 // Projects that compile cleanly are not a tier here: they live in
-// `baml_src/ns_fixtures/` and are covered by the single-compile corpus
+// `baml_src/fixtures/` and are covered by the single-compile corpus
 // snapshot pass in `src/corpus.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
@@ -562,6 +562,8 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
     };
 
     quote! {
+        // A test is named after its file, whose folder may start with `_`.
+        #[allow(non_snake_case)]
         mod #module_name {
             use baml_db::*;
             use std::collections::HashMap;
@@ -726,7 +728,7 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
                  To fix:\n\
                  1. If intentional, update the .baml files to test a different syntax error\n\
                  2. If the project now has only semantic errors, move it to diagnostic_errors/\n\
-                 3. If the project now compiles cleanly, move it to baml_src/ns_fixtures/",
+                 3. If the project now compiles cleanly, move it to baml_src/fixtures/",
                 #project_name,
                 #tier_name,
                 error_count,
@@ -772,7 +774,7 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
                  \n\
                  To fix:\n\
                  1. If intentional, update the .baml files to test a different semantic error\n\
-                 2. If the project now compiles cleanly, move it to baml_src/ns_fixtures/",
+                 2. If the project now compiles cleanly, move it to baml_src/fixtures/",
                 #project_name,
                 #tier_name,
                 warning_count,

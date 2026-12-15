@@ -1590,7 +1590,7 @@ class GenericMirror<T> {
         assert_eq!(id("lib"), cg::Ty::String);
     }
 
-    /// A file in the `ns_foo` subdirectory should produce a class with
+    /// A file in the `foo` subdirectory should produce a class with
     /// `namespace_path == ["foo"]` and `pkg == "user"`.
     #[test]
     fn test_namespaced_class_has_path() {
@@ -1598,7 +1598,7 @@ class GenericMirror<T> {
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
-            root.join("ns_foo").join("sentiment.baml").as_path(),
+            root.join("foo").join("sentiment.baml").as_path(),
             "class Sentiment { label string }\n",
         );
 
@@ -1877,11 +1877,11 @@ function normalize(value: null | string | null) -> null | string | null { value 
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
-            root.join("ns_left/types.baml").as_path(),
+            root.join("left/types.baml").as_path(),
             "type Shared = string\nclass Left { value Shared }\n",
         );
         db.file(
-            root.join("ns_right/types.baml").as_path(),
+            root.join("right/types.baml").as_path(),
             "type Shared = int\nclass Right { value Shared }\n",
         );
 

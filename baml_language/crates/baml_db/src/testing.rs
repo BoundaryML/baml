@@ -144,7 +144,7 @@ fn workspace_db_with_prefix(prefix: &StdlibPrefix) -> (ProjectDatabase, SourceRo
 }
 
 /// [`setup_test_db_with_prefix`] for a project of several files, for tests
-/// that need cross-file or namespaced (`ns_<name>/`) layout.
+/// that need cross-file or namespaced (`<name>/`) layout.
 pub fn setup_multi_file_db_with_prefix(
     prefix: &StdlibPrefix,
     files: &[(&str, &str)],
@@ -237,7 +237,7 @@ pub fn compile_source_with_prefix(prefix: &StdlibPrefix, source: &str, opt: OptL
 
 /// Compile multiple BAML files at the given relative paths in one project,
 /// accelerated by `prefix`. Use when a test needs cross-file or namespaced
-/// (`ns_<name>/`) layout. See
+/// (`<name>/`) layout. See
 /// [`compile_source_with_prefix`] for the guarantees and the panic.
 pub fn compile_multi_file_with_prefix(
     prefix: &StdlibPrefix,

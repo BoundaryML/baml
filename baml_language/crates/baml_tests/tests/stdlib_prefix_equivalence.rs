@@ -94,7 +94,7 @@ function safe(n: int) -> int { risky(n) catch (e) { Bad => 0 } }
 "#,
     ),
     (
-        "ns_sub/nested.baml",
+        "sub/nested.baml",
         r#"
 class Inner { tag string }
 function tagged(t: string) -> Inner { Inner { tag: t } }

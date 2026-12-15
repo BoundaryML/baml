@@ -19,7 +19,7 @@
 /// `ai.wire.resolve_credential` collapses the union to `string?`.
 type Credential = string | baml.env.Ref;
 
-/// What a `client:` position accepts. Defined in `ai/ns_clients/clients.baml`
+/// What a `client:` position accepts. Defined in `ai/clients/clients.baml`
 /// next to `ai.clients.resolve`, which consumes it; re-exported here so the
 /// package-root name `ai.Selector` reads alongside `ai.Client`.
 type Selector = root.clients.Selector;

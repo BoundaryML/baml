@@ -19,6 +19,7 @@ mod builder;
 pub mod contributions;
 pub mod diagnostic;
 pub mod file_package;
+pub mod folder_names;
 pub mod ids;
 pub mod inputs;
 pub mod item_data;

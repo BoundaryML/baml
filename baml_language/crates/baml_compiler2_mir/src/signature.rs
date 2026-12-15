@@ -350,7 +350,7 @@ fn compute_function_metadata<'db>(
     // substituting; for every other method `Self` is bound to the concrete
     // `receiver_ty` via the `self_ty` channel. In both cases `scope_bounds` drives
     // projection resolution. Namespace-relative resolution (e.g. `MyLorem` in a
-    // signature under `ns_lorem/`) uses the file's namespace so a non-root-ns class
+    // signature under `lorem/`) uses the file's namespace so a non-root-ns class
     // does not erase to `unknown`.
     let scoped_ctx = || {
         let ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_file(db, file)

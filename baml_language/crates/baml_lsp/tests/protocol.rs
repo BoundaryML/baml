@@ -61,8 +61,8 @@ impl RecordingSender {
     }
 }
 
-/// An in-memory filesystem: `projects` are project-root directories; every
-/// `.baml` file under a project root belongs to it.
+/// An in-memory filesystem: `projects` are project-root directories; a
+/// `.baml` file belongs to the innermost project root above it.
 #[derive(Default)]
 struct MemFs {
     files: Mutex<HashMap<PathBuf, String>>,
@@ -85,6 +85,13 @@ impl MemFs {
 
     fn add_project(&self, root: impl Into<PathBuf>) {
         self.projects.lock().unwrap().push(root.into());
+    }
+
+    fn remove_project(&self, root: &Path) {
+        self.projects
+            .lock()
+            .unwrap()
+            .retain(|project| project != root);
     }
 
     fn reads(&self) -> Vec<PathBuf> {
@@ -115,15 +122,20 @@ impl ProjectFs for MemFs {
     fn discover_roots(&self, folder: &Path) -> Vec<DiscoveredRoot> {
         self.walks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let files = self.files.lock().unwrap();
-        self.projects
-            .lock()
-            .unwrap()
+        let projects = self.projects.lock().unwrap();
+        projects
             .iter()
             .filter(|root| folder.starts_with(root) || root.starts_with(folder))
             .map(|root| {
                 let mut owned: Vec<PathBuf> = files
                     .keys()
-                    .filter(|path| path.starts_with(root))
+                    .filter(|path| {
+                        let owner = projects
+                            .iter()
+                            .filter(|project| path.starts_with(project))
+                            .max_by_key(|project| project.components().count());
+                        owner == Some(root)
+                    })
                     .filter(|path| path.extension().is_some_and(|ext| ext == "baml"))
                     .cloned()
                     .collect();
@@ -438,7 +450,7 @@ fn subdirectory_open_merges_into_the_discovered_project() {
     // No workspace folders: the project is discovered from the open.
     h.init_session_with_folders(s, &[], &[]);
 
-    let uri = h.uri("baml_src/nested/a.baml");
+    let uri = h.uri("baml_src/_nested/a.baml");
     h.open(s, &uri, 1, "class A { x Other }\n");
     h.settle();
 
@@ -818,6 +830,107 @@ fn watched_files_reload_exactly_the_named_paths() {
         None,
         "closed files publish unversioned"
     );
+}
+
+/// A folder that can't be a namespace is one error, on the first file in it,
+/// and the names that don't resolve because of it are not reported. Renaming
+/// the folder clears it.
+#[test]
+fn a_misnamed_folder_is_the_only_error_until_it_is_renamed() {
+    const CLIENT: &str = "class Client { id string }\n";
+    let mut h = Harness::new();
+    h.fs.add_project(&h.ws);
+    h.fs.write(
+        h.ws.join("baml_src/main.baml"),
+        "function f(c: root.oauth.Client) -> string { c.id }\n",
+    );
+    h.fs.write(h.ws.join("baml_src/ns_oauth/client.baml"), CLIENT);
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    h.settle();
+
+    let misnamed = h
+        .sender(s)
+        .publications_for(&h.uri("baml_src/ns_oauth/client.baml"));
+    let [diagnostic] = misnamed.last().unwrap().diagnostics.as_slice() else {
+        panic!("{misnamed:?}");
+    };
+    assert!(
+        diagnostic.message.starts_with(
+            "a namespace is named exactly like its folder: rename `baml_src/ns_oauth/` to `oauth/`"
+        ),
+        "{diagnostic:?}"
+    );
+    assert_eq!(diagnostic.range, lsp_types::Range::default());
+    let main = h.sender(s).publications_for(&h.uri("baml_src/main.baml"));
+    assert!(main.iter().all(|p| !has_error(p)), "{main:?}");
+
+    h.fs.remove(&h.ws.join("baml_src/ns_oauth/client.baml"));
+    h.fs.write(h.ws.join("baml_src/oauth/client.baml"), CLIENT);
+    h.notify(
+        s,
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [
+            { "uri": h.uri("baml_src/ns_oauth/client.baml"), "type": 3 },
+            { "uri": h.uri("baml_src/oauth/client.baml"), "type": 1 },
+        ] }),
+    )
+    .unwrap();
+    h.settle();
+    for file in [
+        "baml_src/ns_oauth/client.baml",
+        "baml_src/oauth/client.baml",
+        "baml_src/main.baml",
+    ] {
+        let publications = h.sender(s).publications_for(&h.uri(file));
+        assert!(
+            publications.last().is_none_or(|p| p.diagnostics.is_empty()),
+            "{file}: {publications:?}"
+        );
+    }
+}
+
+/// A folder that gets a `baml.toml` stops being a namespace of the project
+/// around it, and is one again when the `baml.toml` goes.
+#[test]
+fn a_manifest_makes_a_folder_its_own_package() {
+    let mut h = Harness::new();
+    h.fs.add_project(&h.ws);
+    h.fs.write(
+        h.ws.join("baml_src/main.baml"),
+        "function f(t: root.tools.Tool) -> string { t.id }\n",
+    );
+    h.fs.write(
+        h.ws.join("baml_src/tools/tool.baml"),
+        "class Tool { id string }\n",
+    );
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    h.settle();
+    let main = h.uri("baml_src/main.baml");
+    let main_has_error = |h: &Harness| {
+        h.sender(s)
+            .publications_for(&main)
+            .last()
+            .is_some_and(has_error)
+    };
+    assert!(!main_has_error(&h));
+
+    let manifest = json!({ "changes": [{ "uri": h.uri("baml_src/tools/baml.toml"), "type": 1 }] });
+    h.fs.add_project(h.ws.join("baml_src/tools"));
+    h.notify(s, "workspace/didChangeWatchedFiles", manifest)
+        .unwrap();
+    h.settle();
+    assert_eq!(h.state.roots().workspace_roots().count(), 2);
+    assert!(main_has_error(&h), "`root.tools` is another package now");
+
+    let manifest = json!({ "changes": [{ "uri": h.uri("baml_src/tools/baml.toml"), "type": 3 }] });
+    h.fs.remove_project(&h.ws.join("baml_src/tools"));
+    h.notify(s, "workspace/didChangeWatchedFiles", manifest)
+        .unwrap();
+    h.settle();
+    assert_eq!(h.state.roots().workspace_roots().count(), 1);
+    assert!(!main_has_error(&h));
 }
 
 /// A burst of edits: the final publication is for the final version and the
@@ -1643,7 +1756,7 @@ fn rename_spans_every_file_an_interface_is_implemented_in() {
 #[test]
 fn rename_refuses_inside_a_read_only_stdlib_document() {
     let mut harness = feature_harness();
-    let db_path = std::path::PathBuf::from("<builtin>/baml/ns_time/timezone.baml");
+    let db_path = std::path::PathBuf::from("<builtin>/baml/time/timezone.baml");
     let text = harness
         .state
         .file_text(&db_path)
@@ -1865,14 +1978,14 @@ fn stdlib_source_and_nested_navigation_without_disk_sources() {
         )
         .unwrap();
     let uri = Url::parse(target["uri"].as_str().unwrap()).unwrap();
-    assert_eq!(uri.as_str(), "baml-stdlib:/baml/ns_env/env.baml");
+    assert_eq!(uri.as_str(), "baml-stdlib:/baml/env/env.baml");
     let response = h
         .request(session, "baml/stdlibSource", json!({ "uri": uri }))
         .unwrap();
     let content = response["content"].as_str().unwrap();
     assert_eq!(
         content,
-        include_str!("../../baml_builtins2/baml_std/baml/ns_env/env.baml")
+        include_str!("../../baml_builtins2/baml_std/baml/env/env.baml")
     );
     let offset = content.find("root.sys.panic").unwrap() + "root.sys.".len();
     let codec = baml_lsp::position_codec::PositionCodec::new(
@@ -1887,7 +2000,7 @@ fn stdlib_source_and_nested_navigation_without_disk_sources() {
         nested["uri"]
             .as_str()
             .unwrap()
-            .starts_with("baml-stdlib:/baml/ns_sys/")
+            .starts_with("baml-stdlib:/baml/sys/")
     );
     assert!(
         !h.request(session, "textDocument/hover", params)
@@ -1917,7 +2030,7 @@ fn stdlib_source_and_nested_navigation_without_disk_sources() {
     for invalid in [
         "file:///etc/passwd",
         "baml-stdlib:/missing.baml",
-        "baml-stdlib://host/baml/ns_env/env.baml",
+        "baml-stdlib://host/baml/env/env.baml",
     ] {
         assert!(
             h.request(session, "baml/stdlibSource", json!({ "uri": invalid }))

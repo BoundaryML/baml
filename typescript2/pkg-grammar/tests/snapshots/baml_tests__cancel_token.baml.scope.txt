@@ -1,7 +1,7 @@
 1:1-73       "// A `CancelToken` as a spawn modifier — `spawn ... with tok` (BEP-040)." source.baml comment.line.double-slash.baml
 2:1-3        "//"               source.baml comment.line.double-slash.baml
 3:1-68       "// Helpers are top-level functions (test-block locals hit the known" source.baml comment.line.double-slash.baml
-4:1-68       "// local-boxing VM bug; see ns_cancel_cascade/cancel_cascade.baml)." source.baml comment.line.double-slash.baml
+4:1-65       "// local-boxing VM bug; see cancel_cascade/cancel_cascade.baml)." source.baml comment.line.double-slash.baml
 5:1-3        "//"               source.baml comment.line.double-slash.baml
 6:1-76       "// Only deterministic, `await`-based assertions live here: a cancelled task" source.baml comment.line.double-slash.baml
 7:1-78       "// settles its own future once it unwinds, so reading `f.state()` right after" source.baml comment.line.double-slash.baml
@@ -229,7 +229,7 @@
 50:1-2       "}"                source.baml meta.test.baml meta.block.code.baml punctuation.definition.block.end.baml
 52:1-79      "// `Root` takes the task out of the parent's cancellation cascade but must not" source.baml comment.line.double-slash.baml
 53:1-78      "// break normal completion (that it outlives a cancelled spawner is pinned in" source.baml comment.line.double-slash.baml
-54:1-21      "// `ns_spawn_plan`)." source.baml comment.line.double-slash.baml
+54:1-18      "// `spawn_plan`)." source.baml comment.line.double-slash.baml
 55:1-9       "function"         source.baml meta.function.baml keyword.declaration.function.baml
 55:10-32     "rooted_spawn_completes" source.baml meta.function.baml entity.name.function.baml
 55:32-33     "("                source.baml meta.function.baml meta.parameters.baml punctuation.definition.parameters.begin.baml

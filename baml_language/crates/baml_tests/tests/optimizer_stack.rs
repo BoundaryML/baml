@@ -6,7 +6,7 @@ use bex_external_types::BexExternalValue;
 use bex_vm_types::Object;
 use indexmap::IndexMap;
 
-const SOURCE: &str = include_str!("../baml_src/ns_optimizer_stack/optimizer_stack.baml");
+const SOURCE: &str = include_str!("../baml_src/optimizer_stack/optimizer_stack.baml");
 
 #[tokio::test]
 async fn optimizer_preserves_behavior_at_each_level() {

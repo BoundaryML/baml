@@ -425,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn newline_rules_preserve_runtime_values_after_formatting() {
         let source = concat!(
-            include_str!("../baml_src/ns_newline_parsing/newline_parsing.baml"),
+            include_str!("../baml_src/newline_parsing/newline_parsing.baml"),
             "\nfunction main() -> bool { verify(true) && verify(false) }\n",
         );
         let mut versions = vec![source.to_owned()];

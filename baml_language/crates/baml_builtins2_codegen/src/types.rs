@@ -45,7 +45,7 @@ pub struct NativeBuiltin {
     /// Empty for `throws never` and for an omitted clause, which on a rust
     /// function means `throws never`.
     pub throws: Vec<String>,
-    /// Virtual path of the `.baml` source file (e.g. `"<builtin>/baml/ns_fs/fs.baml"`).
+    /// Virtual path of the `.baml` source file (e.g. `"<builtin>/baml/fs/fs.baml"`).
     pub source_file: String,
 }
 
@@ -203,7 +203,7 @@ pub struct NativeClassDef {
     /// Generic type parameters (e.g. `["T"]` for `Array<T>`).
     pub generic_params: Vec<String>,
     pub body: NativeClassBody,
-    /// Virtual path of the `.baml` source file (e.g. `"<builtin>/baml/ns_fs/fs.baml"`).
+    /// Virtual path of the `.baml` source file (e.g. `"<builtin>/baml/fs/fs.baml"`).
     pub source_file: String,
 }
 

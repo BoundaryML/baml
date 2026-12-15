@@ -3345,7 +3345,7 @@ impl io::IoNamespaceAiInternal for NativeSysOps {
 
 // BEP-034 Future methods live on the heap `Object::Future` itself (atomic
 // state + SetOnce + cancel token) and are dispatched via the native-call
-// path (`rust function` in `ns_future/future.baml`), not through sys-ops.
+// path (`rust function` in `future/future.baml`), not through sys-ops.
 // See `bex_vm::package_baml` for the trait impl.
 
 #[cfg(all(test, feature = "bundle-http"))]

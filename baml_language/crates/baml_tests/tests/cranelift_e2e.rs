@@ -5616,12 +5616,12 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
         let mut db = ProjectDatabase::new();
         let app = db.workspace(Path::new("/cranelift-e2e-app"));
         db.file("main.baml", src);
-        db.file("ns_sub/sub.baml", "function ns_helper() -> int { 7 }\n");
+        db.file("sub/sub.baml", "function sub_helper() -> int { 7 }\n");
         serialize_world_and_drop_db(db, app)
     };
     let linked = decode_and_link(&serialized, OptLevel::Two);
     // Deliberately make ONLY `entry_point`, `phantom`, `sig_only_generic`,
-    // `body_reads_first`, `body_reads_second`, `ns_helper`, and `Box.describe_with`
+    // `body_reads_first`, `body_reads_second`, `sub_helper`, and `Box.describe_with`
     // compile roots — leaving `non_root_sig_user`, the lambda, `SigOnlyParam`,
     // and `SigOnlyRet` as non-root reachables discovered through MIR!
     let root_pkg = linked.package(linked.root_package);
@@ -5631,7 +5631,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
         "sig_only_generic",
         "body_reads_first",
         "body_reads_second",
-        "ns_helper",
+        "sub_helper",
     ];
     let funcs: Vec<FuncId> = root_pkg
         .func_range
@@ -5878,8 +5878,8 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     assert!(
         free_fns
             .iter()
-            .any(|(n, _)| &*n.name == "ns_helper" && &*n.namespace == "sub"),
-        "root free_functions should contain LocalName(\"sub\", \"ns_helper\") without double namespace"
+            .any(|(n, _)| &*n.name == "sub_helper" && &*n.namespace == "sub"),
+        "root free_functions should contain LocalName(\"sub\", \"sub_helper\") without double namespace"
     );
     assert!(
         !free_fns.iter().any(|(n, _)| n.name.contains("$init")),
@@ -6506,7 +6506,7 @@ function main_test() -> string throws never {
 }
 
 /// Loads real BAML test files from `crates/baml_tests/baml_src/<rel>` with
-/// their exact relative paths (preserving `ns_*` namespaces), compiles them
+/// their exact relative paths (preserving namespaces), compiles them
 /// together with a tiny driver that invokes the standard pure-BAML
 /// `testing.registry().run_filtered(...)` runner, links a native executable,
 /// and runs it under `BAML_GC_STRESS=1`.
@@ -6602,16 +6602,16 @@ function __cranelift_run_tests() -> string {{
 }
 
 baml_src_suites! {
-    e2e_baml_suite_reflect_type_of: "ns_reflect_type_of",
-        ["ns_reflect_type_of/reflect_type_of.baml"],
+    e2e_baml_suite_reflect_type_of: "reflect_type_of",
+        ["reflect_type_of/reflect_type_of.baml"],
         [];
 
-    e2e_baml_suite_reflect_type_of_generic: "ns_reflect_type_of_generic",
-        ["ns_reflect_type_of_generic/reflect_type_of_generic.baml"],
+    e2e_baml_suite_reflect_type_of_generic: "reflect_type_of_generic",
+        ["reflect_type_of_generic/reflect_type_of_generic.baml"],
         [];
 
-    e2e_baml_suite_type_kinds: "ns_type_kinds",
-        ["ns_type_kinds/type_kinds.baml"],
+    e2e_baml_suite_type_kinds: "type_kinds",
+        ["type_kinds/type_kinds.baml"],
         // Dynamic reflection tests (`Enum.new`, `Class.new`, `Package.compile`) are deferred.
         [
             "*runtime_package_*",
@@ -6620,28 +6620,28 @@ baml_src_suites! {
             "*map_key_type_view_keeps_runtime_definitions*",
         ];
 
-    e2e_baml_suite_reflect_type_method: "ns_reflect_type_method",
+    e2e_baml_suite_reflect_type_method: "reflect_type_method",
         [
-            "ns_reflect_type_method/reflect_type_method.baml",
-            "ns_reflect_type_method/ns_models/models.baml",
+            "reflect_type_method/reflect_type_method.baml",
+            "reflect_type_method/models/models.baml",
         ],
         // Dynamic `Class.builder` test is deferred.
         ["*class.Builder.type()*"];
 
-    e2e_baml_suite_reflect_instantiate: "ns_reflect_instantiate",
-        ["ns_reflect_instantiate/reflect_instantiate.baml"],
+    e2e_baml_suite_reflect_instantiate: "reflect_instantiate",
+        ["reflect_instantiate/reflect_instantiate.baml"],
         // Dynamic `Class.new` / `Enum.new` tests are deferred.
         [
             "*instantiate builds a class created at runtime*",
             "*value_of works on an enum created at runtime*",
         ];
 
-    e2e_baml_suite_reflect_shadowing: "ns_reflect_shadowing",
-        ["ns_reflect_shadowing/main.baml"],
+    e2e_baml_suite_reflect_shadowing: "reflect_shadowing",
+        ["reflect_shadowing/main.baml"],
         [];
 
-    e2e_baml_suite_tuples_reflection: "ns_tuples_reflection",
-        ["ns_tuples/reflection.baml"],
+    e2e_baml_suite_tuples_reflection: "tuples_reflection",
+        ["tuples/reflection.baml"],
         // Dynamic `Class.new` / `Interface.implementation` tests are deferred.
         [
             "*tuple_to_baml_spells_nested_runtime_classes*",
@@ -6651,63 +6651,63 @@ baml_src_suites! {
             "*open_interface_in_a_tuple_slot_is_rejected*",
         ];
 
-    e2e_baml_suite_tuples: "ns_tuples",
+    e2e_baml_suite_tuples: "tuples",
         [
-            "ns_tuples/tuples.baml",
-            "ns_tuples/patterns.baml",
-            "ns_tuples/recursive_aliases.baml",
-            "ns_tuples/element_tests.baml",
+            "tuples/tuples.baml",
+            "tuples/patterns.baml",
+            "tuples/recursive_aliases.baml",
+            "tuples/element_tests.baml",
         ],
         // `baml.sap` is not supported in native builds yet.
         ["*tuple_sap_parse*"];
 
-    e2e_baml_suite_list_map_spread: "ns_list_map_spread",
-        ["ns_list_map_spread/list_map_spread.baml"],
+    e2e_baml_suite_list_map_spread: "list_map_spread",
+        ["list_map_spread/list_map_spread.baml"],
         [];
 
-    e2e_baml_suite_optional_chain_once: "ns_optional_chain_once",
-        ["ns_optional_chain_once/once.baml"],
+    e2e_baml_suite_optional_chain_once: "optional_chain_once",
+        ["optional_chain_once/once.baml"],
         [];
 
-    e2e_baml_suite_match_guard_writes: "ns_match_guard_writes",
-        ["ns_match_guard_writes/guard_writes.baml"],
+    e2e_baml_suite_match_guard_writes: "match_guard_writes",
+        ["match_guard_writes/guard_writes.baml"],
         [];
 
-    e2e_baml_suite_type_reflection: "ns_type_reflection",
-        ["ns_type_reflection/type_reflection.baml"],
+    e2e_baml_suite_type_reflection: "type_reflection",
+        ["type_reflection/type_reflection.baml"],
         // These 4 tests call `ai.internal.get_return_type` (LLM package, not `reflect.*`).
         ["*eq_type_values_*", "*neq_type_values_*"];
 
-    e2e_baml_suite_reflect_call_any_and_signature: "ns_reflect_call_any_phase1",
+    e2e_baml_suite_reflect_call_any_and_signature: "reflect_call_any_phase1",
         [
-            "ns_reflect_call_any_phase1/ns_call_any_absent_optional_fires_callee_default/call_any_absent_optional_fires_callee_default.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_accepts_a_value_of_a_literal_type/call_any_accepts_a_value_of_a_literal_type.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_accepts_a_variant_of_its_variant_type/call_any_accepts_a_variant_of_its_variant_type.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_bound_method_callee/call_any_bound_method_callee.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_dispatches_named_args/call_any_dispatches_named_args.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_heterogeneous_tool_map_dispatch/call_any_heterogeneous_tool_map_dispatch.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_class_returns_match/call_any_inferred_and_explicit_class_returns_match.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_list_returns_match/call_any_inferred_and_explicit_list_returns_match.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_map_returns_match/call_any_inferred_and_explicit_map_returns_match.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_throws_match/call_any_inferred_and_explicit_throws_match.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_infers_pins_from_function_value/call_any_infers_pins_from_function_value.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_invalid_argument_error_carries_types/call_any_invalid_argument_error_carries_types.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_lambda_callee/call_any_lambda_callee.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_propagates_callee_typed_throw/call_any_propagates_callee_typed_throw.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_rejects_missing_key_and_type_mismatches/call_any_rejects_missing_key_and_type_mismatches.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_widens_int_for_float_param/call_any_widens_int_for_float_param.baml",
-            "ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml",
-            "ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml",
-            "ns_reflect_call_any_phase1/ns_get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml",
-            "ns_reflect_call_any_phase1/ns_instantiated_generic_function_reflects_precisely_and_dispatches/instantiated_generic_function_reflects_precisely_and_dispatches.baml",
-            "ns_reflect_call_any_phase1/ns_json_rejects_unknown_uint8array_call_any_results/json_rejects_unknown_uint8array_call_any_results.baml",
-            "ns_reflect_call_any_phase1/ns_json_serializes_unknown_call_any_results_by_runtime_value/json_serializes_unknown_call_any_results_by_runtime_value.baml",
-            "ns_reflect_call_any_phase1/ns_pinned_any_function_specializes_a_generic_value/pinned_any_function_specializes_a_generic_value.baml",
-            "ns_reflect_call_any_phase1/ns_pinned_call_any_runs_the_inferred_instantiation/pinned_call_any_runs_the_inferred_instantiation.baml",
-            "ns_reflect_call_any_phase1/ns_signature_bound_method_drops_receiver/signature_bound_method_drops_receiver.baml",
-            "ns_reflect_call_any_phase1/ns_signature_object_literal_construction/signature_object_literal_construction.baml",
-            "ns_reflect_call_any_phase1/ns_signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
+            "reflect_call_any_phase1/call_any_absent_optional_fires_callee_default/call_any_absent_optional_fires_callee_default.baml",
+            "reflect_call_any_phase1/call_any_accepts_a_value_of_a_literal_type/call_any_accepts_a_value_of_a_literal_type.baml",
+            "reflect_call_any_phase1/call_any_accepts_a_variant_of_its_variant_type/call_any_accepts_a_variant_of_its_variant_type.baml",
+            "reflect_call_any_phase1/call_any_bound_method_callee/call_any_bound_method_callee.baml",
+            "reflect_call_any_phase1/call_any_dispatches_named_args/call_any_dispatches_named_args.baml",
+            "reflect_call_any_phase1/call_any_heterogeneous_tool_map_dispatch/call_any_heterogeneous_tool_map_dispatch.baml",
+            "reflect_call_any_phase1/call_any_inferred_and_explicit_class_returns_match/call_any_inferred_and_explicit_class_returns_match.baml",
+            "reflect_call_any_phase1/call_any_inferred_and_explicit_list_returns_match/call_any_inferred_and_explicit_list_returns_match.baml",
+            "reflect_call_any_phase1/call_any_inferred_and_explicit_map_returns_match/call_any_inferred_and_explicit_map_returns_match.baml",
+            "reflect_call_any_phase1/call_any_inferred_and_explicit_throws_match/call_any_inferred_and_explicit_throws_match.baml",
+            "reflect_call_any_phase1/call_any_infers_pins_from_function_value/call_any_infers_pins_from_function_value.baml",
+            "reflect_call_any_phase1/call_any_invalid_argument_error_carries_types/call_any_invalid_argument_error_carries_types.baml",
+            "reflect_call_any_phase1/call_any_lambda_callee/call_any_lambda_callee.baml",
+            "reflect_call_any_phase1/call_any_propagates_callee_typed_throw/call_any_propagates_callee_typed_throw.baml",
+            "reflect_call_any_phase1/call_any_rejects_missing_key_and_type_mismatches/call_any_rejects_missing_key_and_type_mismatches.baml",
+            "reflect_call_any_phase1/call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml",
+            "reflect_call_any_phase1/call_any_widens_int_for_float_param/call_any_widens_int_for_float_param.baml",
+            "reflect_call_any_phase1/get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml",
+            "reflect_call_any_phase1/get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml",
+            "reflect_call_any_phase1/get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml",
+            "reflect_call_any_phase1/instantiated_generic_function_reflects_precisely_and_dispatches/instantiated_generic_function_reflects_precisely_and_dispatches.baml",
+            "reflect_call_any_phase1/json_rejects_unknown_uint8array_call_any_results/json_rejects_unknown_uint8array_call_any_results.baml",
+            "reflect_call_any_phase1/json_serializes_unknown_call_any_results_by_runtime_value/json_serializes_unknown_call_any_results_by_runtime_value.baml",
+            "reflect_call_any_phase1/pinned_any_function_specializes_a_generic_value/pinned_any_function_specializes_a_generic_value.baml",
+            "reflect_call_any_phase1/pinned_call_any_runs_the_inferred_instantiation/pinned_call_any_runs_the_inferred_instantiation.baml",
+            "reflect_call_any_phase1/signature_bound_method_drops_receiver/signature_bound_method_drops_receiver.baml",
+            "reflect_call_any_phase1/signature_object_literal_construction/signature_object_literal_construction.baml",
+            "reflect_call_any_phase1/signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
         ],
         // These 2 tests invoke `@render_prompt` (LLM `ai` package prompt renderer, not `reflect.*`).
         [
@@ -6848,61 +6848,61 @@ function main_test() -> string {
 // ============================================================================
 
 baml_src_suites! {
-    e2e_baml_typesys_class_type_args_at_runtime: "ns_class_type_args_at_runtime",
-        ["ns_class_type_args_at_runtime/class_type_args_at_runtime.baml"],
+    e2e_baml_typesys_class_type_args_at_runtime: "class_type_args_at_runtime",
+        ["class_type_args_at_runtime/class_type_args_at_runtime.baml"],
         [];
 
-    e2e_baml_typesys_generic_match_rigid: "ns_generic_match_rigid",
-        ["ns_generic_match_rigid/generic_match_rigid.baml"],
+    e2e_baml_typesys_generic_match_rigid: "generic_match_rigid",
+        ["generic_match_rigid/generic_match_rigid.baml"],
         [];
 
-    e2e_baml_typesys_generic_match_subtype: "ns_generic_match_subtype",
-        ["ns_generic_match_subtype/generic_match_subtype.baml"],
+    e2e_baml_typesys_generic_match_subtype: "generic_match_subtype",
+        ["generic_match_subtype/generic_match_subtype.baml"],
         [];
 
-    e2e_baml_typesys_generic_match_typevar: "ns_generic_match_typevar",
-        ["ns_generic_match_typevar/generic_match_typevar.baml"],
+    e2e_baml_typesys_generic_match_typevar: "generic_match_typevar",
+        ["generic_match_typevar/generic_match_typevar.baml"],
         [];
 
-    e2e_baml_typesys_literal_pattern_membership: "ns_literal_pattern_membership",
-        ["ns_literal_pattern_membership/literal_pattern_membership.baml"],
+    e2e_baml_typesys_literal_pattern_membership: "literal_pattern_membership",
+        ["literal_pattern_membership/literal_pattern_membership.baml"],
         [];
 
-    e2e_baml_typesys_match_container_types: "ns_match_container_types",
-        ["ns_match_container_types/match_container_types.baml"],
+    e2e_baml_typesys_match_container_types: "match_container_types",
+        ["match_container_types/match_container_types.baml"],
         [];
 
-    e2e_baml_typesys_match_enum_types: "ns_match_enum_types",
-        ["ns_match_enum_types/match_enum_types.baml"],
+    e2e_baml_typesys_match_enum_types: "match_enum_types",
+        ["match_enum_types/match_enum_types.baml"],
         [];
 
-    e2e_baml_typesys_match_types: "ns_match_types",
-        ["ns_match_types/match_types.baml"],
+    e2e_baml_typesys_match_types: "match_types",
+        ["match_types/match_types.baml"],
         [];
 
-    e2e_baml_typesys_match_union_typevar: "ns_match_union_typevar",
-        ["ns_match_union_typevar/match_union_typevar.baml"],
+    e2e_baml_typesys_match_union_typevar: "match_union_typevar",
+        ["match_union_typevar/match_union_typevar.baml"],
         [];
 
-    e2e_baml_typesys_recursive_alias_membership: "ns_recursive_alias_membership",
-        ["ns_recursive_alias_membership/recursive_alias_membership.baml"],
+    e2e_baml_typesys_recursive_alias_membership: "recursive_alias_membership",
+        ["recursive_alias_membership/recursive_alias_membership.baml"],
         [];
 
-    e2e_baml_typesys_scoped_type_bindings: "ns_scoped_type_bindings",
+    e2e_baml_typesys_scoped_type_bindings: "scoped_type_bindings",
         [
-            "ns_scoped_type_bindings/ns_unreflect_call/unreflect_call.baml",
-            "ns_scoped_type_bindings/ns_unreflect_word/unreflect_word.baml",
-            "ns_scoped_type_bindings/scoped_type_bindings.baml",
+            "scoped_type_bindings/unreflect_call/unreflect_call.baml",
+            "scoped_type_bindings/unreflect_word/unreflect_word.baml",
+            "scoped_type_bindings/scoped_type_bindings.baml",
         ],
         // Dynamic `reflect.Class._new` test is deferred.
         ["*an agent spec takes a scoped runtime type*"];
 
-    e2e_baml_typesys_type_value_narrowing: "ns_type_value_narrowing",
-        ["ns_type_value_narrowing/type_value_narrowing.baml"],
+    e2e_baml_typesys_type_value_narrowing: "type_value_narrowing",
+        ["type_value_narrowing/type_value_narrowing.baml"],
         [];
 
-    e2e_baml_typesys_unit_type: "ns_unit_type",
-        ["ns_unit_type/unit_type.baml"],
+    e2e_baml_typesys_unit_type: "unit_type",
+        ["unit_type/unit_type.baml"],
         // 1 dynamic `Package.compile` test (deferred) + 2 explicit `r.cleanup(); r.cleanup()`
         // tests tracking pre-existing AOT `baml.Cleanup` idempotency bug (runs 3x under GC stress).
         [
@@ -6911,42 +6911,42 @@ baml_src_suites! {
             "*cleanup declared with an alias of the unit type is the finalizer too*",
         ];
 
-    e2e_baml_typesys_function_union_members: "ns_function_union_members",
-        ["ns_function_union_members/function_union_members.baml"],
+    e2e_baml_typesys_function_union_members: "function_union_members",
+        ["function_union_members/function_union_members.baml"],
         [];
 
-    e2e_baml_typesys_future_types: "ns_future_types",
-        ["ns_future_types/future_types.baml"],
+    e2e_baml_typesys_future_types: "future_types",
+        ["future_types/future_types.baml"],
         [];
 
-    e2e_baml_typesys_interfaces_associated_types: "ns_interfaces_associated_types",
-        ["ns_interfaces_associated_types/interfaces_associated_types.baml"],
+    e2e_baml_typesys_interfaces_associated_types: "interfaces_associated_types",
+        ["interfaces_associated_types/interfaces_associated_types.baml"],
         [];
 
-    e2e_baml_typesys_interfaces_class_generics: "ns_interfaces_class_generics",
-        ["ns_interfaces_class_generics/interfaces_class_generics.baml"],
+    e2e_baml_typesys_interfaces_class_generics: "interfaces_class_generics",
+        ["interfaces_class_generics/interfaces_class_generics.baml"],
         [];
 
-    e2e_baml_typesys_bound_method_assignment: "ns_bound_method_assignment",
-        ["ns_bound_method_assignment/main.baml"],
+    e2e_baml_typesys_bound_method_assignment: "bound_method_assignment",
+        ["bound_method_assignment/main.baml"],
         [];
 
-    e2e_baml_typesys_generic_function_values: "ns_generic_function_values",
-        ["ns_generic_function_values/generic_function_values.baml"],
+    e2e_baml_typesys_generic_function_values: "generic_function_values",
+        ["generic_function_values/generic_function_values.baml"],
         [];
 
-    e2e_baml_typesys_let_type_bounds: "ns_let_type_bounds",
-        ["ns_let_type_bounds/let_type_bounds.baml"],
+    e2e_baml_typesys_let_type_bounds: "let_type_bounds",
+        ["let_type_bounds/let_type_bounds.baml"],
         [
             // Dynamic `reflect.Class.new` (deferred Step 4)
             "a runtime class extracts through a bounded generic function",
         ];
 
-    e2e_baml_typesys_kind_views_as_types: "ns_kind_views_as_types",
+    e2e_baml_typesys_kind_views_as_types: "kind_views_as_types",
         [
-            "ns_kind_views_as_types/implements_any_type.baml",
-            "ns_kind_views_as_types/kind_views_as_types.baml",
-            "ns_kind_views_as_types/user_type_views.baml",
+            "kind_views_as_types/implements_any_type.baml",
+            "kind_views_as_types/kind_views_as_types.baml",
+            "kind_views_as_types/user_type_views.baml",
         ],
         [
             // Dynamic `reflect.Class.new` / `reflect.Enum.new` / `reflect.Class.builder` / `reflect.Package.compile` (deferred Step 4)
@@ -7353,20 +7353,20 @@ function main_test() -> string {
 // ============================================================================
 
 baml_src_suites! {
-    e2e_baml_typesys_alias_bounds: "ns_alias_bounds",
-        ["ns_alias_bounds/alias_bounds.baml"],
+    e2e_baml_typesys_alias_bounds: "alias_bounds",
+        ["alias_bounds/alias_bounds.baml"],
         [];
 
-    e2e_baml_typesys_intersection_bounds: "ns_intersection_bounds",
-        ["ns_intersection_bounds/intersection_bounds.baml"],
+    e2e_baml_typesys_intersection_bounds: "intersection_bounds",
+        ["intersection_bounds/intersection_bounds.baml"],
         [];
 
-    e2e_baml_typesys_inferred_generic_type_args: "ns_inferred_generic_type_args",
-        ["ns_inferred_generic_type_args/inferred_generic_type_args.baml"],
+    e2e_baml_typesys_inferred_generic_type_args: "inferred_generic_type_args",
+        ["inferred_generic_type_args/inferred_generic_type_args.baml"],
         [];
 
-    e2e_baml_typesys_optional_chain_type_args: "ns_optional_chain_type_args",
-        ["ns_optional_chain_type_args/optional_chain_type_args.baml"],
+    e2e_baml_typesys_optional_chain_type_args: "optional_chain_type_args",
+        ["optional_chain_type_args/optional_chain_type_args.baml"],
         [];
 }
 
@@ -7820,12 +7820,12 @@ function main_test() -> string {
 // ============================================================================
 
 baml_src_suites! {
-    e2e_baml_hash_runtime: "ns_hash_runtime",
-        ["ns_hash_runtime/hashing.baml"],
+    e2e_baml_hash_runtime: "hash_runtime",
+        ["hash_runtime/hashing.baml"],
         [];
 
-    e2e_baml_map_hash: "ns_map_hash",
-        ["ns_map_hash/map_hash.baml"],
+    e2e_baml_map_hash: "map_hash",
+        ["map_hash/map_hash.baml"],
         [];
 }
 
@@ -8512,20 +8512,20 @@ function main_test() -> string throws never {
 
 #[test]
 fn e2e_baml_suite_ns_sync() {
-    let summary = run_baml_src_test_suite("ns_sync", &["ns_sync/sync.baml"], &[]);
-    eprintln!("ns_sync: {summary}");
+    let summary = run_baml_src_test_suite("sync", &["sync/sync.baml"], &[]);
+    eprintln!("sync: {summary}");
 }
 
 #[test]
 fn e2e_baml_suite_ns_sync_channel() {
-    let summary = run_native_baml_test_suite("ns_sync_channel", &["ns_sync/channel.baml"], &[]);
-    eprintln!("ns_sync_channel: {summary}");
+    let summary = run_native_baml_test_suite("sync_channel", &["sync/channel.baml"], &[]);
+    eprintln!("sync_channel: {summary}");
 }
 
 #[test]
 fn e2e_baml_suite_ns_spawn() {
-    let summary = run_native_baml_test_suite("ns_spawn", &["ns_spawn/task_id.baml"], &[]);
-    eprintln!("ns_spawn: {summary}");
+    let summary = run_native_baml_test_suite("spawn", &["spawn/task_id.baml"], &[]);
+    eprintln!("spawn: {summary}");
 }
 
 #[test]

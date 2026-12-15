@@ -1582,7 +1582,7 @@ impl<'db> LowerCtx<'db> {
     /// child namespace `sub`.
     ///
     /// A package and an own item spelled alike (`#4543`, pinned by
-    /// `ns_reflect_shadowing`): the item claims the head
+    /// `reflect_shadowing`): the item claims the head
     /// ([`baml_compiler2_hir::package::path_head`]), so the path arrives
     /// `Plain` and the caller reads its one-segment prefix as the bare name. A `Lang`
     /// head — a package the compiler named by identity — has no such

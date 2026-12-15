@@ -6,9 +6,9 @@ use bex_external_types::BexExternalValue;
 use bex_vm_types::Object;
 use indexmap::IndexMap;
 
-const CLASSES: &str = include_str!("../baml_src/ns_classes/classes.baml");
-const PATTERNS: &str = include_str!("../baml_src/ns_array_rest_binding/array_rest_binding.baml");
-const GC: &str = include_str!("../baml_src/ns_gc/gc.baml");
+const CLASSES: &str = include_str!("../baml_src/classes/classes.baml");
+const PATTERNS: &str = include_str!("../baml_src/array_rest_binding/array_rest_binding.baml");
+const GC: &str = include_str!("../baml_src/gc/gc.baml");
 
 const SOURCE: &str = r#"
 class EffectsBox { value: int }
@@ -195,8 +195,8 @@ async fn discardability_preserves_effects_and_invalidates_stale_proofs() {
 async fn growing_parser_fixture_keeps_observable_panics() {
     let source = format!(
         "{}\n{}\n{}",
-        include_str!("../baml_src/ns_fixtures/ns_parser_expressions/field_access.baml"),
-        include_str!("../baml_src/ns_fixtures/ns_parser_expressions/index_access.baml"),
+        include_str!("../baml_src/fixtures/parser_expressions/field_access.baml"),
+        include_str!("../baml_src/fixtures/parser_expressions/index_access.baml"),
         r#"
         function field_case() -> string {
             FieldAccess(User { name: "Ada", profile: Profile {

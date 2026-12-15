@@ -40,7 +40,7 @@ pub mod io {
 // ============================================================================
 // RuntimeIo adapter (generated from .baml files via baml_builtins2_codegen)
 // ============================================================================
-// Every IO `rust function` in the ns_* .baml files is used by
+// Every IO `rust function` in the builtin .baml files is used by
 // `baml_builtins2_codegen` to generate the `RuntimeIo` trait (in
 // `sys_types::runtime_io`). RuntimeIo is a flat, typed async interface to the
 // sys-ops -- no VM plumbing (BexHeap, SysOpContext, CallId) in its signatures.
@@ -104,7 +104,7 @@ pub mod output_format;
 
 /// Look up an LLM function by name via the canonical
 /// [`sys_types::resolve_name`] rule. The suffix-scan step handles
-/// functions declared inside a user namespace (e.g. `ns_lorem/`) — the
+/// functions declared inside a user namespace (e.g. `lorem/`) — the
 /// synthesized companion passes the bare BAML identifier, not the FQN,
 /// so without it a namespaced LLM function fails to resolve. Returns the
 /// full `ResolveOutcome` (rather than collapsing to `Option`) so callers

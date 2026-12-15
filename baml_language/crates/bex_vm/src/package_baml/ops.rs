@@ -1,6 +1,6 @@
 //! Native implementations of the `baml.ops` comparison interfaces
 //! (`Equals` / `Compare`) for primitives and containers, declared in
-//! `baml_std/baml/ns_ops/comparison.baml`.
+//! `baml_std/baml/ops/comparison.baml`.
 //!
 //! These mirror BAML's `==` / `<` / `>` / `<=` / `>=` operators (which the
 //! compiler usually special-cases to direct comparison bytecode). They exist

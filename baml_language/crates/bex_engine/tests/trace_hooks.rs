@@ -399,7 +399,7 @@ async fn internal_vm_failure_in_a_hook_is_not_treated_as_a_null_decision() {
 async fn telemetry_off_selects_ordinary_bytecode_and_never_executes_hooks() {
     use btel_settings::artifact::{ArtifactTelemetry, RecordingLevel};
     let program = common::compile_for_engine(include_str!(
-        "../../baml_cli/tests/fixtures/trace_disabled/hooks.baml"
+        "../../baml_cli/tests/fixtures/trace_disabled/baml_src/hooks.baml"
     ));
     let main_index = program.rendered_callables()["user.off_main"].object.raw();
     let target_index = program.rendered_callables()["user.off_target"].object.raw();

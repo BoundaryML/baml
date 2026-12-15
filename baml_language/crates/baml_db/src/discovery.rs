@@ -5,26 +5,44 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use baml_project_root::BAML_TOML;
 use ignore::WalkBuilder;
 
-/// Discover all BAML files in a project directory.
+/// Discover the BAML files of the package at `root`. A folder inside it that
+/// has its own `baml.toml` is another package, so nothing in it is returned.
 ///
 /// Standard ignore files and hidden entries are respected, directory links are
 /// followed, and individual traversal errors are skipped. The returned paths
 /// are sorted for deterministic ordering.
 pub fn discover_baml_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
+    let mut builder = walker(root);
+    builder.filter_entry(|entry| {
+        entry.depth() == 0 || !entry.path().is_dir() || !entry.path().join(BAML_TOML).is_file()
+    });
+    collect_baml_files(&builder)
+}
 
+/// Discover every BAML file below `dir`, whichever package it belongs to.
+/// Walks like [`discover_baml_files`] otherwise.
+pub fn discover_baml_files_in_tree(dir: &Path) -> Vec<PathBuf> {
+    collect_baml_files(&walker(dir))
+}
+
+fn walker(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder.standard_filters(true).follow_links(true);
+    builder
+}
 
-    for entry in builder.build().filter_map(Result::ok) {
-        let path = entry.path();
-        if path.is_file() && path.extension() == Some(OsStr::new("baml")) {
-            files.push(entry.into_path());
-        }
-    }
-
+fn collect_baml_files(builder: &WalkBuilder) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = builder
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry.path().is_file() && entry.path().extension() == Some(OsStr::new("baml"))
+        })
+        .map(ignore::DirEntry::into_path)
+        .collect();
     files.sort();
     files
 }
@@ -51,6 +69,27 @@ mod tests {
         write(&root.join("not-baml.txt"));
 
         assert_eq!(discover_baml_files(root), vec![nested, top_level]);
+    }
+
+    #[test]
+    fn stops_at_a_folder_with_its_own_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let main = root.join("main.baml");
+        let own = root.join("packages/own.baml");
+        let inner = root.join("packages/inner/a/inner.baml");
+        for path in [&main, &own, &inner] {
+            write(path);
+        }
+        fs::write(root.join("baml.toml"), "").unwrap();
+        fs::write(root.join("packages/inner/baml.toml"), "").unwrap();
+
+        assert_eq!(discover_baml_files(root), vec![main.clone(), own.clone()]);
+        assert_eq!(
+            discover_baml_files(&root.join("packages/inner")),
+            vec![inner.clone()]
+        );
+        assert_eq!(discover_baml_files_in_tree(root), vec![main, inner, own]);
     }
 
     #[test]

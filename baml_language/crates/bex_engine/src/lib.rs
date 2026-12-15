@@ -5741,7 +5741,7 @@ impl BexEngine {
 
     /// Find a user-callable function by qualified name (`user.main`),
     /// display name (`main`), or unambiguous namespace-leaf suffix
-    /// (`lorem.Func` resolving to `user.ns_lorem.Func`). Uses the
+    /// (`lorem.Func` resolving to `user.lorem.Func`). Uses the
     /// shared [`sys_types::resolve_name`] rule and post-filters to
     /// user-callable bytecode functions.
     pub fn find_user_function(&self, name: &str) -> Option<UserFunctionInfo> {

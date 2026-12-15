@@ -4,7 +4,7 @@
 //! way the table was solved, so BAML source cannot tell a hashed table from a
 //! sorted one, nor see the tags its keys were assigned. These tests read the
 //! image instead; what the matches DO is pinned by the corpus
-//! (`baml_src/ns_match_optimization`, `baml_src/ns_match_wide_switch`).
+//! (`baml_src/match_optimization`, `baml_src/match_wide_switch`).
 
 use std::fmt::Write as _;
 

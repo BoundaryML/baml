@@ -1,4 +1,4 @@
-"""Generic *function-call* coverage — the INFERENCE variant (ns_generic_tests).
+"""Generic *function-call* coverage — the INFERENCE variant (generic_tests).
 
 Sibling of `test_generic_calls.py` (the explicit-subscript suite). Here every
 call is **bare**: no `fn[T](...)` subscript and no `_types=`. The engine solves

@@ -46,7 +46,7 @@ pub struct TestBlock {
     /// not a string literal reads [`COMPUTED_NAME`].
     pub path: Vec<String>,
     /// The test's owner, which prefixes its runtime id: `root`, or
-    /// `root.<namespace>` for a file under `ns_<namespace>/`. Empty when the
+    /// `root.<namespace>` for a file under `<namespace>/`. Empty when the
     /// registrar does not name one.
     pub owner: String,
     /// The registered `Expr::Lambda`.

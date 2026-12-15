@@ -219,13 +219,13 @@ BAML includes tools that help agents find, run, test, and distribute code withou
 
 ### The filesystem is the namespace structure
 
-AI agents spend too much time searching large projects. In BAML, namespace directories use an `ns_` prefix, and the directory tree is the program map:
+AI agents spend too much time searching large projects. In BAML, every folder in `baml_src/` is a namespace, and the directory tree is the program map:
 
 ```text
 baml_src/
-├── ns_catalog/
+├── catalog/
 │   └── product.baml
-└── ns_orders/
+└── orders/
     └── order.baml
 ```
 

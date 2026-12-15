@@ -1,5 +1,5 @@
 //! Wall-clock regression coverage for concurrent future combinators.
-//! Result-only cases live in `baml_tests/baml_src/ns_future_combinators`.
+//! Result-only cases live in `baml_tests/baml_src/future_combinators`.
 
 mod common;
 

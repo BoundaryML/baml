@@ -3,7 +3,7 @@
 # Replaces `aws-smithy-eventstream` (and the `aws-smithy-types` tree it pulls
 # in) for BAML's use case: decoding Bedrock ConverseStream response frames.
 # The ConverseStream events themselves are modeled in BAML
-# (`baml_std/aws/ns_internal/bedrock.baml`). No Smithy, no async runtime, no
+# (`baml_std/aws/internal/bedrock.baml`). No Smithy, no async runtime, no
 # signing.
 [package]
 name = "forked_aws_smithy_eventstream"

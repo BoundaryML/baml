@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use baml_db::discover_baml_files;
+use baml_db::discover_baml_files_in_tree;
 use baml_fmt::FormatOptions;
 use clap::Args;
 use serde::Serialize;
@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome, Report, Style},
-    project_load::resolve_project_layout,
+    project_load::{find_project_root_from, project_files},
     reporter::Reporter,
 };
 
@@ -265,7 +265,7 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
 
     for path in paths {
         if path.is_dir() {
-            expanded.extend(discover_baml_files(path));
+            expanded.extend(discover_baml_files_in_tree(path));
         } else {
             expanded.push(path.clone());
         }
@@ -276,18 +276,16 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     expanded
 }
 
-/// Walk a resolved source root and return every `.baml` file inside it.
-/// Omitted `--project-dir` requires a `baml.toml` or `baml_src/` marker so `baml fmt`
-/// doesn't accidentally rewrite every `.baml` below an unrelated cwd.
-/// An explicit `--project-dir` is itself a safe opt-in to format that source tree.
+/// The `.baml` files in the `baml_src/` of the project `from` (or cwd when
+/// omitted) is in. A package inside it is left alone.
 ///
-/// Returns `Ok(None)` when neither marker is present. The caller turns `None`
-/// into a no-op success rather than a hard error.
+/// Returns `Ok(None)` when there is no project, so `baml fmt` doesn't rewrite
+/// every `.baml` below an unrelated cwd. The caller turns `None` into a no-op
+/// success rather than a hard error.
 fn discover_project_files(from: Option<&Path>) -> Result<Option<Vec<PathBuf>>> {
-    let Some(layout) = resolve_project_layout(from)? else {
-        return Ok(None);
-    };
-    Ok(Some(discover_baml_files(&layout.source_root)))
+    find_project_root_from(from)?
+        .map(|root| project_files(&root))
+        .transpose()
 }
 
 #[cfg(test)]
@@ -376,26 +374,31 @@ mod tests {
     }
 
     #[test]
-    fn explicit_sibling_source_is_not_redirected_to_primary_baml_src() {
+    fn a_project_is_formatted_without_the_packages_inside_it() {
         let tmp = tempfile::tempdir().unwrap();
-        fs::write(
-            tmp.path().join("baml.toml"),
-            "[package]\nname = \"fmt-test\"\n",
-        )
-        .unwrap();
-        let primary = tmp.path().join("baml_src");
-        let alternate = tmp.path().join("baml_src_temp2");
-        fs::create_dir(&primary).unwrap();
-        fs::create_dir(&alternate).unwrap();
-        fs::write(
-            primary.join("primary.baml"),
-            "function primary() -> int { 1 }\n",
-        )
-        .unwrap();
-        let alternate_file = alternate.join("alternate.baml");
-        fs::write(&alternate_file, "function alternate() -> int { 2 }\n").unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let inner = root.join("baml_src/inner");
+        fs::create_dir_all(inner.join("baml_src")).unwrap();
+        for dir in [&root, &inner] {
+            fs::write(dir.join("baml.toml"), "[package]\nname = \"fmt-test\"\n").unwrap();
+            fs::write(dir.join("baml_src/main.baml"), "").unwrap();
+        }
+        fs::write(root.join("stray.baml"), "").unwrap();
+        let (outer, inner) = (
+            root.join("baml_src/main.baml"),
+            inner.join("baml_src/main.baml"),
+        );
 
-        let files = discover_project_files(Some(&alternate)).unwrap().unwrap();
-        assert_eq!(files, vec![fs::canonicalize(alternate_file).unwrap()]);
+        let files = discover_project_files(Some(&root)).unwrap().unwrap();
+        assert_eq!(files, vec![outer.clone()]);
+        // A path on the command line means everything below it.
+        assert_eq!(
+            expand_explicit_paths(&[root.join("baml_src")]),
+            vec![inner, outer]
+        );
+
+        fs::remove_dir_all(root.join("baml_src")).unwrap();
+        let error = discover_project_files(Some(&root)).unwrap_err();
+        assert!(error.to_string().contains("has no `baml_src/` folder"));
     }
 }

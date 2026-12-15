@@ -9,6 +9,7 @@ pub mod files;
 pub mod lang;
 pub mod language;
 pub mod line_index;
+pub mod namespace;
 pub mod num_lit;
 pub mod package_order;
 pub mod qualified_name;

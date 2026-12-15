@@ -354,7 +354,7 @@ pointed at the error channel:
    exception, marked HACK in `infer.rs::bitwise_hack_table`: the five
    bitwise operators use a hardcoded table mirroring TIR's
    `infer_bitwise`, because the stdlib has no `baml.ops` bitwise
-   interfaces yet - when `ns_ops` grows them (and TIR switches off its
+   interfaces yet - when `ops` grows them (and TIR switches off its
    own table), the hack table is deleted and they route through
    `dispatch_operator` like everything else.
 

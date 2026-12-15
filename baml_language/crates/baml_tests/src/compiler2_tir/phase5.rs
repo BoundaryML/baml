@@ -382,8 +382,8 @@ fn file_package_derives_correct_namespaces() {
             );
             found_containers = true;
         }
-        // env.baml is at <builtin>/baml/ns_env/env.baml → namespace ["env"]
-        if path_str == "<builtin>/baml/ns_env/env.baml" {
+        // env.baml is at <builtin>/baml/env/env.baml → namespace ["env"]
+        if path_str == "<builtin>/baml/env/env.baml" {
             let pkg_info = file_package(&db, *file);
             assert_eq!(
                 baml_compiler2_hir_ty::render::Viewpoint::canonical(&db)
@@ -393,12 +393,12 @@ fn file_package_derives_correct_namespaces() {
             assert_eq!(
                 pkg_info.namespace_path,
                 vec![Name::new("env")],
-                "ns_env/env.baml should be in baml.env namespace"
+                "env/env.baml should be in baml.env namespace"
             );
             found_env = true;
         }
-        // http.baml is at <builtin>/baml/ns_http/http.baml → namespace ["http"]
-        if path_str == "<builtin>/baml/ns_http/http.baml" {
+        // http.baml is at <builtin>/baml/http/http.baml → namespace ["http"]
+        if path_str == "<builtin>/baml/http/http.baml" {
             let pkg_info = file_package(&db, *file);
             assert_eq!(
                 baml_compiler2_hir_ty::render::Viewpoint::canonical(&db)
@@ -408,12 +408,12 @@ fn file_package_derives_correct_namespaces() {
             assert_eq!(
                 pkg_info.namespace_path,
                 vec![Name::new("http")],
-                "ns_http/http.baml should be in baml.http namespace"
+                "http/http.baml should be in baml.http namespace"
             );
             found_http = true;
         }
-        // sys.baml is at <builtin>/baml/ns_sys/sys.baml → namespace ["sys"]
-        if path_str == "<builtin>/baml/ns_sys/sys.baml" {
+        // sys.baml is at <builtin>/baml/sys/sys.baml → namespace ["sys"]
+        if path_str == "<builtin>/baml/sys/sys.baml" {
             let pkg_info = file_package(&db, *file);
             assert_eq!(
                 baml_compiler2_hir_ty::render::Viewpoint::canonical(&db)
@@ -423,7 +423,7 @@ fn file_package_derives_correct_namespaces() {
             assert_eq!(
                 pkg_info.namespace_path,
                 vec![Name::new("sys")],
-                "ns_sys/sys.baml should be in baml.sys namespace"
+                "sys/sys.baml should be in baml.sys namespace"
             );
             found_sys = true;
         }
@@ -459,8 +459,8 @@ fn user_package_unaffected_by_builtins() {
 
 // ── Cross-namespace type resolution via root.* ──────────────────────────
 
-/// Multi-namespace project: root defines Config, ns_llm defines Response.
-/// Root file uses root.llm.Response, ns_llm file uses root.Config.
+/// Multi-namespace project: root defines Config, llm defines Response.
+/// Root file uses root.llm.Response, llm file uses root.Config.
 /// All types should resolve without diagnostics.
 #[test]
 fn cross_namespace_type_resolution_via_root() {
@@ -470,7 +470,7 @@ fn cross_namespace_type_resolution_via_root() {
     let _root_file = db.file("main.baml", "class Config { key string }");
 
     // llm namespace: defines Response
-    let ns_file = db.file("ns_llm/models.baml", "class Response { text string }");
+    let ns_file = db.file("llm/models.baml", "class Response { text string }");
 
     // From root namespace: resolve root.llm.Response
     let segments = vec![Name::new("root"), Name::new("llm"), Name::new("Response")];
@@ -517,14 +517,14 @@ fn cross_namespace_type_resolution_via_root() {
     );
 }
 
-/// Same-namespace resolution: types in the same ns_* folder resolve without root. prefix.
+/// Same-namespace resolution: types in the same folder resolve without root. prefix.
 #[test]
 fn same_namespace_resolution_no_prefix() {
     let mut db = make_db();
 
-    // Both files in ns_llm namespace
-    let _f1 = db.file("ns_llm/types.baml", "class LLMConfig { model string }");
-    let _f2 = db.file("ns_llm/client.baml", "class LLMClient { name string }");
+    // Both files in llm namespace
+    let _f1 = db.file("llm/types.baml", "class LLMConfig { model string }");
+    let _f2 = db.file("llm/client.baml", "class LLMClient { name string }");
 
     // From within llm namespace: resolve LLMConfig (no root. prefix)
     let segments = vec![Name::new("LLMConfig")];
@@ -550,7 +550,7 @@ fn same_namespace_resolution_no_prefix() {
     );
 }
 
-/// Nested ns_* folders: ns_llm/ns_openai/ creates namespace ["llm", "openai"].
+/// Nested folders: llm/openai/ creates namespace ["llm", "openai"].
 /// Resolve root.llm.openai.ResponsesClient from root namespace.
 #[test]
 fn nested_namespace_resolution() {
@@ -558,7 +558,7 @@ fn nested_namespace_resolution() {
 
     let _root_file = db.file("main.baml", "class Config { key string }");
     let _nested_file = db.file(
-        "ns_llm/ns_openai/client.baml",
+        "llm/openai/client.baml",
         "class ResponsesClient { model string }",
     );
 
@@ -607,7 +607,7 @@ fn bare_name_cross_namespace_rejected() {
 
     let mut db = make_db();
     let _root_file = db.file("main.baml", "class Config { key string }");
-    let _ns_file = db.file("ns_llm/models.baml", "class Response { text string }");
+    let _ns_file = db.file("llm/models.baml", "class Response { text string }");
 
     let segments = vec![Name::new("Config")];
     let (ty, diags) = lower_type_expr_hir_in(
@@ -622,7 +622,7 @@ fn bare_name_cross_namespace_rejected() {
     );
     assert!(
         matches!(ty, baml_type::Ty::Error),
-        "bare Config from ns_llm should not resolve (an unresolved name is the diagnosed \
+        "bare Config from llm should not resolve (an unresolved name is the diagnosed \
          `!error` sentinel, never `unknown`)"
     );
     assert!(
@@ -643,8 +643,8 @@ fn multi_segment_bare_path_rejected() {
     // "ns2.MyClass" from ns1 without root. prefix should fail
 
     let mut db = make_db();
-    let _f1 = db.file("ns_ns1/a.baml", "class Foo { x int }");
-    let _f2 = db.file("ns_ns2/b.baml", "class MyClass { y string }");
+    let _f1 = db.file("ns1/a.baml", "class Foo { x int }");
+    let _f2 = db.file("ns2/b.baml", "class MyClass { y string }");
 
     let segments = vec![Name::new("ns2"), Name::new("MyClass")];
     let (ty, diags) = lower_type_expr_hir_in(

@@ -1116,7 +1116,7 @@ fn error_messages(source: &str) -> Vec<String> {
     let mut db = ProjectDatabase::new();
     db.workspace(std::path::Path::new("/hir-ty-package-interface-errors"));
     db.mount("app", library_blob());
-    db.file("ns_reflect/local.baml", "class Type<T> { value T }");
+    db.file("app/local.baml", "class Type<T> { value T }");
     db.file("main.baml", source);
     collect_diagnostics(&db)
         .iter()

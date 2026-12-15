@@ -1,8 +1,8 @@
 //! Array rest-pattern binding tests (B-531).
 //!
 //! Shared positive runtime cases live in
-//! `baml_src/ns_array_rest_binding/array_rest_binding.baml`; positive compiler
-//! cases live in `baml_src/ns_compiler/ns_positive_compilation`. Keep inferred
+//! `baml_src/array_rest_binding/array_rest_binding.baml`; positive compiler
+//! cases live in `baml_src/compiler/positive_compilation`. Keep inferred
 //! types and negative diagnostic assertions here.
 //!
 //! Semantics under test (the "Rust-parity subset"):

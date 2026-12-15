@@ -98,10 +98,8 @@ fn is_headless_session(has_env: impl Fn(&str) -> bool) -> bool {
 }
 
 fn workspace_roots(from: Option<&Path>, file: Option<&Path>) -> Result<Vec<PathBuf>> {
-    // The playground's LSP currently discovers projects from marker-bearing
-    // workspace roots. Unlike the compile/run commands, it cannot yet carry a
-    // settings root and a disjoint source root as one project, so retain its
-    // marker requirement instead of accepting a root it would silently ignore.
+    // The playground's LSP discovers projects itself, and there a `baml.toml`
+    // owns every `baml_src/` below it. Check the project it will find.
     if file.is_some() {
         return match resolve_source_location(from, file, None)? {
             SourceLocation::StandaloneFile { file, .. } => Ok(vec![file]),
@@ -247,7 +245,9 @@ mod tests {
     fn project_mode_accepts_manifest_marker() {
         let tmp = TempDir::new().unwrap();
         fs::write(tmp.path().join("baml.toml"), valid_manifest()).unwrap();
-        fs::write(tmp.path().join("main.baml"), "function main() -> int { 1 }").unwrap();
+        let src = tmp.path().join("baml_src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("main.baml"), "function main() -> int { 1 }").unwrap();
 
         let roots = workspace_roots(Some(tmp.path()), None).unwrap();
         assert_eq!(roots, vec![std::fs::canonicalize(tmp.path()).unwrap()]);

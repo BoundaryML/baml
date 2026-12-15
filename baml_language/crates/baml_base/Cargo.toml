@@ -21,6 +21,7 @@ salsa = [ "dep:salsa" ]
 workspace = true
 
 [dependencies]
+baml_project_root = { workspace = true }
 borsh = { workspace = true }
 num-bigint = { workspace = true }
 salsa = { workspace = true, optional = true }

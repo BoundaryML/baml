@@ -2585,7 +2585,7 @@ async fn spawned_awaiter_of_internal_error_future_does_not_wedge() {
 /// under a spawned parent — and ONE child hitting an uncatchable engine error
 /// while its siblings are parked. Before the spawn-leak fix this parked at
 /// 0% CPU forever (the guardrail deadlock documented in
-/// `ns_ai_scenarios/15_guardrails`); with it, the error propagates and the
+/// `ai_scenarios/15_guardrails`); with it, the error propagates and the
 /// call resolves. Kept alongside the minimal nested-spawn repro because the
 /// closure + `all()` + cancel-token topology exercises the settle path
 /// through `future.all`'s cancel-the-rest arm as well.
