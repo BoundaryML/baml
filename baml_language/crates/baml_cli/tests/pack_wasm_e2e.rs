@@ -2623,14 +2623,24 @@ function check_all() -> string {
     let err: baml.json.DecodeError => Point { x: -555 },
   };
 
-  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}`;
+  // 7. Nested non-string value under `$serde_json::private::Number` must drain cleanly
+  //    so duplicate-key fallback succeeds and unreplaced key throws DecodeError (not ParseError).
+  let nested_marker_dup = baml.json.decode<Point>("{\"x\":{\"$serde_json::private::Number\":[0]},\"x\":2}") catch (e) {
+    let err: baml.json.ParseError => Point { x: -777 },
+    let err: baml.json.DecodeError => Point { x: -666 },
+  };
+  let nested_marker_single = baml.json.decode<Point>("{\"x\":{\"$serde_json::private::Number\":[0]}}") catch (e) {
+    let err: baml.json.ParseError => Point { x: -777 },
+    let err: baml.json.DecodeError => Point { x: -666 },
+  };
+
+  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}`;
 }
 "#,
     )
     .expect("write json_edge_cases.baml");
 
-    let expected =
-        "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555";
+    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666";
 
     let wasm_out = Command::new(baml_cli_bin())
         .args([
