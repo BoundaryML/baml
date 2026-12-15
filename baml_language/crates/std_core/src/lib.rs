@@ -15,6 +15,12 @@ use std::{
 };
 
 use num_bigint::{BigInt as NumBigInt, BigUint, Sign};
+use smallvec::SmallVec;
+
+use crate::bindings::{
+    __rt::{Array, Gc, Root, Str},
+    Panic,
+};
 
 pub mod bindings;
 #[cfg(not(test))]
@@ -502,25 +508,112 @@ impl crate::bindings::Int::Rust for Natives {
 // `baml.String`
 // ============================================================================
 
+/// The byte offset of `part`, a subslice of `text`, within `text`.
+fn offset_in(text: &str, part: &str) -> usize {
+    part.as_ptr() as usize - text.as_ptr() as usize
+}
+
+/// Whether `b` is an ASCII byte with the Unicode `White_Space` property, as
+/// `char::is_whitespace` has it.
+const fn is_ascii_ws(b: u8) -> bool {
+    matches!(b, b' ' | b'\t'..=b'\r')
+}
+
+/// `str::trim_start`, skipping ASCII whitespace a byte at a time and decoding
+/// characters only from the first non-ASCII byte on.
+fn trim_start_ws(s: &str) -> &str {
+    let rest = &s[s.bytes().take_while(|&b| is_ascii_ws(b)).count()..];
+    if rest.as_bytes().first().is_some_and(|&b| !b.is_ascii()) {
+        rest.trim_start()
+    } else {
+        rest
+    }
+}
+
+/// `str::trim_end`, as [`trim_start_ws`] does it from the end.
+fn trim_end_ws(s: &str) -> &str {
+    let rest = &s[..s.len() - s.bytes().rev().take_while(|&b| is_ascii_ws(b)).count()];
+    if rest.as_bytes().last().is_some_and(|&b| !b.is_ascii()) {
+        rest.trim_end()
+    } else {
+        rest
+    }
+}
+
+/// `str::trim`, as [`trim_start_ws`] and [`trim_end_ws`] do it.
+fn trim_ws(s: &str) -> &str {
+    trim_end_ws(trim_start_ws(s))
+}
+
+/// The part of `this` that `pick` returns, a subslice of its argument: `this`
+/// itself when that is the whole string, otherwise a string sharing its text.
+fn substr_of<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>, pick: fn(&str) -> &str) -> Root<'s, Str> {
+    let text = gc.str(&this);
+    let part = pick(text);
+    if part.len() == text.len() {
+        return this;
+    }
+    let start = offset_in(text, part);
+    let end = start + part.len();
+    gc.alloc_substr(&this, start..end)
+}
+
+/// `this` with its first `limit` matches of `search` replaced, or `this`
+/// itself when there is no match. An empty `search` matches between every
+/// two characters, as `str::replacen` has it.
+fn replace_literal<'s>(
+    gc: &mut Gc<'s>,
+    this: Root<'s, Str>,
+    search: &Root<'s, Str>,
+    replacement: &Root<'s, Str>,
+    limit: usize,
+) -> Root<'s, Str> {
+    let text = gc.str(&this);
+    let search = gc.str(search);
+    if memchr::memmem::find(text.as_bytes(), search.as_bytes()).is_none() {
+        return this;
+    }
+    let replaced = text.replacen(search, gc.str(replacement), limit);
+    gc.alloc_str(&replaced)
+}
+
 impl crate::bindings::String::Rust for Natives {
-    fn to_lower_case(this: &str) -> String {
-        this.to_lowercase()
+    fn to_lower_case<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Str>, Panic<'s>> {
+        let text = gc.str(&this);
+        if !text.is_ascii() {
+            let lower = text.to_lowercase();
+            return Ok(gc.alloc_str(&lower));
+        }
+        if !text.bytes().any(|b| b.is_ascii_uppercase()) {
+            return Ok(this);
+        }
+        let lower = text.to_ascii_lowercase();
+        Ok(gc.alloc_str(&lower))
     }
 
-    fn to_upper_case(this: &str) -> String {
-        this.to_uppercase()
+    fn to_upper_case<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Str>, Panic<'s>> {
+        let text = gc.str(&this);
+        if !text.is_ascii() {
+            let upper = text.to_uppercase();
+            return Ok(gc.alloc_str(&upper));
+        }
+        if !text.bytes().any(|b| b.is_ascii_lowercase()) {
+            return Ok(this);
+        }
+        let upper = text.to_ascii_uppercase();
+        Ok(gc.alloc_str(&upper))
     }
 
-    fn trim(this: &str) -> String {
-        this.trim().to_owned()
+    fn trim<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Str>, Panic<'s>> {
+        Ok(substr_of(gc, this, trim_ws))
     }
 
-    fn trim_start(this: &str) -> String {
-        this.trim_start().to_owned()
+    fn trim_start<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Str>, Panic<'s>> {
+        Ok(substr_of(gc, this, trim_start_ws))
     }
 
-    fn trim_end(this: &str) -> String {
-        this.trim_end().to_owned()
+    fn trim_end<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Str>, Panic<'s>> {
+        Ok(substr_of(gc, this, trim_end_ws))
     }
 
     fn includes(this: &str, search: &str) -> bool {
@@ -535,16 +628,37 @@ impl crate::bindings::String::Rust for Natives {
         this.ends_with(suffix)
     }
 
-    fn split(this: &str, delimiter: &str) -> Vec<String> {
+    fn split<'s>(
+        gc: &mut Gc<'s>,
+        this: Root<'s, Str>,
+        delimiter: Root<'s, Str>,
+    ) -> Result<Root<'s, Array<Str>>, Panic<'s>> {
+        let text = gc.str(&this);
+        let delimiter = gc.str(&delimiter);
+        let mut bounds = SmallVec::<[[usize; 2]; 32]>::new();
         if delimiter.is_empty() {
-            this.chars().map(|c| c.to_string()).collect()
+            bounds.extend(text.char_indices().map(|(at, c)| [at, at + c.len_utf8()]));
         } else {
-            this.split(delimiter).map(str::to_owned).collect()
+            let mut start = 0;
+            for at in memchr::memmem::find_iter(text.as_bytes(), delimiter.as_bytes()) {
+                bounds.push([start, at]);
+                start = at + delimiter.len();
+            }
+            bounds.push([start, text.len()]);
         }
+        Ok(gc.alloc_substrs(&this, &bounds))
     }
 
-    fn lines(this: &str) -> Vec<String> {
-        this.lines().map(str::to_owned).collect()
+    fn lines<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Array<Str>>, Panic<'s>> {
+        let text = gc.str(&this);
+        let bounds: SmallVec<[[usize; 2]; 32]> = text
+            .lines()
+            .map(|line| {
+                let start = offset_in(text, line);
+                [start, start + line.len()]
+            })
+            .collect();
+        Ok(gc.alloc_substrs(&this, &bounds))
     }
 
     fn index_of(this: &str, search: &str) -> Option<i64> {
@@ -572,12 +686,22 @@ impl crate::bindings::String::Rust for Natives {
         resolve_char_at(this, index).map(|c| i64::from(u32::from(c)))
     }
 
-    fn _replace_literal(this: &str, search: &str, replacement: &str) -> String {
-        this.replacen(search, replacement, 1)
+    fn _replace_literal<'s>(
+        gc: &mut Gc<'s>,
+        this: Root<'s, Str>,
+        search: Root<'s, Str>,
+        replacement: Root<'s, Str>,
+    ) -> Result<Root<'s, Str>, Panic<'s>> {
+        Ok(replace_literal(gc, this, &search, &replacement, 1))
     }
 
-    fn _replace_all_literal(this: &str, search: &str, replacement: &str) -> String {
-        this.replace(search, replacement)
+    fn _replace_all_literal<'s>(
+        gc: &mut Gc<'s>,
+        this: Root<'s, Str>,
+        search: Root<'s, Str>,
+        replacement: Root<'s, Str>,
+    ) -> Result<Root<'s, Str>, Panic<'s>> {
+        Ok(replace_literal(gc, this, &search, &replacement, usize::MAX))
     }
 
     fn is_numeric(this: &str) -> bool {
@@ -617,35 +741,35 @@ impl crate::bindings::String::Rust for Natives {
     }
 
     fn is_ascii_numeric(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_digit())
+        this.bytes().all(|b| b.is_ascii_digit())
     }
 
     fn is_ascii_alphabetic(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_alphabetic())
+        this.bytes().all(|b| b.is_ascii_alphabetic())
     }
 
     fn is_ascii_alphanumeric(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_alphanumeric())
+        this.bytes().all(|b| b.is_ascii_alphanumeric())
     }
 
     fn is_ascii_uppercase(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_uppercase())
+        this.bytes().all(|b| b.is_ascii_uppercase())
     }
 
     fn is_ascii_lowercase(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_lowercase())
+        this.bytes().all(|b| b.is_ascii_lowercase())
     }
 
     fn is_ascii_whitespace(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_whitespace())
+        this.bytes().all(|b| b.is_ascii_whitespace())
     }
 
     fn is_ascii_control(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_control())
+        this.bytes().all(|b| b.is_ascii_control())
     }
 
     fn is_ascii_graphic(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_graphic())
+        this.bytes().all(|b| b.is_ascii_graphic())
     }
 
     fn is_ascii_hex(this: &str) -> bool {
@@ -889,7 +1013,6 @@ mod tests {
 
     #[test]
     fn string_bytes_int_float_basics() {
-        assert_eq!(<Natives as StringRust>::to_lower_case("HeLLo"), "hello");
         assert_eq!(<Natives as StringRust>::index_of("héllo", "l"), Some(2));
         assert_eq!(<Natives as StringRust>::code_point_at("abc", -1), Some(99));
         assert_eq!(
@@ -905,5 +1028,27 @@ mod tests {
         assert_eq!(<Natives as BytesRust>::from_base64("aGk=").unwrap(), b"hi");
         assert_eq!(<Natives as IntRust>::parse("-42").unwrap(), -42);
         assert!((<Natives as FloatRust>::signum(f64::NAN) - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn trim_ws_matches_str_trim() {
+        for s in [
+            "",
+            " ",
+            "  hi  ",
+            "\t\n\x0b\x0c\r x \r\n",
+            "\u{a0}hi\u{a0}",
+            " \u{2003} a \u{2003} ",
+            "\u{85}",
+            "x\u{1c}",
+            "é ",
+            " é",
+            "\u{3000}\u{3000}",
+            "a b",
+        ] {
+            assert_eq!(crate::trim_ws(s), s.trim(), "{s:?}");
+            assert_eq!(crate::trim_start_ws(s), s.trim_start(), "{s:?}");
+            assert_eq!(crate::trim_end_ws(s), s.trim_end(), "{s:?}");
+        }
     }
 }

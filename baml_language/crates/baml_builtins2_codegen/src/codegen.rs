@@ -2618,8 +2618,8 @@ mod tests {
             "BamlClassArray should have bare `reverse` method:\n{output}"
         );
         assert!(
-            output.contains("fn to_lower_case(string: &bex_str::BexStr) -> bex_str::BexStr;"),
-            "BamlClassString should have bare `to_lower_case` method:\n{output}"
+            output.contains("fn is_ascii(string: &bex_str::BexStr) -> bool;"),
+            "BamlClassString should have bare `is_ascii` method:\n{output}"
         );
         assert!(
             output.contains("fn round(float: f64) -> f64;"),
