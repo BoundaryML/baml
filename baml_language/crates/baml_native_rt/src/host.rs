@@ -493,6 +493,9 @@ pub mod fs_proto {
     pub const OPEN_CREATE: u32 = 1 << 2;
     pub const OPEN_TRUNCATE: u32 = 1 << 3;
     pub const OPEN_APPEND: u32 = 1 << 4;
+    /// Exclusive creation (`O_CREAT | O_EXCL`, plus `O_NOFOLLOW` where supported):
+    /// fails with `ERR_ALREADY_EXISTS` if the target path already exists or is a symlink.
+    pub const OPEN_CREATE_NEW: u32 = 1 << 5;
 
     /// Seek origin for [`FILE_SEEK`].
     pub const SEEK_START: u8 = 0;

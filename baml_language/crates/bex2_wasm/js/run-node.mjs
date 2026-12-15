@@ -6,6 +6,7 @@
 // zero in-wasm VFS and zero `BAML_WASM_MOUNT` / `syncBack`).
 
 import * as fs from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
@@ -181,18 +182,28 @@ export function createNodeFs() {
             const cr = (flags & 4) !== 0;
             const tr = (flags & 8) !== 0;
             const ap = (flags & 16) !== 0;
-            let modeStr;
-            if (ap) modeStr = rd ? "a+" : "a";
-            else if (wr && tr) modeStr = rd ? "w+" : "w";
-            else if (rd && wr) modeStr = cr ? "w+" : "r+";
-            else if (wr) modeStr = cr ? "w" : "r+";
-            else modeStr = "r";
-            const fh = await fs.open(p, modeStr);
-            const st = await fh.stat();
+            const createNew = (flags & 32) !== 0;
+            let fh;
+            if (createNew) {
+              const modeFlags =
+                (rd ? fsConstants.O_RDWR : fsConstants.O_WRONLY) |
+                fsConstants.O_CREAT |
+                fsConstants.O_EXCL |
+                (fsConstants.O_NOFOLLOW ?? 0);
+              fh = await fs.open(p, modeFlags, 0o666);
+            } else {
+              let modeStr;
+              if (ap) modeStr = rd ? "a+" : "a";
+              else if (wr && tr) modeStr = rd ? "w+" : "w";
+              else if (rd && wr) modeStr = cr ? "w+" : "r+";
+              else if (wr) modeStr = cr ? "w" : "r+";
+              else modeStr = "r";
+              fh = await fs.open(p, modeStr);
+            }
             const h = nextHandle++;
             handles.set(h, {
               fh,
-              pos: ap ? st.size : 0,
+              pos: 0,
               append: ap,
               kind: "file",
               closed: false,
@@ -251,21 +262,27 @@ export function createNodeFs() {
           case FsOp.FILE_SEEK: {
             const h = v.getUint32(0, true);
             const whence = req[4];
-            const delta = Number(v.getBigInt64(5, true));
+            const delta = v.getBigInt64(5, true);
             const rec = handles.get(h);
             if (!rec || rec.kind !== "file") {
               throw { code: FsErr.OTHER, message: "File handle is closed" };
             }
             const next = rec.chain.then(async () => {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-              let base = 0;
-              if (whence === 1) base = rec.pos;
-              else if (whence === 2) base = (await rec.fh.stat()).size;
+              let base = 0n;
+              if (whence === 1) base = BigInt(rec.pos);
+              else if (whence === 2) base = BigInt((await rec.fh.stat()).size);
               const target = base + delta;
-              if (target < 0) {
+              if (target < 0n) {
                 throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
               }
-              rec.pos = target;
+              if (target > BigInt(Number.MAX_SAFE_INTEGER)) {
+                throw {
+                  code: FsErr.OTHER,
+                  message: "seek offset exceeds exact JavaScript integer range",
+                };
+              }
+              rec.pos = Number(target);
               return fsCodec.encodeU64(target);
             });
             rec.chain = next.catch(() => {});

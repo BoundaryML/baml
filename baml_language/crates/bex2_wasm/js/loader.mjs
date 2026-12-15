@@ -427,9 +427,15 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const create = (flags & 4) !== 0;
           const trunc = (flags & 8) !== 0;
           const append = (flags & 16) !== 0;
+          const createNew = (flags & 32) !== 0;
           if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
           let file = files.get(np);
-          if (!file) {
+          if (createNew) {
+            if (file) throw { code: FsErr.ALREADY_EXISTS, message: `${np}: already exists` };
+            ensureParents(np);
+            file = { data: new Uint8Array(0) };
+            files.set(np, file);
+          } else if (!file) {
             if (!create) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
             ensureParents(np);
             file = { data: new Uint8Array(0) };
@@ -438,7 +444,7 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
             file.data = new Uint8Array(0);
           }
           const h = nextHandle++;
-          handles.set(h, { file, pos: append ? file.data.length : 0, append });
+          handles.set(h, { file, pos: 0, append });
           return fsCodec.encodeU32(h);
         }
         case FsOp.FILE_READ: {
