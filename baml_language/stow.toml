@@ -213,15 +213,15 @@ reason = "Only baml_native_rt (BEP-092 spawn_blocking / CancelFlag) may depend o
 
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_abi"
-allowed_crates = ["baml_cranelift"]
+allowed_crates = ["baml_cranelift", "baml_native_plan"]
 regular_deps_only = true
-reason = "Only baml_cranelift may depend on bex2_abi."
+reason = "Only baml_cranelift and baml_native_plan may depend on bex2_abi."
 
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_heap_types"
-allowed_crates = ["baml_cranelift", "baml_native_rt"]
+allowed_crates = ["baml_cranelift", "baml_native_plan", "baml_native_rt"]
 regular_deps_only = true
-reason = "Only baml_cranelift and baml_native_rt may depend on bex2_heap_types."
+reason = "Only baml_cranelift, baml_native_plan, and baml_native_rt may depend on bex2_heap_types."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_builtins2*"
@@ -291,24 +291,24 @@ reason = "baml_cranelift must not depend on baml_query_*."
 [[namespaces.dependency_rules]]
 pattern = "baml_base"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type", "parser"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_linker", "baml_linker_types", "baml_lsp", "baml_mir_linker", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_linker", "baml_linker_types", "baml_lsp", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact"]
 reason = "Unlisted crates must not depend on baml_base."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_type"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_exec", "baml_ide", "baml_linker", "baml_linker_types", "baml_mir_linker", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_exec", "baml_ide", "baml_linker", "baml_linker_types", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact"]
 reason = "Unlisted crates must not depend on baml_type."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_bcu"
 allowed_prefixes = ["compiler2"]
-allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_rust_workspace"]
+allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace"]
 reason = "Unlisted crates must not depend on baml_bcu."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_mir_linker"
-allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db"]
+allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db", "baml_native_plan"]
 reason = "Unlisted crates must not depend on baml_mir_linker."
 
 
