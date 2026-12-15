@@ -118,31 +118,8 @@ impl HostState {
     }
 }
 
-#[cfg(target_family = "wasm")]
 fn host_state() -> &'static HostState {
-    use std::ffi::c_void;
-
-    unsafe extern "C" {
-        fn baml_rt_host_ops_get_or_init(
-            init_fn: unsafe extern "C" fn() -> *mut c_void,
-        ) -> *mut c_void;
-    }
-
-    unsafe extern "C" fn init_global() -> *mut c_void {
-        Box::into_raw(Box::new(HostState::new())).cast::<c_void>()
-    }
-
-    // SAFETY: `init_global` leaks a `'static` `HostState` shared across all archives.
-    let raw = unsafe { baml_rt_host_ops_get_or_init(init_global) };
-    // SAFETY: Always initialized before returning.
-    unsafe { &*raw.cast::<HostState>() }
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn host_state() -> &'static HostState {
-    use std::sync::OnceLock;
-    static STATE: OnceLock<HostState> = OnceLock::new();
-    STATE.get_or_init(HostState::new)
+    imp::host_state()
 }
 
 /// Installs the handler for completions whose id is at or above [`FOREIGN_OP_BASE`].
@@ -364,38 +341,9 @@ pub fn write(fd: u32, bytes: &[u8]) {
 /// Largest environment variable value, in bytes, that [`env_get`] accepts.
 pub const MAX_ENV_VALUE_LEN: usize = 1 << 20;
 
-#[cfg(target_family = "wasm")]
-const ENV_GET_ATTEMPTS: usize = 4;
-
 /// Looks up an environment variable in the host configuration.
 pub fn env_get(key: &str) -> std::io::Result<Option<Vec<u8>>> {
     imp::env_get(key)
-}
-
-#[cfg(target_family = "wasm")]
-fn read_host_env(
-    key: &str,
-    mut call: impl FnMut(&mut [u8]) -> i32,
-) -> std::io::Result<Option<Vec<u8>>> {
-    let mut buf: Vec<u8> = vec![0; 256];
-    for _ in 0..ENV_GET_ATTEMPTS {
-        let Ok(len) = usize::try_from(call(&mut buf)) else {
-            return Ok(None);
-        };
-        if len <= buf.len() {
-            buf.truncate(len);
-            return Ok(Some(buf));
-        }
-        if len > MAX_ENV_VALUE_LEN {
-            return Err(std::io::Error::other(format!(
-                "environment variable '{key}' is longer than {MAX_ENV_VALUE_LEN} bytes"
-            )));
-        }
-        buf.resize(len, 0);
-    }
-    Err(std::io::Error::other(format!(
-        "environment variable '{key}' changed length on every read"
-    )))
 }
 
 /// Starts an HTTP request. First [`Status::Data`] message is the response head;
@@ -604,9 +552,55 @@ pub fn fs_close_handle(handle: FsHandle) {
 
 #[cfg(target_family = "wasm")]
 mod imp {
-    use std::time::Duration;
+    use std::{ffi::c_void, time::Duration};
 
-    use super::{FsHandle, OpId};
+    use super::{FsHandle, HostState, MAX_ENV_VALUE_LEN, OpId};
+
+    const ENV_GET_ATTEMPTS: usize = 4;
+    const WS_SEND_TEXT: u32 = 1;
+    const WS_SEND_BINARY: u32 = 2;
+
+    pub(super) fn host_state() -> &'static HostState {
+        unsafe extern "C" {
+            fn baml_rt_host_ops_get_or_init(
+                init_fn: unsafe extern "C" fn() -> *mut c_void,
+            ) -> *mut c_void;
+        }
+
+        unsafe extern "C" fn init_global() -> *mut c_void {
+            Box::into_raw(Box::new(HostState::new())).cast::<c_void>()
+        }
+
+        // SAFETY: `init_global` leaks a `'static` `HostState` shared across all archives.
+        let raw = unsafe { baml_rt_host_ops_get_or_init(init_global) };
+        // SAFETY: Always initialized before returning.
+        unsafe { &*raw.cast::<HostState>() }
+    }
+
+    fn read_host_env(
+        key: &str,
+        mut call: impl FnMut(&mut [u8]) -> i32,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        let mut buf: Vec<u8> = vec![0; 256];
+        for _ in 0..ENV_GET_ATTEMPTS {
+            let Ok(len) = usize::try_from(call(&mut buf)) else {
+                return Ok(None);
+            };
+            if len <= buf.len() {
+                buf.truncate(len);
+                return Ok(Some(buf));
+            }
+            if len > MAX_ENV_VALUE_LEN {
+                return Err(std::io::Error::other(format!(
+                    "environment variable '{key}' is longer than {MAX_ENV_VALUE_LEN} bytes"
+                )));
+            }
+            buf.resize(len, 0);
+        }
+        Err(std::io::Error::other(format!(
+            "environment variable '{key}' changed length on every read"
+        )))
+    }
 
     #[link(wasm_import_module = "baml_host")]
     unsafe extern "C" {
@@ -672,7 +666,7 @@ mod imp {
     }
 
     pub(super) fn env_get(key: &str) -> std::io::Result<Option<Vec<u8>>> {
-        super::read_host_env(key, |buf| unsafe {
+        read_host_env(key, |buf| unsafe {
             host_env_get(key.as_ptr(), key.len(), buf.as_mut_ptr(), buf.len())
         })
     }
@@ -710,11 +704,7 @@ mod imp {
     }
 
     pub(super) fn ws_send(socket: u32, binary: bool, data: &[u8]) -> bool {
-        let kind = if binary {
-            super::WS_SEND_BINARY
-        } else {
-            super::WS_SEND_TEXT
-        };
+        let kind = if binary { WS_SEND_BINARY } else { WS_SEND_TEXT };
         unsafe { host_ws_send(socket, kind, data.as_ptr(), data.len()) == 0 }
     }
 
@@ -739,122 +729,13 @@ mod imp {
     }
 }
 
-#[cfg(target_family = "wasm")]
-const WS_SEND_TEXT: u32 = 1;
-#[cfg(target_family = "wasm")]
-const WS_SEND_BINARY: u32 = 2;
-
 // ── Other targets: an in-process host for tests ──────────────────────────────
 
-/// In-process host used on non-wasm targets (mainly unit tests of wasm host protocols).
 #[cfg(not(target_family = "wasm"))]
-pub trait Host: Send + Sync + 'static {
-    fn now_ns(&self) -> i64 {
-        native::os_now_ns()
-    }
-
-    fn wall_time_ns(&self) -> i64 {
-        native::os_wall_time_ns()
-    }
-
-    fn random_fill(&self, buf: &mut [u8]) {
-        native::os_random_fill(buf);
-    }
-
-    fn write(&self, fd: u32, bytes: &[u8]) {
-        native::os_write(fd, bytes);
-    }
-
-    fn env_get(&self, key: &str) -> Option<Vec<u8>> {
-        native::os_env_get(key)
-    }
-
-    fn http_start(&self, op: OpId, request: &[u8]) {
-        let _ = request;
-        complete(
-            op,
-            Status::Error as u32,
-            b"no HTTP host is installed".to_vec(),
-        );
-    }
-
-    fn http_pull(&self, op: OpId, credits: u32) {
-        let _ = (op, credits);
-    }
-
-    fn http_abort(&self, op: OpId) {
-        let _ = op;
-    }
-
-    fn timer_start(&self, op: OpId, delay: Duration) {
-        native::os_timer_start(op, delay);
-    }
-
-    fn timer_cancel(&self, op: OpId) {
-        let _ = op;
-    }
-
-    fn ws_open(&self, op: OpId, request: &[u8]) -> bool {
-        let _ = (op, request);
-        false
-    }
-
-    fn ws_cancel(&self, op: OpId) {
-        let _ = op;
-    }
-
-    fn ws_recv(&self, op: OpId, socket: u32) {
-        let _ = socket;
-        complete(
-            op,
-            Status::Error as u32,
-            b"no WebSocket host is installed".to_vec(),
-        );
-    }
-
-    fn ws_send(&self, socket: u32, binary: bool, data: &[u8]) -> bool {
-        let _ = (socket, binary, data);
-        false
-    }
-
-    fn ws_close(&self, socket: u32, code: u16, reason: &str) {
-        let _ = (socket, code, reason);
-    }
-
-    fn ws_release(&self, socket: u32) {
-        let _ = socket;
-    }
-
-    fn fs_op(&self, op: OpId, kind: u32, request: &[u8]) -> bool {
-        let _ = (op, kind, request);
-        false
-    }
-
-    fn fs_cancel(&self, op: OpId) {
-        let _ = op;
-    }
-
-    fn fs_close_handle(&self, handle: FsHandle) {
-        let _ = handle;
-    }
-}
-
-/// Installs the in-process host used by this module on non-wasm targets.
-#[cfg(not(target_family = "wasm"))]
-pub fn set_host(host: std::sync::Arc<dyn Host>) {
-    *native::HOST.write().unwrap_or_else(PoisonError::into_inner) = Some(host);
-}
-
-/// The host that uses the operating system for everything.
-#[cfg(not(target_family = "wasm"))]
-#[derive(Debug, Default)]
-pub struct OsHost;
+pub use imp::{Host, OsHost, set_host};
 
 #[cfg(not(target_family = "wasm"))]
-impl Host for OsHost {}
-
-#[cfg(not(target_family = "wasm"))]
-mod native {
+mod imp {
     use std::{
         hash::{BuildHasher as _, Hasher as _},
         io::Write as _,
@@ -865,7 +746,115 @@ mod native {
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
 
-    use super::{Host, OpId, OsHost, Status, complete};
+    use super::{FsHandle, HostState, OpId, Status, complete};
+
+    pub(super) fn host_state() -> &'static HostState {
+        static STATE: OnceLock<HostState> = OnceLock::new();
+        STATE.get_or_init(HostState::new)
+    }
+
+    /// In-process host used on non-wasm targets (mainly unit tests of wasm host protocols).
+    pub trait Host: Send + Sync + 'static {
+        fn now_ns(&self) -> i64 {
+            os_now_ns()
+        }
+
+        fn wall_time_ns(&self) -> i64 {
+            os_wall_time_ns()
+        }
+
+        fn random_fill(&self, buf: &mut [u8]) {
+            os_random_fill(buf);
+        }
+
+        fn write(&self, fd: u32, bytes: &[u8]) {
+            os_write(fd, bytes);
+        }
+
+        fn env_get(&self, key: &str) -> Option<Vec<u8>> {
+            os_env_get(key)
+        }
+
+        fn http_start(&self, op: OpId, request: &[u8]) {
+            let _ = request;
+            complete(
+                op,
+                Status::Error as u32,
+                b"no HTTP host is installed".to_vec(),
+            );
+        }
+
+        fn http_pull(&self, op: OpId, credits: u32) {
+            let _ = (op, credits);
+        }
+
+        fn http_abort(&self, op: OpId) {
+            let _ = op;
+        }
+
+        fn timer_start(&self, op: OpId, delay: Duration) {
+            os_timer_start(op, delay);
+        }
+
+        fn timer_cancel(&self, op: OpId) {
+            let _ = op;
+        }
+
+        fn ws_open(&self, op: OpId, request: &[u8]) -> bool {
+            let _ = (op, request);
+            false
+        }
+
+        fn ws_cancel(&self, op: OpId) {
+            let _ = op;
+        }
+
+        fn ws_recv(&self, op: OpId, socket: u32) {
+            let _ = socket;
+            complete(
+                op,
+                Status::Error as u32,
+                b"no WebSocket host is installed".to_vec(),
+            );
+        }
+
+        fn ws_send(&self, socket: u32, binary: bool, data: &[u8]) -> bool {
+            let _ = (socket, binary, data);
+            false
+        }
+
+        fn ws_close(&self, socket: u32, code: u16, reason: &str) {
+            let _ = (socket, code, reason);
+        }
+
+        fn ws_release(&self, socket: u32) {
+            let _ = socket;
+        }
+
+        fn fs_op(&self, op: OpId, kind: u32, request: &[u8]) -> bool {
+            let _ = (op, kind, request);
+            false
+        }
+
+        fn fs_cancel(&self, op: OpId) {
+            let _ = op;
+        }
+
+        fn fs_close_handle(&self, handle: FsHandle) {
+            let _ = handle;
+        }
+    }
+
+    /// Installs the in-process host used by this module on non-wasm targets.
+    pub fn set_host(host: Arc<dyn Host>) {
+        *HOST.write().unwrap_or_else(PoisonError::into_inner) = Some(host);
+    }
+
+    /// The host that uses the operating system for everything.
+    #[derive(Debug, Default)]
+    pub struct OsHost;
+
+    impl Host for OsHost {}
 
     pub(super) static HOST: RwLock<Option<Arc<dyn Host>>> = RwLock::new(None);
 
@@ -933,14 +922,6 @@ mod native {
             );
         }
     }
-}
-
-#[cfg(not(target_family = "wasm"))]
-mod imp {
-    use std::time::Duration;
-
-    use super::{FsHandle, OpId, native::host};
-
     pub(super) fn now_ns() -> i64 {
         host().now_ns()
     }

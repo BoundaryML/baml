@@ -376,8 +376,7 @@ impl BexScheduler {
                 // The finalizer task has no boot function: between cleanups it
                 // parks on `PARK_OP_FINALIZER_NEXT`, which delivers the next
                 // cleanup function as a raw result.
-                let cleanup = unsafe { std::mem::take(&mut (*task).resume_raw) };
-                unsafe { (*task).resume_value = Value::NULL };
+                let cleanup = unsafe { (*task).resume.take_raw() };
                 if cleanup != 0 {
                     // SAFETY: `dispatch_or_park_finalizer` stored a `CleanupFn`.
                     let cleanup: bex2_abi::CleanupFn = unsafe { std::mem::transmute(cleanup) };
@@ -427,9 +426,8 @@ impl BexScheduler {
 
         // Resume: deliver the parked call's result to the top frame.
         unsafe {
-            (*wp).set_resume_value((*task).resume_value);
-            (*task).resume_value = Value::NULL;
-            (*task).resume_raw = 0;
+            let val = (*task).resume.take_value();
+            (*wp).set_resume_value(val);
         }
         loop {
             let sp = unsafe { (*task).sp };
