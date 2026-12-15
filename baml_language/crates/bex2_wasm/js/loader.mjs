@@ -40,16 +40,17 @@ function stringifyJsonWithBigInts(rawValue, key = "", seen = new Set()) {
   seen.add(value);
   try {
     if (Array.isArray(value)) {
-      const parts = new Array(value.length);
-      for (let i = 0; i < value.length; i++) {
+      const len = value.length;
+      const parts = new Array(len);
+      for (let i = 0; i < len; i++) {
         const serialized = stringifyJsonWithBigInts(value[i], String(i), seen);
         parts[i] = serialized === undefined ? "null" : serialized;
       }
       return `[${parts.join(",")}]`;
     }
     const parts = [];
-    for (const [k, v] of Object.entries(value)) {
-      const serialized = stringifyJsonWithBigInts(v, k, seen);
+    for (const k of Object.keys(value)) {
+      const serialized = stringifyJsonWithBigInts(value[k], k, seen);
       if (serialized !== undefined) {
         parts.push(`${JSON.stringify(k)}:${serialized}`);
       }

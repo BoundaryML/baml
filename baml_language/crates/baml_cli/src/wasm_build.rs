@@ -189,23 +189,29 @@ fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>
                             )
                         })?;
                     } else if fs::hard_link(&dst, &b_path).is_err() {
-                        fs::copy(&dst, &b_path).with_context(|| {
-                            format!(
-                                "failed to back up existing {} before replacing",
-                                dst.display()
-                            )
-                        })?;
+                        if let Err(e) = fs::copy(&dst, &b_path) {
+                            let _ = fs::remove_file(&b_path);
+                            return Err(e).with_context(|| {
+                                format!(
+                                    "failed to back up existing {} before replacing",
+                                    dst.display()
+                                )
+                            });
+                        }
                     }
                     #[cfg(not(unix))]
                     {
                         let _ = meta;
                         if fs::hard_link(&dst, &b_path).is_err() {
-                            fs::copy(&dst, &b_path).with_context(|| {
-                                format!(
-                                    "failed to back up existing {} before replacing",
-                                    dst.display()
-                                )
-                            })?;
+                            if let Err(e) = fs::copy(&dst, &b_path) {
+                                let _ = fs::remove_file(&b_path);
+                                return Err(e).with_context(|| {
+                                    format!(
+                                        "failed to back up existing {} before replacing",
+                                        dst.display()
+                                    )
+                                });
+                            }
                         }
                     }
                     backups_to_clean.push(b_path.clone());
@@ -228,12 +234,22 @@ fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>
     })();
 
     if let Err(err) = result {
+        let mut preserved_backups = std::collections::HashSet::new();
+        let mut failed_restores = Vec::new();
         for (dst, backup) in published.into_iter().rev() {
             match backup {
                 Some(b_path) => {
                     // Atomically replace `dst` with its backup file or symlink
                     // without exposing an ENOENT window to concurrent readers.
-                    let _ = fs::rename(&b_path, &dst);
+                    // If restore fails, retain the backup file and report it.
+                    if let Err(re) = fs::rename(&b_path, &dst) {
+                        failed_restores.push(format!(
+                            "{} (backup retained at {}): {re}",
+                            dst.display(),
+                            b_path.display()
+                        ));
+                        preserved_backups.insert(b_path);
+                    }
                 }
                 None => {
                     let _ = fs::remove_file(&dst);
@@ -241,7 +257,15 @@ fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>
             }
         }
         for b_path in backups_to_clean {
-            let _ = fs::remove_file(b_path);
+            if !preserved_backups.contains(&b_path) {
+                let _ = fs::remove_file(b_path);
+            }
+        }
+        if !failed_restores.is_empty() {
+            return Err(anyhow!(
+                "{err}; rollback failed to restore {}",
+                failed_restores.join("; ")
+            ));
         }
         return Err(err);
     }
