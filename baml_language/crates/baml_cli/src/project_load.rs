@@ -229,8 +229,9 @@ fn resolve_search_start(from: Option<&Path>) -> Result<PathBuf> {
 /// that owns the nearest `baml.toml`, else the nearest `baml_src/`.
 ///
 /// An explicit `from` is its own project when it has a `baml_src/`, or when it
-/// is in no project at all. Whether the root does have a `baml_src/` is for
-/// [`project_files`] to say.
+/// is in no project at all. One with BAML files that the project around it
+/// doesn't read is an error, so that those files are never skipped silently.
+/// Whether the root does have a `baml_src/` is for [`project_files`] to say.
 pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathBuf>> {
     let canonical = resolve_search_start(from)?;
     let Some(explicit_root) = from.map(|_| project_search_dir(&canonical)) else {
@@ -239,9 +240,22 @@ pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathB
     if project_source_root(&explicit_root).is_dir() {
         return Ok(Some(explicit_root));
     }
-    Ok(Some(
-        find_baml_project_root(&canonical).unwrap_or(explicit_root),
-    ))
+    let Some(root) = find_baml_project_root(&canonical) else {
+        return Ok(Some(explicit_root));
+    };
+    let source_root = project_source_root(&root);
+    let overlaps =
+        explicit_root.starts_with(&source_root) || source_root.starts_with(&explicit_root);
+    if source_root.is_dir() && !overlaps && !discover_baml_files(&explicit_root).is_empty() {
+        anyhow::bail!(
+            "the `.baml` files in `{0}` are not in a project: the one around it only reads `{1}/`.\n\
+             Move them there, or into `{2}/` to make `{0}` a project of its own.",
+            explicit_root.display(),
+            source_root.display(),
+            project_source_root(&explicit_root).display()
+        );
+    }
+    Ok(Some(root))
 }
 
 /// The `.baml` files of the project at `root`, which are in its `baml_src/`.
@@ -793,16 +807,15 @@ mod tests {
     }
 
     /// A folder next to `baml_src/` is in the project, so naming it loads the
-    /// project and not what is in the folder.
+    /// project. If it has BAML files, they would be skipped: that is an error.
     #[test]
-    fn an_explicit_folder_next_to_baml_src_loads_the_project() {
+    fn an_explicit_folder_next_to_baml_src_never_skips_its_files() {
         let tmp = TempDir::new().unwrap();
         let root = fs::canonicalize(tmp.path()).unwrap();
         let scratch = root.join("scratch");
         fs::create_dir(root.join("baml_src")).unwrap();
         fs::create_dir(&scratch).unwrap();
         fs::write(root.join("baml_src/main.baml"), "").unwrap();
-        fs::write(scratch.join("other.baml"), "").unwrap();
 
         for manifest in [false, true] {
             if manifest {
@@ -811,6 +824,20 @@ mod tests {
             let loaded = load_project_from(Some(&scratch)).unwrap();
             assert_eq!(loaded.root(), root);
             assert_eq!(relative_files(&loaded.files, &root), ["baml_src/main.baml"]);
+
+            fs::write(scratch.join("other.baml"), "").unwrap();
+            let expected = format!(
+                "the `.baml` files in `{0}` are not in a project: the one around it only reads \
+                 `{1}/`.\nMove them there, or into `{2}/` to make `{0}` a project of its own.",
+                scratch.display(),
+                root.join("baml_src").display(),
+                scratch.join("baml_src").display()
+            );
+            let strict = load_project_from(Some(&scratch)).unwrap_err();
+            assert_eq!(strict.to_string(), expected);
+            let lenient = load_project_or_default(Some(&scratch)).unwrap_err();
+            assert_eq!(lenient.to_string(), expected);
+            fs::remove_file(scratch.join("other.baml")).unwrap();
         }
     }
 
