@@ -540,6 +540,7 @@ rwe g0 array_join/array_join.baml::test:"join_survives_collections_inside_overri
 --- g0 bigints/bigints.baml::test:"test_bigint_pow_one_huge_exponent"
 --- g0 bigints/bigints.baml::test:"test_bigint_pow_zero_huge_exponent"
 --- g0 bigints/bigints.baml::test:"test_bigint_pow_zero_zero"
+--- g0 bigints/bigints.baml::test:"test_bigint_reassigned_literal"
 --- g0 bigints/bigints.baml::test:"test_bigint_shl_alloc_failure"
 --- g0 bigints/bigints.baml::test:"test_bigint_shl_negative_shift"
 --- g0 bigints/bigints.baml::test:"test_bigint_shr_negative_shift"

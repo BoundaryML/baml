@@ -38,7 +38,7 @@ const CONTINUE: Flow = ControlFlow::Continue(());
 /// Dense identifier for every compiled function (top-level MIR bytecode
 /// function or flattened nested lambda) in the output object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct CompiledFuncId(pub u32);
+pub struct CompiledFuncId(pub u32);
 
 impl CompiledFuncId {
     fn new(idx: usize) -> Self {
@@ -46,14 +46,14 @@ impl CompiledFuncId {
     }
 
     #[inline]
-    pub(crate) const fn as_usize(self) -> usize {
+    pub const fn as_usize(self) -> usize {
         self.0 as usize
     }
 }
 
 /// Canonical, discovery-order-independent identity of a compiled MIR function.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum CompiledFuncKey {
+pub enum CompiledFuncKey {
     /// A top-level module function in `program.funcs`.
     TopLevel(FuncId),
     /// A nested lambda inside `root` addressed by its index chain `path`.
@@ -62,7 +62,7 @@ pub(crate) enum CompiledFuncKey {
 
 impl CompiledFuncKey {
     /// The MIR function this key names.
-    pub(crate) fn resolve<'p>(&self, program: &'p LinkedMirProgram) -> &'p MirFunction {
+    pub fn resolve<'p>(&self, program: &'p LinkedMirProgram) -> &'p MirFunction {
         match self {
             Self::TopLevel(fid) => &program.func(*fid).1.body,
             Self::Lambda { root, path } => path
@@ -71,7 +71,7 @@ impl CompiledFuncKey {
         }
     }
 
-    pub(crate) fn root(&self) -> FuncId {
+    pub fn root(&self) -> FuncId {
         match self {
             Self::TopLevel(fid) | Self::Lambda { root: fid, .. } => *fid,
         }
@@ -91,7 +91,7 @@ fn top_level_id(keys: &[CompiledFuncKey], fid: FuncId) -> Option<CompiledFuncId>
 /// Inside every function body, MIR locals ALWAYS remain uniform GC-tracked
 /// `I128` `Value`s; scalar unboxing happens strictly at the call boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CallValAbi {
+pub enum CallValAbi {
     Boxed,
     Int,
     Float,
@@ -100,7 +100,7 @@ pub(crate) enum CallValAbi {
 
 impl CallValAbi {
     /// The unboxed scalar this ABI passes, if any.
-    pub(crate) const fn scalar(self) -> Option<ScalarAbi> {
+    pub const fn scalar(self) -> Option<ScalarAbi> {
         match self {
             Self::Boxed => None,
             Self::Int => Some(ScalarAbi::Int),
@@ -112,15 +112,26 @@ impl CallValAbi {
 
 /// An unboxed scalar at a call boundary: `i64`, `f64` or an `i8` bool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ScalarAbi {
+pub enum ScalarAbi {
     Int,
     Float,
     Bool,
 }
 
+impl ScalarAbi {
+    /// The runtime `Value` header tag of a boxed scalar.
+    pub const fn tag(self) -> bex2_heap_types::TruncatedTypeTag {
+        match self {
+            Self::Int => bex2_heap_types::TruncatedTypeTag::INT,
+            Self::Float => bex2_heap_types::TruncatedTypeTag::FLOAT,
+            Self::Bool => bex2_heap_types::TruncatedTypeTag::BOOL,
+        }
+    }
+}
+
 /// Resolved metadata for a single compiled function.
 #[derive(Debug, Clone)]
-pub(crate) struct CompiledFuncSpec {
+pub struct CompiledFuncSpec {
     pub id: CompiledFuncId,
     pub key: CompiledFuncKey,
     pub symbol_name: String,
@@ -136,11 +147,11 @@ pub(crate) struct CompiledFuncSpec {
 }
 
 impl CompiledFuncSpec {
-    pub(crate) fn is_closure(&self) -> bool {
+    pub fn is_closure(&self) -> bool {
         matches!(self.key, CompiledFuncKey::Lambda { .. })
     }
 
-    pub(crate) fn arity(&self) -> usize {
+    pub fn arity(&self) -> usize {
         self.param_abis.len()
     }
 
@@ -152,7 +163,7 @@ impl CompiledFuncSpec {
     /// Cranelift keeps `incoming_args_size == tail_args_size == 0`, so
     /// `return_call` never adjusts `fp` or shifts `caller_sp`, preserving the
     /// `fp + 2 * WORD_SIZE == caller_sp` GC stack-walk invariant.
-    pub(crate) fn fits_in_tail_call_regs(&self) -> bool {
+    pub fn fits_in_tail_call_regs(&self) -> bool {
         let mut int_slots = usize::from(self.is_closure()) + self.type_arity * 2;
         let mut float_slots = 0usize;
         for &abi in &self.param_abis {
@@ -166,7 +177,7 @@ impl CompiledFuncSpec {
     }
 
     /// Look up the [`MirFunctionBody`] for this spec (always `Bytecode`).
-    pub(crate) fn mir_body<'a>(&self, program: &'a LinkedMirProgram) -> &'a MirFunctionBody {
+    pub fn mir_body<'a>(&self, program: &'a LinkedMirProgram) -> &'a MirFunctionBody {
         bytecode_body(self.key.resolve(program))
     }
 }
@@ -180,7 +191,7 @@ fn bytecode_body(func: &MirFunction) -> &MirFunctionBody {
     }
 }
 
-pub(crate) fn type_param_names(func: &MirFunction) -> &[String] {
+pub fn type_param_names(func: &MirFunction) -> &[String] {
     func.signature
         .as_ref()
         .map_or(&[][..], |s| s.type_param_names.as_slice())
@@ -188,7 +199,7 @@ pub(crate) fn type_param_names(func: &MirFunction) -> &[String] {
 
 /// A runtime hook a class or enum provides, in symbol declaration order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HookKind {
+pub enum HookKind {
     FromJson,
     ToJson,
     Eq,
@@ -198,7 +209,7 @@ pub(crate) enum HookKind {
 }
 
 impl HookKind {
-    pub(crate) const ALL: [Self; 6] = [
+    pub const ALL: [Self; 6] = [
         Self::FromJson,
         Self::ToJson,
         Self::Eq,
@@ -208,7 +219,7 @@ impl HookKind {
     ];
 
     /// The hook's entry in its class's static method table.
-    pub(crate) const fn method(self) -> &'static str {
+    pub const fn method(self) -> &'static str {
         match self {
             Self::FromJson => bex2_abi::CLASS_HOOK_FROM_JSON,
             Self::ToJson => bex2_abi::CLASS_HOOK_TO_JSON,
@@ -220,17 +231,17 @@ impl HookKind {
     }
 
     /// The hook's name in its adapter symbol.
-    pub(crate) fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         &self.method()["$hook.".len()..]
     }
 }
 
 /// The hooks of one class or enum, indexed by [`HookKind`].
-pub(crate) type Hooks<T> = [Option<T>; HookKind::ALL.len()];
+pub type Hooks<T> = [Option<T>; HookKind::ALL.len()];
 
 /// Canonical deduplicated key for a static [`bex2_heap_types::TypeObject`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum TypeKey {
+pub enum TypeKey {
     Null,
     Bool,
     Int,
@@ -278,7 +289,7 @@ macro_rules! named_types {
     ($($variant:ident = [$($ns:literal),*] $name:literal,)*) => {
         /// A `baml.*` declaration reach and lowering find by namespace and name.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub(crate) enum NamedType { $($variant),* }
+        pub enum NamedType { $($variant),* }
 
         impl NamedType {
             const ALL: &[(Self, &[&str], &str)] = &[$((Self::$variant, &[$($ns),*], $name)),*];
@@ -314,7 +325,7 @@ named_types! {
 
 /// The `baml.ops` interfaces `DispatchBinaryOp` dispatches through, indexed by
 /// `op_tag`, with the method each one calls.
-pub(crate) const BINARY_OPS: [(NamedType, &str); 10] = [
+pub const BINARY_OPS: [(NamedType, &str); 10] = [
     (NamedType::Add, "add"),
     (NamedType::Subtract, "sub"),
     (NamedType::Multiply, "mul"),
@@ -328,7 +339,7 @@ pub(crate) const BINARY_OPS: [(NamedType, &str); 10] = [
 ];
 
 /// `baml.hash.DefaultHasher` methods the structural hash helpers call.
-pub(crate) const HASHER_FNS: [&str; 3] = ["new", "_write", "_finish"];
+pub const HASHER_FNS: [&str; 3] = ["new", "_write", "_finish"];
 const HASHER_NEW: usize = 0;
 const HASHER_FINISH: usize = 2;
 
@@ -348,14 +359,14 @@ const _: () = assert!(
 
 /// Marks [`LangDecls`] as everything the linked program declares.
 #[derive(Debug)]
-pub(crate) enum Declared {}
+pub enum Declared {}
 /// Marks [`LangDecls`] as the declarations the reachable program uses.
 #[derive(Debug)]
-pub(crate) enum Reachable {}
+pub enum Reachable {}
 
 /// The `baml.*` declarations reach seeds and lowering refers to by identity.
 #[derive(Debug)]
-pub(crate) struct LangDecls<S> {
+pub struct LangDecls<S> {
     well_known: [Option<TypeDefId>; WELL_KNOWN_COUNT],
     named: [Option<TypeDefId>; NamedType::ALL.len()],
     hasher_fns: [Option<FuncId>; HASHER_FNS.len()],
@@ -363,20 +374,20 @@ pub(crate) struct LangDecls<S> {
 }
 
 impl<S> LangDecls<S> {
-    pub(crate) fn well_known(&self, wk: WellKnownType) -> Option<TypeDefId> {
+    pub fn well_known(&self, wk: WellKnownType) -> Option<TypeDefId> {
         self.well_known[wk as usize]
     }
 
-    pub(crate) fn class(&self, wk: WellKnownClass) -> Option<TypeDefId> {
+    pub fn class(&self, wk: WellKnownClass) -> Option<TypeDefId> {
         self.well_known[wk.index()]
     }
 
-    pub(crate) fn named(&self, ty: NamedType) -> Option<TypeDefId> {
+    pub fn named(&self, ty: NamedType) -> Option<TypeDefId> {
         self.named[ty as usize]
     }
 
     /// The `DefaultHasher` methods, in [`HASHER_FNS`] order.
-    pub(crate) fn hasher_fns(&self) -> [Option<FuncId>; HASHER_FNS.len()] {
+    pub fn hasher_fns(&self) -> [Option<FuncId>; HASHER_FNS.len()] {
         self.hasher_fns
     }
 }
@@ -552,7 +563,11 @@ enum Bep092Dispatch<'a> {
     ExternalCrate(&'a str),
 }
 
-fn classify_builtin(program: &LinkedMirProgram, fid: FuncId) -> Bep092Dispatch<'_> {
+fn classify_builtin(
+    program: &LinkedMirProgram,
+    fid: FuncId,
+    options: ReachOptions,
+) -> Bep092Dispatch<'_> {
     let (pkg_idx, lf) = program.func(fid);
     let kind = program.package(*pkg_idx).kind;
     let is_reflect = kind == PackageKind::Language(LangPackage::Reflect);
@@ -588,7 +603,8 @@ fn classify_builtin(program: &LinkedMirProgram, fid: FuncId) -> Bep092Dispatch<'
                 td.namespace.is_empty()
                     && (REFLECT_NATIVE_CLASSES.contains(&td.name.as_str())
                         || (td.name.as_str() == "Package"
-                            && !matches!(name.as_str(), "_compile" | "_finish")))
+                            && (options.runtime_compile_natives
+                                || !matches!(name.as_str(), "_compile" | "_finish"))))
             }) =>
         {
             Bep092Dispatch::RuntimeBuiltin
@@ -599,7 +615,7 @@ fn classify_builtin(program: &LinkedMirProgram, fid: FuncId) -> Bep092Dispatch<'
 
 /// Resolved BEP-092 C-ABI calling convention for a reachable `rust function`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Bep092CallAbi {
+pub enum Bep092CallAbi {
     /// Direct unboxed C call (`extern "C" fn(arg_0: i64/f64/bool, ...) -> i64/f64/bool/()`)
     /// with no `argv`/`out`. A `null` return is `ret: None`.
     /// - `catch_unwind == false` (stdlib): no `BamlCtx`, no anchor stub, and no exception check.
@@ -622,7 +638,7 @@ pub(crate) enum Bep092CallAbi {
 
 /// Resolved metadata for a reachable BEP-092 `rust function`.
 #[derive(Debug, Clone)]
-pub(crate) struct Bep092RustFnSpec {
+pub struct Bep092RustFnSpec {
     pub fid: FuncId,
     pub symbol_name: String,
     pub abi: Bep092CallAbi,
@@ -630,7 +646,7 @@ pub(crate) struct Bep092RustFnSpec {
 
 /// How a call to a reachable builtin function lowers.
 #[derive(Debug)]
-pub(crate) enum BuiltinCallee {
+pub enum BuiltinCallee {
     /// `reflect.call_any`, lowered natively by `lower_reflect_call_any`.
     NativeIntrinsic,
     /// `reflect._render_cause`, lowered natively to resumable `baml_rt_value_to_string_start`.
@@ -647,7 +663,7 @@ pub(crate) enum BuiltinCallee {
 
 /// A sorted, deduplicated table with a position lookup.
 #[derive(Debug)]
-pub(crate) struct Interned<T> {
+pub struct Interned<T> {
     items: Vec<T>,
     positions: FxHashMap<T, usize>,
 }
@@ -660,14 +676,14 @@ impl<T: Clone + Eq + Hash> Interned<T> {
     }
 
     /// The position of `key`, which reach registered for whatever asks for it.
-    pub(crate) fn index<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> usize
+    pub fn index<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> usize
     where
         T: Borrow<Q>,
     {
         self.positions[key]
     }
 
-    pub(crate) fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<usize>
+    pub fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<usize>
     where
         T: Borrow<Q>,
     {
@@ -686,7 +702,7 @@ impl<T> Deref for Interned<T> {
 /// Complete deterministic reachability result consumed by `.rodata` emission,
 /// trampoline generation, and parallel Cranelift codegen.
 #[derive(Debug)]
-pub(crate) struct ReachableSet {
+pub struct ReachableSet {
     /// All reachable bytecode functions (top-level + flattened lambdas), sorted
     /// deterministically by [`CompiledFuncKey`].
     pub funcs: Vec<CompiledFuncSpec>,
@@ -725,7 +741,7 @@ pub(crate) struct ReachableSet {
     /// Raw byte blobs in `.rodata` (runtime panic messages and
     /// `Rvalue::Uint8Array` literals).
     pub raw_bytes: Interned<Vec<u8>>,
-    /// Static [`TypeObject`] keys.
+    /// Static [`bex2_heap_types::TypeObject`] keys.
     pub static_types: Interned<TypeKey>,
 }
 
@@ -737,11 +753,11 @@ impl ReachableSet {
             .map(CompiledFuncId::new)
     }
 
-    pub(crate) fn compiled_func_id(&self, fid: FuncId) -> Option<CompiledFuncId> {
+    pub fn compiled_func_id(&self, fid: FuncId) -> Option<CompiledFuncId> {
         self.func_id(&CompiledFuncKey::TopLevel(fid))
     }
 
-    pub(crate) fn lambda_func_id(&self, root: FuncId, path: &[usize]) -> Option<CompiledFuncId> {
+    pub fn lambda_func_id(&self, root: FuncId, path: &[usize]) -> Option<CompiledFuncId> {
         self.func_id(&CompiledFuncKey::Lambda {
             root,
             path: path.to_vec(),
@@ -749,7 +765,7 @@ impl ReachableSet {
     }
 
     /// Reachable BEP-092 `rust function`s with a C symbol, by `FuncId`.
-    pub(crate) fn rust_fns(&self) -> impl Iterator<Item = &Bep092RustFnSpec> {
+    pub fn rust_fns(&self) -> impl Iterator<Item = &Bep092RustFnSpec> {
         self.builtins.values().filter_map(|b| match b {
             BuiltinCallee::Rust(spec) => Some(spec),
             _ => None,
@@ -757,16 +773,38 @@ impl ReachableSet {
     }
 
     /// `true` iff any reachable stdlib `rust "<crate>"` function requires an async I/O stdlib crate.
-    pub(crate) fn needs_io_runtime(&self) -> bool {
+    pub fn needs_io_runtime(&self) -> bool {
         self.needed_rust_crates
             .iter()
             .any(|c| ASYNC_IO_STD_CRATES.contains(&c.as_str()))
     }
 }
 
+/// Options controlling [`analyze_with`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReachOptions {
+    /// Keep every impl rule declared by packages in `program.init_order`,
+    /// regardless of whether the target type or interface was referenced inside
+    /// the new package (required for dynamically loaded packages).
+    pub open_world: bool,
+    /// Resolve `reflect.Package._compile` and `reflect.Package._finish` to
+    /// runtime builtins instead of unimplemented stubs.
+    pub runtime_compile_natives: bool,
+}
+
 /// Computes the deterministic reachable closure of `program` from `roots`.
-pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
-    let mut state = ReachState::new(program);
+pub fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> ReachableSet {
+    analyze_with(program, roots, ReachOptions::default())
+}
+
+/// Computes the deterministic reachable closure of `program` from `roots`
+/// using explicit [`ReachOptions`].
+pub fn analyze_with(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    options: ReachOptions,
+) -> ReachableSet {
+    let mut state = ReachState::new(program, options);
 
     // Always include `Unknown` so structural fallback rules and untyped containers have a descriptor.
     state.register_type_key(&TypeKey::Unknown);
@@ -795,6 +833,47 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
         }
     }
 
+    // 2b. In open-world mode (dynamically loaded packages), seed every impl
+    //     rule owned by packages in `program.init_order` so rules targeting
+    //     host classes, local interfaces, or primitive/blanket types are always
+    //     materialized and attached to their target interfaces, and seed
+    //     default methods of local interfaces so virtual dispatch through an
+    //     inherited default method never encounters a missing slot.
+    if options.open_world {
+        let init_pkgs: FxHashSet<PackageIdx> = program.init_order.iter().copied().collect();
+        for (rule_idx, (owner, rule)) in program.impl_rules.iter().enumerate() {
+            if init_pkgs.contains(owner) {
+                state.types.push(rule.interface);
+                state.visit_impl_rule(rule.interface, rule_idx);
+                let (iface_pkg, td) = program.type_def(rule.interface);
+                if init_pkgs.contains(iface_pkg)
+                    && let LocalTypeDecl::Interface(iface) = &td.decl
+                {
+                    for m in &iface.methods {
+                        if let Some(fid) = iface.method_default(m) {
+                            state.enqueue_func(fid);
+                            state.mark_needs_trampoline_top(fid);
+                        }
+                    }
+                }
+            }
+        }
+        for &pkg_idx in &program.init_order {
+            let pkg = program.package(pkg_idx);
+            for raw_tid in pkg.type_def_range.clone() {
+                let tid = TypeDefId::new(raw_tid);
+                if let LocalTypeDecl::Interface(iface) = &program.type_def(tid).1.decl {
+                    for m in &iface.methods {
+                        if let Some(fid) = iface.method_default(m) {
+                            state.enqueue_func(fid);
+                            state.mark_needs_trampoline_top(fid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 3. Fixed-point reachability traversal.
     state.run_worklist();
 
@@ -819,7 +898,7 @@ pub(crate) fn analyze(program: &LinkedMirProgram, roots: &CompileRoots) -> Reach
 /// Compact binary encoding of a [`baml_type::CallLayout`] stored in `.rodata`
 /// for runtime `baml_rt_call_value_prepare` argument remapping:
 /// `[u32 count LE][for each slot: 0u8 (None) | 1u8 + u32 len LE + UTF-8 bytes]`.
-pub(crate) fn encode_call_layout(layout: &baml_type::CallLayout) -> Vec<u8> {
+pub fn encode_call_layout(layout: &baml_type::CallLayout) -> Vec<u8> {
     let mut out = Vec::new();
     let count = u32::try_from(layout.0.len()).expect("CallLayout slot count fits u32");
     out.extend_from_slice(&count.to_le_bytes());
@@ -839,7 +918,7 @@ pub(crate) fn encode_call_layout(layout: &baml_type::CallLayout) -> Vec<u8> {
 }
 
 /// Converts a [`TyTemplate`] into its canonical [`TypeKey`].
-pub(crate) fn template_to_type_key(ty: &TyTemplate) -> TypeKey {
+pub fn template_to_type_key(ty: &TyTemplate) -> TypeKey {
     let rec = template_to_type_key;
     let entries = |entries: &[(baml_base::Name, TyTemplate)]| {
         entries
@@ -915,14 +994,14 @@ pub(crate) fn template_to_type_key(ty: &TyTemplate) -> TypeKey {
 
 /// Converts a [`RuntimeTy`] into its canonical [`TypeKey`]; type variables
 /// become `Unknown`.
-pub(crate) fn runtime_ty_to_type_key(ty: &RuntimeTy) -> TypeKey {
+pub fn runtime_ty_to_type_key(ty: &RuntimeTy) -> TypeKey {
     template_to_type_key(&runtime_to_template(ty, &|_| None))
 }
 
 /// Converts a type in an interface declaration into its canonical
 /// [`TypeKey`], with the interface's slots as type-argument references:
 /// its type arguments, then its associated types, then `Self`.
-pub(crate) fn interface_req_ty_to_type_key(
+pub fn interface_req_ty_to_type_key(
     iface_id: TypeDefId,
     iface: &LocalInterfaceDecl,
     ty: &RuntimeTy,
@@ -1039,7 +1118,7 @@ fn runtime_to_template(
 /// unsubstituted class `TypeVar`s that do not live in the enclosing function's
 /// `type_param_names`. Shared by reachability and lowering
 /// (`eval_dest_list_elem_type_val`) so both always agree.
-pub(crate) fn dest_list_elem_template(
+pub fn dest_list_elem_template(
     body: &MirFunctionBody,
     destination: &Place,
     type_param_names: &[String],
@@ -1178,6 +1257,7 @@ impl<T: Ord + Clone> Worklist<T> {
 
 struct ReachState<'a> {
     program: &'a LinkedMirProgram,
+    options: ReachOptions,
     lang: LangDecls<Declared>,
     funcs: Worklist<CompiledFuncKey>,
     types: Worklist<TypeDefId>,
@@ -1201,9 +1281,10 @@ struct ReachState<'a> {
 }
 
 impl<'a> ReachState<'a> {
-    fn new(program: &'a LinkedMirProgram) -> Self {
+    fn new(program: &'a LinkedMirProgram, options: ReachOptions) -> Self {
         Self {
             program,
+            options,
             lang: LangDecls::discover(program),
             funcs: Worklist::default(),
             types: Worklist::default(),
@@ -1237,7 +1318,7 @@ impl<'a> ReachState<'a> {
         if self.builtins.contains_key(&fid) {
             return;
         }
-        let dispatch = classify_builtin(program, fid);
+        let dispatch = classify_builtin(program, fid, self.options);
         let callee = match dispatch {
             Bep092Dispatch::NotBep092 => {
                 BuiltinCallee::Unimplemented(unimplemented_symbol(lf).to_owned())
@@ -2390,7 +2471,7 @@ fn compute_can_throw(
         .iter()
         .zip(&mut edges)
         .map(|(&(_, body), callees)| {
-            crate::lower::analyze_safepoint_points(body).needs_prologue_check || {
+            crate::safepoint::analyze_safepoint_points(body).needs_prologue_check || {
                 let mut local = LocalThrows {
                     keys,
                     builtins,
@@ -2416,7 +2497,7 @@ fn compute_can_throw(
     }
 }
 /// Renders a human-readable display name for a [`FuncKey`] inside `program`.
-pub(crate) fn format_func_display_name(
+pub fn format_func_display_name(
     program: &LinkedMirProgram,
     pkg_idx: baml_mir_linker::PackageIdx,
     key: &FuncKey,
@@ -2491,7 +2572,7 @@ fn resolve_bep092_rust_fn_spec(
     else {
         unreachable!("only `rust function`s have a C symbol")
     };
-    let pkg_sym_id = crate::rodata::package_symbol_id(program.package(*pkg_idx));
+    let pkg_sym_id = crate::static_meta::package_symbol_id(program.package(*pkg_idx));
     let (symbol_name, is_rust_class_method) = match &lf.key {
         FuncKey::Free(wire) => (
             mangle_rust_free_fn(&pkg_sym_id, wire.namespace(), wire.name().as_str()),
@@ -2875,7 +2956,7 @@ mod tests {
             let is_rust_fn = rust_meta.is_some();
             let program = make_program(rust_meta);
             assert_eq!(
-                classify_builtin(&program, call_any),
+                classify_builtin(&program, call_any, ReachOptions::default()),
                 Bep092Dispatch::NativeIntrinsic
             );
             let reach = analyze(&program, &CompileRoots::root_package(&program));
@@ -3042,24 +3123,6 @@ mod tests {
                 catch_unwind: true,
             },
             "user sync scalar rust fn must use unwind-safe BareScalar"
-        );
-
-        let obj = crate::compile(
-            &program,
-            &roots,
-            None,
-            &crate::TargetTriple::host(),
-            &crate::CompileOptions::default(),
-        )
-        .expect("compile user rust program");
-        assert_eq!(obj.needed_user_rust_crates().len(), 1);
-        assert_eq!(obj.needed_user_rust_crates()[0].crate_name, "std_fs");
-        assert!(!obj.needs_io_runtime);
-        assert!(
-            obj.object
-                .windows(b"baml_abi_v6_4a2e8c1b".len())
-                .any(|w| w == b"baml_abi_v6_4a2e8c1b"),
-            "compiled object must reference link-time ABI guard symbol baml_abi_v6_4a2e8c1b"
         );
     }
 }

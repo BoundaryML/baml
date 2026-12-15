@@ -12,18 +12,20 @@
 //! `declare_var_needs_stack_map` `I64` variable so Cheney GC relocates the
 //! `ClosureObject*` via `forward_word` (`STACK_MAP_VALUE == 0`) across calls.
 
-use std::{convert::Infallible, ops::ControlFlow};
-
 use baml_bcu::{
     FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
         AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, IndexKind, IntrinsicOp,
-        Landing, Local, LocalUse, MirFunctionBody, MirFunctionKind, MirVisitor, Operand,
-        OperandKind, Place, PlaceUse, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator,
-        TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
+        Landing, Local, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RuntimeTy,
+        Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        UnaryOp,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
+use baml_native_plan::{
+    patterns::{self, PlainSpawnMatch, TailCallFrame},
+    safepoint::{SafepointPlan, analyze_safepoint_points},
+};
 use baml_type::{Literal, typetag};
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
@@ -58,7 +60,7 @@ use cranelift_codegen::{
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId as CraneliftFuncId};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::{
     RuntimeProfile, UnsupportedMir,
@@ -69,8 +71,8 @@ use crate::{
     },
     rodata::{RuntimeTable, instance_value_header, nominal_type_tag},
     symbols::{
-        CompiledSymbols, Rt, RtRet, RuntimeCallSpec, RuntimeFuncs, internal_baml_sig, ret,
-        trampoline_sig,
+        CallValAbiClifExt, CompiledSymbols, Rt, RtRet, RuntimeCallSpec, RuntimeFuncs,
+        ScalarAbiClifExt, internal_baml_sig, ret, trampoline_sig,
     },
 };
 
@@ -269,98 +271,6 @@ fn resolve_and_register_stack_map_values(builder: &mut FunctionBuilder<'_>) {
     }
     for val in to_mark {
         builder.declare_value_needs_stack_map(val);
-    }
-}
-
-/// Computed safepoint instrumentation plan for a single MIR function.
-pub(crate) struct SafepointPlan {
-    /// Emit `fp < worker.stack_limit` prologue check (skipped only for tiny pure
-    /// leaf functions that contain no calls and no loops).
-    pub(crate) needs_prologue_check: bool,
-    /// All loop backedges `(src_bb, target_bb)` requiring an unconditional
-    /// 2-instruction `worker.stack_limit < 0` safepoint poll.
-    pub(crate) backedge_poll_edges: FxHashSet<(usize, usize)>,
-}
-
-/// Returns `true` if a MIR terminator performs a function/async call.
-fn terminator_is_call(term: &Terminator) -> bool {
-    matches!(
-        term,
-        Terminator::Call { .. }
-            | Terminator::CallValue { .. }
-            | Terminator::VirtualCall { .. }
-            | Terminator::Spawn { .. }
-            | Terminator::Await { .. }
-            | Terminator::HeapCall { .. }
-    )
-}
-
-/// Analyzes `body` to decide whether a function-prologue stack-limit/safepoint
-/// check is needed and collects every loop backedge for an unconditional
-/// 2-instruction `worker.stack_limit < 0` safepoint poll.
-pub(crate) fn analyze_safepoint_points(body: &MirFunctionBody) -> SafepointPlan {
-    let n = body.blocks.len();
-    if n == 0 {
-        return SafepointPlan {
-            needs_prologue_check: false,
-            backedge_poll_edges: FxHashSet::default(),
-        };
-    }
-
-    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut any_call = false;
-
-    for (idx, bb) in body.blocks.iter().enumerate() {
-        if let Some(term) = &bb.terminator {
-            succs[idx].extend(term.successors().into_iter().map(|b| b.0));
-            if terminator_is_call(term) {
-                any_call = true;
-            }
-        }
-        if let Some(u) = bb.unwind
-            && !succs[idx].contains(&u.0)
-        {
-            succs[idx].push(u.0);
-        }
-    }
-
-    // DFS from entry to detect all cycle-closing backedges `(src, target)`.
-    let mut color = vec![0u8; n]; // 0 = unvisited, 1 = active on stack, 2 = finished
-    let mut backedge_poll_edges = FxHashSet::default();
-    let mut stack: Vec<(usize, usize)> = Vec::new();
-    let entry = body.entry.0;
-    if entry < n {
-        color[entry] = 1;
-        stack.push((entry, 0));
-        while let Some((u, next_i)) = stack.pop() {
-            if next_i < succs[u].len() {
-                stack.push((u, next_i + 1));
-                let v = succs[u][next_i];
-                if v < n {
-                    match color[v] {
-                        0 => {
-                            color[v] = 1;
-                            stack.push((v, 0));
-                        }
-                        1 => {
-                            // Unconditionally poll on EVERY loop backedge (even when the
-                            // loop contains calls, which may be pure leaf functions or
-                            // non-allocating runtime helpers with no safepoint checks).
-                            backedge_poll_edges.insert((u, v));
-                        }
-                        _ => {}
-                    }
-                }
-            } else {
-                color[u] = 2;
-            }
-        }
-    }
-
-    let has_loop = !backedge_poll_edges.is_empty();
-    SafepointPlan {
-        needs_prologue_check: any_call || has_loop,
-        backedge_poll_edges,
     }
 }
 
@@ -1756,6 +1666,7 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().jump(entry_bb, &[]);
 
         // 4. Lower every MIR basic block.
+        let mut local_mention_counts: Option<Vec<usize>> = None;
         for bb_idx in 0..self.body.blocks.len() {
             let mir_bb = &self.body.blocks[bb_idx];
             self.builder.switch_to_block(self.blocks[bb_idx]);
@@ -1768,7 +1679,19 @@ impl<'a> FuncLowerer<'a, '_> {
             // inlined into `Aggregate::Class(Plan, [body, _, [], [], false])`:
             // skip the dead Plan & empty-array allocations and emit direct C-ABI
             // `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)`.
-            let plain_spawn = self.try_match_plain_spawn_in_block(bb_idx);
+            let plain_spawn = if matches!(mir_bb.terminator, Some(Terminator::Spawn { .. })) {
+                let counts = local_mention_counts
+                    .get_or_insert_with(|| patterns::count_all_local_non_drop_mentions(self.body));
+                patterns::match_plain_spawn_with_counts(
+                    self.program,
+                    self.reach,
+                    self.body,
+                    bb_idx,
+                    counts,
+                )
+            } else {
+                None
+            };
 
             for (stmt_idx, stmt) in mir_bb.statements.iter().enumerate() {
                 if let Some(ps) = &plain_spawn
@@ -4544,182 +4467,12 @@ impl<'a> FuncLowerer<'a, '_> {
     /// Resolves `baml.spawn.Plan`'s class and generic parameter count and the
     /// field indices of `[body, semaphores, cancel_tokens, root]`.
     fn plan_layout(&self) -> Result<(TypeDefId, usize, [usize; 4]), UnsupportedMir> {
-        let Some(plan_tid) = self.reach.lang.named(NamedType::Plan) else {
-            return Err(self.unsupported(
+        patterns::plan_layout(self.program, self.reach).ok_or_else(|| {
+            self.unsupported(
                 "Terminator::Spawn",
-                "`baml.spawn.Plan` class definition not found in linked program",
-            ));
-        };
-        let (_, td) = self.program.type_def(plan_tid);
-        let LocalTypeDecl::Class(cls) = &td.decl else {
-            return Err(self.unsupported(
-                "Terminator::Spawn",
-                "`baml.spawn.Plan` is not a class declaration",
-            ));
-        };
-        let mut fields = [0; 4];
-        for (slot, name) in fields
-            .iter_mut()
-            .zip(["body", "semaphores", "cancel_tokens", "root"])
-        {
-            *slot = cls
-                .fields
-                .iter()
-                .position(|f| f.name.as_str() == name)
-                .ok_or_else(|| {
-                    self.unsupported(
-                        "Terminator::Spawn",
-                        format!("field `{name}` missing on `baml.spawn.Plan`"),
-                    )
-                })?;
-        }
-        Ok((plan_tid, cls.generic_param_count as usize, fields))
-    }
-
-    /// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
-    /// `bb_idx` as `AggregateKind::Class(Plan, [body, _, [], [], false])` and
-    /// immediately consumed by `Terminator::Spawn { plan, .. }` with no other
-    /// references to the `Plan` local (or its empty `[]` array locals) in the function.
-    fn try_match_plain_spawn_in_block(&self, bb_idx: usize) -> Option<PlainSpawnMatch> {
-        let mir_bb = &self.body.blocks[bb_idx];
-        let Some(Terminator::Spawn { plan, .. }) = &mir_bb.terminator else {
-            return None;
-        };
-        let plan_local = match plan {
-            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => *l,
-            _ => return None,
-        };
-
-        let (plan_tid, _, [body_idx, sem_idx, tok_idx, root_idx]) = self.plan_layout().ok()?;
-
-        // Find the `Plan` construction statement in `bb_idx`, ensuring only `Nop`/`Drop`
-        // statements follow it so evaluating `body_operand` at terminator time is exact.
-        let mut plan_stmt_idx = None;
-        for (i, stmt) in mir_bb.statements.iter().enumerate().rev() {
-            match &stmt.kind {
-                StatementKind::Nop | StatementKind::Drop(_) => {}
-                StatementKind::Assign {
-                    destination: Place::Local(l),
-                    value:
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Class { class, .. },
-                            fields,
-                        },
-                } if *l == plan_local
-                    && *class == plan_tid
-                    && fields.len() > body_idx.max(sem_idx).max(tok_idx).max(root_idx) =>
-                {
-                    plan_stmt_idx = Some(i);
-                    break;
-                }
-                _ => return None,
-            }
-        }
-        let plan_stmt_idx = plan_stmt_idx?;
-        let StatementKind::Assign {
-            value:
-                Rvalue::Aggregate {
-                    kind:
-                        AggregateKind::Class {
-                            type_arg_templates, ..
-                        },
-                    fields,
-                },
-            ..
-        } = &mir_bb.statements[plan_stmt_idx].kind
-        else {
-            return None;
-        };
-        let future_ty_template = (type_arg_templates.len() >= 2).then(|| {
-            TyTemplate::Future(
-                Box::new(type_arg_templates[0].clone()),
-                Box::new(type_arg_templates[1].clone()),
+                "`baml.spawn.Plan` class definition or required fields not found in linked program",
             )
-        });
-
-        // `plan_local` must be mentioned ONLY by its definition (`plan_stmt_idx`) and
-        // by `bb_idx`'s `Terminator::Spawn` (and optionally `Drop(plan_local)`).
-        if self.count_local_non_drop_mentions(plan_local) != 2 {
-            return None;
-        }
-        let single_use_def = |op: &Operand, pred: fn(&Rvalue) -> bool| {
-            let (Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l))) = op else {
-                return None;
-            };
-            self.find_single_use_def(bb_idx, plan_stmt_idx, *l, pred)
-        };
-
-        // Verify `root == false`.
-        let mut skip_stmts = vec![plan_stmt_idx];
-        match &fields[root_idx] {
-            Operand::Constant(Constant::Bool(false)) => {}
-            op => skip_stmts.push(single_use_def(op, |v| {
-                matches!(v, Rvalue::Use(Operand::Constant(Constant::Bool(false))))
-            })?),
-        }
-
-        // Verify `semaphores == []` and `cancel_tokens == []`.
-        for arr_op in [&fields[sem_idx], &fields[tok_idx]] {
-            skip_stmts.push(single_use_def(arr_op, |v| match v {
-                Rvalue::Aggregate {
-                    kind: AggregateKind::Array,
-                    fields,
-                } => fields.is_empty(),
-                Rvalue::Array(_, elems) => elems.is_empty(),
-                _ => false,
-            })?);
-        }
-
-        Some(PlainSpawnMatch {
-            body_operand: fields[body_idx].clone(),
-            future_ty_template,
-            skip_stmts,
         })
-    }
-
-    /// Finds the last assignment to `target` before `before_stmt` in `bb_idx`
-    /// whose value satisfies `pred`, when `target` has exactly two mentions.
-    fn find_single_use_def(
-        &self,
-        bb_idx: usize,
-        before_stmt: usize,
-        target: Local,
-        pred: fn(&Rvalue) -> bool,
-    ) -> Option<usize> {
-        if self.count_local_non_drop_mentions(target) != 2 {
-            return None;
-        }
-        self.body.blocks[bb_idx].statements[..before_stmt]
-            .iter()
-            .rposition(|st| {
-                matches!(&st.kind, StatementKind::Assign { destination: Place::Local(l), value }
-                    if *l == target && pred(value))
-            })
-    }
-
-    fn count_local_non_drop_mentions(&self, target: Local) -> usize {
-        struct Mentions {
-            target: Local,
-            count: usize,
-        }
-        impl MirVisitor<'_> for Mentions {
-            fn visit_place(&mut self, place: &Place, use_: PlaceUse) -> ControlFlow<Infallible> {
-                if use_ == PlaceUse::Drop {
-                    return ControlFlow::Continue(());
-                }
-                self.super_place(place, use_)
-            }
-
-            fn visit_local(&mut self, local: &Local, use_: LocalUse) -> ControlFlow<Infallible> {
-                self.count += usize::from(*local == self.target && use_ != LocalUse::Landing);
-                ControlFlow::Continue(())
-            }
-        }
-        let mut v = Mentions { target, count: 0 };
-        for bb in &self.body.blocks {
-            let ControlFlow::Continue(()) = v.visit_block(bb);
-        }
-        v.count
     }
 
     /// Lowers a `spawn`: a [`SpawnSource::Plan`] via `baml_rt_spawn_plan_direct`,
@@ -4774,72 +4527,17 @@ impl<'a> FuncLowerer<'a, '_> {
         iface_id: TypeDefId,
         method: &str,
     ) -> Result<u32, UnsupportedMir> {
-        let (_, td) = self.program.type_def(iface_id);
-        let LocalTypeDecl::Interface(decl) = &td.decl else {
-            return Err(self.unsupported(
+        patterns::resolve_interface_method_index(self.program, iface_id, method).ok_or_else(|| {
+            let (_, td) = self.program.type_def(iface_id);
+            self.unsupported(
                 "Terminator::VirtualCall",
-                format!("TypeDefId({}) is not an interface", iface_id.raw()),
-            ));
-        };
-        decl.methods
-            .iter()
-            .position(|m| m.name.as_str() == method)
-            .map(|idx| u32::try_from(idx).expect("method index fits u32"))
-            .ok_or_else(|| {
-                self.unsupported(
-                    "Terminator::VirtualCall",
-                    format!("method `{method}` not found on interface `{}`", td.name),
-                )
-            })
-    }
-
-    fn block_trivially_returns(&self, mut bb_id: BlockId) -> bool {
-        for _ in 0..8 {
-            let bb = &self.body.blocks[bb_id.0];
-            if bb.unwind.is_some()
-                || !bb
-                    .statements
-                    .iter()
-                    .all(|s| matches!(s.kind, StatementKind::Nop | StatementKind::Drop(_)))
-            {
-                return false;
-            }
-            match bb.terminator {
-                Some(Terminator::Return) => return true,
-                Some(Terminator::Goto { target }) => bb_id = target,
-                _ => return false,
-            }
-        }
-        false
-    }
-
-    fn block_copies_to_ret_and_returns(&self, bb_id: BlockId, src: Local) -> bool {
-        let bb = &self.body.blocks[bb_id.0];
-        if bb.unwind.is_some() {
-            return false;
-        }
-        let mut copied = false;
-        for stmt in &bb.statements {
-            match &stmt.kind {
-                StatementKind::Nop | StatementKind::Drop(_) => {}
-                StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value:
-                        Rvalue::Use(Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l))),
-                } if !copied && *l == src => {
-                    copied = true;
-                }
-                _ => return false,
-            }
-        }
-        if !copied {
-            return false;
-        }
-        match bb.terminator {
-            Some(Terminator::Return) => true,
-            Some(Terminator::Goto { target }) => self.block_trivially_returns(target),
-            _ => false,
-        }
+                format!(
+                    "method `{method}` not found on interface `{}` (TypeDefId({}))",
+                    td.name,
+                    iface_id.raw()
+                ),
+            )
+        })
     }
 
     /// Returns `true` when a direct bytecode call in `Terminator::Call` can be
@@ -4853,27 +4551,23 @@ impl<'a> FuncLowerer<'a, '_> {
         target: BlockId,
         eff_unwind: Option<ValidUnwindTarget>,
     ) -> bool {
-        if eff_unwind.is_some()
-            || self.shielded_var.is_some()
-            || self.saved_handling_ctx_var.is_some()
-            || callee_spec.ret_abi != self.spec.ret_abi
-            || self.body.locals.is_empty()
-            || self.body.locals[0].is_captured
-        {
-            return false;
-        }
         if self.spec.id != callee_spec.id
             && !(self.spec.fits_in_tail_call_regs() && callee_spec.fits_in_tail_call_regs())
         {
             return false;
         }
-        match destination {
-            Place::Local(Local(0)) => self.block_trivially_returns(target),
-            Place::Local(tmp) if !self.body.locals[tmp.0].is_captured => {
-                self.block_copies_to_ret_and_returns(target, *tmp)
-            }
-            _ => false,
-        }
+        patterns::is_tail_position_call(
+            self.body,
+            self.spec,
+            callee_spec,
+            destination,
+            target,
+            TailCallFrame {
+                has_unwind_handler: eff_unwind.is_some(),
+                tracks_shield_state: self.shielded_var.is_some(),
+                saves_handling_context: self.saved_handling_ctx_var.is_some(),
+            },
+        )
     }
 
     fn unknown_type_val(&mut self) -> GcVal {
@@ -5602,7 +5296,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         }
 
-        let spec = rt(&self.symbols.runtime);
+        let spec = self.symbols.runtime.get(rt);
         let called = self.call_rt_spec(spec, &rt_args);
         if spec.ret == RtRet::Resumable {
             self.emit_exception_check(unwind);
@@ -5990,10 +5684,4 @@ impl<'a> FuncLowerer<'a, '_> {
 enum SpawnSource<'p> {
     Plan(&'p Operand),
     Closure(&'p PlainSpawnMatch),
-}
-
-struct PlainSpawnMatch {
-    body_operand: Operand,
-    future_ty_template: Option<TyTemplate>,
-    skip_stmts: Vec<usize>,
 }
