@@ -242,15 +242,25 @@ fn sse_chunks_split_inside_utf8_crlf_and_events() {
     let bytes = text.as_bytes();
     // Every split into single bytes gives the same events as one chunk.
     let mut whole = SseParser::default();
-    let mut expected = whole.feed(bytes).unwrap();
-    expected.extend(whole.finish().unwrap());
+    let w1 = whole.feed(bytes);
+    assert!(w1.error.is_none());
+    let mut expected = w1.events;
+    let w2 = whole.finish();
+    assert!(w2.error.is_none());
+    expected.extend(w2.events);
     let mut p = SseParser::default();
     let mut got = Vec::new();
     for b in bytes {
-        got.extend(p.feed(&[]).unwrap());
-        got.extend(p.feed(std::slice::from_ref(b)).unwrap());
+        let r0 = p.feed(&[]);
+        assert!(r0.error.is_none());
+        got.extend(r0.events);
+        let r1 = p.feed(std::slice::from_ref(b));
+        assert!(r1.error.is_none());
+        got.extend(r1.events);
     }
-    got.extend(p.finish().unwrap());
+    let fin = p.finish();
+    assert!(fin.error.is_none());
+    got.extend(fin.events);
     assert_eq!(got, expected);
     assert_eq!(got.len(), 2);
     assert_eq!(got[0].event, "grüße");
@@ -258,8 +268,12 @@ fn sse_chunks_split_inside_utf8_crlf_and_events() {
     assert_eq!(got[1].data, "✓");
     // A stream that ends inside an event and right after a CR.
     let mut p = SseParser::default();
-    let mut events = p.feed(b"data: tail\r").unwrap();
-    events.extend(p.finish().unwrap());
+    let r = p.feed(b"data: tail\r");
+    assert!(r.error.is_none());
+    let mut events = r.events;
+    let fin = p.finish();
+    assert!(fin.error.is_none());
+    events.extend(fin.events);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].data, "tail");
 }

@@ -524,15 +524,20 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
     }
 
     async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        struct CloseGuard(FsHandle);
+        impl Drop for CloseGuard {
+            fn drop(&mut self) {
+                host::fs_close_handle(self.0);
+            }
+        }
         if let Some(handle) = self.take() {
-            let flush_res = call_fs(
+            let guard = CloseGuard(handle);
+            call_fs(
                 "baml.fs.File.close",
                 fs_proto::FILE_FLUSH,
-                &handle.to_le_bytes(),
+                &guard.0.to_le_bytes(),
             )
-            .await;
-            host::fs_close_handle(handle);
-            flush_res?;
+            .await?;
         }
         Ok(())
     }

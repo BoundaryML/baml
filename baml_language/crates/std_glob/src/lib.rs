@@ -142,6 +142,10 @@ impl crate::bindings::glob::Glob::Rust for crate::glob::Glob {
                 cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
             )),
             #[cfg(target_family = "wasm")]
+            Err(ScanErr::NotFound(message)) => Err(AsyncGcThrow::Error(
+                cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+            )),
+            #[cfg(target_family = "wasm")]
             Err(ScanErr::Unavailable(message)) => Err(AsyncGcThrow::Panic(
                 crate::bindings::AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
                     gc.alloc_async(crate::bindings::panics::HostUnavailable::Owned {
@@ -363,6 +367,8 @@ struct ScanConfig {
 enum ScanErr {
     Io(String),
     #[cfg(target_family = "wasm")]
+    NotFound(String),
+    #[cfg(target_family = "wasm")]
     Unavailable(String),
 }
 
@@ -452,6 +458,8 @@ async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, ScanErr> {
             let (code, detail) = fs_proto::decode_error(&msg.data);
             if code == fs_proto::ERR_UNSUPPORTED {
                 Err(ScanErr::Unavailable(detail))
+            } else if code == fs_proto::ERR_NOT_FOUND {
+                Err(ScanErr::NotFound(detail))
             } else {
                 Err(ScanErr::Io(detail))
             }
@@ -460,37 +468,62 @@ async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, ScanErr> {
 }
 
 #[cfg(target_family = "wasm")]
+fn is_abs_scan_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.starts_with(b"/")
+        || b.starts_with(b"\\")
+        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+#[cfg(target_family = "wasm")]
+fn trim_trailing_seps(p: &str) -> String {
+    let trimmed = p.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        if p.starts_with('\\') {
+            "\\".to_owned()
+        } else {
+            "/".to_owned()
+        }
+    } else if trimmed.len() == 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && p.len() > 2
+    {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+#[cfg(target_family = "wasm")]
 async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, ScanErr> {
     use baml_native_rt::host::fs_proto;
 
-    let abs_cwd = if cfg.cwd.starts_with('/') {
-        cfg.cwd.trim_end_matches('/').to_owned()
+    let root = if is_abs_scan_path(&cfg.cwd) {
+        trim_trailing_seps(&cfg.cwd)
     } else {
         let cwd_bytes = host_fs_call(fs_proto::CWD, &[]).await?;
-        let base = String::from_utf8_lossy(&cwd_bytes);
-        let base = base.trim_end_matches('/');
+        let base_raw = String::from_utf8_lossy(&cwd_bytes);
+        let base = base_raw.trim_end_matches(['/', '\\']);
         if cfg.cwd == "." || cfg.cwd.is_empty() {
-            base.to_owned()
+            if base.is_empty() {
+                "/".to_owned()
+            } else {
+                base.to_owned()
+            }
         } else {
-            format!(
+            trim_trailing_seps(&format!(
                 "{base}/{}",
-                cfg.cwd.trim_start_matches("./").trim_end_matches('/')
-            )
+                cfg.cwd.trim_start_matches("./").trim_start_matches(".\\")
+            ))
         }
-    };
-    let root = if abs_cwd.is_empty() {
-        "/".to_owned()
-    } else {
-        abs_cwd
     };
 
     let root_canon = if cfg.follow_symlinks {
         let mut req = Vec::with_capacity(4 + root.len());
         fs_proto::push_str(&mut req, &root);
-        match host_fs_call(fs_proto::CANONICALIZE, &req).await {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(_) => root.clone(),
-        }
+        let bytes = host_fs_call(fs_proto::CANONICALIZE, &req).await?;
+        String::from_utf8_lossy(&bytes).into_owned()
     } else {
         root.clone()
     };
@@ -543,7 +576,7 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
                             kind = target_kind;
                         }
                     }
-                    Err(ScanErr::Io(msg)) => {
+                    Err(ScanErr::NotFound(msg)) => {
                         if cfg.throw_on_broken {
                             return Err(ScanErr::Io(format!("Broken symlink: {msg}")));
                         }
@@ -561,7 +594,7 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
                     fs_proto::push_str(&mut canon_req, &entry_abs);
                     let canon = match host_fs_call(fs_proto::CANONICALIZE, &canon_req).await {
                         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                        Err(ScanErr::Io(msg)) => {
+                        Err(ScanErr::NotFound(msg)) => {
                             if cfg.throw_on_broken {
                                 return Err(ScanErr::Io(format!("Broken symlink: {msg}")));
                             }

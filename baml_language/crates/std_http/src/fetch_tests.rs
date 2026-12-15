@@ -318,13 +318,19 @@ fn dropping_the_request_aborts_and_late_completions_are_ignored() {
 #[test]
 fn sse_parser_follows_the_event_stream_rules() {
     let mut p = SseParser::default();
-    let mut events = p
-        .feed(b": comment\nevent: greet\ndata: a\ndata:b\nid: 7\n\ndata: x\r")
-        .unwrap();
-    events.extend(p.feed(b"\n\r\nretry: 5\ndata\n\n").unwrap());
-    events.extend(p.feed(b"data: tail").unwrap());
-    events.extend(p.finish().unwrap());
-    let id7 = Some("7".to_string());
+    let r1 = p.feed(b": comment\nevent: greet\ndata: a\ndata:b\nid: 7\n\ndata: x\r");
+    assert!(r1.error.is_none());
+    let mut events = r1.events;
+    let r2 = p.feed(b"\n\r\nretry: 5\ndata\n\n");
+    assert!(r2.error.is_none());
+    events.extend(r2.events);
+    let r3 = p.feed(b"data: tail");
+    assert!(r3.error.is_none());
+    events.extend(r3.events);
+    let r4 = p.finish();
+    assert!(r4.error.is_none());
+    events.extend(r4.events);
+    let id7: Option<Arc<str>> = Some(Arc::from("7"));
     assert_eq!(
         events,
         [
@@ -485,40 +491,76 @@ fn buffered_sse_body_is_parsed_at_once() {
 #[test]
 fn sse_parser_handles_large_chunked_line_and_split_crlf() {
     let mut parser = crate::sse::SseParser::default();
-    assert!(parser.feed(b"data: ").unwrap().is_empty());
+    let r = parser.feed(b"data: ");
+    assert!(r.error.is_none() && r.events.is_empty());
     // Feed 256 KiB in 256-byte chunks: with O(n) scan_pos this completes in < 10ms.
     let chunk = vec![b'x'; 256];
     for _ in 0..1024 {
-        assert!(parser.feed(&chunk).unwrap().is_empty());
+        let r = parser.feed(&chunk);
+        assert!(r.error.is_none() && r.events.is_empty());
     }
     // Split `\r\n` across chunk boundary right after the huge line.
-    assert!(parser.feed(b"\r").unwrap().is_empty());
-    assert!(parser.feed(b"\n").unwrap().is_empty());
-    let events = parser.feed(b"\n").unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].data.len(), 256 * 1024);
-    assert!(events[0].data.bytes().all(|b| b == b'x'));
+    let r = parser.feed(b"\r");
+    assert!(r.error.is_none() && r.events.is_empty());
+    let r = parser.feed(b"\n");
+    assert!(r.error.is_none() && r.events.is_empty());
+    let r = parser.feed(b"\n");
+    assert!(r.error.is_none());
+    assert_eq!(r.events.len(), 1);
+    assert_eq!(r.events[0].data.len(), 256 * 1024);
+    assert!(r.events[0].data.bytes().all(|b| b == b'x'));
 }
 
 #[test]
 fn sse_parser_rejects_unbounded_line_and_event_overflow() {
-    // 1. Incomplete line with no newline exceeding MAX_SSE_LINE_BYTES fails cleanly.
-    let mut p_line = crate::sse::SseParser::default();
-    let chunk = vec![b'a'; 1024 * 1024];
-    assert!(p_line.feed(&chunk).is_ok());
-    assert!(p_line.feed(&chunk).is_ok());
-    assert!(p_line.feed(&chunk).is_ok());
-    assert!(p_line.feed(&chunk).is_ok());
-    assert!(p_line.feed(b"overflow").is_err());
+    // 1. Exact MAX_SSE_LINE_BYTES followed by a trailing `\r` across a chunk boundary succeeds.
+    let mut p_exact = crate::sse::SseParser::default();
+    let mut exact = vec![b'a'; crate::sse::MAX_SSE_LINE_BYTES];
+    exact[..6].copy_from_slice(b"data: ");
+    exact.push(b'\r');
+    let r = p_exact.feed(&exact);
+    assert!(
+        r.error.is_none(),
+        "exact limit + trailing CR must not overflow: {:?}",
+        r.error
+    );
+    let r = p_exact.feed(b"\n\n");
+    assert!(r.error.is_none());
+    assert_eq!(r.events.len(), 1);
 
-    // 2. Many `data:` lines without a blank line exceeding MAX_SSE_EVENT_BYTES fails cleanly.
+    // 2. Incomplete line with no newline exceeding MAX_SSE_LINE_BYTES preserves earlier valid events.
+    let mut p_line = crate::sse::SseParser::default();
+    let mut mixed = b"data: keep-me\n\n".to_vec();
+    mixed.resize(mixed.len() + crate::sse::MAX_SSE_LINE_BYTES + 1, b'a');
+    let r = p_line.feed(&mixed);
+    assert!(r.error.is_some());
+    assert_eq!(r.events.len(), 1);
+    assert_eq!(r.events[0].data, "keep-me");
+
+    // 3. Many `data:` lines without a blank line exceeding MAX_SSE_EVENT_BYTES fails cleanly.
     let mut p_event = crate::sse::SseParser::default();
     let mut line = Vec::with_capacity(6 + 1024 * 1024 + 1);
     line.extend_from_slice(b"data: ");
     line.resize(6 + 1024 * 1024, b'b');
     line.push(b'\n');
     for _ in 0..15 {
-        assert!(p_event.feed(&line).is_ok());
+        assert!(p_event.feed(&line).error.is_none());
     }
-    assert!(p_event.feed(&line).is_err());
+    assert!(p_event.feed(&line).error.is_some());
+
+    // 4. Sticky large `id:` repeated across many small events hits MAX_SSE_BATCH_BYTES.
+    let mut p_batch = crate::sse::SseParser::default();
+    let mut big_id = b"id: ".to_vec();
+    big_id.resize(4 + 2 * 1024 * 1024, b'z');
+    big_id.push(b'\n');
+    for _ in 0..16 {
+        big_id.extend_from_slice(b"data: x\n\n");
+    }
+    let r = p_batch.feed(&big_id);
+    assert!(r.error.is_some(), "expected batch byte cap to trigger");
+    assert!(!r.events.is_empty() && r.events.len() < 16);
+
+    // 5. Invalid low surrogate in JSON response head fails without panic.
+    let bad = br#"{"status":200,"url":"https://example.test/\uD800\u0041","headers":[]}"#;
+    assert!(decode_response_head(bad).is_err());
 }

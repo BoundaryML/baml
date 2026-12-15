@@ -395,6 +395,9 @@ impl HeadParser<'_> {
                         {
                             self.pos += 2;
                             let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("invalid low surrogate".into());
+                            }
                             let cp = 0x10000
                                 + ((u32::from(code) - 0xD800) << 10)
                                 + (u32::from(low) - 0xDC00);
@@ -650,6 +653,14 @@ pub(crate) fn decode_response_head(bytes: &[u8]) -> Result<ResponseHead, String>
 
 /// Sends a request through the host and waits for the response head. The
 /// body stays on the host until pulled via `http_pull`.
+/// Sends an HTTP request through the JS host `fetch` bridge.
+///
+/// # Wasm `connect_timeout` semantics
+/// Web `fetch()` cannot separately measure TCP/TLS handshake time versus
+/// response-header latency. `connect_timeout` is forwarded in the wire header
+/// for custom hosts that can enforce it, while standard JS hosts (`loader.mjs`
+/// / Cloudflare Workers / browsers) enforce only `total_timeout` rather than
+/// repurposing `connect_timeout` as a response-header deadline.
 pub(crate) async fn execute_http_request(
     method: impl AsRef<str>,
     url_str: String,
@@ -772,6 +783,59 @@ pub(crate) async fn consume_response_bytes(
     }
 }
 
+/// Reads at most `max_bytes` from a response body for error diagnostics, then
+/// drops the host stream immediately so oversized error payloads are never
+/// buffered in linear memory.
+async fn consume_response_preview(
+    body_state: BodyState,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), HttpRequestError> {
+    match body_state {
+        BodyState::Buffered(mut bytes) => {
+            let truncated = bytes.len() > max_bytes;
+            bytes.truncate(max_bytes);
+            Ok((bytes, truncated))
+        }
+        BodyState::Consumed => Err(HttpRequestError::Io(
+            "HTTP response body has already been consumed".to_string(),
+        )),
+        BodyState::Live {
+            mut op,
+            total_timeout,
+        } => {
+            let mut body = Vec::new();
+            let mut truncated = false;
+            loop {
+                host::http_pull(op.id(), 1);
+                let Some(msg) = op.next_message().await else {
+                    break;
+                };
+                if let Some(err) = body_message_error(&msg, total_timeout) {
+                    return Err(err);
+                }
+                let remaining = max_bytes.saturating_sub(body.len());
+                if msg.data.len() > remaining {
+                    body.extend_from_slice(&msg.data[..remaining]);
+                    truncated = true;
+                    break;
+                }
+                body.extend_from_slice(&msg.data);
+                if msg.status == Status::End {
+                    break;
+                }
+                if body.len() == max_bytes {
+                    // One more pull only if we haven't seen End yet, or stop immediately
+                    // to avoid pulling an extra chunk past the diagnostic budget.
+                    truncated = true;
+                    break;
+                }
+            }
+            drop(op);
+            Ok((body, truncated))
+        }
+    }
+}
+
 // ── Server-sent events ──────────────────────────────────────────────────────
 
 /// State behind `_SseState`.
@@ -794,19 +858,19 @@ impl SseInner {
             }
             BodyState::Buffered(bytes) => {
                 let mut parser = SseParser::default();
-                match parser.feed(&bytes).and_then(|mut events| {
-                    events.extend(parser.finish()?);
-                    Ok(events)
-                }) {
-                    Ok(events) => (None, None, events, None, true),
-                    Err(msg) => (
-                        None,
-                        None,
-                        Vec::new(),
-                        Some(HttpRequestError::Io(msg)),
-                        true,
-                    ),
+                let mut res = parser.feed(&bytes);
+                if res.error.is_none() {
+                    let fin = parser.finish();
+                    res.events.extend(fin.events);
+                    res.error = fin.error;
                 }
+                (
+                    None,
+                    None,
+                    res.events,
+                    res.error.map(HttpRequestError::Io),
+                    true,
+                )
             }
             BodyState::Consumed => (None, None, Vec::new(), None, true),
         };
@@ -834,16 +898,16 @@ impl SseInner {
                     self.op = None;
                     return;
                 }
-                match self.parser.feed(&msg.data) {
-                    Ok(events) => self.pending.extend(events),
-                    Err(err_msg) => {
-                        // Drop the host stream op immediately on overflow so
-                        // the host aborts pulling further chunks.
-                        self.error = Some(HttpRequestError::Io(err_msg));
-                        self.done = true;
-                        self.op = None;
-                        return;
-                    }
+                let res = self.parser.feed(&msg.data);
+                self.pending.extend(res.events);
+                if let Some(err_msg) = res.error {
+                    // Drop the host stream op immediately on overflow so
+                    // the host aborts pulling further chunks, while preserving
+                    // any valid events parsed before the overflow in `self.pending`.
+                    self.error = Some(HttpRequestError::Io(err_msg));
+                    self.done = true;
+                    self.op = None;
+                    return;
                 }
                 if msg.status == Status::End {
                     self.finish_stream();
@@ -854,9 +918,10 @@ impl SseInner {
     }
 
     fn finish_stream(&mut self) {
-        match self.parser.finish() {
-            Ok(events) => self.pending.extend(events),
-            Err(err_msg) => self.error = Some(HttpRequestError::Io(err_msg)),
+        let res = self.parser.finish();
+        self.pending.extend(res.events);
+        if let Some(err_msg) = res.error {
+            self.error = Some(HttpRequestError::Io(err_msg));
         }
         self.done = true;
         self.op = None;
@@ -1131,6 +1196,8 @@ impl crate::bindings::http::Rust for Natives {
 
 /// Sends the request for an event stream. A non-2xx response is an `Io`
 /// error carrying the response body, as in the VM.
+const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
+
 pub(crate) async fn open_sse(
     method: impl AsRef<str>,
     url: String,
@@ -1152,8 +1219,14 @@ pub(crate) async fn open_sse(
         return Ok(resp);
     }
     let status = resp.status_code;
-    let body = match consume_response_bytes(Arc::new(Mutex::new(resp.body))).await {
-        Ok((bytes, _)) => String::from_utf8_lossy(&bytes).into_owned(),
+    let body = match consume_response_preview(resp.body, SSE_ERROR_BODY_LIMIT).await {
+        Ok((bytes, truncated)) => {
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            if truncated {
+                text.push_str("... (truncated)");
+            }
+            text
+        }
         Err(err @ HttpRequestError::Timeout { .. }) => return Err(err),
         Err(HttpRequestError::Io(_)) => "<could not read body>".to_string(),
     };
@@ -1310,13 +1383,13 @@ impl crate::bindings::http::_SseState::Rust for http::_SseState {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 static FAKE_HOST_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 #[path = "fetch_tests.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 #[path = "fetch_adversarial_tests.rs"]
 mod adversarial_tests;

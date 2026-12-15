@@ -372,23 +372,23 @@ async fn extract_archive_host(
 
     host_mkdir_all(dest).await?;
 
-    // Reject symlink destinations.
+    // Reject non-directory destinations (including symlinks, regular files, or truncated stat).
     let mut stat_req = Vec::with_capacity(5 + dest.len());
     fs_proto::push_str(&mut stat_req, dest);
     stat_req.push(0); // lstat (do not follow symlinks)
     let stat_data = host_fs_call(fs_proto::STAT, &stat_req).await?;
-    if stat_data.first().copied() == Some(fs_proto::KIND_SYMLINK) {
+    if stat_data.first().copied() != Some(fs_proto::KIND_DIR) {
         return Err(io_err(
             "Archive destination must be an empty directory, not a symlink".to_owned(),
         ));
     }
 
-    // Reject non-empty destinations.
+    // Reject non-empty destinations or truncated directory listings.
     let mut rd_req = Vec::with_capacity(4 + dest.len());
     fs_proto::push_str(&mut rd_req, dest);
     let rd_data = host_fs_call(fs_proto::READ_DIR, &rd_req).await?;
     let mut cur = rd_data.as_slice();
-    if fs_proto::read_u32(&mut cur).unwrap_or(0) > 0 {
+    if fs_proto::read_u32(&mut cur) != Some(0) {
         return Err(io_err(
             "Archive destination must be an empty directory, not a symlink".to_owned(),
         ));
@@ -542,6 +542,24 @@ fn read_archive_file(data: &[u8], format: &str, name: &str) -> Result<Vec<u8>, S
                 && !file.is_dir()
                 && zip_is_regular(file.unix_mode())
             {
+                #[cfg(target_family = "wasm")]
+                {
+                    if file.size() > WASM_MAX_EXPANDED_BYTES as u64 {
+                        return Err(format!(
+                            "Archive file exceeds the {WASM_MAX_EXPANDED_BYTES}-byte Wasm limit"
+                        ));
+                    }
+                    file.by_ref()
+                        .take(WASM_MAX_EXPANDED_BYTES as u64 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|e| e.to_string())?;
+                    if bytes.len() > WASM_MAX_EXPANDED_BYTES {
+                        return Err(format!(
+                            "Archive file exceeds the {WASM_MAX_EXPANDED_BYTES}-byte Wasm limit"
+                        ));
+                    }
+                }
+                #[cfg(not(target_family = "wasm"))]
                 file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
                 found = true;
             }
