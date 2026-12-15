@@ -2699,9 +2699,10 @@ fn pack_wasm_reflect_compile_sidecar_e2e() {
     let sidecar_wasm =
         target_dir.join("wasm32-unknown-unknown/wasm-runtime/baml_wasm_compiler.wasm");
     if !sidecar_wasm.is_file() {
+        let required = std::env::var("BAML_WASM_E2E_REQUIRED").ok().as_deref() == Some("1");
         assert!(
-            std::env::var_os("BAML_WASM_E2E_REQUIRED").is_none(),
-            "BAML_WASM_E2E_REQUIRED is set, but sidecar compiler.wasm was not found at {}",
+            !required,
+            "BAML_WASM_E2E_REQUIRED=1 is set, but sidecar compiler.wasm was not found at {}",
             sidecar_wasm.display()
         );
         eprintln!(
@@ -2745,6 +2746,17 @@ function combined(inp: app.HostInput) -> int {
 function make_decode_err() -> baml.json.DecodeError {
   return baml.json.DecodeError { path: "root.x", message: "expected int" };
 }
+
+function parse_dynamic_json() -> int {
+  let j = baml.json.parse("{\\"k\\":9}") catch (_) { _ => null };
+  return match (j) {
+    let m: map<string, baml.json.json> => match (m["k"]) {
+      let n: int => n,
+      _ => -1,
+    },
+    _ => -2,
+  };
+}
 `,
     },
     packages = { "dep": dep, "app": reflect.Package.current() },
@@ -2753,6 +2765,8 @@ function make_decode_err() -> baml.json.DecodeError {
   let b = combined_fn(HostInput { x: 4 });
   let err_fn = consumer.get_function<() -> baml.json.DecodeError>("root.make_decode_err");
   let err_val = err_fn();
+  let json_fn = consumer.get_function<() -> int>("root.parse_dynamic_json");
+  let jv = json_fn();
 
   // 3. Compile-time type error surfaces normalized `phase == "type"` and `span == null`.
   let diag_info = {
@@ -2769,7 +2783,7 @@ function make_decode_err() -> baml.json.DecodeError {
     },
   };
 
-  return `${a}|${b}|${err_val.path}|${diag_info}`;
+  return `${a}|${b}|${err_val.path}|${jv}|${diag_info}`;
 }
 "####,
     )
@@ -2811,7 +2825,7 @@ const {{ instance: compiler }} = await WebAssembly.instantiate(compilerBytes, {{
 const rt = await mod.instantiate({{ compiler }});
 try {{
   const res = await rt.call("run_sidecar_suite", {{}});
-  assert.equal(res, "42|50|root.x|type|true");
+  assert.equal(res, "42|50|root.x|9|type|true");
   console.log("SIDECAR_E2E_OK");
 }} finally {{
   rt.close();

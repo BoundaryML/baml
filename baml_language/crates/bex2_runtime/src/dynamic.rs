@@ -28,7 +28,7 @@ use std::{
     ptr::NonNull,
     sync::{
         PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -139,6 +139,10 @@ pub struct Registry {
     /// Lock-free fast-path guards so static-only programs never acquire `inner`.
     has_dynamic_hooks: AtomicBool,
     has_dynamic_programs: AtomicBool,
+    /// Monotonically bumped whenever dynamic impl rules are installed or rolled
+    /// back so per-worker `virtual_cache` entries are invalidated even when
+    /// rollback runs on a background cancellation path without `&mut OSWorker`.
+    virtual_cache_epoch: AtomicU64,
     inner: RwLock<Inner>,
 }
 
@@ -167,6 +171,10 @@ impl Registry {
             "host link keys must be set before the first dynamic load"
         );
         inner.host_keys = Some(keys);
+    }
+
+    pub(crate) fn virtual_cache_epoch(&self) -> u64 {
+        self.virtual_cache_epoch.load(Ordering::Acquire)
     }
 
     pub(crate) fn class_hooks(&self, tag: TypeTag) -> Option<ClassHooks> {
@@ -341,6 +349,7 @@ impl Registry {
         self.has_dynamic_hooks.store(has_hooks, Ordering::Release);
         self.has_dynamic_programs
             .store(has_programs, Ordering::Release);
+        self.virtual_cache_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// A dynamically loaded package by runtime id.
@@ -728,8 +737,11 @@ pub unsafe fn register_dynamic_program_with_publish(
         .store(true, Ordering::Release);
 
     if had_appended_rules {
-        // Invalidate per-worker virtual-call cache so newly loaded impl rules
-        // are observed immediately.
+        // Invalidate per-worker virtual-call caches so newly loaded impl rules
+        // are observed immediately on all workers.
+        host.dynamic_packages()
+            .virtual_cache_epoch
+            .fetch_add(1, Ordering::AcqRel);
         worker.ext.virtual_cache.clear();
     }
 

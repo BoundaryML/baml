@@ -135,6 +135,9 @@ pub struct WasmObject {
     pub needed_rust_crates: BTreeSet<String>,
     /// All reachable BEP-092 `rust "<crate>"` targets (stdlib and user crates).
     pub needed_rust_crate_targets: Vec<baml_native_plan::NeededRustCrate>,
+    /// Reachable BEP-092 `rust` native C-ABI symbol names (populated for
+    /// compile-enabled hosts so `baml-lld` exports them for dynamic modules).
+    pub rust_fn_symbols: Vec<String>,
     /// Number of compiled BAML functions.
     pub functions: usize,
     /// Total defined wasm functions (BAML functions, stubs, resume thunks).
@@ -345,12 +348,48 @@ fn compile_impl(
         }
     }
 
+    // When compiling a host that enables `reflect.Package.compile`
+    // (`StaticWithImage`), seed every built-in language-package declaration so
+    // `program.o` emits all stdlib `__baml_class_*` / `__baml_enum_*` slots and
+    // `needed_rust_crates` + `rust_fn_symbols` cover the full stdlib native
+    // surface for dynamically compiled packages. Ordinary hosts stay minimal.
+    let seeded_roots;
+    let effective_roots = if matches!(target, Target::StaticWithImage(_)) {
+        let mut r = roots.clone();
+        for pkg in &program.packages {
+            if matches!(pkg.kind, baml_mir_linker::PackageKind::Language(_)) {
+                for raw in pkg.func_range.clone() {
+                    let fid = baml_bcu::FuncId::new(raw);
+                    if !r.funcs.contains(&fid) {
+                        r.funcs.push(fid);
+                    }
+                }
+                for raw in pkg.type_def_range.clone() {
+                    let tid = baml_bcu::TypeDefId::new(raw);
+                    if !r.types.contains(&tid) {
+                        r.types.push(tid);
+                    }
+                }
+                for raw in pkg.global_range.clone() {
+                    let gid = baml_bcu::GlobalId::new(raw);
+                    if !r.globals.contains(&gid) {
+                        r.globals.push(gid);
+                    }
+                }
+            }
+        }
+        seeded_roots = r;
+        &seeded_roots
+    } else {
+        roots
+    };
+
     let reach = baml_native_plan::reach::analyze_with(
         program,
-        roots,
+        effective_roots,
         ReachOptions {
             runtime_compile_natives: true,
-            open_world: matches!(target, Target::Dynamic(_)),
+            open_world: matches!(mode, OutputMode::Dynamic(_)),
         },
     );
 
@@ -413,6 +452,11 @@ fn compile_impl(
 
     let imports = std::mem::take(&mut cx.imports);
     let static_type_count = u32_of(reach.static_types.len());
+    let rust_fn_symbols = if matches!(target, Target::StaticWithImage(_)) {
+        reach.rust_fns().map(|f| f.symbol_name.clone()).collect()
+    } else {
+        Vec::new()
+    };
 
     match mode {
         OutputMode::Object => {
@@ -426,6 +470,7 @@ fn compile_impl(
                 imports,
                 needed_rust_crates: reach.needed_rust_crates.clone(),
                 needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
+                rust_fn_symbols,
                 functions: reach.funcs.len(),
                 defined_functions: out.defined_functions,
                 static_type_count,
@@ -446,6 +491,7 @@ fn compile_impl(
                 imports,
                 needed_rust_crates: reach.needed_rust_crates.clone(),
                 needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
+                rust_fn_symbols,
                 functions: reach.funcs.len(),
                 defined_functions,
                 static_type_count,

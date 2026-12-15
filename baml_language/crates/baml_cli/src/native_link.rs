@@ -399,6 +399,7 @@ pub fn link_wasm_artifact(
     strip: bool,
     run_wasm_opt: bool,
     export_runtime_for_dynamic: bool,
+    dynamic_std_exports: &[String],
 ) -> Result<()> {
     let lld = resolve_baml_lld()?;
     let tmp = tempfile::Builder::new()
@@ -443,6 +444,9 @@ pub fn link_wasm_artifact(
     if export_runtime_for_dynamic {
         args.push(OsString::from("--export=baml_wasm_worker_addr"));
         for sym in baml_wasm::dynamic_host_runtime_exports() {
+            args.push(OsString::from(format!("--export={sym}")));
+        }
+        for sym in dynamic_std_exports {
             args.push(OsString::from(format!("--export={sym}")));
         }
     }

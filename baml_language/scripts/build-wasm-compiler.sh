@@ -10,12 +10,32 @@ ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "${ROOT_DIR}"
 
 PROFILE="${1:-wasm-runtime}"
-cargo rustc --target wasm32-unknown-unknown --profile "${PROFILE}" \
-  -p baml_wasm_compiler --crate-type staticlib
+BUILD_JSON="$(mktemp)"
+trap 'rm -f "${BUILD_JSON}"' EXIT
 
-TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT_DIR}/target}"
-ARCHIVE="${TARGET_DIR}/wasm32-unknown-unknown/${PROFILE}/libbaml_wasm_compiler.a"
-OUT="${TARGET_DIR}/wasm32-unknown-unknown/${PROFILE}/baml_wasm_compiler.wasm"
+cargo rustc --target wasm32-unknown-unknown --profile "${PROFILE}" \
+  -p baml_wasm_compiler --crate-type staticlib \
+  --message-format=json-render-diagnostics > "${BUILD_JSON}"
+
+ARCHIVE="$(python3 -c '
+import json, sys
+path = ""
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    for line in f:
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        msg = json.loads(line)
+        if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "baml_wasm_compiler":
+            for fn in msg.get("filenames", []):
+                if fn.endswith(".a"):
+                    path = fn
+if not path:
+    sys.exit("error: cargo did not report a staticlib .a artifact for baml_wasm_compiler")
+print(path)
+' "${BUILD_JSON}")"
+
+OUT="$(dirname "${ARCHIVE}")/baml_wasm_compiler.wasm"
 
 HOST_TRIPLE="$(rustc -vV | awk '/^host:/ {print $2}')"
 RUST_LLD="$(rustc --print sysroot)/lib/rustlib/${HOST_TRIPLE}/bin/rust-lld"

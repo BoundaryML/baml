@@ -841,17 +841,33 @@ pub unsafe extern "C" fn reflect_package_finish(
 unsafe extern "C" fn finish_drop(fut: *mut c_void) {
     if !fut.is_null() {
         let mut op = unsafe { Box::from_raw(fut.cast::<FinishOp>()) };
-        if matches!(op.phase, Phase::Initializing(_)) {
-            let mut s = lock(&op.shared);
-            s.cancelled = true;
-            // Transfer data-release ownership to `Shared` so the reserved data
-            // stays live while the init root is still executing and is released
-            // as soon as init finishes (or immediately if init already finished).
-            s.cleanup_data = Some(op.artifact.module.module);
-            op.artifact.published = true;
-            if s.init_done {
-                s.run_cancel_cleanup();
+        match op.phase {
+            Phase::Instantiating => {
+                let mut s = lock(&op.shared);
+                s.cancelled = true;
+                // Keep reserved module data alive until `host.instantiate`'s
+                // async JS callback settles so `WebAssembly.instantiate` never
+                // writes data segments into freed linear memory.
+                s.cleanup_data = Some(op.artifact.module.module);
+                op.artifact.published = true;
+                if s.instantiated.is_some() {
+                    s.instantiated = None;
+                    s.run_cancel_cleanup();
+                }
             }
+            Phase::Initializing(_) => {
+                let mut s = lock(&op.shared);
+                s.cancelled = true;
+                // Transfer data-release ownership to `Shared` so the reserved data
+                // stays live while the init root is still executing and is released
+                // as soon as init finishes (or immediately if init already finished).
+                s.cleanup_data = Some(op.artifact.module.module);
+                op.artifact.published = true;
+                if s.init_done {
+                    s.run_cancel_cleanup();
+                }
+            }
+            Phase::Start | Phase::Done => {}
         }
         drop(op);
     }
@@ -879,8 +895,12 @@ unsafe extern "C" fn finish_poll(
                     &op.artifact.module,
                     Box::new(move |result| {
                         let mut s = lock(&shared);
-                        s.instantiated = Some(result);
-                        s.wake();
+                        if s.cancelled {
+                            s.run_cancel_cleanup();
+                        } else {
+                            s.instantiated = Some(result);
+                            s.wake();
+                        }
                     }),
                 );
             }

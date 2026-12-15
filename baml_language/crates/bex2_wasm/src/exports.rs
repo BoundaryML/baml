@@ -419,6 +419,18 @@ fn wasm_sidecar_compile(
     let emit_req = format_sidecar_request(pkg_name, &job, false, Some(ids), Some(placement));
     let emit_raw = call_host_compiler(&emit_req)?;
     let emitted = parse_sidecar_response(&emit_raw)?;
+    if emitted.data_len > placement.data_size
+        || emitted.table_len > probe.table_len
+        || emitted.site_count > probe.site_count
+        || emitted.static_type_count > probe.static_type_count
+        || emitted.type_def_count > probe.type_def_count
+        || emitted.global_count > probe.global_count
+    {
+        return Err(vec![CompileDiagnostic::error(
+            "E_RUNTIME_COMPILER_HOST",
+            "sidecar compiler emitted a module larger than its dry-run reservation",
+        )]);
+    }
     let bytes = decode_base64(&emitted.wasm_b64).map_err(|e| {
         vec![CompileDiagnostic::error(
             "E_RUNTIME_COMPILER_HOST",

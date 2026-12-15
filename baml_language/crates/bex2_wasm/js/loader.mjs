@@ -1188,6 +1188,7 @@ export class BamlRuntime {
             }
             (imports[imp.module] ??= {})[imp.name] = value;
           }
+          if (self.#ops.get(id) !== entry) return null;
           const instance = await WebAssembly.instantiate(module, imports);
           const descriptor = instance.exports.BAML_PROGRAM?.value;
           if (typeof descriptor !== "number") {
@@ -1196,7 +1197,7 @@ export class BamlRuntime {
           return fsCodec.encodeU32(descriptor);
         })().then(
           (out) => {
-            if (self.#ops.get(id) !== entry) return;
+            if (out === null || self.#ops.get(id) !== entry) return;
             self.#ops.delete(id);
             self.complete(id, Status.End, out);
           },

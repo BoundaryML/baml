@@ -235,7 +235,8 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             }
         };
         for (rel, content) in &surf.files {
-            let p = PathBuf::from(format!("/__mount_{pid}/{rel}"));
+            let norm = rel.replace('\\', "/");
+            let p = PathBuf::from(format!("/__mount_{pid}/{norm}"));
             db.add_or_update_file_in(dep_root, &p, content);
         }
         mounted_roots.insert(pid, dep_root);
@@ -247,14 +248,31 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         }
     }
 
-    // Wire dependency edges between mounted packages (skipping stdlib prelude targets).
+    // Wire dependency edges between mounted packages, including non-prelude
+    // aliases pointing at stdlib/language packages (skipping names already
+    // supplied by the implicit stdlib prelude).
+    let prelude_names: std::collections::HashSet<String> = db
+        .stdlib_prelude()
+        .iter()
+        .map(|d| d.name.as_str().to_owned())
+        .collect();
     for &pid in &mount_order {
         let Some(surf) = pkg_by_id.get(&pid).copied() else {
             continue;
         };
         let from_root = mounted_roots[&pid];
         for (edge_name, target_id) in &surf.edges {
-            let Some(&to_root) = mounted_roots.get(target_id) else {
+            if prelude_names.contains(edge_name) {
+                continue;
+            }
+            let to_root = if let Some(&r) = mounted_roots.get(target_id) {
+                r
+            } else if let Some(target_surf) = pkg_by_id.get(target_id).copied()
+                && target_surf.is_lang
+                && let Some(&r) = stdlib_roots_by_name.get(&target_surf.name)
+            {
+                r
+            } else {
                 continue;
             };
             if let Err(e) = db.add_dependency(
@@ -282,7 +300,12 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             return err_response("E_ROOT", e.to_string(), "failed to register source root");
         }
     };
-    for (rel, content) in &req.files {
+    let normalized_files: Vec<(String, String)> = req
+        .files
+        .iter()
+        .map(|(rel, content)| (rel.replace('\\', "/"), content.clone()))
+        .collect();
+    for (rel, content) in &normalized_files {
         let p = PathBuf::from(format!("/{}/{rel}", req.package_name));
         db.add_or_update_file_in(root, &p, content);
     }
@@ -480,7 +503,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             id: req.package_id,
             name: req.package_name.clone(),
             is_lang: false,
-            files: req.files.clone(),
+            files: normalized_files,
             edges: req.mounts.clone(),
             type_defs: new_type_def_map,
             globals: new_global_map,

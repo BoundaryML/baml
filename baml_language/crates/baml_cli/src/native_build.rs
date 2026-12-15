@@ -627,6 +627,7 @@ pub(crate) fn build_wasm_linked_module(
         config.profile == NativeBuildProfile::Release,
         run_wasm_opt,
         host_image.is_some(),
+        &wasm_obj.rust_fn_symbols,
     )?;
 
     let size_bytes = fs::metadata(output_wasm).map(|m| m.len()).unwrap_or(0);
