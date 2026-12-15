@@ -2768,7 +2768,8 @@ function parse_dynamic_json() -> int {
   let json_fn = consumer.get_function<() -> int>("root.parse_dynamic_json");
   let jv = json_fn();
 
-  // 3. Compile-time type error surfaces normalized `phase == "type"` and `span == null`.
+  // 3. Compile-time type error surfaces normalized `phase == "type"`, non-null
+  //    source `span` pointing to `bad.baml`, and expected/found types in `message`.
   let diag_info = {
     let _ = reflect.Package.compile({
       "bad.baml": "function bad() -> int { return \"not an int\"; }",
@@ -2777,9 +2778,17 @@ function parse_dynamic_json() -> int {
   } catch (e) {
     let ce: reflect.errors.CompilationError => {
       let d = ce.diagnostics[0];
-      let span_is_null = d.span == null;
       let phase = d.phase ?? "none";
-      `${phase}|${span_is_null}`
+      let span_file = match (d.span) {
+        s: reflect.Span => s.file ?? "none",
+        null => "null",
+      };
+      let span_nonempty = match (d.span) {
+        s: reflect.Span => s.end > s.start,
+        null => false,
+      };
+      let has_types = d.message.includes("int") && d.message.includes("string");
+      `${phase}|${span_file}|${span_nonempty}|${has_types}`
     },
   };
 
@@ -2810,7 +2819,6 @@ function parse_dynamic_json() -> int {
         String::from_utf8_lossy(&pack.stderr)
     );
 
-    let mjs_path = tmp.path().join("host_compile.mjs");
     let harness = tmp.path().join("sidecar_harness.mjs");
     std::fs::write(
         &harness,
@@ -2818,20 +2826,19 @@ function parse_dynamic_json() -> int {
             r#"
 import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
-import * as mod from {mjs_json};
+import * as mod from "./host_compile.mjs";
 
 const compilerBytes = await fs.readFile({sidecar_json});
 const compiler = await WebAssembly.compile(compilerBytes);
 const rt = await mod.instantiate({{ compiler }});
 try {{
   const res = await rt.call("run_sidecar_suite", {{}});
-  assert.equal(res, "42|50|root.x|9|type|true");
+  assert.equal(res, "42|50|root.x|9|type|bad.baml|true|true");
   console.log("SIDECAR_E2E_OK");
 }} finally {{
   rt.close();
 }}
 "#,
-            mjs_json = serde_json::to_string(mjs_path.to_str().unwrap()).unwrap(),
             sidecar_json = serde_json::to_string(sidecar_wasm.to_str().unwrap()).unwrap(),
         ),
     )

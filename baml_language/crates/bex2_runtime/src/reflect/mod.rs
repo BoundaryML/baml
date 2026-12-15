@@ -194,6 +194,21 @@ pub(crate) fn throw_compilation_errors(
             None => Value::NULL,
         };
         let r_primary = w.push_root(primary_v);
+        let span_v = if let Some(sp) = &d.span
+            && let Some(span_cls) = program_of(w).and_then(|p| p.find_reflect_class("", "Span"))
+        {
+            let file_v = match sp.file.as_deref() {
+                Some(f) => w.alloc_string_val(f),
+                None => Value::NULL,
+            };
+            let r_file = w.push_root(file_v);
+            let start_v = Value::int(i64::try_from(sp.start).unwrap_or(i64::MAX));
+            let end_v = Value::int(i64::try_from(sp.end).unwrap_or(i64::MAX));
+            alloc_instance_with_fields(w, span_cls, &[], &[w.get_root(r_file), start_v, end_v])
+        } else {
+            Value::NULL
+        };
+        let r_span = w.push_root(span_v);
         let hl_ty = class_ty(w, "DiagnosticHighlight");
         let hl_arr = w.alloc_array_val(0, hl_ty);
         let r_hl = w.push_root(hl_arr);
@@ -205,7 +220,7 @@ pub(crate) fn throw_compilation_errors(
         let r_rel = w.push_root(rel_arr);
         let fields = [
             w.get_root(r_code),
-            Value::NULL,
+            w.get_root(r_span),
             w.get_root(r_dmsg),
             w.get_root(r_sev),
             w.get_root(r_phase),

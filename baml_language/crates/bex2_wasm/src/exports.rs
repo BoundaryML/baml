@@ -336,6 +336,15 @@ fn parse_sidecar_response(
         {
             for item in arr {
                 if let bex2_runtime::embed_json::JsonVal::Object(d) = item {
+                    let span = match json_obj_get(d, "span") {
+                        Some(bex2_runtime::embed_json::JsonVal::Object(sp)) => {
+                            let file = json_str(json_obj_get(sp, "file")).map(str::to_owned);
+                            let start = json_u32(json_obj_get(sp, "start")).unwrap_or(0) as usize;
+                            let end = json_u32(json_obj_get(sp, "end")).unwrap_or(0) as usize;
+                            Some(bex2_runtime::runtime_compile::CompileSpan { file, start, end })
+                        }
+                        _ => None,
+                    };
                     diags.push(CompileDiagnostic {
                         code: json_str(json_obj_get(d, "code"))
                             .unwrap_or("E_COMPILE")
@@ -346,7 +355,9 @@ fn parse_sidecar_response(
                         severity: json_str(json_obj_get(d, "severity")).map(str::to_owned),
                         title: json_str(json_obj_get(d, "title")).map(str::to_owned),
                         phase: normalize_sidecar_phase(json_str(json_obj_get(d, "phase"))),
-                        primary_label: None,
+                        primary_label: json_str(json_obj_get(d, "primary_label"))
+                            .map(str::to_owned),
+                        span,
                     });
                 }
             }

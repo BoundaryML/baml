@@ -429,6 +429,14 @@ pub struct CompiledModule {
     pub module: ModulePlacement,
 }
 
+/// Source range attached to a compiler diagnostic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileSpan {
+    pub file: Option<String>,
+    pub start: usize,
+    pub end: usize,
+}
+
 /// One diagnostic of a failed compile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileDiagnostic {
@@ -438,6 +446,7 @@ pub struct CompileDiagnostic {
     pub title: Option<String>,
     pub phase: Option<String>,
     pub primary_label: Option<String>,
+    pub span: Option<CompileSpan>,
 }
 
 impl CompileDiagnostic {
@@ -449,6 +458,7 @@ impl CompileDiagnostic {
             title: None,
             phase: None,
             primary_label: None,
+            span: None,
         }
     }
 }

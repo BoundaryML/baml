@@ -63,6 +63,8 @@ pub enum LoadError {
     PackageNotDefined(u32),
     #[error("type index range {base}..{end} overlaps a registered module")]
     TypeIndexOverlap { base: u32, end: u32 },
+    #[error("bound class `{0}` has a different field layout than the host runtime")]
+    ClassLayoutMismatch(String),
 }
 
 /// One dynamically loaded program module, as its descriptor describes it.
@@ -323,15 +325,15 @@ impl Registry {
         }
 
         if let Some(rb) = inner.pending_rollbacks.remove(&package_id) {
-            for tag in rb.classes {
-                inner.classes.remove(&tag);
+            for tag in &rb.classes {
+                inner.classes.remove(tag);
                 // Retain `class_hooks` until `release`: type tags are reserved
                 // monotonically so later packages cannot reuse them, and
                 // instances that escaped from a failed `$init` still rely on
                 // their `ToString`/`Equals`/`Hash` hooks.
             }
-            for tag in rb.enums {
-                inner.enums.remove(&tag);
+            for tag in &rb.enums {
+                inner.enums.remove(tag);
             }
             for tag in rb.interfaces {
                 inner.interfaces.remove(&tag);
@@ -351,11 +353,30 @@ impl Registry {
                 }
                 inner.loaded.retain(|(id, _)| *id != pid);
             }
+            let rb_tags: HashSet<u64> = rb
+                .classes
+                .iter()
+                .copied()
+                .chain(rb.enums.iter().copied())
+                .collect();
             for (iface, added_rules) in rb.appended_rules {
-                let added_addrs: HashSet<usize> = added_rules
+                // Keep appended impl rules whose target pattern references a
+                // nominal type owned by the rolled-back package: those tags are
+                // monotonically reserved (never reused), and escaped instances
+                // from a failed `$init` still rely on interface dispatch until
+                // `release`. Remove any other rules so a rolled-back package
+                // cannot affect preexisting host or published types.
+                let remove_addrs: HashSet<usize> = added_rules
                     .iter()
+                    .filter(|r| {
+                        let pat = &unsafe { r.as_ref() }.for_ty_pattern;
+                        !ty_template_mentions_any_tag(pat, &rb_tags)
+                    })
                     .map(|r| r.addr().as_ptr() as usize)
                     .collect();
+                if remove_addrs.is_empty() {
+                    continue;
+                }
                 let iface_ref = unsafe { iface.as_ref() };
                 let mut guard = iface_ref
                     .dynamic_rules()
@@ -367,7 +388,7 @@ impl Registry {
                         .rules()
                         .iter()
                         .copied()
-                        .filter(|r| !added_addrs.contains(&(r.addr().as_ptr() as usize)))
+                        .filter(|r| !remove_addrs.contains(&(r.addr().as_ptr() as usize)))
                         .collect();
                     if remaining.is_empty() {
                         *guard = None;
@@ -590,7 +611,22 @@ impl Inner {
             }
         }
         for (ci, cls) in meta.classes.iter().enumerate() {
-            binding.classes[ci] = self.classes.get(&cls.type_tag).copied();
+            if let Some(existing) = self.classes.get(&cls.type_tag).copied() {
+                // SAFETY: `existing` is a live `ClassObject` registered in
+                // the host or dynamic arena for the lifetime of the runtime.
+                let existing_ref = unsafe { existing.as_ref() };
+                let existing_fields = existing_ref.fields();
+                if *existing_ref.type_args() != cls.type_args
+                    || existing_fields.len() != cls.fields.len()
+                    || existing_fields
+                        .iter()
+                        .zip(&cls.fields)
+                        .any(|(host_f, mod_f)| &*host_f.name != mod_f.name.as_str())
+                {
+                    return Err(LoadError::ClassLayoutMismatch(cls.name.clone()));
+                }
+                binding.classes[ci] = Some(existing);
+            }
         }
         for (ei, en) in meta.enums.iter().enumerate() {
             binding.enums[ei] = self.enums.get(&en.type_tag).copied();
@@ -879,4 +915,43 @@ fn alloc_rule_table(
     }
     let table = unsafe { ThinPtr::from_addr(raw.cast()) };
     (table, raw, size)
+}
+
+fn ty_template_mentions_any_tag(ty: &TyTemplate<TypeHead>, tags: &HashSet<u64>) -> bool {
+    if tags.is_empty() {
+        return false;
+    }
+    match ty {
+        TyTemplate::Class(head, args) => {
+            tags.contains(&head.type_tag().raw())
+                || args.iter().any(|a| ty_template_mentions_any_tag(a, tags))
+        }
+        TyTemplate::Enum(head) | TyTemplate::EnumVariant(head, _) | TyTemplate::TypeAlias(head) => {
+            tags.contains(&head.type_tag().raw())
+        }
+        TyTemplate::Interface(head, args, assoc) => {
+            tags.contains(&head.type_tag().raw())
+                || args.iter().any(|a| ty_template_mentions_any_tag(a, tags))
+                || assoc
+                    .iter()
+                    .any(|(_, t)| ty_template_mentions_any_tag(t, tags))
+        }
+        TyTemplate::List(inner) => ty_template_mentions_any_tag(inner, tags),
+        TyTemplate::Map { key, value } => {
+            ty_template_mentions_any_tag(key, tags) || ty_template_mentions_any_tag(value, tags)
+        }
+        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
+            elems.iter().any(|e| ty_template_mentions_any_tag(e, tags))
+        }
+        TyTemplate::Function { params, ret, .. } => {
+            params
+                .iter()
+                .any(|p| ty_template_mentions_any_tag(&p.ty, tags))
+                || ty_template_mentions_any_tag(ret, tags)
+        }
+        TyTemplate::Future(ok, err) => {
+            ty_template_mentions_any_tag(ok, tags) || ty_template_mentions_any_tag(err, tags)
+        }
+        _ => false,
+    }
 }

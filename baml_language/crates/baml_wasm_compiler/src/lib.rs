@@ -104,6 +104,14 @@ pub struct SidecarCompileRequest {
     pub dry_run: bool,
 }
 
+/// Source span for a compiler diagnostic relative to the compiled package root.
+#[derive(Debug, Clone, Serialize)]
+pub struct SidecarSpan {
+    pub file: Option<String>,
+    pub start: usize,
+    pub end: usize,
+}
+
 /// One structured diagnostic returned on compile failure.
 #[derive(Debug, Clone, Serialize)]
 pub struct SidecarDiagnostic {
@@ -112,6 +120,8 @@ pub struct SidecarDiagnostic {
     pub severity: String,
     pub phase: String,
     pub title: String,
+    pub primary_label: Option<String>,
+    pub span: Option<SidecarSpan>,
 }
 
 /// Output JSON response from [`compile_package`].
@@ -165,8 +175,21 @@ fn err_response(code: &str, message: impl Into<String>, title: &str) -> SidecarC
             severity: "error".to_string(),
             phase: String::new(),
             title: title.to_string(),
+            primary_label: None,
+            span: None,
         }],
     }
+}
+
+/// Strips the synthetic virtual root prefix (`/{package_name}/`) from a
+/// diagnostic file path so callers see the package-relative file path they passed.
+fn strip_virtual_root(path: &std::path::Path, package_name: &str) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let prefix = format!("/{package_name}/");
+    normalized
+        .strip_prefix(&prefix)
+        .unwrap_or(&normalized)
+        .to_string()
 }
 
 /// Normalizes a package-relative source path to forward slashes and verifies
@@ -451,12 +474,28 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             let diags = refused
                 .errors()
                 .iter()
-                .map(|d| SidecarDiagnostic {
-                    code: d.code().to_string(),
-                    message: d.message.clone(),
-                    severity: "error".to_string(),
-                    phase: phase_str(d.phase).to_string(),
-                    title: d.message.clone(),
+                .map(|d| {
+                    let primary_label = d
+                        .annotations
+                        .iter()
+                        .find(|a| a.is_primary)
+                        .and_then(|a| a.message.clone());
+                    let span = d.primary_span().map(|s| SidecarSpan {
+                        file: db
+                            .file_id_to_path(s.file_id)
+                            .map(|p| strip_virtual_root(p, &req.package_name)),
+                        start: usize::from(s.range.start()),
+                        end: usize::from(s.range.end()),
+                    });
+                    SidecarDiagnostic {
+                        code: d.code().to_string(),
+                        message: d.message_with_primary_label().into_owned(),
+                        severity: "error".to_string(),
+                        phase: phase_str(d.phase).to_string(),
+                        title: d.message.clone(),
+                        primary_label,
+                        span,
+                    }
                 })
                 .collect();
             return SidecarCompileResponse::Err { diagnostics: diags };
@@ -589,6 +628,8 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
                     severity: "error".to_string(),
                     phase: String::new(),
                     title: "unresolved foreign declaration".to_string(),
+                    primary_label: None,
+                    span: None,
                 })
                 .collect(),
         };
