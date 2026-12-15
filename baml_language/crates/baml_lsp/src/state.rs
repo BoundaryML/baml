@@ -299,7 +299,7 @@ pub enum OwnerEvent {
     /// contents of the roots. It replaces what the folder led to before.
     RootsLoaded {
         folder: PathBuf,
-        /// Which discovery this is (see [`GlobalState::start_discovery`]).
+        /// Which discovery this is. Only the latest one of a folder counts.
         run: u64,
         roots: Vec<LoadedRoot>,
         problems: Vec<LayoutProblem>,

@@ -16,7 +16,7 @@ use std::{
 use baml_base::{ClaimedIdentity, Name, SourceRootKind};
 use baml_db::{
     project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, project_source_root},
-    workspace::{self, ProjectFiles, Walked},
+    workspace::{self, ProjectFiles},
 };
 
 use crate::{
@@ -258,7 +258,7 @@ impl ProjectFiles for NativeFs {
     /// An editor may open any folder, so this never descends into folders
     /// that are large and never hold projects, even when no `.gitignore`
     /// names them.
-    fn project_files_below(&self, dir: &Path) -> Walked {
+    fn project_files_below(&self, dir: &Path) -> workspace::Walked {
         baml_db::project_files_below(dir, |path| {
             path.file_name()
                 .and_then(OsStr::to_str)
