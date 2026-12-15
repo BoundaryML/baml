@@ -8176,6 +8176,502 @@ pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: u64, 
     unsafe { map_clear(&mut *worker, value_from_parts(map_hdr, map_pay)) };
 }
 
+/// Fast non-resumable hash for hook-free primitive keys (`string`, `int`, `bool`, `null`).
+/// Matches [`hash_value_depth_fast`] bit-for-bit.
+#[inline]
+fn hash_prim_key(val: Value) -> u32 {
+    if let Some(i) = val.as_int() {
+        return fold_hash_u32(splitmix64(i.cast_unsigned()));
+    }
+    if let Some(b) = val.as_boolean() {
+        return fold_hash_u32(if b {
+            0x9e37_79b9_7f4a_7c15
+        } else {
+            0xbf58_476d_1ce4_e5b9
+        });
+    }
+    if val.is_null() {
+        return fold_hash_u32(0x517c_c1b7_2722_0a95);
+    }
+    unsafe { string_hash_u32(val) }
+}
+
+/// Fast equality for hook-free primitive keys (`string`, `int`, `bool`, `null`).
+#[inline]
+fn eq_prim_key(a: Value, b: Value) -> bool {
+    if a.to_words() == b.to_words() {
+        return true;
+    }
+    if let (Some(sa), Some(sb)) = (unsafe { read_str(a) }, unsafe { read_str(b) }) {
+        return sa == sb;
+    }
+    false
+}
+
+enum PrimProbe {
+    Found(Value),
+    NotFound,
+    Retry,
+}
+
+/// Single probe of `map_ptr` for a primitive key.
+#[inline]
+unsafe fn map_probe_prim_once(map_ptr: *mut MapObject, key: Value, hash: u32) -> PrimProbe {
+    #[cfg(target_family = "wasm")]
+    let (entries_ptr, index_opt, used, cap) = {
+        let ep = unsafe { (*map_ptr).entries };
+        #[allow(clippy::cast_possible_truncation)]
+        let c = unsafe { *ep.as_ref().capacity() } as usize;
+        (
+            ep,
+            unsafe { (*map_ptr).index },
+            unsafe { (*map_ptr).used } as usize,
+            c,
+        )
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let (entries_ptr, index_opt, used, cap) = {
+        // Use atomic loads matching `map_probe_seqlock_attempt` so concurrent
+        // native writers cannot trigger a Rust/LLVM data race before epoch validation.
+        let u =
+            unsafe { (&*(&raw const (*map_ptr).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
+                as usize;
+        let (ep, idx_opt) = unsafe { snapshot_map_backing(map_ptr) };
+        let ep_raw = ep.addr().as_ptr().cast::<u8>();
+        #[allow(clippy::cast_possible_truncation)]
+        let c = unsafe {
+            (&*ep_raw
+                .add(bex2_abi::MAP_ENTRIES_CAPACITY_OFFSET)
+                .cast::<AtomicU64>())
+                .load(Ordering::Relaxed) as usize
+        };
+        (ep, idx_opt, u, c)
+    };
+    if cap == 0 {
+        return PrimProbe::NotFound;
+    }
+    if used > cap {
+        return PrimProbe::Retry;
+    }
+    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+    let records = unsafe { map_entries_records_ptr(entries_raw) };
+
+    if let Some(idx_ptr) = index_opt {
+        #[cfg(target_family = "wasm")]
+        let (mask, slot_count) = {
+            #[allow(clippy::cast_possible_truncation)]
+            let sc = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
+            (unsafe { (*map_ptr).mask } as usize, sc)
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let (mask, slot_count) = {
+            let m = unsafe {
+                (&*(&raw const (*map_ptr).mask).cast::<AtomicU32>()).load(Ordering::Relaxed)
+            } as usize;
+            let idx_raw = idx_ptr.addr().as_ptr().cast::<u8>();
+            #[allow(clippy::cast_possible_truncation)]
+            let sc = unsafe {
+                (&*idx_raw
+                    .add(bex2_abi::MAP_INDEX_SLOT_COUNT_OFFSET)
+                    .cast::<AtomicU64>())
+                    .load(Ordering::Relaxed) as usize
+            };
+            (m, sc)
+        };
+        if mask.checked_add(1) != Some(slot_count) || (slot_count & mask) != 0 {
+            return PrimProbe::Retry;
+        }
+        let slots = unsafe { map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>()) };
+        let mut bucket = (hash as usize) & mask;
+        for _ in 0..slot_count {
+            #[cfg(target_family = "wasm")]
+            let slot = unsafe { *slots.add(bucket) };
+            #[cfg(not(target_family = "wasm"))]
+            let slot = unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
+            if slot == 0 {
+                return PrimProbe::NotFound;
+            }
+            if slot != MAP_SLOT_TOMBSTONE && (slot & 0xFFFF_FFFF) == u64::from(hash) {
+                #[allow(clippy::cast_possible_truncation)]
+                let rec_idx = ((slot >> 32) - 1) as usize;
+                if rec_idx >= cap {
+                    return PrimProbe::Retry;
+                }
+                let rec = unsafe { &*records.add(rec_idx) };
+                if eq_prim_key(rec.key.get_relaxed(), key) {
+                    return PrimProbe::Found(rec.value.get_relaxed());
+                }
+            }
+            bucket = (bucket + 1) & mask;
+        }
+        return PrimProbe::Retry;
+    }
+
+    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
+    for i in 0..used {
+        #[cfg(target_family = "wasm")]
+        let h = unsafe { *hashes.add(i) };
+        #[cfg(not(target_family = "wasm"))]
+        let h = unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
+        if h == hash {
+            let rec = unsafe { &*records.add(i) };
+            if eq_prim_key(rec.key.get_relaxed(), key) {
+                return PrimProbe::Found(rec.value.get_relaxed());
+            }
+        }
+    }
+    PrimProbe::NotFound
+}
+
+/// Result of a primitive-key map lookup.
+///
+/// On a miss, `Missing` carries the post-GC key value so callers that format
+/// `MapKeyNotFound` never dereference a stale pre-safepoint nursery address
+/// after a contended lookup.
+enum PrimLookupOutcome {
+    Found(Value),
+    Missing(Value),
+}
+
+/// Lock-free lookup of a primitive key in `map` (zero root pushes on uncontended reads).
+#[inline]
+unsafe fn map_lookup_prim(
+    worker: &mut OSWorker,
+    map: Value,
+    key: Value,
+    hash: u32,
+) -> PrimLookupOutcome {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = worker;
+        let map_ptr = value_as_raw_ptr(map).cast::<MapObject>();
+        match unsafe { map_probe_prim_once(map_ptr, key, hash) } {
+            PrimProbe::Found(v) => PrimLookupOutcome::Found(v),
+            PrimProbe::NotFound | PrimProbe::Retry => PrimLookupOutcome::Missing(key),
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let map_ptr = value_as_raw_ptr(map).cast::<MapObject>();
+        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
+        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
+        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) == 0 {
+            let attempt = unsafe { map_probe_prim_once(map_ptr, key, hash) };
+            fence(Ordering::SeqCst);
+            let f2 = flags_atom.load(Ordering::Acquire);
+            let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
+            if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+                match attempt {
+                    PrimProbe::Found(v) => return PrimLookupOutcome::Found(v),
+                    PrimProbe::NotFound => return PrimLookupOutcome::Missing(key),
+                    PrimProbe::Retry => {}
+                }
+            }
+        }
+        // Contended slow path: root across safepoint backoff.
+        let mark = worker.root_mark();
+        let r_map = worker.push_root(map);
+        let r_key = worker.push_root(key);
+        let mut spins: u32 = 0;
+        loop {
+            let mp = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
+            let fa = unsafe { AtomicU8::from_ptr(mp.cast::<u8>().add(1)) };
+            let e1 = unsafe { (*mp).epoch.load(Ordering::Acquire) };
+            if (fa.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) == 0 {
+                let k = worker.get_root(r_key);
+                let attempt = unsafe { map_probe_prim_once(mp, k, hash) };
+                fence(Ordering::SeqCst);
+                let f2 = fa.load(Ordering::Acquire);
+                let e2 = unsafe { (*mp).epoch.load(Ordering::Relaxed) };
+                if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+                    match attempt {
+                        PrimProbe::Found(v) => {
+                            worker.pop_roots_to(mark);
+                            return PrimLookupOutcome::Found(v);
+                        }
+                        PrimProbe::NotFound => {
+                            let relocated_key = worker.get_root(r_key);
+                            worker.pop_roots_to(mark);
+                            return PrimLookupOutcome::Missing(relocated_key);
+                        }
+                        PrimProbe::Retry => {}
+                    }
+                }
+            }
+            spins = spins.wrapping_add(1);
+            if spins < 16 {
+                std::hint::spin_loop();
+            } else {
+                worker.poll_safepoint();
+                std::thread::yield_now();
+                spins = 0;
+            }
+        }
+    }
+}
+
+/// Fast non-resumable `Map.has` for statically-known primitive keys (`string`, `int`, `bool`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_has_prim(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+) -> i64 {
+    let w = unsafe { &mut *worker };
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return 0;
+    }
+    let key = value_from_parts(key_hdr, key_pay);
+    let hash = hash_prim_key(key);
+    i64::from(matches!(
+        unsafe { map_lookup_prim(w, map, key, hash) },
+        PrimLookupOutcome::Found(_)
+    ))
+}
+
+/// Fast non-resumable `map[key]` for statically-known primitive keys (`string`, `int`, `bool`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_get_prim(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map"));
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    }
+    let key = value_from_parts(key_hdr, key_pay);
+    let hash = hash_prim_key(key);
+    let missing_key = match unsafe { map_lookup_prim(w, map, key, hash) } {
+        PrimLookupOutcome::Found(found) => {
+            if !out.is_null() {
+                unsafe { *out = found };
+            }
+            return;
+        }
+        PrimLookupOutcome::Missing(relocated_key) => relocated_key,
+    };
+    // Cold miss path: keep the post-GC key rooted through error formatting.
+    let mark = w.root_mark();
+    let r_key = w.push_root(missing_key);
+    let k_str = unsafe { format_value_fast(w, w.get_root(r_key), false) }
+        .unwrap_or_else(|_| "<key>".to_owned());
+    w.pop_roots_to(mark);
+    w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+}
+
+/// Attempts an allocation-free in-place update or capacity-available insert on a
+/// locked (or single-threaded wasm) `MapObject`.
+/// Returns `Some(prev)` on success (and unlocks on native), or `None` when
+/// empty-init or rehash is needed (leaving `obj` locked for the caller on native).
+#[inline]
+unsafe fn map_set_prim_locked_no_alloc(
+    w: &mut OSWorker,
+    obj: *mut MapObject,
+    key: Value,
+    val: Value,
+    hash: u32,
+) -> Option<Value> {
+    let entries_ptr = unsafe { (*obj).entries };
+    #[allow(clippy::cast_possible_truncation)]
+    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
+    if cap == 0 {
+        return None;
+    }
+    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+    let used = unsafe { (*obj).used } as usize;
+    let records = unsafe { map_entries_records_ptr(entries_raw) };
+    let index_opt = unsafe { (*obj).index };
+
+    let bucket_opt = if let Some(idx_ptr) = index_opt {
+        let mask = unsafe { (*obj).mask } as usize;
+        let slots = unsafe { map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>()) };
+        let mut bucket = (hash as usize) & mask;
+        let mut first_tombstone = None;
+        loop {
+            #[cfg(target_family = "wasm")]
+            let slot = unsafe { *slots.add(bucket) };
+            #[cfg(not(target_family = "wasm"))]
+            let slot = unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
+            if slot == 0 {
+                break;
+            }
+            if slot == MAP_SLOT_TOMBSTONE {
+                if first_tombstone.is_none() {
+                    first_tombstone = Some(bucket);
+                }
+            } else if (slot & 0xFFFF_FFFF) == u64::from(hash) {
+                #[allow(clippy::cast_possible_truncation)]
+                let rec_idx = ((slot >> 32) - 1) as usize;
+                let rec = unsafe { &*records.add(rec_idx) };
+                if eq_prim_key(rec.key.get_relaxed(), key) {
+                    let prev = rec.value.get_relaxed();
+                    w.heap().store_slot(w.no_gc(), &rec.value, val);
+                    #[cfg(target_family = "wasm")]
+                    unsafe {
+                        (*obj).epoch.fetch_add(1, Ordering::Relaxed);
+                    }
+                    #[cfg(not(target_family = "wasm"))]
+                    unsafe {
+                        unlock_map_bump_version(obj);
+                    }
+                    return Some(prev);
+                }
+            }
+            bucket = (bucket + 1) & mask;
+        }
+        Some(first_tombstone.unwrap_or(bucket))
+    } else {
+        let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
+        for i in 0..used {
+            if unsafe { *hashes.add(i) } == hash {
+                let rec = unsafe { &*records.add(i) };
+                if eq_prim_key(rec.key.get_relaxed(), key) {
+                    let prev = rec.value.get_relaxed();
+                    w.heap().store_slot(w.no_gc(), &rec.value, val);
+                    #[cfg(target_family = "wasm")]
+                    unsafe {
+                        (*obj).epoch.fetch_add(1, Ordering::Relaxed);
+                    }
+                    #[cfg(not(target_family = "wasm"))]
+                    unsafe {
+                        unlock_map_bump_version(obj);
+                    }
+                    return Some(prev);
+                }
+            }
+        }
+        None
+    };
+
+    // Miss: insert in place if capacity & load factor allow (zero GC allocation).
+    let live = unsafe { (*obj).len } as usize;
+    #[allow(clippy::cast_possible_truncation)]
+    let needs_rehash = match index_opt {
+        Some(idx_ptr) => {
+            let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
+            used >= cap || (used + 1) * 10 > slot_count * 7
+        }
+        None => used >= cap,
+    };
+    if needs_rehash {
+        return None;
+    }
+    let Ok(used_u32) = u32::try_from(used) else {
+        return None;
+    };
+    let no_gc = w.no_gc();
+    unsafe {
+        let rec = &*records.add(used);
+        let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
+        w.heap().store_slot(no_gc, &rec.key, key);
+        w.heap().store_slot(no_gc, &rec.value, val);
+        #[cfg(target_family = "wasm")]
+        {
+            *hashes.add(used) = hash;
+            if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
+                let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
+                *slots.add(bucket) = pack_map_slot(hash, used_u32);
+            }
+            (*obj).used = used_u32 + 1;
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                (*obj).len = (live + 1) as u32;
+            }
+            (*obj).epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            (&*hashes.add(used).cast::<AtomicU32>()).store(hash, Ordering::Release);
+            if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
+                fence(Ordering::Release);
+                let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
+                (&*slots.add(bucket).cast::<AtomicU64>())
+                    .store(pack_map_slot(hash, used_u32), Ordering::Release);
+            }
+            (&*(&raw const (*obj).used).cast::<AtomicU32>()).store(used_u32 + 1, Ordering::Release);
+            #[allow(clippy::cast_possible_truncation)]
+            (&*(&raw const (*obj).len).cast::<AtomicU32>())
+                .store((live + 1) as u32, Ordering::Release);
+            unlock_map_bump_version(obj);
+        }
+    }
+    Some(Value::NULL)
+}
+
+/// Fast non-resumable `map[key] = val` for statically-known primitive keys (`string`, `int`, `bool`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_set_prim(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    val_hdr: u64,
+    val_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map for set"));
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    }
+    let key = value_from_parts(key_hdr, key_pay);
+    let val = value_from_parts(val_hdr, val_pay);
+    let hash = hash_prim_key(key);
+
+    // Uncontended, allocation-free fast path (zero root pushes).
+    #[cfg(target_family = "wasm")]
+    {
+        let obj = value_as_raw_ptr(map).cast::<MapObject>();
+        if let Some(prev) = unsafe { map_set_prim_locked_no_alloc(w, obj, key, val, hash) } {
+            if !out.is_null() {
+                unsafe { *out = prev };
+            }
+            return;
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let raw = value_as_raw_ptr(map);
+        if unsafe { try_lock_object(raw) } {
+            fence(Ordering::SeqCst);
+            let obj = raw.cast::<MapObject>();
+            if let Some(prev) = unsafe { map_set_prim_locked_no_alloc(w, obj, key, val, hash) } {
+                if !out.is_null() {
+                    unsafe { *out = prev };
+                }
+                return;
+            }
+            unsafe { unlock_container(obj) };
+        }
+    }
+
+    // Cold path: empty init, rehash, or lock contention (roots across GC).
+    let prev = unsafe { map_set_fast(w, map, key, val) }.unwrap_or(Value::NULL);
+    if !out.is_null() {
+        unsafe { *out = prev };
+    }
+}
+
 /// Writes a flat `[key0, val0, key1, val1, ...]` array snapshot of `map` to `out`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_entries(

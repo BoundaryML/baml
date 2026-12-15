@@ -4,12 +4,15 @@
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
-        BlockId as MirBlockId, Constant, MirFunctionKind, Operand as MOp, Place, SwitchKey,
-        Terminator as MirTerminator, TyTemplate,
+        BlockId as MirBlockId, CallHeapOp, Constant, FallibleHeapOp, MirFunctionKind,
+        Operand as MOp, Place, RuntimeTy, SwitchKey, Terminator as MirTerminator, TyTemplate,
     },
 };
 use baml_native_plan::{
-    patterns::{TailCallFrame, is_tail_position_call},
+    patterns::{
+        StdlibInlineMethod, TailCallFrame, classify_stdlib_inline_method, is_prim_map_access,
+        is_tail_position_call,
+    },
     reach::{
         Bep092CallAbi, Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncSpec, ScalarAbi,
         template_to_type_key,
@@ -18,9 +21,10 @@ use baml_native_plan::{
 };
 use baml_type::typetag;
 use bex2_abi::{
-    BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET, CLOSURE_ENTRY_OFFSET,
-    INSTANCE_CLASS_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
-    PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    ARRAY_LEN_OFFSET, BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET,
+    CLOSURE_ENTRY_OFFSET, INSTANCE_CLASS_OFFSET, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
+    PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
     PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
     RAW_FUNCTION_ENTRY_OFFSET, VALUE_SIZE,
 };
@@ -289,6 +293,51 @@ impl<'a> FnCx<'_, 'a> {
             } => {
                 let eu = self.eff_unwind(*unwind)?;
                 self.with_unwind(eu, |s| {
+                    // Non-resumable fast paths for primitive-keyed map HeapCalls.
+                    if args.len() >= 2
+                        && is_prim_map_access(
+                            s.static_operand_ty(&args[0]),
+                            s.static_operand_ty(&args[1]),
+                        )
+                    {
+                        match op {
+                            CallHeapOp::Fallible(FallibleHeapOp::MapHas) => {
+                                let mv = s.lower_operand(&args[0])?;
+                                let kv = s.lower_operand(&args[1])?;
+                                let r = s
+                                    .rt_nocheck(RtImport::MapHasPrim, &[A::W, A::V(mv), A::V(kv)])
+                                    [0];
+                                s.get(r);
+                                s.i64c(0);
+                                s.i(I::I64Ne);
+                                let b = s.pop_i32();
+                                s.write_place_val(destination, Val::Bool(b))?;
+                                return Ok(());
+                            }
+                            CallHeapOp::Fallible(FallibleHeapOp::MapIndex) => {
+                                let mv = s.lower_operand(&args[0])?;
+                                let kv = s.lower_operand(&args[1])?;
+                                let r = s.rt_out_check(
+                                    RtImport::MapGetPrim,
+                                    &[A::W, A::V(mv), A::V(kv)],
+                                )?;
+                                s.write_place(destination, r)?;
+                                return Ok(());
+                            }
+                            CallHeapOp::Fallible(FallibleHeapOp::MapSet) if args.len() >= 3 => {
+                                let mv = s.lower_operand(&args[0])?;
+                                let kv = s.lower_operand(&args[1])?;
+                                let vv = s.lower_operand(&args[2])?;
+                                let r = s.rt_out_check(
+                                    RtImport::MapSetPrim,
+                                    &[A::W, A::V(mv), A::V(kv), A::V(vv)],
+                                )?;
+                                s.write_place(destination, r)?;
+                                return Ok(());
+                            }
+                            _ => {}
+                        }
+                    }
                     let mut tas = Vec::new();
                     for o in type_args {
                         tas.push(s.lower_operand(o)?);
@@ -888,6 +937,92 @@ impl<'a> FnCx<'_, 'a> {
             return Ok(self
                 .lower_direct_call_values(fid, type_args, &vals, tail)?
                 .map(Val::Boxed));
+        }
+        // Inline trivial single-op `baml.*` stdlib wrappers directly at the call site.
+        if let Some(method) = classify_stdlib_inline_method(self.m.program, fid) {
+            match (method, arg_ops) {
+                (StdlibInlineMethod::ArrayLength, [a]) => {
+                    let v = self.lower_operand(a)?;
+                    if matches!(self.static_operand_ty(a), Some(RuntimeTy::List(_))) {
+                        self.push_ptr(v);
+                        self.i(I::I64Load(mem(u32_of(ARRAY_LEN_OFFSET), 3)));
+                        return Ok(Some(Val::Int(self.pop_i64())));
+                    }
+                    return Ok(Some(Val::Int(self.len_i64(v))));
+                }
+                (StdlibInlineMethod::MapLength, [m]) => {
+                    let v = self.lower_operand(m)?;
+                    if matches!(self.static_operand_ty(m), Some(RuntimeTy::Map { .. })) {
+                        self.push_ptr(v);
+                        self.i(I::I64Load32U(mem(u32_of(MAP_LEN_OFFSET), 2)));
+                        return Ok(Some(Val::Int(self.pop_i64())));
+                    }
+                    return Ok(Some(Val::Int(self.len_i64(v))));
+                }
+                (StdlibInlineMethod::Uint8ArrayLength, [b]) => {
+                    let v = self.lower_operand(b)?;
+                    return Ok(Some(Val::Int(self.len_i64(v))));
+                }
+                (StdlibInlineMethod::StringLength, [s]) => {
+                    let v = self.lower_operand(s)?;
+                    let r = self.rt_nocheck(RtImport::StringLen, &[A::V(v)])[0];
+                    return Ok(Some(Val::Int(r)));
+                }
+                (StdlibInlineMethod::ArrayPush, [a, item]) => {
+                    let arr = self.lower_operand(a)?;
+                    let it = self.lower_operand(item)?;
+                    let known_list = matches!(self.static_operand_ty(a), Some(RuntimeTy::List(_)));
+                    let needs_barrier = !matches!(
+                        self.static_operand_ty(item),
+                        Some(RuntimeTy::Int | RuntimeTy::Bool | RuntimeTy::Float | RuntimeTy::Null)
+                    );
+                    return Ok(Some(Val::Boxed(self.array_push_fast(
+                        arr,
+                        it,
+                        false,
+                        known_list,
+                        needs_barrier,
+                    )?)));
+                }
+                (StdlibInlineMethod::ArrayAt, [a, idx]) => {
+                    let arr = self.lower_operand(a)?;
+                    let i = self.eval_i64(idx)?;
+                    return Ok(Some(Val::Boxed(self.array_at_fast(arr, i))));
+                }
+                (StdlibInlineMethod::MapHas, [m, k])
+                    if is_prim_map_access(self.static_operand_ty(m), self.static_operand_ty(k)) =>
+                {
+                    let mv = self.lower_operand(m)?;
+                    let kv = self.lower_operand(k)?;
+                    let r = self.rt_nocheck(RtImport::MapHasPrim, &[A::W, A::V(mv), A::V(kv)])[0];
+                    self.get(r);
+                    self.i64c(0);
+                    self.i(I::I64Ne);
+                    return Ok(Some(Val::Bool(self.pop_i32())));
+                }
+                (StdlibInlineMethod::MapIndex, [m, k])
+                    if is_prim_map_access(self.static_operand_ty(m), self.static_operand_ty(k)) =>
+                {
+                    let mv = self.lower_operand(m)?;
+                    let kv = self.lower_operand(k)?;
+                    return Ok(Some(Val::Boxed(self.rt_out_check(
+                        RtImport::MapGetPrim,
+                        &[A::W, A::V(mv), A::V(kv)],
+                    )?)));
+                }
+                (StdlibInlineMethod::MapSet, [m, k, v])
+                    if is_prim_map_access(self.static_operand_ty(m), self.static_operand_ty(k)) =>
+                {
+                    let mv = self.lower_operand(m)?;
+                    let kv = self.lower_operand(k)?;
+                    let vv = self.lower_operand(v)?;
+                    return Ok(Some(Val::Boxed(self.rt_out_check(
+                        RtImport::MapSetPrim,
+                        &[A::W, A::V(mv), A::V(kv), A::V(vv)],
+                    )?)));
+                }
+                _ => {}
+            }
         }
         let callee = self.compiled_callee(fid)?;
         let mut evaluated = Vec::new();

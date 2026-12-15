@@ -2508,3 +2508,149 @@ fn bridge_add_and_build_package_selector_e2e() {
         .expect("baml bridge build -p other_pkg");
     assert_eq!(wrong_pkg.status.code(), Some(2));
 }
+
+#[test]
+fn json_streaming_edge_cases_wasm_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("json_edge_cases.baml");
+    std::fs::write(
+        &src,
+        r#"
+class Point {
+  x: int
+}
+
+class PlusOne {
+  x: int,
+  implements baml.FromJson {
+    function from_json(j: baml.json.json) -> Self throws baml.json.DecodeError {
+      let base: PlusOne = baml._from_json_structural_default<PlusOne>(j);
+      PlusOne { x: base.x + 1 }
+    }
+  }
+}
+
+function check_all() -> string {
+  // 1. Ordinary object whose key matches serde_json's arbitrary_precision token
+  //    must NOT be parsed as a JSON number (`1`), while huge bigints still decode.
+  let sentinel_json = "{\"$serde_json::private::Number\":\"01\"}";
+  let parsed_sentinel = baml.json.parse(sentinel_json) catch (_) { _ => null };
+  let sentinel_ok = match (parsed_sentinel) {
+    let m: map<string, baml.json.json> => match (m["$serde_json::private::Number"]) {
+      let s: string => s == "01",
+      _ => false,
+    },
+    _ => false,
+  };
+  let sentinel_as_int_failed = baml.json.decode<int>(sentinel_json) catch (e) {
+    let err: baml.json.DecodeError => -999,
+    let err: baml.json.ParseError => -888,
+  };
+  let big_ok = baml.json.decode<bigint>("123456789012345678901234567890") catch (_) {
+    _ => 0n,
+  };
+
+  // 2. Duplicate keys resolve last-value-wins before number overflow errors,
+  //    while an unreplaced overflowing number still throws ParseError.
+  let dup_parse = baml.json.parse("{\"x\":1e400,\"x\":0}") catch (_) { _ => null };
+  let dup_parse_ok = match (dup_parse) {
+    let m: map<string, baml.json.json> => match (m["x"]) {
+      let n: int => n == 0,
+      _ => false,
+    },
+    _ => false,
+  };
+  let dup_decode_pt = baml.json.decode<Point>("{\"x\":1e400,\"x\":0}") catch (_) {
+    _ => Point { x: -1 },
+  };
+  let unreplaced_parse_err = {
+    let _ = baml.json.parse("{\"x\":1e400}");
+    "ok"
+  } catch (e) {
+    let err: baml.json.ParseError => "parse_err",
+  };
+  let unreplaced_decode_err = baml.json.decode<Point>("{\"x\":1e400}") catch (e) {
+    let err: baml.json.ParseError => Point { x: -777 },
+    let err: baml.json.DecodeError => Point { x: -666 },
+  };
+
+  // 3. Duplicate raw JSON keys in non-string-keyed maps resolve in first-key order
+  //    before key conversion (`"1"`->30 then `"01"`->20 => map[1] == 20).
+  let int_map_val = {
+    let int_map = baml.json.decode<map<int, int>>("{\"1\":10,\"01\":20,\"1\":30}");
+    int_map[1]
+  } catch (_) {
+    _ => -1,
+  };
+
+  // 4. Unknown class fields still validate numbers and lone surrogates, while
+  //    valid extra fields are ignored.
+  let valid_extra = baml.json.decode<Point>("{\"x\":7,\"extra\":{\"a\":[1,2]}}") catch (_) {
+    _ => Point { x: -1 },
+  };
+  let bad_extra_num = baml.json.decode<Point>("{\"x\":1,\"extra\":1e400}") catch (e) {
+    let err: baml.json.ParseError => Point { x: -777 },
+    let err: baml.json.DecodeError => Point { x: -666 },
+  };
+  let bad_extra_surr = baml.json.decode<Point>("{\"x\":1,\"extra\":\"\\ud800\"}") catch (e) {
+    let err: baml.json.ParseError => Point { x: -777 },
+    let err: baml.json.DecodeError => Point { x: -666 },
+  };
+
+  // 5. Optional structural default (`PlusOne?`) runs `FromJson` hook on non-null
+  //    and returns null on null.
+  let opt_src = baml.json.parse("{\"x\":1}") catch (_) { _ => null };
+  let opt_non_null = baml._from_json_structural_default<PlusOne?>(opt_src) catch (_) {
+    _ => null,
+  };
+  let opt_non_null_x = match (opt_non_null) {
+    let p: PlusOne => p.x,
+    _ => -1,
+  };
+  let opt_null = baml._from_json_structural_default<PlusOne?>(null) catch (_) {
+    _ => PlusOne { x: -1 },
+  };
+  let opt_null_ok = opt_null == null;
+
+  // 6. Cycles inside unused JSON fields must still throw DecodeError in `baml.json.to<Point>`.
+  let cyclic: map<string, baml.json.json> = { "x": 1 };
+  cyclic["extra"] = cyclic;
+  let cycle_res = baml.json.to<Point>(cyclic) catch (e) {
+    let err: baml.json.DecodeError => Point { x: -555 },
+  };
+
+  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}`;
+}
+"#,
+    )
+    .expect("write json_edge_cases.baml");
+
+    let expected =
+        "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555";
+
+    let wasm_out = Command::new(baml_cli_bin())
+        .args([
+            "run",
+            "--wasm",
+            "--file",
+            src.to_str().unwrap(),
+            "check_all",
+        ])
+        .output()
+        .expect("run --wasm json_edge_cases");
+    assert!(
+        wasm_out.status.success(),
+        "run --wasm json_edge_cases failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&wasm_out.stdout),
+        String::from_utf8_lossy(&wasm_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&wasm_out.stdout).trim(),
+        expected,
+        "wasm JSON edge cases mismatch"
+    );
+}

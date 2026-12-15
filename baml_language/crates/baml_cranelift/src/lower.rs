@@ -15,15 +15,15 @@
 use baml_bcu::{
     FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
-        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, IndexKind, IntrinsicOp,
-        Landing, Local, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RuntimeTy,
-        Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
-        UnaryOp,
+        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp, IndexKind,
+        IntrinsicOp, Landing, Local, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place,
+        RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface,
+        TypeTest, UnaryOp,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
 use baml_native_plan::{
-    patterns::{self, PlainSpawnMatch, TailCallFrame},
+    patterns::{self, PlainSpawnMatch, StdlibInlineMethod, TailCallFrame},
     safepoint::{SafepointPlan, analyze_safepoint_points},
 };
 use baml_type::{Literal, typetag};
@@ -2304,6 +2304,19 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
+    fn static_operand_ty(&self, op: &Operand) -> Option<&'a RuntimeTy> {
+        static STR_TY: RuntimeTy = RuntimeTy::String;
+        static INT_TY: RuntimeTy = RuntimeTy::Int;
+        static BOOL_TY: RuntimeTy = RuntimeTy::Bool;
+        match op {
+            Operand::Copy(p) | Operand::Move(p) => self.static_place_ty(p),
+            Operand::Constant(Constant::String(_)) => Some(&STR_TY),
+            Operand::Constant(Constant::Int(_)) => Some(&INT_TY),
+            Operand::Constant(Constant::Bool(_)) => Some(&BOOL_TY),
+            Operand::Constant(_) => None,
+        }
+    }
+
     /// Runs `f` on the object pointer of `cell` (`access` names the use in errors).
     fn with_cell_ptr<R>(
         &mut self,
@@ -2380,11 +2393,22 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     IndexKind::Map => {
                         let idx_val = self.read_local_boxed(*index);
-                        Ok(self.call_rt_checked(
-                            |r| &r.map_get,
-                            &[RtArg::Mutator, RtArg::Val(base_val), RtArg::Val(idx_val)],
-                            unwind,
-                        ))
+                        if patterns::is_prim_map_access(
+                            self.static_place_ty(base),
+                            self.static_place_ty(&Place::Local(*index)),
+                        ) {
+                            Ok(self.call_rt_checked(
+                                |r| &r.map_get_prim,
+                                &[RtArg::Mutator, RtArg::Val(base_val), RtArg::Val(idx_val)],
+                                unwind,
+                            ))
+                        } else {
+                            Ok(self.call_rt_checked(
+                                |r| &r.map_get,
+                                &[RtArg::Mutator, RtArg::Val(base_val), RtArg::Val(idx_val)],
+                                unwind,
+                            ))
+                        }
                     }
                 }
             }
@@ -2549,16 +2573,32 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     IndexKind::Map => {
                         let idx_val = self.read_local_boxed(*index);
-                        let _ = self.call_rt_checked(
-                            |r| &r.map_set,
-                            &[
-                                RtArg::Mutator,
-                                RtArg::Val(base_val),
-                                RtArg::Val(idx_val),
-                                RtArg::Val(val),
-                            ],
-                            unwind,
-                        );
+                        if patterns::is_prim_map_access(
+                            self.static_place_ty(base),
+                            self.static_place_ty(&Place::Local(*index)),
+                        ) {
+                            let _ = self.call_rt_checked(
+                                |r| &r.map_set_prim,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Val(base_val),
+                                    RtArg::Val(idx_val),
+                                    RtArg::Val(val),
+                                ],
+                                unwind,
+                            );
+                        } else {
+                            let _ = self.call_rt_checked(
+                                |r| &r.map_set,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Val(base_val),
+                                    RtArg::Val(idx_val),
+                                    RtArg::Val(val),
+                                ],
+                                unwind,
+                            );
+                        }
                         Ok(())
                     }
                 }
@@ -2715,17 +2755,34 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Payload(v_val),
                     ],
                 );
+                let prim_keys = matches!(
+                    key_ty,
+                    TyTemplate::String | TyTemplate::Int | TyTemplate::Bool
+                );
                 for (kv, vv) in eval_entries {
-                    let _ = self.call_rt_checked(
-                        |r| &r.map_set,
-                        &[
-                            RtArg::Mutator,
-                            RtArg::Val(map),
-                            RtArg::Val(kv),
-                            RtArg::Val(vv),
-                        ],
-                        unwind,
-                    );
+                    if prim_keys {
+                        let _ = self.call_rt_checked(
+                            |r| &r.map_set_prim,
+                            &[
+                                RtArg::Mutator,
+                                RtArg::Val(map),
+                                RtArg::Val(kv),
+                                RtArg::Val(vv),
+                            ],
+                            unwind,
+                        );
+                    } else {
+                        let _ = self.call_rt_checked(
+                            |r| &r.map_set,
+                            &[
+                                RtArg::Mutator,
+                                RtArg::Val(map),
+                                RtArg::Val(kv),
+                                RtArg::Val(vv),
+                            ],
+                            unwind,
+                        );
+                    }
                 }
                 map
             }
@@ -4439,6 +4496,59 @@ impl<'a> FuncLowerer<'a, '_> {
                 unwind,
             } => {
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
+                // Non-resumable fast paths for primitive-keyed map HeapCalls.
+                if args.len() >= 2
+                    && patterns::is_prim_map_access(
+                        self.static_operand_ty(&args[0]),
+                        self.static_operand_ty(&args[1]),
+                    )
+                {
+                    match op {
+                        CallHeapOp::Fallible(FallibleHeapOp::MapHas) => {
+                            let mv = self.lower_operand(&args[0], eff_unwind)?;
+                            let kv = self.lower_operand(&args[1], eff_unwind)?;
+                            let raw = self.call_rt(
+                                |r| &r.map_has_prim,
+                                &[RtArg::Mutator, RtArg::Val(mv), RtArg::Val(kv)],
+                            );
+                            let b = self.builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
+                            self.write_place_val(destination, LoweredVal::Bool(b), eff_unwind)?;
+                            self.jump_edge(cur_bb, *target);
+                            return Ok(());
+                        }
+                        CallHeapOp::Fallible(FallibleHeapOp::MapIndex) => {
+                            let mv = self.lower_operand(&args[0], eff_unwind)?;
+                            let kv = self.lower_operand(&args[1], eff_unwind)?;
+                            let r = self.call_rt_checked(
+                                |r| &r.map_get_prim,
+                                &[RtArg::Mutator, RtArg::Val(mv), RtArg::Val(kv)],
+                                eff_unwind,
+                            );
+                            self.write_place(destination, r, eff_unwind)?;
+                            self.jump_edge(cur_bb, *target);
+                            return Ok(());
+                        }
+                        CallHeapOp::Fallible(FallibleHeapOp::MapSet) if args.len() >= 3 => {
+                            let mv = self.lower_operand(&args[0], eff_unwind)?;
+                            let kv = self.lower_operand(&args[1], eff_unwind)?;
+                            let vv = self.lower_operand(&args[2], eff_unwind)?;
+                            let r = self.call_rt_checked(
+                                |r| &r.map_set_prim,
+                                &[
+                                    RtArg::Mutator,
+                                    RtArg::Val(mv),
+                                    RtArg::Val(kv),
+                                    RtArg::Val(vv),
+                                ],
+                                eff_unwind,
+                            );
+                            self.write_place(destination, r, eff_unwind)?;
+                            self.jump_edge(cur_bb, *target);
+                            return Ok(());
+                        }
+                        _ => {}
+                    }
+                }
                 let type_arg_vals = self.lower_operands(type_args, eff_unwind)?;
                 let eval_args = self.lower_operands(args, eff_unwind)?;
                 // A fallible op's result is boxed before the check; a suspending
@@ -4655,6 +4765,94 @@ impl<'a> FuncLowerer<'a, '_> {
             };
             let val = self.lower_builtin_call(fid, type_arg_vals, &eval_args, unwind)?;
             return Ok(Some(LoweredVal::Boxed(val)));
+        }
+        // Inline trivial single-op `baml.*` stdlib wrappers directly at the call site.
+        if let DirectArgs::Operands(ops) = args
+            && let Some(method) = patterns::classify_stdlib_inline_method(self.program, fid)
+        {
+            match (method, ops) {
+                (
+                    StdlibInlineMethod::ArrayLength
+                    | StdlibInlineMethod::MapLength
+                    | StdlibInlineMethod::Uint8ArrayLength,
+                    [a],
+                ) => {
+                    let v = self.lower_operand(a, unwind)?;
+                    return Ok(Some(LoweredVal::Int(self.emit_len_i64(v))));
+                }
+                (StdlibInlineMethod::StringLength, [s]) => {
+                    let v = self.lower_operand(s, unwind)?;
+                    let r = self.call_rt(|r| &r.string_len, &[RtArg::Val(v)]);
+                    return Ok(Some(LoweredVal::Int(r)));
+                }
+                (StdlibInlineMethod::ArrayPush, [a, item]) => {
+                    let arr = self.lower_operand(a, unwind)?;
+                    let it = self.lower_operand(item, unwind)?;
+                    let new_len = self.call_rt(
+                        |r| &r.array_push,
+                        &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(it)],
+                    );
+                    return Ok(Some(LoweredVal::Int(new_len)));
+                }
+                (StdlibInlineMethod::ArrayAt, [a, idx]) => {
+                    let arr = self.lower_operand(a, unwind)?;
+                    let i = self.lower_operand_val(idx, unwind)?;
+                    let i = self.lowered_i64(i);
+                    return Ok(Some(LoweredVal::Boxed(self.emit_array_at_fast(arr, i))));
+                }
+                (StdlibInlineMethod::MapHas, [m, k])
+                    if patterns::is_prim_map_access(
+                        self.static_operand_ty(m),
+                        self.static_operand_ty(k),
+                    ) =>
+                {
+                    let mv = self.lower_operand(m, unwind)?;
+                    let kv = self.lower_operand(k, unwind)?;
+                    let raw = self.call_rt(
+                        |r| &r.map_has_prim,
+                        &[RtArg::Mutator, RtArg::Val(mv), RtArg::Val(kv)],
+                    );
+                    let b = self.builder.ins().icmp_imm_s(IntCC::NotEqual, raw, 0);
+                    return Ok(Some(LoweredVal::Bool(b)));
+                }
+                (StdlibInlineMethod::MapIndex, [m, k])
+                    if patterns::is_prim_map_access(
+                        self.static_operand_ty(m),
+                        self.static_operand_ty(k),
+                    ) =>
+                {
+                    let mv = self.lower_operand(m, unwind)?;
+                    let kv = self.lower_operand(k, unwind)?;
+                    let r = self.call_rt_checked(
+                        |r| &r.map_get_prim,
+                        &[RtArg::Mutator, RtArg::Val(mv), RtArg::Val(kv)],
+                        unwind,
+                    );
+                    return Ok(Some(LoweredVal::Boxed(r)));
+                }
+                (StdlibInlineMethod::MapSet, [m, k, v])
+                    if patterns::is_prim_map_access(
+                        self.static_operand_ty(m),
+                        self.static_operand_ty(k),
+                    ) =>
+                {
+                    let mv = self.lower_operand(m, unwind)?;
+                    let kv = self.lower_operand(k, unwind)?;
+                    let vv = self.lower_operand(v, unwind)?;
+                    let r = self.call_rt_checked(
+                        |r| &r.map_set_prim,
+                        &[
+                            RtArg::Mutator,
+                            RtArg::Val(mv),
+                            RtArg::Val(kv),
+                            RtArg::Val(vv),
+                        ],
+                        unwind,
+                    );
+                    return Ok(Some(LoweredVal::Boxed(r)));
+                }
+                _ => {}
+            }
         }
         let cfid = self.reach.compiled_func_id(fid).ok_or_else(|| {
             self.unsupported(
