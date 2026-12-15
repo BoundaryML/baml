@@ -277,7 +277,9 @@ impl Command for GenerateArgs {
 impl GenerateArgs {
     fn run_generate(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         let reporter = Reporter::new();
-        let mut packages = Scope::open(cx.project_dir.as_deref())?.many(&self.packages)?;
+        let scope = Scope::open(cx.project_dir.as_deref())?;
+        let outputs = outputs_of(&scope.packages);
+        let mut packages = scope.many(&self.packages)?;
         // One package says itself that it has no generator.
         if packages.len() > 1 {
             packages.retain(|package| !package.manifest.generator.is_empty());
@@ -297,13 +299,17 @@ impl GenerateArgs {
                 );
             }
         }
+        if self.output.is_none() {
+            refuse_shared_outputs(&packages, &outputs)?;
+        }
+        let in_use: Vec<PathBuf> = outputs.into_iter().map(|output| output.dir).collect();
         reporter.status(
             "Generating",
             format!("clients with CLI version: {}", release_version()),
         );
         let mut failed = false;
         for package in packages {
-            failed |= !self.generate_package(package, &reporter)?;
+            failed |= !self.generate_package(package, &in_use, &reporter)?;
         }
         Ok(Outcome::new(
             (),
@@ -316,8 +322,13 @@ impl GenerateArgs {
     }
 
     /// Write the clients of one package. `false` when it can't, after saying
-    /// why.
-    fn generate_package(&self, package: Package, reporter: &Reporter) -> Result<bool> {
+    /// why. `in_use` are the folders that packages write clients to.
+    fn generate_package(
+        &self,
+        package: Package,
+        in_use: &[PathBuf],
+        reporter: &Reporter,
+    ) -> Result<bool> {
         // Codegen reads types across the whole project, so take the shared
         // session and prime file indexes in parallel, same as describe.
         let session = crate::project_session::ProjectSession::open_package(package)?;
@@ -678,7 +689,7 @@ impl GenerateArgs {
             if self.output.is_none()
                 && generator.package_name.is_some()
                 && let Some(previous) =
-                    package_name::superseded_default_output(&generator.output_root, &destinations)
+                    package_name::superseded_default_output(&generator.output_root, in_use)
             {
                 reporter.warning(format!(
                     "generator `{}` now writes to {}; the earlier output in {} is no longer \
@@ -699,6 +710,52 @@ impl GenerateArgs {
         reporter.finish("Finished", format!("generated {total_files} file(s)"));
         Ok(true)
     }
+}
+
+/// A folder that a generator of a package writes to.
+struct Output {
+    /// The package's folder.
+    package: PathBuf,
+    /// `[generator.<name>]` of the package called so, for messages.
+    label: String,
+    dir: PathBuf,
+}
+
+fn outputs_of(packages: &[Package]) -> Vec<Output> {
+    packages
+        .iter()
+        .flat_map(|package| {
+            let (generators, _) = discover_generators(&package.root);
+            generators.into_iter().map(|generator| Output {
+                package: package.root.clone(),
+                label: format!("`[generator.{}]` of `{}`", generator.name, package.name),
+                dir: baml_db::canonicalize_lossy(&generator.output_dir),
+            })
+        })
+        .collect()
+}
+
+/// Refuse to generate for `packages` when one of them writes to the same folder
+/// as another package of the workspace: the last one would replace the other's
+/// client.
+fn refuse_shared_outputs(packages: &[Package], outputs: &[Output]) -> Result<()> {
+    for (index, one) in outputs.iter().enumerate() {
+        for other in &outputs[index + 1..] {
+            let selected = packages
+                .iter()
+                .any(|package| package.root == one.package || package.root == other.package);
+            if selected && one.package != other.package && one.dir == other.dir {
+                anyhow::bail!(
+                    "{} and {} both write to `{}`, so one would replace the other. Nothing was \
+                     generated. Give one of them another `output_dir` or `package_name`.",
+                    one.label,
+                    other.label,
+                    one.dir.display()
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A generator left these symbols out of its SDK; say so instead of letting

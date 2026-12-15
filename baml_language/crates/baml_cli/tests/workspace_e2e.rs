@@ -285,3 +285,189 @@ fn files_in_no_package_stop_every_command() {
         assert!(stderr.contains("main.baml"), "{stderr}");
     }
 }
+
+const PYTHON: &str = "[generator.client]\noutput_type = \"python/pydantic\"\n\
+                      naming_convention = \"preserve-case\"\n";
+
+/// Two packages that write to one folder would replace each other's client, so
+/// nothing is written, also when only one of them is generated.
+#[test]
+fn generate_refuses_two_packages_with_the_same_output_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    let manifest = |name: &str, package: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\n\n{PYTHON}output_dir = \"../../clients\"\n\
+             package_name = \"{package}\"\n"
+        )
+    };
+    write(dir, "packages/search/baml.toml", &manifest("search", "api"));
+    write(dir, "packages/auth/baml.toml", &manifest("auth", "api"));
+    for args in [&["generate"][..], &["generate", "-p", "search"]] {
+        let (code, _, stderr) = run(dir, "", args);
+        assert_ne!(code, 0, "{stderr}");
+        assert!(
+            stderr.contains("`[generator.client]` of `auth`")
+                && stderr.contains("`[generator.client]` of `search`")
+                && stderr.contains("both write to"),
+            "{stderr}"
+        );
+        assert!(!dir.join("clients").exists());
+    }
+
+    write(
+        dir,
+        "packages/auth/baml.toml",
+        &manifest("auth", "auth_api"),
+    );
+    let (code, _, stderr) = run(dir, "", &["generate"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(dir.join("clients/api").is_dir() && dir.join("clients/auth_api").is_dir());
+}
+
+/// The client another package writes to the default folder is no leftover.
+#[test]
+fn generate_does_not_offer_to_delete_the_client_of_another_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "packages/auth/baml.toml",
+        &format!("[package]\nname = \"auth\"\n\n{PYTHON}output_dir = \"../../clients\"\n"),
+    );
+    write(
+        dir,
+        "packages/search/baml.toml",
+        &format!(
+            "[package]\nname = \"search\"\n\n{PYTHON}output_dir = \"../../clients\"\n\
+             package_name = \"search_api\"\n"
+        ),
+    );
+    let (code, _, stderr) = run(dir, "", &["generate"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("clients/baml_sdk"), "{stderr}");
+}
+
+fn json_summary(dir: &Path, args: &[&str]) -> serde_json::Value {
+    let args = [&["test", "--output-format", "json"], args].concat();
+    let (code, stdout, stderr) = run(dir, "", &args);
+    assert_ne!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    report["summary"].clone()
+}
+
+/// A package that doesn't compile fails the run, in the summary as well.
+#[test]
+fn the_summary_says_that_a_package_could_not_be_tested() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "packages/search/baml_src/index.baml",
+        "function find() -> int {\n    \"no\"\n}\n",
+    );
+    let summary = json_summary(dir, &[]);
+    assert_eq!(summary["outcome"], "fail", "{summary}");
+    assert_eq!(summary["passed"], 2, "{summary}");
+    assert!(
+        summary["messages"].to_string().contains("`search`"),
+        "{summary}"
+    );
+}
+
+/// Stopping at the first failure leaves the tests of later packages out, and
+/// the summary doesn't claim to know how many there are.
+#[test]
+fn stopping_early_says_that_tests_were_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "apps/desk/baml_src/main.baml",
+        "test \"same\" {\n    assert.equal(1, 2)\n}\n",
+    );
+    let summary = json_summary(dir, &["--fail-fast=immediate"]);
+    assert_eq!(summary["failed"], 1, "{summary}");
+    assert_eq!(summary["total"], 1, "{summary}");
+    assert_eq!(summary["skipped_unknown"], true, "{summary}");
+}
+
+/// `describe` needs no dependency of another package; `check` does.
+#[test]
+fn a_broken_dependency_elsewhere_does_not_stop_describe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "apps/desk/baml.toml",
+        "[package]\nname = \"desk\"\n\n[dependencies]\nidentity = { path = \"../nope\" }\n",
+    );
+    let (code, stdout, stderr) = run(dir, "", &["describe", "find", "-p", "search"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("find"), "{stdout}");
+    let (code, _, stderr) = run(dir, "", &["check", "-p", "search"]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("does not exist"), "{stderr}");
+}
+
+#[test]
+fn choosing_a_package_outside_any_project_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    for args in [
+        &["describe", "-p", "nope"][..],
+        &["fmt", "-p", "nope"],
+        &["fmt", "--workspace"],
+    ] {
+        let (code, _, stderr) = run(tmp.path(), "", args);
+        assert_ne!(code, 0, "{args:?}: {stderr}");
+    }
+}
+
+/// A file that is named is never passed over, even when it is ignored or next
+/// to the folder the package reads.
+#[test]
+fn naming_a_file_the_package_does_not_read_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(dir, "baml.toml", "[package]\nname = \"shop\"\n");
+    write(
+        dir,
+        "baml_src/main.baml",
+        "function main() -> int {\n    1\n}\n",
+    );
+    write(dir, "extra.baml", "function extra() -> int {\n    1\n}\n");
+    let check = |path: &str| run(dir, "", &["check", "--project-dir", path]);
+    let (code, _, stderr) = check("extra.baml");
+    assert_ne!(code, 0, "{stderr}");
+    assert!(stderr.contains("only reads `"), "{stderr}");
+    assert!(!stderr.contains("project of its own"), "{stderr}");
+    assert_eq!(check("baml_src/main.baml").0, 0);
+    assert_eq!(check(".").0, 0);
+
+    write(dir, "drafts/.ignore", "a.baml\n");
+    write(dir, "drafts/a.baml", "");
+    assert_ne!(check("drafts/a.baml").0, 0);
+    assert_ne!(check("drafts").0, 0);
+}
+
+/// Boundary Cloud is asked without choosing a package; only recordings on this
+/// computer belong to one.
+#[test]
+fn only_local_recordings_need_a_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    let sql = "SELECT 1";
+    let (_, _, cloud) = run(dir, "", &["cloud", "recordings", "query", sql]);
+    assert!(!cloud.contains("Pass `-p"), "{cloud}");
+    let (code, _, local) = run(dir, "", &["local", "recordings", "query", sql]);
+    assert_ne!(code, 0);
+    assert!(local.contains("`desk`"), "{local}");
+}

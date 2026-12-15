@@ -720,7 +720,16 @@ mod tests {
 
     #[test]
     fn a_folder_name_becomes_a_valid_package_name() {
-        for (path, name) in [("my-app", "my_app"), ("ai", "my_ai"), ("test", "my_test")] {
+        for (path, name) in [
+            ("my-app", "my_app"),
+            ("My Shop", "my_shop"),
+            ("1st", "my_1st"),
+            ("class", "my_class"),
+            ("std", "my_std"),
+            ("ai", "my_ai"),
+            ("test", "my_test"),
+            ("日本", "my_app"),
+        ] {
             let folder = Folder::new(&[]);
             folder.add(path, false).unwrap();
             folder.assert_package(path, name);

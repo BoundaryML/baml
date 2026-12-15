@@ -499,6 +499,16 @@ pub(crate) struct TestSummary {
 }
 
 impl TestSummary {
+    /// For a package whose tests could not be started.
+    fn could_not_run(package: &str) -> Self {
+        Self {
+            outcome: "fail".to_owned(),
+            messages: vec![format!("the tests of `{package}` could not be run")],
+            command_failed: true,
+            ..Self::default()
+        }
+    }
+
     fn nothing_selected(&self) -> bool {
         self.total == 0 && self.skipped == 0 && !self.skipped_unknown
     }
@@ -513,7 +523,7 @@ impl TestSummary {
         self.total += other.total;
         self.messages.extend(other.messages);
         self.command_failed |= other.command_failed;
-        if self.outcome == "pass" {
+        if self.outcome == "pass" || self.outcome.is_empty() {
             self.outcome = other.outcome;
         }
     }
@@ -639,7 +649,8 @@ impl TestArgs {
         let mut listed = false;
         let mut empty = Vec::new();
         let mut unfinished = Vec::new();
-        for (package, invocation) in runs {
+        let mut runs = runs.into_iter();
+        while let Some((package, invocation)) = runs.next() {
             let immediate = invocation.fail_fast == FailFast::Immediate;
             listed |= invocation.list;
             let (name, label) = (package.name.clone(), invocation.package.clone());
@@ -665,6 +676,9 @@ impl TestArgs {
             if ran != ExitCode::Success {
                 if part.summary.is_none() {
                     unfinished.push(format!("`{name}`"));
+                    if several && !listed {
+                        part.summary = Some(TestSummary::could_not_run(&name));
+                    }
                 }
                 if status == ExitCode::Success {
                     status = ran;
@@ -675,6 +689,12 @@ impl TestArgs {
             }
             report.merge(part);
             if immediate && ran != ExitCode::Success {
+                // How many tests the packages after this one have is unknown.
+                if let Some(summary) = &mut report.summary
+                    && runs.next().is_some()
+                {
+                    summary.skipped_unknown = true;
+                }
                 break;
             }
         }
@@ -692,7 +712,9 @@ impl TestArgs {
 
         // 2. One closing line for all of them.
         if let Some(summary) = &report.summary {
-            print_summary(summary, &reporter);
+            if unfinished.is_empty() || !summary.nothing_selected() {
+                print_summary(summary, &reporter);
+            }
         } else if listed && status == ExitCode::Success {
             match report.tests.len() {
                 0 => reporter.finish("Finished", "no tests selected"),
