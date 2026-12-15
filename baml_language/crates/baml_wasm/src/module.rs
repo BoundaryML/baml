@@ -152,6 +152,7 @@ pub struct ModuleBuilder {
     next_site_id: u32,
     table_slots: FxHashMap<FuncId, u32>,
     table_funcs: Vec<FuncId>,
+    deferred_error: Option<EmitError>,
 }
 
 impl ModuleBuilder {
@@ -185,6 +186,7 @@ impl ModuleBuilder {
             next_site_id,
             table_slots: FxHashMap::default(),
             table_funcs: Vec::new(),
+            deferred_error: None,
         }
     }
 
@@ -209,6 +211,11 @@ impl ModuleBuilder {
     }
 
     /// Imports a function (may be called lazily in any order).
+    ///
+    /// Reusing an existing `(module, name)` with the exact same signature
+    /// returns its existing [`FuncId`]. Calling again with a different
+    /// parameter or result signature records a signature-conflict error that
+    /// `finish_object` / `finish_dynamic` will return.
     pub fn import_function(
         &mut self,
         module: &str,
@@ -218,6 +225,15 @@ impl ModuleBuilder {
     ) -> FuncId {
         let key = (module.to_string(), name.to_string());
         if let Some(&id) = self.import_map.get(&key) {
+            if let Some(FuncEntry::Import(existing)) = self.funcs.get(id.index() as usize) {
+                let (existing_params, existing_results) = &self.types[existing.ty.index() as usize];
+                if existing_params.as_slice() != params || existing_results.as_slice() != results {
+                    let msg = format!(
+                        "import `{module}.{name}` signature conflict: previously declared ({existing_params:?}) -> {existing_results:?}, requested ({params:?}) -> {results:?}"
+                    );
+                    self.deferred_error.get_or_insert(EmitError::Module(msg));
+                }
+            }
             return id;
         }
         let ty = self.func_type(params, results);
@@ -387,6 +403,7 @@ impl ModuleBuilder {
         let base = self.dynamic_bases.map_or(1, |b| b.table_base);
         let idx = base
             .checked_add(to_u32(self.table_funcs.len()))
+            .filter(|i| i.checked_add(1).is_some())
             .ok_or_else(|| EmitError::Module("dynamic function table index overflow".into()))?;
         self.table_slots.insert(func, idx);
         self.table_funcs.push(func);
@@ -396,19 +413,36 @@ impl ModuleBuilder {
     /// Plans, compacts, GC-verifies, and structures `func` into its pre-declared `FuncId`,
     /// generating its resume thunk if needed.
     pub fn define_function(&mut self, id: FuncId, func: &Function) -> Result<(), EmitError> {
-        let (declared_ty, declared_abi, declared_name) = match self.funcs.get(id.index() as usize) {
-            Some(FuncEntry::Defined { ty, abi, name, .. }) => (*ty, *abi, name.clone()),
-            _ => return Err(EmitError::Module("cannot define an imported FuncId".into())),
-        };
+        let (declared_ty, declared_abi, declared_name, declared_param_kinds) =
+            match self.funcs.get(id.index() as usize) {
+                Some(FuncEntry::Defined {
+                    ty,
+                    abi,
+                    name,
+                    param_kinds,
+                    body,
+                    ..
+                }) => {
+                    if body.is_some() {
+                        return Err(EmitError::Module(format!(
+                            "function `{name}` is already defined"
+                        )));
+                    }
+                    (*ty, *abi, name.clone(), param_kinds.clone())
+                }
+                _ => return Err(EmitError::Module("cannot define an imported FuncId".into())),
+            };
         let (declared_params, declared_results) = &self.types[declared_ty.index() as usize];
         let actual_params = func.wasm_params();
         if declared_abi != func.abi()
+            || declared_param_kinds.as_slice() != func.param_kinds()
             || declared_params.as_slice() != actual_params.as_slice()
             || declared_results.as_slice() != func.results()
         {
             return Err(EmitError::Module(format!(
-                "function `{declared_name}` signature mismatch: declared abi={declared_abi:?} ({declared_params:?}) -> {declared_results:?}, got abi={:?} ({actual_params:?}) -> {:?}",
+                "function `{declared_name}` signature mismatch: declared abi={declared_abi:?} {declared_param_kinds:?} ({declared_params:?}) -> {declared_results:?}, got abi={:?} {:?} ({actual_params:?}) -> {:?}",
                 func.abi(),
+                func.param_kinds(),
                 func.results(),
             )));
         }
@@ -653,10 +687,14 @@ impl ModuleBuilder {
                 }
             }
             for sym in &seg.exported_symbols {
-                if (sym.offset as usize) > len {
+                let end = (sym.offset as usize).checked_add(sym.size as usize);
+                if end.is_none_or(|e| e > len) {
                     return Err(EmitError::Module(format!(
-                        "exported symbol `{}` offset {} exceeds data segment `{}` length {len}",
-                        sym.name, sym.offset, seg.name,
+                        "exported symbol `{}` range {}..{} exceeds data segment `{}` length {len}",
+                        sym.name,
+                        sym.offset,
+                        sym.offset.saturating_add(sym.size),
+                        seg.name,
                     )));
                 }
             }
@@ -666,6 +704,9 @@ impl ModuleBuilder {
 
     /// Finishes as a standard WebAssembly relocatable object file (`.o`) for `wasm-ld`.
     pub fn finish_object(mut self) -> Result<ObjectOutput, EmitError> {
+        if let Some(err) = self.deferred_error.take() {
+            return Err(err);
+        }
         if self.dynamic_bases.is_some() {
             return Err(EmitError::Module(
                 "cannot finish a dynamic-mode builder as a relocatable object".into(),
@@ -679,18 +720,25 @@ impl ModuleBuilder {
             for r in std::mem::take(&mut seg.relocs) {
                 match r {
                     DataReloc::SiteTableAddr { at } => {
-                        kept.push(DataReloc::DataAddr {
-                            at,
-                            target: site_table_seg,
-                            addend: 0,
-                        });
+                        if site_count == 0 {
+                            let a = at as usize;
+                            seg.bytes[a..a + 4].copy_from_slice(&0u32.to_le_bytes());
+                        } else {
+                            kept.push(DataReloc::DataAddr {
+                                at,
+                                target: site_table_seg,
+                                addend: 0,
+                            });
+                        }
                     }
                     DataReloc::SiteCount { at } => {
                         let a = at as usize;
                         seg.bytes[a..a + 4].copy_from_slice(&site_count.to_le_bytes());
                     }
-                    DataReloc::DataLen { .. } | DataReloc::TableLen { .. } => {
-                        // Left as 0 in `.o` mode (wasm-ld manages linear memory & table).
+                    DataReloc::DataLen { at } | DataReloc::TableLen { at } => {
+                        // Explicitly zeroed in `.o` mode (wasm-ld manages linear memory & table).
+                        let a = at as usize;
+                        seg.bytes[a..a + 4].copy_from_slice(&0u32.to_le_bytes());
                     }
                     other => kept.push(other),
                 }
@@ -723,6 +771,9 @@ impl ModuleBuilder {
     /// Finishes as a standalone single-pass dynamic `.wasm` module.
     #[allow(clippy::too_many_lines)]
     pub fn finish_dynamic(mut self) -> Result<DynamicModuleOutput, EmitError> {
+        if let Some(err) = self.deferred_error.take() {
+            return Err(err);
+        }
         let bases = self
             .dynamic_bases
             .ok_or_else(|| EmitError::Module("builder was not created in dynamic mode".into()))?;
@@ -785,6 +836,7 @@ impl ModuleBuilder {
             let idx = bases
                 .table_base
                 .checked_add(to_u32(table_funcs.len()))
+                .filter(|i| i.checked_add(1).is_some())
                 .ok_or_else(|| EmitError::Module("dynamic function table index overflow".into()))?;
             func_to_slot.insert(fid, idx);
             table_funcs.push(fid);
@@ -808,6 +860,11 @@ impl ModuleBuilder {
 
         // 3. Patch all data segment relocations in-place.
         let table_len = to_u32(table_funcs.len());
+        if table_len > 0 && bases.table_base.checked_add(table_len).is_none() {
+            return Err(EmitError::Module(
+                "dynamic function table range overflows u32".into(),
+            ));
+        }
         for seg in &mut self.segments {
             for r in &seg.relocs {
                 let (at, val) = match r {
@@ -836,7 +893,12 @@ impl ModuleBuilder {
                     }
                     DataReloc::FuncTableIndex { at, func } => (*at as usize, func_to_slot[func]),
                     DataReloc::SiteTableAddr { at } => {
-                        (*at as usize, seg_addrs[site_table_seg.index() as usize])
+                        let addr = if site_count == 0 {
+                            0
+                        } else {
+                            seg_addrs[site_table_seg.index() as usize]
+                        };
+                        (*at as usize, addr)
                     }
                     DataReloc::SiteCount { at } => (*at as usize, site_count),
                     DataReloc::DataLen { at } => (*at as usize, data_len),

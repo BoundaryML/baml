@@ -244,6 +244,19 @@ fn compile_impl(
     options: &CompileOptions,
     target: &Target,
 ) -> Result<WasmObject, CompileError> {
+    if let OutputMode::Dynamic(bases) = mode {
+        if bases.table_base == 0 {
+            return Err(CompileError::Emit(EmitError::Module(
+                "dynamic table_base must be >= 1".into(),
+            )));
+        }
+        if bases.site_base == 0 {
+            return Err(CompileError::Emit(EmitError::Module(
+                "dynamic site_base must be >= 1".into(),
+            )));
+        }
+    }
+
     let reach = baml_native_plan::reach::analyze_with(
         program,
         roots,

@@ -104,6 +104,15 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     }
 
     let mut syms: Vec<SymEntry> = Vec::new();
+    let mut non_local_syms: rustc_hash::FxHashSet<String> = rustc_hash::FxHashSet::default();
+    let mut register_non_local = |name: &str| -> Result<(), EmitError> {
+        if !non_local_syms.insert(name.to_string()) {
+            return Err(EmitError::Module(format!(
+                "duplicate non-local symbol name `{name}` in relocatable object"
+            )));
+        }
+        Ok(())
+    };
     let num_imports = to_u32(input.imports.len());
 
     // 1. Register function symbols (imports first, then defined functions).
@@ -111,6 +120,7 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     let total_funcs = input.imports.len() + input.defined.len();
     let mut func_sym: Vec<u32> = Vec::with_capacity(total_funcs);
     for (i, imp) in input.imports.iter().enumerate() {
+        register_non_local(&imp.name)?;
         let sym_idx = to_u32(syms.len());
         syms.push(SymEntry::Function {
             flags: WASM_SYM_UNDEFINED,
@@ -124,6 +134,7 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         let fid = FuncId(func_idx);
         let sym_idx = to_u32(syms.len());
         if let Some(export) = input.exported_funcs.get(&fid) {
+            register_non_local(&export.name)?;
             let flags = if export.public_export {
                 WASM_SYM_EXPORTED | WASM_SYM_NO_STRIP
             } else {
@@ -145,6 +156,7 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     }
 
     // 2. Register table 0 symbol (`__indirect_function_table`).
+    register_non_local(&input.config.table_import.name)?;
     let table_sym = to_u32(syms.len());
     syms.push(SymEntry::Table {
         flags: WASM_SYM_UNDEFINED | WASM_SYM_NO_STRIP,
@@ -168,6 +180,7 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         seg_sym.push(s_idx);
 
         for sym in &seg.exported_symbols {
+            register_non_local(&sym.name)?;
             let exp_idx = to_u32(syms.len());
             let flags = if sym.no_strip { WASM_SYM_NO_STRIP } else { 0 };
             syms.push(SymEntry::DataDefined {
@@ -182,22 +195,23 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     }
 
     // Helper to look up or lazily create an undefined data symbol (e.g. `BAML_WASM_WORKER`).
-    let mut get_or_add_data_sym = |name: &str| -> u32 {
+    let mut get_or_add_data_sym = |name: &str| -> Result<u32, EmitError> {
         if let Some(&idx) = named_data_syms.get(name) {
-            return idx;
+            return Ok(idx);
         }
+        register_non_local(name)?;
         let idx = to_u32(syms.len());
         syms.push(SymEntry::DataUndefined {
             flags: WASM_SYM_UNDEFINED,
             name: name.to_string(),
         });
         named_data_syms.insert(name.to_string(), idx);
-        idx
+        Ok(idx)
     };
 
     // Pre-register worker data symbol if configured.
     let worker_data_sym = match &input.config.worker {
-        WorkerAddr::DataSymbol(name) => Some(get_or_add_data_sym(name)),
+        WorkerAddr::DataSymbol(name) => Some(get_or_add_data_sym(name)?),
         WorkerAddr::Constant(_) => None,
         WorkerAddr::ImportedGlobal(_) => {
             return Err(EmitError::Module(
@@ -210,14 +224,14 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     for df in input.defined {
         for inst in &df.body {
             if let Inst::DataSymAddr { symbol, .. } = inst {
-                let _ = get_or_add_data_sym(symbol);
+                let _ = get_or_add_data_sym(symbol)?;
             }
         }
     }
     for seg in input.segments {
         for r in &seg.relocs {
             if let DataReloc::DataSymAddr { symbol, .. } = r {
-                let _ = get_or_add_data_sym(symbol);
+                let _ = get_or_add_data_sym(symbol)?;
             }
         }
     }
@@ -469,6 +483,7 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
     }
 
     let bytes = module.finish();
+    crate::module::validate_module(&bytes)?;
     Ok(bytes)
 }
 

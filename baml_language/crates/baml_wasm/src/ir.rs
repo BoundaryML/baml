@@ -326,6 +326,7 @@ pub(crate) const FRAME_HEADER_SIZE: u32 = 16;
 pub struct Function {
     pub(crate) name: String,
     pub(crate) abi: FunctionAbi,
+    pub(crate) param_kinds: Vec<ParamKind>,
     pub(crate) param_locals: Vec<Vec<LocalId>>,
     pub(crate) results: Vec<ValType>,
     pub(crate) result_box: ResultBox,
@@ -344,6 +345,7 @@ impl Function {
         let mut f = Self {
             name: name.to_string(),
             abi,
+            param_kinds: params.to_vec(),
             param_locals: Vec::new(),
             results: results.to_vec(),
             result_box: default_result_box(results),
@@ -390,6 +392,10 @@ impl Function {
             .iter()
             .map(|d| d.ty)
             .collect()
+    }
+
+    pub fn param_kinds(&self) -> &[ParamKind] {
+        &self.param_kinds
     }
 
     pub fn results(&self) -> &[ValType] {

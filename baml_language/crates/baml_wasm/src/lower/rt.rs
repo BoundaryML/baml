@@ -131,16 +131,14 @@ impl ModCx<'_> {
         params: &[ValType],
         results: &[ValType],
     ) -> FuncId {
-        if let Some(&f) = self.named_imports.get(name) {
-            return f;
-        }
         let f = self.mb.import_function("env", name, params, results);
-        self.named_imports.insert(name.to_string(), f);
-        self.imports.push(ImportedFunction {
-            name: name.to_string(),
-            params: params.to_vec(),
-            results: results.to_vec(),
-        });
+        if self.named_imports.insert(name.to_string(), f).is_none() {
+            self.imports.push(ImportedFunction {
+                name: name.to_string(),
+                params: params.to_vec(),
+                results: results.to_vec(),
+            });
+        }
         f
     }
 }
