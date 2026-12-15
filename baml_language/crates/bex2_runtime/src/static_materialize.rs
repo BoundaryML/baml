@@ -19,14 +19,14 @@ use bex2_heap::{
     PackageArenaBuilder, PackageArenaSizer, class_alloc_size, enum_alloc_size, interface_alloc_size,
 };
 use bex2_heap_types::{
-    ArenaList, ArenaMap, AssocBinding, AssocIndex, CalleeLayout, ClassAttributes, ClassField,
-    ClassFieldAttributes, ClassKind, ClassObject, DynamicRules, Edge, EdgeKind, EntryPoint,
-    EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject, FunctionIdentity,
-    FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod, InterfaceObject,
-    LocalName, MethodImpl, Object, ObjectLayout, PackageArena, PackageObject, RawFunctionObject,
-    RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr, SlotIndex, StringHash,
-    StringObject, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, AbiPtr,
-    usize_from_u64, write_header,
+    AbiPtr, ArenaList, ArenaMap, AssocBinding, AssocIndex, CalleeLayout, ClassAttributes,
+    ClassField, ClassFieldAttributes, ClassKind, ClassObject, DynamicRules, Edge, EdgeKind,
+    EntryPoint, EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject,
+    FunctionIdentity, FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod,
+    InterfaceObject, LocalName, MethodImpl, Object, ObjectLayout, PackageArena, PackageObject,
+    RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr,
+    SlotIndex, StringHash, StringObject, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead,
+    TypeObject, TypeTag, usize_from_u64, write_header,
 };
 
 /// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny

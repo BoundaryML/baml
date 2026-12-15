@@ -19,9 +19,9 @@ use bex2_abi::{
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
-    ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR,
+    AbiMutPtr, ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR,
     FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
-    RustPayloadVTable, ThinArc, ThinPtr, TypeHead, TypeObject, Value, Word64,
+    RustPayloadVTable, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
     BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
@@ -1033,7 +1033,7 @@ pub unsafe extern "C" fn baml_native_rt_waker_drop(data: *const c_void) {
 #[derive(Clone, Copy)]
 enum AsyncOpOwner {
     Task(*mut *mut c_void),
-    Worker(*mut Word64<*mut c_void>),
+    Worker(*mut AbiMutPtr<c_void>),
 }
 
 impl AsyncOpOwner {
@@ -1049,7 +1049,7 @@ impl AsyncOpOwner {
     unsafe fn set(self, val: *mut c_void) {
         match self {
             Self::Task(p) => unsafe { *p = val },
-            Self::Worker(p) => unsafe { *p = Word64::new(val) },
+            Self::Worker(p) => unsafe { *p = AbiMutPtr::new(val) },
         }
     }
 }
