@@ -14,6 +14,50 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 
 /**
+ * Serializes JS call arguments to JSON while emitting JS `bigint` values as
+ * exact unquoted JSON integer tokens (matching the Wasm lean JSON decoder)
+ * and leaving ordinary strings quoted.
+ */
+function stringifyJsonWithBigInts(value, seen = new Set()) {
+  if (typeof value === "bigint") return value.toString();
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (typeof value.toJSON === "function") {
+    const converted = value.toJSON();
+    if (converted !== value) return stringifyJsonWithBigInts(converted, seen);
+  }
+  if (value instanceof BigInt) return value.valueOf().toString();
+  if (value instanceof Number || value instanceof String || value instanceof Boolean) {
+    return JSON.stringify(value);
+  }
+  if (seen.has(value)) throw new TypeError("Converting circular structure to JSON");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const parts = new Array(value.length);
+      for (let i = 0; i < value.length; i++) {
+        const elem = value[i];
+        if (elem === undefined || typeof elem === "function" || typeof elem === "symbol") {
+          parts[i] = "null";
+        } else {
+          parts[i] = stringifyJsonWithBigInts(elem, seen);
+        }
+      }
+      return `[${parts.join(",")}]`;
+    }
+    const parts = [];
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined || typeof v === "function" || typeof v === "symbol") continue;
+      parts.push(`${JSON.stringify(k)}:${stringifyJsonWithBigInts(v, seen)}`);
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
  * Parses a JSON result string while preserving integer tokens outside
  * `±Number.MAX_SAFE_INTEGER` as exact decimal strings instead of rounding them
  * to IEEE-754 doubles.
@@ -1775,7 +1819,7 @@ export class BamlRuntime {
         const jsonArgs =
           typeof normalizedArgs === "string"
             ? normalizedArgs
-            : JSON.stringify(normalizedArgs, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+            : stringifyJsonWithBigInts(normalizedArgs);
         [ap, al] = this.#put(jsonArgs);
         handle = this.#exports.baml_wasm_call(np, nl, ap, al, packed ? 2 : cli ? 1 : 0) >>> 0;
       } finally {

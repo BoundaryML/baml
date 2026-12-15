@@ -240,6 +240,9 @@ export function createNodeFs() {
             }
             const next = rec.chain.then(async () => {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
+              if (rec.pos === null) {
+                throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
+              }
               if (cap === 0) {
                 const st = await rec.fh.stat();
                 const rem = Math.max(0, st.size - rec.pos);
@@ -271,13 +274,21 @@ export function createNodeFs() {
                 if (rec.inodeKey !== null) {
                   bytesWritten = await serializeAppend(rec.inodeKey, async () => {
                     const { bytesWritten: bw } = await rec.fh.write(chunk, 0, chunk.length, null);
-                    rec.pos = (await rec.fh.stat()).size;
+                    try {
+                      rec.pos = (await rec.fh.stat()).size;
+                    } catch {
+                      rec.pos = null;
+                    }
                     return bw;
                   });
                 } else {
                   ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
+                  rec.pos = null;
                 }
               } else {
+                if (rec.pos === null) {
+                  throw { code: FsErr.OTHER, message: "file cursor position is unknown" };
+                }
                 ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
                 rec.pos += bytesWritten;
               }
@@ -297,8 +308,14 @@ export function createNodeFs() {
             const next = rec.chain.then(async () => {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
               let base = 0n;
-              if (whence === 1) base = BigInt(rec.pos);
-              else if (whence === 2) base = BigInt((await rec.fh.stat()).size);
+              if (whence === 1) {
+                if (rec.pos === null) {
+                  throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
+                }
+                base = BigInt(rec.pos);
+              } else if (whence === 2) {
+                base = BigInt((await rec.fh.stat()).size);
+              }
               const target = base + delta;
               if (target < 0n) {
                 throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };

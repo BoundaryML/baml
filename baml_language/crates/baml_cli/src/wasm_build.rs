@@ -157,36 +157,83 @@ fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>
             );
         }
     }
-    // Keep track of (dst, optional backup path) for rollback.
-    let mut published: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(items.len());
+    enum Backup {
+        File(PathBuf),
+        #[cfg(unix)]
+        Symlink(PathBuf),
+    }
+
+    // Keep track of (dst, optional backup) for rollback without ever removing
+    // an existing entrypoint before its replacement is atomically renamed over it.
+    let mut published: Vec<(PathBuf, Option<Backup>)> = Vec::with_capacity(items.len());
     let mut backups_to_clean: Vec<PathBuf> = Vec::new();
     let result: Result<()> = (|| {
         for (dst, staged) in items {
-            let backup = if dst.exists() || dst.symlink_metadata().is_ok() {
-                let b = tempfile::Builder::new()
-                    .prefix(".baml-backup-")
-                    .tempfile_in(parent)
-                    .with_context(|| {
-                        format!("failed to create backup slot in {}", parent.display())
-                    })?
-                    .into_temp_path();
-                let b_path = b.to_path_buf();
-                drop(b);
-                fs::rename(&dst, &b_path).with_context(|| {
-                    format!(
-                        "failed to back up existing {} before replacing",
+            let backup = match fs::symlink_metadata(&dst) {
+                Ok(meta) => {
+                    #[cfg(unix)]
+                    if meta.file_type().is_symlink() {
+                        let target = fs::read_link(&dst).with_context(|| {
+                            format!("failed to read existing symlink {}", dst.display())
+                        })?;
+                        Some(Backup::Symlink(target))
+                    } else {
+                        let b = tempfile::Builder::new()
+                            .prefix(".baml-backup-")
+                            .tempfile_in(parent)
+                            .with_context(|| {
+                                format!("failed to create backup slot in {}", parent.display())
+                            })?
+                            .into_temp_path();
+                        let b_path = b.to_path_buf();
+                        drop(b);
+                        // Hard-link (or copy) without unlinking `dst` so
+                        // concurrent readers never observe ENOENT while the
+                        // replacement is being installed.
+                        if fs::hard_link(&dst, &b_path).is_err() {
+                            fs::copy(&dst, &b_path).with_context(|| {
+                                format!(
+                                    "failed to back up existing {} before replacing",
+                                    dst.display()
+                                )
+                            })?;
+                        }
+                        backups_to_clean.push(b_path.clone());
+                        Some(Backup::File(b_path))
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = meta;
+                        let b = tempfile::Builder::new()
+                            .prefix(".baml-backup-")
+                            .tempfile_in(parent)
+                            .with_context(|| {
+                                format!("failed to create backup slot in {}", parent.display())
+                            })?
+                            .into_temp_path();
+                        let b_path = b.to_path_buf();
+                        drop(b);
+                        if fs::hard_link(&dst, &b_path).is_err() {
+                            fs::copy(&dst, &b_path).with_context(|| {
+                                format!(
+                                    "failed to back up existing {} before replacing",
+                                    dst.display()
+                                )
+                            })?;
+                        }
+                        backups_to_clean.push(b_path.clone());
+                        Some(Backup::File(b_path))
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    return Err(anyhow!(
+                        "failed to inspect existing output {}: {e}",
                         dst.display()
-                    )
-                })?;
-                backups_to_clean.push(b_path.clone());
-                Some(b_path)
-            } else {
-                None
+                    ));
+                }
             };
             if let Err(e) = staged.persist(&dst) {
-                if let Some(ref b_path) = backup {
-                    let _ = fs::rename(b_path, &dst);
-                }
                 return Err(anyhow!("failed to persist {}: {}", dst.display(), e.error));
             }
             published.push((dst, backup));
@@ -196,10 +243,23 @@ fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>
 
     if let Err(err) = result {
         for (dst, backup) in published.into_iter().rev() {
-            let _ = fs::remove_file(&dst);
-            if let Some(b_path) = backup {
-                let _ = fs::rename(&b_path, &dst);
+            match backup {
+                Some(Backup::File(b_path)) => {
+                    // Atomically replace `dst` with its backup without an ENOENT window.
+                    let _ = fs::rename(&b_path, &dst);
+                }
+                #[cfg(unix)]
+                Some(Backup::Symlink(target)) => {
+                    let _ = fs::remove_file(&dst);
+                    let _ = std::os::unix::fs::symlink(target, &dst);
+                }
+                None => {
+                    let _ = fs::remove_file(&dst);
+                }
             }
+        }
+        for b_path in backups_to_clean {
+            let _ = fs::remove_file(b_path);
         }
         return Err(err);
     }
@@ -535,6 +595,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
               const next = rec.chain.then(async () => {
                 if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
+                if (rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
                 const want = cap === 0 ? Math.max(0, (await rec.fh.stat()).size - rec.pos) : cap;
                 if (want === 0) return new Uint8Array(0);
                 const buf = Buffer.allocUnsafe(want);
@@ -555,13 +616,15 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
                   if (rec.inodeKey !== null) {
                     bytesWritten = await serializeAppend(rec.inodeKey, async () => {
                       const { bytesWritten: bw } = await rec.fh.write(chunk, 0, chunk.length, null);
-                      rec.pos = (await rec.fh.stat()).size;
+                      try { rec.pos = (await rec.fh.stat()).size; } catch { rec.pos = null; }
                       return bw;
                     });
                   } else {
                     ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
+                    rec.pos = null;
                   }
                 } else {
+                  if (rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown" };
                   ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
                   rec.pos += bytesWritten;
                 }
@@ -575,6 +638,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
               const next = rec.chain.then(async () => {
                 if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
+                if (w === 1 && rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown after append" };
                 const base = w === 0 ? 0n : w === 1 ? BigInt(rec.pos) : BigInt((await rec.fh.stat()).size);
                 const target = base + d;
                 if (target < 0n) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
@@ -775,186 +839,70 @@ fn resolve_ty_template(ty: &TyTemplate, type_args: &[ResolvedCheckTy]) -> Resolv
     }
 }
 
-#[derive(Copy, Clone)]
-struct CheckOutcome {
-    found: bool,
-    min_back: Option<usize>,
-    truncated: bool,
+enum Uint8ArrayScan {
+    Clean,
+    FoundBytes,
+    GraphTooComplex,
 }
 
-impl CheckOutcome {
-    const FOUND: Self = Self {
-        found: true,
-        min_back: None,
-        truncated: false,
-    };
-    const CLEAN: Self = Self {
-        found: false,
-        min_back: None,
-        truncated: false,
-    };
+/// Iteratively checks whether `root` can reach an unencoded `uint8array` field
+/// in O(V + E) time per export, visiting each distinct resolved nominal
+/// instantiation at most once even across cyclic diamond graphs. If a
+/// polymorphic-recursive type graph exceeds `MAX_VISITED_TYPES`, returns
+/// `GraphTooComplex` rather than silently treating an incomplete scan as clean.
+fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: ResolvedCheckTy) -> Uint8ArrayScan {
+    const MAX_VISITED_TYPES: usize = 4096;
 
-    fn merge_clean(&mut self, other: Self) {
-        self.min_back = min_opt(self.min_back, other.min_back);
-        self.truncated |= other.truncated;
-    }
-}
+    let mut visited: std::collections::HashSet<ResolvedCheckTy> = std::collections::HashSet::new();
+    let mut queue: std::collections::VecDeque<ResolvedCheckTy> =
+        std::collections::VecDeque::from([root]);
 
-struct Uint8ArrayChecker<'a> {
-    linked: &'a LinkedMirProgram,
-    /// Completed results for fully closed subgraphs (or confirmed `true` hits).
-    memo: std::collections::HashMap<ResolvedCheckTy, bool>,
-    /// Active recursion stack mapping each in-progress nominal instantiation to
-    /// its recursion depth so cycles never loop and provisional `false` results
-    /// that depended on an ancestor cycle are never falsely memoized.
-    active: std::collections::HashMap<ResolvedCheckTy, usize>,
-}
-
-impl<'a> Uint8ArrayChecker<'a> {
-    const MAX_DEPTH: usize = 64;
-
-    fn new(linked: &'a LinkedMirProgram) -> Self {
-        Self {
-            linked,
-            memo: std::collections::HashMap::new(),
-            active: std::collections::HashMap::new(),
-        }
-    }
-
-    fn contains_unencoded(&mut self, ty: &ResolvedCheckTy) -> bool {
-        self.check(ty, 0).found
-    }
-
-    /// Checks whether `ty` can reach an unencoded `uint8array`.
-    /// When `min_back` is `Some(d)` with `d < depth` or `truncated` is true, a
-    /// `false` outcome depended on an ancestor cycle or depth cap and is not
-    /// cached until unwinding past `d`.
-    fn check(&mut self, ty: &ResolvedCheckTy, depth: usize) -> CheckOutcome {
-        if depth >= Self::MAX_DEPTH {
-            return CheckOutcome {
-                found: false,
-                min_back: None,
-                truncated: true,
-            };
-        }
+    while let Some(ty) = queue.pop_front() {
         match ty {
-            ResolvedCheckTy::Uint8Array => CheckOutcome::FOUND,
-            ResolvedCheckTy::Other => CheckOutcome::CLEAN,
-            ResolvedCheckTy::List(inner) => self.check(inner, depth + 1),
+            ResolvedCheckTy::Uint8Array => return Uint8ArrayScan::FoundBytes,
+            ResolvedCheckTy::Other => {}
+            ResolvedCheckTy::List(inner) => queue.push_back(*inner),
             ResolvedCheckTy::Map(key, value) => {
-                let mut acc = CheckOutcome::CLEAN;
-                let k = self.check(key, depth + 1);
-                if k.found {
-                    return CheckOutcome::FOUND;
-                }
-                acc.merge_clean(k);
-                let v = self.check(value, depth + 1);
-                if v.found {
-                    return CheckOutcome::FOUND;
-                }
-                acc.merge_clean(v);
-                acc
+                queue.push_back(*key);
+                queue.push_back(*value);
             }
             ResolvedCheckTy::Tuple(elems) | ResolvedCheckTy::Union(elems) => {
-                let mut acc = CheckOutcome::CLEAN;
-                for elem in elems {
-                    let res = self.check(elem, depth + 1);
-                    if res.found {
-                        return CheckOutcome::FOUND;
-                    }
-                    acc.merge_clean(res);
-                }
-                acc
+                queue.extend(elems);
             }
-            ResolvedCheckTy::Class(cid, args) => {
-                if let Some(&cached) = self.memo.get(ty) {
-                    return if cached {
-                        CheckOutcome::FOUND
-                    } else {
-                        CheckOutcome::CLEAN
-                    };
+            ResolvedCheckTy::Class(cid, ref args) => {
+                if !visited.insert(ty.clone()) {
+                    continue;
                 }
-                if let Some(&ancestor_depth) = self.active.get(ty) {
-                    return CheckOutcome {
-                        found: false,
-                        min_back: Some(ancestor_depth),
-                        truncated: false,
-                    };
+                if visited.len() > MAX_VISITED_TYPES {
+                    return Uint8ArrayScan::GraphTooComplex;
                 }
-                self.active.insert(ty.clone(), depth);
-                let mut acc = CheckOutcome::CLEAN;
-                if let baml_bcu::LocalTypeDecl::Class(cls) = &self.linked.type_def(*cid).1.decl
-                    && !class_has_custom_to_json(self.linked, *cid)
+                if let baml_bcu::LocalTypeDecl::Class(cls) = &linked.type_def(cid).1.decl
+                    && !class_has_custom_to_json(linked, cid)
                 {
                     // Visit every runtime field (including `@skip` fields, which
                     // remain in runtime metadata and are still visited by the
                     // lean JSON encoder).
                     for field in &cls.fields {
-                        let field_ty = resolve_ty_template(&field.template, args);
-                        let res = self.check(&field_ty, depth + 1);
-                        if res.found {
-                            acc = CheckOutcome::FOUND;
-                            break;
-                        }
-                        acc.merge_clean(res);
+                        queue.push_back(resolve_ty_template(&field.template, args));
                     }
-                }
-                self.active.remove(ty);
-                if acc.found {
-                    self.memo.insert(ty.clone(), true);
-                    CheckOutcome::FOUND
-                } else if !acc.truncated && acc.min_back.is_none_or(|d| d >= depth) {
-                    self.memo.insert(ty.clone(), false);
-                    CheckOutcome::CLEAN
-                } else {
-                    acc
                 }
             }
             ResolvedCheckTy::TypeAlias(aid) => {
-                if let Some(&cached) = self.memo.get(ty) {
-                    return if cached {
-                        CheckOutcome::FOUND
-                    } else {
-                        CheckOutcome::CLEAN
-                    };
+                if !visited.insert(ty) {
+                    continue;
                 }
-                if let Some(&ancestor_depth) = self.active.get(ty) {
-                    return CheckOutcome {
-                        found: false,
-                        min_back: Some(ancestor_depth),
-                        truncated: false,
-                    };
+                if visited.len() > MAX_VISITED_TYPES {
+                    return Uint8ArrayScan::GraphTooComplex;
                 }
-                self.active.insert(ty.clone(), depth);
-                let res = if let baml_bcu::LocalTypeDecl::RecursiveTypeAlias { definition } =
-                    &self.linked.type_def(*aid).1.decl
+                if let baml_bcu::LocalTypeDecl::RecursiveTypeAlias { definition } =
+                    &linked.type_def(aid).1.decl
                 {
-                    let def_ty = resolve_realized_ty(definition);
-                    self.check(&def_ty, depth + 1)
-                } else {
-                    CheckOutcome::CLEAN
-                };
-                self.active.remove(ty);
-                if res.found {
-                    self.memo.insert(ty.clone(), true);
-                    CheckOutcome::FOUND
-                } else if !res.truncated && res.min_back.is_none_or(|d| d >= depth) {
-                    self.memo.insert(ty.clone(), false);
-                    CheckOutcome::CLEAN
-                } else {
-                    res
+                    queue.push_back(resolve_realized_ty(definition));
                 }
             }
         }
     }
-}
-
-fn min_opt(a: Option<usize>, b: Option<usize>) -> Option<usize> {
-    match (a, b) {
-        (Some(x), Some(y)) => Some(x.min(y)),
-        (Some(x), None) | (None, Some(x)) => Some(x),
-        (None, None) => None,
-    }
+    Uint8ArrayScan::Clean
 }
 
 /// Rejects plain exported functions whose return type (directly or via a
@@ -962,19 +910,28 @@ fn min_opt(a: Option<usize>, b: Option<usize>) -> Option<usize> {
 /// `uint8array`, because the JSON result codec requires explicit encoding
 /// (`to_base64()` / `to_hex()`) rather than serializing raw bytes implicitly.
 fn validate_wasm_export_signatures(linked: &LinkedMirProgram, roots: &CompileRoots) -> Result<()> {
-    let mut checker = Uint8ArrayChecker::new(linked);
     for &fid in &roots.funcs {
         let (pkg, lf) = linked.func(fid);
         if let Some(sig) = &lf.body.signature {
             let ret_ty = resolve_ty_template(&sig.return_type, &[]);
-            if checker.contains_unencoded(&ret_ty) {
-                let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
-                anyhow::bail!(
-                    "exported function `{name}` returns `uint8array` (directly or in a serialized \
-                     class field), which cannot be serialized directly to JSON by `baml pack --wasm`; \
-                     return an explicitly encoded `string` (for example via `to_base64()` or \
-                     `to_hex()`) or implement `ToJson` instead"
-                );
+            match scan_unencoded_uint8array(linked, ret_ty) {
+                Uint8ArrayScan::Clean => {}
+                Uint8ArrayScan::FoundBytes => {
+                    let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
+                    anyhow::bail!(
+                        "exported function `{name}` returns `uint8array` (directly or in a \
+                         serialized class field), which cannot be serialized directly to JSON by \
+                         `baml pack --wasm`; return an explicitly encoded `string` (for example \
+                         via `to_base64()` or `to_hex()`) or implement `ToJson` instead"
+                    );
+                }
+                Uint8ArrayScan::GraphTooComplex => {
+                    let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
+                    anyhow::bail!(
+                        "exported function `{name}` has a return type graph too large to validate \
+                         for unencoded `uint8array` fields in `baml pack --wasm`"
+                    );
+                }
             }
         }
     }
@@ -1233,16 +1190,25 @@ export declare class BamlRuntime {
         };
         let arg_opt = if has_required { "" } else { "?" };
         out.push_str(&format!(
-            "  call(name: {name_json}, args{arg_opt}: {params_ts}, options?: {{ cli?: boolean; packed?: boolean }}): Promise<{ret_ts}>;\n"
+            "  call(name: {name_json}, args{arg_opt}: {params_ts}, options?: {{ cli?: false; packed?: false }}): Promise<{ret_ts}>;\n"
         ));
     }
+
+    out.push_str(
+        r#"  call<T = unknown>(
+    name: string,
+    args: string[] | Record<string, unknown> | unknown[] | string,
+    options: { cli: true; packed?: boolean } | { cli?: boolean; packed: true },
+  ): Promise<T | null>;
+"#,
+    );
 
     if known_names.is_empty() {
         out.push_str(
             r#"  call<T = unknown>(
     name: string,
     args?: Record<string, unknown> | unknown[] | string,
-    options?: { cli?: boolean; packed?: boolean },
+    options?: { cli?: false; packed?: false },
   ): Promise<T>;
 "#,
         );
@@ -1252,7 +1218,7 @@ export declare class BamlRuntime {
             "  call<T = unknown, K extends string = string>(\n\
              \x20   name: K extends {union} ? never : K,\n\
              \x20   args?: Record<string, unknown> | unknown[] | string,\n\
-             \x20   options?: {{ cli?: boolean; packed?: boolean }},\n\
+             \x20   options?: {{ cli?: false; packed?: false }},\n\
              \x20 ): Promise<T>;\n"
         ));
     }
