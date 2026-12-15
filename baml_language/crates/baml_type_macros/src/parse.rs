@@ -1,6 +1,8 @@
 //! Parsing and resolution of the `ty_family!` DSL.
 //!
-//! The DSL has four sections, in order:
+//! The DSL has five sections, in order:
+//! 0. `pointers path::to::module;` — where `RefLike`, `ReadRef` and `Boxed`
+//!    live: the family of indirections every plain member is generic over.
 //! 1. `axes { a, b, c, ... }` — the membership categories.
 //! 2. one or more `type Name { includes: [..axes..], child: C }` where `C`
 //!    is `Self` (deep), another member's name (shallow), or
@@ -30,6 +32,7 @@ use syn::{
 
 mod kw {
     syn::custom_keyword!(axes);
+    syn::custom_keyword!(pointers);
     syn::custom_keyword!(interned);
     syn::custom_keyword!(satellite);
     syn::custom_keyword!(includes);
@@ -41,6 +44,7 @@ mod kw {
 // ── Raw parse ────────────────────────────────────────────────────────────────
 
 pub(crate) struct FamilyInput {
+    pointers: syn::Path,
     axes: Vec<Ident>,
     members: Vec<MemberInput>,
     satellites: Vec<SatelliteInput>,
@@ -74,6 +78,10 @@ struct SatelliteInput {
 
 impl Parse for FamilyInput {
     fn parse(input: ParseStream) -> syn::Result<Self> {
+        input.parse::<kw::pointers>()?;
+        let pointers = input.call(syn::Path::parse_mod_style)?;
+        input.parse::<Token![;]>()?;
+
         input.parse::<kw::axes>()?;
         let axes_content;
         braced!(axes_content in input);
@@ -97,6 +105,7 @@ impl Parse for FamilyInput {
 
         let master: ItemEnum = input.parse()?;
         Ok(FamilyInput {
+            pointers,
             axes,
             members,
             satellites,
@@ -182,6 +191,11 @@ fn parse_satellite(input: ParseStream) -> syn::Result<SatelliteInput> {
 // ── Resolved form ────────────────────────────────────────────────────────────
 
 pub(crate) struct Family {
+    /// The module holding `RefLike`, `ReadRef` and `Boxed`: the family of
+    /// indirections every plain member is generic over (see `crate::node`).
+    pub(crate) pointers: syn::Path,
+    /// The traits the master derives, written out for every node.
+    pub(crate) node_attrs: crate::node::NodeAttrs,
     pub(crate) master_ident: Ident,
     /// Attributes on the master `enum` (derives + docs), re-emitted per member.
     pub(crate) master_attrs: Vec<Attribute>,
@@ -285,6 +299,7 @@ pub(crate) struct MVariant {
 impl Family {
     pub(crate) fn from_input(input: FamilyInput) -> syn::Result<Self> {
         let FamilyInput {
+            pointers,
             axes,
             members,
             satellites,
@@ -371,6 +386,8 @@ impl Family {
             .collect::<syn::Result<Vec<_>>>()?;
 
         Ok(Family {
+            pointers,
+            node_attrs: crate::node::NodeAttrs::from_master(&master.attrs)?,
             master_ident,
             master_attrs: master.attrs,
             generics: master.generics,

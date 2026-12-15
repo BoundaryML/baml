@@ -16,8 +16,8 @@
 
 use std::collections::HashMap;
 
-use proc_macro2::{Group, Ident, Literal, TokenStream, TokenTree};
-use quote::{ToTokens, format_ident, quote};
+use proc_macro2::{Group, Ident, TokenStream, TokenTree};
+use quote::{format_ident, quote};
 use syn::{Attribute, Fields, GenericParam, Generics, Index, parse_quote};
 
 use crate::parse::{Child, Family, MVariant, Member, Satellite};
@@ -58,8 +58,6 @@ pub(crate) fn emit(family: &Family) -> TokenStream {
 
 fn gen_member_enum(family: &Family, member: &Member, child_idx: usize) -> TokenStream {
     let child = &family.members[child_idx];
-    let map = replacements(family, &child.name);
-
     // Each variant carries its explicit stable discriminant from the master
     // declaration — not its position within this member. Members
     // that omit variants therefore leave gaps in their discriminant sequence
@@ -67,36 +65,20 @@ fn gen_member_enum(family: &Family, member: &Member, child_idx: usize) -> TokenS
     // `#[repr(C, u8)]` tag in every member that includes it. That cross-member
     // tag identity is exactly what lets an upcast reinterpret one member's bytes
     // as another's without a walk (see `convert::gen_widen_transmute`).
-    let variants = family
-        .variants
-        .iter()
-        .filter(|v| member.includes.contains(&v.axis))
-        .map(|v| {
-            let attrs = &v.attrs;
-            let ident = &v.ident;
-            let fields = replace_idents(v.fields.to_token_stream(), &map);
-            let disc = Literal::u8_unsuffixed(v.discriminant);
-            quote! { #(#attrs)* #ident #fields = #disc }
-        });
-
+    let variants: Vec<&MVariant> = member_variants(family, member).collect();
     let docs = member_docs(family, member);
-    let derives = nondoc_attrs(&family.master_attrs);
-    let name = &member.name;
-    // Declared with the master's generics *including* defaults (overridden by
-    // the member's own `head:` when it declares one), so a bare member name in
-    // type position denotes the head its layer works in.
-    let generics = member.declaration_generics(&family.generics);
-    quote! {
-        #(#docs)*
-        #(#derives)*
-        // `repr(C, u8)`: a layout-stable `{ u8 tag, C-union payload }` shared
-        // identically across the family, so members with matching size/align are
-        // mutually transmutable.
-        #[repr(C, u8)]
-        pub enum #name #generics {
-            #(#variants),*
-        }
-    }
+    // The alias is declared with the master's generics *including* defaults
+    // (overridden by the member's own `head:` when it declares one), so a bare
+    // member name in type position denotes the head its layer works in.
+    let alias_generics = member.declaration_generics(&family.generics);
+    crate::node::gen_member_node(
+        family,
+        &member.name,
+        &child.name,
+        &variants,
+        &docs,
+        &alias_generics,
+    )
 }
 
 /// The variants present in `member` (those whose axis is in its include-set).
@@ -958,10 +940,8 @@ fn gen_satellite(family: &Family, member: &Member, sat: &Satellite) -> TokenStre
     let sat_name = satellite_name_for(&member.name, &sat.name);
     let map = replacements(family, &member.name);
 
-    let fields = replace_idents(sat.fields.to_token_stream(), &map);
-    let derives = satellite_attrs(&family.master_attrs);
     // A satellite twin defaults its head like the member it accompanies.
-    let generics = member.declaration_generics(&sat.generics);
+    let alias_generics = member.declaration_generics(&sat.generics);
     let (impl_g, ty_g, where_c) = sat.generics.split_for_impl();
     let methods = sat.methods.as_ref().map(|body| {
         let body = replace_idents(body.clone(), &map);
@@ -975,17 +955,17 @@ fn gen_satellite(family: &Family, member: &Member, sat: &Satellite) -> TokenStre
         " Companion of [`{}`] for the `{}` member of the family.",
         sat.name, member.name
     );
+    let node = crate::node::gen_satellite_node(
+        family,
+        &member.name,
+        &sat_name,
+        &sat.generics,
+        &sat.fields,
+        &[quote! { #[doc = #doc] }],
+        &alias_generics,
+    );
     quote! {
-        #[doc = #doc]
-        #(#derives)*
-        // `repr(C)`: a fixed field order shared across the family so a satellite
-        // is layout-identical to its siblings (they differ only in the recursive
-        // field's member type), letting the enum-level conversion reinterpret a
-        // `Vec<FunctionParamTy>` field as `Vec<RuntimeFunctionParamTy>` soundly.
-        #[repr(C)]
-        pub struct #sat_name #generics {
-            #fields
-        }
+        #node
         #methods
         #visitors
         #mappers
@@ -1095,17 +1075,6 @@ fn member_docs(family: &Family, member: &Member) -> Vec<TokenStream> {
         );
         vec![quote! { #[doc = #text] }]
     }
-}
-
-fn nondoc_attrs(attrs: &[Attribute]) -> Vec<&Attribute> {
-    attrs.iter().filter(|a| !is_doc(a)).collect()
-}
-
-fn satellite_attrs(attrs: &[Attribute]) -> Vec<&Attribute> {
-    attrs
-        .iter()
-        .filter(|attr| !is_doc(attr) && !attr.path().is_ident("borsh"))
-        .collect()
 }
 
 pub(crate) fn is_doc(attr: &Attribute) -> bool {

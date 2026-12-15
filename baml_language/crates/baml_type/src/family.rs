@@ -34,13 +34,14 @@
 //! `runtime_ty.rs`, and `realized_ty.rs`.
 
 use baml_type_macros::ty_family;
-use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{
     DefaultCompilerHead, Freshness, FunctionParamMode, Literal, MediaKind, Name, ParamTy, TypeName,
 };
 
 ty_family! {
+    pointers crate::refs;
+
     axes { concrete, abstract, literal, never, typevar, projection, lower, infer, error, special, generic_alias, frame, media }
 
     // The FINALIZED compiler type: what type checking hands downstream (TIR
@@ -185,7 +186,7 @@ ty_family! {
     /// Runtime code holds a [`RuntimeTy`], which has none of the latter:
     /// `lower_to_runtime` is the boundary that rejects them.
     ///
-    #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, BorshSerialize, BorshDeserialize)]
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, borsh::BorshSerialize, borsh::BorshDeserialize)]
     #[borsh(use_discriminant = true)]
     pub enum Ty<N: Clone = TypeName> {
         #[axis(concrete)]
@@ -825,6 +826,40 @@ mod tests {
         assert_eq!(tag::<ConcreteTy<TypeName>>(ConcreteTy::Never), 28);
     }
 
+    /// Lock the bytes of a whole tree, not only its tags: an artifact or a
+    /// recording written by one build is read by another. A round trip cannot
+    /// show a change, since it would write and read the new bytes alike.
+    #[test]
+    fn borsh_writes_these_bytes() {
+        let tree: RuntimeTy<u32> = RuntimeTy::Function {
+            params: Box::new([crate::RuntimeFunctionParamTy::optional(
+                Some(Name::new("x")),
+                RuntimeTy::List(Box::new(RuntimeTy::Int)),
+            )]),
+            ret: Box::new(RuntimeTy::Interface(
+                7,
+                Box::new([RuntimeTy::Enum(8)]),
+                Box::new([(Name::new("Item"), RuntimeTy::String)]),
+            )),
+            throws: Box::new(RuntimeTy::Never),
+        };
+        assert_eq!(
+            borsh::to_vec(&tree).unwrap(),
+            [
+                16, // Function
+                1, 0, 0, 0, // params: one
+                1, 1, 0, 0, 0, b'x', // name: Some("x")
+                13, 0, // ty: List(Int)
+                1, // mode: Optional
+                10, 7, 0, 0, 0, // ret: Interface(7, ..)
+                1, 0, 0, 0, 11, 8, 0, 0, 0, // generics: [Enum(8)]
+                1, 0, 0, 0, // associated types: one
+                4, 0, 0, 0, b'I', b't', b'e', b'm', 3,  // ("Item", String)
+                28, // throws: Never
+            ]
+        );
+    }
+
     /// The leading byte of a `#[repr(C, u8)]` value is its discriminant. Reading
     /// it directly lets us assert a logical variant carries the same *in-memory*
     /// tag in every member — the premise the zero-cost `transmute` upcasts rest
@@ -955,5 +990,110 @@ mod tests {
             RuntimeTy::try_from(bad),
             Err(NotRuntimeTy { variant: "Error" })
         );
+    }
+
+    /// A second family of indirections, sharing where `Boxed` owns: what a
+    /// node over anything but boxes looks like to the traits written for it.
+    struct Shared;
+
+    impl crate::RefLike for Shared {
+        type One<T> = std::rc::Rc<T>;
+        type Many<T> = std::rc::Rc<[T]>;
+
+        fn clone_one<T: Clone>(one: &std::rc::Rc<T>) -> std::rc::Rc<T> {
+            std::rc::Rc::clone(one)
+        }
+
+        fn clone_many<T: Clone>(many: &std::rc::Rc<[T]>) -> std::rc::Rc<[T]> {
+            std::rc::Rc::clone(many)
+        }
+    }
+
+    impl crate::ReadRef for Shared {
+        fn one<T>(one: &std::rc::Rc<T>) -> &T {
+            one
+        }
+
+        fn many<T>(many: &std::rc::Rc<[T]>) -> &[T] {
+            many
+        }
+    }
+
+    // Named at the family, as `Ty` is at `Boxed`: a constructor reached
+    // through the alias knows its field types, so an array still coerces to
+    // the sequence the variant holds.
+    type SharedTy = crate::TyIn<TypeName, Shared>;
+    type SharedParam = crate::FunctionParamTyIn<TypeName, Shared>;
+
+    /// `map<string, (x: int, y?: bool[]) -> Iterator<int | null, Item = string>>`
+    /// over `Shared`: [`deep_concrete`], child for child.
+    fn deep_shared() -> SharedTy {
+        use std::rc::Rc;
+
+        use crate::FunctionParamMode;
+
+        SharedTy::Map {
+            key: Rc::new(SharedTy::String),
+            value: Rc::new(SharedTy::Function {
+                params: Rc::new([
+                    SharedParam {
+                        name: Some(Name::new("x")),
+                        ty: SharedTy::Int,
+                        mode: FunctionParamMode::Required,
+                    },
+                    SharedParam {
+                        name: Some(Name::new("y")),
+                        ty: SharedTy::List(Rc::new(SharedTy::Bool)),
+                        mode: FunctionParamMode::Optional,
+                    },
+                ]),
+                ret: Rc::new(SharedTy::Interface(
+                    qtn("Iterator"),
+                    Rc::new([SharedTy::Union(Rc::new([SharedTy::Int, SharedTy::Null]))]),
+                    Rc::new([(Name::new("Item"), SharedTy::String)]),
+                )),
+                throws: Rc::new(SharedTy::Never),
+            }),
+        }
+    }
+
+    /// The traits a node has at any readable family agree with the ones the
+    /// boxed tree has: the same text, the same hash, the same order. A tree
+    /// stored behind other pointers is the same type to everything that
+    /// compares, hashes or prints it.
+    #[test]
+    fn a_node_over_another_family_reads_as_the_boxed_tree() {
+        use std::hash::{BuildHasher, RandomState};
+
+        let boxed = deep_concrete();
+        let shared = deep_shared();
+
+        assert_eq!(format!("{shared:?}"), format!("{boxed:?}"));
+        let hasher = RandomState::new();
+        assert_eq!(hasher.hash_one(&shared), hasher.hash_one(&boxed));
+
+        // Cloning a sharing family copies pointers, and the copy is equal.
+        let copy = shared.clone();
+        assert_eq!(copy, shared);
+        let (SharedTy::Map { value: a, .. }, SharedTy::Map { value: b, .. }) = (&shared, &copy)
+        else {
+            unreachable!("both are the map built above")
+        };
+        assert!(std::rc::Rc::ptr_eq(a, b));
+
+        // Ordered as the boxed tree orders: by variant, then by children.
+        let shared_list: SharedTy = SharedTy::List(std::rc::Rc::new(SharedTy::Int));
+        let boxed_list: Ty<TypeName> = Ty::List(Box::new(Ty::Int));
+        assert_eq!(shared_list.cmp(&shared), boxed_list.cmp(&boxed));
+        assert_eq!(shared.cmp(&shared_list), boxed.cmp(&boxed_list));
+        assert_eq!(
+            shared_list.partial_cmp(&shared),
+            boxed_list.partial_cmp(&boxed)
+        );
+        let longer: SharedTy = SharedTy::List(std::rc::Rc::new(SharedTy::List(std::rc::Rc::new(
+            SharedTy::Int,
+        ))));
+        assert!(shared_list < longer);
+        assert_ne!(shared_list, longer);
     }
 }

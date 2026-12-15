@@ -6,7 +6,9 @@
 //! one source of truth:
 //!
 //! - each member enum (deep self-recursive, or shallow over a designated child
-//!   type), with only the variants whose axis is in the member's include-set;
+//!   type), with only the variants whose axis is in the member's include-set,
+//!   as a node generic over its indirections plus an alias at `Boxed` (see
+//!   `node`);
 //! - the companion ("satellite") structs threaded per member (e.g.
 //!   `RuntimeFunctionParamTy`);
 //! - the mechanical `attr`/`with_attr` accessors;
@@ -28,6 +30,7 @@ use crate::parse::{Family, FamilyInput};
 mod convert;
 mod emit;
 mod interned_member;
+mod node;
 mod parse;
 
 /// Generate the `Ty` family. See the crate docs for the DSL and what is
@@ -42,5 +45,64 @@ pub fn ty_family(input: TokenStream) -> TokenStream {
             quote! { #types #conversions }.into()
         }
         Err(err) => err.to_compile_error().into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proc_macro2::TokenStream;
+    use quote::quote;
+
+    use crate::{
+        emit,
+        parse::{Family, FamilyInput},
+    };
+
+    /// Whether a family with a field of type `field` is refused for it.
+    fn is_refused(field: &TokenStream) -> bool {
+        let input: FamilyInput = syn::parse2(quote! {
+            pointers refs;
+            axes { core }
+            type Ty { includes: [core], child: Self }
+            #[derive(Debug, Clone, PartialEq, Eq)]
+            pub enum Ty<N: Clone = u32> {
+                #[axis(core)]
+                Field(#field) = 0,
+                #[axis(core)]
+                List(Box<Ty<N>>) = 1,
+                #[axis(core)]
+                Named(N) = 2,
+            }
+        })
+        .expect("the family is well formed");
+        let family = Family::from_input(input).expect("the family resolves");
+        emit::emit(&family)
+            .to_string()
+            .contains("ty_family: unsupported")
+    }
+
+    #[test]
+    fn field_shapes_are_accepted_or_refused() {
+        for accepted in [
+            quote!(u32),
+            quote!(Box<u32>),
+            quote!(Vec<u32>),
+            quote!(Option<N>),
+            quote!(Option<Box<Ty<N>>>),
+            quote!(Option<Box<[Ty<N>]>>),
+            quote!(Box<[(u32, Ty<N>)]>),
+        ] {
+            assert!(!is_refused(&accepted), "{accepted}");
+        }
+        for refused in [
+            // `None` would be stored differently in each member.
+            quote!(Option<Ty<N>>),
+            quote!(Box<[Option<Ty<N>>]>),
+            quote!(Option<(u32, Ty<N>)>),
+            // The sequence a node can hold is `Box<[..]>`.
+            quote!(Vec<Ty<N>>),
+        ] {
+            assert!(is_refused(&refused), "{refused}");
+        }
     }
 }
