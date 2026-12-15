@@ -129,6 +129,7 @@ fn publish_staged_files(
         .create(true)
         .read(true)
         .write(true)
+        .truncate(false)
         .open(&lock_path)
         .with_context(|| format!("failed to open publish lock {}", lock_path.display()))?;
     lock_file
