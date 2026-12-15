@@ -16,8 +16,8 @@ use bex2_abi::{
     OSWorker, array_storage_data_ptr, instance_slots_ptr, value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
-    ArrayObject, ClassKind, ClassObject, EnumObject, EnumVariantObject, ObjectLayout, ThinPtr,
-    TypeAliasObject, TypeHead, TypeObject, Value,
+    ArrayObject, ClassField, ClassKind, ClassObject, EnumObject, EnumVariantObject, ObjectLayout,
+    ThinPtr, TypeAliasObject, TypeHead, TypeObject, Value,
 };
 use num_bigint::BigInt;
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
@@ -2022,6 +2022,61 @@ impl<'de> Visitor<'de> for MapVisitor<'_, '_> {
     }
 }
 
+/// Lookup index from effective JSON key to field index for a class.
+///
+/// Uses a zero-allocation linear scan for small classes (`<= 16` fields) and a
+/// `HashMap` for wider classes so objects with many extra keys stay $O(1)$ per
+/// key instead of $O(\text{keys} \times \text{fields})$. Returns `None` if two
+/// non-skipped fields resolve to the same effective JSON key (e.g. a
+/// `@json.flatten` field colliding with `@json.rename`), signaling the caller
+/// to fall back to the base runtime decoder.
+enum ClassFieldIndex<'a> {
+    Small {
+        fields: &'a [ClassField],
+        aliased: bool,
+    },
+    Indexed(HashMap<&'a str, usize>),
+}
+
+impl<'a> ClassFieldIndex<'a> {
+    fn build(fields: &'a [ClassField], aliased: bool) -> Option<Self> {
+        if fields.len() <= 16 {
+            for (i, f) in fields.iter().enumerate() {
+                if aliased && f.attrs.skip {
+                    continue;
+                }
+                let k = field_json_key(f, aliased);
+                for g in &fields[i + 1..] {
+                    if !(aliased && g.attrs.skip) && field_json_key(g, aliased) == k {
+                        return None;
+                    }
+                }
+            }
+            Some(Self::Small { fields, aliased })
+        } else {
+            let mut map = HashMap::with_capacity(fields.len());
+            for (i, f) in fields.iter().enumerate() {
+                if aliased && f.attrs.skip {
+                    continue;
+                }
+                if map.insert(field_json_key(f, aliased), i).is_some() {
+                    return None;
+                }
+            }
+            Some(Self::Indexed(map))
+        }
+    }
+
+    fn lookup(&self, key: &str) -> Option<usize> {
+        match self {
+            Self::Small { fields, aliased } => fields
+                .iter()
+                .position(|f| !(*aliased && f.attrs.skip) && field_json_key(f, *aliased) == key),
+            Self::Indexed(map) => map.get(key).copied(),
+        }
+    }
+}
+
 struct ClassVisitor<'a> {
     w: &'a mut OSWorker,
     class: ThinPtr<ClassObject>,
@@ -2040,6 +2095,10 @@ impl<'de> Visitor<'de> for ClassVisitor<'_> {
         let cls_ref = unsafe { self.class.as_ref() };
         let ta_count = usize::from(*cls_ref.type_args());
         let fields = cls_ref.fields();
+        let Some(field_index) = ClassFieldIndex::build(fields, self.opts.aliased) else {
+            *self.side_err = Some(StreamSideErr::Fallback);
+            return Err(de::Error::custom("fallback on duplicate class JSON key"));
+        };
 
         // Peek first key before allocating so a JSON number token (or object
         // whose first key is the internal number sentinel) falls back cleanly.
@@ -2074,10 +2133,8 @@ impl<'de> Visitor<'de> for ClassVisitor<'_> {
                               map: &mut A,
                               side_err: &mut Option<StreamSideErr>|
          -> Result<(), A::Error> {
-            let found = fields.iter().enumerate().find(|(_, f)| {
-                !(self.opts.aliased && f.attrs.skip) && field_json_key(f, self.opts.aliased) == key
-            });
-            if let Some((idx, field)) = found {
+            if let Some(idx) = field_index.lookup(key) {
+                let field = &fields[idx];
                 let field_val = map.next_value_seed(StreamTypedSeed {
                     w,
                     ty: JsonTy::Template(&field.ty),
@@ -2492,6 +2549,11 @@ unsafe fn decode_baml_val_depth(
 
             let ta_count = usize::from(*cls_ref.type_args());
             let fields = cls_ref.fields();
+            let Some(field_index) = ClassFieldIndex::build(fields, opts.aliased) else {
+                active.pop();
+                w.pop_roots_to(mark);
+                return None;
+            };
             let inst = unsafe { w.alloc_instance_val(class) };
             let r_inst = w.push_root(inst);
             store_class_type_args(w, r_inst, ta_count, &child_type_args);
@@ -2515,10 +2577,8 @@ unsafe fn decode_baml_val_depth(
                     w.pop_roots_to(mark);
                     return None;
                 };
-                let found = fields.iter().enumerate().find(|(_, f)| {
-                    !(opts.aliased && f.attrs.skip) && field_json_key(f, opts.aliased) == key_str
-                });
-                if let Some((idx, field)) = found {
+                if let Some(idx) = field_index.lookup(key_str) {
+                    let field = &fields[idx];
                     let vv = w.get_root(rv);
                     let Some(field_val) = (unsafe {
                         decode_baml_val_depth(
