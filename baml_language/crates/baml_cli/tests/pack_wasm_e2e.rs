@@ -2780,11 +2780,11 @@ function parse_dynamic_json() -> int {
       let d = ce.diagnostics[0];
       let phase = d.phase ?? "none";
       let span_file = match (d.span) {
-        s: reflect.Span => s.file ?? "none",
+        let s: reflect.Span => s.file ?? "none",
         null => "null",
       };
       let span_nonempty = match (d.span) {
-        s: reflect.Span => s.end > s.start,
+        let s: reflect.Span => s.end > s.start,
         null => false,
       };
       let has_types = d.message.includes("int") && d.message.includes("string");
