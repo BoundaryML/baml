@@ -2752,19 +2752,11 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Rvalue::ConcatStrings(operands) => {
                 let vals = self.lower_operands(operands, unwind)?;
-                let Some((&first, rest)) = vals.split_first() else {
-                    let empty = self.builder.ins().iconst(types::I64, 0);
-                    return Ok(LoweredVal::Boxed(self.call_rt(
-                        |r| &r.alloc_string,
-                        &[RtArg::Mutator, RtArg::Raw(empty), RtArg::Raw(empty)],
-                    )));
-                };
-                rest.iter().fold(first, |acc, &rhs| {
-                    self.call_rt(
-                        |r| &r.string_concat,
-                        &[RtArg::Mutator, RtArg::Val(acc), RtArg::Val(rhs)],
-                    )
-                })
+                // One call copies every part once into the result.
+                self.call_rt(
+                    |r| &r.string_concat_n,
+                    &[RtArg::Mutator, RtArg::ValSliceWithLen(&vals)],
+                )
             }
             Rvalue::Array(elem_ty, elems) => {
                 let elem_ty_val = self.eval_ty_template_val(elem_ty, "Rvalue::Array")?;
