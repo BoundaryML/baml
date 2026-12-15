@@ -1356,111 +1356,131 @@ fn resolve_direct_target<'a>(
     ty: JsonTy<'a>,
     type_args: &'a [RealizedTy<TypeHead>],
     depth: usize,
-) -> DirectTarget<'a> {
+) -> (DirectTarget<'a>, usize) {
     if depth >= MAX_RECURSION_DEPTH {
-        return DirectTarget::Fallback;
+        return (DirectTarget::Fallback, depth);
     }
     match ty {
-        JsonTy::Dynamic => DirectTarget::DynamicJson,
+        JsonTy::Dynamic => (DirectTarget::DynamicJson, depth),
         JsonTy::Realized(rt) => match rt {
-            RealizedTy::Unknown => DirectTarget::DynamicJson,
-            RealizedTy::Null => DirectTarget::Null,
-            RealizedTy::Bool => DirectTarget::Bool,
-            RealizedTy::Int => DirectTarget::Int,
-            RealizedTy::Bigint => DirectTarget::Bigint,
-            RealizedTy::Float => DirectTarget::Float,
-            RealizedTy::String => DirectTarget::String,
-            RealizedTy::List(elem) => DirectTarget::List(JsonTy::Realized(elem)),
-            RealizedTy::Map { key, value } => DirectTarget::Map {
-                key: JsonTy::Realized(key),
-                value: JsonTy::Realized(value),
-            },
-            RealizedTy::Enum(head) => {
-                DirectTarget::Enum(unsafe { head.declaration().cast::<EnumObject>() })
-            }
-            RealizedTy::EnumVariant(head, name) => DirectTarget::EnumVariant(
-                unsafe { head.declaration().cast::<EnumObject>() },
-                name.as_str(),
+            RealizedTy::Unknown => (DirectTarget::DynamicJson, depth),
+            RealizedTy::Null => (DirectTarget::Null, depth),
+            RealizedTy::Bool => (DirectTarget::Bool, depth),
+            RealizedTy::Int => (DirectTarget::Int, depth),
+            RealizedTy::Bigint => (DirectTarget::Bigint, depth),
+            RealizedTy::Float => (DirectTarget::Float, depth),
+            RealizedTy::String => (DirectTarget::String, depth),
+            RealizedTy::List(elem) => (DirectTarget::List(JsonTy::Realized(elem)), depth),
+            RealizedTy::Map { key, value } => (
+                DirectTarget::Map {
+                    key: JsonTy::Realized(key),
+                    value: JsonTy::Realized(value),
+                },
+                depth,
             ),
-            RealizedTy::Class(head, args) => DirectTarget::Class(
-                unsafe { head.declaration().cast::<ClassObject>() },
-                args.to_vec(),
+            RealizedTy::Enum(head) => (
+                DirectTarget::Enum(unsafe { head.declaration().cast::<EnumObject>() }),
+                depth,
+            ),
+            RealizedTy::EnumVariant(head, name) => (
+                DirectTarget::EnumVariant(
+                    unsafe { head.declaration().cast::<EnumObject>() },
+                    name.as_str(),
+                ),
+                depth,
+            ),
+            RealizedTy::Class(head, args) => (
+                DirectTarget::Class(
+                    unsafe { head.declaration().cast::<ClassObject>() },
+                    args.to_vec(),
+                ),
+                depth,
             ),
             RealizedTy::Union(members) if members.len() == 2 => {
                 let a = JsonTy::Realized(&members[0]);
                 let b = JsonTy::Realized(&members[1]);
                 if is_null_ty(a, type_args) && !is_null_ty(b, type_args) {
-                    DirectTarget::Optional(b)
+                    (DirectTarget::Optional(b), depth)
                 } else if is_null_ty(b, type_args) && !is_null_ty(a, type_args) {
-                    DirectTarget::Optional(a)
+                    (DirectTarget::Optional(a), depth)
                 } else {
-                    DirectTarget::Fallback
+                    (DirectTarget::Fallback, depth)
                 }
             }
             RealizedTy::TypeAlias(head) => {
                 if json_alias_head(w).is_some_and(|jh| jh == *head) {
-                    return DirectTarget::DynamicJson;
+                    return (DirectTarget::DynamicJson, depth);
                 }
                 let alias: &'a TypeAliasObject =
                     unsafe { &*head.declaration().addr().as_ptr().cast::<TypeAliasObject>() };
                 resolve_direct_target(w, JsonTy::Realized(&alias.definition), &[], depth + 1)
             }
-            _ => DirectTarget::Fallback,
+            _ => (DirectTarget::Fallback, depth),
         },
         JsonTy::Template(tt) => match tt {
-            TyTemplate::Unknown => DirectTarget::DynamicJson,
-            TyTemplate::Null => DirectTarget::Null,
-            TyTemplate::Bool => DirectTarget::Bool,
-            TyTemplate::Int => DirectTarget::Int,
-            TyTemplate::Bigint => DirectTarget::Bigint,
-            TyTemplate::Float => DirectTarget::Float,
-            TyTemplate::String => DirectTarget::String,
+            TyTemplate::Unknown => (DirectTarget::DynamicJson, depth),
+            TyTemplate::Null => (DirectTarget::Null, depth),
+            TyTemplate::Bool => (DirectTarget::Bool, depth),
+            TyTemplate::Int => (DirectTarget::Int, depth),
+            TyTemplate::Bigint => (DirectTarget::Bigint, depth),
+            TyTemplate::Float => (DirectTarget::Float, depth),
+            TyTemplate::String => (DirectTarget::String, depth),
             TyTemplate::TypeArgRef(idx) => match type_args.get(*idx as usize) {
                 Some(rt) => resolve_direct_target(w, JsonTy::Realized(rt), &[], depth + 1),
-                None => DirectTarget::Fallback,
+                None => (DirectTarget::Fallback, depth),
             },
-            TyTemplate::List(elem) => DirectTarget::List(JsonTy::Template(elem)),
-            TyTemplate::Map { key, value } => DirectTarget::Map {
-                key: JsonTy::Template(key),
-                value: JsonTy::Template(value),
-            },
-            TyTemplate::Enum(head) => {
-                DirectTarget::Enum(unsafe { head.declaration().cast::<EnumObject>() })
-            }
-            TyTemplate::EnumVariant(head, name) => DirectTarget::EnumVariant(
-                unsafe { head.declaration().cast::<EnumObject>() },
-                name.as_str(),
+            TyTemplate::List(elem) => (DirectTarget::List(JsonTy::Template(elem)), depth),
+            TyTemplate::Map { key, value } => (
+                DirectTarget::Map {
+                    key: JsonTy::Template(key),
+                    value: JsonTy::Template(value),
+                },
+                depth,
+            ),
+            TyTemplate::Enum(head) => (
+                DirectTarget::Enum(unsafe { head.declaration().cast::<EnumObject>() }),
+                depth,
+            ),
+            TyTemplate::EnumVariant(head, name) => (
+                DirectTarget::EnumVariant(
+                    unsafe { head.declaration().cast::<EnumObject>() },
+                    name.as_str(),
+                ),
+                depth,
             ),
             TyTemplate::Class(head, args) => {
                 let realized_args: Vec<RealizedTy<TypeHead>> = args
                     .iter()
                     .map(|a| substitute_template_ty(w, a, type_args))
                     .collect();
-                DirectTarget::Class(
-                    unsafe { head.declaration().cast::<ClassObject>() },
-                    realized_args,
+                (
+                    DirectTarget::Class(
+                        unsafe { head.declaration().cast::<ClassObject>() },
+                        realized_args,
+                    ),
+                    depth,
                 )
             }
             TyTemplate::Union(members) if members.len() == 2 => {
                 let a = JsonTy::Template(&members[0]);
                 let b = JsonTy::Template(&members[1]);
                 if is_null_ty(a, type_args) && !is_null_ty(b, type_args) {
-                    DirectTarget::Optional(b)
+                    (DirectTarget::Optional(b), depth)
                 } else if is_null_ty(b, type_args) && !is_null_ty(a, type_args) {
-                    DirectTarget::Optional(a)
+                    (DirectTarget::Optional(a), depth)
                 } else {
-                    DirectTarget::Fallback
+                    (DirectTarget::Fallback, depth)
                 }
             }
             TyTemplate::TypeAlias(head) => {
                 if json_alias_head(w).is_some_and(|jh| jh == *head) {
-                    return DirectTarget::DynamicJson;
+                    return (DirectTarget::DynamicJson, depth);
                 }
                 let alias: &'a TypeAliasObject =
                     unsafe { &*head.declaration().addr().as_ptr().cast::<TypeAliasObject>() };
                 resolve_direct_target(w, JsonTy::Realized(&alias.definition), &[], depth + 1)
             }
-            _ => DirectTarget::Fallback,
+            _ => (DirectTarget::Fallback, depth),
         },
     }
 }
@@ -1485,14 +1505,15 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
             *self.side_err = Some(StreamSideErr::Fallback);
             return Err(de::Error::custom("depth"));
         }
-        let target = resolve_direct_target(self.w, self.ty, self.type_args, self.depth);
+        let (target, resolved_depth) =
+            resolve_direct_target(self.w, self.ty, self.type_args, self.depth);
         match target {
             DirectTarget::DynamicJson => {
                 let json_ty = dynamic_json_elem_type(self.w);
                 StreamDynamicJsonSeed {
                     w: self.w,
                     json_ty,
-                    depth: self.depth,
+                    depth: resolved_depth,
                     side_err: self.side_err,
                 }
                 .deserialize(deserializer)
@@ -1521,7 +1542,7 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
                 w: self.w,
                 inner,
                 type_args: self.type_args,
-                depth: self.depth,
+                depth: resolved_depth,
                 opts: self.opts,
                 side_err: self.side_err,
             }),
@@ -1529,7 +1550,7 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
                 w: self.w,
                 elem_ty,
                 type_args: self.type_args,
-                depth: self.depth,
+                depth: resolved_depth,
                 opts: self.opts,
                 side_err: self.side_err,
             }),
@@ -1538,7 +1559,7 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
                 key_ty: key,
                 val_ty: value,
                 type_args: self.type_args,
-                depth: self.depth,
+                depth: resolved_depth,
                 opts: self.opts,
                 side_err: self.side_err,
             }),
@@ -1567,7 +1588,7 @@ impl<'de> DeserializeSeed<'de> for StreamTypedSeed<'_, '_> {
                     w: self.w,
                     class,
                     child_type_args,
-                    depth: self.depth,
+                    depth: resolved_depth,
                     opts: self.opts,
                     side_err: self.side_err,
                 })
@@ -1933,7 +1954,7 @@ impl<'de> Visitor<'de> for MapVisitor<'_, '_> {
         // back to the node path so duplicate raw keys resolve in first-key order
         // before key conversion.
         let key_is_string = matches!(
-            resolve_direct_target(self.w, self.key_ty, self.type_args, self.depth + 1),
+            resolve_direct_target(self.w, self.key_ty, self.type_args, self.depth + 1).0,
             DirectTarget::String
         );
         let mut seen_raw_keys: Option<HashSet<String>> = if key_is_string {
@@ -2219,7 +2240,7 @@ unsafe fn decode_baml_val_depth(
         return None;
     }
     let val = unwrap_cells(val).unwrap_or(val);
-    let target = resolve_direct_target(w, ty, type_args, depth);
+    let (target, resolved_depth) = resolve_direct_target(w, ty, type_args, depth);
     match target {
         DirectTarget::DynamicJson => None, // Rare for `json.to<T>`; fallback preserves exact cloning/validation.
         DirectTarget::Null => val.is_null().then_some(Value::NULL),
@@ -2273,7 +2294,15 @@ unsafe fn decode_baml_val_depth(
                     skip_top_custom_hook: false,
                 };
                 unsafe {
-                    decode_baml_val_depth(w, val, inner, type_args, depth + 1, inner_opts, active)
+                    decode_baml_val_depth(
+                        w,
+                        val,
+                        inner,
+                        type_args,
+                        resolved_depth + 1,
+                        inner_opts,
+                        active,
+                    )
                 }
             }
         }
@@ -2325,7 +2354,7 @@ unsafe fn decode_baml_val_depth(
                         elem,
                         elem_ty,
                         type_args,
-                        depth + 1,
+                        resolved_depth + 1,
                         child_opts,
                         active,
                     )
@@ -2374,7 +2403,7 @@ unsafe fn decode_baml_val_depth(
                 skip_top_custom_hook: false,
             };
             let key_is_string = matches!(
-                resolve_direct_target(w, key_ty, type_args, depth + 1),
+                resolve_direct_target(w, key_ty, type_args, resolved_depth + 1).0,
                 DirectTarget::String
             );
             for (rk, rv) in rooted {
@@ -2399,7 +2428,15 @@ unsafe fn decode_baml_val_depth(
                 };
                 let vv = w.get_root(rv);
                 let Some(dec_v) = (unsafe {
-                    decode_baml_val_depth(w, vv, val_ty, type_args, depth + 1, child_opts, active)
+                    decode_baml_val_depth(
+                        w,
+                        vv,
+                        val_ty,
+                        type_args,
+                        resolved_depth + 1,
+                        child_opts,
+                        active,
+                    )
                 }) else {
                     active.pop();
                     w.pop_roots_to(mark);
@@ -2489,7 +2526,7 @@ unsafe fn decode_baml_val_depth(
                             vv,
                             JsonTy::Template(&field.ty),
                             &child_type_args,
-                            depth + 1,
+                            resolved_depth + 1,
                             child_opts,
                             active,
                         )
@@ -2510,7 +2547,7 @@ unsafe fn decode_baml_val_depth(
                         seen_extra[idx] = true;
                     }
                 } else if !unsafe {
-                    validate_baml_json_acyclic(w, w.get_root(rv), depth + 1, active)
+                    validate_baml_json_acyclic(w, w.get_root(rv), resolved_depth + 1, active)
                 } {
                     active.pop();
                     w.pop_roots_to(mark);

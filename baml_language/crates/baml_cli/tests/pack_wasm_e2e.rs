@@ -2524,6 +2524,8 @@ class Point {
   x: int
 }
 
+type Chain = Chain[] | null
+
 class PlusOne {
   x: int,
   implements baml.FromJson {
@@ -2634,13 +2636,31 @@ function check_all() -> string {
     let err: baml.json.DecodeError => Point { x: -666 },
   };
 
-  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}`;
+  // 8. Recursive type alias depth parity (`type Chain = Chain[] | null`):
+  //    42 nested arrays around null succeed; 43 hit MAX_RECURSION_DEPTH -> DecodeError.
+  let chain42 = "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]";
+  let chain43 = "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[null]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]";
+  let chain42_ok = {
+    let _ = baml.json.decode<Chain>(chain42);
+    "ok"
+  } catch (_) {
+    _ => "err",
+  };
+  let chain43_res = {
+    let _ = baml.json.decode<Chain>(chain43);
+    "ok"
+  } catch (e) {
+    let err: baml.json.ParseError => "parse_err",
+    let err: baml.json.DecodeError => "decode_err",
+  };
+
+  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain42_ok}|${chain43_res}`;
 }
 "#,
     )
     .expect("write json_edge_cases.baml");
 
-    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666";
+    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err";
 
     let wasm_out = Command::new(baml_cli_bin())
         .args([
