@@ -521,7 +521,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               const rd = (fl & 1) !== 0, wr = (fl & 2) !== 0, cr = (fl & 4) !== 0, tr = (fl & 8) !== 0, ap = (fl & 16) !== 0, cn = (fl & 32) !== 0;
               let fh;
               if (cn) {
-                const { constants: fc } = await import("node:fs");
+                const { constants: fc } = await nodeImport("node:" + "fs");
                 fh = await fs.open(p, (rd ? fc.O_RDWR : fc.O_WRONLY) | fc.O_CREAT | fc.O_EXCL | (fc.O_NOFOLLOW ?? 0), 0o666);
               } else {
                 const m = ap ? (rd ? "a+" : "a") : (wr && tr) ? (rd ? "w+" : "w") : (rd && wr) ? (cr ? "w+" : "r+") : wr ? (cr ? "w" : "r+") : "r";
