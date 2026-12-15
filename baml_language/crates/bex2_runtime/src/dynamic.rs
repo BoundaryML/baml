@@ -135,6 +135,13 @@ struct Inner {
     /// `&TyTemplate` / `&[Name]` slices and static data used by any escaped
     /// callable cannot dangle.
     rolled_back_programs: Vec<RolledBackProgram>,
+    /// Rolled-back packages kept alive for lexical `reflect.Package.current()`
+    /// calls from escaped callables without exposing them in `loaded_packages()`
+    /// or mount binding.
+    rolled_back_packages: HashMap<u32, ThinPtr<PackageObject>>,
+    /// Backing buffers of `PackageSurface` objects attached to rolled-back
+    /// packages, kept alive until [`Registry::release`].
+    rolled_back_surfaces: Vec<Box<[u8]>>,
     /// Per-package undo records for packages staged before `$init` completes.
     pending_rollbacks: HashMap<u32, PackageRollback>,
     /// Rule tables installed as `dynamic_rules`, keyed by allocation pointer -> byte size.
@@ -291,9 +298,13 @@ impl Registry {
     /// and type-index / program visibility.
     pub fn rollback_package(&self, package_id: u32) {
         let mut inner = self.write();
-        inner.packages.remove(&package_id);
+        if let Some(pkg) = inner.packages.remove(&package_id) {
+            inner.rolled_back_packages.insert(package_id, pkg);
+        }
         inner.loaded.retain(|(id, _)| *id != package_id);
-        inner.surfaces.remove(&package_id);
+        if let Some(surf) = inner.surfaces.remove(&package_id) {
+            inner.rolled_back_surfaces.push(surf);
+        }
 
         if let Some(rb) = inner.pending_rollbacks.remove(&package_id) {
             for tag in rb.classes {
@@ -316,7 +327,9 @@ impl Registry {
                 inner.functions.remove(&key);
             }
             for pid in rb.packages {
-                inner.packages.remove(&pid);
+                if let Some(pkg) = inner.packages.remove(&pid) {
+                    inner.rolled_back_packages.insert(pid, pkg);
+                }
                 inner.loaded.retain(|(id, _)| *id != pid);
             }
             for (iface, added_rules) in rb.appended_rules {
@@ -393,26 +406,31 @@ impl Registry {
     /// Resolves a package by its runtime id across both host packages (honoring
     /// any explicit `host_keys.packages` runtime-id mapping) and dynamically
     /// registered packages (including staged packages currently running `$init`
-    /// for lexical `reflect.Package.current()`).
+    /// and rolled-back packages whose escaped callables may still run, while
+    /// [`Self::package`] and [`Self::loaded_packages`] remain published-only).
     pub(crate) fn package_by_runtime_id(
         &self,
         id: u32,
         host_packages: &[ThinPtr<PackageObject>],
     ) -> Option<ThinPtr<PackageObject>> {
         let inner = self.read();
+        let dyn_pkg = || {
+            inner
+                .packages
+                .get(&id)
+                .or_else(|| inner.rolled_back_packages.get(&id))
+                .copied()
+        };
         if inner.indexed_host {
-            return inner.packages.get(&id).copied();
+            return dyn_pkg();
         }
         if let Some(keys) = &inner.host_keys {
             if let Some(idx) = keys.packages.iter().position(|&pid| pid == id) {
                 return host_packages.get(idx).copied();
             }
-            return inner.packages.get(&id).copied();
+            return dyn_pkg();
         }
-        host_packages
-            .get(id as usize)
-            .copied()
-            .or_else(|| inner.packages.get(&id).copied())
+        host_packages.get(id as usize).copied().or_else(dyn_pkg)
     }
 
     /// The dynamically loaded packages, in load order, with their runtime ids.
@@ -473,6 +491,8 @@ impl Registry {
             drop(entry.resources);
         }
         inner.pending_rollbacks.clear();
+        inner.rolled_back_packages.clear();
+        inner.rolled_back_surfaces.clear();
         inner.surfaces.clear();
         for (addr, size) in inner.rule_tables.drain() {
             let layout = std::alloc::Layout::from_size_align(size, 16).expect("rule table layout");
@@ -629,6 +649,10 @@ pub unsafe fn register_dynamic_program_with_publish(
         let overlaps = type_base < host_types
             || inner
                 .programs
+                .iter()
+                .any(|e| type_base < e.type_end && e.type_base < type_end)
+            || inner
+                .rolled_back_programs
                 .iter()
                 .any(|e| type_base < e.type_end && e.type_base < type_end);
         if overlaps {

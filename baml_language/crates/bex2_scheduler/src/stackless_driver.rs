@@ -261,6 +261,7 @@ enum RootKind {
 struct RootEntry {
     kind: RootKind,
     task: *mut BexTask,
+    task_gen: u32,
     /// Arguments and type arguments of the boot call; the task's boot pointers
     /// point into these boxes, and the collector updates them in place.
     args: Box<[Value]>,
@@ -920,12 +921,14 @@ impl BexScheduler {
             t.has_started = false;
             t.set_state(TASK_RUNNABLE, Ordering::Release);
         }
+        let task_gen = unsafe { (*task).generation(Ordering::Acquire) };
         table.task_to_root.insert(task as usize, id);
         table.entries.insert(
             id,
             RootEntry {
                 kind,
                 task,
+                task_gen,
                 args,
                 type_args,
                 outcome: RootTaskOutcome::Pending,
@@ -965,25 +968,50 @@ impl BexScheduler {
         table.entries.remove(&id.0).map(|e| e.outcome)
     }
 
-    /// Cancels a root task so it will not execute any more frames if woken,
-    /// clears its completion callback, and removes its record immediately if it
-    /// has already finished.
+    /// Cancels an ordinary or dynamic-package root task so it cannot execute
+    /// any more frames, clears its completion callback, and wakes its parked
+    /// task/subtree through the scheduler's cancellation path so its wait and
+    /// stack are released without waiting for another host event.
+    ///
+    /// Static `RootKind::ProgramInit` roots are never cancelled by this method.
     pub fn cancel_root_task(&self, id: RootTaskId) {
-        let mut table = self
-            .roots
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(entry) = table.entries.get_mut(&id.0) else {
-            return;
+        let cancel_target = {
+            let mut table = self
+                .roots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(entry) = table.entries.get_mut(&id.0) else {
+                return;
+            };
+            if entry.kind == RootKind::ProgramInit {
+                return;
+            }
+            if !matches!(entry.outcome, RootTaskOutcome::Pending) {
+                table.entries.remove(&id.0);
+                return;
+            }
+            entry.cancelled = true;
+            entry.on_done = None;
+            // Retain `entry.args` / `entry.type_args` until
+            // `complete_stackless_root` removes the record so a concurrent boot
+            // call can never dereference freed argument boxes.
+            (!entry.task.is_null()).then_some((entry.task, entry.task_gen))
         };
-        if !matches!(entry.outcome, RootTaskOutcome::Pending) {
-            table.entries.remove(&id.0);
-            return;
+        if let Some((task, expected_gen)) = cancel_target {
+            let mut to_wake = Vec::new();
+            // SAFETY: `task` is a non-moving slab entry; `cancel_subtree` checks
+            // `expected_gen` and `DEAD` under `task.cancel.lock`.
+            unsafe {
+                crate::CancelNode::cancel_subtree(
+                    &raw mut (*task).cancel,
+                    expected_gen,
+                    &mut to_wake,
+                );
+            }
+            for (w, g) in to_wake {
+                self.wake_task(w, g);
+            }
         }
-        entry.cancelled = true;
-        entry.on_done = None;
-        entry.args = Box::new([]);
-        entry.type_args = Box::new([]);
     }
 
     fn is_root_cancelled(&self, task: *mut BexTask) -> bool {
@@ -1021,8 +1049,8 @@ impl BexScheduler {
             let root_id = table.task_to_root.remove(&(task as usize));
             if let Some(id) = root_id {
                 if table.entries.get(&id).is_some_and(|e| e.cancelled) {
-                    let removed = table.entries.remove(&id);
-                    (removed.map(|e| e.kind), None)
+                    let _ = table.entries.remove(&id);
+                    (None, None)
                 } else {
                     table.entries.get_mut(&id).map_or((None, None), |e| {
                         e.outcome = outcome;

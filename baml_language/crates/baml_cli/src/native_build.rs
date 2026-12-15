@@ -732,10 +732,15 @@ fn build_wasm_host_image(
             Vec::new()
         };
 
+        let exclude_tests = ordered_roots
+            .get(idx)
+            .is_some_and(|pkg_root| pkg_root.exclude_tests(db));
+
         packages.push(serde_json::json!({
             "id": p.idx.raw(),
             "name": name,
             "is_lang": is_lang,
+            "exclude_tests": exclude_tests,
             "files": files,
             "edges": edges,
             "type_defs": type_defs,

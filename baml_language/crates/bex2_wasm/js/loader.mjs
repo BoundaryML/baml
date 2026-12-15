@@ -1197,12 +1197,22 @@ export class BamlRuntime {
           return fsCodec.encodeU32(descriptor);
         })().then(
           (out) => {
-            if (out === null || self.#ops.get(id) !== entry) return;
+            if (out === null || self.#ops.get(id) !== entry) {
+              // Acknowledge cancellation back to Rust now that instantiation
+              // can no longer touch the reserved memory/table slots, so Rust
+              // retires the pending callback and frees its reservation even
+              // after `close()`.
+              self.#retireCancelledOp(id, "instantiate cancelled");
+              return;
+            }
             self.#ops.delete(id);
             self.complete(id, Status.End, out);
           },
           (e) => {
-            if (self.#ops.get(id) !== entry) return;
+            if (self.#ops.get(id) !== entry) {
+              self.#retireCancelledOp(id, "instantiate cancelled");
+              return;
+            }
             self.#ops.delete(id);
             self.complete(id, Status.Error, `instantiate failed: ${e?.message ?? e}`);
           },
@@ -1284,6 +1294,25 @@ export class BamlRuntime {
       return;
     }
     this.#kick();
+  }
+
+  /**
+   * Retires a cancelled foreign op back into Rust without waking the driver,
+   * remaining usable after `close()` so pending reservations are released once
+   * the host has ruled out further writes.
+   */
+  #retireCancelledOp(op, message) {
+    if (!this.#exports || typeof this.#exports.baml_wasm_complete !== "function") return;
+    try {
+      const [ptr, len] = this.#put(message);
+      try {
+        this.#exports.baml_wasm_complete(op >>> 0, Status.Error >>> 0, ptr >>> 0, len >>> 0);
+      } finally {
+        this.#free(ptr, len);
+      }
+    } catch {
+      // Best-effort cleanup if the Wasm instance has already trapped.
+    }
   }
 
   // ── Pull-based HTTP ────────────────────────────────────────────────────

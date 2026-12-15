@@ -33,6 +33,8 @@ pub struct PackageSurfaceJson {
     #[serde(default)]
     pub is_lang: bool,
     #[serde(default)]
+    pub exclude_tests: bool,
+    #[serde(default)]
     pub files: Vec<(String, String)>,
     #[serde(default)]
     pub edges: Vec<(String, u32)>,
@@ -295,6 +297,9 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
                 );
             }
         };
+        if surf.exclude_tests {
+            db.exclude_tests(dep_root);
+        }
         let mut seen_mount_files: HashMap<String, &str> = HashMap::new();
         for (rel, content) in &surf.files {
             let norm = match normalize_package_relative_path(rel) {
@@ -602,6 +607,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             id: req.package_id,
             name: req.package_name.clone(),
             is_lang: false,
+            exclude_tests: false,
             files: normalized_files,
             edges: req.mounts.clone(),
             type_defs: new_type_def_map,
@@ -824,6 +830,7 @@ function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e;
                 id: 0,
                 name: "baml".to_string(),
                 is_lang: true,
+                exclude_tests: false,
                 files: Vec::new(),
                 edges: Vec::new(),
                 type_defs: baml_tds,

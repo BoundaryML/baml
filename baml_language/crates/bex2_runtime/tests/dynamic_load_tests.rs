@@ -553,10 +553,16 @@ fn staged_package_hidden_until_published_and_rollback_removes_it() {
         "lexical lookup must resolve the staged package during `$init`"
     );
 
-    // Simulating `$init` failure: rollback removes the package from lookup.
+    // Simulating `$init` failure: rollback removes the package from published
+    // discovery while preserving lexical `package_by_runtime_id` for any
+    // callable carried by the thrown initializer exception.
     program(w).dynamic_packages().rollback_package(21);
     assert!(program(w).dynamic_packages().package(21).is_none());
-    assert!(program(w).package_by_runtime_id(21).is_none());
+    assert_eq!(
+        program(w).package_by_runtime_id(21),
+        Some(loaded.package),
+        "rolled-back package must remain reachable by lexical lookup for escaped callables"
+    );
     assert!(
         program(w)
             .dynamic_packages()

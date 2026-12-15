@@ -119,25 +119,35 @@ impl Drop for ReservedModuleData {
     }
 }
 
-/// Free function-table ranges `(host_key, base, len)` reclaimed from modules
-/// that failed before publication / `$init` execution.
-static FREE_TABLE_RANGES: Mutex<Vec<(usize, u32, u32)>> = Mutex::new(Vec::new());
+struct FreeTableRange {
+    host: std::sync::Weak<dyn ModuleHost>,
+    base: u32,
+    len: u32,
+}
 
-fn host_key(host: &Arc<dyn ModuleHost>) -> usize {
-    Arc::as_ptr(host).cast::<()>() as usize
+/// Free function-table ranges reclaimed from modules that failed before
+/// publication / `$init` execution. Keyed by a `Weak` reference to the
+/// reserving host so expired hosts are discarded and a new host allocated at
+/// the same address can never inherit stale table slots.
+static FREE_TABLE_RANGES: Mutex<Vec<FreeTableRange>> = Mutex::new(Vec::new());
+
+fn same_live_host(weak: &std::sync::Weak<dyn ModuleHost>, host: &Arc<dyn ModuleHost>) -> bool {
+    weak.upgrade().is_some_and(|h| Arc::ptr_eq(&h, host))
 }
 
 fn alloc_free_table_range(host: &Arc<dyn ModuleHost>, len: u32) -> Option<u32> {
-    let key = host_key(host);
     let mut free = lock(&FREE_TABLE_RANGES);
+    free.retain(|r| r.host.strong_count() > 0);
     let idx = free
         .iter()
-        .position(|&(k, _, avail)| k == key && avail >= len)?;
-    let (_, base, avail) = free[idx];
+        .position(|r| r.len >= len && same_live_host(&r.host, host))?;
+    let base = free[idx].base;
+    let avail = free[idx].len;
     if avail == len {
         free.swap_remove(idx);
     } else {
-        free[idx] = (key, base + len, avail - len);
+        free[idx].base = base + len;
+        free[idx].len = avail - len;
     }
     Some(base)
 }
@@ -146,14 +156,15 @@ fn return_free_table_range(host: &Arc<dyn ModuleHost>, base: u32, len: u32) {
     if len == 0 {
         return;
     }
-    let key = host_key(host);
     let mut free = lock(&FREE_TABLE_RANGES);
+    free.retain(|r| r.host.strong_count() > 0);
     let mut start = base;
     let mut end = base.saturating_add(len);
     let mut i = 0;
     while i < free.len() {
-        let (k, b, l) = free[i];
-        if k == key {
+        if same_live_host(&free[i].host, host) {
+            let b = free[i].base;
+            let l = free[i].len;
             let b_end = b.saturating_add(l);
             if b_end == start {
                 start = b;
@@ -168,7 +179,11 @@ fn return_free_table_range(host: &Arc<dyn ModuleHost>, base: u32, len: u32) {
         }
         i += 1;
     }
-    free.push((key, start, end - start));
+    free.push(FreeTableRange {
+        host: Arc::downgrade(host),
+        base: start,
+        len: end - start,
+    });
 }
 
 /// Owns a reserved function-table slot range on a specific [`ModuleHost`].
