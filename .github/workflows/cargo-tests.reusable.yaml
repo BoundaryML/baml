@@ -1542,7 +1542,7 @@ jobs:
         working-directory: baml_language
 
       - name: "Build baml_wasm_compiler sidecar for wasm32"
-        run: cargo build --target wasm32-unknown-unknown --profile wasm-runtime -p baml_wasm_compiler
+        run: ./scripts/build-wasm-compiler.sh wasm-runtime
         working-directory: baml_language
 
       - name: "Run stackless scheduler adversarial and Wasm runtime unit tests"

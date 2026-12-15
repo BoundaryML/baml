@@ -466,18 +466,8 @@ pub(crate) fn build_wasm_linked_module(
     };
     let wasm_target = native_link::WASM_TARGET_TRIPLE;
 
-    let host_image = baml_wasm::reaches_runtime_compile(linked, roots).then(|| {
-        let pkg_map: serde_json::Map<String, serde_json::Value> = linked
-            .packages
-            .iter()
-            .filter_map(|p| {
-                let name = p.meta.claimed.name.as_deref()?;
-                Some((name.to_owned(), serde_json::Value::from(p.idx.raw())))
-            })
-            .collect();
-        serde_json::to_vec(&serde_json::json!({ "host_package_ids": pkg_map }))
-            .expect("host package map serializes")
-    });
+    let host_image = baml_wasm::reaches_runtime_compile(linked, roots)
+        .then(|| build_wasm_host_image(db, root, linked));
     let compile_wasm_obj = || match &host_image {
         Some(image) => baml_wasm::compile_object_with_image(
             linked,
@@ -636,6 +626,7 @@ pub(crate) fn build_wasm_linked_module(
         output_wasm,
         config.profile == NativeBuildProfile::Release,
         run_wasm_opt,
+        host_image.is_some(),
     )?;
 
     let size_bytes = fs::metadata(output_wasm).map(|m| m.len()).unwrap_or(0);
@@ -643,6 +634,119 @@ pub(crate) fn build_wasm_linked_module(
         output_path: output_wasm.to_path_buf(),
         size_bytes,
     })
+}
+
+/// Serializes the host package metadata, type/global runtime IDs, and ordinary
+/// package sources needed by the sidecar `compiler.wasm` for
+/// `reflect.Package.compile`.
+fn build_wasm_host_image(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    linked: &LinkedMirProgram,
+) -> Vec<u8> {
+    let mut raw_roots = Vec::new();
+    for &pkg in world_roots(db, root) {
+        if pkg != root && pkg.files(db).is_empty() {
+            continue;
+        }
+        raw_roots.push(pkg);
+    }
+    let ordered_roots = program_order(db, root, &raw_roots);
+
+    let qualified_name = |ns: &[baml_db::Name], name: &baml_db::Name| -> String {
+        if ns.is_empty() {
+            name.as_str().to_owned()
+        } else {
+            let mut out = String::new();
+            for seg in ns {
+                out.push_str(seg.as_str());
+                out.push('.');
+            }
+            out.push_str(name.as_str());
+            out
+        }
+    };
+
+    let mut host_package_ids = serde_json::Map::new();
+    let mut packages = Vec::with_capacity(linked.packages.len());
+
+    for (idx, p) in linked.packages.iter().enumerate() {
+        let is_lang = matches!(p.kind, PackageKind::Language(_));
+        let name = p
+            .meta
+            .claimed
+            .name
+            .as_deref()
+            .unwrap_or(p.display_name.as_str())
+            .to_owned();
+        if let Some(claimed) = p.meta.claimed.name.as_deref() {
+            host_package_ids.insert(claimed.to_owned(), serde_json::Value::from(p.idx.raw()));
+        }
+
+        let mut type_defs = serde_json::Map::new();
+        for td_idx in p.type_def_range.clone() {
+            let (_, def) = &linked.type_defs[td_idx as usize];
+            type_defs.insert(
+                qualified_name(&def.namespace, &def.name),
+                serde_json::Value::from(td_idx),
+            );
+        }
+
+        let mut globals = serde_json::Map::new();
+        for g_idx in p.global_range.clone() {
+            let (_, g) = &linked.globals[g_idx as usize];
+            globals.insert(
+                qualified_name(&g.namespace, &g.name),
+                serde_json::Value::from(g_idx),
+            );
+        }
+
+        let edges: Vec<serde_json::Value> = if is_lang {
+            Vec::new()
+        } else {
+            p.edges
+                .iter()
+                .map(|e| serde_json::json!([e.name.as_str(), e.target.raw()]))
+                .collect()
+        };
+
+        let files: Vec<serde_json::Value> = if is_lang {
+            Vec::new()
+        } else if let Some(&pkg_root) = ordered_roots.get(idx) {
+            let base = pkg_root.path(db);
+            pkg_root
+                .files(db)
+                .iter()
+                .map(|f| {
+                    let abs = f.path(db);
+                    let rel = abs
+                        .strip_prefix(base)
+                        .unwrap_or(abs.as_path())
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    serde_json::json!([rel, f.text(db)])
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        packages.push(serde_json::json!({
+            "id": p.idx.raw(),
+            "name": name,
+            "is_lang": is_lang,
+            "files": files,
+            "edges": edges,
+            "type_defs": type_defs,
+            "globals": globals,
+        }));
+    }
+
+    serde_json::to_vec(&serde_json::json!({
+        "host_package_ids": host_package_ids,
+        "packages": packages,
+    }))
+    .expect("host image serializes")
 }
 
 fn collect_umbrella_deps(

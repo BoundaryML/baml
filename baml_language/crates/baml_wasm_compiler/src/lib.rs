@@ -11,15 +11,46 @@
 
 use std::{
     alloc::{Layout, alloc, dealloc},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
 };
 
 use baml_bcu::mir::OptLevel;
-use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRootKind, SourceRootSpec};
+use baml_db::{
+    CheckedWorld, Dependency, Name, ProjectDatabase, ProjectDiagnostics, SourceRoot,
+    SourceRootKind, SourceRootSpec, baml_compiler_diagnostics::DiagnosticPhase,
+};
 use baml_native_plan::{CompileRoots, reloc::IdRelocation};
 use baml_wasm::{CompileOptions, DynamicSpec, ModuleBases, RuntimeProfile};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+
+/// Serialized compile surface for one host or dynamically loaded package.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PackageSurfaceJson {
+    pub id: u32,
+    pub name: String,
+    #[serde(default)]
+    pub is_lang: bool,
+    #[serde(default)]
+    pub files: Vec<(String, String)>,
+    #[serde(default)]
+    pub edges: Vec<(String, u32)>,
+    #[serde(default)]
+    pub type_defs: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub globals: BTreeMap<String, u32>,
+}
+
+/// Host program metadata embedded in `host_image` by `baml_cli` when
+/// `reflect.Package.compile` is reachable.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HostImageJson {
+    #[serde(default)]
+    pub host_package_ids: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub packages: Vec<PackageSurfaceJson>,
+}
 
 /// Input JSON request passed to [`compile_package`].
 #[derive(Debug, Clone, Deserialize)]
@@ -50,9 +81,21 @@ pub struct SidecarCompileRequest {
     #[serde(default)]
     pub type_index_base: u32,
     /// Optional mapping of host package canonical name -> runtime package id
-    /// (for linking non-root packages such as `baml` against the host).
+    /// (legacy / test shortcut; superseded by `host_image.host_package_ids`).
     #[serde(default)]
-    pub host_package_ids: std::collections::BTreeMap<String, u32>,
+    pub host_package_ids: BTreeMap<String, u32>,
+    /// Full host image carrying host package ids, type/global ids, and ordinary
+    /// package sources so dynamic compiles can mount `Package.root()` and
+    /// preserve host stdlib nominal identities.
+    #[serde(default)]
+    pub host_image: Option<HostImageJson>,
+    /// Mounted package dependencies supplied by the caller: `(alias, runtime_package_id)`.
+    #[serde(default)]
+    pub mounts: Vec<(String, u32)>,
+    /// Surfaces of previously loaded dynamic packages so later compiles can
+    /// mount them as dependencies.
+    #[serde(default)]
+    pub dynamic_packages: Vec<PackageSurfaceJson>,
     /// When `true`, compile at dummy bases and return only size/count metrics
     /// (`wasm_b64` left empty) so the host can reserve exact placements first.
     #[serde(default)]
@@ -76,6 +119,7 @@ pub enum SidecarCompileResponse {
     #[serde(rename = "true")]
     Ok {
         wasm_b64: String,
+        surface: String,
         type_def_count: u32,
         global_count: u32,
         data_len: u32,
@@ -88,31 +132,189 @@ pub enum SidecarCompileResponse {
     Err { diagnostics: Vec<SidecarDiagnostic> },
 }
 
+fn qualified_name(ns: &[Name], name: &Name) -> String {
+    if ns.is_empty() {
+        name.as_str().to_owned()
+    } else {
+        let mut out = String::new();
+        for seg in ns {
+            out.push_str(seg.as_str());
+            out.push('.');
+        }
+        out.push_str(name.as_str());
+        out
+    }
+}
+
+fn phase_str(phase: DiagnosticPhase) -> &'static str {
+    match phase {
+        DiagnosticPhase::Parse => "parse",
+        DiagnosticPhase::Hir => "hir",
+        DiagnosticPhase::Validation => "validation",
+        DiagnosticPhase::Type => "type",
+    }
+}
+
+fn err_response(code: &str, message: impl Into<String>, title: &str) -> SidecarCompileResponse {
+    SidecarCompileResponse::Err {
+        diagnostics: vec![SidecarDiagnostic {
+            code: code.to_string(),
+            message: message.into(),
+            severity: "error".to_string(),
+            phase: String::new(),
+            title: title.to_string(),
+        }],
+    }
+}
+
 /// Compiles a standalone dynamic BAML package in memory and emits a single-pass
 /// dynamic `.wasm` module for the host's reserved bases.
 pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
+
+    let mut host_package_ids = req.host_package_ids.clone();
+    let mut pkg_by_id: HashMap<u32, &PackageSurfaceJson> = HashMap::new();
+    if let Some(img) = &req.host_image {
+        for (name, &id) in &img.host_package_ids {
+            host_package_ids.insert(name.clone(), id);
+        }
+        for p in &img.packages {
+            pkg_by_id.insert(p.id, p);
+            if p.is_lang {
+                host_package_ids.insert(p.name.clone(), p.id);
+            }
+        }
+    }
+    for p in &req.dynamic_packages {
+        pkg_by_id.insert(p.id, p);
+    }
+
+    let stdlib_roots_by_name: HashMap<String, SourceRoot> = db
+        .source_roots()
+        .into_iter()
+        .filter(|r| r.kind(&db) == SourceRootKind::Stdlib)
+        .filter_map(|r| Some((r.claim(&db).name?, r)))
+        .collect();
+
+    // Discover the transitive closure of non-lang packages referenced by `req.mounts`.
+    let mut mounted_roots: HashMap<u32, SourceRoot> = HashMap::new();
+    let mut mount_order: Vec<u32> = Vec::new();
+    let mut queue: VecDeque<u32> = req.mounts.iter().map(|(_, id)| *id).collect();
+    let mut visited: HashMap<u32, bool> = HashMap::new();
+    while let Some(pid) = queue.pop_front() {
+        if visited.contains_key(&pid) {
+            continue;
+        }
+        visited.insert(pid, true);
+        let Some(surf) = pkg_by_id.get(&pid).copied() else {
+            return err_response(
+                "E_MOUNT_MISSING",
+                format!("mounted package {pid} has no available compile surface"),
+                "missing mounted package surface",
+            );
+        };
+        if surf.is_lang {
+            continue;
+        }
+        let mut spec = SourceRootSpec::new(
+            PathBuf::from(format!("/__mount_{pid}")),
+            SourceRootKind::Dependency,
+        );
+        if !surf.name.is_empty() {
+            spec = spec.named(Name::new(&surf.name));
+        }
+        let dep_root = match db.add_source_root(spec) {
+            Ok(r) => r,
+            Err(e) => {
+                return err_response(
+                    "E_MOUNT_ROOT",
+                    e.to_string(),
+                    "failed to register mounted package root",
+                );
+            }
+        };
+        for (rel, content) in &surf.files {
+            let p = PathBuf::from(format!("/__mount_{pid}/{rel}"));
+            db.add_or_update_file_in(dep_root, &p, content);
+        }
+        mounted_roots.insert(pid, dep_root);
+        mount_order.push(pid);
+        for (_, target_id) in &surf.edges {
+            if !visited.contains_key(target_id) {
+                queue.push_back(*target_id);
+            }
+        }
+    }
+
+    // Wire dependency edges between mounted packages (skipping stdlib prelude targets).
+    for &pid in &mount_order {
+        let Some(surf) = pkg_by_id.get(&pid).copied() else {
+            continue;
+        };
+        let from_root = mounted_roots[&pid];
+        for (edge_name, target_id) in &surf.edges {
+            let Some(&to_root) = mounted_roots.get(target_id) else {
+                continue;
+            };
+            if let Err(e) = db.add_dependency(
+                from_root,
+                Dependency {
+                    name: Name::new(edge_name),
+                    root: to_root,
+                },
+            ) {
+                return err_response(
+                    "E_MOUNT_EDGE",
+                    e.to_string(),
+                    "failed to register mounted dependency edge",
+                );
+            }
+        }
+    }
+
     let root = match db.add_source_root(SourceRootSpec::new(
         PathBuf::from(format!("/{}", req.package_name)),
         SourceRootKind::Workspace,
     )) {
         Ok(r) => r,
         Err(e) => {
-            return SidecarCompileResponse::Err {
-                diagnostics: vec![SidecarDiagnostic {
-                    code: "E_ROOT".to_string(),
-                    message: e.to_string(),
-                    severity: "error".to_string(),
-                    phase: "load".to_string(),
-                    title: "failed to register source root".to_string(),
-                }],
-            };
+            return err_response("E_ROOT", e.to_string(), "failed to register source root");
         }
     };
     for (rel, content) in &req.files {
         let p = PathBuf::from(format!("/{}/{rel}", req.package_name));
         db.add_or_update_file_in(root, &p, content);
+    }
+
+    for (alias, target_id) in &req.mounts {
+        let target_root = if let Some(&r) = mounted_roots.get(target_id) {
+            r
+        } else if let Some(surf) = pkg_by_id.get(target_id).copied()
+            && surf.is_lang
+            && let Some(&r) = stdlib_roots_by_name.get(&surf.name)
+        {
+            r
+        } else {
+            return err_response(
+                "E_MOUNT_MISSING",
+                format!("mounted package {target_id} could not be resolved"),
+                "missing mounted package",
+            );
+        };
+        if let Err(e) = db.add_dependency(
+            root,
+            Dependency {
+                name: Name::new(alias),
+                root: target_root,
+            },
+        ) {
+            return err_response(
+                "E_MOUNT_EDGE",
+                e.to_string(),
+                "failed to mount dependency package",
+            );
+        }
     }
 
     let diagnostics = ProjectDiagnostics::collect(&db);
@@ -126,7 +328,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
                     code: d.code().to_string(),
                     message: d.message.clone(),
                     severity: "error".to_string(),
-                    phase: format!("{:?}", d.phase),
+                    phase: phase_str(d.phase).to_string(),
                     title: d.message.clone(),
                 })
                 .collect();
@@ -137,44 +339,111 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
     let mut linked = match world.compile_linked_mir(OptLevel::One) {
         Ok(p) => p,
         Err(e) => {
-            return SidecarCompileResponse::Err {
-                diagnostics: vec![SidecarDiagnostic {
-                    code: "E_MIR_COMPILE".to_string(),
-                    message: e.to_string(),
-                    severity: "error".to_string(),
-                    phase: "mir".to_string(),
-                    title: "MIR lowering failed".to_string(),
-                }],
-            };
+            return err_response("E_MIR_COMPILE", e.to_string(), "MIR lowering failed");
         }
     };
 
     let pkg_idx = linked.root_package;
     linked.init_order = vec![pkg_idx];
     let roots = CompileRoots::root_package(&linked);
-    let type_def_count = u32::try_from(linked.type_defs.len()).unwrap_or(0);
-    let global_count = u32::try_from(linked.globals.len()).unwrap_or(0);
+
+    // Map every linked package to its runtime package id by walking the
+    // dependency edge graph from `root_package` first, then falling back to
+    // canonical stdlib names in `host_package_ids`.
+    let mut pkg_rt_ids: HashMap<baml_mir_linker::PackageIdx, u32> = HashMap::new();
+    pkg_rt_ids.insert(pkg_idx, req.package_id);
+    let mut bfs: VecDeque<(baml_mir_linker::PackageIdx, Vec<(String, u32)>)> = VecDeque::new();
+    bfs.push_back((pkg_idx, req.mounts.clone()));
+    while let Some((cur_idx, edge_map)) = bfs.pop_front() {
+        for edge in &linked.packages[cur_idx.as_usize()].edges {
+            if pkg_rt_ids.contains_key(&edge.target) {
+                continue;
+            }
+            if let Some((_, target_rt_id)) = edge_map.iter().find(|(n, _)| n == edge.name.as_str())
+            {
+                pkg_rt_ids.insert(edge.target, *target_rt_id);
+                if let Some(surf) = pkg_by_id.get(target_rt_id).copied() {
+                    bfs.push_back((edge.target, surf.edges.clone()));
+                }
+            }
+        }
+    }
+    let packages_reloc: Vec<u32> = linked
+        .packages
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if let Some(&rt_id) = pkg_rt_ids.get(&p.idx) {
+                rt_id
+            } else {
+                p.meta
+                    .claimed
+                    .name
+                    .as_deref()
+                    .and_then(|name| host_package_ids.get(name).copied())
+                    .unwrap_or_else(|| u32::try_from(i).unwrap_or(0))
+            }
+        })
+        .collect();
+
+    // Preserve host and mounted package `TypeDefId`s so imported nominal types
+    // (such as `baml.json.DecodeError` or classes from mounted packages) bind to
+    // their existing runtime objects instead of creating duplicate declarations.
+    // Reserve fresh IDs starting at `req.type_def_base` strictly for
+    // declarations owned by the new package (`pkg_idx`).
+    let mut new_type_defs = 0u32;
+    let mut new_type_def_map = BTreeMap::new();
+    let type_defs_reloc: Vec<u32> = linked
+        .type_defs
+        .iter()
+        .enumerate()
+        .map(|(td_idx, (owner, def))| {
+            let qname = qualified_name(&def.namespace, &def.name);
+            if *owner == pkg_idx {
+                let id = req.type_def_base + new_type_defs;
+                new_type_defs += 1;
+                new_type_def_map.insert(qname, id);
+                id
+            } else {
+                let owner_rt_id = packages_reloc[owner.as_usize()];
+                pkg_by_id
+                    .get(&owner_rt_id)
+                    .and_then(|s| s.type_defs.get(&qname).copied())
+                    .unwrap_or_else(|| u32::try_from(td_idx).unwrap_or(0))
+            }
+        })
+        .collect();
+
+    let mut new_globals = 0u32;
+    let mut new_global_map = BTreeMap::new();
+    let globals_reloc: Vec<u32> = linked
+        .globals
+        .iter()
+        .enumerate()
+        .map(|(g_idx, (owner, g))| {
+            let qname = qualified_name(&g.namespace, &g.name);
+            if *owner == pkg_idx {
+                let id = req.global_base + new_globals;
+                new_globals += 1;
+                new_global_map.insert(qname, id);
+                id
+            } else {
+                let owner_rt_id = packages_reloc[owner.as_usize()];
+                pkg_by_id
+                    .get(&owner_rt_id)
+                    .and_then(|s| s.globals.get(&qname).copied())
+                    .unwrap_or_else(|| u32::try_from(g_idx).unwrap_or(0))
+            }
+        })
+        .collect();
+
+    let type_def_count = new_type_defs;
+    let global_count = new_globals;
 
     let reloc = IdRelocation {
-        type_defs: (0..type_def_count).map(|i| req.type_def_base + i).collect(),
-        globals: (0..global_count).map(|i| req.global_base + i).collect(),
-        packages: linked
-            .packages
-            .iter()
-            .enumerate()
-            .map(|(i, p)| {
-                if p.idx == pkg_idx {
-                    req.package_id
-                } else {
-                    p.meta
-                        .claimed
-                        .name
-                        .as_deref()
-                        .and_then(|name| req.host_package_ids.get(name).copied())
-                        .unwrap_or_else(|| u32::try_from(i).unwrap_or(0))
-                }
-            })
-            .collect(),
+        type_defs: type_defs_reloc,
+        globals: globals_reloc,
+        packages: packages_reloc,
         type_index_base: req.type_index_base,
     };
 
@@ -204,6 +473,21 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         export_functions: false,
     };
 
+    let surface = if req.dry_run {
+        String::new()
+    } else {
+        serde_json::to_string(&PackageSurfaceJson {
+            id: req.package_id,
+            name: req.package_name.clone(),
+            is_lang: false,
+            files: req.files.clone(),
+            edges: req.mounts.clone(),
+            type_defs: new_type_def_map,
+            globals: new_global_map,
+        })
+        .unwrap_or_default()
+    };
+
     match baml_wasm::compile_dynamic(&linked, &roots, bases, &options, spec) {
         Ok(obj) => SidecarCompileResponse::Ok {
             wasm_b64: if req.dry_run {
@@ -211,6 +495,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             } else {
                 base64::engine::general_purpose::STANDARD.encode(&obj.bytes)
             },
+            surface,
             type_def_count,
             global_count,
             data_len: obj.data_len,
@@ -219,15 +504,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             static_type_count: obj.static_type_count,
             descriptor_addr: obj.descriptor_addr,
         },
-        Err(e) => SidecarCompileResponse::Err {
-            diagnostics: vec![SidecarDiagnostic {
-                code: "E_WASM_EMIT".to_string(),
-                message: e.to_string(),
-                severity: "error".to_string(),
-                phase: "codegen".to_string(),
-                title: "WebAssembly emission failed".to_string(),
-            }],
-        },
+        Err(e) => err_response("E_WASM_EMIT", e.to_string(), "WebAssembly emission failed"),
     }
 }
 
@@ -304,14 +581,10 @@ pub unsafe extern "C" fn baml_compiler_compile(
 mod tests {
     use super::*;
 
-    #[test]
-    fn sidecar_compiles_valid_package_and_emits_valid_dynamic_wasm() {
-        let req = SidecarCompileRequest {
-            package_name: "dyn_pkg".to_string(),
-            files: vec![(
-                "main.baml".to_string(),
-                "function add(a: int, b: int) -> int { return a + b; }".to_string(),
-            )],
+    fn base_req(package_name: &str, files: Vec<(String, String)>) -> SidecarCompileRequest {
+        SidecarCompileRequest {
+            package_name: package_name.to_string(),
+            files,
             data_base: 0x0010_0000,
             table_base: 10,
             site_base: 100,
@@ -319,12 +592,27 @@ mod tests {
             type_def_base: 50,
             global_base: 10,
             type_index_base: 20,
-            host_package_ids: std::collections::BTreeMap::new(),
+            host_package_ids: BTreeMap::new(),
+            host_image: None,
+            mounts: Vec::new(),
+            dynamic_packages: Vec::new(),
             dry_run: false,
-        };
+        }
+    }
+
+    #[test]
+    fn sidecar_compiles_valid_package_and_emits_valid_dynamic_wasm() {
+        let req = base_req(
+            "dyn_pkg",
+            vec![(
+                "main.baml".to_string(),
+                "function add(a: int, b: int) -> int { return a + b; }".to_string(),
+            )],
+        );
         match compile_package(&req) {
             SidecarCompileResponse::Ok {
                 wasm_b64,
+                surface,
                 data_len,
                 table_len,
                 descriptor_addr,
@@ -337,6 +625,10 @@ mod tests {
                 assert!(data_len > 0);
                 assert!(table_len > 0);
                 assert!(descriptor_addr >= req.data_base);
+                let surf: PackageSurfaceJson =
+                    serde_json::from_str(&surface).expect("valid surface json");
+                assert_eq!(surf.id, 5);
+                assert_eq!(surf.name, "dyn_pkg");
             }
             SidecarCompileResponse::Err { diagnostics } => {
                 panic!("expected Ok, got diagnostics: {diagnostics:?}");
@@ -346,29 +638,102 @@ mod tests {
 
     #[test]
     fn sidecar_returns_rich_diagnostics_on_type_error() {
-        let req = SidecarCompileRequest {
-            package_name: "bad_pkg".to_string(),
-            files: vec![(
+        let req = base_req(
+            "bad_pkg",
+            vec![(
                 "main.baml".to_string(),
                 "function bad() -> int { return \"not an int\"; }".to_string(),
             )],
-            data_base: 0x0010_0000,
-            table_base: 10,
-            site_base: 100,
-            package_id: 5,
-            type_def_base: 50,
-            global_base: 10,
-            type_index_base: 20,
-            host_package_ids: std::collections::BTreeMap::new(),
-            dry_run: false,
-        };
+        );
         match compile_package(&req) {
             SidecarCompileResponse::Err { diagnostics } => {
                 assert!(!diagnostics.is_empty());
                 assert!(!diagnostics[0].code.is_empty());
                 assert!(!diagnostics[0].message.is_empty());
+                assert_eq!(diagnostics[0].phase, "type");
             }
             SidecarCompileResponse::Ok { .. } => panic!("expected compile error"),
+        }
+    }
+
+    #[test]
+    fn sidecar_resolves_mounted_dependency_and_preserves_host_type_ids() {
+        // 1. Compile a dependency package and capture its returned surface.
+        let dep_req = base_req(
+            "dep_pkg",
+            vec![(
+                "dep.baml".to_string(),
+                "class Boxed { v: int }\nfunction answer() -> int { return 42; }".to_string(),
+            )],
+        );
+        let dep_surface = match compile_package(&dep_req) {
+            SidecarCompileResponse::Ok { surface, .. } => {
+                serde_json::from_str::<PackageSurfaceJson>(&surface).expect("dep surface")
+            }
+            SidecarCompileResponse::Err { diagnostics } => {
+                panic!("dep compile failed: {diagnostics:?}");
+            }
+        };
+        assert_eq!(dep_surface.type_defs.get("Boxed"), Some(&50));
+
+        // 2. Compile a consumer package mounting `dep` and referencing a host
+        //    stdlib type (`baml.json.DecodeError`) whose host TypeDefId is 777.
+        let mut baml_tds = BTreeMap::new();
+        baml_tds.insert("json.DecodeError".to_string(), 777);
+        let mut host_package_ids = BTreeMap::new();
+        host_package_ids.insert("baml".to_string(), 0);
+        let mut consumer_req = base_req(
+            "consumer_pkg",
+            vec![(
+                "main.baml".to_string(),
+                r#"
+class LocalOnly { x: int }
+function use_dep() -> int { return dep.answer(); }
+function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e; }
+"#
+                .to_string(),
+            )],
+        );
+        consumer_req.package_id = 6;
+        consumer_req.type_def_base = 100;
+        consumer_req.host_image = Some(HostImageJson {
+            host_package_ids,
+            packages: vec![PackageSurfaceJson {
+                id: 0,
+                name: "baml".to_string(),
+                is_lang: true,
+                files: Vec::new(),
+                edges: Vec::new(),
+                type_defs: baml_tds,
+                globals: BTreeMap::new(),
+            }],
+        });
+        consumer_req.mounts = vec![("dep".to_string(), dep_surface.id)];
+        consumer_req.dynamic_packages = vec![dep_surface];
+
+        match compile_package(&consumer_req) {
+            SidecarCompileResponse::Ok {
+                wasm_b64,
+                surface,
+                type_def_count,
+                ..
+            } => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(wasm_b64)
+                    .expect("valid base64");
+                baml_wasm::validate_module(&bytes).expect("consumer dynamic wasm validates");
+                let surf: PackageSurfaceJson =
+                    serde_json::from_str(&surface).expect("consumer surface");
+                assert_eq!(surf.type_defs.get("LocalOnly"), Some(&100));
+                assert_eq!(surf.edges, vec![("dep".to_string(), 5)]);
+                // Only `LocalOnly` allocates a fresh TypeDefId; imported
+                // `dep.Boxed` (50) and `baml.json.DecodeError` (777) reuse
+                // their existing IDs.
+                assert_eq!(type_def_count, 1);
+            }
+            SidecarCompileResponse::Err { diagnostics } => {
+                panic!("consumer compile failed: {diagnostics:?}");
+            }
         }
     }
 }

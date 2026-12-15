@@ -72,6 +72,24 @@ pub(crate) extern "C" fn baml_wasm_enable_type_algebra() {
     bex2_runtime::ops::install_type_algebra_hooks();
 }
 
+/// Returns the linear memory address of [`embed::BAML_WASM_WORKER`] so the JS
+/// loader can synthesize the immutable `env.BAML_WASM_WORKER` `i32` global
+/// imported by dynamically compiled packages (`reflect.Package.compile`).
+/// Exported by `baml-lld` only for hosts that enable runtime compilation.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn baml_wasm_worker_addr() -> u32 {
+    embed::BAML_WASM_WORKER.as_ptr() as usize as u32
+}
+
+/// Trampoline matching `host::set_foreign_completion_handler` (`fn(u32, u32, &[u8])`)
+/// for the unsafe `runtime_compile::complete_foreign` entry point.
+fn complete_foreign_trampoline(op: u32, status: u32, data: &[u8]) {
+    // SAFETY: invoked only by the JS loader's `baml_wasm_complete` after
+    // `WebAssembly.instantiate` succeeds with the live module's `BAML_PROGRAM`
+    // descriptor address (status 1) or with a UTF-8 error message (status 2).
+    unsafe { bex2_runtime::runtime_compile::complete_foreign(op, status, data) };
+}
+
 /// Optional link-time hook called by `program.o`'s `baml_wasm_register_hooks`
 /// only when the program uses `reflect.Package.compile`. Not exported, so
 /// `--gc-sections` strips `runtime_compile`, `StaticLinkKeys`, and the sidecar
@@ -90,7 +108,7 @@ pub(crate) unsafe extern "C" fn baml_wasm_enable_runtime_compile(descriptor: *co
     });
     match res {
         Ok(()) => {
-            host::set_foreign_completion_handler(bex2_runtime::runtime_compile::complete_foreign);
+            host::set_foreign_completion_handler(complete_foreign_trampoline);
             bex2_runtime::runtime_compile::set_compiler_hooks(
                 bex2_runtime::runtime_compile::CompilerHooks {
                     compile: wasm_sidecar_compile,
@@ -191,19 +209,29 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
     Ok(out)
 }
 
+fn normalize_sidecar_phase(raw: Option<&str>) -> Option<String> {
+    match raw? {
+        "Parse" | "parse" => Some("parse".to_owned()),
+        "Hir" | "hir" => Some("hir".to_owned()),
+        "Validation" | "validation" => Some("validation".to_owned()),
+        "Type" | "type" => Some("type".to_owned()),
+        _ => None,
+    }
+}
+
 fn format_sidecar_request(
     package_name: &str,
-    files: &[(String, String)],
-    host_image: &[u8],
+    job: &bex2_runtime::runtime_compile::CompileJob<'_>,
     dry_run: bool,
     ids: Option<bex2_runtime::runtime_compile::IdPlacement>,
     placement: Option<bex2_runtime::runtime_compile::ModulePlacement>,
 ) -> String {
-    let mut out = String::with_capacity(256);
+    use bex2_runtime::runtime_compile::PackageArg;
+    let mut out = String::with_capacity(256 + job.host_image.len());
     out.push_str(r#"{"package_name":"#);
     write_escaped_str(&mut out, package_name);
     out.push_str(r#","files":["#);
-    for (i, (path, content)) in files.iter().enumerate() {
+    for (i, (path, content)) in job.files.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -214,23 +242,44 @@ fn format_sidecar_request(
         out.push(']');
     }
     out.push(']');
-    if let Ok(text) = std::str::from_utf8(host_image)
-        && let Ok(bex2_runtime::embed_json::JsonVal::Object(entries)) = parse_json(text)
-        && let Some(bex2_runtime::embed_json::JsonVal::Object(pkgs)) =
-            json_obj_get(&entries, "host_package_ids")
-    {
-        out.push_str(r#","host_package_ids":{"#);
-        for (i, (k, v)) in pkgs.iter().enumerate() {
-            if let bex2_runtime::embed_json::JsonVal::Int(id) = v {
-                if i > 0 {
-                    out.push(',');
+    if !job.packages.is_empty() {
+        out.push_str(r#","mounts":["#);
+        for (i, (alias, arg)) in job.packages.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let id = match *arg {
+                PackageArg::Host(id) | PackageArg::Dynamic(id) => id,
+            };
+            out.push('[');
+            write_escaped_str(&mut out, alias);
+            let _ = write!(out, ",{id}]");
+        }
+        out.push(']');
+    }
+    if !job.dynamic_packages.is_empty() {
+        out.push_str(r#","dynamic_packages":["#);
+        let mut first = true;
+        for (_, surface) in &job.dynamic_packages {
+            if let Ok(text) = std::str::from_utf8(surface) {
+                let trimmed = text.trim();
+                if trimmed.starts_with('{') && trimmed.ends_with('}') {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    out.push_str(trimmed);
                 }
-                write_escaped_str(&mut out, k);
-                out.push(':');
-                out.push_str(&id.to_string());
             }
         }
-        out.push('}');
+        out.push(']');
+    }
+    if let Ok(text) = std::str::from_utf8(job.host_image) {
+        let trimmed = text.trim();
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            out.push_str(r#","host_image":"#);
+            out.push_str(trimmed);
+        }
     }
     out.push_str(r#","dry_run":"#);
     out.push_str(if dry_run { "true" } else { "false" });
@@ -254,6 +303,7 @@ fn format_sidecar_request(
 
 struct ParsedSidecarResponse {
     wasm_b64: String,
+    surface: String,
     type_def_count: u32,
     global_count: u32,
     data_len: u32,
@@ -295,7 +345,7 @@ fn parse_sidecar_response(
                             .to_owned(),
                         severity: json_str(json_obj_get(d, "severity")).map(str::to_owned),
                         title: json_str(json_obj_get(d, "title")).map(str::to_owned),
-                        phase: json_str(json_obj_get(d, "phase")).map(str::to_owned),
+                        phase: normalize_sidecar_phase(json_str(json_obj_get(d, "phase"))),
                         primary_label: None,
                     });
                 }
@@ -312,6 +362,9 @@ fn parse_sidecar_response(
     let wasm_b64 = json_str(json_obj_get(&entries, "wasm_b64"))
         .unwrap_or("")
         .to_owned();
+    let surface = json_str(json_obj_get(&entries, "surface"))
+        .unwrap_or("")
+        .to_owned();
     let type_def_count = json_u32(json_obj_get(&entries, "type_def_count")).unwrap_or(0);
     let global_count = json_u32(json_obj_get(&entries, "global_count")).unwrap_or(0);
     let data_len = json_u32(json_obj_get(&entries, "data_len")).unwrap_or(0);
@@ -320,6 +373,7 @@ fn parse_sidecar_response(
     let static_type_count = json_u32(json_obj_get(&entries, "static_type_count")).unwrap_or(0);
     Ok(ParsedSidecarResponse {
         wasm_b64,
+        surface,
         type_def_count,
         global_count,
         data_len,
@@ -342,7 +396,7 @@ fn wasm_sidecar_compile(
     use bex2_runtime::runtime_compile::{CompileDiagnostic, CompiledModule};
     let pkg_name = "dynamic_pkg";
     // Pass 1: dry-run to measure exact type/global/data/table/site counts.
-    let probe_req = format_sidecar_request(pkg_name, &job.files, job.host_image, true, None, None);
+    let probe_req = format_sidecar_request(pkg_name, &job, true, None, None);
     let probe_raw = call_host_compiler(&probe_req)?;
     let probe = parse_sidecar_response(&probe_raw)?;
 
@@ -362,14 +416,7 @@ fn wasm_sidecar_compile(
         .map_err(|e| vec![CompileDiagnostic::error("E_RUNTIME_RESERVE", e)])?;
 
     // Pass 2: compile with the reserved bases.
-    let emit_req = format_sidecar_request(
-        pkg_name,
-        &job.files,
-        job.host_image,
-        false,
-        Some(ids),
-        Some(placement),
-    );
+    let emit_req = format_sidecar_request(pkg_name, &job, false, Some(ids), Some(placement));
     let emit_raw = call_host_compiler(&emit_req)?;
     let emitted = parse_sidecar_response(&emit_raw)?;
     let bytes = decode_base64(&emitted.wasm_b64).map_err(|e| {
@@ -381,7 +428,7 @@ fn wasm_sidecar_compile(
 
     Ok(CompiledModule {
         bytes,
-        surface: Vec::new(),
+        surface: emitted.surface.into_bytes(),
         ids,
         module: placement,
     })

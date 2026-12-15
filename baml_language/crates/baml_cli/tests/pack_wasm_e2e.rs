@@ -2684,3 +2684,156 @@ function check_all() -> string {
         "wasm JSON edge cases mismatch"
     );
 }
+
+#[test]
+fn pack_wasm_reflect_compile_sidecar_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| workspace_root.join("target"));
+    let sidecar_wasm =
+        target_dir.join("wasm32-unknown-unknown/wasm-runtime/baml_wasm_compiler.wasm");
+    if !sidecar_wasm.is_file() {
+        assert!(
+            std::env::var_os("BAML_WASM_E2E_REQUIRED").is_none(),
+            "BAML_WASM_E2E_REQUIRED is set, but sidecar compiler.wasm was not found at {}",
+            sidecar_wasm.display()
+        );
+        eprintln!(
+            "skipping pack_wasm_reflect_compile_sidecar_e2e: sidecar not built at {}",
+            sidecar_wasm.display()
+        );
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("host_compile.baml");
+    std::fs::write(
+        &src,
+        r####"
+class HostInput {
+  x int
+}
+
+function host_double(n: int) -> int {
+  return n * 2;
+}
+
+function run_sidecar_suite() -> string throws unknown {
+  // 1. Standalone dynamic package.
+  let dep = reflect.Package.compile({
+    "dep.baml": "function answer() -> int { return 42; }",
+  });
+  let dep_fn = dep.get_function<() -> int>("root.answer");
+  let a = dep_fn();
+
+  // 2. Mount both the dynamic `dep` package and the host package (`Package.current()`),
+  //    and return a host stdlib nominal class (`baml.json.DecodeError`) to verify
+  //    host TypeDefId preservation across reflection contract checks.
+  let consumer = reflect.Package.compile(
+    {
+      "main.baml": `
+function combined(inp: app.HostInput) -> int {
+  return dep.answer() + app.host_double(inp.x);
+}
+
+function make_decode_err() -> baml.json.DecodeError {
+  return baml.json.DecodeError { path: "root.x", expected: "int", got: "string" };
+}
+`,
+    },
+    packages = { "dep": dep, "app": reflect.Package.current() },
+  );
+  let combined_fn = consumer.get_function<(HostInput) -> int>("root.combined");
+  let b = combined_fn(HostInput { x: 4 });
+  let err_fn = consumer.get_function<() -> baml.json.DecodeError>("root.make_decode_err");
+  let err_val = err_fn();
+
+  // 3. Compile-time type error surfaces normalized `phase == "type"` and `span == null`.
+  let diag_info = {
+    let _ = reflect.Package.compile({
+      "bad.baml": "function bad() -> int { return \"not an int\"; }",
+    });
+    "unexpected_ok"
+  } catch (e) {
+    let ce: reflect.errors.CompilationError => {
+      let d = ce.diagnostics[0];
+      let span_is_null = d.span == null;
+      `${d.phase}|${span_is_null}`
+    },
+  };
+
+  return `${a}|${b}|${err_val.path}|${diag_info}`;
+}
+"####,
+    )
+    .expect("write host_compile.baml");
+
+    let out_base = tmp.path().join("host_compile");
+    let pack = Command::new(baml_cli_bin())
+        .args([
+            "pack",
+            "--wasm",
+            "--file",
+            src.to_str().unwrap(),
+            "--function",
+            "run_sidecar_suite",
+            "-o",
+            out_base.to_str().unwrap(),
+        ])
+        .output()
+        .expect("pack --wasm host_compile");
+    assert!(
+        pack.status.success(),
+        "pack --wasm host_compile failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&pack.stdout),
+        String::from_utf8_lossy(&pack.stderr)
+    );
+
+    let mjs_path = tmp.path().join("host_compile.mjs");
+    let harness = tmp.path().join("sidecar_harness.mjs");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as mod from {mjs_json};
+
+const compilerBytes = await fs.readFile({sidecar_json});
+const {{ instance: compiler }} = await WebAssembly.instantiate(compilerBytes, {{}});
+const rt = await mod.instantiate({{ compiler }});
+try {{
+  const res = await rt.call("run_sidecar_suite", {{}});
+  assert.equal(res, "42|50|root.x|type|true");
+  console.log("SIDECAR_E2E_OK");
+}} finally {{
+  rt.close();
+}}
+"#,
+            mjs_json = serde_json::to_string(mjs_path.to_str().unwrap()).unwrap(),
+            sidecar_json = serde_json::to_string(sidecar_wasm.to_str().unwrap()).unwrap(),
+        ),
+    )
+    .expect("write sidecar_harness.mjs");
+
+    let run = Command::new("node")
+        .arg(&harness)
+        .output()
+        .expect("run sidecar_harness.mjs");
+    assert!(
+        run.status.success(),
+        "sidecar E2E failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "SIDECAR_E2E_OK"
+    );
+}

@@ -1171,7 +1171,18 @@ export class BamlRuntime {
           const module = await WebAssembly.compile(bytes);
           const imports = {};
           for (const imp of WebAssembly.Module.imports(module)) {
-            const value = self.#exports[imp.name];
+            let value = self.#exports[imp.name];
+            if (
+              value === undefined &&
+              imp.kind === "global" &&
+              imp.name === "BAML_WASM_WORKER" &&
+              typeof self.#exports.baml_wasm_worker_addr === "function"
+            ) {
+              value = new WebAssembly.Global(
+                { value: "i32", mutable: false },
+                self.#exports.baml_wasm_worker_addr() >>> 0,
+              );
+            }
             if (value === undefined) {
               throw new Error(`runtime module does not export \`${imp.name}\``);
             }

@@ -79,9 +79,21 @@ pub struct IdPlacement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModulePlacement {
     pub data_base: u32,
+    /// Size in bytes reserved at `data_base` (0 if no host memory was reserved).
+    pub data_size: u32,
     pub table_base: u32,
     pub site_base: u32,
     pub type_index_base: u32,
+}
+
+const MODULE_DATA_ALIGN: u32 = 16;
+
+fn release_module_data(placement: ModulePlacement) {
+    if placement.data_size != 0
+        && let Some(host) = module_host()
+    {
+        host.release_data(placement.data_base, placement.data_size, MODULE_DATA_ALIGN);
+    }
 }
 
 static HOST: Mutex<Option<HostInfo>> = Mutex::new(None);
@@ -364,6 +376,23 @@ fn module_host() -> Option<Arc<dyn ModuleHost>> {
 struct RuntimeReserve {
     host: Option<Arc<dyn ModuleHost>>,
     ids: Option<IdPlacement>,
+    /// Reserved host data block `(base, size)` released automatically on Drop
+    /// unless transferred to a `CompiledModule` via `disarm()`.
+    reserved_data: Option<(u32, u32)>,
+}
+
+impl RuntimeReserve {
+    fn disarm(&mut self) {
+        self.reserved_data = None;
+    }
+}
+
+impl Drop for RuntimeReserve {
+    fn drop(&mut self) {
+        if let (Some(host), Some((base, size))) = (self.host.as_ref(), self.reserved_data.take()) {
+            host.release_data(base, size, MODULE_DATA_ALIGN);
+        }
+    }
 }
 
 impl Reserve for RuntimeReserve {
@@ -398,32 +427,48 @@ impl Reserve for RuntimeReserve {
             .host
             .as_ref()
             .ok_or("no module host is installed to load the package")?;
-        // Check ID counter bounds before committing host memory or table slots
-        // so an ID-space failure leaves host resources untouched.
-        let (site_base, type_index_base, next_reserved) = {
-            let r = lock(&RESERVED);
-            let mut next = *r;
-            let site_base = bump(&mut next.site, site_count).ok_or("site ids exhausted")?;
-            let type_index_base =
-                bump(&mut next.type_index, type_index_count).ok_or("type indices exhausted")?;
-            (site_base, type_index_base, next)
-        };
+        // Reserve host data & table slots before taking `RESERVED`, then bump
+        // ONLY `site` and `type_index` under the lock so concurrent `ids()` /
+        // `module()` reservations can never be overwritten or reused.
         let data_size = data_len.max(1);
-        let data_base = host.reserve_data(data_size, 16)?;
+        let data_base = host.reserve_data(data_size, MODULE_DATA_ALIGN)?;
         let table_base = if table_len == 0 {
             0
         } else {
             match host.grow_table(table_len) {
                 Ok(base) => base,
                 Err(err) => {
-                    host.release_data(data_base, data_size, 16);
+                    host.release_data(data_base, data_size, MODULE_DATA_ALIGN);
                     return Err(err);
                 }
             }
         };
-        *lock(&RESERVED) = next_reserved;
+        let (site_base, type_index_base) = {
+            let mut r = lock(&RESERVED);
+            let mut next_site = r.site;
+            let mut next_ty = r.type_index;
+            let Ok(site_base) = bump(&mut next_site, site_count).ok_or("site ids exhausted") else {
+                drop(r);
+                host.release_data(data_base, data_size, MODULE_DATA_ALIGN);
+                return Err("site ids exhausted".to_owned());
+            };
+            let Ok(type_index_base) =
+                bump(&mut next_ty, type_index_count).ok_or("type indices exhausted")
+            else {
+                drop(r);
+                host.release_data(data_base, data_size, MODULE_DATA_ALIGN);
+                return Err("type indices exhausted".to_owned());
+            };
+            r.site = next_site;
+            r.type_index = next_ty;
+            (site_base, type_index_base)
+        };
+        if let Some((prev_base, prev_size)) = self.reserved_data.replace((data_base, data_size)) {
+            host.release_data(prev_base, prev_size, MODULE_DATA_ALIGN);
+        }
         Ok(ModulePlacement {
             data_base,
+            data_size,
             table_base,
             site_base,
             type_index_base,
@@ -440,6 +485,17 @@ impl Reserve for RuntimeReserve {
 struct Artifact {
     module: CompiledModule,
     pins: Vec<(String, PackageArg)>,
+    /// True once the module has been published into the live runtime so its
+    /// reserved data block must remain allocated.
+    published: bool,
+}
+
+impl Drop for Artifact {
+    fn drop(&mut self) {
+        if !self.published {
+            release_module_data(self.module.module);
+        }
+    }
 }
 
 struct ArtifactVTable;
@@ -632,6 +688,7 @@ fn compile_job(
     let mut reserve = RuntimeReserve {
         host: module_host(),
         ids: None,
+        reserved_data: None,
     };
     let module = (hooks.compile)(CompileJob {
         host_image: image,
@@ -640,10 +697,12 @@ fn compile_job(
         dynamic_packages: surfaces,
         reserve: &mut reserve,
     })?;
+    reserve.disarm();
     lock(&PLACEMENTS).push(module.ids);
     Ok(Artifact {
         module,
         pins: packages,
+        published: false,
     })
 }
 
@@ -667,10 +726,42 @@ enum Phase {
 struct Shared {
     instantiated: Option<Result<InstantiatedModule, String>>,
     init_done: bool,
+    cancelled: bool,
     waker: Option<usize>,
+    /// Cleanup metadata captured when `Phase::Initializing` starts so a dropped
+    /// `_finish` future rolls back the staged package and drains the root task
+    /// outcome once init finishes.
+    cleanup_program: Option<usize>,
+    cleanup_pkg_id: u32,
+    cleanup_data: Option<ModulePlacement>,
+    #[cfg(stackless)]
+    cleanup_init_id: Option<InitId>,
+    #[cfg(stackless)]
+    cleanup_scheduler: Option<usize>,
 }
 
 impl Shared {
+    fn run_cancel_cleanup(&mut self) {
+        if let Some(prog_addr) = self.cleanup_program.take() {
+            // SAFETY: `static_program` lives for the runtime's lifetime.
+            let prog =
+                unsafe { &*(prog_addr as *const crate::static_materialize::MaterializedProgram) };
+            prog.dynamic_packages()
+                .rollback_package(self.cleanup_pkg_id);
+        }
+        #[cfg(stackless)]
+        if let (Some(sched_addr), Some(id)) =
+            (self.cleanup_scheduler.take(), self.cleanup_init_id.take())
+        {
+            // SAFETY: scheduler lives for the runtime's lifetime.
+            let sched = unsafe { &*(sched_addr as *const bex2_scheduler::Scheduler) };
+            let _ = sched.take_root_outcome(id);
+        }
+        if let Some(placement) = self.cleanup_data.take() {
+            release_module_data(placement);
+        }
+    }
+
     fn wake(&mut self) {
         if let Some(w) = self.waker.take() {
             unsafe { baml_native_rt_waker_wake(w as *const c_void) };
@@ -749,7 +840,20 @@ pub unsafe extern "C" fn reflect_package_finish(
 
 unsafe extern "C" fn finish_drop(fut: *mut c_void) {
     if !fut.is_null() {
-        unsafe { drop(Box::from_raw(fut.cast::<FinishOp>())) };
+        let mut op = unsafe { Box::from_raw(fut.cast::<FinishOp>()) };
+        if matches!(op.phase, Phase::Initializing(_)) {
+            let mut s = lock(&op.shared);
+            s.cancelled = true;
+            // Transfer data-release ownership to `Shared` so the reserved data
+            // stays live while the init root is still executing and is released
+            // as soon as init finishes (or immediately if init already finished).
+            s.cleanup_data = Some(op.artifact.module.module);
+            op.artifact.published = true;
+            if s.init_done {
+                s.run_cancel_cleanup();
+            }
+        }
+        drop(op);
     }
 }
 
@@ -814,28 +918,38 @@ unsafe extern "C" fn finish_poll(
                     }
                 }
                 match init {
-                    Some(init) => match unsafe { spawn_init(w, init, &op.shared, waker) } {
-                        Some(id) => op.phase = Phase::Initializing(id),
-                        None => {
-                            if let Some(program) = program_of(w) {
-                                program
-                                    .dynamic_packages()
-                                    .rollback_package(op.artifact.module.ids.package);
-                            }
-                            throw_user_panic(
-                                w,
-                                "reflect.Package._finish: running package init needs the \
-                                 stackless runtime",
-                            );
-                            return NATIVE_ASYNC_THREW;
+                    Some(init) => {
+                        {
+                            let mut s = lock(&op.shared);
+                            s.cleanup_program =
+                                program_of(w).map(|p| std::ptr::from_ref(p) as usize);
+                            s.cleanup_pkg_id = op.artifact.module.ids.package;
                         }
-                    },
+                        match unsafe { spawn_init(w, init, &op.shared, waker) } {
+                            Some(id) => op.phase = Phase::Initializing(id),
+                            None => {
+                                if let Some(program) = program_of(w) {
+                                    program
+                                        .dynamic_packages()
+                                        .rollback_package(op.artifact.module.ids.package);
+                                    w.ext.virtual_cache.clear();
+                                }
+                                throw_user_panic(
+                                    w,
+                                    "reflect.Package._finish: running package init needs the \
+                                     stackless runtime",
+                                );
+                                return NATIVE_ASYNC_THREW;
+                            }
+                        }
+                    }
                     None => {
                         if let (Some(program), Some(pkg)) = (program_of(w), op.package) {
                             program
                                 .dynamic_packages()
                                 .publish_package(op.artifact.module.ids.package, pkg);
                         }
+                        op.artifact.published = true;
                         op.phase = Phase::Done;
                     }
                 }
@@ -855,6 +969,7 @@ unsafe extern "C" fn finish_poll(
                             program
                                 .dynamic_packages()
                                 .rollback_package(op.artifact.module.ids.package);
+                            w.ext.virtual_cache.clear();
                         }
                         op.phase = Phase::Done;
                         w.rethrow_exception(value, context);
@@ -866,6 +981,7 @@ unsafe extern "C" fn finish_poll(
                                 .dynamic_packages()
                                 .publish_package(op.artifact.module.ids.package, pkg);
                         }
+                        op.artifact.published = true;
                         op.phase = Phase::Done;
                     }
                 }
@@ -928,12 +1044,20 @@ unsafe fn spawn_init(
     waker: *const c_void,
 ) -> Option<InitId> {
     let scheduler = bex2_scheduler::Scheduler::from_worker(w)?;
-    lock(shared).set_waker(waker);
-    let shared = Arc::clone(shared);
+    {
+        let mut s = lock(shared);
+        s.set_waker(waker);
+        s.cleanup_scheduler = Some(std::ptr::from_ref(scheduler) as usize);
+    }
+    let shared_cb = Arc::clone(shared);
     let on_done = Box::new(move || {
-        let mut s = lock(&shared);
+        let mut s = lock(&shared_cb);
         s.init_done = true;
-        s.wake();
+        if s.cancelled {
+            s.run_cancel_cleanup();
+        } else {
+            s.wake();
+        }
     });
     // A wasm program module's init entry point is a `TrampolineFn`; the
     // descriptor word is the same either way.
@@ -946,6 +1070,13 @@ unsafe fn spawn_init(
     };
     #[cfg(not(target_family = "wasm"))]
     let id = unsafe { scheduler.spawn_package_init(init, on_done) };
+    {
+        let mut s = lock(shared);
+        s.cleanup_init_id = Some(id);
+        if s.cancelled && s.init_done {
+            s.run_cancel_cleanup();
+        }
+    }
     Some(id)
 }
 
@@ -1004,13 +1135,17 @@ pub fn start_foreign_op(done: InstantiateDone) -> u32 {
     op
 }
 
-/// The completion of an instantiation the runtime started. The embedding
-/// installs this with `baml_native_rt::host::set_foreign_completion_handler`.
+/// The completion of an instantiation the runtime started.
 ///
 /// `status` 1 (`End`) carries the instance's `BAML_PROGRAM` export, the
 /// descriptor address, as 4 little-endian bytes; `status` 2 (`Error`) carries
 /// a UTF-8 message. Unknown ids are ignored.
-pub fn complete_foreign(op: u32, status: u32, data: &[u8]) {
+///
+/// # Safety
+/// When `status == 1`, `data` must contain the 4-byte little-endian linear
+/// memory address of a live, initialized dynamic module's `BAML_PROGRAM`
+/// descriptor in this address space.
+pub unsafe fn complete_foreign(op: u32, status: u32, data: &[u8]) {
     let done = {
         let mut pending = lock(&PENDING);
         let Some(i) = pending.iter().position(|(id, _)| *id == op) else {

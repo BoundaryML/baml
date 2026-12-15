@@ -13,5 +13,7 @@ PROFILE="${1:-wasm-runtime}"
 RUSTFLAGS="-C link-arg=--stack-first -C link-arg=-z -C link-arg=stack-size=16777216" \
   cargo build --target wasm32-unknown-unknown --profile "${PROFILE}" -p baml_wasm_compiler
 
-OUT="${ROOT_DIR}/target/wasm32-unknown-unknown/${PROFILE}/baml_wasm_compiler.wasm"
-echo "Built sidecar compiler.wasm at ${OUT} ($(wc -c < "${OUT}") bytes)"
+TARGET_DIR="${CARGO_TARGET_DIR:-${ROOT_DIR}/target}"
+OUT="${TARGET_DIR}/wasm32-unknown-unknown/${PROFILE}/baml_wasm_compiler.wasm"
+SIZE="$(wc -c < "${OUT}" | tr -d '[:space:]')"
+echo "Built sidecar compiler.wasm at ${OUT} (${SIZE} bytes)"

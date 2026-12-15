@@ -205,10 +205,10 @@ pub(crate) fn throw_compilation_errors(
         let r_rel = w.push_root(rel_arr);
         let fields = [
             w.get_root(r_code),
-            w.get_root(r_phase),
+            Value::NULL,
             w.get_root(r_dmsg),
             w.get_root(r_sev),
-            Value::NULL,
+            w.get_root(r_phase),
             w.get_root(r_head),
             w.get_root(r_primary),
             w.get_root(r_hl),
