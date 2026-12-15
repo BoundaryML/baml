@@ -10,7 +10,7 @@
 
 use num_bigint::BigInt;
 
-use crate::json::parse_decimal_bigint;
+use crate::json::{parse_decimal_bigint, word_needs_escape};
 
 /// How deep arrays and objects may nest: an array or object 128 levels deep is
 /// a syntax error. `serde_json`'s limit, which `parse` has always had.
@@ -229,6 +229,12 @@ impl<'a> Reader<'a> {
         let bytes = self.bytes();
         self.pos += 1;
         let start = self.pos;
+        while let Some(chunk) = bytes.get(self.pos..self.pos + 8)
+            && let Ok(chunk) = <[u8; 8]>::try_from(chunk)
+            && !word_needs_escape(u64::from_le_bytes(chunk))
+        {
+            self.pos += 8;
+        }
         loop {
             match bytes.get(self.pos) {
                 Some(b'"') => {

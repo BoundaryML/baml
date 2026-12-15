@@ -384,8 +384,8 @@ impl JsonNode {
 
 /// Reads an in-memory BAML `json` [`Value`] onto `tape`, exactly as
 /// [`JsonNode::from_baml_json`] reads it into a tree: the same checks in the
-/// same order, the same errors and paths, `NaN`/`±Infinity` kept (`NB-24`),
-/// seqlock map snapshots (`NB-40`). A map's keys are distinct strings, so the
+/// same order, the same errors and paths, `NaN`/`±Infinity` kept, maps read
+/// through seqlock snapshots. A map's keys are distinct strings, so the
 /// tape's objects never repeat a key.
 pub(crate) unsafe fn read_baml_json_tape(
     w: &mut OSWorker,
@@ -539,6 +539,8 @@ pub(crate) enum JsonNum<'a> {
 pub(crate) trait JsonSrc<'a>: Copy {
     type Items: Iterator<Item = Self>;
     type Members: Iterator<Item = (&'a str, Self)>;
+    /// Where [`JsonSrc::get_next`] looks first.
+    type Cursor: Default;
 
     fn kind(self) -> JsonKind;
     fn number(self) -> Option<JsonNum<'a>>;
@@ -550,7 +552,11 @@ pub(crate) trait JsonSrc<'a>: Copy {
     fn members(self) -> Option<(usize, Self::Members)>;
     /// An object's value under `key`.
     fn get(self, key: &str) -> Option<Self>;
-    /// Builds the dynamic `json` value (`NB-41`, `NB-24`).
+    /// [`JsonSrc::get`], looking first at the entry after the one the
+    /// previous call with `cursor` on this same object found: a class's
+    /// fields usually come in the order the class declares them.
+    fn get_next(self, key: &str, cursor: &mut Self::Cursor) -> Option<Self>;
+    /// Builds the dynamic `json` value.
     fn to_baml_json(self, w: &mut OSWorker) -> Value;
 
     fn is_null(self) -> bool {
@@ -593,6 +599,7 @@ pub(crate) trait JsonSrc<'a>: Copy {
 }
 
 impl<'a> JsonSrc<'a> for &'a JsonNode {
+    type Cursor = ();
     type Items = std::slice::Iter<'a, JsonNode>;
     type Members = std::iter::Map<
         std::slice::Iter<'a, (String, JsonNode)>,
@@ -648,6 +655,10 @@ impl<'a> JsonSrc<'a> for &'a JsonNode {
             JsonNode::Object(entries) => JsonNode::object_get(entries, key),
             _ => None,
         }
+    }
+
+    fn get_next(self, key: &str, (): &mut ()) -> Option<Self> {
+        self.get(key)
     }
 
     fn to_baml_json(self, w: &mut OSWorker) -> Value {
@@ -847,6 +858,7 @@ impl<'a> Iterator for TapeMembers<'a> {
 }
 
 impl<'a> JsonSrc<'a> for TapeRef<'a> {
+    type Cursor = u32;
     type Items = TapeItems<'a>;
     type Members = TapeMembers<'a>;
 
@@ -905,6 +917,42 @@ impl<'a> JsonSrc<'a> for TapeRef<'a> {
             .map(|(_, v)| v)
     }
 
+    /// The cursor is the tape index of the entry after the last one found,
+    /// `0` before any. Keys never repeat, so the first match is the match.
+    fn get_next(self, key: &str, cursor: &mut u32) -> Option<Self> {
+        let TapeNode::Object { end, .. } = self.node() else {
+            return None;
+        };
+        if *cursor > self.idx
+            && *cursor < end
+            && let TapeNode::Str { start, len } = self.tape.nodes[*cursor as usize]
+            && self.tape.str_at(start, len) == key
+        {
+            let value = TapeRef {
+                tape: self.tape,
+                idx: *cursor + 1,
+            };
+            *cursor = value.end();
+            return Some(value);
+        }
+        let mut at = self.idx + 1;
+        while at < end {
+            let value = TapeRef {
+                tape: self.tape,
+                idx: at + 1,
+            };
+            let next = value.end();
+            if let TapeNode::Str { start, len } = self.tape.nodes[at as usize]
+                && self.tape.str_at(start, len) == key
+            {
+                *cursor = next;
+                return Some(value);
+            }
+            at = next;
+        }
+        None
+    }
+
     fn to_baml_json(self, w: &mut OSWorker) -> Value {
         let json_ty = dynamic_json_elem_type(w);
         self.to_baml_json_with_ty(w, json_ty)
@@ -922,7 +970,7 @@ fn write_json_newline(out: &mut Vec<u8>, indent: &[u8], level: usize) {
 /// bytes JSON text must escape. Exact as a whole-word test (each `has_*` below
 /// only misflags bytes above a byte it flags correctly).
 #[inline]
-const fn word_needs_escape(word: u64) -> bool {
+pub(crate) const fn word_needs_escape(word: u64) -> bool {
     const ONES: u64 = 0x0101_0101_0101_0101;
     const HIGH: u64 = 0x8080_8080_8080_8080;
     let below_space = word.wrapping_sub(ONES * 0x20) & !word;
@@ -941,12 +989,18 @@ fn write_json_escaped(out: &mut Vec<u8>, text: &str) {
     let mut start = 0;
     let mut i = 0;
     while i < bytes.len() {
-        if let Some(chunk) = bytes.get(i..i + 8) {
-            let word = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
-            if !word_needs_escape(word) {
-                i += 8;
-                continue;
+        let word = match bytes.get(i..i + 8) {
+            Some(chunk) => u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8])),
+            // The last bytes, padded with spaces, which need no escape.
+            None => {
+                let mut tail = [b' '; 8];
+                tail[..bytes.len() - i].copy_from_slice(&bytes[i..]);
+                u64::from_le_bytes(tail)
             }
+        };
+        if !word_needs_escape(word) {
+            i += 8;
+            continue;
         }
         let at = i;
         let byte = bytes[at];
@@ -1591,20 +1645,28 @@ fn matched_object_keys<'a, N: JsonSrc<'a>>(
 
 /// Filters and ranks union member indices best-first (stable descending, preserving
 /// declaration order on ties), mirroring `bex_vm/src/package_baml/json/union.rs`.
-pub(crate) fn rank_union_candidates<'a, N: JsonSrc<'a>>(
+pub(crate) fn rank_union_candidates<'a, 't, N: JsonSrc<'a>, T>(
     w: &OSWorker,
     node: N,
-    members: &[JsonTy<'_>],
+    members: &'t [T],
+    member_ty: impl Fn(&'t T) -> JsonTy<'t>,
     type_args: &[RealizedTy<TypeHead>],
     aliased: bool,
 ) -> Vec<usize> {
     let kind = node.kind();
     let mut ranked: Vec<(usize, u64)> = Vec::with_capacity(members.len());
     let mut within = Vec::new();
-    for (idx, &m) in members.iter().enumerate() {
-        let realized = realize_json_ty(w, m, type_args);
+    for (idx, m) in members.iter().enumerate() {
+        let substituted;
+        let realized = match member_ty(m) {
+            JsonTy::Realized(r) => r,
+            ty => {
+                substituted = realize_json_ty(w, ty, type_args);
+                &substituted
+            }
+        };
         within.clear();
-        let Some(fit) = member_fit(w, &realized, kind, &mut within) else {
+        let Some(fit) = member_fit(w, realized, kind, &mut within) else {
             continue;
         };
         let score = match fit {
@@ -1613,7 +1675,7 @@ pub(crate) fn rank_union_candidates<'a, N: JsonSrc<'a>>(
             UnionFit::Keys => {
                 within.clear();
                 1 + if kind == JsonKind::Object {
-                    matched_object_keys(w, &realized, node, aliased, &mut within) as u64
+                    matched_object_keys(w, realized, node, aliased, &mut within) as u64
                 } else {
                     0
                 }
@@ -1807,6 +1869,7 @@ unsafe fn decode_class_fast<'a, N: JsonSrc<'a>>(
         skip_top_custom_hook: false,
     };
 
+    let mut cursor = N::Cursor::default();
     for (i, field) in fields.iter().enumerate() {
         let field_ty = JsonTy::Template(&field.ty);
         if opts.aliased && field.attrs.skip {
@@ -1832,7 +1895,7 @@ unsafe fn decode_class_fast<'a, N: JsonSrc<'a>>(
         }
 
         let lookup_name = field_json_key(field, opts.aliased);
-        let field_val = if let Some(field_node) = node.get(lookup_name) {
+        let field_val = if let Some(field_node) = node.get_next(lookup_name, &mut cursor) {
             match unsafe {
                 parse_json_node_depth_fast(
                     worker,
@@ -2040,10 +2103,20 @@ unsafe fn decode_tuple_fast<'a, N: JsonSrc<'a>>(
     Ok(tup)
 }
 
-unsafe fn decode_union_fast<'a, N: JsonSrc<'a>>(
+/// The text of a string literal type.
+fn string_literal(ty: JsonTy<'_>) -> Option<&str> {
+    match ty {
+        JsonTy::Realized(RealizedTy::Literal(Literal::String(s), _))
+        | JsonTy::Template(TyTemplate::Literal(Literal::String(s), _)) => Some(s),
+        _ => None,
+    }
+}
+
+unsafe fn decode_union_fast<'a, 't, N: JsonSrc<'a>, T>(
     worker: &mut OSWorker,
     node: N,
-    members: &[JsonTy<'_>],
+    members: &'t [T],
+    member_ty: impl Fn(&'t T) -> JsonTy<'t> + Copy,
     type_args: &[RealizedTy<TypeHead>],
     depth: usize,
     opts: JsonReadOpts,
@@ -2054,7 +2127,7 @@ unsafe fn decode_union_fast<'a, N: JsonSrc<'a>>(
     if node.is_null()
         && members
             .iter()
-            .any(|&m| ty_accepts_null(worker, m, type_args))
+            .any(|m| ty_accepts_null(worker, member_ty(m), type_args))
     {
         return Ok(Value::NULL);
     }
@@ -2062,31 +2135,67 @@ unsafe fn decode_union_fast<'a, N: JsonSrc<'a>>(
         aliased: opts.aliased,
         skip_top_custom_hook: false,
     };
-    let non_null: Vec<JsonTy<'_>> = members
+    let mut non_null = members
         .iter()
-        .copied()
-        .filter(|&m| !ty_is_null(m, type_args))
-        .collect();
-    if non_null.len() == 1 && non_null.len() < members.len() {
+        .map(member_ty)
+        .filter(|&m| !ty_is_null(m, type_args));
+    if let (Some(only), None) = (non_null.next(), non_null.next())
+        && members.len() > 1
+    {
         return unsafe {
-            parse_json_node_depth_fast(worker, node, non_null[0], type_args, depth + 1, child_opts)
+            parse_json_node_depth_fast(worker, node, only, type_args, depth + 1, child_opts)
         };
     }
 
-    let order = rank_union_candidates(worker, node, members, type_args, opts.aliased);
-    let mut last_err = String::new();
+    // Every member of a union of string literals (`"add" | "sub"`) ranks the
+    // same, so they are tried in declaration order: the first equal one is
+    // the value, and with none the error is the last member's.
+    if depth + 1 < MAX_RECURSION_DEPTH
+        && let Some(last) = members.last().and_then(|m| string_literal(member_ty(m)))
+        && members
+            .iter()
+            .all(|m| string_literal(member_ty(m)).is_some())
+    {
+        let Some(s) = node.as_str() else {
+            return Err(DecodeErr::new("value did not match any union variant ()").into());
+        };
+        if members
+            .iter()
+            .any(|m| string_literal(member_ty(m)) == Some(s))
+        {
+            return Ok(worker.alloc_string_val(s));
+        }
+        return Err(DecodeErr::new(format!(
+            "value did not match any union variant (expected literal string \"{last}\", got {})",
+            node.summary()
+        ))
+        .into());
+    }
+
+    let order = rank_union_candidates(worker, node, members, member_ty, type_args, opts.aliased);
+    let mut last_err = None;
     for idx in order {
         match unsafe {
-            parse_json_node_depth_fast(worker, node, members[idx], type_args, depth + 1, child_opts)
+            parse_json_node_depth_fast(
+                worker,
+                node,
+                member_ty(&members[idx]),
+                type_args,
+                depth + 1,
+                child_opts,
+            )
         } {
             Ok(v) => return Ok(v),
             Err(FastDecodeErr::NeedsResumable) => return Err(FastDecodeErr::NeedsResumable),
             Err(FastDecodeErr::Decode(e)) => {
                 let _ = worker.take_exception();
-                last_err = e.into_display_string();
+                last_err = Some(e);
             }
         }
     }
+    let last_err = last_err
+        .map(DecodeErr::into_display_string)
+        .unwrap_or_default();
     Err(DecodeErr::new(format!(
         "value did not match any union variant ({last_err})"
     ))
@@ -2146,10 +2255,17 @@ pub(crate) unsafe fn parse_json_node_depth_fast<'a, N: JsonSrc<'a>>(
                 }
             },
             RealizedTy::Literal(lit, _) => Ok(decode_literal_value(worker, node, lit)?),
-            RealizedTy::Union(members) => {
-                let m: Vec<JsonTy<'_>> = members.iter().map(JsonTy::Realized).collect();
-                unsafe { decode_union_fast(worker, node, &m, type_args, depth, opts) }
-            }
+            RealizedTy::Union(members) => unsafe {
+                decode_union_fast(
+                    worker,
+                    node,
+                    members,
+                    JsonTy::Realized,
+                    type_args,
+                    depth,
+                    opts,
+                )
+            },
             RealizedTy::List(elem) => unsafe {
                 decode_array_fast(worker, node, JsonTy::Realized(elem), type_args, depth, opts)
             },
@@ -2269,10 +2385,17 @@ pub(crate) unsafe fn parse_json_node_depth_fast<'a, N: JsonSrc<'a>>(
                     .map_or(JsonTy::Dynamic, JsonTy::Realized);
                 unsafe { parse_json_node_depth_fast(worker, node, resolved, &[], depth + 1, opts) }
             }
-            TyTemplate::Union(members) => {
-                let m: Vec<JsonTy<'_>> = members.iter().map(JsonTy::Template).collect();
-                unsafe { decode_union_fast(worker, node, &m, type_args, depth, opts) }
-            }
+            TyTemplate::Union(members) => unsafe {
+                decode_union_fast(
+                    worker,
+                    node,
+                    members,
+                    JsonTy::Template,
+                    type_args,
+                    depth,
+                    opts,
+                )
+            },
             TyTemplate::List(elem) => unsafe {
                 decode_array_fast(worker, node, JsonTy::Template(elem), type_args, depth, opts)
             },
