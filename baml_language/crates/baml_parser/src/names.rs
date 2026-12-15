@@ -7,11 +7,11 @@
 //! | Position | Refused | Where that comes from |
 //! |---|---|---|
 //! | any namespace | `root` | [`ROOT_SEGMENT`] |
-//! | | keywords, names that are no identifier | what the parser takes after a dot: [`PATH_SEGMENT`] |
+//! | | keywords, names that are no identifier | what the parser takes after a dot: `lookahead::PATH_SEGMENT` |
 //! | namespace directly in a package, also | root modules of generated clients | [`dependency_root_segments`] |
-//! | dependency of a stdlib package | `root`, `env` | [`ROOT_SEGMENT`], [`ENV`] |
+//! | dependency of a stdlib package | `root`, `env` | [`ROOT_SEGMENT`], `ENV` |
 //! | any other dependency, also | stdlib packages | [`LangPackage`] |
-//! | | `user` | [`USER`] |
+//! | | `user` | `USER` |
 //!
 //! A new keyword or stdlib package needs no change here: both are read from
 //! the sets the compiler itself uses.
@@ -144,17 +144,5 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    /// `user` is no language rule: it is refused only while the codec maps that
-    /// spelling onto the artifact's own package, which would fuse a dependency
-    /// called `user` with the package that depends on it. When this fails, the
-    /// codec no longer does: delete [`USER`] and this test.
-    #[test]
-    fn user_is_refused_only_while_the_wire_codec_claims_it() {
-        assert_eq!(
-            baml_type::Package::from_name(baml_type::Name::new(USER)),
-            baml_type::Package::Local
-        );
     }
 }

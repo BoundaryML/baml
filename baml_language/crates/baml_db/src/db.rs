@@ -1725,6 +1725,21 @@ mod tests {
         .unwrap();
     }
 
+    /// `user` is no language rule: it is refused only while the codec maps that
+    /// spelling onto the artifact's own package, which would fuse a dependency
+    /// called `user` with the package that depends on it. When this fails, the
+    /// codec no longer does: delete `USER` in `baml_parser::names` and this test.
+    #[test]
+    fn user_is_refused_only_while_the_wire_codec_claims_it() {
+        use baml_parser::names::{Position, why_refused};
+
+        assert!(why_refused("user", Position::Dependency).is_some());
+        assert_eq!(
+            baml_type::Package::from_name(Name::new("user")),
+            baml_type::Package::Local
+        );
+    }
+
     #[test]
     fn reserved_edge_names_are_rejected_for_user_packages() {
         let mut db = ProjectDatabase::new();

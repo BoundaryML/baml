@@ -956,7 +956,6 @@ dependencies = [
  "baml_base",
  "baml_env",
  "baml_syntax",
- "baml_type",
  "bitflags 2.11.1",
  "insta",
  "salsa",
