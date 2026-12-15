@@ -10,13 +10,13 @@ use std::{
 
 use ptr_meta::Pointee;
 
-use crate::Word64;
+use crate::AbiSlot;
 
 /// A non-null pointer to a `T`, stored in 8 bytes on every target (see
-/// [`Word64`]), so that a struct holding one has the same layout on wasm32 as
+/// [`AbiSlot`]), so that a struct holding one has the same layout on wasm32 as
 /// on a 64-bit target. `Option<ThinPtr<T>>` is also 8 bytes.
 #[repr(transparent)]
-pub struct ThinPtr<T: ?Sized>(Word64<NonNull<PhantomData<T>>>);
+pub struct ThinPtr<T: ?Sized>(AbiSlot<NonNull<PhantomData<T>>>);
 // Not derived, here and below: a derive would ask of `T` what it gives the
 // pointer.
 impl<T: ?Sized> Clone for ThinPtr<T> {
@@ -48,7 +48,7 @@ unsafe impl<T: ?Sized> Sync for ThinPtr<T> {}
 
 impl<T: ?Sized> ThinPtr<T> {
     const fn from_nn<U>(ptr: NonNull<U>) -> Self {
-        Self(Word64::new(ptr.cast()))
+        Self(AbiSlot::new(ptr.cast()))
     }
 
     const fn nn(self) -> NonNull<PhantomData<T>> {

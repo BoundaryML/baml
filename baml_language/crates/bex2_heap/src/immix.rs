@@ -6,9 +6,10 @@
 //! Zero header bits are added to `bex2_heap_types::ObjectHeader`!
 
 use crate::{
-    card_table::{CARD_CLEAN, CardTable},
+    addr::{AddrRange, HeapAddr},
+    card_table::CardTable,
     proofs::StwGuard,
-    va_arena::HeapVaLayout,
+    va_arena::{HeapVaLayout, OldGenBacking},
 };
 
 /// Log2 of an Immix block size (`1 << 15 == 32 KiB`).
@@ -311,17 +312,11 @@ impl ImmixPool {
     }
 }
 
-/// Immix Old-Gen space managing `[old_base, old_end)` in 32 KiB blocks
-/// (or demand-grown 1 MiB chunks on wasm32).
+/// Immix Old-Gen space managing 32 KiB blocks over a target-specific
+/// [`OldGenBacking`] (contiguous VA on native, demand-grown 1 MiB chunks on wasm32).
 pub struct ImmixSpace {
-    pub old_base: usize,
-    pub old_end: usize,
-    /// Demand-grown chunks on wasm32: `(reservation, first_block_idx)`.
-    #[cfg(target_family = "wasm")]
-    wasm_chunks: Vec<(crate::va_arena::VaReservation, usize)>,
-    #[cfg(target_family = "wasm")]
-    wasm_max_blocks: usize,
-    /// Number of blocks committed per OS chunk (64 = 2 MiB for standard heaps, 8 = 256 KiB for compact).
+    backing: OldGenBacking,
+    /// Number of blocks committed per chunk (64 = 2 MiB native, 32 = 1 MiB wasm, 8 = 256 KiB compact).
     chunk_blocks: usize,
     /// Metadata for every committed block `[0 .. blocks.len())`.
     pub blocks: Vec<ImmixBlockMeta>,
@@ -340,25 +335,10 @@ pub struct ImmixSpace {
 }
 
 impl ImmixSpace {
-    pub fn new(old_base: usize, old_end: usize, compact: bool) -> Self {
-        debug_assert_eq!(old_base & (IMMIX_BLOCK_SIZE - 1), 0);
-        debug_assert_eq!(old_end & (IMMIX_BLOCK_SIZE - 1), 0);
+    pub fn new(va: &HeapVaLayout, compact: bool) -> Self {
         Self {
-            old_base,
-            old_end,
-            #[cfg(target_family = "wasm")]
-            wasm_chunks: Vec::new(),
-            #[cfg(target_family = "wasm")]
-            wasm_max_blocks: crate::va_arena::max_heap_bytes()
-                .max(crate::va_arena::WASM_MIN_MAX_HEAP_BYTES)
-                >> IMMIX_BLOCK_SHIFT,
-            chunk_blocks: if compact {
-                8
-            } else if cfg!(target_family = "wasm") {
-                32 // 1 MiB per demand-grown wasm chunk
-            } else {
-                64
-            },
+            backing: OldGenBacking::new(va),
+            chunk_blocks: OldGenBacking::default_chunk_blocks(compact),
             blocks: Vec::new(),
             free_blocks: Vec::new(),
             scan_pool: ImmixPool::new(false),
@@ -371,42 +351,13 @@ impl ImmixSpace {
 
     #[inline]
     pub fn contains(&self, addr: usize) -> bool {
-        #[cfg(target_family = "wasm")]
-        {
-            self.wasm_chunks
-                .iter()
-                .any(|(r, _)| addr >= r.base && addr < r.base + r.len)
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            addr >= self.old_base && addr < self.old_end
-        }
+        self.backing.contains(HeapAddr::new(addr))
     }
 
-    #[inline]
-    pub fn committed_end(&self) -> usize {
-        self.old_base + self.blocks.len() * IMMIX_BLOCK_SIZE
-    }
-
-    /// Returns all committed `[start, end)` Old-Gen address ranges whose cards
-    /// should be cleaned after a Major GC.
-    pub fn committed_ranges(&self) -> Vec<(usize, usize)> {
-        #[cfg(target_family = "wasm")]
-        {
-            self.wasm_chunks
-                .iter()
-                .map(|(r, _)| (r.base, r.base + r.len))
-                .collect()
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let committed_end = self.committed_end();
-            if committed_end > self.old_base {
-                vec![(self.old_base, committed_end)]
-            } else {
-                Vec::new()
-            }
-        }
+    /// Returns all committed Old-Gen address ranges whose cards should be
+    /// cleaned after a Major GC.
+    pub fn committed_ranges(&self) -> Vec<AddrRange> {
+        self.backing.committed_ranges(self.blocks.len())
     }
 
     #[inline]
@@ -417,30 +368,15 @@ impl ImmixSpace {
     /// Maximum number of 32 KiB blocks addressable in Old-Gen.
     #[inline]
     pub fn max_blocks(&self) -> usize {
-        #[cfg(target_family = "wasm")]
-        {
-            self.wasm_max_blocks
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            (self.old_end - self.old_base) >> IMMIX_BLOCK_SHIFT
-        }
+        self.backing.max_blocks()
     }
 
-    /// Total free + uncommitted blocks still available before VA exhaustion.
+    /// Total free + uncommitted blocks still available before exhaustion.
     #[inline]
     pub fn available_free_blocks(&self, va: &HeapVaLayout) -> usize {
-        #[cfg(target_family = "wasm")]
-        {
-            (va.wasm_remaining_bytes() >> IMMIX_BLOCK_SHIFT).saturating_add(self.free_blocks.len())
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            let _ = va;
-            self.max_blocks()
-                .saturating_sub(self.blocks.len())
-                .saturating_add(self.free_blocks.len())
-        }
+        self.backing
+            .available_uncommitted_blocks(va, self.blocks.len())
+            .saturating_add(self.free_blocks.len())
     }
 
     /// Returns `true` when remaining free/uncommitted Immix blocks are low enough
@@ -460,20 +396,8 @@ impl ImmixSpace {
 
     #[inline]
     pub fn block_index(&self, addr: usize) -> usize {
-        #[cfg(target_family = "wasm")]
-        {
-            let (r, first_idx) = self
-                .wasm_chunks
-                .iter()
-                .find(|(r, _)| addr >= r.base && addr < r.base + r.len)
-                .expect("Old-Gen address outside any wasm Immix chunk");
-            first_idx + ((addr - r.base) >> IMMIX_BLOCK_SHIFT)
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            debug_assert!(addr >= self.old_base && addr < self.committed_end());
-            (addr - self.old_base) >> IMMIX_BLOCK_SHIFT
-        }
+        self.backing
+            .block_index(HeapAddr::new(addr), self.blocks.len())
     }
 
     #[inline]
@@ -490,48 +414,11 @@ impl ImmixSpace {
     /// (`CARD_CLEAN`) their matching 512B card-table entries.
     fn commit_chunk(&mut self, va: &HeapVaLayout, cards: &CardTable) {
         let cur = self.blocks.len();
-        #[cfg(target_family = "wasm")]
-        let (chunk_start, add) = {
-            let avail_blocks = va.wasm_remaining_bytes() >> IMMIX_BLOCK_SHIFT;
-            let add = self.chunk_blocks.min(avail_blocks);
-            if add == 0 {
-                crate::va_arena::heap_exhausted(
-                    "old generation",
-                    format_args!("{cur} blocks in use"),
-                );
-            }
-            let chunk_len = add * IMMIX_BLOCK_SIZE;
-            let Some(res) = va.try_reserve_wasm_old_chunk(chunk_len, IMMIX_BLOCK_SIZE) else {
-                crate::va_arena::heap_exhausted(
-                    "old generation",
-                    format_args!("{cur} blocks in use; linear memory growth failed"),
-                );
-            };
-            let base = res.base;
-            cards.commit_for_heap_range(base, chunk_len, CARD_CLEAN);
-            self.wasm_chunks.push((res, cur));
-            (base, add)
-        };
-        #[cfg(not(target_family = "wasm"))]
-        let (chunk_start, add) = {
-            let max_blocks = (self.old_end - self.old_base) >> IMMIX_BLOCK_SHIFT;
-            if cur >= max_blocks {
-                crate::va_arena::heap_exhausted(
-                    "old generation",
-                    format_args!("{max_blocks} blocks in use"),
-                );
-            }
-            let add = self.chunk_blocks.min(max_blocks - cur);
-            let chunk_start = self.old_base + cur * IMMIX_BLOCK_SIZE;
-            let chunk_len = add * IMMIX_BLOCK_SIZE;
-            va.va.commit(chunk_start, chunk_len);
-            cards.commit_for_heap_range(chunk_start, chunk_len, CARD_CLEAN);
-            (chunk_start, add)
-        };
+        let (chunk_start, add) = self.backing.commit_chunk(va, cards, cur, self.chunk_blocks);
 
         self.blocks.reserve(add);
         for i in 0..add {
-            let addr = chunk_start + i * IMMIX_BLOCK_SIZE;
+            let addr = chunk_start.add(i * IMMIX_BLOCK_SIZE).as_usize();
             self.blocks.push(ImmixBlockMeta::new(addr));
         }
         // Push in reverse so lowest-addressed blocks pop first.

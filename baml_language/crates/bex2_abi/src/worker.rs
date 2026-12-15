@@ -22,11 +22,11 @@ use bex2_heap::{
     StackMaps, class_alloc_size, instance_to_value, rust_instance_to_value,
 };
 use bex2_heap_types::{
-    ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassField,
-    ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject, FunctionIdentity, Object,
-    ObjectLayout, PackageKind, PackageObject, RawFunctionObject, RawFunctionTypeParam,
-    RustInstanceData, RustPayloadKind, SharedStr, ThinArc, ThinPtr, TombstoneObject, TypeObject,
-    TypeTag, Value, Word64, write_header,
+    AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, CalleeLayout, CellObject,
+    ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint,
+    EnumObject, FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject,
+    RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc,
+    ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
 use rustc_hash::FxHashMap;
 
@@ -554,13 +554,14 @@ impl Drop for Runtime {
 /// (`+0..+48`) and these fields (`+48..`) off one pinned register (`x21` on aarch64,
 /// `r15` on `x86_64`) with zero extra indirection.
 ///
-/// Pointer-sized fields are [`Word64`] and counts are `u64`, so all compiled-code
-/// offsets `+0..+272` are identical on wasm32 and 64-bit targets.
+/// Pointer-sized fields use 8-byte ABI newtypes (`AbiPtr`, `AbiMutPtr`, `AbiArc`,
+/// `AbiUsize`) and counts are `u64`, so all compiled-code offsets `+0..+272` are
+/// identical on wasm32 and 64-bit targets.
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct WorkerRuntimeHeader {
     /// Cached base pointer to the shared `Runtime` global `Value` slots (`OSWorker` offset +48).
-    pub globals_ptr: Word64<*mut Value>,
+    pub globals_ptr: AbiMutPtr<Value>,
     /// Number of program global `Value` slots (`OSWorker` offset +56).
     pub globals_len: u64,
     /// Active thrown exception value (`OSWorker` offset +64; automatically GC-traced).
@@ -577,19 +578,19 @@ pub struct WorkerRuntimeHeader {
     /// Non-zero while executing inside a synchronous C->BAML callback (`OSWorker` offset +108).
     pub rust_depth: u32,
     /// Active `*mut BexTask` pointer, or null when on `scheduler_sp` / idle (`OSWorker` offset +112).
-    pub current_task: Word64<*mut c_void>,
+    pub current_task: AbiMutPtr<c_void>,
     /// Saved OS-thread stack pointer where Rust scheduler & GC code execute (`OSWorker` offset +120).
-    pub scheduler_sp: Word64<usize>,
+    pub scheduler_sp: AbiUsize,
     /// Back-pointer to the process-wide shared `Runtime` (`OSWorker` offset +128).
-    pub runtime_ptr: Word64<*const c_void>,
+    pub runtime_ptr: AbiPtr<c_void>,
     /// Per-worker scheduler / debug flags (`OSWorker` offset +136).
     pub park_flags: u32,
     /// Explicit alignment padding (`OSWorker` offset +140).
     pub _pad0: u32,
     /// Per-worker optional telemetry producer pointer; null when telemetry is off (`OSWorker` offset +144).
-    pub telemetry_state: Word64<*mut c_void>,
+    pub telemetry_state: AbiMutPtr<c_void>,
     /// Windows x64 TEB save area; null on Unix (`OSWorker` offset +152).
-    pub scheduler_teb_save: Word64<*mut c_void>,
+    pub scheduler_teb_save: AbiMutPtr<c_void>,
     /// Innermost active `catch` handler's `baml.errors.Context` (`OSWorker` offset +160; GC-traced).
     pub handling_ctx: Value,
     /// Conversion target error recorded by `preserve_error_context` (`OSWorker` offset +176; GC-traced).
@@ -600,16 +601,16 @@ pub struct WorkerRuntimeHeader {
     /// (`OSWorker` offset +208; automatically GC-traced, cleared immediately by caller).
     pub async_fast_result: Value,
     /// Strong handle keeping the process-wide shared [`Runtime`] alive (`OSWorker` offset +224).
-    pub runtime: Word64<Arc<Runtime>>,
+    pub runtime: AbiArc<Runtime>,
     /// Fallback intrusive head of active BEP-092 `NativeAsyncOp`s when `current_task` is null
     /// (standalone `OSWorker` without a `BexTask`; GC-traced in `visit_roots`; `OSWorker` offset +232).
-    pub active_async_op: Word64<*mut c_void>,
+    pub active_async_op: AbiMutPtr<c_void>,
     /// Boxed result delivered to a resumed wasm frame, or produced by a completed one
     /// (`OSWorker` offset +240; GC-traced). Unused on native targets.
     pub resume_value: Value,
     /// Linear-memory frame pointer of the innermost compiled wasm frame that made a
     /// runtime call (`OSWorker` offset +256). Unused on native targets.
-    pub top_fp: Word64<usize>,
+    pub top_fp: AbiUsize,
     /// Preemption fuel for wasm loop back edges (`OSWorker` offset +264). Unused on native targets.
     pub fuel: i32,
     /// Explicit alignment padding (`OSWorker` offset +268).
@@ -848,28 +849,28 @@ impl OSWorker {
         let heap = Arc::clone(&runtime.heap);
         let safepoint = Arc::clone(&runtime.safepoint);
         let ext = WorkerRuntimeHeader {
-            globals_ptr: Word64::new(globals_ptr),
+            globals_ptr: AbiMutPtr::new(globals_ptr),
             globals_len: globals_len as u64,
             thrown_value: Value::NULL,
             thrown_context: Value::NULL,
             has_exception: 0,
             worker_id: 0,
             rust_depth: 0,
-            current_task: Word64::new(ptr::null_mut()),
-            scheduler_sp: Word64::new(0),
-            runtime_ptr: Word64::new(runtime_ptr),
+            current_task: AbiMutPtr::null(),
+            scheduler_sp: AbiUsize::ZERO,
+            runtime_ptr: AbiPtr::new(runtime_ptr),
             park_flags: 0,
             _pad0: 0,
-            telemetry_state: Word64::new(ptr::null_mut()),
-            scheduler_teb_save: Word64::new(ptr::null_mut()),
+            telemetry_state: AbiMutPtr::null(),
+            scheduler_teb_save: AbiMutPtr::null(),
             handling_ctx: Value::NULL,
             transfer_target: Value::NULL,
             transfer_ctx: Value::NULL,
             async_fast_result: Value::NULL,
-            runtime: Word64::new(runtime),
-            active_async_op: Word64::new(ptr::null_mut()),
+            runtime: AbiArc::new(runtime),
+            active_async_op: AbiMutPtr::null(),
             resume_value: Value::NULL,
-            top_fp: Word64::new(0),
+            top_fp: AbiUsize::ZERO,
             fuel: 0,
             _pad1: 0,
             call_args: Vec::new(),
@@ -1038,7 +1039,7 @@ impl OSWorker {
     #[inline]
     pub fn refresh_globals(&mut self) {
         let (ptr, len) = self.ext.runtime.globals_raw_parts();
-        self.ext.globals_ptr = Word64::new(ptr);
+        self.ext.globals_ptr = AbiMutPtr::new(ptr);
         self.ext.globals_len = len as u64;
     }
 

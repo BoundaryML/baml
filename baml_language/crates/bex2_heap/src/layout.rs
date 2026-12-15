@@ -20,7 +20,7 @@ use bex2_heap_types::{
 pub const VALUE_ALIGN: usize = 16;
 
 /// Byte size of a pointer slot in every pinned layout. A pointer-sized field
-/// is a [`bex2_heap_types::Word64`], so this is 8 on wasm32 as well as on
+/// is an 8-byte [`bex2_heap_types::AbiSlot`] newtype, so this is 8 on wasm32 as well as on
 /// 64-bit targets.
 pub const WORD_SIZE: usize = 8;
 

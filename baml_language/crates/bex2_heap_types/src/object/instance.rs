@@ -10,8 +10,8 @@ use std::{
 };
 
 use crate::{
-    ClassObject, ObjectHeader, ObjectTail, RootVisitor, SharedValue, ThinAccess, ThinPtr,
-    TypeObject, TypeTag, Word64,
+    AbiMutPtr, AbiOptRef, ClassObject, ObjectHeader, ObjectTail, RootVisitor, SharedValue,
+    ThinAccess, ThinPtr, TypeObject, TypeTag,
 };
 
 #[derive(ThinAccess)]
@@ -121,16 +121,16 @@ pub struct RustPayloadVTable {
 /// Exact 16-byte layout (`data` + `Option<&'static RustPayloadVTable>`).
 #[repr(C)]
 pub struct RustInstanceData {
-    data: Word64<*mut c_void>,
-    vtable: Word64<Option<&'static RustPayloadVTable>>,
+    data: AbiMutPtr<c_void>,
+    vtable: AbiOptRef<'static, RustPayloadVTable>,
 }
 const _: () = assert!(::core::mem::size_of::<RustInstanceData>() == 16);
 const _: () = assert!(::core::mem::align_of::<RustInstanceData>() == 8);
 
 impl RustInstanceData {
     pub const EMPTY: Self = Self {
-        data: Word64::new(ptr::null_mut()),
-        vtable: Word64::new(None),
+        data: AbiMutPtr::null(),
+        vtable: AbiOptRef::none(),
     };
 
     /// # Safety
@@ -145,8 +145,8 @@ impl RustInstanceData {
     #[expect(unsafe_code)]
     pub const unsafe fn new(data: *mut c_void, vtable: Option<&'static RustPayloadVTable>) -> Self {
         Self {
-            data: Word64::new(data),
-            vtable: Word64::new(vtable),
+            data: AbiMutPtr::new(data),
+            vtable: AbiOptRef::new(vtable),
         }
     }
 

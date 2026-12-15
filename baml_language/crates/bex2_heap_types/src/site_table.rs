@@ -48,7 +48,7 @@
 //!   ends within the frame;
 //! - a raw-pointer slot has an offset that is a multiple of 8 and at least 8, and
 //!   ends within the frame. On wasm32 the pointer is in the low 4 bytes and the
-//!   high 4 bytes are zero, as for every pointer slot (see [`crate::Word64`]);
+//!   high 4 bytes are zero, as for every pointer slot (see [`crate::AbiSlot`]);
 //! - no two slots of one list overlap. Slots may appear in any order.
 //!
 //! [`SiteTable::parse`] checks all of this once, when a module registers its

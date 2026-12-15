@@ -1417,7 +1417,7 @@ pub unsafe fn materialize_static_metadata(
                 let slot = unsafe { tables.class_symbol_slots_ptr.add(i).read() };
                 if !slot.is_null() {
                     unsafe {
-                        slot.write(bex2_heap_types::Word64::new(
+                        slot.write(bex2_heap_types::AbiPtr::new(
                             ptr.addr().as_ptr().cast::<u8>().cast_const(),
                         ));
                     };
@@ -1437,7 +1437,7 @@ pub unsafe fn materialize_static_metadata(
                 let slot = unsafe { tables.enum_symbol_slots_ptr.add(i).read() };
                 if !slot.is_null() {
                     unsafe {
-                        slot.write(bex2_heap_types::Word64::new(
+                        slot.write(bex2_heap_types::AbiPtr::new(
                             ptr.addr().as_ptr().cast::<u8>().cast_const(),
                         ));
                     };
@@ -1457,7 +1457,7 @@ pub unsafe fn materialize_static_metadata(
                 tables
                     .variants_ptr
                     .add(i)
-                    .write(bex2_heap_types::Word64::new(raw));
+                    .write(bex2_heap_types::AbiPtr::new(raw));
             };
         }
     }
@@ -1483,7 +1483,7 @@ pub unsafe fn materialize_static_metadata(
                 tables
                     .types_ptr
                     .add(i)
-                    .write(bex2_heap_types::Word64::new(raw));
+                    .write(bex2_heap_types::AbiPtr::new(raw));
             };
         }
     }
@@ -1499,7 +1499,7 @@ pub unsafe fn materialize_static_metadata(
                 tables
                     .funcs_ptr
                     .add(i)
-                    .write(bex2_heap_types::Word64::new(raw));
+                    .write(bex2_heap_types::AbiPtr::new(raw));
             };
         }
     }
@@ -1515,7 +1515,7 @@ pub unsafe fn materialize_static_metadata(
                 tables
                     .strings_ptr
                     .add(i)
-                    .write(bex2_heap_types::Word64::new(raw));
+                    .write(bex2_heap_types::AbiPtr::new(raw));
             };
         }
     }
@@ -1532,7 +1532,7 @@ pub unsafe fn materialize_static_metadata(
             unsafe {
                 patch
                     .target_slot
-                    .write(bex2_heap_types::Word64::new(ty_raw));
+                    .write(bex2_heap_types::AbiPtr::new(ty_raw));
             };
         }
     }

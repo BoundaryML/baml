@@ -35,10 +35,10 @@ use bex2_abi::{
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
-    ArrayObject, CalleeLayout, CellObject, ClassObject, ClosureObject, EntryPoint, EnumObject,
-    EnumVariantObject, InstanceObject, InterfaceObject, MapIndexObject, Object, ObjectHeader,
-    ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject, RustPayloadVTable,
-    SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value, Word64,
+    AbiFn, AbiMutPtr, AbiPtr, ArrayObject, CalleeLayout, CellObject, ClassObject, ClosureObject,
+    EntryPoint, EnumObject, EnumVariantObject, InstanceObject, InterfaceObject, MapIndexObject,
+    Object, ObjectHeader, ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject,
+    RustPayloadVTable, SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value,
 };
 use bex2_runtime::{
     alloc_abi::{
@@ -505,24 +505,24 @@ fn meta() -> &'static TestMeta {
             enum_sym_values.iter_mut().map(ptr::from_mut).collect();
 
         let tables = StaticRuntimeTables {
-            classes_ptr: Word64::new(class_slots.as_mut_ptr().cast()),
+            classes_ptr: AbiMutPtr::new(class_slots.as_mut_ptr().cast()),
             class_count: class_slots.len() as u64,
-            enums_ptr: Word64::new(enum_slots.as_mut_ptr().cast()),
+            enums_ptr: AbiMutPtr::new(enum_slots.as_mut_ptr().cast()),
             enum_count: enum_slots.len() as u64,
-            variants_ptr: Word64::new(variant_slots.as_mut_ptr().cast()),
+            variants_ptr: AbiMutPtr::new(variant_slots.as_mut_ptr().cast()),
             variant_count: variant_slots.len() as u64,
-            interfaces_ptr: Word64::new(iface_slots.as_mut_ptr().cast()),
+            interfaces_ptr: AbiMutPtr::new(iface_slots.as_mut_ptr().cast()),
             interface_count: iface_slots.len() as u64,
-            types_ptr: Word64::new(type_slots.as_mut_ptr().cast()),
+            types_ptr: AbiMutPtr::new(type_slots.as_mut_ptr().cast()),
             type_count: type_slots.len() as u64,
-            funcs_ptr: Word64::new(func_slots.as_mut_ptr().cast()),
+            funcs_ptr: AbiMutPtr::new(func_slots.as_mut_ptr().cast()),
             func_count: func_slots.len() as u64,
-            strings_ptr: Word64::new(string_slots.as_mut_ptr().cast()),
+            strings_ptr: AbiMutPtr::new(string_slots.as_mut_ptr().cast()),
             string_count: string_slots.len() as u64,
-            export_type_patches_ptr: Word64::new(ptr::null()),
+            export_type_patches_ptr: AbiPtr::new(ptr::null()),
             export_type_patch_count: 0,
-            class_symbol_slots_ptr: Word64::new(class_sym_ptrs.as_ptr().cast()),
-            enum_symbol_slots_ptr: Word64::new(enum_sym_ptrs.as_ptr().cast()),
+            class_symbol_slots_ptr: AbiPtr::new(class_sym_ptrs.as_ptr().cast()),
+            enum_symbol_slots_ptr: AbiPtr::new(enum_sym_ptrs.as_ptr().cast()),
         };
 
         unsafe {
@@ -1680,81 +1680,81 @@ fn make_greet_tables() -> GreetTables {
     let m = meta();
     let params = Box::new([
         ExportedParam {
-            name_ptr: Word64::new(b"name".as_ptr()),
+            name_ptr: AbiPtr::new(b"name".as_ptr()),
             name_len: 4,
-            ty: Word64::new(m.ty_string),
+            ty: AbiPtr::new(m.ty_string),
             has_default: 0,
             _pad: [0; 7],
         },
         ExportedParam {
-            name_ptr: Word64::new(b"times".as_ptr()),
+            name_ptr: AbiPtr::new(b"times".as_ptr()),
             name_len: 5,
-            ty: Word64::new(m.ty_int),
+            ty: AbiPtr::new(m.ty_int),
             has_default: 1,
             _pad: [0; 7],
         },
         ExportedParam {
-            name_ptr: Word64::new(b"custom".as_ptr()),
+            name_ptr: AbiPtr::new(b"custom".as_ptr()),
             name_len: 6,
-            ty: Word64::new(m.ty_custom),
+            ty: AbiPtr::new(m.ty_custom),
             has_default: 1,
             _pad: [0; 7],
         },
         ExportedParam {
-            name_ptr: Word64::new(b"verbose".as_ptr()),
+            name_ptr: AbiPtr::new(b"verbose".as_ptr()),
             name_len: 7,
-            ty: Word64::new(m.ty_opt_bool),
+            ty: AbiPtr::new(m.ty_opt_bool),
             has_default: 1,
             _pad: [0; 7],
         },
         ExportedParam {
-            name_ptr: Word64::new(b"mode".as_ptr()),
+            name_ptr: AbiPtr::new(b"mode".as_ptr()),
             name_len: 4,
-            ty: Word64::new(m.ty_lit_fast),
+            ty: AbiPtr::new(m.ty_lit_fast),
             has_default: 1,
             _pad: [0; 7],
         },
     ]);
     let funcs = Box::new([
         ExportedFunc {
-            name_ptr: Word64::new(b"greet".as_ptr()),
+            name_ptr: AbiPtr::new(b"greet".as_ptr()),
             name_len: 5,
-            doc_ptr: Word64::new(b"Greet a user".as_ptr()),
+            doc_ptr: AbiPtr::new(b"Greet a user".as_ptr()),
             doc_len: 12,
-            trampoline: Word64::new(greet_trampoline),
-            params_ptr: Word64::new(params.as_ptr()),
+            trampoline: AbiFn::new(greet_trampoline),
+            params_ptr: AbiPtr::new(params.as_ptr()),
             param_count: 5,
-            return_ty: Word64::new(m.ty_string),
+            return_ty: AbiPtr::new(m.ty_string),
         },
         ExportedFunc {
-            name_ptr: Word64::new(b"fail".as_ptr()),
+            name_ptr: AbiPtr::new(b"fail".as_ptr()),
             name_len: 4,
-            doc_ptr: Word64::new(b"Always throws".as_ptr()),
+            doc_ptr: AbiPtr::new(b"Always throws".as_ptr()),
             doc_len: 13,
-            trampoline: Word64::new(fail_with_gc_ctx_trampoline),
-            params_ptr: Word64::new(ptr::null()),
+            trampoline: AbiFn::new(fail_with_gc_ctx_trampoline),
+            params_ptr: AbiPtr::new(ptr::null()),
             param_count: 0,
-            return_ty: Word64::new(m.ty_null),
+            return_ty: AbiPtr::new(m.ty_null),
         },
     ]);
     let table = ExportTable {
         version: EXPORT_TABLE_VERSION,
         _pad: 0,
-        funcs_ptr: Word64::new(funcs.as_ptr()),
+        funcs_ptr: AbiPtr::new(funcs.as_ptr()),
         func_count: 2,
-        types_ptr: Word64::new(ptr::null()),
+        types_ptr: AbiPtr::new(ptr::null()),
         type_count: 0,
-        globals_ptr: Word64::new(ptr::null()),
+        globals_ptr: AbiPtr::new(ptr::null()),
         global_count: 0,
     };
     let bad_table = ExportTable {
         version: 999,
         _pad: 0,
-        funcs_ptr: Word64::new(funcs.as_ptr()),
+        funcs_ptr: AbiPtr::new(funcs.as_ptr()),
         func_count: 2,
-        types_ptr: Word64::new(ptr::null()),
+        types_ptr: AbiPtr::new(ptr::null()),
         type_count: 0,
-        globals_ptr: Word64::new(ptr::null()),
+        globals_ptr: AbiPtr::new(ptr::null()),
         global_count: 0,
     };
     GreetTables {
@@ -1766,7 +1766,7 @@ fn make_greet_tables() -> GreetTables {
 }
 
 static SINGLE_TARGETS: [PackTarget; 1] = [PackTarget {
-    subcommand_ptr: Word64::new(b"greet".as_ptr()),
+    subcommand_ptr: AbiPtr::new(b"greet".as_ptr()),
     subcommand_len: 5,
     func_index: 0,
 }];
@@ -1774,20 +1774,20 @@ static SINGLE_TARGETS: [PackTarget; 1] = [PackTarget {
 static SINGLE_DISPATCH: PackDispatch = PackDispatch {
     mode: PACK_MODE_SINGLE,
     _pad: 0,
-    program_name_ptr: Word64::new(b"greeter".as_ptr()),
+    program_name_ptr: AbiPtr::new(b"greeter".as_ptr()),
     program_name_len: 7,
-    targets_ptr: Word64::new(SINGLE_TARGETS.as_ptr()),
+    targets_ptr: AbiPtr::new(SINGLE_TARGETS.as_ptr()),
     target_count: 1,
 };
 
 static SUBCMD_TARGETS: [PackTarget; 2] = [
     PackTarget {
-        subcommand_ptr: Word64::new(b"greet".as_ptr()),
+        subcommand_ptr: AbiPtr::new(b"greet".as_ptr()),
         subcommand_len: 5,
         func_index: 0,
     },
     PackTarget {
-        subcommand_ptr: Word64::new(b"fail".as_ptr()),
+        subcommand_ptr: AbiPtr::new(b"fail".as_ptr()),
         subcommand_len: 4,
         func_index: 1,
     },
@@ -1796,9 +1796,9 @@ static SUBCMD_TARGETS: [PackTarget; 2] = [
 static SUBCMD_DISPATCH: PackDispatch = PackDispatch {
     mode: PACK_MODE_SUBCOMMANDS,
     _pad: 0,
-    program_name_ptr: Word64::new(b"mycli".as_ptr()),
+    program_name_ptr: AbiPtr::new(b"mycli".as_ptr()),
     program_name_len: 5,
-    targets_ptr: Word64::new(SUBCMD_TARGETS.as_ptr()),
+    targets_ptr: AbiPtr::new(SUBCMD_TARGETS.as_ptr()),
     target_count: 2,
 };
 
@@ -3925,24 +3925,24 @@ fn materialize_mini_program(
         class_sym_values.iter_mut().map(ptr::from_mut).collect();
 
     let tables = StaticRuntimeTables {
-        classes_ptr: Word64::new(class_slots.as_mut_ptr().cast()),
+        classes_ptr: AbiMutPtr::new(class_slots.as_mut_ptr().cast()),
         class_count: class_slots.len() as u64,
-        enums_ptr: Word64::new(ptr::null_mut()),
+        enums_ptr: AbiMutPtr::new(ptr::null_mut()),
         enum_count: 0,
-        variants_ptr: Word64::new(ptr::null_mut()),
+        variants_ptr: AbiMutPtr::new(ptr::null_mut()),
         variant_count: 0,
-        interfaces_ptr: Word64::new(ptr::null_mut()),
+        interfaces_ptr: AbiMutPtr::new(ptr::null_mut()),
         interface_count: 0,
-        types_ptr: Word64::new(type_slots.as_mut_ptr().cast()),
+        types_ptr: AbiMutPtr::new(type_slots.as_mut_ptr().cast()),
         type_count: type_slots.len() as u64,
-        funcs_ptr: Word64::new(func_slots.as_mut_ptr().cast()),
+        funcs_ptr: AbiMutPtr::new(func_slots.as_mut_ptr().cast()),
         func_count: func_slots.len() as u64,
-        strings_ptr: Word64::new(ptr::null_mut()),
+        strings_ptr: AbiMutPtr::new(ptr::null_mut()),
         string_count: 0,
-        export_type_patches_ptr: Word64::new(ptr::null()),
+        export_type_patches_ptr: AbiPtr::new(ptr::null()),
         export_type_patch_count: 0,
-        class_symbol_slots_ptr: Word64::new(class_sym_ptrs.as_ptr().cast()),
-        enum_symbol_slots_ptr: Word64::new(ptr::null()),
+        class_symbol_slots_ptr: AbiPtr::new(class_sym_ptrs.as_ptr().cast()),
+        enum_symbol_slots_ptr: AbiPtr::new(ptr::null()),
     };
     unsafe {
         baml_rt_init_static_metadata(
@@ -4401,27 +4401,27 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     // 1. CLI return value formatting via `ToJson` hook executes on a clean `BexTask` (`rust_depth == 0`).
     let fn_name = "main";
     let exported = [ExportedFunc {
-        name_ptr: Word64::new(fn_name.as_ptr()),
+        name_ptr: AbiPtr::new(fn_name.as_ptr()),
         name_len: fn_name.len() as u64,
-        doc_ptr: Word64::new(ptr::null()),
+        doc_ptr: AbiPtr::new(ptr::null()),
         doc_len: 0,
-        params_ptr: Word64::new(ptr::null()),
+        params_ptr: AbiPtr::new(ptr::null()),
         param_count: 0,
-        return_ty: Word64::new(ty_slot),
-        trampoline: Word64::new(return_hooked_obj),
+        return_ty: AbiPtr::new(ty_slot),
+        trampoline: AbiFn::new(return_hooked_obj),
     }];
     let export_table = ExportTable {
         version: EXPORT_TABLE_VERSION,
         _pad: 0,
-        funcs_ptr: Word64::new(exported.as_ptr()),
+        funcs_ptr: AbiPtr::new(exported.as_ptr()),
         func_count: exported.len() as u64,
-        types_ptr: Word64::new(ptr::null()),
+        types_ptr: AbiPtr::new(ptr::null()),
         type_count: 0,
-        globals_ptr: Word64::new(ptr::null()),
+        globals_ptr: AbiPtr::new(ptr::null()),
         global_count: 0,
     };
     let targets = [PackTarget {
-        subcommand_ptr: Word64::new(ptr::null()),
+        subcommand_ptr: AbiPtr::new(ptr::null()),
         subcommand_len: 0,
         func_index: 0,
     }];
@@ -4429,9 +4429,9 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     let dispatch = PackDispatch {
         mode: PACK_MODE_SINGLE,
         _pad: 0,
-        program_name_ptr: Word64::new(prog.as_ptr()),
+        program_name_ptr: AbiPtr::new(prog.as_ptr()),
         program_name_len: prog.len() as u64,
-        targets_ptr: Word64::new(targets.as_ptr()),
+        targets_ptr: AbiPtr::new(targets.as_ptr()),
         target_count: targets.len() as u64,
     };
     let mut out_buf = Vec::new();
@@ -4459,23 +4459,23 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
 
     // 2. CLI uncaught exception formatting via `ToString` hook executes on a clean `BexTask` (`rust_depth == 0`).
     let exported_err = [ExportedFunc {
-        name_ptr: Word64::new(fn_name.as_ptr()),
+        name_ptr: AbiPtr::new(fn_name.as_ptr()),
         name_len: fn_name.len() as u64,
-        doc_ptr: Word64::new(ptr::null()),
+        doc_ptr: AbiPtr::new(ptr::null()),
         doc_len: 0,
-        params_ptr: Word64::new(ptr::null()),
+        params_ptr: AbiPtr::new(ptr::null()),
         param_count: 0,
-        return_ty: Word64::new(ty_slot),
-        trampoline: Word64::new(throw_hooked_obj),
+        return_ty: AbiPtr::new(ty_slot),
+        trampoline: AbiFn::new(throw_hooked_obj),
     }];
     let export_table_err = ExportTable {
         version: EXPORT_TABLE_VERSION,
         _pad: 0,
-        funcs_ptr: Word64::new(exported_err.as_ptr()),
+        funcs_ptr: AbiPtr::new(exported_err.as_ptr()),
         func_count: exported_err.len() as u64,
-        types_ptr: Word64::new(ptr::null()),
+        types_ptr: AbiPtr::new(ptr::null()),
         type_count: 0,
-        globals_ptr: Word64::new(ptr::null()),
+        globals_ptr: AbiPtr::new(ptr::null()),
         global_count: 0,
     };
     let mut out_buf2 = Vec::new();

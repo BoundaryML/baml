@@ -11,10 +11,11 @@
 use std::collections::BTreeMap;
 
 use crate::{
+    addr::HeapAddr,
     card_table::{CARD_CLEAN, CardTable},
     proofs::StwGuard,
     space::os_page_size,
-    va_arena::HeapVaLayout,
+    va_arena::{HeapVaLayout, LosBacking},
 };
 
 /// Objects strictly larger than 8 KiB (1/4 of a 32 KiB Immix block) allocate
@@ -31,19 +32,13 @@ pub struct LargeObjectEntry {
     pub is_noscan: bool,
 }
 
-/// Non-moving Large Object Space backed by lazy-committed extents in `[base, end)`.
+/// Non-moving Large Object Space backed by a target-specific [`LosBacking`].
 pub struct LargeObjectSpace {
-    pub base: usize,
-    pub end: usize,
-    /// High-water mark of never-used VA inside `[base, end)`.
-    pub watermark: usize,
+    backing: LosBacking,
     /// Coalesced free VA extents (`start -> len`, all page-aligned, physical pages released).
     free_extents: BTreeMap<usize, usize>,
     /// Live LOS objects keyed by object start address (`start -> LargeObjectEntry`).
     pub objects: BTreeMap<usize, LargeObjectEntry>,
-    /// Demand-grown linear memory chunks owned by LOS on wasm32.
-    #[cfg(target_family = "wasm")]
-    wasm_chunks: Vec<crate::va_arena::VaReservation>,
     /// Total `obj_size` bytes allocated in LOS since the last Major GC.
     pub bytes_allocated_since_major: usize,
     /// Total live `obj_size` bytes in LOS after the last Major GC.
@@ -51,15 +46,11 @@ pub struct LargeObjectSpace {
 }
 
 impl LargeObjectSpace {
-    pub fn new(base: usize, end: usize) -> Self {
+    pub fn new(va: &HeapVaLayout) -> Self {
         Self {
-            base,
-            end,
-            watermark: base,
+            backing: LosBacking::new(va),
             free_extents: BTreeMap::new(),
             objects: BTreeMap::new(),
-            #[cfg(target_family = "wasm")]
-            wasm_chunks: Vec::new(),
             bytes_allocated_since_major: 0,
             live_bytes_after_major: 0,
         }
@@ -67,14 +58,9 @@ impl LargeObjectSpace {
 
     #[inline]
     pub fn contains(&self, addr: usize) -> bool {
-        #[cfg(target_family = "wasm")]
-        {
-            self.entry_for_addr(addr).is_some()
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            addr >= self.base && addr < self.end
-        }
+        self.backing.contains(HeapAddr::new(addr), |a| {
+            self.entry_for_addr(a.as_usize()).is_some()
+        })
     }
 
     /// Total byte size of currently live LOS objects.
@@ -124,29 +110,9 @@ impl LargeObjectSpace {
             va.va.reclaim_physical_pages(ext_start, mapped_len);
             ext_start
         } else {
-            #[cfg(target_family = "wasm")]
-            {
-                let res =
-                    va.try_reserve_wasm_los_chunk(mapped_len, crate::va_arena::WASM_PAGE_SIZE)?;
-                let s = res.base;
-                let extra = res.len.saturating_sub(mapped_len);
-                if extra >= page {
-                    self.free_extents.insert(s + mapped_len, extra);
-                }
-                self.wasm_chunks.push(res);
-                s
-            }
-            #[cfg(not(target_family = "wasm"))]
-            {
-                let next = self.watermark.checked_add(mapped_len)?;
-                if next > self.end {
-                    return None;
-                }
-                let s = self.watermark;
-                self.watermark = next;
-                va.va.commit(s, mapped_len);
-                s
-            }
+            self.backing
+                .try_grow_extent(mapped_len, page, va, &mut self.free_extents)?
+                .as_usize()
         };
 
         cards.commit_for_heap_range(start, mapped_len, CARD_CLEAN);

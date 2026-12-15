@@ -3,9 +3,9 @@ use std::ptr::NonNull;
 use baml_type::TyTemplate;
 
 use crate::{
-    CellObject, ClassObject, FnPtr, ImplRuleObject, InterfaceBound, InterfaceObject, LocalName,
-    ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess, ThinArc, ThinPtr,
-    TypeHead, TypeObject, Value, Word64, arena::ArenaList,
+    AbiSlot, CellObject, ClassObject, FnPtr, ImplRuleObject, InterfaceBound, InterfaceObject,
+    LocalName, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess,
+    ThinArc, ThinPtr, TypeHead, TypeObject, Value, arena::ArenaList,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,10 +26,10 @@ impl CalleeLayout {
 
 /// The address of compiled code that a call jumps to (on wasm, a function
 /// table index, which is never zero). Never a heap address, so the collector
-/// leaves it alone. Stored in 8 bytes on every target via [`Word64<FnPtr>`].
+/// leaves it alone. Stored in 8 bytes on every target via [`AbiSlot<FnPtr>`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct EntryPoint(Word64<FnPtr>);
+pub struct EntryPoint(AbiSlot<FnPtr>);
 
 impl EntryPoint {
     /// # Safety
@@ -38,7 +38,7 @@ impl EntryPoint {
     /// convention of the callable object that holds it.
     #[expect(unsafe_code)]
     pub const unsafe fn from_fn_ptr(fn_ptr: FnPtr) -> Self {
-        Self(Word64::new(fn_ptr))
+        Self(AbiSlot::new(fn_ptr))
     }
 
     /// # Safety
@@ -47,7 +47,7 @@ impl EntryPoint {
     /// convention of the callable object that holds it.
     #[expect(unsafe_code)]
     pub const unsafe fn from_ptr(ptr: NonNull<u8>) -> Self {
-        Self(Word64::new(FnPtr::from_ptr(ptr)))
+        Self(AbiSlot::new(FnPtr::from_ptr(ptr)))
     }
 
     pub const fn as_fn_ptr(self) -> FnPtr {

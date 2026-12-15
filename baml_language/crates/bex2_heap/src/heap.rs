@@ -433,23 +433,10 @@ impl Heap {
             slot.base = va.nursery_base + i * slot_stride;
         }
 
-        let immix = ImmixSpace::new(va.old_base, va.old_end, compact);
-        let large_object_space = LargeObjectSpace::new(va.large_object_base, va.large_object_end);
+        let immix = ImmixSpace::new(&va, compact);
+        let large_object_space = LargeObjectSpace::new(&va);
 
-        let min_major_trigger = if compact {
-            (aligned_initial * 4).max(64 * 1024)
-        } else if cfg!(target_family = "wasm") {
-            #[cfg(target_family = "wasm")]
-            {
-                (va.wasm_max_bytes() / 8).clamp(2 * 1024 * 1024, 4 * 1024 * 1024)
-            }
-            #[cfg(not(target_family = "wasm"))]
-            {
-                32 * 1024 * 1024
-            }
-        } else {
-            32 * 1024 * 1024
-        };
+        let min_major_trigger = va.min_major_trigger(compact, aligned_initial);
 
         let mut spaces = GenSpaces {
             active_slot: 0,
@@ -801,24 +788,12 @@ impl Heap {
 
     #[inline]
     const fn owned_gc_threshold() -> usize {
-        if cfg!(target_family = "wasm") {
-            16
-        } else {
-            OWNED_GC_THRESHOLD
-        }
+        HeapVaLayout::owned_gc_threshold()
     }
 
     #[inline]
-    #[allow(clippy::unused_self)]
     fn external_bytes_gc_threshold(&self) -> usize {
-        #[cfg(target_family = "wasm")]
-        {
-            (self.va.wasm_max_bytes() / 8).clamp(1024 * 1024, 4 * 1024 * 1024)
-        }
-        #[cfg(not(target_family = "wasm"))]
-        {
-            EXTERNAL_BYTES_GC_THRESHOLD
-        }
+        self.va.external_bytes_gc_threshold()
     }
 
     /// Number of `RustInstanceObject`s allocated since the last GC.

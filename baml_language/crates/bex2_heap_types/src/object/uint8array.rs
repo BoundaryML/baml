@@ -1,10 +1,10 @@
 use core::{
     ffi::c_void,
-    ptr::{self, NonNull},
-    sync::atomic::{AtomicPtr, AtomicU8, Ordering},
+    ptr::NonNull,
+    sync::atomic::{AtomicU8, Ordering},
 };
 
-use crate::{ObjectHeader, ObjectLayout, ThinArc, Word64};
+use crate::{AbiAtomicPtr, ObjectHeader, ObjectLayout, ThinArc};
 
 /// Mutable but not resizable byte buffer (`uint8array`) with STW-deferred
 /// copy-on-write backing storage.
@@ -21,7 +21,7 @@ use crate::{ObjectHeader, ObjectLayout, ThinArc, Word64};
 pub struct BytesObject {
     pub(crate) header: ObjectHeader,
     pub len: u64,
-    text: Word64<AtomicPtr<c_void>>,
+    text: AbiAtomicPtr<c_void>,
 }
 const _: () = assert!(::core::mem::size_of::<BytesObject>() == 32);
 const _: () = assert!(::core::mem::align_of::<BytesObject>() == 16);
@@ -35,7 +35,7 @@ impl BytesObject {
         Self {
             header: ObjectHeader::new(ObjectLayout::Bytes),
             len: 0,
-            text: Word64::new(AtomicPtr::new(ptr::null_mut())),
+            text: AbiAtomicPtr::null(),
         }
     }
 
@@ -56,7 +56,7 @@ impl BytesObject {
             Self {
                 header: ObjectHeader::new(ObjectLayout::Bytes),
                 len: len as u64,
-                text: Word64::new(AtomicPtr::new(ThinArc::into_raw(arc).as_ptr())),
+                text: AbiAtomicPtr::new(ThinArc::into_raw(arc).as_ptr()),
             }
         }
     }

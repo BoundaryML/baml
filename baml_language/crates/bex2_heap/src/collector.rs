@@ -2117,8 +2117,9 @@ fn collect_major_stw(
         let committed = spaces.immix.committed_bytes();
         let ranges = spaces.immix.committed_ranges();
         let _ = spaces;
-        for (start, end) in ranges {
-            heap.cards.clean_range(stw, start, end);
+        for range in ranges {
+            heap.cards
+                .clean_range(stw, range.base.as_usize(), range.end.as_usize());
         }
         (total_old_live, committed)
     };

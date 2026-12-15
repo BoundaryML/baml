@@ -15,12 +15,12 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_heap_types::{
-    ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
-    CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint, FutureObject,
-    HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
-    ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
-    SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject, ThinArc, ThinPtr,
-    TupleObject, TupleSlot, TypeHead, TypeObject, Value, Word64, write_header,
+    AbiAtomicUsize, AbiMutPtr, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
+    BytesObject, CalleeLayout, CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint,
+    FutureObject, HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject,
+    Object, ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
+    RustInstanceObject, SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject,
+    ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
 };
 
 use crate::{
@@ -122,11 +122,11 @@ pub struct CollectReport {
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct MutatorHeader {
-    pub tlab_bump: Word64<*mut u8>,
-    pub tlab_limit: Word64<*mut u8>,
-    pub stack_limit: Word64<AtomicUsize>,
-    pub anchor_head: Word64<*mut AnchorSegment>,
-    pub card_table_bias: Word64<*mut u8>,
+    pub tlab_bump: AbiMutPtr<u8>,
+    pub tlab_limit: AbiMutPtr<u8>,
+    pub stack_limit: AbiAtomicUsize,
+    pub anchor_head: AbiMutPtr<AnchorSegment>,
+    pub card_table_bias: AbiMutPtr<u8>,
     pub _reserved: u64,
 }
 
@@ -911,11 +911,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         let card_table_bias = heap.card_table_bias();
         Self {
             header: MutatorHeader {
-                tlab_bump: Word64::new(ptr::null_mut()),
-                tlab_limit: Word64::new(ptr::null_mut()),
-                stack_limit: Word64::new(AtomicUsize::new(0)),
-                anchor_head: Word64::new(ptr::null_mut()),
-                card_table_bias: Word64::new(card_table_bias),
+                tlab_bump: AbiMutPtr::null(),
+                tlab_limit: AbiMutPtr::null(),
+                stack_limit: AbiAtomicUsize::new(0),
+                anchor_head: AbiMutPtr::null(),
+                card_table_bias: AbiMutPtr::new(card_table_bias),
                 _reserved: 0,
             },
             ext,
@@ -1329,8 +1329,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                         })
                 }
             };
-            #[cfg(target_family = "wasm")]
-            self.header.card_table_bias.set(self.heap.card_table_bias());
+            self.heap.cards.sync_bias(&mut self.header.card_table_bias);
             return ptr;
         }
 
@@ -1819,9 +1818,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {
         let byte_len = s.byte_len();
         let char_len = s.char_len();
-        #[cfg(target_family = "wasm")]
-        {
-            let max_bytes = self.heap.va.wasm_max_bytes();
+        if let Some(max_bytes) = self.heap.va.external_bytes_hard_limit() {
             if byte_len > max_bytes {
                 crate::va_arena::heap_exhausted(
                     "heap",

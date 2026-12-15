@@ -9,6 +9,7 @@
 
 #![allow(unsafe_code, clippy::cast_ptr_alignment, clippy::missing_safety_doc)]
 
+pub mod addr;
 pub mod arena_builder;
 pub mod card_table;
 pub mod clock;
@@ -25,6 +26,7 @@ pub mod space;
 pub mod stack_maps;
 pub mod va_arena;
 
+pub use addr::{AddrRange, HeapAddr, HeapRegion};
 pub use arena_builder::{PackageArenaBuilder, PackageArenaSizer};
 pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
 pub use clock::{MonotonicClockFn, monotonic_ns, set_monotonic_clock};
@@ -81,7 +83,7 @@ pub use stack_maps::{
     ROOT_IS_VALUE, STACK_MAP_VALUE, StackMapFunc, StackMapSite, StackMaps,
 };
 pub use va_arena::{
-    DEFAULT_WASM_MAX_HEAP_BYTES, GrowOnlyRegions, HEAP_BASE_ALIGN, HeapVaLayout,
-    MIN_MAX_HEAP_BYTES, REGION_ALIGN, VaReservation, WASM_PAGE_SIZE, max_heap_bytes,
+    DEFAULT_WASM_MAX_HEAP_BYTES, GrowOnlyRegions, HEAP_BASE_ALIGN, HeapVaLayout, LosBacking,
+    MIN_MAX_HEAP_BYTES, OldGenBacking, REGION_ALIGN, VaReservation, WASM_PAGE_SIZE, max_heap_bytes,
     set_max_heap_bytes, split_heap_budget,
 };

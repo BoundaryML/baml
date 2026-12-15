@@ -27,7 +27,7 @@ pub fn set_monotonic_clock(clock: MonotonicClockFn) {
 pub fn monotonic_ns() -> u64 {
     let raw = CLOCK.load(Ordering::Acquire);
     if raw.is_null() {
-        return default_clock();
+        return platform::default_clock();
     }
     // SAFETY: the only non-null value ever stored is a `MonotonicClockFn`
     // converted by `set_monotonic_clock`.
@@ -35,29 +35,34 @@ pub fn monotonic_ns() -> u64 {
     clock()
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn default_clock() -> u64 {
-    use std::{sync::OnceLock, time::Instant};
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let origin = EPOCH.get_or_init(Instant::now);
-    u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
-}
-
-#[cfg(target_family = "wasm")]
-fn default_clock() -> u64 {
-    0
-}
-
 /// Whether the environment variable `name` is `1` or `true` (any case).
 /// Always `false` on wasm, which has no process environment.
 pub(crate) fn env_flag(name: &str) -> bool {
-    #[cfg(not(target_family = "wasm"))]
-    {
+    platform::env_flag(name)
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod platform {
+    use std::{sync::OnceLock, time::Instant};
+
+    pub(super) fn default_clock() -> u64 {
+        static EPOCH: OnceLock<Instant> = OnceLock::new();
+        let origin = EPOCH.get_or_init(Instant::now);
+        u64::try_from(origin.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    pub(super) fn env_flag(name: &str) -> bool {
         std::env::var(name).is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     }
-    #[cfg(target_family = "wasm")]
-    {
-        let _ = name;
+}
+
+#[cfg(target_family = "wasm")]
+mod platform {
+    pub(super) const fn default_clock() -> u64 {
+        0
+    }
+
+    pub(super) const fn env_flag(_name: &str) -> bool {
         false
     }
 }

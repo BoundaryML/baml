@@ -15,9 +15,9 @@ pub use bex2_heap::{
     truncate_class_tag, truncate_enum_tag,
 };
 use bex2_heap_types::{
-    ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, Ref, RustInstanceObject,
-    SmallStringObject, StringObject, StringSliceObject, ThinPtr, TruncatedTypeTag, TypeObject,
-    Value, ValueHeaderFlags, Word64,
+    AbiFn, AbiPtr, AbiUsize, ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout,
+    Ref, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinPtr,
+    TruncatedTypeTag, TypeObject, Value, ValueHeaderFlags,
 };
 
 // ============================================================================
@@ -144,7 +144,7 @@ pub struct HookStepOut {
     /// GC-rooted `ArrayObject` holding live heap roots referenced by the driver state.
     pub roots: Value,
     /// Compiled [`TrampolineFn`] entry point to invoke via `call_indirect`.
-    pub fn_ptr: Word64<*const c_void>,
+    pub fn_ptr: AbiPtr<c_void>,
     /// Number of value arguments populated in `args` (`0..=2`).
     pub argc: u64,
     /// Inline value argument buffer passed as `args` (`&step.args[0]`) to [`TrampolineFn`].
@@ -162,7 +162,7 @@ impl HookStepOut {
     pub const ZERO: Self = Self {
         state_or_result: Value::NULL,
         roots: Value::NULL,
-        fn_ptr: Word64::new(ptr::null()),
+        fn_ptr: AbiPtr::null(),
         argc: 0,
         args: [Value::NULL; 2],
         type_arg_count: 0,
@@ -175,7 +175,7 @@ impl HookStepOut {
     pub fn write_done(&mut self, result: Value) -> u8 {
         self.state_or_result = result;
         self.roots = Value::NULL;
-        self.fn_ptr = Word64::new(ptr::null());
+        self.fn_ptr = AbiPtr::null();
         self.argc = 0;
         self.args = [Value::NULL; 2];
         self.type_arg_count = 0;
@@ -196,7 +196,7 @@ impl HookStepOut {
     ) -> u8 {
         self.state_or_result = Value::NULL;
         self.roots = Value::NULL;
-        self.fn_ptr = Word64::new(fn_ptr);
+        self.fn_ptr = AbiPtr::new(fn_ptr);
         self.argc = argc as u64;
         self.args = args;
         self.type_arg_count = type_arg_count as u64;
@@ -220,7 +220,7 @@ impl HookStepOut {
     ) -> u8 {
         self.state_or_result = state;
         self.roots = roots;
-        self.fn_ptr = Word64::new(fn_ptr);
+        self.fn_ptr = AbiPtr::new(fn_ptr);
         self.argc = argc as u64;
         self.args = args;
         self.type_arg_count = type_arg_count as u64;
@@ -257,9 +257,9 @@ const _: () = {
 /// Both slices point into [`crate::WorkerRuntimeHeader::call_args`].
 #[repr(C)]
 pub struct PreparedCallArgs {
-    pub args: Word64<*const Value>,
+    pub args: AbiPtr<Value>,
     pub arg_count: u64,
-    pub type_args: Word64<*const Value>,
+    pub type_args: AbiPtr<Value>,
     pub type_arg_count: u64,
 }
 
@@ -567,9 +567,9 @@ pub fn string_slice_as_str(ss: &StringSliceObject) -> &str {
 #[repr(C)]
 #[expect(clippy::pub_underscore_fields)]
 pub struct ExportedParam {
-    pub name_ptr: Word64<*const u8>,
+    pub name_ptr: AbiPtr<u8>,
     pub name_len: u64,
-    pub ty: Word64<*const TypeObject>,
+    pub ty: AbiPtr<TypeObject>,
     /// `1` if the parameter has a default expression and accepts `Value::OMITTED`.
     pub has_default: u8,
     pub _pad: [u8; 7],
@@ -581,14 +581,14 @@ unsafe impl Sync for ExportedParam {}
 /// Descriptor for a single exported BAML function.
 #[repr(C)]
 pub struct ExportedFunc {
-    pub name_ptr: Word64<*const u8>,
+    pub name_ptr: AbiPtr<u8>,
     pub name_len: u64,
-    pub doc_ptr: Word64<*const u8>,
+    pub doc_ptr: AbiPtr<u8>,
     pub doc_len: u64,
-    pub trampoline: Word64<TrampolineFn>,
-    pub params_ptr: Word64<*const ExportedParam>,
+    pub trampoline: AbiFn<TrampolineFn>,
+    pub params_ptr: AbiPtr<ExportedParam>,
     pub param_count: u64,
-    pub return_ty: Word64<*const TypeObject>,
+    pub return_ty: AbiPtr<TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -597,9 +597,9 @@ unsafe impl Sync for ExportedFunc {}
 /// Descriptor for a named exported BAML type.
 #[repr(C)]
 pub struct ExportedType {
-    pub name_ptr: Word64<*const u8>,
+    pub name_ptr: AbiPtr<u8>,
     pub name_len: u64,
-    pub ty: Word64<*const TypeObject>,
+    pub ty: AbiPtr<TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -608,10 +608,10 @@ unsafe impl Sync for ExportedType {}
 /// Descriptor for a program global slot.
 #[repr(C)]
 pub struct ExportedGlobal {
-    pub name_ptr: Word64<*const u8>,
+    pub name_ptr: AbiPtr<u8>,
     pub name_len: u64,
     pub slot_index: u64,
-    pub ty: Word64<*const TypeObject>,
+    pub ty: AbiPtr<TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -623,11 +623,11 @@ unsafe impl Sync for ExportedGlobal {}
 pub struct ExportTable {
     pub version: u32,
     pub _pad: u32,
-    pub funcs_ptr: Word64<*const ExportedFunc>,
+    pub funcs_ptr: AbiPtr<ExportedFunc>,
     pub func_count: u64,
-    pub types_ptr: Word64<*const ExportedType>,
+    pub types_ptr: AbiPtr<ExportedType>,
     pub type_count: u64,
-    pub globals_ptr: Word64<*const ExportedGlobal>,
+    pub globals_ptr: AbiPtr<ExportedGlobal>,
     pub global_count: u64,
 }
 
@@ -637,7 +637,7 @@ unsafe impl Sync for ExportTable {}
 /// Mapping from a CLI subcommand name to an index in [`ExportTable::funcs_ptr`].
 #[repr(C)]
 pub struct PackTarget {
-    pub subcommand_ptr: Word64<*const u8>,
+    pub subcommand_ptr: AbiPtr<u8>,
     pub subcommand_len: u64,
     pub func_index: u64,
 }
@@ -652,9 +652,9 @@ pub struct PackDispatch {
     /// One of [`PACK_MODE_LIBRARY`], [`PACK_MODE_SINGLE`], or [`PACK_MODE_SUBCOMMANDS`].
     pub mode: u32,
     pub _pad: u32,
-    pub program_name_ptr: Word64<*const u8>,
+    pub program_name_ptr: AbiPtr<u8>,
     pub program_name_len: u64,
-    pub targets_ptr: Word64<*const PackTarget>,
+    pub targets_ptr: AbiPtr<PackTarget>,
     pub target_count: u64,
 }
 
@@ -666,15 +666,15 @@ unsafe impl Sync for PackDispatch {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnwindEntry {
     /// Return address immediately following a potentially-throwing call site.
-    pub call_ret_pc: Word64<usize>,
+    pub call_ret_pc: AbiUsize,
     /// Landing-pad address inside the same function.
-    pub handler_pc: Word64<usize>,
+    pub handler_pc: AbiUsize,
 }
 
 /// Sorted call-site unwind table emitted under [`UNWIND_TABLE_SYMBOL`].
 #[repr(C)]
 pub struct UnwindTable {
-    pub entries_ptr: Word64<*const UnwindEntry>,
+    pub entries_ptr: AbiPtr<UnwindEntry>,
     pub entry_count: u64,
 }
 
