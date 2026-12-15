@@ -64,53 +64,76 @@ pub(crate) fn convert_pack_mode(
     }
 }
 
-/// Atomic file write that respects the process `umask` (unlike bare
-/// `tempfile::NamedTempFile::persist`, which leaves mode `0o600` on Unix).
-pub(crate) fn write_file_atomic_umask(
-    path: &Path,
-    contents: &[u8],
+/// Creates a unique staging file in `parent` using the OS kernel's native
+/// `open(O_CREAT | O_EXCL, mode)` umask filtering (`0o777` for executables,
+/// `0o666` for regular files) so restrictive process umasks (e.g. `077`) are
+/// always honored without ever broadening permissions via `chmod`.
+fn create_umask_temp_file(
+    parent: &Path,
+    prefix: &str,
+    suffix: &str,
     executable: bool,
-) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)
-        .with_context(|| format!("failed to create directory {}", parent.display()))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)
-        .with_context(|| format!("failed to create temp file in {}", parent.display()))?;
-    tmp.write_all(contents)
-        .with_context(|| format!("failed to write temp file for {}", path.display()))?;
-    tmp.flush()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let base_mode: u32 = if executable { 0o755 } else { 0o644 };
-        // Query process umask safely via `umask(0o022)` then restore immediately,
-        // or apply standard default 0o022 if libc isn't linked.
-        let mode = base_mode;
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode))?;
+) -> Result<(fs::File, tempfile::TempPath)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let base_ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+
+    for _ in 0..64 {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = format!("{prefix}{pid}-{:x}-{n}{suffix}", base_ns ^ (n << 16));
+        let path = parent.join(name);
+        let mut opts = fs::OpenOptions::new();
+        opts.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(if executable { 0o777 } else { 0o666 });
+        }
+        let _ = executable;
+        match opts.open(&path) {
+            Ok(file) => {
+                let tp = tempfile::TempPath::try_from_path(&path).with_context(|| {
+                    format!("failed to register staging temp path {}", path.display())
+                })?;
+                return Ok((file, tp));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!("failed to create staging file in {}", parent.display())
+                });
+            }
+        }
     }
-    let _ = executable;
-    tmp.persist(path)
-        .map_err(|e| anyhow!("failed to persist {}: {}", path.display(), e.error))?;
-    Ok(())
+    anyhow::bail!(
+        "failed to allocate unique staging filename in {}",
+        parent.display()
+    )
 }
 
 fn stage_temp_file(parent: &Path, contents: &[u8], executable: bool) -> Result<tempfile::TempPath> {
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)
-        .with_context(|| format!("failed to create temp file in {}", parent.display()))?;
-    tmp.write_all(contents)
-        .with_context(|| format!("failed to write temp file in {}", parent.display()))?;
-    tmp.flush()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode: u32 = if executable { 0o755 } else { 0o644 };
-        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(mode))?;
+    let (mut file, temp_path) = create_umask_temp_file(parent, ".baml-stage-", ".tmp", executable)?;
+    file.write_all(contents)
+        .with_context(|| format!("failed to write staging file in {}", parent.display()))?;
+    file.flush()?;
+    drop(file);
+    Ok(temp_path)
+}
+
+/// Stable 64-bit FNV-1a hash used to keep publish lock filenames short and
+/// bounded regardless of output stem length (avoiding `ENAMETOOLONG` on
+/// 255-byte component filesystems).
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    let _ = executable;
-    Ok(tmp.into_temp_path())
+    hash
 }
 
 /// Publishes a group of staged files into their final destinations atomically
@@ -124,7 +147,10 @@ fn publish_staged_files(
     lock_stem: &str,
     items: Vec<(PathBuf, tempfile::TempPath)>,
 ) -> Result<()> {
-    let lock_path = parent.join(format!(".baml-pack-{lock_stem}.lock"));
+    let lock_path = parent.join(format!(
+        ".baml-pack-{:016x}.lock",
+        fnv1a_64(lock_stem.as_bytes())
+    ));
     let lock_file = fs::OpenOptions::new()
         .create(true)
         .read(true)
@@ -238,14 +264,11 @@ pub(crate) fn pack_wasm_artifacts(
     fs::create_dir_all(parent)
         .with_context(|| format!("failed to create directory {}", parent.display()))?;
 
-    // Always stage the linked wasm into a temp file in `parent` first so we
-    // never overwrite an existing package before all companions are staged.
-    let staged_wasm_file = tempfile::Builder::new()
-        .prefix(".baml-pack-wasm-")
-        .suffix(".wasm")
-        .tempfile_in(parent)
-        .with_context(|| format!("failed to create staging wasm file in {}", parent.display()))?;
-    let staged_wasm_path = staged_wasm_file.into_temp_path();
+    // Always stage the linked wasm into a umask-respecting temp file in `parent`
+    // first so we never overwrite an existing package before all companions are staged.
+    let (staged_wasm_file, staged_wasm_path) =
+        create_umask_temp_file(parent, ".baml-pack-wasm-", ".wasm", false)?;
+    drop(staged_wasm_file);
 
     let config =
         native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Release, reporter);
@@ -283,13 +306,20 @@ pub(crate) fn pack_wasm_artifacts(
     let staged_mjs = stage_temp_file(parent, mjs_source.as_bytes(), true)?;
     let staged_dts = stage_temp_file(parent, dts_source.as_bytes(), false)?;
 
+    // Measure this invocation's staged files BEFORE releasing them to publication
+    // so an overlapping writer cannot affect the size reported by this build.
+    let mjs_len = fs::metadata(&staged_mjs).map(|m| m.len()).unwrap_or(0);
+    let wasm_len = if embed {
+        0
+    } else {
+        fs::metadata(&staged_wasm_path)
+            .map(|m| m.len())
+            .unwrap_or(0)
+    };
+    let size_bytes = mjs_len + wasm_len;
+
     let mut to_publish = Vec::with_capacity(3);
     if !embed {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&staged_wasm_path, fs::Permissions::from_mode(0o644))?;
-        }
         to_publish.push((wasm_path.clone(), staged_wasm_path));
     } else {
         drop(staged_wasm_path);
@@ -301,13 +331,6 @@ pub(crate) fn pack_wasm_artifacts(
         .and_then(|s| s.to_str())
         .unwrap_or("output");
     publish_staged_files(parent, lock_stem, to_publish)?;
-
-    let size_bytes = if embed {
-        fs::metadata(&mjs_path).map(|m| m.len()).unwrap_or(0)
-    } else {
-        fs::metadata(&wasm_path).map(|m| m.len()).unwrap_or(0)
-            + fs::metadata(&mjs_path).map(|m| m.len()).unwrap_or(0)
-    };
 
     Ok(WasmPackOutcome::Built {
         entrypoint_mjs: mjs_path,
@@ -490,15 +513,22 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
             case FsOp.RENAME: { const [s, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readStr(req, o); await fs.rename(s, d); return new Uint8Array(0); }
             case FsOp.COPY: { const [s, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readStr(req, o); await fs.copyFile(s, d); return new Uint8Array(0); }
             case FsOp.CANONICALIZE: { const [p] = fsCodec.readStr(req, 0); return enc.encode(await fs.realpath(p)); }
-            case FsOp.MAKE_TEMP_DIR: { const [pre] = fsCodec.readStr(req, 0); return enc.encode(await fs.mkdtemp(path.join(os.tmpdir(), pre))); }
+            case FsOp.MAKE_TEMP_DIR: { const [pre] = fsCodec.readStr(req, 0); const tb = os.tmpdir(); const tmpl = pre.length === 0 ? (tb.endsWith(path.sep) ? tb : tb + path.sep) : path.join(tb, pre); return enc.encode(await fs.mkdtemp(tmpl)); }
             case FsOp.CHMOD: { const [p, o] = fsCodec.readStr(req, 0); await fs.chmod(p, v.getUint32(o, true)); return new Uint8Array(0); }
             case FsOp.SYMLINK: { const [t, o] = fsCodec.readStr(req, 0); const [l] = fsCodec.readStr(req, o); await fs.symlink(t, l); return new Uint8Array(0); }
             case FsOp.OPEN: {
               const [p, o] = fsCodec.readStr(req, 0); const fl = v.getUint32(o, true);
-              const rd = (fl & 1) !== 0, wr = (fl & 2) !== 0, cr = (fl & 4) !== 0, tr = (fl & 8) !== 0, ap = (fl & 16) !== 0;
-              const m = ap ? (rd ? "a+" : "a") : (wr && tr) ? (rd ? "w+" : "w") : (rd && wr) ? (cr ? "w+" : "r+") : wr ? (cr ? "w" : "r+") : "r";
-              const fh = await fs.open(p, m); const st = await fh.stat(); const h = nextHandle++;
-              handles.set(h, { fh, pos: ap ? st.size : 0, append: ap, kind: "file", closed: false, chain: Promise.resolve() });
+              const rd = (fl & 1) !== 0, wr = (fl & 2) !== 0, cr = (fl & 4) !== 0, tr = (fl & 8) !== 0, ap = (fl & 16) !== 0, cn = (fl & 32) !== 0;
+              let fh;
+              if (cn) {
+                const { constants: fc } = await import("node:fs");
+                fh = await fs.open(p, (rd ? fc.O_RDWR : fc.O_WRONLY) | fc.O_CREAT | fc.O_EXCL | (fc.O_NOFOLLOW ?? 0), 0o666);
+              } else {
+                const m = ap ? (rd ? "a+" : "a") : (wr && tr) ? (rd ? "w+" : "w") : (rd && wr) ? (cr ? "w+" : "r+") : wr ? (cr ? "w" : "r+") : "r";
+                fh = await fs.open(p, m);
+              }
+              const h = nextHandle++;
+              handles.set(h, { fh, pos: 0, append: ap, kind: "file", closed: false, chain: Promise.resolve() });
               return fsCodec.encodeU32(h);
             }
             case FsOp.FILE_READ: {
@@ -529,14 +559,15 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               return await next;
             }
             case FsOp.FILE_SEEK: {
-              const h = v.getUint32(0, true), w = req[4], d = Number(v.getBigInt64(5, true)), rec = handles.get(h);
+              const h = v.getUint32(0, true), w = req[4], d = v.getBigInt64(5, true), rec = handles.get(h);
               if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
               const next = rec.chain.then(async () => {
                 if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                const base = w === 0 ? 0 : w === 1 ? rec.pos : (await rec.fh.stat()).size;
+                const base = w === 0 ? 0n : w === 1 ? BigInt(rec.pos) : BigInt((await rec.fh.stat()).size);
                 const target = base + d;
-                if (target < 0) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
-                rec.pos = target;
+                if (target < 0n) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
+                if (target > BigInt(Number.MAX_SAFE_INTEGER)) throw { code: FsErr.OTHER, message: "seek offset exceeds exact JavaScript integer range" };
+                rec.pos = Number(target);
                 return fsCodec.encodeU64(target);
               });
               rec.chain = next.catch(() => {});
@@ -548,6 +579,19 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               const next = rec.chain.then(async () => {
                 if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
                 await rec.fh.sync();
+                return new Uint8Array(0);
+              });
+              rec.chain = next.catch(() => {});
+              return await next;
+            }
+            case FsOp.FILE_CLOSE: {
+              const h = v.getUint32(0, true), rec = handles.get(h);
+              if (!rec || rec.kind !== "file") return new Uint8Array(0);
+              handles.delete(h);
+              const next = rec.chain.then(async () => {
+                if (rec.closed) return new Uint8Array(0);
+                rec.closed = true;
+                await rec.fh.close();
                 return new Uint8Array(0);
               });
               rec.chain = next.catch(() => {});
@@ -643,9 +687,63 @@ pub(crate) fn generate_dts(linked: &LinkedMirProgram, roots: &CompileRoots) -> S
         r#"// Generated by `baml pack --wasm`.
 
 export interface BamlFsProvider {
-  exec(kind: number, request: Uint8Array): Promise<Uint8Array>;
+  exec(kind: number, request: Uint8Array, signal?: AbortSignal): Promise<Uint8Array>;
   closeHandle?(handle: number): void;
 }
+
+export declare const FsOp: Readonly<{
+  READ_FILE: 1;
+  WRITE_FILE: 2;
+  STAT: 3;
+  READ_DIR: 4;
+  MKDIR: 5;
+  REMOVE: 6;
+  RENAME: 7;
+  COPY: 8;
+  EXISTS: 9;
+  CANONICALIZE: 10;
+  CWD: 11;
+  MAKE_TEMP_DIR: 12;
+  OPEN: 13;
+  FILE_READ: 14;
+  FILE_WRITE: 15;
+  FILE_SEEK: 16;
+  FILE_FLUSH: 17;
+  CHMOD: 18;
+  SYMLINK: 19;
+  WRITE_ATOMIC: 20;
+  LOCK: 21;
+  FILE_CLOSE: 22;
+}>;
+
+export declare const FsErr: Readonly<{
+  OTHER: 0;
+  NOT_FOUND: 1;
+  PERMISSION_DENIED: 2;
+  ALREADY_EXISTS: 3;
+  IS_A_DIRECTORY: 4;
+  NOT_A_DIRECTORY: 5;
+  INVALID_PATH: 6;
+  UNSUPPORTED: 7;
+}>;
+
+export declare const FsKind: Readonly<{
+  FILE: 0;
+  DIR: 1;
+  SYMLINK: 2;
+  OTHER: 3;
+}>;
+
+export declare function encodeFsError(code: number, message: unknown): Uint8Array;
+
+export declare const fsCodec: Readonly<{
+  readStr(buf: Uint8Array, off: number): [string, number];
+  readBytes(buf: Uint8Array, off: number): [Uint8Array, number];
+  encodeStat(kind: number, size: number | bigint, isExec: boolean, mtimeMs?: number | null): Uint8Array;
+  encodeReadDir(entries: ReadonlyArray<{ name: string; kind: number }>): Uint8Array;
+  encodeU32(n: number): Uint8Array;
+  encodeU64(n: number | bigint): Uint8Array;
+}>;
 
 export interface BamlInstantiateOptions {
   /** Pre-compiled `WebAssembly.Module` (required in Cloudflare Workers `workerd`) or raw bytes/Response. */
@@ -718,21 +816,24 @@ export declare class BamlRuntime {
 "#,
     );
 
+    let mut known_names: Vec<String> = Vec::with_capacity(roots.funcs.len());
     for &fid in &roots.funcs {
         let (pkg, lf) = linked.func(fid);
         let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
         let name_json = serde_json::to_string(&name).expect("json");
-        let (params_ts, ret_ts) = if let Some(sig) = &lf.body.signature {
+        known_names.push(name_json.clone());
+        let (params_ts, has_required, ret_ts) = if let Some(sig) = &lf.body.signature {
+            let mut has_req = false;
             let fields: Vec<String> = sig
                 .param_names
                 .iter()
                 .enumerate()
                 .map(|(i, pname)| {
-                    let opt = if sig.param_has_default.get(i).copied().unwrap_or(false) {
-                        "?"
-                    } else {
-                        ""
-                    };
+                    let is_opt = sig.param_has_default.get(i).copied().unwrap_or(false);
+                    if !is_opt {
+                        has_req = true;
+                    }
+                    let opt = if is_opt { "?" } else { "" };
                     let ty = sig
                         .param_types
                         .get(i)
@@ -745,22 +846,42 @@ export declare class BamlRuntime {
             } else {
                 format!("{{ {} }}", fields.join("; "))
             };
-            (params_obj, ts_type_of(&sig.return_type))
+            (params_obj, has_req, ts_type_of(&sig.return_type))
         } else {
-            ("Record<string, unknown>".to_string(), "unknown".to_string())
+            (
+                "Record<string, unknown>".to_string(),
+                false,
+                "unknown".to_string(),
+            )
         };
+        let arg_opt = if has_required { "" } else { "?" };
         out.push_str(&format!(
-            "  call(name: {name_json}, args?: {params_ts}): Promise<{ret_ts}>;\n"
+            "  call(name: {name_json}, args{arg_opt}: {params_ts}): Promise<{ret_ts}>;\n"
         ));
     }
 
-    out.push_str(
-        r#"  call<T = unknown>(
+    if known_names.is_empty() {
+        out.push_str(
+            r#"  call<T = unknown>(
     name: string,
     args?: Record<string, unknown> | unknown[] | string,
     options?: { cli?: boolean; packed?: boolean },
   ): Promise<T>;
-  close(): void;
+"#,
+        );
+    } else {
+        let union = known_names.join(" | ");
+        out.push_str(&format!(
+            "  call<T = unknown, K extends string = string>(\n\
+             \x20   name: K extends {union} ? never : K,\n\
+             \x20   args?: Record<string, unknown> | unknown[] | string,\n\
+             \x20   options?: {{ cli?: boolean; packed?: boolean }},\n\
+             \x20 ): Promise<T>;\n"
+        ));
+    }
+
+    out.push_str(
+        r#"  close(): void;
 }
 
 export declare function instantiate(options?: BamlInstantiateOptions): Promise<BamlRuntime>;

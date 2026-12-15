@@ -261,23 +261,30 @@ impl ToolchainEnv {
         for (label, root) in self.toolchain_roots() {
             push_unique(label, root.join("lib").join(WASM_TARGET_TRIPLE));
         }
-        if self.include_dev_fallback
-            && let Some(dir) = self.exe_dir.as_deref()
-        {
-            let target_root = if dir.file_name().is_some_and(|n| n == "deps") {
-                dir.parent().and_then(Path::parent)
-            } else {
-                dir.parent()
-            };
-            if let Some(target_root) = target_root
-                && target_root.file_name().is_some_and(|n| n == "target")
-            {
-                let wasm_root = target_root.join(WASM_TARGET_TRIPLE);
+        if self.include_dev_fallback {
+            if let Some(raw) = non_empty_os_var("CARGO_TARGET_DIR") {
+                let wasm_root = PathBuf::from(raw).join(WASM_TARGET_TRIPLE);
                 for prof in ["wasm-runtime", "release", "debug"] {
                     push_unique(
-                        format!("dev target/{WASM_TARGET_TRIPLE}/{prof}"),
+                        format!("CARGO_TARGET_DIR/{WASM_TARGET_TRIPLE}/{prof}"),
                         wasm_root.join(prof),
                     );
+                }
+            }
+            if let Some(dir) = self.exe_dir.as_deref() {
+                let target_root = if dir.file_name().is_some_and(|n| n == "deps") {
+                    dir.parent().and_then(Path::parent)
+                } else {
+                    dir.parent()
+                };
+                if let Some(target_root) = target_root {
+                    let wasm_root = target_root.join(WASM_TARGET_TRIPLE);
+                    for prof in ["wasm-runtime", "release", "debug"] {
+                        push_unique(
+                            format!("dev target/{WASM_TARGET_TRIPLE}/{prof}"),
+                            wasm_root.join(prof),
+                        );
+                    }
                 }
             }
         }
@@ -448,6 +455,7 @@ pub fn link_wasm_artifact(
             String::from_utf8_lossy(&out.stderr).trim_end()
         );
     }
+    verify_wasm_module_file(&pre_opt_path, &lld.display().to_string())?;
 
     if run_wasm_opt {
         let wasm_opt = find_executable_in_path("wasm-opt").ok_or_else(|| {
@@ -482,6 +490,32 @@ pub fn link_wasm_artifact(
                 String::from_utf8_lossy(&opt_out.stderr).trim_end()
             );
         }
+        verify_wasm_module_file(output_wasm, "wasm-opt")?;
+    }
+    Ok(())
+}
+
+/// Verifies that an external linker or optimizer actually emitted a valid
+/// WebAssembly binary (starts with the 8-byte `\0asm` v1 header) rather than
+/// exiting 0 with an empty or untouched output file.
+fn verify_wasm_module_file(path: &Path, tool: &str) -> Result<()> {
+    use std::io::Read as _;
+
+    let mut f = fs::File::open(path).with_context(|| {
+        format!(
+            "`{tool}` exited successfully but did not create `{}`",
+            path.display()
+        )
+    })?;
+    let mut header = [0u8; 8];
+    let n = f
+        .read(&mut header)
+        .with_context(|| format!("failed to read `{}` produced by `{tool}`", path.display()))?;
+    if n < 8 || header != [0x00, b'a', b's', b'm', 0x01, 0x00, 0x00, 0x00] {
+        anyhow::bail!(
+            "`{tool}` exited successfully but `{}` is not a valid WebAssembly module ({n} header bytes read)",
+            path.display()
+        );
     }
     Ok(())
 }
