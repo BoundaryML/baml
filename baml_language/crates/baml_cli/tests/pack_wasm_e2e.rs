@@ -2743,7 +2743,7 @@ function combined(inp: app.HostInput) -> int {
 }
 
 function make_decode_err() -> baml.json.DecodeError {
-  return baml.json.DecodeError { path: "root.x", expected: "int", got: "string" };
+  return baml.json.DecodeError { path: "root.x", message: "expected int" };
 }
 `,
     },
