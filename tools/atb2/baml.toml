@@ -1,2 +1,3 @@
 [package]
 name = "atb2"
+src = "baml_src"

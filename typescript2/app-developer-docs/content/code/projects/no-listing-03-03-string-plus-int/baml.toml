@@ -1,2 +1,3 @@
 [package]
-name = "no-listing-03-03-string-plus-int"
+name = "no_listing_03_03_string_plus_int"
+src = "baml_src"

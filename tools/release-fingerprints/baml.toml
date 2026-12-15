@@ -1,2 +1,3 @@
 [package]
-name = "release-fingerprints"
+name = "release_fingerprints"
+src = "baml_src"

@@ -1,2 +1,3 @@
 [package]
 name = "pkg_hash"
+src = "baml_src"

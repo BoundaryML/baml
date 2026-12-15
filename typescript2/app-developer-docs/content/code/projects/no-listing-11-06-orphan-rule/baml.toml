@@ -1,2 +1,3 @@
 [package]
-name = "no-listing-11-06-orphan-rule"
+name = "no_listing_11_06_orphan_rule"
+src = "baml_src"

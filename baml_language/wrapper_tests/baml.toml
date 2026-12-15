@@ -1,5 +1,6 @@
 [package]
-name = "wrapper-e2e"
+name = "wrapper_e2e"
+src = "baml_src"
 
 # CI keeps distinct end-to-end contracts; exhaustive permutations and deliberate
 # transport stalls remain in the full suite (run without --profile).

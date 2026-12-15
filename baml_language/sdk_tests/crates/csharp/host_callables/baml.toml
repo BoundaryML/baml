@@ -1,5 +1,6 @@
 [package]
-name = "csharp-host-callables"
+name = "csharp_host_callables"
+src = "baml_src"
 
 [generator.csharp]
 output_type = "csharp"

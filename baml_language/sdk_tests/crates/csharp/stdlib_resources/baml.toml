@@ -1,5 +1,6 @@
 [package]
-name = "csharp-stdlib-resources"
+name = "csharp_stdlib_resources"
+src = "baml_src"
 
 [generator.csharp]
 output_type = "csharp"

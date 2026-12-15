@@ -1,2 +1,3 @@
 [package]
 name = "pkg_regex"
+src = "baml_src"

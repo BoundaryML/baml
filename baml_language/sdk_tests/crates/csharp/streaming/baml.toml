@@ -1,5 +1,6 @@
 [package]
-name = "csharp-streaming"
+name = "csharp_streaming"
+src = "baml_src"
 
 [generator.csharp]
 output_type = "csharp"

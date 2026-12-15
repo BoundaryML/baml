@@ -1,0 +1,3 @@
+[package]
+name = "type_shapes"
+src = "baml_src"

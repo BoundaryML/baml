@@ -1,2 +1,3 @@
 [package]
-name = "no-listing-22-01-assign-into-array-literal"
+name = "no_listing_22_01_assign_into_array_literal"
+src = "baml_src"

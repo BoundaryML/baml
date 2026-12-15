@@ -1,2 +1,3 @@
 [package]
 name = "hotswap_watch"
+src = "baml_src"

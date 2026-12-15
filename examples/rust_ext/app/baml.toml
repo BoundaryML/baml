@@ -1,5 +1,6 @@
 [package]
 name = "app"
+src = "baml_src"
 
 [dependencies]
 pkg_regex = { path = "../pkg_regex" }

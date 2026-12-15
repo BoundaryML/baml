@@ -1,2 +1,3 @@
 [package]
-name = "no-listing-03-31-missing-return-type"
+name = "no_listing_03_31_missing_return_type"
+src = "baml_src"

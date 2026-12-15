@@ -1,2 +1,3 @@
 [package]
-name = "listing-03-03"
+name = "listing_03_03"
+src = "baml_src"

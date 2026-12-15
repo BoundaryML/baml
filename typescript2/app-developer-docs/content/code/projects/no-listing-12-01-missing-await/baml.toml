@@ -1,2 +1,3 @@
 [package]
-name = "no-listing-12-01-missing-await"
+name = "no_listing_12_01_missing_await"
+src = "baml_src"

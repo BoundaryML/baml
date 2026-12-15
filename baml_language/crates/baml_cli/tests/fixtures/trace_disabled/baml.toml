@@ -1,2 +1,3 @@
 [package]
 name = "trace_disabled"
+src = "baml_src"

@@ -1,5 +1,6 @@
 [package]
 name = "baml_tests"
+src = "baml_src"
 
 # Test profiles (schema: crates/baml_cli/src/manifest.rs:42-76; resolution:
 # crates/baml_cli/src/test_command.rs:771-846). A profile is preset `baml test`

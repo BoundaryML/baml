@@ -1,0 +1,3 @@
+[package]
+name = "unsupported_only"
+src = "baml_src"

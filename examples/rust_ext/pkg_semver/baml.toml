@@ -1,2 +1,3 @@
 [package]
 name = "pkg_semver"
+src = "baml_src"

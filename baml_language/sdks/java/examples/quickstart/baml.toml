@@ -1,5 +1,6 @@
 [package]
-name = "java-quickstart"
+name = "java_quickstart"
+src = "baml_src"
 
 [generator.java_client]
 output_type = "java"

@@ -1,5 +1,6 @@
 [package]
-name = "csharp-dynamic-values"
+name = "csharp_dynamic_values"
+src = "baml_src"
 
 [generator.csharp]
 output_type = "csharp"

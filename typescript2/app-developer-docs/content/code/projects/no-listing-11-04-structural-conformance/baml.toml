@@ -1,2 +1,3 @@
 [package]
-name = "no-listing-11-04-structural-conformance"
+name = "no_listing_11_04_structural_conformance"
+src = "baml_src"

@@ -1,2 +1,3 @@
 [package]
 name = "docs_cross_file_types"
+src = "baml_src"

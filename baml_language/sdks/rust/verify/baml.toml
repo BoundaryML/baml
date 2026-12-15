@@ -1,5 +1,6 @@
 [package]
-name = "baml-rust-verify"
+name = "baml_rust_verify"
+src = "baml_src"
 
 # Generator config for the consumer-realistic verifier: `baml-cli generate`
 # emits the `baml_sdk` crate that pins `baml_bridge = "=<version>"`, which the

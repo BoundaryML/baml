@@ -1,0 +1,3 @@
+[package]
+name = "function_calls"
+src = "baml_src"

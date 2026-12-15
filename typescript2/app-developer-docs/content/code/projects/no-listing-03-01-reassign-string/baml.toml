@@ -1,2 +1,3 @@
 [package]
-name = "no-listing-03-01-reassign-string"
+name = "no_listing_03_01_reassign_string"
+src = "baml_src"

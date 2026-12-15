@@ -1,0 +1,3 @@
+[package]
+name = "passing"
+src = "baml_src"

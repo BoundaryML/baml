@@ -1,2 +1,3 @@
 [package]
-name = "field-mapping-stage"
+name = "field_mapping_stage"
+src = "baml_src"
