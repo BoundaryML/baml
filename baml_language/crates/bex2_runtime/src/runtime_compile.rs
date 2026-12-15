@@ -88,11 +88,49 @@ pub struct ModulePlacement {
 
 const MODULE_DATA_ALIGN: u32 = 16;
 
-fn release_module_data(placement: ModulePlacement) {
-    if placement.data_size != 0
-        && let Some(host) = module_host()
-    {
-        host.release_data(placement.data_base, placement.data_size, MODULE_DATA_ALIGN);
+/// Owns a host-reserved linear memory block together with the exact
+/// [`ModuleHost`] that reserved it. Dropping releases the block back to that
+/// reserving host.
+struct ReservedModuleData {
+    host: Arc<dyn ModuleHost>,
+    data_base: u32,
+    data_size: u32,
+}
+
+impl ReservedModuleData {
+    fn new(host: Arc<dyn ModuleHost>, data_base: u32, data_size: u32) -> Option<Self> {
+        (data_size != 0).then_some(Self {
+            host,
+            data_base,
+            data_size,
+        })
+    }
+}
+
+impl Drop for ReservedModuleData {
+    fn drop(&mut self) {
+        self.host
+            .release_data(self.data_base, self.data_size, MODULE_DATA_ALIGN);
+    }
+}
+
+/// Owns a registered module's safepoint entries and its reserved linear memory
+/// block. Dropping always retires safepoint entries before freeing the module
+/// data allocation they borrow from.
+struct RetainedModuleResources {
+    sites: Option<(u32, u32)>,
+    _reserved_data: Option<ReservedModuleData>,
+}
+
+impl Drop for RetainedModuleResources {
+    fn drop(&mut self) {
+        if let Some((site_base, site_count)) = self.sites.take()
+            && site_count != 0
+        {
+            bex2_heap::unregister_module_sites(site_base, site_count);
+        }
+        // `_reserved_data` drops after `Drop::drop` finishes, ensuring site
+        // table pointers are never dereferenced after linear memory release.
     }
 }
 
@@ -317,17 +355,63 @@ pub fn set_compiler_hooks(hooks: CompilerHooks) {
 
 /// A module the host has instantiated, as the runtime registers it.
 pub struct InstantiatedModule {
-    pub meta: &'static [u8],
-    pub fn_ptrs: &'static [*const u8],
-    pub tables: *const StaticRuntimeTables,
-    pub keys: StaticLinkKeys,
+    meta: &'static [u8],
+    fn_ptrs: &'static [*const u8],
+    tables: *const StaticRuntimeTables,
+    keys: StaticLinkKeys,
     /// The module's package init function, if it has `$init` code.
-    pub init: Option<ProgramInitFn>,
+    init: Option<ProgramInitFn>,
     /// The module's site table, if any, and its first site id.
-    pub site_table: *const u32,
-    pub site_base: u32,
+    site_table: *const u32,
+    site_base: u32,
     /// One past the last global slot the module uses.
-    pub globals_end: u32,
+    globals_end: u32,
+}
+
+impl InstantiatedModule {
+    /// Constructs an instantiated module descriptor from raw pointers into a
+    /// live instantiated module's static memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `tables` is null.
+    ///
+    /// # Safety
+    ///
+    /// - `meta` and `fn_ptrs` must remain valid and immutable for as long as
+    ///   the module stays registered in the runtime (until runtime teardown).
+    /// - `tables` must be non-null, properly aligned, and point to a valid,
+    ///   immutable [`StaticRuntimeTables`] for the module's registered lifetime.
+    /// - If `site_table` is non-null, it must be 4-byte aligned and point to a
+    ///   valid encoded site table whose declared words remain readable and
+    ///   immutable until the site entries are retired.
+    /// - If `init` is `Some`, it must be a valid entry point matching the
+    ///   target's package-init calling convention.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn new(
+        meta: &'static [u8],
+        fn_ptrs: &'static [*const u8],
+        tables: *const StaticRuntimeTables,
+        keys: StaticLinkKeys,
+        init: Option<ProgramInitFn>,
+        site_table: *const u32,
+        site_base: u32,
+        globals_end: u32,
+    ) -> Result<Self, String> {
+        if tables.is_null() {
+            return Err("instantiated module has no static tables".to_owned());
+        }
+        Ok(Self {
+            meta,
+            fn_ptrs,
+            tables,
+            keys,
+            init,
+            site_table,
+            site_base,
+            globals_end,
+        })
+    }
 }
 
 // SAFETY: the pointers refer to static module memory.
@@ -376,22 +460,14 @@ fn module_host() -> Option<Arc<dyn ModuleHost>> {
 struct RuntimeReserve {
     host: Option<Arc<dyn ModuleHost>>,
     ids: Option<IdPlacement>,
-    /// Reserved host data block `(base, size)` released automatically on Drop
-    /// unless transferred to a `CompiledModule` via `disarm()`.
-    reserved_data: Option<(u32, u32)>,
+    /// Reserved host data block released automatically on Drop unless
+    /// transferred into an [`Artifact`] via [`Self::take_reserved_data`].
+    reserved_data: Option<ReservedModuleData>,
 }
 
 impl RuntimeReserve {
-    fn disarm(&mut self) {
-        self.reserved_data = None;
-    }
-}
-
-impl Drop for RuntimeReserve {
-    fn drop(&mut self) {
-        if let (Some(host), Some((base, size))) = (self.host.as_ref(), self.reserved_data.take()) {
-            host.release_data(base, size, MODULE_DATA_ALIGN);
-        }
+    fn take_reserved_data(&mut self) -> Option<ReservedModuleData> {
+        self.reserved_data.take()
     }
 }
 
@@ -432,40 +508,24 @@ impl Reserve for RuntimeReserve {
         // `module()` reservations can never be overwritten or reused.
         let data_size = data_len.max(1);
         let data_base = host.reserve_data(data_size, MODULE_DATA_ALIGN)?;
+        let reserved = ReservedModuleData::new(Arc::clone(host), data_base, data_size);
         let table_base = if table_len == 0 {
             0
         } else {
-            match host.grow_table(table_len) {
-                Ok(base) => base,
-                Err(err) => {
-                    host.release_data(data_base, data_size, MODULE_DATA_ALIGN);
-                    return Err(err);
-                }
-            }
+            host.grow_table(table_len)?
         };
         let (site_base, type_index_base) = {
             let mut r = lock(&RESERVED);
             let mut next_site = r.site;
             let mut next_ty = r.type_index;
-            let Ok(site_base) = bump(&mut next_site, site_count).ok_or("site ids exhausted") else {
-                drop(r);
-                host.release_data(data_base, data_size, MODULE_DATA_ALIGN);
-                return Err("site ids exhausted".to_owned());
-            };
-            let Ok(type_index_base) =
-                bump(&mut next_ty, type_index_count).ok_or("type indices exhausted")
-            else {
-                drop(r);
-                host.release_data(data_base, data_size, MODULE_DATA_ALIGN);
-                return Err("type indices exhausted".to_owned());
-            };
+            let site_base = bump(&mut next_site, site_count).ok_or("site ids exhausted")?;
+            let type_index_base =
+                bump(&mut next_ty, type_index_count).ok_or("type indices exhausted")?;
             r.site = next_site;
             r.type_index = next_ty;
             (site_base, type_index_base)
         };
-        if let Some((prev_base, prev_size)) = self.reserved_data.replace((data_base, data_size)) {
-            host.release_data(prev_base, prev_size, MODULE_DATA_ALIGN);
-        }
+        self.reserved_data = reserved;
         Ok(ModulePlacement {
             data_base,
             data_size,
@@ -480,22 +540,17 @@ impl Reserve for RuntimeReserve {
 // CompileArtifact payload
 // ============================================================================
 
-/// The payload of a `reflect.CompileArtifact`: the module, and the packages
-/// it was compiled against (pins), consumed by `_finish`.
+/// The payload of a `reflect.CompileArtifact`: the module, the reserving host,
+/// the reserved linear-memory data guard, and the packages it was compiled
+/// against (pins), consumed by `_finish`.
 struct Artifact {
     module: CompiledModule,
+    /// The host that reserved `module.module` during `_compile`, retained so
+    /// `_finish` instantiates against and releases on the same host even if
+    /// `set_module_host` is called in between.
+    host: Option<Arc<dyn ModuleHost>>,
+    reserved_data: Option<ReservedModuleData>,
     pins: Vec<(String, PackageArg)>,
-    /// True once the module has been published into the live runtime so its
-    /// reserved data block must remain allocated.
-    published: bool,
-}
-
-impl Drop for Artifact {
-    fn drop(&mut self) {
-        if !self.published {
-            release_module_data(self.module.module);
-        }
-    }
 }
 
 struct ArtifactVTable;
@@ -697,12 +752,14 @@ fn compile_job(
         dynamic_packages: surfaces,
         reserve: &mut reserve,
     })?;
-    reserve.disarm();
+    let reserved_data = reserve.take_reserved_data();
+    let host = reserve.host.clone();
     lock(&PLACEMENTS).push(module.ids);
     Ok(Artifact {
         module,
+        host,
+        reserved_data,
         pins: packages,
-        published: false,
     })
 }
 
@@ -718,6 +775,7 @@ type InitId = u64;
 enum Phase {
     Start,
     Instantiating,
+    Settled,
     Initializing(InitId),
     Done,
 }
@@ -725,6 +783,9 @@ enum Phase {
 #[derive(Default)]
 struct Shared {
     instantiated: Option<Result<InstantiatedModule, String>>,
+    /// Held while `host.instantiate` is in flight so cancelling `_finish`
+    /// defers releasing linear memory until the async instantiate settles.
+    pending_data: Option<ReservedModuleData>,
     init_done: bool,
     cancelled: bool,
     waker: Option<usize>,
@@ -733,7 +794,6 @@ struct Shared {
     /// outcome once init finishes.
     cleanup_program: Option<usize>,
     cleanup_pkg_id: u32,
-    cleanup_data: Option<ModulePlacement>,
     #[cfg(stackless)]
     cleanup_init_id: Option<InitId>,
     #[cfg(stackless)]
@@ -756,9 +816,6 @@ impl Shared {
             // SAFETY: scheduler lives for the runtime's lifetime.
             let sched = unsafe { &*(sched_addr as *const bex2_scheduler::Scheduler) };
             let _ = sched.take_root_outcome(id);
-        }
-        if let Some(placement) = self.cleanup_data.take() {
-            release_module_data(placement);
         }
     }
 
@@ -840,34 +897,25 @@ pub unsafe extern "C" fn reflect_package_finish(
 
 unsafe extern "C" fn finish_drop(fut: *mut c_void) {
     if !fut.is_null() {
-        let mut op = unsafe { Box::from_raw(fut.cast::<FinishOp>()) };
+        let op = unsafe { Box::from_raw(fut.cast::<FinishOp>()) };
         match op.phase {
             Phase::Instantiating => {
                 let mut s = lock(&op.shared);
                 s.cancelled = true;
-                // Keep reserved module data alive until `host.instantiate`'s
-                // async JS callback settles so `WebAssembly.instantiate` never
-                // writes data segments into freed linear memory.
-                s.cleanup_data = Some(op.artifact.module.module);
-                op.artifact.published = true;
-                if s.instantiated.is_some() {
-                    s.instantiated = None;
-                    s.run_cancel_cleanup();
+                if s.instantiated.take().is_some() {
+                    // Instantiate already settled before cancellation; release
+                    // the deferred reserved data immediately.
+                    s.pending_data = None;
                 }
             }
             Phase::Initializing(_) => {
                 let mut s = lock(&op.shared);
                 s.cancelled = true;
-                // Transfer data-release ownership to `Shared` so the reserved data
-                // stays live while the init root is still executing and is released
-                // as soon as init finishes (or immediately if init already finished).
-                s.cleanup_data = Some(op.artifact.module.module);
-                op.artifact.published = true;
                 if s.init_done {
                     s.run_cancel_cleanup();
                 }
             }
-            Phase::Start | Phase::Done => {}
+            Phase::Start | Phase::Settled | Phase::Done => {}
         }
         drop(op);
     }
@@ -884,11 +932,15 @@ unsafe extern "C" fn finish_poll(
     loop {
         match op.phase {
             Phase::Start => {
-                let Some(host) = module_host() else {
+                let Some(host) = op.artifact.host.clone().or_else(module_host) else {
                     throw_user_panic(w, "reflect.Package._finish: no module host is installed");
                     return NATIVE_ASYNC_THREW;
                 };
-                lock(&op.shared).set_waker(waker);
+                {
+                    let mut s = lock(&op.shared);
+                    s.set_waker(waker);
+                    s.pending_data = op.artifact.reserved_data.take();
+                }
                 op.phase = Phase::Instantiating;
                 let shared = Arc::clone(&op.shared);
                 host.instantiate(
@@ -896,7 +948,9 @@ unsafe extern "C" fn finish_poll(
                     Box::new(move |result| {
                         let mut s = lock(&shared);
                         if s.cancelled {
-                            s.run_cancel_cleanup();
+                            // Instantiate has now settled after cancellation;
+                            // release the reserved data block on the reserving host.
+                            s.pending_data = None;
                         } else {
                             s.instantiated = Some(result);
                             s.wake();
@@ -905,17 +959,19 @@ unsafe extern "C" fn finish_poll(
                 );
             }
             Phase::Instantiating => {
-                let result = {
+                let (result, reserved_data) = {
                     let mut s = lock(&op.shared);
-                    let r = s.instantiated.take();
-                    if r.is_none() {
+                    let Some(r) = s.instantiated.take() else {
                         s.set_waker(waker);
-                    }
-                    r
+                        return NATIVE_ASYNC_WAIT;
+                    };
+                    (r, s.pending_data.take())
                 };
-                let Some(result) = result else {
-                    return NATIVE_ASYNC_WAIT;
-                };
+                // Transition out of `Phase::Instantiating` immediately now that
+                // the instantiate callback has settled so error paths release
+                // `reserved_data` via normal `FinishOp` teardown.
+                op.phase = Phase::Settled;
+                op.artifact.reserved_data = reserved_data;
                 let module = match result {
                     Ok(m) => m,
                     Err(e) => {
@@ -927,8 +983,8 @@ unsafe extern "C" fn finish_poll(
                     }
                 };
                 let init = module.init;
-                match unsafe { register_module(w, &op.artifact.module, &module) } {
-                    Ok(pkg) => op.package = Some(pkg),
+                let registered = match unsafe { register_module(w, &op.artifact.module, &module) } {
+                    Ok(res) => res,
                     Err(e) => {
                         throw_user_panic(
                             w,
@@ -936,22 +992,38 @@ unsafe extern "C" fn finish_poll(
                         );
                         return NATIVE_ASYNC_THREW;
                     }
-                }
+                };
+                let pkg = registered.package;
+                op.package = Some(pkg);
+                let resources = RetainedModuleResources {
+                    sites: registered.sites,
+                    _reserved_data: op.artifact.reserved_data.take(),
+                };
+                let pkg_id = op.artifact.module.ids.package;
                 match init {
                     Some(init) => {
+                        if let Some(program) = program_of(w) {
+                            program
+                                .dynamic_packages()
+                                .attach_package_resources(pkg_id, Box::new(resources));
+                        }
                         {
                             let mut s = lock(&op.shared);
                             s.cleanup_program =
                                 program_of(w).map(|p| std::ptr::from_ref(p) as usize);
-                            s.cleanup_pkg_id = op.artifact.module.ids.package;
+                            s.cleanup_pkg_id = pkg_id;
                         }
                         match unsafe { spawn_init(w, init, &op.shared, waker) } {
                             Some(id) => op.phase = Phase::Initializing(id),
                             None => {
                                 if let Some(program) = program_of(w) {
-                                    program
-                                        .dynamic_packages()
-                                        .rollback_package(op.artifact.module.ids.package);
+                                    // Init never ran so no callable from this package could have
+                                    // escaped; detach resources so sites are retired and module
+                                    // data is freed immediately on rollback.
+                                    let detached =
+                                        program.dynamic_packages().detach_package_resources(pkg_id);
+                                    program.dynamic_packages().rollback_package(pkg_id);
+                                    drop(detached);
                                     w.ext.virtual_cache.clear();
                                 }
                                 throw_user_panic(
@@ -964,15 +1036,22 @@ unsafe extern "C" fn finish_poll(
                         }
                     }
                     None => {
-                        if let (Some(program), Some(pkg)) = (program_of(w), op.package) {
+                        if let Some(program) = program_of(w) {
                             program
                                 .dynamic_packages()
-                                .publish_package(op.artifact.module.ids.package, pkg);
+                                .attach_package_resources(pkg_id, Box::new(resources));
+                            program.dynamic_packages().publish_package(pkg_id, pkg);
                         }
-                        op.artifact.published = true;
                         op.phase = Phase::Done;
                     }
                 }
+            }
+            Phase::Settled => {
+                throw_user_panic(
+                    w,
+                    "reflect.Package._finish: polled after settled instantiation error",
+                );
+                return NATIVE_ASYNC_THREW;
             }
             Phase::Initializing(id) => {
                 {
@@ -986,6 +1065,9 @@ unsafe extern "C" fn finish_poll(
                     InitOutcome::Pending => return NATIVE_ASYNC_WAIT,
                     InitOutcome::Threw(value, context) => {
                         if let Some(program) = program_of(w) {
+                            // `rollback_package` moves the attached `RetainedModuleResources`
+                            // into `rolled_back_programs` so any callable carried by the thrown
+                            // exception keeps static data and safepoints valid until teardown.
                             program
                                 .dynamic_packages()
                                 .rollback_package(op.artifact.module.ids.package);
@@ -1001,7 +1083,6 @@ unsafe extern "C" fn finish_poll(
                                 .dynamic_packages()
                                 .publish_package(op.artifact.module.ids.package, pkg);
                         }
-                        op.artifact.published = true;
                         op.phase = Phase::Done;
                     }
                 }
@@ -1018,19 +1099,32 @@ unsafe extern "C" fn finish_poll(
     }
 }
 
-/// Registers an instantiated module: its sites, then its metadata in merge
-/// mode.
+struct RegisteredModule {
+    package: ThinPtr<PackageObject>,
+    sites: Option<(u32, u32)>,
+}
+
+/// Registers an instantiated module: validates static tables, registers its
+/// safepoint sites, then merges its metadata (retiring sites if merge fails).
 unsafe fn register_module(
     w: &mut OSWorker,
     compiled: &CompiledModule,
     module: &InstantiatedModule,
-) -> Result<ThinPtr<PackageObject>, String> {
-    if !module.site_table.is_null() {
-        unsafe { bex2_heap::register_module_sites_raw(module.site_base, module.site_table) }
-            .map_err(|e| e.to_string())?;
+) -> Result<RegisteredModule, String> {
+    if module.tables.is_null() {
+        return Err("instantiated module has no static tables".to_owned());
     }
+    let registered_sites = if !module.site_table.is_null() {
+        let count = unsafe {
+            bex2_heap::register_module_sites_raw_counted(module.site_base, module.site_table)
+        }
+        .map_err(|e| e.to_string())?;
+        (count != 0).then_some((module.site_base, count))
+    } else {
+        None
+    };
     let tables = unsafe { &*module.tables };
-    let loaded = unsafe {
+    let loaded = match unsafe {
         register_dynamic_program_with_publish(
             w,
             DynamicModule {
@@ -1044,9 +1138,19 @@ unsafe fn register_module(
             },
             false,
         )
-    }
-    .map_err(|e| e.to_string())?;
-    Ok(loaded.package)
+    } {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            if let Some((site_base, site_count)) = registered_sites {
+                bex2_heap::unregister_module_sites(site_base, site_count);
+            }
+            return Err(e.to_string());
+        }
+    };
+    Ok(RegisteredModule {
+        package: loaded.package,
+        sites: registered_sites,
+    })
 }
 
 #[cfg_attr(not(stackless), allow(dead_code))]
@@ -1221,20 +1325,22 @@ pub unsafe fn describe_instantiated(addr: u32) -> Result<InstantiatedModule, Str
     let init = (desc.init_trampoline != 0).then(|| unsafe {
         std::mem::transmute::<usize, ProgramInitFn>(desc.init_trampoline as usize)
     });
-    Ok(InstantiatedModule {
-        meta: slice(desc.static_meta_addr, desc.static_meta_len as usize),
-        fn_ptrs,
-        tables: desc.static_tables_addr as usize as *const StaticRuntimeTables,
-        keys,
-        init,
-        site_table: if desc.site_table_addr == 0 {
-            ptr::null()
-        } else {
-            desc.site_table_addr as usize as *const u32
-        },
-        site_base: desc.site_base,
-        globals_end: desc.global_count,
-    })
+    unsafe {
+        InstantiatedModule::new(
+            slice(desc.static_meta_addr, desc.static_meta_len as usize),
+            fn_ptrs,
+            desc.static_tables_addr as usize as *const StaticRuntimeTables,
+            keys,
+            init,
+            if desc.site_table_addr == 0 {
+                ptr::null()
+            } else {
+                desc.site_table_addr as usize as *const u32
+            },
+            desc.site_base,
+            desc.global_count,
+        )
+    }
 }
 
 #[cfg(target_family = "wasm")]

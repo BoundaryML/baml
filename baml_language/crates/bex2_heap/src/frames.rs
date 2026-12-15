@@ -49,21 +49,26 @@ impl SiteRegistry {
     }
 
     /// Validates `words` and registers its sites as global ids
-    /// `site_base .. site_base + N`. Fails without registering anything if the
-    /// table is invalid, `site_base` is 0, or the range overlaps one already
-    /// registered.
-    pub fn register(&self, site_base: u32, words: &'static [u32]) -> Result<(), SiteTableError> {
+    /// `site_base .. site_base + N`, returning `N`. Fails without registering
+    /// anything if the table is invalid, `site_base` is 0, or the range
+    /// overlaps one already registered.
+    pub fn register_counted(
+        &self,
+        site_base: u32,
+        words: &'static [u32],
+    ) -> Result<u32, SiteTableError> {
         let table = SiteTable::parse(words)?;
         if site_base == INVALID_SITE_ID {
             return Err(SiteTableError::ZeroSiteBase);
         }
+        let count = table.site_count();
         let end = site_base
-            .checked_add(table.site_count())
+            .checked_add(count)
             .ok_or(SiteTableError::SiteIdOverflow)?;
         // A table without sites claims no ids; growing the flat table up to
         // its base would only waste memory.
-        if table.site_count() == 0 {
-            return Ok(());
+        if count == 0 {
+            return Ok(0);
         }
         let mut sites = self
             .sites
@@ -76,16 +81,44 @@ impl SiteRegistry {
         {
             return Err(SiteTableError::Overlap {
                 site_base,
-                sites: table.site_count(),
+                sites: count,
             });
         }
         if sites.len() < end {
             sites.resize(end, None);
         }
-        for index in 0..table.site_count() {
+        for index in 0..count {
             sites[start + index as usize] = Some(SiteRef { table, index });
         }
-        Ok(())
+        Ok(count)
+    }
+
+    /// Validates `words` and registers its sites as global ids
+    /// `site_base .. site_base + N`. Fails without registering anything if the
+    /// table is invalid, `site_base` is 0, or the range overlaps one already
+    /// registered.
+    pub fn register(&self, site_base: u32, words: &'static [u32]) -> Result<(), SiteTableError> {
+        self.register_counted(site_base, words).map(|_| ())
+    }
+
+    /// Registers a table given only its address, reading its length from word 1,
+    /// and returns the number of registered sites.
+    ///
+    /// # Safety
+    /// `table` must be 4-byte aligned and point to at least 3 readable words,
+    /// and to as many words as word 1 declares, which stay valid and unchanged
+    /// until retired with [`Self::unregister`] (or for the rest of the program).
+    pub unsafe fn register_raw_counted(
+        &self,
+        site_base: u32,
+        table: *const u32,
+    ) -> Result<u32, SiteTableError> {
+        // SAFETY: the caller guarantees the header is readable.
+        let declared = unsafe { u32::from_le(table.add(1).read()) } as usize;
+        let len = declared.max(SITE_TABLE_HEADER_WORDS);
+        // SAFETY: the caller guarantees `declared` words are readable while registered.
+        let words = unsafe { std::slice::from_raw_parts(table, len) };
+        self.register_counted(site_base, words)
     }
 
     /// Registers a table given only its address, reading its length from word 1.
@@ -99,12 +132,24 @@ impl SiteRegistry {
         site_base: u32,
         table: *const u32,
     ) -> Result<(), SiteTableError> {
-        // SAFETY: the caller guarantees the header is readable.
-        let declared = unsafe { u32::from_le(table.add(1).read()) } as usize;
-        let len = declared.max(SITE_TABLE_HEADER_WORDS);
-        // SAFETY: the caller guarantees `declared` words are readable and 'static.
-        let words = unsafe { std::slice::from_raw_parts(table, len) };
-        self.register(site_base, words)
+        unsafe { self.register_raw_counted(site_base, table) }.map(|_| ())
+    }
+
+    /// Retires the global site ids `site_base .. site_base + site_count` so
+    /// subsequent lookups no longer borrow the module's site table memory.
+    pub fn unregister(&self, site_base: u32, site_count: u32) {
+        if site_base == INVALID_SITE_ID || site_count == 0 {
+            return;
+        }
+        let mut sites = self
+            .sites
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let start = site_base as usize;
+        let end = start.saturating_add(site_count as usize).min(sites.len());
+        if start < end {
+            sites[start..end].fill(None);
+        }
     }
 
     /// The entry for global site id `site`, or `None` for id 0 or an unregistered id.
@@ -201,6 +246,19 @@ pub fn register_module_sites(site_base: u32, words: &'static [u32]) -> Result<()
 }
 
 /// Registers a module's site table, given its address, in the process-wide
+/// registry and returns the number of registered sites
+/// (see [`SiteRegistry::register_raw_counted`]).
+///
+/// # Safety
+/// As for [`SiteRegistry::register_raw_counted`].
+pub unsafe fn register_module_sites_raw_counted(
+    site_base: u32,
+    table: *const u32,
+) -> Result<u32, SiteTableError> {
+    unsafe { SITES.register_raw_counted(site_base, table) }
+}
+
+/// Registers a module's site table, given its address, in the process-wide
 /// registry (see [`SiteRegistry::register_raw`]).
 ///
 /// # Safety
@@ -210,6 +268,12 @@ pub unsafe fn register_module_sites_raw(
     table: *const u32,
 ) -> Result<(), SiteTableError> {
     unsafe { SITES.register_raw(site_base, table) }
+}
+
+/// Retires a module's registered global site ids from the process-wide registry
+/// (see [`SiteRegistry::unregister`]).
+pub fn unregister_module_sites(site_base: u32, site_count: u32) {
+    SITES.unregister(site_base, site_count);
 }
 
 /// Looks up a global site id in the process-wide registry.

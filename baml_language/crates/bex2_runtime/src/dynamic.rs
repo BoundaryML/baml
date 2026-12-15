@@ -24,6 +24,7 @@
 //! to it.
 
 use std::{
+    any::Any,
     collections::{HashMap, HashSet},
     ptr::NonNull,
     sync::{
@@ -89,6 +90,17 @@ struct ProgramEntry {
     program: Box<MaterializedProgram>,
     type_base: u32,
     type_end: u32,
+    /// Opaque module resources (safepoint site registration + reserved linear
+    /// memory block) kept alive until [`Registry::release`].
+    resources: Option<Box<dyn Any + Send + Sync>>,
+}
+
+struct RolledBackProgram {
+    program: Box<MaterializedProgram>,
+    /// Retained alongside the rolled-back program so any callable carried by a
+    /// thrown initializer exception (or escaped before cancellation) can still
+    /// read static module data and hit safepoints until [`Registry::release`].
+    resources: Option<Box<dyn Any + Send + Sync>>,
 }
 
 #[derive(Default)]
@@ -118,12 +130,9 @@ struct Inner {
     class_hooks: HashMap<u64, ClassHooks>,
     programs: Vec<ProgramEntry>,
     /// Rolled-back programs kept alive until [`Registry::release`] so borrowed
-    /// `&TyTemplate` / `&[Name]` slices cannot dangle.
-    #[expect(
-        clippy::vec_box,
-        reason = "each rolled-back MaterializedProgram must stay at a stable heap address when Vec reallocates"
-    )]
-    rolled_back_programs: Vec<Box<MaterializedProgram>>,
+    /// `&TyTemplate` / `&[Name]` slices and static data used by any escaped
+    /// callable cannot dangle.
+    rolled_back_programs: Vec<RolledBackProgram>,
     /// Per-package undo records for packages staged before `$init` completes.
     pending_rollbacks: HashMap<u32, PackageRollback>,
     /// Rule tables installed as `dynamic_rules`, keyed by allocation pointer -> byte size.
@@ -337,7 +346,10 @@ impl Registry {
         while i < inner.programs.len() {
             if inner.programs[i].package_id == package_id {
                 let entry = inner.programs.swap_remove(i);
-                inner.rolled_back_programs.push(entry.program);
+                inner.rolled_back_programs.push(RolledBackProgram {
+                    program: entry.program,
+                    resources: entry.resources,
+                });
             } else {
                 i += 1;
             }
@@ -407,13 +419,48 @@ impl Registry {
         }
     }
 
+    /// Attaches opaque module resources (such as safepoint registrations and
+    /// host-reserved linear memory) to a registered dynamic package so they
+    /// remain alive across both publication and rollback until
+    /// [`Registry::release`].
+    pub(crate) fn attach_package_resources(
+        &self,
+        package_id: u32,
+        resources: Box<dyn Any + Send + Sync>,
+    ) {
+        let mut inner = self.write();
+        if let Some(entry) = inner
+            .programs
+            .iter_mut()
+            .find(|entry| entry.package_id == package_id)
+        {
+            entry.resources = Some(resources);
+        }
+    }
+
+    /// Detaches opaque module resources from a staged package that never ran
+    /// initialization so the caller can retire them immediately on rollback.
+    pub(crate) fn detach_package_resources(
+        &self,
+        package_id: u32,
+    ) -> Option<Box<dyn Any + Send + Sync>> {
+        let mut inner = self.write();
+        inner
+            .programs
+            .iter_mut()
+            .find(|entry| entry.package_id == package_id)
+            .and_then(|entry| entry.resources.take())
+    }
+
     pub(crate) unsafe fn release(&self) {
         let mut inner = self.write();
         for entry in inner.programs.drain(..) {
             unsafe { entry.program.release_boxed() };
+            drop(entry.resources);
         }
-        for program in inner.rolled_back_programs.drain(..) {
-            unsafe { program.release_boxed() };
+        for entry in inner.rolled_back_programs.drain(..) {
+            unsafe { entry.program.release_boxed() };
+            drop(entry.resources);
         }
         inner.pending_rollbacks.clear();
         inner.surfaces.clear();
@@ -725,6 +772,7 @@ pub unsafe fn register_dynamic_program_with_publish(
         program: Box::new(program),
         type_base,
         type_end,
+        resources: None,
     });
     drop(inner);
     if has_hooks {

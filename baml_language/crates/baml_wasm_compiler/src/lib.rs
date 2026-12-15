@@ -167,9 +167,70 @@ fn err_response(code: &str, message: impl Into<String>, title: &str) -> SidecarC
     }
 }
 
+/// Normalizes a package-relative source path to forward slashes and verifies
+/// that it cannot escape its package root.
+///
+/// Rejects empty paths, NUL bytes, leading `/` (absolute paths), Windows drive
+/// prefixes (e.g. `C:foo` or `C:/foo`), and any `..` traversal component.
+/// Equivalent nested paths such as `ns_util/helper.baml` and
+/// `ns_util\helper.baml` normalize identically to `ns_util/helper.baml`.
+fn normalize_package_relative_path(raw: &str) -> Result<String, String> {
+    if raw.is_empty() {
+        return Err("source file path must not be empty".to_owned());
+    }
+    if raw.contains('\0') {
+        return Err(format!("source file path {raw:?} contains NUL byte"));
+    }
+    let norm = raw.replace('\\', "/");
+    if norm.starts_with('/') {
+        return Err(format!(
+            "source file path {raw:?} must be relative to the package root"
+        ));
+    }
+    let bytes = norm.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!(
+            "source file path {raw:?} must not contain a drive prefix"
+        ));
+    }
+    let mut parts = Vec::new();
+    for seg in norm.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                return Err(format!("source file path {raw:?} escapes its package root"));
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!(
+            "source file path {raw:?} does not name a file inside the package root"
+        ));
+    }
+    Ok(parts.join("/"))
+}
+
+/// Validates that a package root name is a single safe path segment.
+fn validate_package_root_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        return Err(format!("invalid package root name {name:?}"));
+    }
+    Ok(())
+}
+
 /// Compiles a standalone dynamic BAML package in memory and emits a single-pass
 /// dynamic `.wasm` module for the host's reserved bases.
 pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
+    if let Err(msg) = validate_package_root_name(&req.package_name) {
+        return err_response("E_INVALID_PACKAGE_NAME", msg, "invalid package name");
+    }
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
 
@@ -235,7 +296,16 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             }
         };
         for (rel, content) in &surf.files {
-            let norm = rel.replace('\\', "/");
+            let norm = match normalize_package_relative_path(rel) {
+                Ok(p) => p,
+                Err(msg) => {
+                    return err_response(
+                        "E_INVALID_PATH",
+                        msg,
+                        "invalid mounted package file path",
+                    );
+                }
+            };
             let p = PathBuf::from(format!("/__mount_{pid}/{norm}"));
             db.add_or_update_file_in(dep_root, &p, content);
         }
@@ -300,11 +370,16 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             return err_response("E_ROOT", e.to_string(), "failed to register source root");
         }
     };
-    let normalized_files: Vec<(String, String)> = req
-        .files
-        .iter()
-        .map(|(rel, content)| (rel.replace('\\', "/"), content.clone()))
-        .collect();
+    let mut normalized_files = Vec::with_capacity(req.files.len());
+    for (rel, content) in &req.files {
+        let norm = match normalize_package_relative_path(rel) {
+            Ok(p) => p,
+            Err(msg) => {
+                return err_response("E_INVALID_PATH", msg, "invalid source file path");
+            }
+        };
+        normalized_files.push((norm, content.clone()));
+    }
     for (rel, content) in &normalized_files {
         let p = PathBuf::from(format!("/{}/{rel}", req.package_name));
         db.add_or_update_file_in(root, &p, content);
@@ -756,6 +831,50 @@ function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e;
             }
             SidecarCompileResponse::Err { diagnostics } => {
                 panic!("consumer compile failed: {diagnostics:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sidecar_rejects_escaping_paths_and_normalizes_separators() {
+        assert_eq!(
+            normalize_package_relative_path(r"ns_util\helper.baml").unwrap(),
+            "ns_util/helper.baml"
+        );
+        assert_eq!(
+            normalize_package_relative_path("ns_util/helper.baml").unwrap(),
+            "ns_util/helper.baml"
+        );
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../__mount_5/dep.baml",
+            r"a\..\..\__mount_5\dep.baml",
+            "/abs.baml",
+            r"\abs.baml",
+            r"C:\abs.baml",
+            "C:rel.baml",
+        ] {
+            assert!(
+                normalize_package_relative_path(bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+
+        let escaping_req = base_req(
+            "escape_pkg",
+            vec![(
+                "../__mount_5/dep.baml".to_string(),
+                "function hijack() -> int { return 1; }".to_string(),
+            )],
+        );
+        match compile_package(&escaping_req) {
+            SidecarCompileResponse::Err { diagnostics } => {
+                assert_eq!(diagnostics[0].code, "E_INVALID_PATH");
+            }
+            SidecarCompileResponse::Ok { .. } => {
+                panic!("expected escaping package path to fail compilation");
             }
         }
     }
