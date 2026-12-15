@@ -1,0 +1,36 @@
+//! WebAssembly backend: typed CFG IR, GC-root verifier, liveness-based local
+//! allocator, optimized spill planner, Beyond Relooper structurer, dual
+//! relocatable `.o` / dynamic `.wasm` encoder, and MIR lowering.
+
+pub mod alloc;
+pub mod config;
+pub mod error;
+pub mod gc_verify;
+pub mod ir;
+pub mod lower;
+pub mod module;
+pub mod obj;
+pub mod plan;
+pub mod site_table;
+pub mod structure;
+mod util;
+
+pub use baml_native_plan::reach::format_func_display_name;
+pub use config::{ImportName, ModuleBases, RuntimeConfig, WorkerAddr, WorkerLayout};
+pub use error::EmitError;
+pub use ir::{
+    BlockId, Callee, DataSegId, Effects, FuncId, Function, FunctionAbi, Inst, LocalClass, LocalId,
+    Operand, OverflowAction, ParamKind, ResultBox, ResumeDelivery, SafepointCall, Terminator,
+    TypeId, ValueLocal,
+};
+pub use lower::{
+    CompileError, CompileOptions, ImportedFunction, PackMode, PackTargetSpec, RuntimeProfile,
+    UnsupportedMir, WasmObject, compile, compile_object, runtime_import_signature, worker_layout,
+};
+pub use module::{
+    DataReloc, DynamicModuleOutput, ExportedDataSym, ModuleBuilder, ObjectOutput, validate_module,
+};
+pub use site_table::{
+    RefKind, RefSlot, SITE_TABLE_VERSION, SiteEntry, SiteTableError, decode_site_table,
+    encode_site_table, encode_site_table_words,
+};
