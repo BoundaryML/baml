@@ -49,10 +49,11 @@ public abstract class GenerateBamlTask extends DefaultTask {
     public abstract RegularFileProperty getBamlToml();
 
     /**
-     * Every {@code .baml} file and BAML manifest in the package's folder, or in
-     * the whole workspace when the package is in one, so a change in a package
-     * it depends on counts too. The CLI alone decides which of them belong to
-     * the package; a change in any other only costs an extra run.
+     * Every file under {@code baml_src/}, the BAML manifests and the ignore
+     * files. When the package is in a workspace, those of the whole workspace,
+     * so a change in a package it depends on counts too. The CLI alone
+     * decides which of them belong to the package; a change in any other only
+     * costs an extra run.
      */
     @InputFiles
     @PathSensitive(PathSensitivity.RELATIVE)

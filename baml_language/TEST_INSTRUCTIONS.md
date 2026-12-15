@@ -263,13 +263,12 @@ you can't see, `describe` it; do not guess stdlib names or signatures.
 ## Setting up a project
 
 ```bash
-$BAML init <dir> --name <name>      # scaffolds <dir>/baml.toml + <dir>/main.baml
+$BAML init <dir> --name <name>      # scaffolds <dir>/baml.toml + <dir>/baml_src/main.baml
                                     # (refuses to clobber an existing baml.toml)
 $BAML new <dir>                     # like init but creates a fresh dir (errors if it exists)
 ```
 
-`baml.toml` minimum is just `[package]\nname = "..."`. Source lives next to it, or in the folder that
-`src` names (`src = "baml_src"`).
+`baml.toml` minimum is just `[package]\nname = "..."`. Source lives under `baml_src/**.baml`.
 An optional `[scripts]` table aliases `baml run` invocations (e.g. `dev = "-f main"`).
 
 ## Running code
@@ -359,7 +358,7 @@ bite first — everything else, `baml describe` it:
 
 `baml describe baml` (full picture) → sketch the program → `baml run -e` / `baml check`
 constantly for fast feedback → `baml describe <name>` whenever you need a signature →
-`baml test` → `baml fmt baml_src/*.baml` before finishing.
+`baml test` → `baml fmt` before finishing.
 
 ## Finding & reporting language bugs end-to-end
 

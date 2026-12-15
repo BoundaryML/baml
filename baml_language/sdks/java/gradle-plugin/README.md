@@ -1,11 +1,11 @@
 # BAML Gradle plugin (`com.boundaryml.baml`)
 
-Generate the typed BAML Java SDK from your `.baml` files **at build time** — the
+Generate the typed BAML Java SDK from your `baml_src/` **at build time** — the
 protobuf-gradle-plugin model (pattern C in the Java packaging plan). A cacheable
 `generateBaml` task runs the installed `baml` CLI, writes the SDK into
 `build/generated/sources/baml/java/main`, and wires that tree into your main
 source set. Generation is incremental: Gradle skips it as `UP-TO-DATE` when
-no `.baml` file (or `baml.toml`, or the CLI version) changed, and the
+nothing under `baml_src/` (or `baml.toml`, or the CLI version) changed, and the
 generated code is never checked into your repo.
 
 ## Apply
@@ -24,8 +24,8 @@ repositories {
 
 That's it. Applying the plugin:
 
-- applies the `java` plugin for you (so a project with a `baml.toml` and
-  `.baml` files needs nothing more);
+- applies the `java` plugin for you (so a project with a `baml.toml` and a
+  `baml_src/` directory needs nothing more);
 - injects `implementation("com.boundaryml:baml-bridge:<pluginVersion>")` — the
   BAML runtime the generated SDK compiles against, **at the plugin's own
   version** (the plugin and `baml-bridge` publish from one pipeline at one
@@ -58,7 +58,7 @@ The optional `baml { … }` block:
 
 | Option               | Type                 | Default                | Meaning                                                                                                              |
 | -------------------- | -------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `srcDir`             | `DirectoryProperty`  | the project directory  | The BAML package: the directory containing `baml.toml`; passed to the CLI as `--project-dir`.                                      |
+| `srcDir`             | `DirectoryProperty`  | the project directory  | Directory containing `baml.toml` and `baml_src/`; passed to the CLI as `--project-dir`.                                      |
 | `bamlExecutable`     | `Property<String>`   | `"baml"`               | The CLI to run — a bare name resolved on `PATH`, or an absolute path to a specific binary.                            |
 | `outputType`         | `Property<String>`   | `"java"`               | Informational only. The real generator config lives in `baml.toml` `[generator.<name>]`.                             |
 | `nativePlatforms`    | `ListProperty<String>` | *(empty → detect host)* | Which native-jar classifiers to depend on. Empty auto-detects the build machine; an explicit list **replaces** detection; `["all"]` adds every known platform. |
@@ -103,10 +103,14 @@ dependencies {
 
 `generateBaml` (group `baml`, `@CacheableTask`):
 
-- **Inputs** — `baml.toml`, every `.baml` file and BAML manifest under `srcDir`
-  (path-sensitive, so renames/deletes are tracked), and the resolved CLI version
-  (`baml --version`). For a package in a BAML workspace, the files of the whole
-  workspace count, because the package may use any of them.
+- **Inputs** — `baml.toml`, every file under `srcDir/baml_src/` (path-sensitive,
+  so renames/deletes are tracked), the ignore files (`.ignore`, `.gitignore`)
+  that can leave files out, and the resolved CLI version (`baml --version`). For
+  a package in a BAML workspace, the manifests and `baml_src/` folders of the
+  whole workspace count, because the package may use any of them. Not tracked:
+  dependencies outside the workspace or the package's folder, and a `.gitignore`
+  that is neither in the package's folder nor above it. Run `gradle generateBaml --rerun` after
+  changing one of those.
 - **Output** — `build/generated/sources/baml/java/main`. The generated files
   declare `package baml_sdk.*`, so the emitter writes them under a `baml_sdk/`
   subdirectory (`baml generate --project-dir <srcDir> -o <outputDir>/baml_sdk`) and that

@@ -6,8 +6,7 @@ import {
   type ValueBodyCache,
   WorkerRuntimePort,
 } from '@b/pkg-playground';
-import { MAIN_FILE, projectFiles } from '@/playground/project-files';
-import { createRawBamlWorker } from '@/playground/spawn-baml-worker';
+import { createRawBamlWorker } from '@/playground/spawnBamlWorker';
 
 // The runtime behind a live BAML editor (./baml-editor.tsx): a worker holding the compiler and the
 // VM as WebAssembly, with the editor's code as its one project. A worker holds one project, so each
@@ -76,7 +75,8 @@ type TestNode =
 type DiagnosticsHandler = (diagnostics: LspDiagnostic[]) => void;
 
 const ROOT = '/workspace';
-const URI = `file://${ROOT}/${MAIN_FILE}`;
+const FILE = 'baml_src/main.baml';
+const URI = `file://${ROOT}/${FILE}`;
 const DOCUMENT = { textDocument: { uri: URI } };
 
 /** The runtime names a test by its path, `root::<testset>::<test>`. A code lens and a reader
@@ -223,7 +223,7 @@ export function createCell(initial: string): CellHandle {
       }
     });
     w.postMessage({
-      initialFiles: projectFiles(code),
+      initialFiles: { [FILE]: code },
       rootPath: ROOT,
       type: 'init',
     });
@@ -413,7 +413,7 @@ export function createCell(initial: string): CellHandle {
       checked = false;
       void worker.then((w) => {
         if (!disposed) {
-          w.postMessage({ files: projectFiles(next), type: 'filesChanged' });
+          w.postMessage({ files: { [FILE]: next }, type: 'filesChanged' });
         }
       });
     },

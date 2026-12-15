@@ -82,7 +82,6 @@ class BamlPluginFunctionalTest {
         writeFile("baml.toml", """
             [package]
             name = "consumer"
-            src = "baml_src"
 
             [generator.java_client]
             output_type = "java"
@@ -143,23 +142,29 @@ class BamlPluginFunctionalTest {
             () -> "generateBaml should be UP-TO-DATE on rerun; output:\n" + second.getOutput());
     }
 
-    /** The sources are wherever the CLI reads them, not in a fixed folder. */
+    /** What the CLI reads counts, and nothing else does. */
     @Test
-    void aChangedBamlFileRegeneratesWhereverItIs() throws IOException {
+    void onlyWhatTheCliReadsRegenerates() throws IOException {
         writeConsumer("build.gradle.kts", "baml.toml", "");
-        writeFile("main.baml", "function one() -> int { 1 }\n");
+        writeFile("baml_src/main.baml", "function one() -> int { 1 }\n");
         Map<String, String> env = envWithFakeBamlOnPath();
 
         assertGenerate(TaskOutcome.SUCCESS, env);
         assertGenerate(TaskOutcome.UP_TO_DATE, env);
 
-        writeFile("billing/fees.baml", "function two() -> int { 2 }\n");
+        writeFile("baml_src/billing/fees.baml", "function two() -> int { 2 }\n");
         assertGenerate(TaskOutcome.SUCCESS, env);
 
         // Other files, and BAML files the build copied, change nothing.
         writeFile("notes.txt", "hello\n");
-        writeFile("build/resources/main/copy.baml", "function three() -> int { 3 }\n");
+        writeFile("build/resources/main/baml_src/copy.baml", "function three() -> int { 3 }\n");
         assertGenerate(TaskOutcome.UP_TO_DATE, env);
+
+        // An ignore file decides which files the CLI reads.
+        writeFile(".gitignore", "fees.baml\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+        writeFile(".ignore", "fees.baml\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
     }
 
     /** In a workspace, a change in another package regenerates this one too. */
@@ -170,15 +175,15 @@ class BamlPluginFunctionalTest {
             "desk/apps/bot/baml.toml",
             "srcDir.set(layout.projectDirectory.dir(\"desk/apps/bot\"))");
         writeFile("desk/baml.workspace.toml", "");
-        writeFile("desk/apps/bot/main.baml", "function one() -> int { 1 }\n");
+        writeFile("desk/apps/bot/baml_src/main.baml", "function one() -> int { 1 }\n");
         writeFile("desk/packages/auth/baml.toml", "[package]\nname = \"auth\"\n");
-        writeFile("desk/packages/auth/user.baml", "class User { id string }\n");
+        writeFile("desk/packages/auth/baml_src/user.baml", "class User { id string }\n");
         Map<String, String> env = envWithFakeBamlOnPath();
 
         assertGenerate(TaskOutcome.SUCCESS, env);
         assertGenerate(TaskOutcome.UP_TO_DATE, env);
 
-        writeFile("desk/packages/auth/user.baml", "class User { id int }\n");
+        writeFile("desk/packages/auth/baml_src/user.baml", "class User { id int }\n");
         assertGenerate(TaskOutcome.SUCCESS, env);
 
         writeFile("desk/baml.workspace.toml", "[dependencies]\n");
@@ -225,7 +230,6 @@ class BamlPluginFunctionalTest {
         writeFile("baml.toml", """
             [package]
             name = "consumer"
-            src = "baml_src"
 
             [generator.java_client]
             output_type = "java"
@@ -262,7 +266,7 @@ class BamlPluginFunctionalTest {
      * Java source set carries {@code generateBaml} as a build dependency — the
      * edge that a bare-directory {@code srcDir} would NOT create.
      *
-     * <p>No {@code baml} CLI and no {@code .baml} files are needed: the wiring
+     * <p>No {@code baml} CLI and no {@code baml_src} are needed: the wiring
      * exists at configuration time regardless of whether the CLI is present
      * (the task is never executed here).
      */

@@ -10,7 +10,7 @@ import org.gradle.api.provider.Property;
  *
  * <pre>
  * baml {
- *     srcDir.set(layout.projectDirectory)      // the package: where baml.toml is
+ *     srcDir.set(layout.projectDirectory)      // where baml.toml + baml_src/ live
  *     bamlExecutable.set("baml")               // the CLI to run (PATH or abs path)
  *     outputType.set("java")                   // informational only
  *     nativePlatforms.set(listOf("all"))       // which native jars to depend on
@@ -27,7 +27,7 @@ import org.gradle.api.provider.Property;
 public abstract class BamlExtension {
 
     /**
-     * The BAML package: the directory containing {@code baml.toml}.
+     * Project directory containing {@code baml.toml} and {@code baml_src/}.
      * Passed to the CLI as {@code --project-dir}. Default: the project directory.
      */
     public abstract DirectoryProperty getSrcDir();

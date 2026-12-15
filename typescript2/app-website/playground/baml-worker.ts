@@ -502,7 +502,6 @@ self.onmessage = async (event: MessageEvent) => {
     runtime.handleLspNotification({ method: 'initialized', params: {} });
 
     for (const [rel, content] of Object.entries(init.initialFiles || {})) {
-      if (!rel.endsWith('.baml')) continue;
       runtime.handleLspNotification({
         method: 'textDocument/didOpen',
         params: {
@@ -818,7 +817,6 @@ self.onmessage = async (event: MessageEvent) => {
       vfs.setFiles(msg.files);
       const version = nextDocVersion++;
       for (const [rel, content] of Object.entries(msg.files)) {
-        if (!rel.endsWith('.baml')) continue;
         runtime?.handleLspNotification({
           method: 'textDocument/didChange',
           params: {

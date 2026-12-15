@@ -49,9 +49,13 @@ import org.gradle.language.jvm.tasks.ProcessResources;
  *
  * <p>The generated tree lands under
  * {@code build/generated/sources/baml/java/main} and is (re)generated only when
- * {@code baml.toml}, a {@code .baml} file, or the resolved CLI version changes.
+ * {@code baml.toml}, a {@code baml_src/} folder, or the resolved CLI version
+ * changes.
  */
 public class BamlPlugin implements Plugin<Project> {
+
+    /** The folder in a package that holds its BAML files. */
+    private static final String BAML_SRC_DIR = "baml_src";
 
     private static final String EXTENSION_NAME = "baml";
     private static final String TASK_NAME = "generateBaml";
@@ -109,7 +113,7 @@ public class BamlPlugin implements Plugin<Project> {
             TASK_NAME, GenerateBamlTask.class, task -> {
                 task.setGroup("baml");
                 task.setDescription(
-                    "Generates the typed BAML Java SDK from the BAML package into "
+                    "Generates the typed BAML Java SDK from baml_src/ into "
                         + "build/" + OUTPUT_DIR + ".");
                 task.getBamlExecutable().set(executable);
                 // Version resolved lazily at input-snapshot time (execution
@@ -119,7 +123,11 @@ public class BamlPlugin implements Plugin<Project> {
                 task.getSrcDir().set(extension.getSrcDir());
                 task.getBamlToml().set(extension.getSrcDir().file("baml.toml"));
                 task.getBamlSources().from(
-                    extension.getSrcDir().map(dir -> bamlFiles(project, dir.getAsFile())));
+                    extension.getSrcDir().map(dir -> {
+                        File packageDir = dir.getAsFile();
+                        return project.files(
+                            bamlFiles(project, packageDir), ignoreFiles(packageDir));
+                    }));
                 task.getOutputDir().set(
                     project.getLayout().getBuildDirectory().dir(OUTPUT_DIR));
             });
@@ -173,8 +181,9 @@ public class BamlPlugin implements Plugin<Project> {
     private static FileTree bamlFiles(Project project, File packageDir) {
         File top = workspaceOf(packageDir);
         return project.fileTree(top == null ? packageDir : top, tree -> {
-            tree.include("**/*.baml", "**/baml.toml", "**/baml.workspace.toml");
-            tree.exclude("**/.*/**");
+            tree.include(
+                "**/" + BAML_SRC_DIR + "/**", "**/baml.toml", "**/baml.workspace.toml", "**/.ignore");
+            tree.exclude("**/.*/**/*");
             // Resources copied into this build are outputs, not sources.
             Path root = tree.getDir().toPath().toAbsolutePath().normalize();
             Path build = project.getLayout().getBuildDirectory().get().getAsFile()
@@ -184,6 +193,19 @@ public class BamlPlugin implements Plugin<Project> {
                     root.relativize(build).toString().replace(File.separatorChar, '/') + "/**");
             }
         });
+    }
+
+    /**
+     * The ignore files at and above {@code packageDir}, whether they exist or
+     * not. A file tree leaves every {@code .gitignore} out, so they are named.
+     */
+    private static List<File> ignoreFiles(File packageDir) {
+        List<File> files = new ArrayList<>();
+        for (File at = packageDir.getAbsoluteFile(); at != null; at = at.getParentFile()) {
+            files.add(new File(at, ".ignore"));
+            files.add(new File(at, ".gitignore"));
+        }
+        return files;
     }
 
     /** The closest folder at or above {@code dir} with a {@code baml.workspace.toml}. */

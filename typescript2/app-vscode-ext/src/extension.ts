@@ -54,6 +54,9 @@ let playgroundDir: string | undefined;
 // `[toolchain]` pin in a `baml.toml` or the `baml.workspace.toml` at or above
 // its working directory, else the machine default) and execs it.
 
+/** The folder in a package that holds its BAML files. */
+const BAML_SRC_DIR = 'baml_src';
+
 type WrapperSource = 'BAML_CLI_PATH' | 'baml.cliPath' | 'PATH';
 
 interface Wrapper {
@@ -305,10 +308,10 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
     synchronize: {
       fileEvents: [
         vscode.workspace.createFileSystemWatcher('**/*.baml'),
-        // Manifests decide what the packages are and where their files are.
-        // Changes reach the server as didChangeWatchedFiles; it rediscovers.
+        // Manifests and source folders decide what the packages are. Their
+        // changes reach the server as didChangeWatchedFiles; it rediscovers.
         vscode.workspace.createFileSystemWatcher(
-          '**/{baml.toml,baml.workspace.toml}',
+          `**/{baml.toml,baml.workspace.toml,${BAML_SRC_DIR}}`,
         ),
       ],
     },

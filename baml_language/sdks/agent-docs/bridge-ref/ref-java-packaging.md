@@ -84,7 +84,7 @@ Three placement patterns, in order of adoption:
   gets its own compilation unit.
 - **C (SHIPPED 2026-07-16): a Gradle plugin** (`com.boundaryml.baml`, at `sdks/java/gradle-plugin/`), the
   protobuf-gradle-plugin model: a `generateBaml` task with declared
-  inputs (the workspace's `.baml` files, `baml.toml`, toolchain version) and outputs
+  inputs (`baml_src/**`, `baml.toml`, toolchain version) and outputs
   (`build/generated/sources/baml/java/main`), wired into
   `compileJava` and the source sets. Generation happens at **build
   time, incrementally** — Gradle skips the task as `UP-TO-DATE` when

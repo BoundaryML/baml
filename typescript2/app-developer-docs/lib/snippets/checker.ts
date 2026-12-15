@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
 import {
   copyFile,
+  mkdir,
   mkdtemp,
   readdir,
   readFile,
   rm,
-  writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, relative, resolve, sep } from 'node:path';
@@ -216,13 +216,11 @@ async function validateStandalone(
     throw new Error(`Unexpected temporary path: ${temporaryRoot}`);
   }
   try {
-    await writeFile(
-      join(temporaryRoot, 'baml.toml'),
-      '[package]\nname = "snippet"\n',
-    );
+    const sourceRoot = join(temporaryRoot, 'baml_src');
+    await mkdir(sourceRoot);
     await copyFile(
       snippet.absolutePath,
-      join(temporaryRoot, basename(snippet.absolutePath)),
+      join(sourceRoot, basename(snippet.absolutePath)),
     );
     const result = await checkProject(binary, temporaryRoot);
     const pageSources = await findPageSources(
