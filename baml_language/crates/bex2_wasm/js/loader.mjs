@@ -259,13 +259,21 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
     const parts = p.split("/").filter(Boolean);
     for (let i = 0; i < parts.length - 1; i++) {
       cur += "/" + parts[i];
+      if (files.has(cur)) {
+        throw { code: FsErr.ALREADY_EXISTS, message: `${cur}: is a file` };
+      }
       dirs.add(cur);
     }
   };
   for (const [p, val] of Object.entries(initialFiles)) {
     const np = norm(p);
+    if (dirs.has(np)) {
+      throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
+    }
     ensureParents(np);
-    files.set(np, typeof val === "string" ? encoder.encode(val) : new Uint8Array(val));
+    files.set(np, {
+      data: typeof val === "string" ? encoder.encode(val) : new Uint8Array(val),
+    });
   }
   const handles = new Map();
   const locks = new Map();
@@ -288,23 +296,30 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const [p] = fsCodec.readStr(req, 0);
           const np = norm(p);
           if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
-          const data = files.get(np);
-          if (!data) throw { code: FsErr.NOT_FOUND, message: `${np}: no such file` };
-          return data;
+          const file = files.get(np);
+          if (!file) throw { code: FsErr.NOT_FOUND, message: `${np}: no such file` };
+          return file.data;
         }
         case FsOp.WRITE_FILE:
         case FsOp.WRITE_ATOMIC: {
           const [p, o1] = fsCodec.readStr(req, 0);
           const [data] = fsCodec.readBytes(req, o1);
           const np = norm(p);
+          if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
           ensureParents(np);
-          files.set(np, data.slice());
+          const existing = files.get(np);
+          if (kind === FsOp.WRITE_FILE && existing) {
+            existing.data = data.slice();
+          } else {
+            files.set(np, { data: data.slice() });
+          }
           return new Uint8Array(0);
         }
         case FsOp.STAT: {
           const [p] = fsCodec.readStr(req, 0);
           const np = norm(p);
-          if (files.has(np)) return fsCodec.encodeStat(FsKind.FILE, files.get(np).length, false, Date.now());
+          const file = files.get(np);
+          if (file) return fsCodec.encodeStat(FsKind.FILE, file.data.length, false, Date.now());
           if (dirs.has(np)) return fsCodec.encodeStat(FsKind.DIR, 0, true, Date.now());
           throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
         }
@@ -335,7 +350,23 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const [p, o1] = fsCodec.readStr(req, 0);
           const recursive = req[o1] !== 0;
           const np = norm(p);
-          if (recursive) ensureParents(np + "/_");
+          if (files.has(np)) {
+            throw { code: FsErr.ALREADY_EXISTS, message: `${np}: file exists` };
+          }
+          if (recursive) {
+            ensureParents(np + "/_");
+          } else {
+            const parent = np.slice(0, np.lastIndexOf("/")) || "/";
+            if (files.has(parent)) {
+              throw { code: FsErr.ALREADY_EXISTS, message: `${parent}: is a file` };
+            }
+            if (!dirs.has(parent)) {
+              throw { code: FsErr.NOT_FOUND, message: `${parent}: no such directory` };
+            }
+            if (dirs.has(np)) {
+              throw { code: FsErr.ALREADY_EXISTS, message: `${np}: already exists` };
+            }
+          }
           dirs.add(np);
           return new Uint8Array(0);
         }
@@ -362,10 +393,14 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const [dst] = fsCodec.readStr(req, o1);
           const ns = norm(src);
           const nd = norm(dst);
-          if (!files.has(ns)) throw { code: FsErr.NOT_FOUND, message: `${ns}: not found` };
+          const file = files.get(ns);
+          if (!file) throw { code: FsErr.NOT_FOUND, message: `${ns}: not found` };
+          if (dirs.has(nd)) throw { code: FsErr.IS_A_DIRECTORY, message: `${nd}: is a directory` };
           ensureParents(nd);
-          files.set(nd, files.get(ns));
-          files.delete(ns);
+          if (ns !== nd) {
+            files.set(nd, file);
+            files.delete(ns);
+          }
           return new Uint8Array(0);
         }
         case FsOp.CANONICALIZE: {
@@ -387,15 +422,18 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const create = (flags & 4) !== 0;
           const trunc = (flags & 8) !== 0;
           const append = (flags & 16) !== 0;
-          if (!files.has(np)) {
+          if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
+          let file = files.get(np);
+          if (!file) {
             if (!create) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
             ensureParents(np);
-            files.set(np, new Uint8Array(0));
+            file = { data: new Uint8Array(0) };
+            files.set(np, file);
           } else if (trunc) {
-            files.set(np, new Uint8Array(0));
+            file.data = new Uint8Array(0);
           }
           const h = nextHandle++;
-          handles.set(h, { path: np, pos: append ? files.get(np).length : 0, append });
+          handles.set(h, { file, pos: append ? file.data.length : 0, append });
           return fsCodec.encodeU32(h);
         }
         case FsOp.FILE_READ: {
@@ -403,7 +441,7 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const cap = v.getUint32(4, true);
           const rec = handles.get(h);
           if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
-          const data = files.get(rec.path) ?? new Uint8Array(0);
+          const data = rec.file.data;
           const end = cap === 0 ? data.length : Math.min(data.length, rec.pos + cap);
           const chunk = data.subarray(rec.pos, end);
           rec.pos = end;
@@ -414,12 +452,12 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const [chunk] = fsCodec.readBytes(req, 4);
           const rec = handles.get(h);
           if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
-          const old = files.get(rec.path) ?? new Uint8Array(0);
+          const old = rec.file.data;
           const pos = rec.append ? old.length : rec.pos;
           const next = new Uint8Array(Math.max(old.length, pos + chunk.length));
           next.set(old, 0);
           next.set(chunk, pos);
-          files.set(rec.path, next);
+          rec.file.data = next;
           rec.pos = pos + chunk.length;
           return fsCodec.encodeU64(chunk.length);
         }
@@ -429,7 +467,7 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const delta = Number(v.getBigInt64(5, true));
           const rec = handles.get(h);
           if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
-          const len = (files.get(rec.path) ?? new Uint8Array(0)).length;
+          const len = rec.file.data.length;
           const base = whence === 0 ? 0 : whence === 1 ? rec.pos : len;
           const next = base + delta;
           if (next < 0) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
