@@ -480,6 +480,7 @@ pub mod fs_proto {
     pub const SYMLINK: u32 = 19;
     pub const WRITE_ATOMIC: u32 = 20;
     pub const LOCK: u32 = 21;
+    pub const FILE_CLOSE: u32 = 22;
 
     /// Flags for [`REMOVE`].
     pub const REMOVE_FILE: u8 = 0;

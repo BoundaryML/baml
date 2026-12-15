@@ -36,6 +36,7 @@ export const FsOp = Object.freeze({
   SYMLINK: 19,
   WRITE_ATOMIC: 20,
   LOCK: 21,
+  FILE_CLOSE: 22,
 });
 
 export const FsErr = Object.freeze({
@@ -411,7 +412,11 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
         }
         case FsOp.MAKE_TEMP_DIR: {
           const [prefix] = fsCodec.readStr(req, 0);
-          const np = `/tmp/${prefix}${tmpSeq++}`;
+          let np;
+          do {
+            np = norm(`/tmp/${prefix}${tmpSeq++}`);
+          } while (files.has(np) || dirs.has(np));
+          ensureParents(np);
           dirs.add(np);
           return encoder.encode(np);
         }
@@ -477,6 +482,11 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
         case FsOp.FILE_FLUSH:
         case FsOp.CHMOD:
           return new Uint8Array(0);
+        case FsOp.FILE_CLOSE: {
+          const h = v.getUint32(0, true);
+          handles.delete(h);
+          return new Uint8Array(0);
+        }
         case FsOp.LOCK: {
           const [p, o1] = fsCodec.readStr(req, 0);
           const timeoutMs = Number(v.getBigInt64(o1, true));

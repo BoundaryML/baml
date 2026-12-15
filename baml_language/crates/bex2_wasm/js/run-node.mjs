@@ -151,7 +151,14 @@ export function createNodeFs() {
           }
           case FsOp.MAKE_TEMP_DIR: {
             const [prefix] = fsCodec.readStr(req, 0);
-            const created = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+            const tmpBase = os.tmpdir();
+            const template =
+              prefix.length === 0
+                ? tmpBase.endsWith(path.sep)
+                  ? tmpBase
+                  : tmpBase + path.sep
+                : path.join(tmpBase, prefix);
+            const created = await fs.mkdtemp(template);
             return encoder.encode(created);
           }
           case FsOp.CHMOD: {
@@ -273,6 +280,22 @@ export function createNodeFs() {
             const next = rec.chain.then(async () => {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
               await rec.fh.sync();
+              return new Uint8Array(0);
+            });
+            rec.chain = next.catch(() => {});
+            return await next;
+          }
+          case FsOp.FILE_CLOSE: {
+            const h = v.getUint32(0, true);
+            const rec = handles.get(h);
+            if (!rec || rec.kind !== "file") {
+              return new Uint8Array(0);
+            }
+            handles.delete(h);
+            const next = rec.chain.then(async () => {
+              if (rec.closed) return new Uint8Array(0);
+              rec.closed = true;
+              await rec.fh.close();
               return new Uint8Array(0);
             });
             rec.chain = next.catch(() => {});
