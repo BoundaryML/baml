@@ -258,6 +258,14 @@ impl Registry {
                 return Some(names);
             }
         }
+        for entry in &inner.rolled_back_programs {
+            let program: *const MaterializedProgram = &raw const *entry.program;
+            // SAFETY: rolled-back programs are boxed and kept alive until `release`.
+            let names = unsafe { &*program }.interface_assoc_names(iface);
+            if !names.is_empty() {
+                return Some(names);
+            }
+        }
         None
     }
 
@@ -272,6 +280,14 @@ impl Registry {
         for entry in &inner.programs {
             let program: *const MaterializedProgram = &raw const *entry.program;
             // SAFETY: as in `type_program`.
+            let reqs = unsafe { &*program }.interface_requires_local(iface);
+            if !reqs.is_empty() {
+                return Some(reqs);
+            }
+        }
+        for entry in &inner.rolled_back_programs {
+            let program: *const MaterializedProgram = &raw const *entry.program;
+            // SAFETY: rolled-back programs are boxed and kept alive until `release`.
             let reqs = unsafe { &*program }.interface_requires_local(iface);
             if !reqs.is_empty() {
                 return Some(reqs);
@@ -309,7 +325,10 @@ impl Registry {
         if let Some(rb) = inner.pending_rollbacks.remove(&package_id) {
             for tag in rb.classes {
                 inner.classes.remove(&tag);
-                inner.class_hooks.remove(&tag);
+                // Retain `class_hooks` until `release`: type tags are reserved
+                // monotonically so later packages cannot reuse them, and
+                // instances that escaped from a failed `$init` still rely on
+                // their `ToString`/`Equals`/`Hash` hooks.
             }
             for tag in rb.enums {
                 inner.enums.remove(&tag);

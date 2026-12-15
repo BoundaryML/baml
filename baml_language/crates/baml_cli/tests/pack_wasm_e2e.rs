@@ -2821,7 +2821,7 @@ import * as fs from "node:fs/promises";
 import * as mod from {mjs_json};
 
 const compilerBytes = await fs.readFile({sidecar_json});
-const {{ instance: compiler }} = await WebAssembly.instantiate(compilerBytes, {{}});
+const compiler = await WebAssembly.compile(compilerBytes);
 const rt = await mod.instantiate({{ compiler }});
 try {{
   const res = await rt.call("run_sidecar_suite", {{}});

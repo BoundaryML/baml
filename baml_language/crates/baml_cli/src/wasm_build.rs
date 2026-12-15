@@ -1155,8 +1155,8 @@ export interface BamlInstantiateOptions {
   gcStress?: boolean;
   /** Detect when all pending BAML calls are blocked with no timers or host ops (default `true`). */
   detectDeadlocks?: boolean;
-  /** Optional sidecar `compiler.wasm` instance or JS compile callback for `reflect.Package.compile`. */
-  compiler?: WebAssembly.Instance | ((requestJson: string) => string | Uint8Array);
+  /** Optional sidecar `compiler.wasm` module/instance or JS compile callback for `reflect.Package.compile`. Passing a `WebAssembly.Module` lets the loader re-instantiate a fresh sidecar after a trap. */
+  compiler?: WebAssembly.Module | WebAssembly.Instance | ((requestJson: string) => string | Uint8Array);
   fetch?: typeof globalThis.fetch;
   WebSocket?: typeof globalThis.WebSocket;
 }

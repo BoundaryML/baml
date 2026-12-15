@@ -495,48 +495,60 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
             }
         }
     }
-    let packages_reloc: Vec<u32> = linked
+    let mut unresolved: Vec<String> = Vec::new();
+    let packages_resolved: Vec<Option<u32>> = linked
         .packages
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
-            if let Some(&rt_id) = pkg_rt_ids.get(&p.idx) {
-                rt_id
-            } else {
-                p.meta
+        .map(|p| {
+            let rt_id = pkg_rt_ids.get(&p.idx).copied().or_else(|| {
+                let lookup_name = p.meta.claimed.name.as_deref().or_else(|| {
+                    matches!(p.kind, baml_mir_linker::PackageKind::Language(_))
+                        .then_some(p.display_name.as_str())
+                });
+                lookup_name.and_then(|name| host_package_ids.get(name).copied())
+            });
+            if rt_id.is_none() {
+                let name = p
+                    .meta
                     .claimed
                     .name
                     .as_deref()
-                    .and_then(|name| host_package_ids.get(name).copied())
-                    .unwrap_or_else(|| u32::try_from(i).unwrap_or(0))
+                    .unwrap_or(p.display_name.as_str());
+                unresolved.push(format!("package `{name}`"));
             }
+            rt_id
         })
         .collect();
+    let packages_reloc: Vec<u32> = packages_resolved.iter().map(|id| id.unwrap_or(0)).collect();
 
     // Preserve host and mounted package `TypeDefId`s so imported nominal types
     // (such as `baml.json.DecodeError` or classes from mounted packages) bind to
     // their existing runtime objects instead of creating duplicate declarations.
     // Reserve fresh IDs starting at `req.type_def_base` strictly for
-    // declarations owned by the new package (`pkg_idx`).
+    // declarations owned by the new package (`pkg_idx`). Reject any unmapped
+    // foreign declaration instead of falling back to the sidecar's linker index.
     let mut new_type_defs = 0u32;
     let mut new_type_def_map = BTreeMap::new();
     let type_defs_reloc: Vec<u32> = linked
         .type_defs
         .iter()
-        .enumerate()
-        .map(|(td_idx, (owner, def))| {
+        .map(|(owner, def)| {
             let qname = qualified_name(&def.namespace, &def.name);
             if *owner == pkg_idx {
                 let id = req.type_def_base + new_type_defs;
                 new_type_defs += 1;
                 new_type_def_map.insert(qname, id);
                 id
-            } else {
-                let owner_rt_id = packages_reloc[owner.as_usize()];
-                pkg_by_id
+            } else if let Some(owner_rt_id) = packages_resolved[owner.as_usize()] {
+                let resolved = pkg_by_id
                     .get(&owner_rt_id)
-                    .and_then(|s| s.type_defs.get(&qname).copied())
-                    .unwrap_or_else(|| u32::try_from(td_idx).unwrap_or(0))
+                    .and_then(|s| s.type_defs.get(&qname).copied());
+                if resolved.is_none() {
+                    unresolved.push(format!("type `{qname}` of package {owner_rt_id}"));
+                }
+                resolved.unwrap_or(0)
+            } else {
+                0
             }
         })
         .collect();
@@ -546,23 +558,41 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
     let globals_reloc: Vec<u32> = linked
         .globals
         .iter()
-        .enumerate()
-        .map(|(g_idx, (owner, g))| {
+        .map(|(owner, g)| {
             let qname = qualified_name(&g.namespace, &g.name);
             if *owner == pkg_idx {
                 let id = req.global_base + new_globals;
                 new_globals += 1;
                 new_global_map.insert(qname, id);
                 id
-            } else {
-                let owner_rt_id = packages_reloc[owner.as_usize()];
-                pkg_by_id
+            } else if let Some(owner_rt_id) = packages_resolved[owner.as_usize()] {
+                let resolved = pkg_by_id
                     .get(&owner_rt_id)
-                    .and_then(|s| s.globals.get(&qname).copied())
-                    .unwrap_or_else(|| u32::try_from(g_idx).unwrap_or(0))
+                    .and_then(|s| s.globals.get(&qname).copied());
+                if resolved.is_none() {
+                    unresolved.push(format!("global `{qname}` of package {owner_rt_id}"));
+                }
+                resolved.unwrap_or(0)
+            } else {
+                0
             }
         })
         .collect();
+
+    if !unresolved.is_empty() {
+        return SidecarCompileResponse::Err {
+            diagnostics: unresolved
+                .iter()
+                .map(|msg| SidecarDiagnostic {
+                    code: "E_IDENTITY_UNRESOLVED".to_string(),
+                    message: format!("no runtime id for {msg}"),
+                    severity: "error".to_string(),
+                    phase: String::new(),
+                    title: "unresolved foreign declaration".to_string(),
+                })
+                .collect(),
+        };
+    }
 
     let type_def_count = new_type_defs;
     let global_count = new_globals;
@@ -709,6 +739,66 @@ pub unsafe extern "C" fn baml_compiler_compile(
 mod tests {
     use super::*;
 
+    fn test_host_image() -> HostImageJson {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let host_root = db
+            .add_source_root(
+                SourceRootSpec::new(PathBuf::from("/__test_host"), SourceRootKind::Workspace)
+                    .named(Name::new("test_host")),
+            )
+            .expect("host root");
+        db.add_or_update_file_in(
+            host_root,
+            &PathBuf::from("/__test_host/main.baml"),
+            "function noop() -> int { return 0; }",
+        );
+        let world = CheckedWorld::collect(&db, host_root).expect("host world");
+        let linked = world
+            .compile_linked_mir(OptLevel::One)
+            .expect("host linked mir");
+
+        let mut host_package_ids = BTreeMap::new();
+        let mut packages = Vec::with_capacity(linked.packages.len());
+        for p in &linked.packages {
+            let is_lang = matches!(p.kind, baml_mir_linker::PackageKind::Language(_));
+            let name = p
+                .meta
+                .claimed
+                .name
+                .as_deref()
+                .unwrap_or(p.display_name.as_str())
+                .to_owned();
+            if let Some(claimed) = p.meta.claimed.name.as_deref() {
+                host_package_ids.insert(claimed.to_owned(), p.idx.raw());
+            }
+            let mut type_defs = BTreeMap::new();
+            for td_idx in p.type_def_range.clone() {
+                let (_, def) = &linked.type_defs[td_idx as usize];
+                type_defs.insert(qualified_name(&def.namespace, &def.name), td_idx);
+            }
+            let mut globals = BTreeMap::new();
+            for g_idx in p.global_range.clone() {
+                let (_, g) = &linked.globals[g_idx as usize];
+                globals.insert(qualified_name(&g.namespace, &g.name), g_idx);
+            }
+            packages.push(PackageSurfaceJson {
+                id: p.idx.raw(),
+                name,
+                is_lang,
+                exclude_tests: false,
+                files: Vec::new(),
+                edges: Vec::new(),
+                type_defs,
+                globals,
+            });
+        }
+        HostImageJson {
+            host_package_ids,
+            packages,
+        }
+    }
+
     fn base_req(package_name: &str, files: Vec<(String, String)>) -> SidecarCompileRequest {
         SidecarCompileRequest {
             package_name: package_name.to_string(),
@@ -721,7 +811,7 @@ mod tests {
             global_base: 10,
             type_index_base: 20,
             host_package_ids: BTreeMap::new(),
-            host_image: None,
+            host_image: Some(test_host_image()),
             mounts: Vec::new(),
             dynamic_packages: Vec::new(),
             dry_run: false,
@@ -806,10 +896,15 @@ mod tests {
 
         // 2. Compile a consumer package mounting `dep` and referencing a host
         //    stdlib type (`baml.json.DecodeError`) whose host TypeDefId is 777.
-        let mut baml_tds = BTreeMap::new();
-        baml_tds.insert("json.DecodeError".to_string(), 777);
-        let mut host_package_ids = BTreeMap::new();
-        host_package_ids.insert("baml".to_string(), 0);
+        let mut host_img = test_host_image();
+        let baml_pkg = host_img
+            .packages
+            .iter_mut()
+            .find(|p| p.name == "baml")
+            .expect("baml stdlib surface");
+        baml_pkg
+            .type_defs
+            .insert("json.DecodeError".to_string(), 777);
         let mut consumer_req = base_req(
             "consumer_pkg",
             vec![(
@@ -824,19 +919,7 @@ function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e;
         );
         consumer_req.package_id = 6;
         consumer_req.type_def_base = 100;
-        consumer_req.host_image = Some(HostImageJson {
-            host_package_ids,
-            packages: vec![PackageSurfaceJson {
-                id: 0,
-                name: "baml".to_string(),
-                is_lang: true,
-                exclude_tests: false,
-                files: Vec::new(),
-                edges: Vec::new(),
-                type_defs: baml_tds,
-                globals: BTreeMap::new(),
-            }],
-        });
+        consumer_req.host_image = Some(host_img);
         consumer_req.mounts = vec![("dep".to_string(), dep_surface.id)];
         consumer_req.dynamic_packages = vec![dep_surface];
 
@@ -928,6 +1011,37 @@ function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e;
             }
             SidecarCompileResponse::Ok { .. } => {
                 panic!("expected conflicting normalized paths to fail compilation");
+            }
+        }
+    }
+
+    #[test]
+    fn sidecar_rejects_unmapped_foreign_declarations() {
+        let mut req = base_req(
+            "unmapped_pkg",
+            vec![(
+                "main.baml".to_string(),
+                "function ok() -> int { return 1; }".to_string(),
+            )],
+        );
+        let host_img = req.host_image.as_mut().expect("host image");
+        let baml_pkg = host_img
+            .packages
+            .iter_mut()
+            .find(|p| p.name == "baml")
+            .expect("baml stdlib surface");
+        baml_pkg.type_defs.remove("json.DecodeError");
+
+        match compile_package(&req) {
+            SidecarCompileResponse::Err { diagnostics } => {
+                assert!(
+                    diagnostics.iter().any(|d| d.code == "E_IDENTITY_UNRESOLVED"
+                        && d.message.contains("json.DecodeError")),
+                    "expected E_IDENTITY_UNRESOLVED for json.DecodeError, got {diagnostics:?}"
+                );
+            }
+            SidecarCompileResponse::Ok { .. } => {
+                panic!("expected unmapped foreign declaration to fail compilation");
             }
         }
     }

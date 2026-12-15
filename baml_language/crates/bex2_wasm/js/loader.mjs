@@ -777,6 +777,7 @@ export class BamlRuntime {
   #wsHeaders;
   #fs;
   #compiler;
+  #compilerModule;
   #sockets = new Map();
   #nextSocket = 1;
   #exports = null;
@@ -838,7 +839,13 @@ export class BamlRuntime {
     this.#WebSocket = options.WebSocket ?? globalThis.WebSocket;
     this.#wsHeaders = isNode || options.WebSocket !== undefined;
     this.#fs = options.fs ?? null;
-    this.#compiler = options.compiler ?? null;
+    if (options.compiler instanceof WebAssembly.Module) {
+      this.#compilerModule = options.compiler;
+      this.#compiler = null;
+    } else {
+      this.#compilerModule = null;
+      this.#compiler = options.compiler ?? null;
+    }
     this.#budgetNs = BigInt(Math.round((options.tickBudgetMs ?? 50) * 1e6));
     this.#detectDeadlocks = options.detectDeadlocks ?? true;
   }
@@ -1107,7 +1114,15 @@ export class BamlRuntime {
         }
       },
       compile_package(reqPtr, reqLen, outPairPtr) {
-        const compiler = self.#compiler;
+        let compiler = self.#compiler;
+        if (!compiler && self.#compilerModule) {
+          try {
+            compiler = new WebAssembly.Instance(self.#compilerModule, {});
+            self.#compiler = compiler;
+          } catch {
+            return -2;
+          }
+        }
         if (!compiler) return -1;
         try {
           const reqBytes = new Uint8Array(
@@ -1128,6 +1143,7 @@ export class BamlRuntime {
             const cFree = cExp.baml_compiler_free;
             let cPtr = 0;
             let cOut = 0;
+            let dispose = true;
             try {
               cPtr = cAlloc(reqBytes.length) >>> 0;
               if (reqBytes.length > 0 && cPtr === 0) return -2;
@@ -1144,9 +1160,18 @@ export class BamlRuntime {
               } finally {
                 if (rPtr !== 0) cFree(rPtr, rLen);
               }
+              dispose = false;
             } finally {
-              if (cPtr !== 0) cFree(cPtr, reqBytes.length);
-              if (cOut !== 0) cFree(cOut, 8);
+              // A Wasm trap (or non-zero error) does not unwind the sidecar's
+              // shadow stack or linear memory; discard the instance so it is
+              // never reused. When a `WebAssembly.Module` was supplied, the
+              // next compile transparently instantiates a fresh sidecar.
+              if (dispose) {
+                self.#compiler = null;
+              } else {
+                if (cPtr !== 0) cFree(cPtr, reqBytes.length);
+                if (cOut !== 0) cFree(cOut, 8);
+              }
             }
           } else {
             return -1;
