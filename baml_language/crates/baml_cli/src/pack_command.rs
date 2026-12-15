@@ -72,17 +72,17 @@ pub struct NativeBuildFlags {
 }
 
 impl NativeBuildFlags {
-    /// Reject native-only flags when `--native` is not enabled.
-    pub(crate) fn validate(&self, native: bool) -> Result<()> {
-        if !native {
+    /// Reject native/wasm build flags when neither `--native` nor `--wasm` is enabled.
+    pub(crate) fn validate(&self, enabled: bool) -> Result<()> {
+        if !enabled {
             if self.allow_todo {
-                crate::usage_bail!("`--allow-todo` can only be used with `--native`.");
+                crate::usage_bail!("`--allow-todo` can only be used with `--native` or `--wasm`.");
             }
             if self.runtime_lib.is_some() {
-                crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
+                crate::usage_bail!("`--runtime-lib` can only be used with `--native` or `--wasm`.");
             }
             if self.std_lib_dir.is_some() {
-                crate::usage_bail!("`--std-lib-dir` can only be used with `--native`.");
+                crate::usage_bail!("`--std-lib-dir` can only be used with `--native` or `--wasm`.");
             }
         }
         Ok(())
@@ -268,6 +268,20 @@ pub struct PackArgs {
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
 
+    /// Compile directly to WebAssembly (`.wasm` + `.mjs` + `.d.mts`) via
+    /// `baml_wasm` and `baml-lld`.
+    #[arg(long, help_heading = "Build options")]
+    pub wasm: bool,
+
+    /// Embed gzip-compressed `.wasm` inside a single self-contained `.mjs`
+    /// bundle (requires `--wasm`).
+    #[arg(long, help_heading = "Build options")]
+    pub wasm_embed: bool,
+
+    /// Optimize the linked `.wasm` binary with `wasm-opt -Os` (requires `--wasm`).
+    #[arg(long, help_heading = "Build options")]
+    pub wasm_opt: bool,
+
     /// Build a shared library (`.so`, `.dylib`, or `.dll`) instead of an
     /// executable (requires `--native`, needs no `main` entrypoint).
     #[arg(long, help_heading = "Build options")]
@@ -356,6 +370,9 @@ impl PackArgs {
         self.validate_flags()?;
         if self.native {
             return self.run_native(reporter);
+        }
+        if self.wasm {
+            return self.run_wasm(reporter);
         }
         let manifest = self.artifact_manifest()?;
         let mut telemetry = btel_settings::artifact::ArtifactTelemetry::from_manifest(
@@ -612,6 +629,82 @@ impl PackArgs {
         }
     }
 
+    /// WebAssembly packaging pipeline: `LinkedMirProgram` -> `baml_wasm` `.o`
+    /// -> `baml-lld -flavor wasm --gc-sections` (+ optional BEP-092 user crate
+    /// umbrella on `wasm32-unknown-unknown`) -> `.wasm` + `.mjs` + `.d.mts`.
+    fn run_wasm(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
+        let (db, package, linked, needs_format_hint) = load_linked_mir(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot pack: compilation errors found",
+        )?;
+        if needs_format_hint {
+            reporter.warning(crate::run_command::FORMAT_HINT);
+        }
+
+        let basename = self.resolve_output_basename()?;
+        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
+        validate_native_help_params(&linked, &targets)?;
+        let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
+        let output_base = self
+            .output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&basename));
+        let roots = baml_cranelift::CompileRoots {
+            funcs: targets.iter().map(|t| t.func_id).collect(),
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+
+        reporter.spin("Packaging", format!("{label} (wasm)"));
+        match crate::wasm_build::pack_wasm_artifacts(
+            &db,
+            package,
+            &linked,
+            &roots,
+            Some(&pack_mode),
+            &output_base,
+            &basename,
+            self.wasm_embed,
+            self.wasm_opt,
+            &self.native_flags,
+            reporter,
+        )? {
+            crate::wasm_build::WasmPackOutcome::Built {
+                entrypoint_mjs,
+                wasm_path,
+                dts_path,
+                size_bytes,
+            } => {
+                let detail = if let Some(wp) = wasm_path {
+                    format!(
+                        "{} (+ {}, {}) [{label}, wasm32]",
+                        entrypoint_mjs.display(),
+                        wp.file_name().unwrap_or_default().to_string_lossy(),
+                        dts_path.file_name().unwrap_or_default().to_string_lossy(),
+                    )
+                } else {
+                    format!(
+                        "{} (embedded gzip, + {}) [{label}, wasm32]",
+                        entrypoint_mjs.display(),
+                        dts_path.file_name().unwrap_or_default().to_string_lossy(),
+                    )
+                };
+                reporter.finish("Finished", detail);
+                Ok(Outcome::ok(PackReport::Artifact {
+                    artifact_path: entrypoint_mjs,
+                    kind: "wasm",
+                    target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+                    backend: "wasm",
+                    size_bytes,
+                }))
+            }
+            crate::wasm_build::WasmPackOutcome::Scaffolded => {
+                Ok(Outcome::new(PackReport::Silent, ExitCode::Usage))
+            }
+        }
+    }
+
     /// Validate flag combinations the clap-side `Args` derive can't catch.
     fn validate_flags(&self) -> Result<()> {
         if self.expression.is_some() {
@@ -620,11 +713,19 @@ impl PackArgs {
                  pass a positional `<TARGET>` or `-f <NAME>` instead."
             );
         }
-        if self.native && self.host_binary.is_some() {
+        if self.native && self.wasm {
+            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
+        }
+        if self.wasm_embed && !self.wasm {
+            crate::usage_bail!("`--wasm-embed` can only be used with `--wasm`.");
+        }
+        if self.wasm_opt && !self.wasm {
+            crate::usage_bail!("`--wasm-opt` can only be used with `--wasm`.");
+        }
+        if (self.native || self.wasm) && self.host_binary.is_some() {
             crate::usage_bail!(
-                "`--native` and `--host-binary` are mutually exclusive — \
-                 `--native` compiles and links a standalone executable directly \
-                 without embedding a pack host binary."
+                "`--native`/`--wasm` and `--host-binary` are mutually exclusive — \
+                 they compile and link directly without embedding a pack host binary."
             );
         }
         if self.shared && !self.native {
@@ -633,9 +734,11 @@ impl PackArgs {
         if self.codegen_only && !self.native {
             crate::usage_bail!("`--codegen-only` can only be used with `--native`.");
         }
-        self.native_flags.validate(self.native)?;
-        if self.native && self.telemetry.embed_telemetry {
-            crate::usage_bail!("`--embed-telemetry` is not supported with `--native` yet.");
+        self.native_flags.validate(self.native || self.wasm)?;
+        if (self.native || self.wasm) && self.telemetry.embed_telemetry {
+            crate::usage_bail!(
+                "`--embed-telemetry` is not supported with `--native` or `--wasm` yet."
+            );
         }
         // `--file` and `--project-dir` both name a source location. Reject the
         // combination up front instead of silently preferring one. Same rule
@@ -1252,6 +1355,9 @@ mod tests {
             target_triple: None,
             host_binary: None,
             native: false,
+            wasm: false,
+            wasm_embed: false,
+            wasm_opt: false,
             shared: false,
             codegen_only: false,
             native_flags: NativeBuildFlags::default(),

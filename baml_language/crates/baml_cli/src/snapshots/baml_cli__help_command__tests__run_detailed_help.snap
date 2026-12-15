@@ -100,6 +100,9 @@ Build options:
       --native
           Compile and run natively via Cranelift (AOT) instead of the VM
 
+      --wasm
+          Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js)
+
       --allow-todo
           Continue building native Rust extensions even when fresh `todo!()` scaffolds were just
           written (requires `--native`)

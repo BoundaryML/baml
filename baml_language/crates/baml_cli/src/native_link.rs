@@ -17,7 +17,28 @@ use baml_cranelift::NativeObject;
 
 const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
 const STD_LIB_DIR_ENV: &str = "BAML_NATIVE_STD_LIB_DIR";
+const WASM_RUNTIME_LIB_ENV: &str = "BAML_WASM_RUNTIME_LIB";
+const WASM_STD_LIB_DIR_ENV: &str = "BAML_WASM_STD_LIB_DIR";
 const BAML_TOOLCHAIN_DIR_ENV: &str = "BAML_TOOLCHAIN_DIR";
+
+/// Target triple for the WebAssembly backend.
+pub const WASM_TARGET_TRIPLE: &str = "wasm32-unknown-unknown";
+
+/// Exports pulled from `libbex2_wasm_runtime.a` when linking with `baml-lld -flavor wasm`.
+pub const WASM_REQUIRED_EXPORTS: &[&str] = &[
+    "baml_wasm_init",
+    "baml_wasm_program_descriptor",
+    "baml_wasm_register_program",
+    "baml_wasm_program_info",
+    "baml_wasm_call",
+    "baml_wasm_poll",
+    "baml_wasm_tick",
+    "baml_wasm_last_error",
+    "baml_wasm_panic_message",
+    "baml_wasm_alloc",
+    "baml_wasm_free",
+    "baml_wasm_complete",
+];
 const BAML_LLD_ENV: &str = "BAML_LLD";
 const BAML_SYSROOT_ENV: &str = "BAML_SYSROOT";
 const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
@@ -68,11 +89,13 @@ impl ToolchainEnv {
     /// Capture toolchain discovery paths from the running process environment
     /// without spawning `rustc`.
     pub(crate) fn from_process() -> Self {
+        let exe_dir = std::env::current_exe().ok().and_then(|exe| {
+            let resolved = fs::canonicalize(&exe).unwrap_or(exe);
+            resolved.parent().map(Path::to_path_buf)
+        });
         Self {
             toolchain_dir: non_empty_os_var(BAML_TOOLCHAIN_DIR_ENV).map(PathBuf::from),
-            exe_dir: std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+            exe_dir,
             baml_home: Some(baml_release::baml_home()),
             rustc_sysroot: None,
             host_triple: host_target_triple(),
@@ -226,6 +249,239 @@ impl ToolchainEnv {
 
         Err(searched)
     }
+
+    /// Directory candidates containing prebuilt `libbex2_wasm_runtime.a` and `libstd_*.a`.
+    fn wasm_lib_dirs(&self) -> Vec<(String, PathBuf)> {
+        let mut dirs = Vec::new();
+        let mut push_unique = |label: String, dir: PathBuf| {
+            if !dirs.iter().any(|(_, existing)| existing == &dir) {
+                dirs.push((label, dir));
+            }
+        };
+        for (label, root) in self.toolchain_roots() {
+            push_unique(label, root.join("lib").join(WASM_TARGET_TRIPLE));
+        }
+        if self.include_dev_fallback
+            && let Some(dir) = self.exe_dir.as_deref()
+        {
+            let target_root = if dir.file_name().is_some_and(|n| n == "deps") {
+                dir.parent().and_then(Path::parent)
+            } else {
+                dir.parent()
+            };
+            if let Some(target_root) = target_root
+                && target_root.file_name().is_some_and(|n| n == "target")
+            {
+                let wasm_root = target_root.join(WASM_TARGET_TRIPLE);
+                for prof in ["wasm-runtime", "release", "debug"] {
+                    push_unique(
+                        format!("dev target/{WASM_TARGET_TRIPLE}/{prof}"),
+                        wasm_root.join(prof),
+                    );
+                }
+            }
+        }
+        dirs
+    }
+}
+
+/// Resolve the prebuilt wasm32 runtime archive (`libbex2_wasm_runtime.a`).
+pub fn resolve_wasm_runtime_lib(explicit: Option<&Path>) -> Result<PathBuf> {
+    if let Some(p) = explicit {
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+        anyhow::bail!(
+            "specified wasm runtime archive `{}` does not exist",
+            p.display()
+        );
+    }
+    if let Some(raw) = non_empty_os_var(WASM_RUNTIME_LIB_ENV) {
+        let p = PathBuf::from(&raw);
+        if p.is_file() {
+            return Ok(p);
+        }
+        anyhow::bail!(
+            "wasm runtime archive `{}` (from `{WASM_RUNTIME_LIB_ENV}`) does not exist",
+            p.display()
+        );
+    }
+    let env = ToolchainEnv::from_process();
+    let mut searched = Vec::new();
+    for (label, dir) in env.wasm_lib_dirs() {
+        let cand = dir.join("libbex2_wasm_runtime.a");
+        if cand.is_file() {
+            return Ok(cand);
+        }
+        searched.push(format!("  - {label}: {}", cand.display()));
+    }
+    anyhow::bail!(
+        "could not locate prebuilt wasm32 runtime archive `libbex2_wasm_runtime.a`.\n\
+         Build the wasm32 archives with `./scripts/build-wasm-libs.sh` \
+         (or set `{WASM_RUNTIME_LIB_ENV}`).\nSearched:\n{}",
+        searched.join("\n")
+    );
+}
+
+/// Resolve prebuilt wasm32 `libstd_<crate>.a` archives for `needed_crates`.
+pub fn resolve_wasm_std_libs<'a>(
+    needed_crates: impl IntoIterator<Item = &'a str>,
+    explicit_dir: Option<&Path>,
+    runtime_lib: &Path,
+) -> Result<Vec<PathBuf>> {
+    let crates: Vec<&'a str> = needed_crates.into_iter().collect();
+    if crates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let search_dir = if let Some(d) = explicit_dir {
+        d.to_path_buf()
+    } else if let Some(raw) = non_empty_os_var(WASM_STD_LIB_DIR_ENV) {
+        PathBuf::from(raw)
+    } else {
+        runtime_lib
+            .parent()
+            .ok_or_else(|| anyhow!("wasm runtime archive has no parent directory"))?
+            .to_path_buf()
+    };
+    let mut out = Vec::with_capacity(crates.len());
+    for crate_name in crates {
+        let fname = format!("lib{crate_name}.a");
+        let cand = search_dir.join(&fname);
+        if !cand.is_file() {
+            anyhow::bail!(
+                "missing prebuilt wasm32 stdlib archive `{}` in `{}`.\n\
+                 Build all wasm32 archives with `./scripts/build-wasm-libs.sh` \
+                 (or set `{WASM_STD_LIB_DIR_ENV}`).",
+                fname,
+                search_dir.display()
+            );
+        }
+        out.push(cand);
+    }
+    Ok(out)
+}
+
+/// Links a relocatable `program.o` (emitted by `baml_wasm::compile_object`) with
+/// `libbex2_wasm_runtime.a`, optional BEP-092 user umbrella archive(s), and
+/// reachable `libstd_*.a` archives via `baml-lld -flavor wasm --gc-sections`.
+#[allow(clippy::too_many_arguments)]
+pub fn link_wasm_artifact(
+    wasm_obj: &baml_wasm::WasmObject,
+    runtime_lib: &Path,
+    std_libs: &[PathBuf],
+    extras: &ExtraLinkInputs,
+    output_wasm: &Path,
+    strip: bool,
+    run_wasm_opt: bool,
+) -> Result<()> {
+    let lld = resolve_baml_lld()?;
+    let tmp = tempfile::Builder::new()
+        .prefix("baml-wasm-link-")
+        .tempdir()
+        .context("failed to create temporary directory for wasm linking")?;
+    let obj_path = tmp.path().join("program.o");
+    fs::write(&obj_path, &wasm_obj.bytes)
+        .with_context(|| format!("failed to write {}", obj_path.display()))?;
+
+    let pre_opt_path = if run_wasm_opt {
+        tmp.path().join("linked.wasm")
+    } else {
+        output_wasm.to_path_buf()
+    };
+    if let Some(parent) = pre_opt_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+
+    let mut args: Vec<OsString> = vec![
+        OsString::from("-flavor"),
+        OsString::from("wasm"),
+        OsString::from("--gc-sections"),
+        OsString::from("--no-entry"),
+        OsString::from("--export-table"),
+        OsString::from("--growable-table"),
+        OsString::from("--stack-first"),
+        OsString::from("-z"),
+        OsString::from("stack-size=4194304"),
+    ];
+    if strip {
+        args.push(OsString::from("-O2"));
+        args.push(OsString::from("--lto-O2"));
+        args.push(OsString::from("--lto-partitions=1"));
+        args.push(OsString::from("--strip-all"));
+    }
+    for exp in WASM_REQUIRED_EXPORTS {
+        args.push(OsString::from(format!("--export={exp}")));
+    }
+    args.push(obj_path.as_os_str().to_os_string());
+    args.push(runtime_lib.as_os_str().to_os_string());
+    for archive in &extras.archives {
+        args.push(archive.as_os_str().to_os_string());
+    }
+    for dir in &extras.lib_dirs {
+        args.push(OsString::from("-L"));
+        args.push(dir.as_os_str().to_os_string());
+    }
+    for arg in unwrap_wl_tokens(&extras.native_static_libs) {
+        if !arg.is_empty() {
+            args.push(OsString::from(arg));
+        }
+    }
+    for std_lib in std_libs {
+        args.push(std_lib.as_os_str().to_os_string());
+    }
+    args.push(OsString::from("-o"));
+    args.push(pre_opt_path.as_os_str().to_os_string());
+
+    let out = Command::new(&lld)
+        .args(&args)
+        .output()
+        .with_context(|| format!("failed to invoke `{}` for wasm linking", lld.display()))?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "wasm linking failed (`{}` exited with {}):\n{}",
+            lld.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim_end()
+        );
+    }
+
+    if run_wasm_opt {
+        let wasm_opt = find_executable_in_path("wasm-opt").ok_or_else(|| {
+            anyhow!(
+                "`--wasm-opt` was requested, but `wasm-opt` was not found on PATH (install Binaryen)"
+            )
+        })?;
+        if let Some(parent) = output_wasm.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let opt_out = Command::new(&wasm_opt)
+            .args([
+                "-Os",
+                "--enable-multivalue",
+                "--enable-tail-call",
+                "--enable-bulk-memory",
+                "--enable-sign-ext",
+                "--enable-mutable-globals",
+                "--enable-nontrapping-float-to-int",
+            ])
+            .arg(&pre_opt_path)
+            .arg("-o")
+            .arg(output_wasm)
+            .output()
+            .with_context(|| format!("failed to invoke `{}`", wasm_opt.display()))?;
+        if !opt_out.status.success() {
+            anyhow::bail!(
+                "`wasm-opt` failed ({}):\n{}",
+                opt_out.status,
+                String::from_utf8_lossy(&opt_out.stderr).trim_end()
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Format a list of searched filesystem locations as indented bullet points.
@@ -1246,6 +1502,30 @@ fn validate_linker_target(
     );
 }
 
+/// Strip ANSI CSI escape sequences (e.g. `\x1b[0m` emitted when
+/// `CARGO_TERM_COLOR=always` is set in CI) so color reset codes never leak
+/// into linker arguments.
+fn strip_ansi_csi(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains('\x1b') {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// Parse the argument list after `native-static-libs:` using quote-aware
 /// tokenization so paths containing spaces (such as Windows `.lib` paths or
 /// quoted Unix library paths) are never split.
@@ -1254,11 +1534,12 @@ fn validate_linker_target(
 /// preserved literally so Windows paths like `"C:\Program Files\foo.lib"` stay
 /// intact. Single quotes preserve every character literally until the closing `'`.
 pub(crate) fn parse_native_static_libs(raw: &str) -> Vec<String> {
+    let cleaned = strip_ansi_csi(raw);
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut in_token = false;
     let mut quote: Option<char> = None;
-    let mut chars = raw.chars().peekable();
+    let mut chars = cleaned.chars().peekable();
 
     while let Some(ch) = chars.next() {
         match quote {
@@ -2264,6 +2545,15 @@ mod tests {
         let missing_staged = staging.path().join("does-not-exist");
         assert!(replace_file_with_backup(&missing_staged, &target, staging.path()).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"new-binary");
+    }
+
+    #[test]
+    fn parse_native_static_libs_strips_ansi_color_codes() {
+        assert!(parse_native_static_libs(" \x1b[0m\n").is_empty());
+        assert_eq!(
+            parse_native_static_libs(" \x1b[1m-lfoo\x1b[0m -lbar\x1b[0m "),
+            vec!["-lfoo", "-lbar"]
+        );
     }
 
     #[test]
