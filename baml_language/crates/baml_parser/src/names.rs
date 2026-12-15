@@ -1,8 +1,9 @@
-//! Which names a namespace and a dependency may have.
+//! Which names a namespace, a package and a dependency may have.
 //!
 //! A namespace is written after a dot (`root.oauth.Provider`), where most words
 //! of the language are free. A dependency comes first (`auth.User`), where its
-//! name competes with everything else a path can start with.
+//! name competes with everything else a path can start with. A package's own
+//! name has to work as that first word, as a folder and as a Rust crate.
 //!
 //! | Position | Refused | Where that comes from |
 //! |---|---|---|
@@ -12,12 +13,22 @@
 //! | dependency of a stdlib package | `root`, `env` | [`ROOT_SEGMENT`], [`ENV`] |
 //! | any other dependency, also | stdlib packages | [`LangPackage`] |
 //! | | `user` | [`USER`] |
+//! | a package's own name, also | keywords | what the parser takes as a name: [`Ident`] |
+//! | | words that mean something else at the start of a path | literals, catch keywords, [`NEVER_FIRST`] |
+//! | | anything but `a-z`, `0-9` and `_`, or a digit first | [`is_package_spelling`] |
+//! | | names with a meaning in generated Rust | [`RUST_NAMES`] |
 //!
 //! A new keyword or stdlib package needs no change here: both are read from
 //! the sets the compiler itself uses.
 
 use baml_base::{LangPackage, dependency_root_segments};
-use baml_syntax::{lexer::lex, token::TokenIdx};
+use baml_syntax::{
+    lexer::lex,
+    token::{
+        Ident, KindSet, TokenIdx, TokenSet as _,
+        sets::{CatchKw, LiteralExprToken},
+    },
+};
 
 use crate::lookahead::PATH_SEGMENT;
 
@@ -29,6 +40,14 @@ const ENV: &str = "env";
 
 /// By hand: the wire codec reads the package name `user` as the artifact's own package.
 const USER: &str = "user";
+
+/// By hand: `std`, `core` and `alloc` are Rust's own crates, `impls` is a module
+/// of every generated crate, and `baml_native_rt` is the runtime crate that a
+/// package called `native_rt` would collide with.
+const RUST_NAMES: [&str; 5] = ["std", "core", "alloc", "impls", "native_rt"];
+
+/// By hand: `_` is the wildcard pattern, and inside a method `self` is the value.
+const NEVER_FIRST: [&str; 2] = ["_", "self"];
 
 /// Where a name is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +61,9 @@ pub enum Position {
     /// The same in a stdlib package, which names its siblings itself. Other
     /// packages have an edge to each of them already.
     StdlibDependency,
+    /// `[package].name`: what `-p` takes, and what other packages call it
+    /// unless their dependency key says otherwise.
+    Package,
 }
 
 /// Why `name` can't be used at `position`, as a clause to put in an error;
@@ -75,13 +97,72 @@ pub fn why_refused(name: &str, position: Position) -> Option<String> {
             ENV => Some(format!("`{ENV}` reads environment variables")),
             _ => None,
         },
+        Position::Package => why_refused(name, Position::Dependency).or_else(|| {
+            if !is_package_spelling(name) {
+                Some(
+                    "a package name has only lowercase letters, digits and `_`, and doesn't \
+                     start with a digit"
+                        .to_string(),
+                )
+            } else if !starts_a_path(name) {
+                Some(format!(
+                    "`{name}` is a BAML keyword, so other packages couldn't write `{name}.Item`"
+                ))
+            } else if RUST_NAMES.contains(&name) {
+                Some(format!(
+                    "`{name}` has a meaning of its own in generated Rust"
+                ))
+            } else {
+                None
+            }
+        }),
     }
+}
+
+/// A package name as close to `name` as the rules allow: `my-app` becomes
+/// `my_app`.
+pub fn package_name_like(name: &str) -> String {
+    let spelled = with_underscores(name).to_ascii_lowercase();
+    let spelled = spelled.trim_matches('_').to_string();
+    if spelled.is_empty() {
+        "my_app".to_string()
+    } else if why_refused(&spelled, Position::Package).is_some() {
+        format!("my_{spelled}")
+    } else {
+        spelled
+    }
+}
+
+/// `name` with a `_` for every character no BAML name can have.
+pub fn with_underscores(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
 }
 
 /// Whether the parser takes `name` after a `.` in a path.
 fn is_path_segment(name: &str) -> bool {
+    is_one_of(name, PATH_SEGMENT)
+}
+
+/// Whether `name.Item` reads as a path wherever a path can be written.
+fn starts_a_path(name: &str) -> bool {
+    is_one_of(name, Ident::KINDS)
+        && !is_one_of(name, LiteralExprToken::KINDS.union(CatchKw::KINDS))
+        && !NEVER_FIRST.contains(&name)
+}
+
+/// Whether `name` is a single token of one of `kinds`.
+fn is_one_of(name: &str, kinds: KindSet) -> bool {
     let tokens = lex(name);
-    tokens.len() == 1 && PATH_SEGMENT.contains(tokens.kind(TokenIdx(0)))
+    tokens.len() == 1 && kinds.contains(tokens.kind(TokenIdx(0)))
+}
+
+fn is_package_spelling(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn is_word(name: &str) -> bool {
@@ -113,6 +194,47 @@ mod tests {
         refused.sort_unstable();
         refused.dedup();
         refused.join(" ")
+    }
+
+    #[test]
+    fn refused_package_names() {
+        assert_eq!(
+            refused(Position::Package),
+            "2v _ ai anthropic assert await aws baml break catch catch_all catch_all_panics \
+             class claude_code codex continue defer else enum env extends false for function \
+             generator google if implement implements in instanceof interface is let log match \
+             my-auth null openai reflect requires retry_policy return root self spawn \
+             template_string test testing testset throw throws trace true typesafeai user \
+             vercel while"
+        );
+        for name in ["std", "core", "alloc", "impls", "native_rt"] {
+            assert!(why_refused(name, Position::Package).is_some(), "{name}");
+        }
+        for name in ["my-app", "My_App", "1st", "a.b", "", "caf\u{e9}"] {
+            assert!(why_refused(name, Position::Package).is_some(), "{name}");
+        }
+        for name in [
+            "auth", "my_app", "v2", "_shared", "client", "type", "stream",
+        ] {
+            assert_eq!(why_refused(name, Position::Package), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn suggested_package_names_are_accepted() {
+        for (name, suggested) in [
+            ("my-app", "my_app"),
+            ("My.App", "my_app"),
+            ("1st", "my_1st"),
+            ("ai", "my_ai"),
+            ("class", "my_class"),
+            ("self", "my_self"),
+            ("--", "my_app"),
+            ("auth", "auth"),
+        ] {
+            assert_eq!(package_name_like(name), suggested);
+            assert_eq!(why_refused(suggested, Position::Package), None);
+        }
     }
 
     /// Any valid TOML key is a dependency name, keywords included, unless it

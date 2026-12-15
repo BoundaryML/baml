@@ -5,7 +5,7 @@ use baml_base::{
     namespace::{BAML_SRC_DIR, folder_names, is_transparent_folder},
 };
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase};
-use baml_parser::names::{Position, why_refused};
+use baml_parser::names::{Position, why_refused, with_underscores};
 use indexmap::{IndexMap, map::Entry};
 use text_size::TextRange;
 
@@ -133,10 +133,7 @@ fn suggestion(name: &str, position: Position) -> Option<String> {
     if name == "test" {
         return Some("tests".to_string());
     }
-    let spelled: String = name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
+    let spelled = with_underscores(name);
     (spelled != name
         && !is_transparent_folder(&spelled)
         && why_refused(&spelled, position).is_none())
