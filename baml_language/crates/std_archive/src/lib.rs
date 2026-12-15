@@ -250,11 +250,17 @@ fn extract_archive(data: &[u8], format: &str, dest: &Path) -> Result<(), String>
 }
 
 #[cfg(target_family = "wasm")]
-async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
+enum HostFsErr {
+    NotFound(String),
+    Other(OwnedThrow<Io::Owned>),
+}
+
+#[cfg(target_family = "wasm")]
+async fn host_fs_call_classified(kind: u32, req: &[u8]) -> Result<Vec<u8>, HostFsErr> {
     use baml_native_rt::host::{self, Status, fs_proto};
 
     let Some(mut op) = host::fs_op(kind, req) else {
-        return Err(OwnedThrow::Panic(
+        return Err(HostFsErr::Other(OwnedThrow::Panic(
             crate::bindings::OwnedPanic::HostUnavailable(
                 crate::bindings::panics::HostUnavailable::Owned {
                     resource: "filesystem".to_string(),
@@ -263,29 +269,99 @@ async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, OwnedThrow<Io::O
                             .to_string(),
                 },
             ),
-        ));
+        )));
     };
     let Some(msg) = op.next_message().await else {
-        return Err(io_err("Archive extract: host closed operation".to_owned()));
+        return Err(HostFsErr::Other(io_err(
+            "Archive extract: host closed operation".to_owned(),
+        )));
     };
     match msg.status {
         Status::End => Ok(msg.data),
         Status::Error | Status::Timeout | Status::Data => {
             let (code, detail) = fs_proto::decode_error(&msg.data);
             if code == fs_proto::ERR_UNSUPPORTED {
-                Err(OwnedThrow::Panic(
+                Err(HostFsErr::Other(OwnedThrow::Panic(
                     crate::bindings::OwnedPanic::HostUnavailable(
                         crate::bindings::panics::HostUnavailable::Owned {
                             resource: "filesystem".to_string(),
                             message: detail,
                         },
                     ),
-                ))
+                )))
+            } else if code == fs_proto::ERR_NOT_FOUND {
+                Err(HostFsErr::NotFound(detail))
             } else {
-                Err(io_err(detail))
+                Err(HostFsErr::Other(io_err(detail)))
             }
         }
     }
+}
+
+#[cfg(target_family = "wasm")]
+async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
+    match host_fs_call_classified(kind, req).await {
+        Ok(data) => Ok(data),
+        Err(HostFsErr::NotFound(detail)) => Err(io_err(detail)),
+        Err(HostFsErr::Other(err)) => Err(err),
+    }
+}
+
+/// Normalizes an extraction destination so preflight (`mkdir`/`lstat`/`readdir`)
+/// and extraction writes target the exact same path, rejecting empty paths and
+/// stripping trailing separators (which would force `lstat` on Linux/POSIX to
+/// traverse a trailing-slash symlink) without collapsing filesystem roots.
+#[cfg(target_family = "wasm")]
+fn normalize_extract_dest(dest: &str) -> Result<String, OwnedThrow<Io::Owned>> {
+    if dest.is_empty() {
+        return Err(io_err(
+            "Archive destination path cannot be empty".to_owned(),
+        ));
+    }
+    let trimmed = dest.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() {
+        Ok(if dest.starts_with('\\') {
+            "\\".to_owned()
+        } else {
+            "/".to_owned()
+        })
+    } else if trimmed.len() == 2
+        && trimmed.as_bytes()[0].is_ascii_alphabetic()
+        && trimmed.as_bytes()[1] == b':'
+        && dest.len() > 2
+    {
+        Ok(format!("{trimmed}/"))
+    } else {
+        Ok(trimmed.to_owned())
+    }
+}
+
+/// Writes an extracted file only if no host-equivalent entry already exists at
+/// `path`, preventing case-insensitive filesystems from silently overwriting an
+/// earlier member (e.g. `Report.txt` vs `report.txt`) while preserving distinct
+/// entries on case-sensitive destinations.
+#[cfg(target_family = "wasm")]
+async fn host_write_extracted_file(path: &str, bytes: &[u8]) -> Result<(), OwnedThrow<Io::Owned>> {
+    use baml_native_rt::host::fs_proto;
+
+    let mut stat_req = Vec::with_capacity(5 + path.len());
+    fs_proto::push_str(&mut stat_req, path);
+    stat_req.push(0); // lstat
+    match host_fs_call_classified(fs_proto::STAT, &stat_req).await {
+        Ok(_) => {
+            return Err(io_err(format!(
+                "Archive member `{path}` conflicts with an already-extracted entry on this filesystem"
+            )));
+        }
+        Err(HostFsErr::NotFound(_)) => {}
+        Err(HostFsErr::Other(err)) => return Err(err),
+    }
+
+    let mut wreq = Vec::with_capacity(8 + path.len() + bytes.len());
+    fs_proto::push_str(&mut wreq, path);
+    fs_proto::push_bytes(&mut wreq, bytes);
+    host_fs_call(fs_proto::WRITE_FILE, &wreq).await?;
+    Ok(())
 }
 
 #[cfg(target_family = "wasm")]
@@ -301,7 +377,7 @@ async fn host_mkdir_all(path: &str) -> Result<(), OwnedThrow<Io::Owned>> {
 #[cfg(target_family = "wasm")]
 fn join_posix(dest: &str, rel: &Path) -> Result<String, String> {
     let rel_str = path_string(rel)?.replace('\\', "/");
-    let base = dest.trim_end_matches('/');
+    let base = dest.trim_end_matches(['/', '\\']);
     if base.is_empty() {
         Ok(format!("/{rel_str}"))
     } else {
@@ -369,6 +445,9 @@ async fn extract_archive_host(
     dest: &str,
 ) -> Result<(), OwnedThrow<Io::Owned>> {
     use baml_native_rt::host::fs_proto;
+
+    let dest = normalize_extract_dest(dest)?;
+    let dest = dest.as_str();
 
     host_mkdir_all(dest).await?;
 
@@ -490,10 +569,7 @@ async fn extract_archive_host(
                     host_mkdir_all(parent).await?;
                 }
             }
-            let mut wreq = Vec::with_capacity(8 + path.len() + bytes.len());
-            fs_proto::push_str(&mut wreq, &path);
-            fs_proto::push_bytes(&mut wreq, &bytes);
-            host_fs_call(fs_proto::WRITE_FILE, &wreq).await?;
+            host_write_extracted_file(&path, &bytes).await?;
             if let Some(m) = mode {
                 let mut creq = Vec::with_capacity(8 + path.len());
                 fs_proto::push_str(&mut creq, &path);
@@ -513,10 +589,7 @@ async fn extract_archive_host(
                         host_mkdir_all(parent).await?;
                     }
                 }
-                let mut wreq = Vec::with_capacity(8 + path.len() + bytes.len());
-                fs_proto::push_str(&mut wreq, &path);
-                fs_proto::push_bytes(&mut wreq, &bytes);
-                host_fs_call(fs_proto::WRITE_FILE, &wreq).await?;
+                host_write_extracted_file(&path, &bytes).await?;
                 if let Some(m) = mode {
                     let mut creq = Vec::with_capacity(8 + path.len());
                     fs_proto::push_str(&mut creq, &path);

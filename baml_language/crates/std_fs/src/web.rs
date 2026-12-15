@@ -524,20 +524,45 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
     }
 
     async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        struct CloseGuard(FsHandle);
+        struct CloseGuard(Option<FsHandle>);
         impl Drop for CloseGuard {
             fn drop(&mut self) {
-                host::fs_close_handle(self.0);
+                if let Some(h) = self.0.take() {
+                    host::fs_close_handle(h);
+                }
             }
         }
         if let Some(handle) = self.take() {
-            let guard = CloseGuard(handle);
-            call_fs(
+            let mut guard = CloseGuard(Some(handle));
+            let flush_res = call_fs(
                 "baml.fs.File.close",
                 fs_proto::FILE_FLUSH,
-                &guard.0.to_le_bytes(),
+                &handle.to_le_bytes(),
             )
-            .await?;
+            .await;
+            let close_res = call_fs(
+                "baml.fs.File.close",
+                fs_proto::FILE_CLOSE,
+                &handle.to_le_bytes(),
+            )
+            .await;
+            match close_res {
+                Ok(_) => {
+                    guard.0 = None;
+                    flush_res?;
+                }
+                Err(FsErr::Unavailable(_)) => {
+                    // Older/custom host without `FILE_CLOSE`: fall back to `Drop`
+                    // invoking `host::fs_close_handle` and preserve `flush_res`.
+                    flush_res?;
+                }
+                Err(err) => {
+                    // Host handled `FILE_CLOSE` and reported a close I/O error.
+                    guard.0 = None;
+                    flush_res?;
+                    return Err(err.into());
+                }
+            }
         }
         Ok(())
     }

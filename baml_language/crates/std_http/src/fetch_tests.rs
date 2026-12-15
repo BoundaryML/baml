@@ -548,7 +548,8 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
     }
     assert!(p_event.feed(&line).error.is_some());
 
-    // 4. Sticky large `id:` repeated across many small events hits MAX_SSE_BATCH_BYTES.
+    // 4. Sticky large `id:` repeated across many small events splits cleanly into
+    //    bounded batches instead of aborting the stream, delivering all 16 events.
     let mut p_batch = crate::sse::SseParser::default();
     let mut big_id = b"id: ".to_vec();
     big_id.resize(4 + 2 * 1024 * 1024, b'z');
@@ -556,9 +557,24 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
     for _ in 0..16 {
         big_id.extend_from_slice(b"data: x\n\n");
     }
-    let r = p_batch.feed(&big_id);
-    assert!(r.error.is_some(), "expected batch byte cap to trigger");
-    assert!(!r.events.is_empty() && r.events.len() < 16);
+    let mut total_events = 0usize;
+    let mut batches = 0usize;
+    let mut r = p_batch.feed_chunk(&big_id, true);
+    loop {
+        assert!(r.error.is_none(), "unexpected error: {:?}", r.error);
+        assert!(!r.events.is_empty());
+        total_events += r.events.len();
+        batches += 1;
+        if !r.has_more {
+            break;
+        }
+        r = p_batch.drain_batch(true);
+    }
+    assert_eq!(total_events, 16);
+    assert!(
+        batches >= 2,
+        "expected multiple bounded batches, got {batches}"
+    );
 
     // 5. Invalid low surrogate in JSON response head fails without panic.
     let bad = br#"{"status":200,"url":"https://example.test/\uD800\u0041","headers":[]}"#;

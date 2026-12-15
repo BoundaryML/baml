@@ -177,15 +177,20 @@ pub(crate) mod sse {
         pub(crate) id: Option<Arc<str>>,
     }
 
-    /// Result of feeding a chunk (or EOF) into [`SseParser`].
+    /// Result of parsing up to one bounded batch from [`SseParser`].
     ///
-    /// Complete events parsed before a size limit was exceeded are returned in
-    /// `events` alongside `error = Some(...)` so callers can deliver all valid
-    /// preceding events before surfacing the terminal error.
+    /// - Complete events parsed before a size limit was exceeded are returned in
+    ///   `events` alongside `error = Some(...)` so callers can deliver all valid
+    ///   preceding events before surfacing the terminal error.
+    /// - When a chunk contains multiple valid events whose combined size exceeds
+    ///   [`MAX_SSE_BATCH_BYTES`], parsing pauses cleanly at the event boundary and
+    ///   returns `has_more = true` so the caller can deliver the current batch and
+    ///   resume into a fresh batch via [`SseParser::drain_batch`] without erroring.
     #[derive(Clone, Debug, Default, PartialEq, Eq)]
     pub(crate) struct SseFeedResult {
         pub(crate) events: Vec<SseEvent>,
         pub(crate) error: Option<String>,
+        pub(crate) has_more: bool,
     }
 
     const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
@@ -195,13 +200,19 @@ pub(crate) mod sse {
     pub(crate) const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
     /// Maximum cumulative byte size of all dispatched events returned in one batch.
     /// Guards against CWE-400 amplification (e.g. a large sticky `id:` repeated
-    /// across thousands of tiny events in a single chunk).
+    /// across thousands of tiny events in a single chunk) by splitting into
+    /// bounded batches rather than aborting valid multi-event chunks.
     pub(crate) const MAX_SSE_BATCH_BYTES: usize = 16 * 1024 * 1024;
+    /// Fixed per-event overhead charged against `MAX_SSE_BATCH_BYTES` so bursts
+    /// of empty `data:\n\n` events remain bounded in memory as well.
+    const SSE_EVENT_OVERHEAD_BYTES: usize = 64;
 
     /// Incremental WHATWG `text/event-stream` parser:
     /// - Strips a single leading UTF-8 BOM (even when split across chunks).
     /// - Scans buffered lines in `O(N)` time per chunk (single trailing drain).
     /// - Handles `\n`, `\r\n`, and standalone `\r` line endings.
+    /// - Joins `data:` lines into one buffer (`data: String`) instead of retaining
+    ///   a `Vec<String>` per line (prevents CWE-400 per-line header amplification).
     /// - Enforces bounded incomplete-line, pending-event, and per-batch memory limits.
     #[derive(Default)]
     pub(crate) struct SseParser {
@@ -210,23 +221,74 @@ pub(crate) mod sse {
         scan_pos: usize,
         bom_checked: bool,
         event_type: String,
-        data_lines: Vec<String>,
+        data: String,
+        has_data: bool,
         event_bytes: usize,
         id: Option<Arc<str>>,
     }
 
+    enum DispatchOutcome {
+        Done,
+        /// Current batch is full; pause before consuming this event boundary so
+        /// the next `drain_batch` call delivers it in a fresh batch.
+        PauseForNextBatch,
+        Overflow(String),
+    }
+
     impl SseParser {
+        /// Releases all buffered bytes, pending event storage, and sticky `id`.
+        pub(crate) fn reset(&mut self) {
+            *self = Self::default();
+        }
+
         fn clear_on_overflow(&mut self) {
             self.buffer.clear();
             self.scan_pos = 0;
             self.event_type.clear();
-            self.data_lines.clear();
+            self.data.clear();
+            self.has_data = false;
             self.event_bytes = 0;
         }
 
+        #[cfg(test)]
         pub(crate) fn feed(&mut self, chunk: &[u8]) -> SseFeedResult {
-            self.buffer.extend_from_slice(chunk);
+            self.feed_chunk(chunk, false)
+        }
 
+        /// Appends `chunk`, optionally marks EOF (flushing any partial final line),
+        /// and parses up to one bounded batch.
+        pub(crate) fn feed_chunk(&mut self, chunk: &[u8], eof: bool) -> SseFeedResult {
+            self.buffer.extend_from_slice(chunk);
+            if eof {
+                self.mark_eof();
+            }
+            self.parse_batch(eof)
+        }
+
+        /// Marks EOF on the internal buffer so any partial final line is terminated
+        /// once before parsing remaining batches.
+        pub(crate) fn mark_eof(&mut self) {
+            self.bom_checked = true;
+            if !self.buffer.is_empty() && self.buffer.last() != Some(&b'\n') {
+                self.buffer.push(b'\n');
+            }
+        }
+
+        /// Resumes parsing buffered bytes into a fresh batch after a previous
+        /// call returned `has_more = true`.
+        pub(crate) fn drain_batch(&mut self, eof: bool) -> SseFeedResult {
+            self.parse_batch(eof)
+        }
+
+        /// Ends the stream cleanly on EOF: a partial last line is processed and
+        /// any pending event is dispatched even without a closing blank line.
+        /// Must NOT be called on mid-stream errors or timeouts.
+        pub(crate) fn finish(&mut self) -> SseFeedResult {
+            self.mark_eof();
+            self.parse_batch(true)
+        }
+
+        fn parse_batch(&mut self, eof: bool) -> SseFeedResult {
             // WHATWG HTML §9.2.6: strip one leading UTF-8 BOM (U+FEFF) from the stream.
             if !self.bom_checked {
                 if self.buffer.starts_with(&UTF8_BOM) {
@@ -254,15 +316,46 @@ pub(crate) mod sse {
                         error: Some(format!(
                             "SSE line exceeded maximum length of {MAX_SSE_LINE_BYTES} bytes"
                         )),
+                        has_more: false,
                     };
+                }
+                if pos == line_end {
+                    match self.try_dispatch(&mut events, &mut batch_bytes) {
+                        DispatchOutcome::Done => {
+                            pos = line_end + skip;
+                            scan = pos;
+                            continue;
+                        }
+                        DispatchOutcome::PauseForNextBatch => {
+                            // Keep this blank line at the head of `self.buffer` so the
+                            // next `drain_batch` dispatches the pending event first.
+                            if pos > 0 {
+                                self.buffer.drain(..pos);
+                            }
+                            self.scan_pos = 0;
+                            return SseFeedResult {
+                                events,
+                                error: None,
+                                has_more: true,
+                            };
+                        }
+                        DispatchOutcome::Overflow(err) => {
+                            return SseFeedResult {
+                                events,
+                                error: Some(err),
+                                has_more: false,
+                            };
+                        }
+                    }
                 }
                 let line = String::from_utf8_lossy(&self.buffer[pos..line_end]).into_owned();
                 pos = line_end + skip;
                 scan = pos;
-                if let Err(err) = self.process_line(&line, &mut events, &mut batch_bytes) {
+                if let Err(err) = self.process_field_line(&line) {
                     return SseFeedResult {
                         events,
                         error: Some(err),
+                        has_more: false,
                     };
                 }
             }
@@ -280,6 +373,7 @@ pub(crate) mod sse {
                     error: Some(format!(
                         "SSE incomplete line exceeded maximum length of {MAX_SSE_LINE_BYTES} bytes"
                     )),
+                    has_more: false,
                 };
             }
             // Hold a trailing `\r` unscanned so the next chunk determines whether `\n` follows.
@@ -288,93 +382,79 @@ pub(crate) mod sse {
             } else {
                 self.buffer.len()
             };
+            if eof {
+                match self.try_dispatch(&mut events, &mut batch_bytes) {
+                    DispatchOutcome::Done => {}
+                    DispatchOutcome::PauseForNextBatch => {
+                        return SseFeedResult {
+                            events,
+                            error: None,
+                            has_more: true,
+                        };
+                    }
+                    DispatchOutcome::Overflow(err) => {
+                        return SseFeedResult {
+                            events,
+                            error: Some(err),
+                            has_more: false,
+                        };
+                    }
+                }
+            }
             SseFeedResult {
                 events,
                 error: None,
+                has_more: false,
             }
         }
 
-        /// Ends the stream cleanly on EOF: a partial last line is processed and
-        /// any pending event is dispatched even without a closing blank line.
-        /// Must NOT be called on mid-stream errors or timeouts.
-        pub(crate) fn finish(&mut self) -> SseFeedResult {
-            self.bom_checked = true;
-            if !self.buffer.is_empty() {
-                self.buffer.push(b'\n');
-            }
-            let mut res = self.feed(&[]);
-            if res.error.is_none() {
-                let mut batch_bytes = res
-                    .events
-                    .iter()
-                    .map(|e| {
-                        e.event
-                            .len()
-                            .saturating_add(e.data.len())
-                            .saturating_add(e.id.as_deref().map_or(0, str::len))
-                    })
-                    .fold(0usize, usize::saturating_add);
-                if let Err(err) = self.dispatch(&mut res.events, &mut batch_bytes) {
-                    res.error = Some(err);
-                }
-            }
-            res
-        }
-
-        fn dispatch(
+        fn try_dispatch(
             &mut self,
             events: &mut Vec<SseEvent>,
             batch_bytes: &mut usize,
-        ) -> Result<(), String> {
-            if !self.data_lines.is_empty() {
-                let event_len = if self.event_type.is_empty() {
-                    "message".len()
-                } else {
-                    self.event_type.len()
-                };
-                let data_len = self
-                    .data_lines
-                    .iter()
-                    .map(String::len)
-                    .fold(0usize, usize::saturating_add)
-                    .saturating_add(self.data_lines.len().saturating_sub(1));
-                let id_len = self.id.as_deref().map_or(0, str::len);
-                let next_batch = batch_bytes
-                    .saturating_add(event_len)
-                    .saturating_add(data_len)
-                    .saturating_add(id_len);
-                if next_batch > MAX_SSE_BATCH_BYTES {
-                    self.clear_on_overflow();
-                    return Err(format!(
-                        "SSE batch exceeded maximum size of {MAX_SSE_BATCH_BYTES} bytes"
-                    ));
-                }
-                *batch_bytes = next_batch;
-                events.push(SseEvent {
-                    event: if self.event_type.is_empty() {
-                        "message".to_string()
-                    } else {
-                        std::mem::take(&mut self.event_type)
-                    },
-                    data: self.data_lines.join("\n"),
-                    id: self.id.clone(),
-                });
-                self.data_lines.clear();
+        ) -> DispatchOutcome {
+            if !self.has_data {
+                self.event_type.clear();
+                self.event_bytes = 0;
+                return DispatchOutcome::Done;
             }
+            let event_len = if self.event_type.is_empty() {
+                "message".len()
+            } else {
+                self.event_type.len()
+            };
+            let id_len = self.id.as_deref().map_or(0, str::len);
+            let event_cost = event_len
+                .saturating_add(self.data.len())
+                .saturating_add(id_len)
+                .saturating_add(SSE_EVENT_OVERHEAD_BYTES);
+            if event_cost > MAX_SSE_BATCH_BYTES {
+                self.clear_on_overflow();
+                return DispatchOutcome::Overflow(format!(
+                    "SSE event exceeded maximum size of {MAX_SSE_BATCH_BYTES} bytes"
+                ));
+            }
+            let next_batch = batch_bytes.saturating_add(event_cost);
+            if !events.is_empty() && next_batch > MAX_SSE_BATCH_BYTES {
+                return DispatchOutcome::PauseForNextBatch;
+            }
+            *batch_bytes = next_batch;
+            events.push(SseEvent {
+                event: if self.event_type.is_empty() {
+                    "message".to_string()
+                } else {
+                    std::mem::take(&mut self.event_type)
+                },
+                data: std::mem::take(&mut self.data),
+                id: self.id.clone(),
+            });
+            self.has_data = false;
             self.event_type.clear();
             self.event_bytes = 0;
-            Ok(())
+            DispatchOutcome::Done
         }
 
-        fn process_line(
-            &mut self,
-            line: &str,
-            events: &mut Vec<SseEvent>,
-            batch_bytes: &mut usize,
-        ) -> Result<(), String> {
-            if line.is_empty() {
-                return self.dispatch(events, batch_bytes);
-            }
+        fn process_field_line(&mut self, line: &str) -> Result<(), String> {
             if line.starts_with(':') {
                 return Ok(());
             }
@@ -398,9 +478,7 @@ pub(crate) mod sse {
                 }
                 "data" => {
                     // Account for the joining `\n` between data lines as well.
-                    let added = value
-                        .len()
-                        .saturating_add(usize::from(!self.data_lines.is_empty()));
+                    let added = value.len().saturating_add(usize::from(self.has_data));
                     self.event_bytes = self.event_bytes.saturating_add(added);
                     if self.event_bytes > MAX_SSE_EVENT_BYTES {
                         self.clear_on_overflow();
@@ -408,7 +486,11 @@ pub(crate) mod sse {
                             "SSE event exceeded maximum size of {MAX_SSE_EVENT_BYTES} bytes"
                         ));
                     }
-                    self.data_lines.push(value.to_owned());
+                    if self.has_data {
+                        self.data.push('\n');
+                    }
+                    self.data.push_str(value);
+                    self.has_data = true;
                 }
                 "id" if !value.contains('\0') => self.id = Some(Arc::<str>::from(value)),
                 _ => {}

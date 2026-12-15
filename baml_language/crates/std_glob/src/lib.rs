@@ -519,6 +519,17 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
         }
     };
 
+    // Check the root entry first so an existing regular file returns no matches
+    // (matching native `walkdir` which skips depth 0) while missing or
+    // inaccessible roots still propagate errors.
+    let mut root_stat_req = Vec::with_capacity(5 + root.len());
+    fs_proto::push_str(&mut root_stat_req, &root);
+    root_stat_req.push(u8::from(cfg.follow_symlinks));
+    let root_stat = host_fs_call(fs_proto::STAT, &root_stat_req).await?;
+    if root_stat.first().copied() != Some(fs_proto::KIND_DIR) {
+        return Ok(Vec::new());
+    }
+
     let root_canon = if cfg.follow_symlinks {
         let mut req = Vec::with_capacity(4 + root.len());
         fs_proto::push_str(&mut req, &root);
@@ -614,9 +625,10 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
             if cfg.only_files && !is_file {
                 continue;
             }
-            if pattern.is_match_entry(&entry_rel, &entry_abs) {
+            let match_abs = entry_abs.replace('\\', "/");
+            if pattern.is_match_entry(&entry_rel, &match_abs) {
                 if cfg.absolute {
-                    results.push(entry_abs);
+                    results.push(match_abs);
                 } else {
                     results.push(entry_rel);
                 }

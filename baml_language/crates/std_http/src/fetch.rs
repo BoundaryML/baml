@@ -838,101 +838,135 @@ async fn consume_response_preview(
 
 // ── Server-sent events ──────────────────────────────────────────────────────
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SsePhase {
+    /// Live host stream still open (not yet at EOF).
+    Live { pulled: bool, has_more: bool },
+    /// Host reached EOF (or buffered body), still draining paused batches.
+    DrainingEof,
+    /// All events parsed; `next()` returns `pending`, then `error`, then `None`.
+    Done,
+    /// Explicitly closed by caller; `next()` immediately returns `None`.
+    Closed,
+}
+
 /// State behind `_SseState`.
 pub(crate) struct SseInner {
     op: Option<HostOp>,
     total_timeout: Option<Duration>,
-    pulled: bool,
+    phase: SsePhase,
     parser: SseParser,
     pending: Vec<SseEvent>,
     error: Option<HttpRequestError>,
-    done: bool,
-    closed: bool,
 }
 
 impl SseInner {
     pub(crate) fn new(body: BodyState) -> Self {
-        let (op, total_timeout, pending, error, done) = match body {
-            BodyState::Live { op, total_timeout } => {
-                (Some(op), total_timeout, Vec::new(), None, false)
-            }
+        match body {
+            BodyState::Live { op, total_timeout } => Self {
+                op: Some(op),
+                total_timeout,
+                phase: SsePhase::Live {
+                    pulled: false,
+                    has_more: false,
+                },
+                parser: SseParser::default(),
+                pending: Vec::new(),
+                error: None,
+            },
             BodyState::Buffered(bytes) => {
                 let mut parser = SseParser::default();
-                let mut res = parser.feed(&bytes);
-                if res.error.is_none() {
-                    let fin = parser.finish();
-                    res.events.extend(fin.events);
-                    res.error = fin.error;
+                let res = parser.feed_chunk(&bytes, true);
+                let has_more = res.has_more && res.error.is_none();
+                if !has_more {
+                    parser.reset();
                 }
-                (
-                    None,
-                    None,
-                    res.events,
-                    res.error.map(HttpRequestError::Io),
-                    true,
-                )
+                Self {
+                    op: None,
+                    total_timeout: None,
+                    phase: if has_more {
+                        SsePhase::DrainingEof
+                    } else {
+                        SsePhase::Done
+                    },
+                    parser,
+                    pending: res.events,
+                    error: res.error.map(HttpRequestError::Io),
+                }
             }
-            BodyState::Consumed => (None, None, Vec::new(), None, true),
-        };
-        Self {
-            op,
-            total_timeout,
-            pulled: false,
-            parser: SseParser::default(),
-            pending,
-            error,
-            done,
-            closed: false,
+            BodyState::Consumed => Self {
+                op: None,
+                total_timeout: None,
+                phase: SsePhase::Done,
+                parser: SseParser::default(),
+                pending: Vec::new(),
+                error: None,
+            },
+        }
+    }
+
+    fn apply_parse_result(&mut self, res: crate::sse::SseFeedResult, eof: bool) {
+        self.pending.extend(res.events);
+        if let Some(err_msg) = res.error {
+            // Drop the host stream op and release parser allocations on overflow
+            // while keeping any valid preceding events in `self.pending`.
+            self.parser.reset();
+            self.error = Some(HttpRequestError::Io(err_msg));
+            self.phase = SsePhase::Done;
+            self.op = None;
+            return;
+        }
+        if eof {
+            self.op = None;
+            if res.has_more {
+                self.phase = SsePhase::DrainingEof;
+            } else {
+                self.parser.reset();
+                self.phase = SsePhase::Done;
+            }
+        } else {
+            self.phase = SsePhase::Live {
+                pulled: false,
+                has_more: res.has_more,
+            };
         }
     }
 
     fn absorb(&mut self, msg: Option<Message>) {
-        self.pulled = false;
         match msg {
             Some(msg) => {
                 if let Some(err) = body_message_error(&msg, self.total_timeout) {
                     // Do NOT call `self.parser.finish()` on error: a truncated
-                    // partial line must not be dispatched as a spurious event.
+                    // partial line must not be dispatched as a spurious event,
+                    // and release parser allocations immediately.
+                    self.parser.reset();
                     self.error = Some(err);
-                    self.done = true;
+                    self.phase = SsePhase::Done;
                     self.op = None;
                     return;
                 }
-                let res = self.parser.feed(&msg.data);
-                self.pending.extend(res.events);
-                if let Some(err_msg) = res.error {
-                    // Drop the host stream op immediately on overflow so
-                    // the host aborts pulling further chunks, while preserving
-                    // any valid events parsed before the overflow in `self.pending`.
-                    self.error = Some(HttpRequestError::Io(err_msg));
-                    self.done = true;
-                    self.op = None;
-                    return;
-                }
-                if msg.status == Status::End {
-                    self.finish_stream();
-                }
+                let is_end = msg.status == Status::End;
+                let res = self.parser.feed_chunk(&msg.data, is_end);
+                self.apply_parse_result(res, is_end);
             }
-            None => self.finish_stream(),
+            None => {
+                let res = self.parser.finish();
+                self.apply_parse_result(res, true);
+            }
         }
     }
 
-    fn finish_stream(&mut self) {
-        let res = self.parser.finish();
-        self.pending.extend(res.events);
-        if let Some(err_msg) = res.error {
-            self.error = Some(HttpRequestError::Io(err_msg));
-        }
-        self.done = true;
-        self.op = None;
+    fn pump_parser(&mut self) {
+        let eof = self.phase == SsePhase::DrainingEof;
+        let res = self.parser.drain_batch(eof);
+        self.apply_parse_result(res, eof);
     }
 
     /// Ends the stream and tells the host to abort the request.
     /// Dropping `self.op` wakes any parked concurrent `next()` waiters via `HostOp::drop`.
     pub(crate) fn close(&mut self) {
-        self.closed = true;
-        self.done = true;
-        self.pulled = false;
+        self.phase = SsePhase::Closed;
+        self.parser.reset();
         self.pending.clear();
         self.error = None;
         self.op = None;
@@ -970,29 +1004,39 @@ pub(crate) async fn next_sse_batch(
     poll_fn(|cx| {
         let mut state = inner.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
-            if state.closed {
+            if state.phase == SsePhase::Closed {
                 return Poll::Ready(Ok(None));
             }
             if !state.pending.is_empty() {
                 let batch = std::mem::take(&mut state.pending);
                 return Poll::Ready(Ok(Some(encode_sse_batch(&batch))));
             }
+            if matches!(
+                state.phase,
+                SsePhase::Live { has_more: true, .. } | SsePhase::DrainingEof
+            ) {
+                state.pump_parser();
+                continue;
+            }
             if let Some(err) = state.error.take() {
                 return Poll::Ready(Err(err));
             }
-            if state.done {
+            let SsePhase::Live { pulled, .. } = state.phase else {
                 return Poll::Ready(Ok(None));
-            }
+            };
             let Some(op_id) = state.op.as_ref().map(HostOp::id) else {
-                state.done = true;
+                state.phase = SsePhase::Done;
                 continue;
             };
-            if !state.pulled {
-                state.pulled = true;
+            if !pulled {
+                state.phase = SsePhase::Live {
+                    pulled: true,
+                    has_more: false,
+                };
                 host::http_pull(op_id, 1);
             }
             let Some(op) = state.op.as_mut() else {
-                state.done = true;
+                state.phase = SsePhase::Done;
                 continue;
             };
             match op.poll_message(cx) {
