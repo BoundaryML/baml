@@ -115,7 +115,7 @@ class WrapperCli {
             )
             .subcommand(
                 root.clap.Command.new("use")
-                    .about("Install if needed and select in the closest baml.toml")
+                    .about("Install if needed and select for this project or workspace")
                     .arg(
                         root.clap.Arg.new("selector").value_name("SELECTOR").required(true).help(
                             "canary, nightly, an exact release version, or a local baml-cli path",

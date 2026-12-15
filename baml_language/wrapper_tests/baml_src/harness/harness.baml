@@ -217,6 +217,27 @@ class Fixture {
         )
     }
 
+    // A workspace in `project/desk` with the folder of one package.
+    function desk(self) -> null {
+        baml.fs.mkdir(
+            `${self.root}/project/desk/packages/auth`,
+            baml.fs.MkdirOptions { recursive: true },
+        );
+        self.write("project/desk/baml.workspace.toml", "");
+    }
+
+    // [`desk`], pinned to `version`.
+    function workspace(self, version: string) -> null {
+        self.desk();
+        self.write(
+            "project/desk/baml.workspace.toml",
+            `
+                [toolchain]
+                version = "${version}"\n
+            `,
+        )
+    }
+
     function absent(self, version: string) -> null {
         self.remove(`baml/toolchains/${version}`)
     }
