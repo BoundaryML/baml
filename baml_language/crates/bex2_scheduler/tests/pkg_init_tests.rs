@@ -10,6 +10,8 @@
 //!   - Legal prelude passthrough cycles (`pkg_0 <-> pkg_1` with `has_own_init = false`)
 //!   - Failure propagation & STW Cheney GC rooting (including `StringSliceObject` flattening)
 
+// These exercise the native stack-switching scheduler.
+#![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
 use std::{

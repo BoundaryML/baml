@@ -260,8 +260,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_spawn_plan(
-        _plan_hdr: usize,
-        _plan_pay: usize,
+        _plan_hdr: u64,
+        _plan_pay: u64,
         _packed_slots: usize,
     ) {
         naked_asm!(
@@ -277,8 +277,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_await_slow(
-        _future_hdr: usize,
-        _future_pay: usize,
+        _future_hdr: u64,
+        _future_pay: u64,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -294,8 +294,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_await_any(
-        _futures_hdr: usize,
-        _futures_pay: usize,
+        _futures_hdr: u64,
+        _futures_pay: u64,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -311,8 +311,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_sleep(
-        _delay_hdr: usize,
-        _delay_pay: usize,
+        _delay_hdr: u64,
+        _delay_pay: u64,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -413,8 +413,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_sync_atomic_wait(
-        _ticket_hdr: usize,
-        _ticket_pay: usize,
+        _ticket_hdr: u64,
+        _ticket_pay: u64,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -430,8 +430,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(
-        _held_hdr: usize,
-        _held_pay: usize,
+        _held_hdr: u64,
+        _held_pay: u64,
         _shielded_flag: usize,
     ) {
         naked_asm!(

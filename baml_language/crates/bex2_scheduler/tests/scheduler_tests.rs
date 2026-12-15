@@ -8,6 +8,8 @@
 //! - `AArch64` naked `enter_task`, `baml_rt_yield`, `baml_rt_sleep`, `baml_rt_io_wait`,
 //!   `wake_task_from_io`, and `TelemetryHooks`
 
+// These exercise the native stack-switching scheduler.
+#![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
 use std::{

@@ -24,7 +24,6 @@ use std::{
     collections::HashSet,
     ffi::c_void,
     fmt::Write as _,
-    io::Write as _,
     marker::PhantomData,
     ptr::{self, NonNull},
     sync::atomic::{AtomicU32, Ordering},
@@ -1161,9 +1160,10 @@ impl FormatOpDriver {
                             }
                             FormatOpDriverMode::Eprintln => {
                                 w.in_native(|| {
-                                    let mut err = std::io::stderr().lock();
-                                    let _ = err.write_all(rendered.as_bytes());
-                                    let _ = err.write_all(b"\n");
+                                    crate::output::write_line(
+                                        crate::output::OutputStream::Stderr,
+                                        rendered.as_bytes(),
+                                    );
                                 });
                                 return DriverStep::Done(Value::NULL);
                             }
@@ -3716,7 +3716,10 @@ impl JsonDecodeDriver {
 
 enum EncodeOutput {
     Text(String),
-    JsonValue,
+    /// A BAML `json` value, built by the function given (always
+    /// [`JsonNode::to_baml_json`]). Passing it from `baml_rt_json_from_start`
+    /// keeps the map construction it needs out of binaries that only stringify.
+    JsonValue(fn(&JsonNode, &mut OSWorker) -> Value),
 }
 
 #[derive(Clone, Copy)]
@@ -3811,7 +3814,7 @@ impl JsonEncodeDriver {
                         DriverStep::Done(Value::NULL)
                     }
                 },
-                EncodeOutput::JsonValue => DriverStep::Done(node.to_baml_json(w)),
+                EncodeOutput::JsonValue(to_value) => DriverStep::Done(to_value(&node, w)),
             },
             Err(err) => {
                 throw_json_serialization_error(w, &err);
@@ -4222,7 +4225,8 @@ impl JsonEncodeDriver {
 // Top-Level DriverState Enum & `baml_rt_driver_resume`
 // ============================================================================
 
-enum DriverState {
+/// The resumable operation a [`DriverState`] runs.
+enum DriverKind {
     Eq(EqDriver),
     Format(FormatOpDriver),
     MapOp(MapOpDriver),
@@ -4232,38 +4236,120 @@ enum DriverState {
     JsonEncode(JsonEncodeDriver),
 }
 
+type DriverStepFn =
+    fn(&mut DriverKind, &mut OSWorker, &RootPool, Option<Value>) -> DriverStep<Value>;
+
+/// A suspended resumable operation and the function that advances it.
+///
+/// Selecting `step_fn` where the operation starts rather than matching every
+/// variant inside `baml_rt_driver_resume` lets `wasm-ld --gc-sections` drop
+/// every unused driver from statically linked binaries.
+struct DriverState {
+    kind: DriverKind,
+    step_fn: DriverStepFn,
+}
+
+macro_rules! driver_kind {
+    ($ctor:ident, $step:ident, $variant:ident, $ty:ty, |$d:ident, $w:ident, $pool:ident, $ret:ident| $body:expr) => {
+        fn $step(
+            kind: &mut DriverKind,
+            $w: &mut OSWorker,
+            $pool: &RootPool,
+            $ret: Option<Value>,
+        ) -> DriverStep<Value> {
+            let DriverKind::$variant($d) = kind else {
+                unreachable!("driver step function does not match its kind")
+            };
+            $body
+        }
+
+        impl DriverState {
+            #[inline]
+            fn $ctor(d: $ty) -> Self {
+                DriverState {
+                    kind: DriverKind::$variant(d),
+                    step_fn: $step,
+                }
+            }
+        }
+    };
+}
+
+driver_kind!(
+    eq,
+    step_eq,
+    Eq,
+    EqDriver,
+    |d, w, pool, hook_ret| match d.step(w, pool, hook_ret) {
+        DriverStep::Done(eq) => DriverStep::Done(Value::boolean(eq)),
+        DriverStep::Call(c) => DriverStep::Call(c),
+    }
+);
+driver_kind!(
+    format,
+    step_format,
+    Format,
+    FormatOpDriver,
+    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
+);
+driver_kind!(
+    map_op,
+    step_map_op,
+    MapOp,
+    MapOpDriver,
+    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
+);
+driver_kind!(
+    compare,
+    step_compare,
+    Compare,
+    CompareDriver,
+    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
+);
+driver_kind!(
+    hash_structural,
+    step_hash_structural,
+    HashStructural,
+    HashStructuralDriver,
+    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
+);
+driver_kind!(
+    json_decode,
+    step_json_decode,
+    JsonDecode,
+    JsonDecodeDriver,
+    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
+);
+driver_kind!(
+    json_encode,
+    step_json_encode,
+    JsonEncode,
+    JsonEncodeDriver,
+    |d, w, pool, hook_ret| d.step(w, pool, hook_ret)
+);
+
 impl DriverState {
     #[inline]
     fn handles_exception(&self) -> bool {
         matches!(
-            self,
-            Self::JsonDecode(_)
-                | Self::JsonEncode(_)
-                | Self::MapOp(MapOpDriver {
+            self.kind,
+            DriverKind::JsonDecode(_)
+                | DriverKind::JsonEncode(_)
+                | DriverKind::MapOp(MapOpDriver {
                     phase: MapOpPhase::FormatMissingKey(_),
                     ..
                 })
         )
     }
 
+    #[inline]
     fn step(
         &mut self,
         w: &mut OSWorker,
         pool: &RootPool,
         hook_ret: Option<Value>,
     ) -> DriverStep<Value> {
-        match self {
-            Self::Eq(d) => match d.step(w, pool, hook_ret) {
-                DriverStep::Done(eq) => DriverStep::Done(Value::boolean(eq)),
-                DriverStep::Call(c) => DriverStep::Call(c),
-            },
-            Self::Format(d) => d.step(w, pool, hook_ret),
-            Self::MapOp(d) => d.step(w, pool, hook_ret),
-            Self::Compare(d) => d.step(w, pool, hook_ret),
-            Self::HashStructural(d) => d.step(w, pool, hook_ret),
-            Self::JsonDecode(d) => d.step(w, pool, hook_ret),
-            Self::JsonEncode(d) => d.step(w, pool, hook_ret),
-        }
+        (self.step_fn)(&mut self.kind, w, pool, hook_ret)
     }
 }
 
@@ -4463,7 +4549,7 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
         w,
         lhs,
         rhs,
-        |rl, rr| DriverState::Eq(EqDriver::new(rl, rr)),
+        |rl, rr| DriverState::eq(EqDriver::new(rl, rr)),
         step,
     )
 }
@@ -4502,7 +4588,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
         w,
         val,
         |r_v| {
-            DriverState::Format(FormatOpDriver {
+            DriverState::format(FormatOpDriver {
                 sub: Some(FormatDriver::new(r_v, false)),
                 mode: FormatOpDriverMode::ReturnString,
             })
@@ -4533,7 +4619,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
         w,
         val,
         |r_v| {
-            DriverState::Format(FormatOpDriver {
+            DriverState::format(FormatOpDriver {
                 sub: Some(FormatDriver::new(r_v, true)),
                 mode: FormatOpDriverMode::ReturnString,
             })
@@ -4599,7 +4685,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
         let trace_str = unsafe { format_stack_trace_value(w.get_root(r_trace)) };
         driver_links.push((pool.push(w, w.get_root(r_err)), trace_str));
     }
-    let driver = DriverState::Format(FormatOpDriver {
+    let driver = DriverState::format(FormatOpDriver {
         sub: None,
         mode: FormatOpDriverMode::ErrorContext {
             links: driver_links,
@@ -4637,7 +4723,7 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
         w,
         arr,
         |r_arr| {
-            DriverState::Format(FormatOpDriver {
+            DriverState::format(FormatOpDriver {
                 sub: None,
                 mode: FormatOpDriverMode::ArrayJoin {
                     r_arr,
@@ -4666,9 +4752,7 @@ pub unsafe extern "C" fn baml_rt_eprintln_start(
     if let Ok(s) = unsafe { format_value_fast(w, val, false) } {
         w.pop_roots_to(mark);
         w.in_native(|| {
-            let mut err = std::io::stderr().lock();
-            let _ = err.write_all(s.as_bytes());
-            let _ = err.write_all(b"\n");
+            crate::output::write_line(crate::output::OutputStream::Stderr, s.as_bytes());
         });
         return step.write_done(Value::NULL);
     }
@@ -4678,7 +4762,7 @@ pub unsafe extern "C" fn baml_rt_eprintln_start(
         w,
         val,
         |r_v| {
-            DriverState::Format(FormatOpDriver {
+            DriverState::format(FormatOpDriver {
                 sub: Some(FormatDriver::new(r_v, false)),
                 mode: FormatOpDriverMode::Eprintln,
             })
@@ -4718,7 +4802,7 @@ fn start_map_op_driver(
             });
         }
     };
-    let driver = DriverState::MapOp(MapOpDriver {
+    let driver = DriverState::map_op(MapOpDriver {
         kind,
         r_map,
         r_key,
@@ -4898,14 +4982,16 @@ pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
     worker: *mut OSWorker,
-    ordering_enum: Option<ThinPtr<EnumObject>>,
-    compare_iface: Option<ThinPtr<InterfaceObject>>,
+    ordering_enum: *const u8,
+    compare_iface: *const u8,
     lhs_hdr: u64,
     lhs_pay: u64,
     rhs_hdr: u64,
     rhs_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
+    let ordering_enum = unsafe { ThinPtr::<EnumObject>::from_raw_addr(ordering_enum) };
+    let compare_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(compare_iface) };
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
@@ -4925,7 +5011,7 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
         lhs,
         rhs,
         |r_l, r_r| {
-            DriverState::Compare(CompareDriver {
+            DriverState::compare(CompareDriver {
                 ordering_enum,
                 compare_iface,
                 frames: Vec::new(),
@@ -4940,14 +5026,16 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
     worker: *mut OSWorker,
-    hasher_iface: Option<ThinPtr<InterfaceObject>>,
-    equals_iface: Option<ThinPtr<InterfaceObject>>,
+    hasher_iface: *const u8,
+    equals_iface: *const u8,
     val_hdr: u64,
     val_pay: u64,
     state_hdr: u64,
     state_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
+    let hasher_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(hasher_iface) };
+    let equals_iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(equals_iface) };
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
@@ -4970,7 +5058,7 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
         val,
         state,
         |r_v, r_s| {
-            DriverState::HashStructural(HashStructuralDriver {
+            DriverState::hash_structural(HashStructuralDriver {
                 hasher_iface,
                 equals_iface,
                 r_state: r_s,
@@ -5025,7 +5113,7 @@ fn start_json_parse_from_node_owned(
         Err(FastDecodeErr::NeedsResumable) => {
             let mark = w.root_mark();
             let pool = RootPool::new(w);
-            let driver = DriverState::JsonDecode(JsonDecodeDriver::new(node, owned_ty, opts));
+            let driver = DriverState::json_decode(JsonDecodeDriver::new(node, owned_ty, opts));
             start_driver(w, &pool, mark, driver, step)
         }
     }
@@ -5050,7 +5138,8 @@ pub(crate) unsafe fn start_json_parse_from_node(
     start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
 }
 
-/// Starts a resumable JSON decode from a raw UTF-8 JSON string (used by `cli_entry` and `baml_rt_json_parse_start`).
+/// Starts a resumable JSON decode from a raw UTF-8 JSON string (used by `cli_entry`).
+#[cfg(not(stackless))]
 pub(crate) unsafe fn start_json_parse_from_str(
     w: &mut OSWorker,
     raw: &str,
@@ -5166,7 +5255,7 @@ fn start_json_encode(
                         step.write_done(Value::NULL)
                     }
                 },
-                EncodeOutput::JsonValue => step.write_done(node.to_baml_json(w)),
+                EncodeOutput::JsonValue(to_value) => step.write_done(to_value(&node, w)),
             }
         }
         Err(FastSerializeErr::Serialize(err)) => {
@@ -5180,7 +5269,7 @@ fn start_json_encode(
             start_with_1_root(
                 w,
                 live_val,
-                |r_v| DriverState::JsonEncode(JsonEncodeDriver::new(r_v, opts, output)),
+                |r_v| DriverState::json_encode(JsonEncodeDriver::new(r_v, opts, output)),
                 step,
             )
         }
@@ -5235,5 +5324,11 @@ pub unsafe extern "C" fn baml_rt_json_from_start(
         omit_nulls: omit_nulls != 0,
         skip_top_custom_hook: skip_top_custom_hook != 0,
     };
-    start_json_encode(w, val, opts, EncodeOutput::JsonValue, step)
+    start_json_encode(
+        w,
+        val,
+        opts,
+        EncodeOutput::JsonValue(JsonNode::to_baml_json),
+        step,
+    )
 }

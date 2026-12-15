@@ -4,6 +4,7 @@
 //! [`AwaitAnyGroup`] coordination.
 
 use std::{
+    ffi::c_void,
     mem::{align_of, size_of},
     ptr,
     sync::{
@@ -27,6 +28,16 @@ pub const WAITER_KIND_SINGLE: u32 = 0;
 /// `WaiterNode::kind` for an `AwaitAny` registration linked to an [`AwaitAnyGroup`].
 pub const WAITER_KIND_AWAIT_ANY: u32 = 1;
 
+/// `WaiterNode::kind` for a one-shot Rust callback invoked upon settlement
+/// (`target` = `ctx: *mut c_void`, `index_or_gen` = `FutureCallbackFn as usize as u64`).
+///
+/// Used by `baml_native_rt_call0_start` to wake a Rust `Future` on both native and
+/// stackless wasm without spawning a stackful watcher task.
+pub const WAITER_KIND_CALLBACK: u32 = 2;
+
+/// One-shot callback registered on a [`FutureObject`] via [`future_register_callback`].
+pub type FutureCallbackFn = unsafe extern "C" fn(ctx: *mut c_void);
+
 /// Per-`OSWorker` local `WaiterNode` freelist capacity (zero mutexes on hot churn).
 pub const LOCAL_WAITER_CACHE_CAP: usize = 64;
 
@@ -49,15 +60,18 @@ pub struct WaiterNode {
     pub next: AtomicUsize,
     /// Reference count (`2` on acquisition; returned to [`WaiterPool`] when it reaches `0`).
     pub refs: AtomicU32,
-    /// [`WAITER_KIND_SINGLE`] or [`WAITER_KIND_AWAIT_ANY`].
+    /// [`WAITER_KIND_SINGLE`], [`WAITER_KIND_AWAIT_ANY`], or [`WAITER_KIND_CALLBACK`].
     pub kind: u32,
-    /// `*mut BexTask` (`WAITER_KIND_SINGLE`) or `*mut AwaitAnyGroup` (`WAITER_KIND_AWAIT_ANY`).
+    /// `*mut BexTask` (`WAITER_KIND_SINGLE`), `*mut AwaitAnyGroup` (`WAITER_KIND_AWAIT_ANY`),
+    /// or `ctx: *mut c_void` (`WAITER_KIND_CALLBACK`).
     pub target: usize,
-    /// Task generation (`WAITER_KIND_SINGLE`) or future array index (`WAITER_KIND_AWAIT_ANY`).
+    /// Task generation (`WAITER_KIND_SINGLE`), future array index (`WAITER_KIND_AWAIT_ANY`),
+    /// or [`FutureCallbackFn`] pointer (`WAITER_KIND_CALLBACK`).
     pub index_or_gen: u64,
 }
 
-const _: () = assert!(size_of::<WaiterNode>() == 32);
+// Two pointer-sized fields: 32 bytes on 64-bit targets, 24 on wasm32.
+const _: () = assert!(size_of::<WaiterNode>() == 16 + 2 * size_of::<usize>());
 const _: () = assert!(align_of::<WaiterNode>() >= 8);
 
 // SAFETY: `WaiterNode` fields are initialized before publication via Release/SeqCst
@@ -377,6 +391,28 @@ pub unsafe fn future_mark_observed(future: *const FutureObject) {
 /// an already-settled future's payload.
 const FUTURE_FLAG_SETTLING: u64 = FutureFlags::SETTLING.bits();
 
+/// [`FutureObject::flags`] bits 16..64 hold the future's settlement sequence
+/// number: a process-wide counter value taken when the future settles, so
+/// that `await_any` can report the future that settled first when it finds
+/// several already settled. `0` means unknown (not settled through
+/// [`future_settle_with_release`]).
+const FUTURE_SETTLE_SEQ_SHIFT: u32 = 16;
+
+static FUTURE_SETTLE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The settlement sequence number of a settled `future` (see
+/// `FUTURE_SETTLE_SEQ_SHIFT`); smaller numbers settled earlier, `0` is
+/// unknown.
+///
+/// # Safety
+/// `future` must be a valid `FutureObject` whose settled state the caller has
+/// observed with `future_status`.
+#[inline]
+pub unsafe fn future_settle_seq(future: *const FutureObject) -> u64 {
+    // SAFETY: forwarded from the caller.
+    unsafe { (*future).flags.load(Ordering::Acquire) >> FUTURE_SETTLE_SEQ_SHIFT }
+}
+
 /// Reads `(status, value, context)` from a settled [`FutureObject`].
 ///
 /// # Safety
@@ -457,6 +493,14 @@ pub unsafe fn future_settle_with_release(
     if (prev_flags & FUTURE_FLAG_SETTLING) != 0 {
         return false;
     }
+    // Stamp the settlement order before publishing the terminal state.
+    let seq = FUTURE_SETTLE_SEQ.fetch_add(1, Ordering::Relaxed) & ((1 << 48) - 1);
+    // SAFETY: as above.
+    unsafe {
+        (*future)
+            .flags
+            .fetch_or(seq << FUTURE_SETTLE_SEQ_SHIFT, Ordering::AcqRel);
+    }
 
     // Sole writer of `value` and `trace`: publish both BEFORE transitioning `state`
     // (readers SeqCst/Acquire-load `state`) and dirty `future`'s cards for the
@@ -515,6 +559,13 @@ pub unsafe fn future_settle_with_release(
                     wake_fn(task, task_gen);
                 }
             }
+            WAITER_KIND_CALLBACK if index_or_gen != 0 => {
+                #[allow(clippy::cast_possible_truncation)]
+                // SAFETY: `future_register_callback` stored a valid `FutureCallbackFn`
+                // and transfers ownership of `ctx` to this single invocation.
+                let cb: FutureCallbackFn = unsafe { std::mem::transmute(index_or_gen as usize) };
+                unsafe { cb(target as *mut c_void) };
+            }
             _ => {}
         }
 
@@ -542,6 +593,41 @@ pub unsafe fn future_settle(
         future_settle_with_release(heap, future, new_status, value, context, wake_fn, |node| {
             waiter_pool.release(node);
         })
+    }
+}
+
+/// Registers a one-shot callback `cb(ctx)` to be invoked when `future` settles.
+///
+/// Guarantees **exactly-once** invocation of `cb(ctx)`:
+/// - If `future` is still pending, pushes a [`WAITER_KIND_CALLBACK`] waiter onto
+///   `future`'s Treiber stack and returns `true` (`cb(ctx)` will run when
+///   `future_settle_with_release` settles `future`).
+/// - If `future` has already settled, invokes `cb(ctx)` immediately before returning
+///   `false` (without leaking the [`WaiterNode`]).
+///
+/// # Safety
+/// `future` must be a valid aligned `FutureObject` pointer, and `cb(ctx)` must be
+/// safe to invoke once from either the caller or the settling thread.
+pub unsafe fn future_register_callback(
+    waiter_pool: &WaiterPool,
+    future: *const FutureObject,
+    cb: FutureCallbackFn,
+    ctx: *mut c_void,
+) -> bool {
+    let node = waiter_pool.acquire(WAITER_KIND_CALLBACK, ctx as usize, cb as usize as u64);
+    // SAFETY: `future` and `node` are valid aligned pointers.
+    if unsafe { future_try_push_waiter(future, node) }.is_ok() {
+        // Release the caller's side of `refs = 2`; `future`'s Treiber stack owns
+        // the remaining reference and releases it after calling `cb(ctx)`.
+        // SAFETY: Caller owns ref 2 of `node`.
+        unsafe { waiter_pool.release(node) };
+        true
+    } else {
+        // SAFETY: `future` was already settled and did not take ownership of `node`.
+        unsafe { discard_unregistered_waiter(waiter_pool, node) };
+        // SAFETY: Caller transferred ownership of `ctx` to this single invocation.
+        unsafe { cb(ctx) };
+        false
     }
 }
 
@@ -592,3 +678,90 @@ pub unsafe fn future_identity_id(fut: *mut FutureObject) -> u32 {
 }
 
 const _: () = assert!(ptr::null::<WaiterNode>().is_null());
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use bex2_heap::Heap;
+
+    use super::*;
+
+    unsafe extern "C" fn bump_counter(ctx: *mut c_void) {
+        // SAFETY: Test passes pointer to a live `AtomicUsize`.
+        unsafe { (*(ctx.cast::<AtomicUsize>())).fetch_add(1, Ordering::SeqCst) };
+    }
+
+    #[test]
+    fn future_register_callback_pending_then_settle() {
+        let heap = Heap::new();
+        let pool = WaiterPool::new();
+        let fut = Box::into_raw(Box::new(FutureObject::new(0)));
+        let hits = AtomicUsize::new(0);
+
+        let registered = unsafe {
+            future_register_callback(
+                &pool,
+                fut,
+                bump_counter,
+                (&raw const hits).cast_mut().cast(),
+            )
+        };
+        assert!(registered, "pending future must register callback");
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(pool.live_count(), 1);
+
+        let settled = unsafe {
+            future_settle(
+                &heap,
+                fut,
+                FUTURE_READY,
+                Value::int(42),
+                Value::NULL,
+                &pool,
+                |_, _| panic!("callback waiter must not invoke wake_fn"),
+            )
+        };
+        assert!(settled);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.live_count(), 0);
+
+        // SAFETY: `fut` was allocated via `Box::into_raw` above.
+        unsafe { drop(Box::from_raw(fut)) };
+    }
+
+    #[test]
+    fn future_register_callback_already_settled_invokes_immediately() {
+        let heap = Heap::new();
+        let pool = WaiterPool::new();
+        let fut = Box::into_raw(Box::new(FutureObject::new(0)));
+        let settled = unsafe {
+            future_settle(
+                &heap,
+                fut,
+                FUTURE_READY,
+                Value::int(7),
+                Value::NULL,
+                &pool,
+                |_, _| {},
+            )
+        };
+        assert!(settled);
+
+        let hits = AtomicUsize::new(0);
+        let registered = unsafe {
+            future_register_callback(
+                &pool,
+                fut,
+                bump_counter,
+                (&raw const hits).cast_mut().cast(),
+            )
+        };
+        assert!(!registered, "already-settled future returns false");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(pool.live_count(), 0);
+
+        // SAFETY: `fut` was allocated via `Box::into_raw` above.
+        unsafe { drop(Box::from_raw(fut)) };
+    }
+}
