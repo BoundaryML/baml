@@ -38,24 +38,11 @@ runs:
       #   **/uv.lock
       #   !**/node_modules/**
 
-    - name: Install Python project dependencies
+    - name: Install Python build tools
       if: inputs.use-uv == 'true'
       shell: bash
       run: |
         # Install maturin as a global tool (needed for building Python language client)
         echo "Installing maturin..."
         uv tool install maturin==1.16.0
-
-        if [ -f "integ-tests/python/pyproject.toml" ]; then
-          echo "Installing Python dependencies from integ-tests/python..."
-          cd integ-tests/python
-          uv sync --dev
-
-          # Install ruff as a global tool so it's available in PATH
-          uv tool install ruff==0.15.22
-
-          cd - > /dev/null
-          echo "Python dependencies installed successfully"
-        else
-          echo "Warning: integ-tests/python/pyproject.toml not found"
-        fi
+        uv tool install ruff==0.15.22

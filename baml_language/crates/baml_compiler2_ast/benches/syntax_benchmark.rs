@@ -12,9 +12,6 @@
 //! * `stress_x8` / `stress_x64` — the same file repeated (≈1 MB / ≈8.5 MB).
 //!   Duplicated declarations are irrelevant here: lex, parse and lowering never
 //!   look at names, so the repeat only scales the input.
-//! * `v0_1mb` / `v0_8mb` — the v0 playground stress fixtures. They use removed
-//!   syntax, so they exercise the parser's recovery path on a very large input
-//!   rather than the happy path.
 //!
 //! Each stage is measured with the earlier stages run outside the timed
 //! region, so `parse` excludes lexing and `lower` excludes both.
@@ -40,57 +37,28 @@ fn main() {
 // Inputs
 // ============================================================================
 
-/// The input names, in the order they are reported. The v0 fixtures are
-/// tracked with git LFS; a checkout without the LFS objects holds a pointer
-/// file instead, and those inputs are then left out (with a note) rather
-/// than measured or failing every bench.
+/// The input names, in the order they are reported.
 fn inputs() -> Vec<&'static str> {
     sources().iter().map(|(name, _)| *name).collect()
 }
 
 /// The sources, read and scaled once so disk I/O never lands in a sample.
-#[expect(
-    clippy::print_stderr,
-    reason = "the bench's own note about an input it had to skip"
-)]
 fn sources() -> &'static [(&'static str, String)] {
     static SOURCES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
     SOURCES.get_or_init(|| {
         let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let stress = read(&crates.join("baml_tests/projects/parser_stress/large_file.baml"))
-            .unwrap_or_else(|| unreachable!("the stress file is a plain checked-in file"));
-        let v0 = crates.join("../../engine/playground-server/tests");
-        let mut sources = vec![
+        let stress = read(&crates.join("baml_tests/projects/parser_stress/large_file.baml"));
+        vec![
             ("stress_x1", stress.clone()),
             ("stress_x8", stress.repeat(8)),
             ("stress_x64", stress.repeat(64)),
-        ];
-        for (name, file) in [
-            (
-                "v0_1mb",
-                "big-files/baml_src/supply_chain_1mb_test.lfs.baml",
-            ),
-            (
-                "v0_8mb",
-                "really-big-files/baml_src/describe_pet_8mb_test.lfs.baml",
-            ),
-        ] {
-            match read(&v0.join(file)) {
-                Some(text) => sources.push((name, text)),
-                None => {
-                    eprintln!("{name}: skipped, {file} is a git LFS pointer (run `git lfs pull`)");
-                }
-            }
-        }
-        sources
+        ]
     })
 }
 
-/// The file's text, or `None` for a git LFS pointer standing in for it.
-fn read(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path)
-        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    (!text.starts_with("version https://git-lfs")).then_some(text)
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
 }
 
 fn source(name: &str) -> &'static str {

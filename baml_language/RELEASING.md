@@ -1,5 +1,8 @@
 # BAML Language Releases
 
+> [!WARNING]
+> **BAML v0 maintenance:** BAML v0 code and release workflows live in [`BoundaryML/baml0`](https://github.com/BoundaryML/baml0), **not** this repository — however, shipped v0 Go, Rust, IDE, and playground installs still depend on historical `0.x.y` / `v0.x.y` tags and GitHub Releases on `BoundaryML/baml`. See [RELEASING.v0.md](../RELEASING.v0.md) before touching v0 tags, releases, or publishing credentials.
+
 To see the status of the latest ongoing release, visit the status page for [`release-baml-language.yml`](https://github.com/BoundaryML/baml/actions/workflows/release-baml-language.yml). Release failure/success is automatically posted to Slack.
 
 **The current oncall is responsible for getting a canary release out every Friday and for investigating all failed releases.**
