@@ -176,14 +176,14 @@ fn extract_scoped(
         }
 
         // Build the namespace prefix from the file's package and path-derived namespace.
-        // e.g. package="baml", ns_path=["sys"] → "baml.sys"
-        //      package="baml", ns_path=[]       → "baml"
-        let ns_path = builtin_file.namespace_path();
-        let namespace_prefix = if ns_path.is_empty() {
-            builtin_file.package.to_string()
-        } else {
-            format!("{}.{}", builtin_file.package, ns_path.join("."))
-        };
+        // e.g. package="baml", path=["sys"] → "baml.sys"
+        //      package="baml", path=[]       → "baml"
+        let namespace_prefix = builtin_file
+            .namespace_path()
+            .iter()
+            .fold(builtin_file.package.to_string(), |path, name| {
+                format!("{path}.{name}")
+            });
 
         for item in &items {
             if let Item::Enum(enum_def) = item {

@@ -169,8 +169,8 @@ An earlier run at a load average near 40 gave 50.8, 14.3, 507 and 2,380 ms befor
 
 Every snapshot change is a run replaced by its fused form, nothing else:
 `compiler2_emit/optional_defaults_emit_snapshot` and the corpus bytecode snapshots of
-`ns_catch_throw`, `ns_function_call`, `ns_json_parse_stringify_intrinsics`, `ns_patterns_new`,
-`ns_short_circuit_locals` and `ns_spawn_semantics`. `assertion_line` was stripped.
+`catch_throw`, `function_call`, `json_parse_stringify_intrinsics`, `patterns_new`,
+`short_circuit_locals` and `spawn_semantics`. `assertion_line` was stripped.
 
 Tests that read O2 instructions:
 - `counting_loop_tests_at_the_bottom` counts `IntCmpJump` as a conditional branch.

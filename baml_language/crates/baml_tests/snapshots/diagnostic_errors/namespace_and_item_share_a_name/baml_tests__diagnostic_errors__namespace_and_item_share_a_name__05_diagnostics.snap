@@ -4,9 +4,9 @@ source: crates/baml_tests/src/generated_tests.rs
 === COMPILER2 DIAGNOSTICS ===
   [validation] E0099
 
-  × `gadgets` is both a root-level class and the namespace `ns_gadgets/`
+  × `gadgets` is both a root-level class and the namespace `gadgets/`
    ╭─[main.baml:5:7]
  5 │ class gadgets {
    ·       ───┬───
-   ·          ╰── rename this class or the namespace: `gadgets.X` reads a member of the class, `root.gadgets.X` an item of the namespace
+   ·          ╰── `root.gadgets.X` would have two meanings: rename this class or the folder, or call the folder `_gadgets/` if it shouldn't be a namespace
    ╰────

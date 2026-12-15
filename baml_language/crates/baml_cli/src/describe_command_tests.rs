@@ -22,7 +22,7 @@ fn plain() -> crate::paint::Painter {
 ///
 /// `files` is a list of `(relative_path, content)` pairs. The project root
 /// is set to `/test` so paths should be like `"types.baml"` or
-/// `"ns_llm/models.baml"`.
+/// `"llm/models.baml"`.
 fn make_db(files: &[(&str, &str)]) -> ProjectDatabase {
     let root = Path::new("/test");
     let mut db = ProjectDatabase::new();
@@ -158,7 +158,7 @@ function ExtractPoint(text: string) -> Point {
 /// A project with a 2-deep user namespace (`foo.bar`).
 fn deep_ns_project() -> ProjectDatabase {
     make_db(&[(
-        "ns_foo/ns_bar/types.baml",
+        "foo/bar/types.baml",
         r#"
 class Baz {
     field int
@@ -281,7 +281,7 @@ class Point {
 "#,
         ),
         (
-            "ns_llm/models.baml",
+            "llm/models.baml",
             r#"
 class Config {
     model string

@@ -231,14 +231,17 @@ impl WasmProjectFs {
         roots
     }
 
-    /// `.baml` files under a project's source root.
+    /// `.baml` files under a project's source root, without those of a package
+    /// (a directory with its own `baml.toml`) inside it.
     fn baml_files(&self, source_root: &Path) -> Vec<PathBuf> {
         let mut files = Vec::new();
         let mut frontier = vec![source_root.to_path_buf()];
         while let Some(dir) = frontier.pop() {
             for (child, is_dir) in self.entries(&dir) {
                 if is_dir {
-                    frontier.push(child);
+                    if !self.is_file(&child.join(baml_db::project_resolution::BAML_TOML)) {
+                        frontier.push(child);
+                    }
                 } else if child.extension().is_some_and(|ext| ext == "baml") {
                     files.push(child);
                 }
@@ -283,12 +286,7 @@ impl ProjectFs for WasmProjectFs {
         roots
             .into_iter()
             .map(|root| {
-                let source_root = root.join(baml_db::project_resolution::BAML_SRC_DIR);
-                let source_root = if self.is_dir(&source_root) {
-                    source_root
-                } else {
-                    root.clone()
-                };
+                let source_root = baml_db::project_resolution::project_source_root(&root);
                 DiscoveredRoot {
                     files: self.baml_files(&source_root),
                     spec: workspace_root_spec(root),

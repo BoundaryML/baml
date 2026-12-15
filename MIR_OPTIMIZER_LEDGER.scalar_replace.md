@@ -81,8 +81,8 @@ The existing escape analysis (`escape.rs`) was not reused beyond that. It is flo
 
 Three corpus snapshots changed, each only because an allocation and its field accesses became locals:
 
-- `ns_fixtures/ns_short_circuit_locals/mir.snap` and `bytecode.snap`: the `ShortCircuitBox` in `coalesced_lengths_compared_apart` is gone (`init_instance` and two `load_field_local` removed).
-- `ns_fixtures/ns_llm_quoted_prompt/mir.snap`: the `baml.TaggedString` a tagged prompt builds and immediately takes apart is gone, in two functions.
+- `fixtures/short_circuit_locals/mir.snap` and `bytecode.snap`: the `ShortCircuitBox` in `coalesced_lengths_compared_apart` is gone (`init_instance` and two `load_field_local` removed).
+- `fixtures/llm_quoted_prompt/mir.snap`: the `baml.TaggedString` a tagged prompt builds and immediately takes apart is gone, in two functions.
 
 Two edits to the escape-analysis tests in `baml_tests/src/compiler2_mir/escape.rs`. Those tests pin thread-locality of objects that stay in one function, which this pass now removes at `OptLevel::Two`:
 

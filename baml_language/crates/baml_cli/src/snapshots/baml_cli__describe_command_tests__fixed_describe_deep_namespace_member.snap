@@ -2,11 +2,11 @@
 source: crates/baml_cli/src/describe_command_tests.rs
 expression: output
 ---
-field field  ns_foo/ns_bar/types.baml:3-3
+field field  foo/bar/types.baml:3-3
 
     field int
 
 container:
-  class            Baz                              ns_foo/ns_bar/types.baml:2
+  class            Baz                              foo/bar/types.baml:2
 
 references (0):

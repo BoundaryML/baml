@@ -7,9 +7,9 @@ use prost::Message as _;
 use serde_json::json;
 use support::*;
 
-const SOURCE: &str = include_str!("../../baml_tests/baml_src/ns_trace_context/query.baml");
+const SOURCE: &str = include_str!("../../baml_tests/baml_src/trace_context/query.baml");
 const ENGINE_CONTEXT_SOURCE: &str =
-    include_str!("../../baml_tests/baml_src/ns_trace_context/engine_context.baml");
+    include_str!("../../baml_tests/baml_src/trace_context/engine_context.baml");
 
 fn launch_context(owner: &str) -> btel_types::context::Context {
     use btel_types::context::{Context, ContextPatch, ContextValue};

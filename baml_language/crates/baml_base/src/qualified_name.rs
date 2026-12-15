@@ -16,7 +16,7 @@ use crate::Name;
 pub const BAML_STD_PREFIX: &str = "baml.";
 
 /// FQN (as a display string) of the recursive `json` type alias defined in
-/// `baml_builtins2/baml_std/baml/ns_json/json.baml`.
+/// `baml_builtins2/baml_std/baml/json/json.baml`.
 ///
 /// Used as a sentinel across Phases 3 and 6 to short-circuit alias-body
 /// recursion for output-format rendering, SAP streaming, and Python codegen.

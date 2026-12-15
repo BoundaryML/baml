@@ -74,7 +74,7 @@ fn launch_context_reaches_processes_roots_and_futures_without_nested_overrides()
     std::fs::create_dir(project.path().join("baml_src")).unwrap();
     std::fs::write(
         project.path().join("baml_src/main.baml"),
-        include_str!("../../baml_tests/baml_src/ns_trace_context/query.baml"),
+        include_str!("../../baml_tests/baml_src/trace_context/query.baml"),
     )
     .unwrap();
     let context = r#"{"distinct_id":"launch-user","metadata":{"root":"launch","count":42,"ratio":1.5,"enabled":true}}"#;

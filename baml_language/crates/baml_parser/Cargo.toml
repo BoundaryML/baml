@@ -26,6 +26,7 @@ text-size = { workspace = true }
 
 [dev-dependencies]
 baml_env = { workspace = true }
+baml_type = { workspace = true }
 insta = { workspace = true }
 walkdir = { workspace = true }
 

@@ -2,7 +2,7 @@
 // iteration, a value from a different path than the one the loop header
 // wrote. These are the shapes that must stay errors. The shapes that
 // compile, and their run-time behavior, are in the corpus namespace
-// `ns_loop_narrowing`; the post-loop types are in the type fixture
+// `loop_narrowing`; the post-loop types are in the type fixture
 // `loop_exit_edges`.
 
 class Tag {}

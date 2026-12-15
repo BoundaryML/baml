@@ -1583,7 +1583,7 @@ function ReleaseView({ at, lang }: { at: number; lang: number }) {
 }
 
 // What happens when your code changes an environment variable, the clearest way to see sysops at
-// work. Sources: baml_std/baml/ns_env/env.baml (env.X is a Ref holding the name, read at use time),
+// work. Sources: baml_std/baml/env/env.baml (env.X is a Ref holding the name, read at use time),
 // baml_std/ai/spec.baml (api_key = env.OPENAI_API_KEY is read per request), sys_native io_impls.rs
 // (env.get is std::env::var_os; the HTTP client is cached per HTTP_CLIENT_ENV values, so a proxy or
 // CA change applies to the next request), sys_wasm (no env on the web).

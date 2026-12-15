@@ -4,7 +4,7 @@
 //! check under the static initialization order, allocation pressure during
 //! `$init`, init order across files independent of load order, and a
 //! dependency package's globals. The language semantics live in the corpus
-//! (`baml_src/ns_global_variables`).
+//! (`baml_src/global_variables`).
 
 use std::{path::Path, sync::Arc};
 
@@ -82,7 +82,7 @@ fn an_uncaught_initializer_throw_names_a_namespaced_global_in_full() {
     let mut db = ProjectDatabase::new();
     let root = db.workspace(Path::new("/globals/namespaced"));
     db.file(
-        "/globals/namespaced/ns_config/config.baml",
+        "/globals/namespaced/config/config.baml",
         r#"function load() -> int throws string {
     throw "config is missing"
 }

@@ -481,11 +481,11 @@ mod tests {
             "function root_main() -> int { 1 }",
         );
         db.file(
-            std::path::Path::new("/tmp/ns_demo/demo.baml"),
+            std::path::Path::new("/tmp/demo/demo.baml"),
             "function demo_func() -> int { 2 }",
         );
         db.file(
-            std::path::Path::new("/tmp/ns_demo/ns_inner/inner.baml"),
+            std::path::Path::new("/tmp/demo/inner/inner.baml"),
             "function inner_func() -> int { 3 }",
         );
 
@@ -512,7 +512,7 @@ mod tests {
             .canonicalize()
             .unwrap_or_else(|_| "/tmp".into());
         db.file(
-            root.join("ns_demo/main.baml"),
+            root.join("demo/main.baml"),
             "\n\nfunction transform<T extends string>(value: T, count: int) -> T throws Error {\n  value\n}",
         );
 
@@ -529,7 +529,7 @@ mod tests {
         assert_eq!(
             function.source_position,
             FunctionSourcePosition {
-                file: "ns_demo/main.baml".to_string(),
+                file: "demo/main.baml".to_string(),
                 line: 3,
                 column: 10,
             }

@@ -541,10 +541,10 @@ The BAML standard library is written in BAML itself (with Rust-backed classes ta
 **Key files:**
 - `core.baml` — Core types
 - `containers.baml` — Generic `Array<T>`, `Map<K,V>`, etc.
-- `ns_llm/llm.baml` — LLM types and client infrastructure
-- `ns_llm/llm_types.baml` — `Client`, `PrimitiveClient`, `PrimitiveClientOptions`, `RetryPolicy`, etc.
-- `ns_http/http.baml` — `Request`, `Response`
-- `ns_errors/errors.baml` — Error types
+- `llm/llm.baml` — LLM types and client infrastructure
+- `llm/llm_types.baml` — `Client`, `PrimitiveClient`, `PrimitiveClientOptions`, `RetryPolicy`, etc.
+- `http/http.baml` — `Request`, `Response`
+- `errors/errors.baml` — Error types
 
 **Adding to the standard library:** If you want to make new functions or types available to users, the standard library is the primary mechanism. You add BAML source files, and they compile through the normal pipeline. The standard library package (`baml`) is resolved first and is available to all other packages.
 

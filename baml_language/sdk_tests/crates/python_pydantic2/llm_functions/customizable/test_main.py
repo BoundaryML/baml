@@ -138,7 +138,7 @@ def test_main_classify_sentiment_factory_bindings():
 
 def test_main_replay_server_namespace_bindings():
     # The BAML-implemented replay server lives in the `replay` namespace
-    # (ns_replay/). Both invocation entry points get async + `_sync` siblings.
+    # (replay/). Both invocation entry points get async + `_sync` siblings.
     from baml_sdk import replay
 
     for name in (

@@ -489,7 +489,7 @@ class Point {
 "#,
         );
         builder.source(
-            "ns_llm/models.baml",
+            "llm/models.baml",
             r#"
 class Config {
     model string
@@ -502,7 +502,7 @@ function llm_identity(input: string) -> string {
 "#,
         );
         builder.source(
-            "ns_lorem/types.baml",
+            "lorem/types.baml",
             r#"
 class Resume {
     name string
@@ -515,7 +515,7 @@ class Resume {
     fn make_deep_ns_project() -> ProjectTest {
         let mut builder = ProjectTest::builder();
         builder.source(
-            "ns_foo/ns_bar/types.baml",
+            "foo/bar/types.baml",
             r#"
 class Baz {
     field int

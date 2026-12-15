@@ -1181,7 +1181,7 @@ function test_route(issue: Issue) -> string {
     };
     if (behavior) {
         routes.push(
-            "a BAML `test` block under crates/baml_tests/baml_src/ns_<topic>/ that runs the code and asserts the correct value or a catchable throw",
+            "a BAML `test` block under crates/baml_tests/baml_src/<topic>/ that runs the code and asserts the correct value or a catchable throw",
         );
     };
     if (inspection || routes.length() == 0) {

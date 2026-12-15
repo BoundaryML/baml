@@ -1,8 +1,8 @@
 //! Package/namespace resolution for a source file.
 //!
 //! A file's package is its [`baml_base::SourceRoot`] (the root IS the
-//! package); its namespace chain is derived from `ns_*` path segments
-//! relative to the root's path.
+//! package); its namespace is named by the folders between the root and the
+//! file ([`baml_base::namespace`]).
 
 use baml_base::{Name, SourceFile, SourceRoot};
 
@@ -13,7 +13,7 @@ pub struct PackageInfo {
     /// instead of sniffing path prefixes.
     pub root: SourceRoot,
     /// Namespace path within the package.
-    /// e.g., `["llm"]` for `<builtin>/baml/ns_llm/llm.baml` or `ns_llm/client.baml`.
+    /// e.g., `["llm"]` for `<builtin>/baml/llm/llm.baml` or `llm/client.baml`.
     pub namespace_path: Vec<Name>,
 }
 
@@ -40,20 +40,6 @@ pub fn root_relative_path(db: &dyn crate::Db, file: SourceFile) -> std::path::Pa
     }
 }
 
-/// Extract a namespace name from a path component if it has the `ns_` prefix
-/// and a valid BAML identifier suffix (starts with letter or `_`, rest is
-/// alphanumeric or `_`). Returns `None` for non-`ns_*` components or invalid suffixes.
-fn extract_ns_name(component: &str) -> Option<Name> {
-    let ns_name = component.strip_prefix("ns_")?;
-    let mut chars = ns_name.chars();
-    let valid = chars
-        .next()
-        .map(|c| c.is_ascii_alphabetic() || c == '_')
-        .unwrap_or(false)
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    valid.then(|| Name::new(ns_name))
-}
-
 /// Determine which package a file belongs to.
 ///
 /// Salsa-tracked (keyed on `file`) so the path parsing — `strip_prefix`,
@@ -71,22 +57,6 @@ pub fn file_package(db: &dyn crate::Db, file: SourceFile) -> PackageInfo {
     let relative = root_relative_path(db, file);
     PackageInfo {
         root,
-        namespace_path: namespace_path(&relative),
+        namespace_path: baml_base::namespace::namespace_path(&relative),
     }
-}
-
-/// The namespace of a file at `relative` to its source root: its directories
-/// named `ns_<identifier>`, outermost first. The file's own name never counts.
-pub fn namespace_path(relative: &std::path::Path) -> Vec<Name> {
-    relative
-        .parent()
-        .map(|p| {
-            p.components()
-                .filter_map(|c| match c {
-                    std::path::Component::Normal(name) => extract_ns_name(name.to_str()?),
-                    _ => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
 }

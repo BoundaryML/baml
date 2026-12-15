@@ -4,7 +4,7 @@
 //! that calls the host's [`ProjectFs`] and reports back through
 //! [`OwnerEvent::RootsLoaded`] / [`OwnerEvent::FilesReloaded`]. What a
 //! project *is* lives in `baml_db::project_resolution` (a `baml.toml` owner
-//! or a `baml_src/` owner; sources under `baml_src/` when present) so the
+//! or a `baml_src/` owner; sources are in that `baml_src/`) so the
 //! server and `baml check` load the same file set for the same directory.
 
 use std::{
@@ -331,6 +331,10 @@ mod tests {
         std::fs::write(ws.join("baml_src/nested/b.baml"), "").unwrap();
         // A file outside baml_src is not part of the project's sources.
         std::fs::write(ws.join("stray.baml"), "").unwrap();
+        // Neither is one of a package inside baml_src, which is its own project.
+        std::fs::create_dir_all(ws.join("baml_src/inner/baml_src")).unwrap();
+        std::fs::write(ws.join("baml_src/inner/baml.toml"), "").unwrap();
+        std::fs::write(ws.join("baml_src/inner/baml_src/c.baml"), "").unwrap();
         // A marker-only directory below a manifest project folds into it.
         std::fs::create_dir_all(ws.join("tools/baml_src")).unwrap();
         // Skipped directories are never scanned.
@@ -358,9 +362,16 @@ mod tests {
             ]
         );
 
-        // Discovery from the workspace root finds the same single project.
+        // Discovery from the workspace root finds the same project, and the
+        // package inside it.
         let from_root = NativeFs.discover_roots(&ws);
-        assert_eq!(from_root, roots);
+        assert_eq!(from_root.len(), 2, "{from_root:?}");
+        assert_eq!(from_root[0], roots[0]);
+        assert_eq!(from_root[1].spec.path, ws.join("baml_src/inner"));
+        assert_eq!(
+            from_root[1].files,
+            vec![ws.join("baml_src/inner/baml_src/c.baml")]
+        );
     }
 
     /// Most projects declare no name: one found by its `baml_src/` marker

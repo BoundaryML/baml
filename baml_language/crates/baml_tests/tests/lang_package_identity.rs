@@ -32,7 +32,7 @@ async fn a_root_named_like_a_language_package_does_not_capture_stdlib_lookups() 
         )
         .expect("a workspace root may carry any manifest name");
     db.file(
-        "/named-baml/ns_toml/toml.baml",
+        "/named-baml/toml/toml.baml",
         r#"
         class Table {
             decoy int

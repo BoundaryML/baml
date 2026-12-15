@@ -250,7 +250,7 @@ export const siteConfig = {
       },
       {
         answer:
-          'Use baml_src/ for project files. For larger projects, opt into namespaces with an ns_ directory prefix.',
+          'Use baml_src/ for project files. For larger projects, group them into folders: every folder in baml_src/ is a namespace.',
         id: 9,
         question: 'How do I share BAML configuration with my team?',
       },

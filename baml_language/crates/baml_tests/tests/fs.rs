@@ -7,7 +7,7 @@
 //! bits (only a read-only attribute), and creating a symlink there needs
 //! Developer Mode or `SeCreateSymbolicLinkPrivilege`, which CI does not grant.
 //! The platform-independent parts of both — argument validation and the errors
-//! for a missing or already-occupied path — are covered by `baml_src/ns_fs`.
+//! for a missing or already-occupied path — are covered by `baml_src/fs`.
 
 use baml_tests::baml_test;
 #[cfg(unix)]

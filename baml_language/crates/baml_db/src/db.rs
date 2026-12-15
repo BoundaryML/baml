@@ -24,6 +24,7 @@ use baml_compiler2_hir::{
     inputs::{LangRootsInput, SeededCallableThrows, SeededStdlibInterface, SeededThrowFacts},
     package::package_dependency_closure,
 };
+use baml_parser::names::{Position, why_refused};
 use salsa::Setter;
 
 /// Type alias for Salsa event callbacks.
@@ -771,12 +772,12 @@ impl ProjectDatabase {
         dependency: &Dependency,
     ) -> Result<(), SourceRootError> {
         let name = dependency.name.as_str();
-        let reserved = if kind == SourceRootKind::Stdlib {
-            matches!(name, "root" | "env")
+        let position = if kind == SourceRootKind::Stdlib {
+            Position::StdlibDependency
         } else {
-            baml_builtins2::RESERVED_EDGE_NAMES.contains(&name)
+            Position::Dependency
         };
-        if reserved {
+        if why_refused(name, position).is_some() {
             return Err(SourceRootError::ReservedDependencyName {
                 name: dependency.name.clone(),
             });
@@ -1588,7 +1589,7 @@ mod tests {
         // grafts the path onto `\\?\C:\…`, so relative rendering (describe
         // listings, `relative_source_path`) diverges from every other
         // platform's snapshot.
-        let fixture = Path::new("/no-such-fixture-root/ns_x/file.baml");
+        let fixture = Path::new("/no-such-fixture-root/x/file.baml");
         assert_eq!(canonicalize_lossy(fixture).as_os_str(), fixture.as_os_str());
     }
 
@@ -1737,7 +1738,7 @@ mod tests {
         // a reason that is not a language rule and will not last: the wire
         // still reads that spelling as the artifact's own package, so an edge
         // carrying it would fuse a dependency's declarations into the
-        // emitting package. See the constant naming that condition.
+        // emitting package. See `baml_parser::names`.
         for name in ["baml", "root", "env", "user"] {
             assert_eq!(
                 db.add_dependency(

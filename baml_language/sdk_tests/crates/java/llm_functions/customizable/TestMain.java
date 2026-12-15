@@ -213,7 +213,7 @@ class TestMain {
     @Test
     void test_main_replay_server_namespace_bindings() {
         // The BAML-implemented replay server lives in the `replay` namespace
-        // (ns_replay/). Both invocation entry points get sync + async siblings.
+        // (replay/). Both invocation entry points get sync + async siblings.
         for (String name :
                 List.of(
                         "replay_serve_until_shutdown",

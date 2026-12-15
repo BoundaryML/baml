@@ -557,7 +557,7 @@ mod tests {
     fn namespaced_class_uses_canonical_dotted_fqn() {
         let (db, package) = db_with(&[
             (
-                "ns_shapes/shapes.baml",
+                "shapes/shapes.baml",
                 "class Box { w int }\nfunction make(b: Box) -> int { 1 }",
             ),
             (

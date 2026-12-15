@@ -164,11 +164,11 @@ mod tests {
     #[test]
     fn paths_are_relative_slashed_nfc_and_case_folded() {
         // "É" precomposed, and as "E" with a combining acute accent.
-        let composed = package(&[("ns_Caf\u{c9}/Main.baml", FORMATTED)]).unwrap();
-        let decomposed = package(&[("ns_CafE\u{301}/Main.baml", FORMATTED)]).unwrap();
+        let composed = package(&[("Caf\u{c9}/Main.baml", FORMATTED)]).unwrap();
+        let decomposed = package(&[("CafE\u{301}/Main.baml", FORMATTED)]).unwrap();
         assert_eq!(
             composed.files.keys().collect::<Vec<_>>(),
-            ["ns_caf\u{e9}/main.baml"]
+            ["caf\u{e9}/main.baml"]
         );
         assert_eq!(composed, decomposed);
     }

@@ -1,7 +1,7 @@
 // A `CancelToken` as a spawn modifier — `spawn ... with tok` (BEP-040).
 //
 // Helpers are top-level functions (test-block locals hit the known
-// local-boxing VM bug; see ns_cancel_cascade/cancel_cascade.baml).
+// local-boxing VM bug; see cancel_cascade/cancel_cascade.baml).
 //
 // Only deterministic, `await`-based assertions live here: a cancelled task
 // settles its own future once it unwinds, so reading `f.state()` right after
@@ -51,7 +51,7 @@ test "token_is_cancelled_reflects_cancel" {
 
 // `Root` takes the task out of the parent's cancellation cascade but must not
 // break normal completion (that it outlives a cancelled spawner is pinned in
-// `ns_spawn_plan`).
+// `spawn_plan`).
 function rooted_spawn_completes() -> int {
     let f = spawn with baml.spawn.Root.new() { 42 };
     await f

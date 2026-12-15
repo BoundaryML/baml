@@ -110,7 +110,7 @@ fn io_namespace_name(builtin: &NativeBuiltin) -> &str {
 /// generated names (`IoNamespaceFs`, `__dispatch_fs`, `IoClassFsFile`, …) and
 /// the `class_ns_map`-keyed lookups into the tree are unchanged. Any other
 /// package is package-qualified (`ai` + `internal` → `ai_internal` →
-/// `IoNamespaceAiInternal`), so two packages' `ns_internal` folders can never
+/// `IoNamespaceAiInternal`), so two packages' `internal` folders can never
 /// collide.
 fn io_ns_key(package: &str, namespace: &str) -> String {
     if package == "baml" {

@@ -382,8 +382,8 @@ pub enum DiagnosticId {
     /// thrown type a published clause would carry, or a type still being
     /// inferred that would be decided as one.
     ScopedTypeEscapesBlock,
-    /// A binding, item, type parameter, or namespace was named `root`, the
-    /// path to the package itself.
+    /// A binding, item, or type parameter was named `root`, the path to the
+    /// package itself.
     RootIsReserved,
     /// A class literal named a `rust class`. Its state is created only
     /// by the class's own native functions.
@@ -473,6 +473,9 @@ pub enum DiagnosticId {
     ExplicitCleanupCall,
     /// A `rust class` directly declared `implements baml.Cleanup` (E0196).
     RustClassImplementsCleanup,
+    /// A folder holding BAML files has a name that cannot be a namespace
+    /// (E0197).
+    InvalidFolderName,
 }
 
 impl DiagnosticId {
@@ -687,6 +690,7 @@ impl DiagnosticId {
             DiagnosticId::RustMethodCrateMismatch => "E0194",
             DiagnosticId::ExplicitCleanupCall => "E0195",
             DiagnosticId::RustClassImplementsCleanup => "E0196",
+            DiagnosticId::InvalidFolderName => "E0197",
         }
     }
 }

@@ -6,7 +6,7 @@
 //!
 //! This is everything BAML needs from `aws-smithy-eventstream` +
 //! `aws-smithy-types` to read Bedrock `ConverseStream` responses; the events
-//! themselves are decoded in BAML (`baml_std/aws/ns_internal/bedrock.baml`).
+//! themselves are decoded in BAML (`baml_std/aws/internal/bedrock.baml`).
 //! The only dependency is `crc32fast`.
 
 pub mod frame;

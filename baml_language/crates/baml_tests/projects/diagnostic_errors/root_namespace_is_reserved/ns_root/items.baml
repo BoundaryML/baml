@@ -1,3 +1,0 @@
-class Thing {
-    x int
-}

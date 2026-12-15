@@ -1,4 +1,4 @@
-//! Generic *function-call* coverage — the INFERENCE variant (ns_generic_tests).
+//! Generic *function-call* coverage — the INFERENCE variant (generic_tests).
 //!
 //! ADAPTATION(rust): intentionally empty — the Rust SDK does no inference.
 //!

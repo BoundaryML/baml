@@ -240,20 +240,22 @@ fn analyze(
         changes.insert(path, Change::Added);
     }
     // The directory the compiler loads `.baml` files from. A deleted `.baml`
-    // file under it is a deleted source, compared below; anywhere else it is
-    // a file a test could read.
-    let source_dir = if root.join("baml_src").is_dir() {
-        root.join("baml_src")
-    } else {
-        root.to_path_buf()
+    // file under it is a deleted source, compared below; anywhere else, also
+    // in a package of its own, it is a file a test could read.
+    let source_dir = baml_db::project_source_root(root);
+    let is_source = |path: &Path| {
+        path.extension()
+            .is_some_and(|extension| extension == "baml")
+            && path.starts_with(&source_dir)
+            && !path
+                .ancestors()
+                .skip(1)
+                .take_while(|dir| *dir != source_dir)
+                .any(|dir| dir.join(baml_db::BAML_TOML).is_file())
     };
     for (path, change) in &changes {
         let absolute = top.join(path);
-        if head.contains_key(&absolute)
-            || *change == Change::Deleted
-                && path.ends_with(".baml")
-                && absolute.starts_with(&source_dir)
-        {
+        if head.contains_key(&absolute) || *change == Change::Deleted && is_source(&absolute) {
             continue;
         }
         if path.ends_with(".baml") {
@@ -286,13 +288,9 @@ fn analyze(
     } else {
         format!("{project}/")
     };
-    let src_then = tree
-        .keys()
-        .any(|path| path.starts_with(&format!("{prefix}baml_src/")));
-    if src_then != root.join("baml_src").is_dir() {
-        return Ok(all(format!(
-            "`baml_src/` exists at only one of `{rev}` and the working tree, so the two load different files"
-        )));
+    let source_prefix = format!("{prefix}baml_src/");
+    if !tree.keys().any(|path| path.starts_with(&source_prefix)) {
+        return Ok(all(format!("`baml_src/` does not exist at `{rev}`")));
     }
 
     // The base: each loaded file as it was at `commit`. A loaded file must be
@@ -336,11 +334,6 @@ fn analyze(
     }
     // Deleted sources: `.baml` files at `commit`, under the source directory,
     // that are gone from the working tree.
-    let source_prefix = if src_then {
-        format!("{prefix}baml_src/")
-    } else {
-        prefix.clone()
-    };
     for (rel, entry) in &tree {
         if rel.ends_with(".baml") && rel.starts_with(&source_prefix) && entry.kind == "blob" {
             let absolute = top.join(rel);

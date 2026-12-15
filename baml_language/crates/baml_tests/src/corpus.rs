@@ -2,8 +2,8 @@
 //!
 //! Every project that compiles cleanly lives in `baml_src/`: the runtime test
 //! namespaces (executed via `baml_cli/tests/baml_corpus.rs`) alongside the
-//! compile-only compiler-phase fixtures under `ns_fixtures/` (excluded from
-//! execution by the `offline` profile in `baml_src/baml.toml`). This module
+//! compile-only compiler-phase fixtures under `fixtures/` (excluded from
+//! execution by the `offline` profile in `baml.toml`). This module
 //! builds ONE `ProjectDatabase` over the corpus and derives every snapshot
 //! from that shared compile:
 //!

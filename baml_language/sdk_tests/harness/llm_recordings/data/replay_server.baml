@@ -2,7 +2,7 @@
 // (thoughts/sam-projects/bridge-generics/streaming/02): serve an OpenAI-shaped
 // SSE body from a BAML `http.Server` and consume it with the engine's own SSE
 // client — `baml.http.send_sse`, the exact transport the LLM streaming path
-// uses (baml_std/baml/ns_llm/llm_types.baml). This proves a BAML-implemented
+// uses (baml_std/baml/llm/llm_types.baml). This proves a BAML-implemented
 // server can stand in for WireMock before any bridge/SDK machinery is involved,
 // so a bridge-level (pytest/vitest) replay failure can only be a
 // bridge/orchestration issue.
@@ -20,7 +20,7 @@
 // through an expression like `greeting + req.body`, which re-types to string).
 // Field access on `self` is properly typed, so the bound-method form — also
 // what the real ReplayHandler uses — sidesteps the bug. Same `server.serve`
-// bound-method shape as ns_http_server/http_server.baml's
+// bound-method shape as http_server/http_server.baml's
 // `server_bound_method_handler`.
 class ReplayPin {
   sse_body: string

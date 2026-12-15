@@ -1233,7 +1233,7 @@ mod tests {
     }
 
     /// Build an engine from a multi-file project so we can exercise
-    /// namespaced functions (`ns_<name>/foo.baml` → `<name>.foo`). Single
+    /// namespaced functions (`<name>/foo.baml` → `<name>.foo`). Single
     /// `engine_from_source` can't express folder-based namespaces.
     fn engine_from_files(files: &[(&str, &str)]) -> BexEngine {
         let snapshot = baml_tests::stdlib_prefix::compile_multi_file(files);
@@ -1438,7 +1438,7 @@ mod tests {
         assert!(format!("{err}").contains("not found"));
     }
 
-    // ── Namespaced targets (folder-based, `ns_<name>/`) ──────────────
+    // ── Namespaced targets (folder-based, `<name>/`) ──────────────
 
     /// Positional `<TARGET>` resolves a namespaced function by display
     /// name. The packed binary's `argv[1]` (identifier / subcommand
@@ -1446,7 +1446,7 @@ mod tests {
     #[test]
     fn test_pack_namespaced_positional() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = pack_args();
@@ -1465,11 +1465,11 @@ mod tests {
     fn test_pack_namespaced_multi_function() {
         let engine = engine_from_files(&[
             (
-                "ns_llm/summarize.baml",
+                "llm/summarize.baml",
                 "function Summarize(text: string) -> string { text }",
             ),
             (
-                "ns_util/greet.baml",
+                "util/greet.baml",
                 "function Greet(name: string) -> string { name }",
             ),
         ]);
@@ -1490,8 +1490,8 @@ mod tests {
     #[test]
     fn test_pack_namespaced_subcommand_name_collision_errors() {
         let engine = engine_from_files(&[
-            ("ns_llm/foo.baml", "function Foo() -> int { 1 }"),
-            ("ns_util/foo.baml", "function Foo() -> int { 2 }"),
+            ("llm/foo.baml", "function Foo() -> int { 1 }"),
+            ("util/foo.baml", "function Foo() -> int { 2 }"),
         ]);
         let mut args = pack_args();
         args.functions = vec!["llm.Foo".into(), "util.Foo".into()];
@@ -1508,7 +1508,7 @@ mod tests {
     #[test]
     fn test_pack_namespaced_resolves_via_bare_name() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = pack_args();

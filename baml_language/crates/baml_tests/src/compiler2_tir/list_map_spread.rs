@@ -6,7 +6,7 @@
 //! spread dynamically, and `null` is never read as an empty container. The
 //! accepted forms and their types are pinned by the caret fixtures
 //! `type_spec/fixtures/{list_spread_element_types,map_spread_entry_types}.baml`;
-//! runtime behavior by `baml_src/ns_list_map_spread/`.
+//! runtime behavior by `baml_src/list_map_spread/`.
 //!
 //! These are Rust tests because a program that must not compile cannot join
 //! the shared corpus, and each asserts on one diagnostic's id and text.
