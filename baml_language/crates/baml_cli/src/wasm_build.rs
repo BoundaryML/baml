@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_bcu::mir::TyTemplate;
+use baml_bcu::mir::{RealizedTy, TyTemplate};
 use baml_cranelift::{CompileRoots, PackMode as NativePackMode};
 use baml_db::{ProjectDatabase, SourceRoot};
 use baml_mir_linker::LinkedMirProgram;
@@ -481,7 +481,16 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
       }
     };
     const handles = new Map();
+    const appendQueues = new Map();
     let nextHandle = 1;
+    const serializeAppend = (inodeKey, fn) => {
+      const prev = appendQueues.get(inodeKey) ?? Promise.resolve();
+      const next = prev.then(fn);
+      const tail = next.catch(() => {});
+      appendQueues.set(inodeKey, tail);
+      tail.finally(() => { if (appendQueues.get(inodeKey) === tail) appendQueues.delete(inodeKey); });
+      return next;
+    };
     const nodeFs = {
       async exec(kind, req) {
         const v = new DataView(req.buffer, req.byteOffset, req.byteLength);
@@ -530,7 +539,9 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
                 fh = await fs.open(p, m);
               }
               const h = nextHandle++;
-              handles.set(h, { fh, pos: 0, append: ap, kind: "file", closed: false, chain: Promise.resolve() });
+              let inodeKey = null;
+              if (ap) { try { const st = await fh.stat(); if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`; } catch {} }
+              handles.set(h, { fh, pos: 0, append: ap, inodeKey, kind: "file", closed: false, chain: Promise.resolve() });
               return fsCodec.encodeU32(h);
             }
             case FsOp.FILE_READ: {
@@ -555,8 +566,15 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
                 if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
                 let bytesWritten;
                 if (rec.append) {
-                  bytesWritten = fsSync.writeSync(rec.fh.fd, chunk, 0, chunk.length, null);
-                  rec.pos = fsSync.fstatSync(rec.fh.fd).size;
+                  if (rec.inodeKey !== null) {
+                    bytesWritten = await serializeAppend(rec.inodeKey, async () => {
+                      const { bytesWritten: bw } = await rec.fh.write(chunk, 0, chunk.length, null);
+                      rec.pos = (await rec.fh.stat()).size;
+                      return bw;
+                    });
+                  } else {
+                    ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
+                  }
                 } else {
                   ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
                   rec.pos += bytesWritten;
@@ -661,34 +679,187 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     );
 }
 
-fn ty_contains_uint8array(ty: &TyTemplate) -> bool {
+fn class_has_custom_to_json(
+    linked: &LinkedMirProgram,
+    cid: baml_bcu::TypeDefId,
+    cls: &baml_bcu::LocalClassDecl,
+) -> bool {
+    if cls
+        .methods
+        .iter()
+        .any(|(name, _)| name.as_str() == "$hook.to_json" || name.as_str() == "to_json")
+    {
+        return true;
+    }
+    linked.impl_rules.iter().any(|(_, rule)| {
+        let (_, iface_td) = linked.type_def(rule.interface);
+        let is_to_json_iface = iface_td.name.as_str() == "ToJson";
+        is_to_json_iface
+            && matches!(
+                &rule.for_ty_pattern,
+                TyTemplate::Class(target, _) if *target == cid
+            )
+    })
+}
+
+fn realized_ty_contains_unencoded_uint8array(
+    linked: &LinkedMirProgram,
+    ty: &RealizedTy,
+    visited: &mut std::collections::HashSet<baml_bcu::TypeDefId>,
+) -> bool {
     match ty {
-        TyTemplate::Uint8Array => true,
-        TyTemplate::List(inner) => ty_contains_uint8array(inner),
-        TyTemplate::Map { key, value } => {
-            ty_contains_uint8array(key) || ty_contains_uint8array(value)
+        RealizedTy::Uint8Array => true,
+        RealizedTy::List(inner) => {
+            realized_ty_contains_unencoded_uint8array(linked, inner, visited)
         }
-        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
-            elems.iter().any(ty_contains_uint8array)
+        RealizedTy::Map { key, value } => {
+            realized_ty_contains_unencoded_uint8array(linked, key, visited)
+                || realized_ty_contains_unencoded_uint8array(linked, value, visited)
+        }
+        RealizedTy::Tuple(elems) | RealizedTy::Union(elems) => elems
+            .iter()
+            .any(|e| realized_ty_contains_unencoded_uint8array(linked, e, visited)),
+        RealizedTy::Class(cid, args) => {
+            if !visited.insert(*cid) {
+                return false;
+            }
+            let found = if let baml_bcu::LocalTypeDecl::Class(cls) = &linked.type_def(*cid).1.decl {
+                if class_has_custom_to_json(linked, *cid, cls) {
+                    false
+                } else {
+                    let arg_templates: Vec<TyTemplate> =
+                        args.iter().map(realized_to_template).collect();
+                    cls.fields.iter().any(|f| {
+                        !f.skip
+                            && ty_contains_unencoded_uint8array(
+                                linked,
+                                &f.template,
+                                &arg_templates,
+                                visited,
+                            )
+                    })
+                }
+            } else {
+                false
+            };
+            visited.remove(cid);
+            found
+        }
+        RealizedTy::TypeAlias(aid) => {
+            if !visited.insert(*aid) {
+                return false;
+            }
+            let found = if let baml_bcu::LocalTypeDecl::RecursiveTypeAlias { definition } =
+                &linked.type_def(*aid).1.decl
+            {
+                realized_ty_contains_unencoded_uint8array(linked, definition, visited)
+            } else {
+                false
+            };
+            visited.remove(aid);
+            found
         }
         _ => false,
     }
 }
 
-/// Rejects plain exported functions whose return type contains `uint8array`,
-/// because the JSON result codec requires explicit encoding (`to_base64()` /
-/// `to_hex()`) rather than serializing raw bytes implicitly.
+fn realized_to_template(ty: &RealizedTy) -> TyTemplate {
+    match ty {
+        RealizedTy::Uint8Array => TyTemplate::Uint8Array,
+        RealizedTy::List(inner) => TyTemplate::List(Box::new(realized_to_template(inner))),
+        RealizedTy::Map { key, value } => TyTemplate::Map {
+            key: Box::new(realized_to_template(key)),
+            value: Box::new(realized_to_template(value)),
+        },
+        RealizedTy::Tuple(elems) => {
+            TyTemplate::Tuple(elems.iter().map(realized_to_template).collect())
+        }
+        RealizedTy::Union(elems) => {
+            TyTemplate::Union(elems.iter().map(realized_to_template).collect())
+        }
+        RealizedTy::Class(cid, args) => {
+            TyTemplate::Class(*cid, args.iter().map(realized_to_template).collect())
+        }
+        RealizedTy::TypeAlias(aid) => TyTemplate::TypeAlias(*aid),
+        _ => TyTemplate::Unknown,
+    }
+}
+
+fn ty_contains_unencoded_uint8array(
+    linked: &LinkedMirProgram,
+    ty: &TyTemplate,
+    type_args: &[TyTemplate],
+    visited: &mut std::collections::HashSet<baml_bcu::TypeDefId>,
+) -> bool {
+    match ty {
+        TyTemplate::Uint8Array => true,
+        TyTemplate::List(inner) => {
+            ty_contains_unencoded_uint8array(linked, inner, type_args, visited)
+        }
+        TyTemplate::Map { key, value } => {
+            ty_contains_unencoded_uint8array(linked, key, type_args, visited)
+                || ty_contains_unencoded_uint8array(linked, value, type_args, visited)
+        }
+        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => elems
+            .iter()
+            .any(|e| ty_contains_unencoded_uint8array(linked, e, type_args, visited)),
+        TyTemplate::TypeArgRef(idx) => type_args
+            .get(*idx as usize)
+            .is_some_and(|arg| ty_contains_unencoded_uint8array(linked, arg, &[], visited)),
+        TyTemplate::Class(cid, args) => {
+            if !visited.insert(*cid) {
+                return false;
+            }
+            let found = if let baml_bcu::LocalTypeDecl::Class(cls) = &linked.type_def(*cid).1.decl {
+                if class_has_custom_to_json(linked, *cid, cls) {
+                    false
+                } else {
+                    cls.fields.iter().any(|f| {
+                        !f.skip
+                            && ty_contains_unencoded_uint8array(linked, &f.template, args, visited)
+                    })
+                }
+            } else {
+                false
+            };
+            visited.remove(cid);
+            found
+        }
+        TyTemplate::TypeAlias(aid) => {
+            if !visited.insert(*aid) {
+                return false;
+            }
+            let found = if let baml_bcu::LocalTypeDecl::RecursiveTypeAlias { definition } =
+                &linked.type_def(*aid).1.decl
+            {
+                realized_ty_contains_unencoded_uint8array(linked, definition, visited)
+            } else {
+                false
+            };
+            visited.remove(aid);
+            found
+        }
+        _ => false,
+    }
+}
+
+/// Rejects plain exported functions whose return type (directly or via a
+/// reachable serialized class field without a custom `ToJson` codec) contains
+/// `uint8array`, because the JSON result codec requires explicit encoding
+/// (`to_base64()` / `to_hex()`) rather than serializing raw bytes implicitly.
 fn validate_wasm_export_signatures(linked: &LinkedMirProgram, roots: &CompileRoots) -> Result<()> {
     for &fid in &roots.funcs {
         let (pkg, lf) = linked.func(fid);
+        let mut visited = std::collections::HashSet::new();
         if let Some(sig) = &lf.body.signature
-            && ty_contains_uint8array(&sig.return_type)
+            && ty_contains_unencoded_uint8array(linked, &sig.return_type, &[], &mut visited)
         {
             let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
             anyhow::bail!(
-                "exported function `{name}` returns `uint8array`, which cannot be serialized \
-                 directly to JSON by `baml pack --wasm`; return an explicitly encoded `string` \
-                 (for example via `to_base64()` or `to_hex()`) instead"
+                "exported function `{name}` returns `uint8array` (directly or in a serialized \
+                 class field), which cannot be serialized directly to JSON by `baml pack --wasm`; \
+                 return an explicitly encoded `string` (for example via `to_base64()` or \
+                 `to_hex()`) or implement `ToJson` instead"
             );
         }
     }
@@ -726,7 +897,10 @@ fn ts_output_type_of(ty: &TyTemplate) -> String {
     match ty {
         TyTemplate::Null => "null".to_string(),
         TyTemplate::Bool => "boolean".to_string(),
-        TyTemplate::Int | TyTemplate::Float => "number".to_string(),
+        // Safe integers decode as `number`; 64-bit BAML `int` values outside
+        // `±Number.MAX_SAFE_INTEGER` are preserved as exact decimal strings.
+        TyTemplate::Int => "number | string".to_string(),
+        TyTemplate::Float => "number".to_string(),
         TyTemplate::String => "string".to_string(),
         TyTemplate::Uint8Array => "never".to_string(),
         // Safe integers decode as `number`; integers outside `±Number.MAX_SAFE_INTEGER`
@@ -894,40 +1068,57 @@ export declare class BamlRuntime {
         let name_json = serde_json::to_string(&name).expect("json");
         known_names.push(name_json.clone());
         let (params_ts, has_required, ret_ts) = if let Some(sig) = &lf.body.signature {
-            let mut has_req = false;
-            let fields: Vec<String> = sig
+            let last_req = sig
                 .param_names
                 .iter()
                 .enumerate()
-                .map(|(i, pname)| {
-                    let is_opt = sig.param_has_default.get(i).copied().unwrap_or(false);
-                    if !is_opt {
-                        has_req = true;
-                    }
-                    let opt = if is_opt { "?" } else { "" };
-                    let ty = sig
-                        .param_types
-                        .get(i)
-                        .map_or_else(|| "unknown".to_string(), ts_input_type_of);
-                    format!("{pname}{opt}: {ty}")
-                })
-                .collect();
-            let params_obj = if fields.is_empty() {
-                "Record<string, never>".to_string()
+                .rev()
+                .find(|(i, _)| !sig.param_has_default.get(*i).copied().unwrap_or(false))
+                .map(|(i, _)| i);
+            let has_req = last_req.is_some();
+            let mut named_fields: Vec<String> = Vec::with_capacity(sig.param_names.len());
+            let mut tuple_elems: Vec<String> = Vec::with_capacity(sig.param_names.len());
+            for (i, pname) in sig.param_names.iter().enumerate() {
+                let is_opt = sig.param_has_default.get(i).copied().unwrap_or(false);
+                let opt = if is_opt { "?" } else { "" };
+                let ty = sig
+                    .param_types
+                    .get(i)
+                    .map_or_else(|| "unknown".to_string(), ts_input_type_of);
+                named_fields.push(format!("{pname}{opt}: {ty}"));
+                let tuple_elem = if is_opt && last_req.is_none_or(|lr| i > lr) {
+                    format!("{pname}?: {ty}")
+                } else if is_opt {
+                    format!("{pname}: {ty} | undefined")
+                } else {
+                    format!("{pname}: {ty}")
+                };
+                tuple_elems.push(tuple_elem);
+            }
+            let params = if named_fields.is_empty() {
+                "Record<string, never> | []".to_string()
             } else {
-                format!("{{ {} }}", fields.join("; "))
+                format!(
+                    "{{ {} }} | [{}]",
+                    named_fields.join("; "),
+                    tuple_elems.join(", ")
+                )
             };
-            (params_obj, has_req, ts_output_type_of(&sig.return_type))
+            (params, has_req, ts_output_type_of(&sig.return_type))
         } else {
             (
-                "Record<string, unknown>".to_string(),
+                "Record<string, unknown> | unknown[]".to_string(),
                 false,
                 "unknown".to_string(),
             )
         };
         let arg_opt = if has_required { "" } else { "?" };
         out.push_str(&format!(
-            "  call(name: {name_json}, args{arg_opt}: {params_ts}): Promise<{ret_ts}>;\n"
+            "  call(\n\
+             \x20   name: {name_json},\n\
+             \x20   args{arg_opt}: {params_ts},\n\
+             \x20   options?: {{ cli?: boolean; packed?: boolean }},\n\
+             \x20 ): Promise<{ret_ts}>;\n"
         ));
     }
 

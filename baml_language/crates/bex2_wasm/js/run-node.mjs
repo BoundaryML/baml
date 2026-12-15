@@ -6,7 +6,7 @@
 // zero in-wasm VFS and zero `BAML_WASM_MOUNT` / `syncBack`).
 
 import * as fs from "node:fs/promises";
-import { constants as fsConstants, fstatSync, writeSync } from "node:fs";
+import { constants as fsConstants } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
@@ -37,7 +37,19 @@ function mapErrno(err) {
 /** Creates a Node `fs` provider implementing all 21 `fs_proto` opcodes over `node:fs/promises`. */
 export function createNodeFs() {
   const handles = new Map();
+  const appendQueues = new Map();
   let nextHandle = 1;
+
+  function serializeAppend(inodeKey, fn) {
+    const prev = appendQueues.get(inodeKey) ?? Promise.resolve();
+    const next = prev.then(fn);
+    const tail = next.catch(() => {});
+    appendQueues.set(inodeKey, tail);
+    tail.finally(() => {
+      if (appendQueues.get(inodeKey) === tail) appendQueues.delete(inodeKey);
+    });
+    return next;
+  }
 
   return {
     async exec(kind, req) {
@@ -197,10 +209,20 @@ export function createNodeFs() {
               fh = await fs.open(p, modeStr);
             }
             const h = nextHandle++;
+            let inodeKey = null;
+            if (ap) {
+              try {
+                const st = await fh.stat();
+                if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`;
+              } catch {
+                // Non-regular fds (pipes/sockets) do not track a regular-file offset.
+              }
+            }
             handles.set(h, {
               fh,
               pos: 0,
               append: ap,
+              inodeKey,
               kind: "file",
               closed: false,
               chain: Promise.resolve(),
@@ -244,8 +266,15 @@ export function createNodeFs() {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
               let bytesWritten;
               if (rec.append) {
-                bytesWritten = writeSync(rec.fh.fd, chunk, 0, chunk.length, null);
-                rec.pos = fstatSync(rec.fh.fd).size;
+                if (rec.inodeKey !== null) {
+                  bytesWritten = await serializeAppend(rec.inodeKey, async () => {
+                    const { bytesWritten: bw } = await rec.fh.write(chunk, 0, chunk.length, null);
+                    rec.pos = (await rec.fh.stat()).size;
+                    return bw;
+                  });
+                } else {
+                  ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
+                }
               } else {
                 ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
                 rec.pos += bytesWritten;

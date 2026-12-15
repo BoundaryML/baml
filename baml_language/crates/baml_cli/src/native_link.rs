@@ -510,29 +510,22 @@ pub fn link_wasm_artifact(
     Ok(())
 }
 
-/// Verifies that an external linker or optimizer actually emitted a valid
-/// WebAssembly binary (starts with the 8-byte `\0asm` v1 header) rather than
-/// exiting 0 with an empty or untouched output file.
+/// Verifies that an external linker or optimizer produced a valid, non-empty
+/// WebAssembly binary exporting linear `memory` and all `WASM_REQUIRED_EXPORTS`
+/// before publishing or replacing an existing artifact.
 fn verify_wasm_module_file(path: &Path, tool: &str) -> Result<()> {
-    use std::io::Read as _;
-
-    let mut f = fs::File::open(path).with_context(|| {
+    let bytes = fs::read(path).with_context(|| {
         format!(
             "`{tool}` exited successfully but did not create `{}`",
             path.display()
         )
     })?;
-    let mut header = [0u8; 8];
-    let n = f
-        .read(&mut header)
-        .with_context(|| format!("failed to read `{}` produced by `{tool}`", path.display()))?;
-    if n < 8 || header != [0x00, b'a', b's', b'm', 0x01, 0x00, 0x00, 0x00] {
-        anyhow::bail!(
-            "`{tool}` exited successfully but `{}` is not a valid WebAssembly module ({n} header bytes read)",
+    baml_wasm::validate_module_exports(&bytes, WASM_REQUIRED_EXPORTS).map_err(|err| {
+        anyhow!(
+            "`{tool}` exited successfully but `{}` failed WebAssembly validation: {err}",
             path.display()
-        );
-    }
-    Ok(())
+        )
+    })
 }
 
 /// Format a list of searched filesystem locations as indented bullet points.
