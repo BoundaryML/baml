@@ -46,11 +46,11 @@ pub(crate) fn check(project: Option<&Path>) -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let status = project_skill_status(project)?;
+    let (status, dir) = project_skill_status(project)?;
     match (policy, status) {
         (_, SkillStatus::Current) => Ok(()),
         (AgentSkillCheckPolicy::Warn, status) => {
-            if let Some(message) = skill_warning_message(&status) {
+            if let Some(message) = skill_warning_message(&status, &dir) {
                 crate::reporter::print_warning(format_args!("{message}"));
             }
             Ok(())
@@ -60,20 +60,35 @@ pub(crate) fn check(project: Option<&Path>) -> anyhow::Result<()> {
         }
         (AgentSkillCheckPolicy::Require, SkillStatus::Mismatched { installed }) => {
             anyhow::bail!(
-                "the installed BAML agent skill does not match this toolchain ({}) and will produce incorrect BAML; stop, run `baml agent install`, reload the skill, then retry; pass --agent-skill-check off to bypass this check",
-                version_mismatch(installed.as_deref())
+                "the installed BAML agent skill does not match this toolchain ({}) and will produce incorrect BAML; stop, run `{}`, reload the skill, then retry; pass --agent-skill-check off to bypass this check",
+                version_mismatch(installed.as_deref()),
+                install_command(&dir)
             )
         }
         (AgentSkillCheckPolicy::Off, _) => Ok(()),
     }
 }
 
-fn skill_warning_message(status: &SkillStatus) -> Option<String> {
+/// The command that replaces the skill in `dir`. Without the folder it would
+/// install another copy at the top of the project and leave this one in use.
+fn install_command(dir: &Path) -> String {
+    let dir = dir.display().to_string();
+    let quote = if dir.contains(char::is_whitespace) {
+        "\""
+    } else {
+        ""
+    };
+    format!("baml agent install --project-dir {quote}{dir}{quote}")
+}
+
+/// `dir` is the folder the skill was found in.
+fn skill_warning_message(status: &SkillStatus, dir: &Path) -> Option<String> {
     match status {
         SkillStatus::Missing => Some(SKILL_MISSING_WARNING.to_string()),
         SkillStatus::Mismatched { installed } => Some(format!(
-            "your BAML agent skill does not match this toolchain ({}); agents using it will write BAML that is wrong for this toolchain and may fail to compile or behave incorrectly; run `baml agent install` and reload the skill before writing any more BAML",
-            version_mismatch(installed.as_deref())
+            "your BAML agent skill does not match this toolchain ({}); agents using it will write BAML that is wrong for this toolchain and may fail to compile or behave incorrectly; run `{}` and reload the skill before writing any more BAML",
+            version_mismatch(installed.as_deref()),
+            install_command(dir)
         )),
         SkillStatus::Current => None,
     }
@@ -87,12 +102,13 @@ fn version_mismatch(installed: Option<&str>) -> String {
     }
 }
 
-fn project_skill_status(project: Option<&Path>) -> anyhow::Result<SkillStatus> {
+/// The status of the closest installed skill, and the folder it is in.
+fn project_skill_status(project: Option<&Path>) -> anyhow::Result<(SkillStatus, PathBuf)> {
     let mut dir = match project {
         Some(project) => crate::project_load::resolve_search_start(Some(project))?,
         None => match std::env::current_dir() {
             Ok(dir) => dir,
-            Err(_) => return Ok(SkillStatus::Missing),
+            Err(_) => return Ok((SkillStatus::Missing, PathBuf::new())),
         },
     };
     let home = baml_env::os_var("HOME").map(PathBuf::from);
@@ -104,17 +120,17 @@ fn project_skill_status(project: Option<&Path>) -> anyhow::Result<SkillStatus> {
             .iter()
             .find(|status| matches!(status, SkillStatus::Mismatched { .. }))
         {
-            return Ok(outdated.clone());
+            return Ok((outdated.clone(), dir));
         }
         if statuses.contains(&SkillStatus::Current) {
-            return Ok(SkillStatus::Current);
+            return Ok((SkillStatus::Current, dir));
         }
         if home.as_ref().is_some_and(|home| dir == *home) || !dir.pop() {
             break;
         }
     }
 
-    Ok(SkillStatus::Missing)
+    Ok((SkillStatus::Missing, dir))
 }
 
 fn installed_skill_status(skills_dir: &Path) -> SkillStatus {
@@ -155,28 +171,40 @@ mod tests {
 
     #[test]
     fn warning_tracks_local_skill_status() {
+        let dir = Path::new("/my desk");
         assert_eq!(
-            skill_warning_message(&SkillStatus::Missing).as_deref(),
+            skill_warning_message(&SkillStatus::Missing, dir).as_deref(),
             Some(SKILL_MISSING_WARNING)
         );
-        assert_eq!(skill_warning_message(&SkillStatus::Current), None);
+        assert_eq!(skill_warning_message(&SkillStatus::Current, dir), None);
 
         let toolchain = baml_version::CANONICAL_VERSION;
-        let known = skill_warning_message(&SkillStatus::Mismatched {
-            installed: Some("0.1.0".into()),
-        })
+        let known = skill_warning_message(
+            &SkillStatus::Mismatched {
+                installed: Some("0.1.0".into()),
+            },
+            dir,
+        )
         .unwrap();
         assert!(
             known.contains(&format!("(skill 0.1.0, toolchain {toolchain})")),
             "{known}"
         );
-        let hostile = skill_warning_message(&SkillStatus::Mismatched {
-            installed: Some("0.1.0\x1b]52;c;cGF5bG9hZA==\x07".into()),
-        })
+        assert!(
+            known.contains("run `baml agent install --project-dir \"/my desk\"`"),
+            "{known}"
+        );
+        let hostile = skill_warning_message(
+            &SkillStatus::Mismatched {
+                installed: Some("0.1.0\x1b]52;c;cGF5bG9hZA==\x07".into()),
+            },
+            dir,
+        )
         .unwrap();
         assert!(!hostile.contains('\x1b'), "{hostile}");
         assert!(!hostile.contains('\x07'), "{hostile}");
-        let unknown = skill_warning_message(&SkillStatus::Mismatched { installed: None }).unwrap();
+        let unknown =
+            skill_warning_message(&SkillStatus::Mismatched { installed: None }, dir).unwrap();
         assert!(
             unknown.contains(&format!("(skill version unknown, toolchain {toolchain})")),
             "{unknown}"
