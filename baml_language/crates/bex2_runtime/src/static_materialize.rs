@@ -366,13 +366,11 @@ impl MaterializedProgram {
         &self.packages
     }
 
-    /// The package with runtime id `id`: a package of this program (whose
-    /// runtime id is its index) or one loaded at run time.
+    /// The package with runtime id `id`: a package of this program (honoring
+    /// explicit host link-key runtime ids when configured, otherwise its index)
+    /// or one loaded at run time.
     pub fn package_by_runtime_id(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
-        self.packages
-            .get(id as usize)
-            .copied()
-            .or_else(|| self.dynamic.package(id))
+        self.dynamic.package_by_runtime_id(id, &self.packages)
     }
 
     /// The registry of packages loaded at run time.

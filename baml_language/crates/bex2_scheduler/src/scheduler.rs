@@ -226,7 +226,12 @@ static EXTERNAL_PUMPS: Mutex<Vec<ExternalPumpFn>> = Mutex::new(Vec::new());
 
 /// Registers a cooperative external runtime pump called by the stackless driver loop.
 /// Duplicate registrations of the same function pointer are ignored.
-pub fn register_external_pump(pump: ExternalPumpFn) {
+///
+/// # Safety
+/// `pump` must remain valid for the lifetime of the process and be safe to
+/// invoke from any stackless driver loop turn without violating thread-affinity,
+/// reentrancy, or aliasing invariants.
+pub unsafe fn register_external_pump(pump: ExternalPumpFn) {
     let mut list = EXTERNAL_PUMPS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -239,10 +244,15 @@ pub fn register_external_pump(pump: ExternalPumpFn) {
 
 /// C-ABI registration hook for external cooperative runtime pumps (e.g.
 /// `bex2_tokio_compat` on wasm32).
+///
+/// # Safety
+/// If `pump` is `Some(f)`, `f` must satisfy the same safety contract as
+/// [`register_external_pump`].
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_register_external_pump(pump: Option<ExternalPumpFn>) {
     if let Some(pump) = pump {
-        register_external_pump(pump);
+        // SAFETY: Caller upholds `register_external_pump`'s safety contract.
+        unsafe { register_external_pump(pump) };
     }
 }
 
@@ -2806,8 +2816,8 @@ impl BexScheduler {
         if t.active_finalizer_epoch != 0 {
             // `NB-27`: Swallow and log any uncaught exception from a `cleanup()` hook
             // so `run_finalizer_queue` never dies or poisons subsequent finalizers.
-            if t.has_exception != 0 {
-                write_diagnostic("baml: uncaught exception inside baml.Cleanup hook (swallowed)");
+            let swallowed_exc = t.has_exception != 0;
+            if swallowed_exc {
                 t.thrown_value = Value::NULL;
                 t.thrown_context = Value::NULL;
                 t.has_exception = 0;
@@ -2830,6 +2840,16 @@ impl BexScheduler {
             let done_epoch = t.active_finalizer_epoch;
             t.active_finalizer_epoch = 0;
             self.complete_finalizer_epoch(done_epoch);
+
+            if swallowed_exc {
+                // Best-effort diagnostic after state cleanup & epoch completion so a
+                // panicking writer can never abort finalizer progress or starve GC.
+                let _ = catch_unwind_swallow(|| {
+                    write_diagnostic(
+                        "baml: uncaught exception inside baml.Cleanup hook (swallowed)",
+                    );
+                });
+            }
         }
 
         self.dispatch_or_park_finalizer(task)
@@ -4018,6 +4038,18 @@ impl Drop for BexScheduler {
             self.runtime
                 .safepoint
                 .remove_extra_root_visitor(visit_scheduler_roots, self_ptr.cast_const());
+        }
+
+        // Tear down any BEP-092 `active_async_op` chains still parked on live slab
+        // tasks (e.g. when a stackless embedder drops the scheduler while idle with
+        // an in-flight Rust future) so their boxed futures run their destructors.
+        let native_ops = GLOBAL_NATIVE_ASYNC_OPS.load(Ordering::Acquire);
+        if !native_ops.is_null() {
+            // SAFETY: `wake_gate` is closed, all workers have stopped, and the GC
+            // root visitor has been removed.
+            unsafe {
+                self.tasks.drain_active_async_ops((*native_ops).drop_op);
+            }
         }
     }
 }

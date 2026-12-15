@@ -189,6 +189,7 @@ export function createNodeFs() {
                 (rd ? fsConstants.O_RDWR : fsConstants.O_WRONLY) |
                 fsConstants.O_CREAT |
                 fsConstants.O_EXCL |
+                (ap ? fsConstants.O_APPEND : 0) |
                 (fsConstants.O_NOFOLLOW ?? 0);
               fh = await fs.open(p, modeFlags, 0o666);
             } else {

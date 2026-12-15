@@ -846,7 +846,15 @@ mod imp {
     }
 
     /// Installs the in-process host used by this module on non-wasm targets.
+    ///
+    /// # Panics
+    /// Panics if host operations are still live on the previous host.
     pub fn set_host(host: Arc<dyn Host>) {
+        let active = super::ops().ops.len();
+        assert!(
+            active == 0,
+            "cannot replace host while {active} host operation(s) are still active"
+        );
         *HOST.write().unwrap_or_else(PoisonError::into_inner) = Some(host);
     }
 
@@ -915,11 +923,10 @@ mod imp {
                 complete(op, Status::End as u32, Vec::new());
             });
         if spawned.is_err() {
-            complete(
-                op,
-                Status::Error as u32,
-                b"failed to start a timer thread".to_vec(),
-            );
+            // Do not report immediate completion on thread-spawn failure: still
+            // wait out the requested delay before delivering timer completion.
+            std::thread::sleep(delay);
+            complete(op, Status::End as u32, Vec::new());
         }
     }
     pub(super) fn now_ns() -> i64 {

@@ -164,6 +164,7 @@ fn test_guard() -> TestGuard {
     let guard = TEST_SERIAL
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    FAKE_NOW.store(0, Ordering::SeqCst);
     StacklessConfig::default().apply();
     SCRIPTS
         .lock()

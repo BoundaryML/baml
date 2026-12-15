@@ -773,6 +773,18 @@ pub(crate) unsafe extern "C" fn baml_wasm_poll(handle: u32, out: *mut u32) -> i3
     }
 }
 
+/// `baml_wasm_discard(handle)`: drops a retained `Handle::Finished` entry
+/// (e.g. after `baml_wasm_poll` returned `ALLOC_FAIL` and the host gave up on
+/// reading the outcome) so completed outcomes do not leak across calls.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn baml_wasm_discard(handle: u32) {
+    with_state(|state| {
+        if matches!(state.handles.get(&handle), Some(Handle::Finished(_))) {
+            state.handles.remove(&handle);
+        }
+    });
+}
+
 // ── Driver ───────────────────────────────────────────────────────────────────
 
 /// `baml_wasm_tick(budget_ns, deadline_out) -> i32`: runs ready tasks without

@@ -442,6 +442,14 @@ impl BexScheduler {
             .push_back(item);
     }
 
+    fn push_front_run_item(&self, item: RunItem) {
+        self.backend
+            .run_queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_front(item);
+    }
+
     fn pop_run_item(&self) -> Option<RunItem> {
         self.backend
             .run_queue
@@ -522,6 +530,13 @@ impl BexScheduler {
             Some(b) if b > 0 => monotonic_now_ns(),
             _ => 0,
         };
+        let budget_exhausted = |items_run: u32| -> bool {
+            match budget_ns {
+                None => false,
+                Some(0) => items_run > 0,
+                Some(b) => monotonic_now_ns().saturating_sub(start) >= b,
+            }
+        };
         let mut items_run: u32 = 0;
         loop {
             worker.poll_safepoint();
@@ -542,9 +557,7 @@ impl BexScheduler {
                         self.push_global(io_item);
                     }
                     if self.has_ready_items() || pump_status == ExternalPumpStatus::MoreWork {
-                        if let Some(budget) = budget_ns
-                            && (budget == 0 || monotonic_now_ns().saturating_sub(start) >= budget)
-                        {
+                        if budget_exhausted(items_run) {
                             return DriverStatus::Yielded;
                         }
                         continue;
@@ -552,6 +565,10 @@ impl BexScheduler {
                 }
                 break;
             };
+            if budget_exhausted(items_run) {
+                self.push_front_run_item(item);
+                return DriverStatus::Yielded;
+            }
             self.execute_run_item(0, worker, item);
             items_run = items_run.wrapping_add(1);
             let pump_more = if items_run.is_multiple_of(BUDGET_CHECK_STRIDE) {
@@ -559,14 +576,8 @@ impl BexScheduler {
             } else {
                 false
             };
-            if let Some(budget) = budget_ns {
-                let check_now = budget == 0 || items_run.is_multiple_of(BUDGET_CHECK_STRIDE);
-                if check_now
-                    && (budget == 0 || monotonic_now_ns().saturating_sub(start) >= budget)
-                    && (self.has_ready_items() || pump_more)
-                {
-                    return DriverStatus::Yielded;
-                }
+            if budget_exhausted(items_run) && (self.has_ready_items() || pump_more) {
+                return DriverStatus::Yielded;
             }
         }
         let next = self.min_global_timer_deadline();

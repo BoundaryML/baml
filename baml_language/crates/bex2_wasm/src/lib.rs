@@ -45,6 +45,7 @@ pub const REQUIRED_EXPORTS: &[&str] = &[
     "baml_wasm_program_info",
     "baml_wasm_call",
     "baml_wasm_poll",
+    "baml_wasm_discard",
     "baml_wasm_tick",
     "baml_wasm_last_error",
     "baml_wasm_panic_message",

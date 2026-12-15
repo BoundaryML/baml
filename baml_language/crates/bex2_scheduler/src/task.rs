@@ -1786,6 +1786,40 @@ impl BexTaskSlab {
             }
         }
     }
+
+    /// Drops any BEP-092 `active_async_op` chains still attached to non-free
+    /// tasks during scheduler teardown so boxed Rust futures run their `Drop`.
+    ///
+    /// # Safety
+    /// Must only be called during scheduler teardown after all workers have
+    /// stopped and the scheduler's GC root visitor has been unregistered.
+    pub unsafe fn drain_active_async_ops(
+        &mut self,
+        drop_op: unsafe extern "C" fn(*mut bex2_abi::OSWorker, *mut c_void),
+    ) {
+        let count = self.chunk_count.load(Ordering::Acquire);
+        for c in 0..count {
+            let chunk_ptr = self.chunks[c].load(Ordering::Acquire);
+            if chunk_ptr.is_null() {
+                continue;
+            }
+            for i in 0..TASKS_PER_SLAB {
+                let task = unsafe { &raw mut (*chunk_ptr)[i] };
+                if unsafe { (*task).state(Ordering::Relaxed) } == TASK_FREE {
+                    continue;
+                }
+                loop {
+                    let op_ptr = unsafe { (*task).active_async_op };
+                    if op_ptr.is_null() {
+                        break;
+                    }
+                    // SAFETY: `drop_op` unlinks `op_ptr` from `task.active_async_op`
+                    // (advancing to `prev_op`) and drops the `NativeAsyncOp`.
+                    unsafe { drop_op(ptr::null_mut(), op_ptr) };
+                }
+            }
+        }
+    }
 }
 
 impl Drop for BexTaskSlab {

@@ -249,6 +249,37 @@ impl Registry {
             .map(|(_, p)| *p)
     }
 
+    /// Resolves a package by its runtime id across both host packages (honoring
+    /// any explicit `host_keys.packages` runtime-id mapping) and published
+    /// dynamic packages.
+    pub(crate) fn package_by_runtime_id(
+        &self,
+        id: u32,
+        host_packages: &[ThinPtr<PackageObject>],
+    ) -> Option<ThinPtr<PackageObject>> {
+        let inner = self.read();
+        if inner.indexed_host {
+            return inner.packages.get(&id).copied();
+        }
+        if let Some(keys) = &inner.host_keys {
+            if let Some(idx) = keys.packages.iter().position(|&pid| pid == id) {
+                return host_packages.get(idx).copied();
+            }
+            return inner
+                .loaded
+                .iter()
+                .find(|(pid, _)| *pid == id)
+                .map(|(_, p)| *p);
+        }
+        host_packages.get(id as usize).copied().or_else(|| {
+            inner
+                .loaded
+                .iter()
+                .find(|(pid, _)| *pid == id)
+                .map(|(_, p)| *p)
+        })
+    }
+
     /// The dynamically loaded packages, in load order, with their runtime ids.
     pub fn loaded_packages(&self) -> Vec<(u32, ThinPtr<PackageObject>)> {
         self.read().loaded.clone()

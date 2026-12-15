@@ -463,6 +463,7 @@ export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
           const [chunk] = fsCodec.readBytes(req, 4);
           const rec = handles.get(h);
           if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
+          if (chunk.length === 0) return fsCodec.encodeU64(0);
           const old = rec.file.data;
           const pos = rec.append ? old.length : rec.pos;
           const next = new Uint8Array(Math.max(old.length, pos + chunk.length));
@@ -914,9 +915,15 @@ export class BamlRuntime {
           self.#deferComplete(id, Status.Error, "unknown WebSocket handle");
           return;
         }
-        const entry = { kind: "ws_recv", abort: () => sock.recv === id && (sock.recv = null) };
+        const entry = {
+          kind: "ws_recv",
+          abort: () => {
+            const idx = sock.recvQueue.indexOf(id);
+            if (idx !== -1) sock.recvQueue.splice(idx, 1);
+          },
+        };
         self.#ops.set(id, entry);
-        sock.recv = id;
+        sock.recvQueue.push(id);
         if (sock.queue.length > 0) queueMicrotask(() => self.#wsDeliver(sock));
       },
       ws_send(socket, kind, ptr, len) {
@@ -1004,9 +1011,13 @@ export class BamlRuntime {
             const cExp = compiler.exports;
             const cAlloc = cExp.baml_compiler_alloc;
             const cFree = cExp.baml_compiler_free;
-            const cPtr = cAlloc(reqBytes.length) >>> 0;
-            const cOut = cAlloc(8) >>> 0;
+            let cPtr = 0;
+            let cOut = 0;
             try {
+              cPtr = cAlloc(reqBytes.length) >>> 0;
+              if (reqBytes.length > 0 && cPtr === 0) return -2;
+              cOut = cAlloc(8) >>> 0;
+              if (cOut === 0) return -2;
               new Uint8Array(cExp.memory.buffer, cPtr, reqBytes.length).set(reqBytes);
               const rc = cExp.baml_compiler_compile(cPtr, reqBytes.length, cOut);
               if (rc !== 0) return -2;
@@ -1016,11 +1027,11 @@ export class BamlRuntime {
               try {
                 respBytes = new Uint8Array(cExp.memory.buffer, rPtr, rLen).slice();
               } finally {
-                cFree(rPtr, rLen);
+                if (rPtr !== 0) cFree(rPtr, rLen);
               }
             } finally {
-              cFree(cPtr, reqBytes.length);
-              cFree(cOut, 8);
+              if (cPtr !== 0) cFree(cPtr, reqBytes.length);
+              if (cOut !== 0) cFree(cOut, 8);
             }
           } else {
             return -1;
@@ -1212,9 +1223,11 @@ export class BamlRuntime {
     let resp;
     try {
       let fetchUrl = spec.url;
-      const headers = spec.headers ? [...spec.headers] : [];
+      let headers = spec.headers ? [...spec.headers] : [];
+      let initialOrigin = null;
       try {
         const parsed = new URL(fetchUrl);
+        initialOrigin = parsed.origin;
         if (parsed.username || parsed.password) {
           const hasAuth = headers.some(
             ([k]) => typeof k === "string" && k.toLowerCase() === "authorization",
@@ -1234,16 +1247,54 @@ export class BamlRuntime {
       } catch {
         // Leave malformed URLs to fetch so it surfaces the host error.
       }
-      const init = {
-        method: spec.method,
-        headers,
-        signal: controller.signal,
-        redirect: "follow",
-      };
-      if (body.length > 0 && spec.method !== "GET" && spec.method !== "HEAD") {
-        init.body = body;
+      const isCredentialHeader = (name) =>
+        typeof name === "string" &&
+        /^(authorization|proxy-authorization|cookie)$|(^|[-_])(auth|token|key|secret|cookie)($|[-_])/i.test(
+          name,
+        );
+      let method = spec.method;
+      let reqBody = body.length > 0 && method !== "GET" && method !== "HEAD" ? body : undefined;
+      let currentUrl = fetchUrl;
+      for (let redirects = 0; ; redirects++) {
+        const init = {
+          method,
+          headers,
+          signal: controller.signal,
+          redirect: "manual",
+        };
+        if (reqBody !== undefined) init.body = reqBody;
+        resp = await this.#fetch(currentUrl, init);
+        const isRedirect =
+          resp.status === 301 ||
+          resp.status === 302 ||
+          resp.status === 303 ||
+          resp.status === 307 ||
+          resp.status === 308;
+        const location = isRedirect ? resp.headers.get("location") : null;
+        if (!location) break;
+        if (redirects >= 20) {
+          resp.body?.cancel().catch(() => {});
+          throw new Error("too many redirects");
+        }
+        resp.body?.cancel().catch(() => {});
+        const nextUrl = new URL(location, currentUrl);
+        if (initialOrigin !== null && nextUrl.origin !== initialOrigin) {
+          headers = headers.filter(([k]) => !isCredentialHeader(k));
+        }
+        if (
+          resp.status === 303 ||
+          ((resp.status === 301 || resp.status === 302) && method === "POST")
+        ) {
+          method = "GET";
+          reqBody = undefined;
+          headers = headers.filter(
+            ([k]) =>
+              typeof k !== "string" ||
+              !["content-length", "content-type"].includes(k.toLowerCase()),
+          );
+        }
+        currentUrl = nextUrl.toString();
       }
-      resp = await this.#fetch(fetchUrl, init);
     } catch (e) {
       if (timedOut === null) finish(Status.Error, e?.message ?? String(e));
       return;
@@ -1380,7 +1431,7 @@ export class BamlRuntime {
       queueMicrotask(() => finish(Status.Error, e?.message ?? String(e)));
       return;
     }
-    const sock = { ws, queue: new WsQueue(), recv: null, ended: false, released: false, tail: null };
+    const sock = { ws, queue: new WsQueue(), recvQueue: [], ended: false, released: false, tail: null };
     const abandon = () => {
       sock.released = true;
       for (const cancel of entry.timers) cancel();
@@ -1473,23 +1524,23 @@ export class BamlRuntime {
   }
 
   #wsDeliver(sock) {
-    if (sock.recv === null || sock.queue.length === 0) return;
-    const op = sock.recv;
-    sock.recv = null;
-    this.#ops.delete(op);
-    // Keep the close event (tag 3) at the head so every subsequent recv sees it.
-    // Checking `head[0] === 3` (not `sock.ended && length === 1`) guarantees a
-    // Blob message decoded ahead of close is NEVER mistakenly treated as close.
-    const head = sock.queue.peek();
-    const item = head[0] === 3 ? head : sock.queue.shift();
-    this.complete(op, Status.End, item);
+    while (sock.recvQueue.length > 0 && sock.queue.length > 0) {
+      const op = sock.recvQueue.shift();
+      this.#ops.delete(op);
+      // Keep the close event (tag 3) at the head so every subsequent recv sees it.
+      // Checking `head[0] === 3` (not `sock.ended && length === 1`) guarantees a
+      // Blob message decoded ahead of close is NEVER mistakenly treated as close.
+      const head = sock.queue.peek();
+      const item = head[0] === 3 ? head : sock.queue.shift();
+      this.complete(op, Status.End, item);
+    }
   }
 
   #wsDispose(sock) {
     sock.released = true;
     sock.queue.clear();
-    if (sock.recv !== null) this.#ops.delete(sock.recv);
-    sock.recv = null;
+    for (const op of sock.recvQueue) this.#ops.delete(op);
+    sock.recvQueue.length = 0;
     if (sock.ws.readyState <= 1) {
       try {
         sock.ws.close();
@@ -1618,6 +1669,7 @@ export class BamlRuntime {
       this.#stdoutSink.flush();
       this.#stderrSink.flush();
       if (rc === -4) {
+        this.#exports.baml_wasm_discard?.(handle >>> 0);
         c.reject(
           new BamlOutOfMemory(
             "out of memory: failed to allocate response buffer. Raise it with the `maxHeapBytes` option.",
@@ -1626,6 +1678,7 @@ export class BamlRuntime {
         continue;
       }
       if (rc !== 1) {
+        this.#exports.baml_wasm_discard?.(handle >>> 0);
         c.reject(new Error(`baml_wasm_poll failed with code ${rc}`));
         continue;
       }

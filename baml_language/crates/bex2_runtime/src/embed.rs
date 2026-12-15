@@ -574,7 +574,13 @@ impl Embedding {
         loop {
             let remaining = match (budget_ns, deadline) {
                 (Some(0), _) => Some(0),
-                (Some(_), Some(dl)) => Some(dl.saturating_sub(monotonic_now_ns())),
+                (Some(_), Some(dl)) => {
+                    let rem = dl.saturating_sub(monotonic_now_ns());
+                    if rem == 0 {
+                        return DriverStatus::Yielded;
+                    }
+                    Some(rem)
+                }
                 _ => None,
             };
             let status = {

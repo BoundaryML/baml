@@ -1133,8 +1133,20 @@ unsafe extern "C" fn baml_native_rt_async_drop_on_worker(
     if !worker_header.is_null() {
         let worker = unsafe { &mut *worker_header };
         worker.in_native(move || drop(op));
+        // Scope any deferred panic recorded inside `Future::drop` to this call
+        // rather than letting it leak to an unrelated later native call.
+        if let Some((kind, msg)) = NATIVE_RT_DEFERRED_PANIC.with(Cell::take)
+            && worker.ext.has_exception == 0
+        {
+            let panic = match kind {
+                1 => RtPanic::AllocFailure(&msg),
+                _ => RtPanic::UserPanic(&msg),
+            };
+            worker.throw_panic(panic);
+        }
     } else {
         drop(op);
+        let _ = NATIVE_RT_DEFERRED_PANIC.with(Cell::take);
     }
 }
 
@@ -1498,6 +1510,9 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
             unsafe { *out_value = worker.get_root(slot) };
         }
         worker.pop_roots_to(mark);
+        if status == NATIVE_ASYNC_DONE && worker.ext.has_exception != 0 {
+            return NATIVE_ASYNC_THREW;
+        }
     }
     status
 }
