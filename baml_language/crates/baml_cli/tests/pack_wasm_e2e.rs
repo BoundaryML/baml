@@ -2764,7 +2764,8 @@ function make_decode_err() -> baml.json.DecodeError {
     let ce: reflect.errors.CompilationError => {
       let d = ce.diagnostics[0];
       let span_is_null = d.span == null;
-      `${d.phase}|${span_is_null}`
+      let phase = d.phase ?? "none";
+      `${phase}|${span_is_null}`
     },
   };
 
