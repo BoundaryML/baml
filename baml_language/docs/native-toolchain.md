@@ -32,9 +32,9 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 
 | From → to | Linker | Extra requirements |
 |---|---|---|
-| macOS → other macOS arch | Apple `cc -arch` | for `rust` items: `rustup target add <target>` |
-| any → `*-linux-musl` | `rust-lld` from rustup | rustup; for `rust` items: `rustup target add <target>` |
-| any → `*-linux-gnu` | `rust-lld` from rustup | rustup; for `rust` items: `rustup target add <target>`. Binaries need the target's glibc floor (2.17 x86_64, 2.28 aarch64) or newer |
+| macOS → other macOS arch | Apple `cc -arch` | for `rust` items: rustup installs `<target>` automatically (or `rustup target add <target>` offline) |
+| any → `*-linux-musl` | `rust-lld` from rustup (or `ld.lld` on `PATH`) | rustup or `ld.lld`; for `rust` items: rustup installs `<target>` automatically |
+| any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`) | rustup or `ld.lld`; for `rust` items: rustup installs `<target>` automatically. Binaries need the target's glibc floor (2.17 x86_64, 2.28 aarch64) or newer |
 | any → `*-windows-msvc` | none bundled | set `BAML_CC` to an MSVC-compatible linker |
 
 `baml-lld` is not shipped: `rust-lld` needs LLVM's ~100 MB shared library, and rustup already provides it.

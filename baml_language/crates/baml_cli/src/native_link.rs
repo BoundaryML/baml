@@ -82,7 +82,7 @@ impl ToolchainEnv {
 
     fn with_rustc_sysroot(mut self) -> Self {
         if self.rustc_sysroot.is_none() {
-            self.rustc_sysroot = query_rustc_sysroot();
+            self.rustc_sysroot = query_rustc_sysroot(&self);
         }
         self
     }
@@ -652,26 +652,48 @@ fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<Pa
         }
     }
 
-    if let Some(found) = find_executable_in_path("baml-lld") {
-        return Ok(found);
+    for name in ["baml-lld", "ld.lld"] {
+        if let Some(found) = find_executable_in_path(name) {
+            return Ok(found);
+        }
+        searched.push(format!("`{name}` on PATH"));
     }
 
     let searched_list = format_searched(&searched);
     anyhow::bail!(
-        "could not locate `baml-lld` (or rustup's `rust-lld`) for native cross-linking.\n\
+        "could not locate `baml-lld`, `ld.lld`, or rustup's `rust-lld` for native cross-linking.\n\
          Searched:\n\
          {searched_list}\n\
-         Install a BAML toolchain with `baml-lld`, ensure `rustc` is on PATH, \
+         Install a BAML toolchain with `baml-lld`, ensure `rustc` (or `ld.lld`) is on PATH, \
          or set `{BAML_LLD_ENV}=<PATH>`."
     )
 }
 
-fn query_rustc_sysroot() -> Option<PathBuf> {
-    let rustc_bin = non_empty_os_var(BAML_RUSTC_ENV).unwrap_or_else(|| OsString::from("rustc"));
-    let output = Command::new(rustc_bin)
-        .args(["--print", "sysroot"])
-        .output()
-        .ok()?;
+fn read_sdk_toolchain_channel(env: &ToolchainEnv) -> Option<String> {
+    for (_, root) in env.toolchain_roots() {
+        let toml_path = root.join("rust").join("rust-toolchain.toml");
+        let Ok(content) = fs::read_to_string(toml_path) else {
+            continue;
+        };
+        if let Ok(value) = toml::from_str::<toml::Value>(&content)
+            && let Some(channel) = value
+                .get("toolchain")
+                .and_then(|t| t.get("channel"))
+                .and_then(toml::Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+        {
+            return Some(channel.to_string());
+        }
+    }
+    None
+}
+
+fn run_rustc_print_sysroot(rustc_bin: &OsStr, toolchain: Option<&str>) -> Option<PathBuf> {
+    let mut cmd = Command::new(rustc_bin);
+    if let Some(channel) = toolchain {
+        cmd.arg(format!("+{channel}"));
+    }
+    let output = cmd.args(["--print", "sysroot"]).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -682,6 +704,21 @@ fn query_rustc_sysroot() -> Option<PathBuf> {
     } else {
         Some(PathBuf::from(trimmed))
     }
+}
+
+fn query_rustc_sysroot(env: &ToolchainEnv) -> Option<PathBuf> {
+    if let Some(explicit) = non_empty_os_var(BAML_RUSTC_ENV) {
+        return run_rustc_print_sysroot(&explicit, None);
+    }
+    let rustc_bin = OsStr::new("rustc");
+    if let Some(sysroot) = run_rustc_print_sysroot(rustc_bin, None) {
+        return Some(sysroot);
+    }
+    // When rustup is installed with `--default-toolchain none`, bare `rustc`
+    // exits non-zero outside directories with a `rust-toolchain.toml`. Fall
+    // back to the installed BAML Rust SDK's pinned toolchain channel.
+    let channel = read_sdk_toolchain_channel(env)?;
+    run_rustc_print_sysroot(rustc_bin, Some(&channel))
 }
 
 pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
@@ -1278,7 +1315,7 @@ fn resolve_sysroot_lib_flag(search_dirs: &[PathBuf], name: &str) -> Option<Strin
 fn is_linux_standard_syslib(name: &str) -> bool {
     matches!(
         name,
-        "c" | "m" | "pthread" | "dl" | "rt" | "util" | "gcc_s" | "unwind"
+        "c" | "m" | "pthread" | "dl" | "rt" | "util" | "gcc_s" | "gcc" | "unwind"
     )
 }
 
@@ -1309,21 +1346,27 @@ fn filter_musl_static_libs(raw_args: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Collect standard glibc system libraries and filtered `native-static-libs`
-/// against the target `<sysroot>` search directories without duplicating or
-/// emitting missing glibc>=2.34 split libs (`-lpthread`, `-ldl`, `-lrt`, `-lutil`).
-fn collect_glibc_sysroot_libs(
+/// Partition `native-static-libs` into `(custom_user_libs, standard_glibc_syslibs)`.
+///
+/// Custom user libraries (e.g. `-lz`, `/path/to/libfoo.a`) are placed inside
+/// `--start-group ... --end-group` before glibc so static archives resolve
+/// against `libc_nonshared.a` and `libgcc.a`. Standard glibc/gcc libraries are
+/// filtered against `<sysroot>` so missing glibc>=2.34 split libs are skipped
+/// and `libgcc.a` is linked even when `libgcc_s.so` is an ELF file rather than
+/// a `GROUP ( libgcc_s.so.1 -lgcc )` linker script.
+fn partition_glibc_sysroot_libs(
     sysroot_dirs: &[PathBuf],
     raw_native_static_libs: &[String],
-) -> Vec<String> {
-    let mut libs = Vec::new();
+) -> (Vec<String>, Vec<String>) {
+    let mut custom_libs = Vec::new();
+    let mut sys_libs = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    for std_lib in ["c", "m", "pthread", "dl", "rt", "gcc_s"] {
+    for std_lib in ["c", "m", "pthread", "dl", "rt", "gcc_s", "gcc"] {
         if let Some(flag) = resolve_sysroot_lib_flag(sysroot_dirs, std_lib)
             && seen.insert(flag.clone())
         {
-            libs.push(flag);
+            sys_libs.push(flag);
         }
     }
 
@@ -1334,14 +1377,14 @@ fn collect_glibc_sysroot_libs(
             if let Some(flag) = resolve_sysroot_lib_flag(sysroot_dirs, lib_name)
                 && seen.insert(flag.clone())
             {
-                libs.push(flag);
+                sys_libs.push(flag);
             }
             continue;
         }
-        libs.push(arg);
+        custom_libs.push(arg);
     }
 
-    libs
+    (custom_libs, sys_libs)
 }
 
 /// Build GNU-flavor `baml-lld` / `rust-lld` arguments for all four Linux
@@ -1489,12 +1532,11 @@ fn build_lld_linux_args(
         }
         args.push(OsString::from("--end-group"));
     } else {
+        let (custom_libs, sys_libs) =
+            partition_glibc_sysroot_libs(&search_dirs, &extras.native_static_libs);
+        args.extend(custom_libs.into_iter().map(OsString::from));
         args.push(OsString::from("--end-group"));
-        args.extend(
-            collect_glibc_sysroot_libs(&search_dirs, &extras.native_static_libs)
-                .into_iter()
-                .map(OsString::from),
-        );
+        args.extend(sys_libs.into_iter().map(OsString::from));
     }
 
     args.extend(crt_end.into_iter().map(PathBuf::into_os_string));
@@ -2479,5 +2521,63 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--dynamic-linker", "/lib/ld-linux-aarch64.so.1"])
         );
+    }
+
+    #[test]
+    fn build_lld_linux_gnu_places_custom_libs_before_syslibs_and_links_libgcc() {
+        let (_tmp, sysroot) = make_sysroot(&[
+            "Scrt1.o",
+            "crti.o",
+            "crtn.o",
+            "libc.so",
+            "libm.so",
+            "libgcc_s.so",
+            "libgcc.a",
+        ]);
+        let lld = Path::new("/opt/bin/rust-lld");
+        let extras = ExtraLinkInputs {
+            archives: Vec::new(),
+            lib_dirs: Vec::new(),
+            framework_dirs: Vec::new(),
+            native_static_libs: vec!["-lcustom".into(), "-lc".into(), "-lgcc".into()],
+        };
+        let strs = lld_args_strings(
+            lld,
+            "aarch64-unknown-linux-gnu",
+            NativeOutputKind::Executable,
+            &sysroot,
+            &[],
+            &extras,
+            true,
+        )
+        .unwrap();
+
+        let pos = |needle: &str| {
+            strs.iter()
+                .position(|s| s == needle)
+                .unwrap_or_else(|| panic!("missing `{needle}` in {strs:?}"))
+        };
+        assert!(pos("-lcustom") < pos("--end-group"));
+        assert!(pos("--end-group") < pos("-lc"));
+        assert!(pos("-lgcc_s") < pos("-lgcc"));
+        assert_eq!(strs.iter().filter(|s| s.as_str() == "-lgcc").count(), 1);
+    }
+
+    #[test]
+    fn read_sdk_toolchain_channel_reads_installed_rust_toolchain_toml() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tc = tmp.path().join("tc");
+        fs::create_dir_all(tc.join("rust")).unwrap();
+        fs::write(
+            tc.join("rust/rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"1.98.0\"\n",
+        )
+        .unwrap();
+        let env = ToolchainEnv {
+            toolchain_dir: Some(tc),
+            host_triple: "x86_64-unknown-linux-gnu".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(read_sdk_toolchain_channel(&env).as_deref(), Some("1.98.0"));
     }
 }

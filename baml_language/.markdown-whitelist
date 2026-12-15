@@ -6,6 +6,7 @@
 # Release documentation
 CHANGELOG.md
 RELEASING.md
+docs/native-toolchain.md
 
 # Environment variable reference
 ENV_VARS.md

@@ -266,6 +266,60 @@ class GlibcSysrootTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 tool.check(Path(tmp), "aarch64-unknown-linux-gnu")
 
+    def test_stages_relative_linker_script_operand_via_print_file_name(self):
+        # Mirrors Debian/Ubuntu multiarch GCC where `libgcc_s.so` is in
+        # `/usr/lib/gcc/...` and references `libgcc_s.so.1` in `/lib/<triple>/`.
+        env = FakeCrossEnv()
+        del env.files["/gcc/libgcc_s.so.1"]
+        env.files["/sysroot/lib/x86_64-linux-gnu/libgcc_s.so.1"] = ELF
+        env.lookup["libgcc_s.so.1"] = "/sysroot/lib/x86_64-linux-gnu/libgcc_s.so.1"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "sysroot"
+            tool.stage_glibc_sysroot(env, "gcc", dest)
+            self.assertTrue((dest / "libgcc_s.so.1").is_file())
+            self.assertEqual((dest / "libgcc_s.so.1").read_bytes(), ELF)
+            self.assertIn("GROUP ( libgcc_s.so.1 -lgcc )", (dest / "libgcc_s.so").read_text())
+
+
+class StripToolSelectionTests(unittest.TestCase):
+    def test_prefers_target_prefixed_strip_then_llvm_strip_then_rust_objcopy(self):
+        archive = Path("/tmp/libbex2_runtime.a")
+        cmd, env = tool.elf_strip_command(
+            archive,
+            "aarch64-unknown-linux-gnu",
+            which=lambda name: f"/usr/bin/{name}" if name == "aarch64-unknown-linux-gnu-strip" else None,
+            find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+        )
+        self.assertEqual(cmd[0], "/usr/bin/aarch64-unknown-linux-gnu-strip")
+        self.assertIsNone(env)
+
+        cmd, env = tool.elf_strip_command(
+            archive,
+            "aarch64-unknown-linux-gnu",
+            which=lambda name: "/usr/bin/llvm-strip" if name == "llvm-strip" else None,
+            find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+        )
+        self.assertEqual(cmd[0], "/usr/bin/llvm-strip")
+        self.assertIsNone(env)
+
+        cmd, env = tool.elf_strip_command(
+            archive,
+            "aarch64-unknown-linux-gnu",
+            which=lambda _name: None,
+            find_rust_objcopy=lambda: (Path("/rust/bin/rust-objcopy"), Path("/rust/lib")),
+        )
+        self.assertEqual(cmd[0], "/rust/bin/rust-objcopy")
+        self.assertIn("/rust/lib", env["LD_LIBRARY_PATH"])
+
+        cmd, env = tool.elf_strip_command(
+            archive,
+            "x86_64-unknown-linux-gnu",
+            which=lambda _name: None,
+            find_rust_objcopy=lambda: None,
+        )
+        self.assertEqual(cmd[0], "strip")
+        self.assertIsNone(env)
+
 
 if __name__ == "__main__":
     unittest.main()

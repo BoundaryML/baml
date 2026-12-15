@@ -207,7 +207,7 @@ def copy_crate_sources(src: Path, dst: Path) -> None:
 
 
 def read_toolchain_channel() -> str:
-    for line in (WORKSPACE / "rust-toolchain.toml").read_text().splitlines():
+    for line in (WORKSPACE / "rust-toolchain.toml").read_text(encoding="utf-8").splitlines():
         key, _, value = line.partition("=")
         if key.strip() == "channel":
             return value.strip().strip('"')
@@ -228,17 +228,22 @@ def stage_sdk(out: Path, cargo: str) -> Path:
         source = Path(package["manifest_path"]).parent
         copy_crate_sources(source, sdk / name)
         (sdk / name / "Cargo.toml").write_text(
-            render_manifest(package, sdk_crates, package["version"])
+            render_manifest(package, sdk_crates, package["version"]),
+            encoding="utf-8",
         )
     channel = read_toolchain_channel()
     # `baml_native` builds pin the same rustc that built the shipped runtime.
-    (sdk / "rust-toolchain.toml").write_text(f'[toolchain]\nchannel = "{channel}"\n')
+    (sdk / "rust-toolchain.toml").write_text(
+        f'[toolchain]\nchannel = "{channel}"\n',
+        encoding="utf-8",
+    )
     (sdk / "README.md").write_text(
         "# BAML Rust SDK\n\n"
         "Source of `baml_native_rt` and the crates it depends on, used by\n"
         "`baml check/test/run/pack --native` to build a project's `rust`\n"
         "functions. Generated from the BAML repository at release time; do not\n"
-        "edit. Projects reference it through `baml_native/generated/.sdk`.\n"
+        "edit.\n",
+        encoding="utf-8",
     )
     print(f"staged Rust SDK ({', '.join(crates)}) at {sdk}")
     return sdk
@@ -259,12 +264,18 @@ def build_libs(
     packages = workspace_packages(cargo_metadata(cargo if cargo != "cross" else "cargo"))
     crates = [RUNTIME_CRATE, *native_std_crates(packages)]
     # Relative to the repository root, as `cross` mounts the project there.
+    # Pin `RUSTUP_TOOLCHAIN` to `baml_language/rust-toolchain.toml` when unset,
+    # because `cwd=ROOT` sits outside `baml_language/` where rustup would
+    # otherwise pick the host's default toolchain.
     command = [cargo, "build", "--manifest-path", "baml_language/Cargo.toml", "--release", "--target", target]
     for crate in crates:
         command += ["-p", crate]
     command += ["--features", RUNTIME_FEATURES]
+    build_env = dict(os.environ)
+    if not build_env.get("RUSTUP_TOOLCHAIN") and shutil.which("rustup"):
+        build_env["RUSTUP_TOOLCHAIN"] = read_toolchain_channel()
     print("+", " ".join(command), flush=True)
-    subprocess.run(command, check=True, cwd=ROOT)
+    subprocess.run(command, check=True, cwd=ROOT, env=build_env)
 
     built = (target_dir or WORKSPACE / "target") / target / "release"
     dest = out / "lib" / target
@@ -283,10 +294,58 @@ def build_libs(
         finally:
             env.close()
     (dest / "native-libs.json").write_text(
-        json.dumps({"runtime": RUNTIME_CRATE, "std": crates[1:]}, indent=2) + "\n"
+        json.dumps({"runtime": RUNTIME_CRATE, "std": crates[1:]}, indent=2) + "\n",
+        encoding="utf-8",
     )
     print(f"staged {len(crates)} native archives at {dest}")
     return dest
+
+
+def rustup_objcopy() -> Optional[Tuple[Path, Path]]:
+    """Return `(rust-objcopy, sysroot/lib)` from the workspace's rustc, if present."""
+    try:
+        sysroot = Path(
+            subprocess.run(
+                ["rustc", "--print", "sysroot"],
+                cwd=WORKSPACE,
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            .stdout.decode()
+            .strip()
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    rustlib = sysroot / "lib" / "rustlib"
+    if not rustlib.is_dir():
+        return None
+    exe = "rust-objcopy.exe" if os.name == "nt" else "rust-objcopy"
+    for candidate in sorted(rustlib.glob(f"*/bin/{exe}")):
+        if candidate.is_file():
+            return candidate, sysroot / "lib"
+    return None
+
+
+def elf_strip_command(
+    archive: Path,
+    target: str,
+    which=shutil.which,
+    find_rust_objcopy=rustup_objcopy,
+) -> Tuple[List[str], Optional[Dict[str, str]]]:
+    """Select an architecture-compatible ELF debug/bitcode stripper."""
+    flags = ["--strip-debug", "-R", ".llvmbc", "-R", ".llvmcmd", str(archive)]
+    for tool in (f"{target}-strip", "llvm-strip"):
+        resolved = which(tool)
+        if resolved:
+            return [resolved, *flags], None
+    objcopy = find_rust_objcopy()
+    if objcopy is not None:
+        tool_path, lib_dir = objcopy
+        env = dict(os.environ)
+        existing = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{lib_dir}{os.pathsep}{existing}" if existing else str(lib_dir)
+        return [str(tool_path), *flags], env
+    return ["strip", *flags], None
 
 
 def strip_debug_info(archive: Path, target: str) -> None:
@@ -300,11 +359,13 @@ def strip_debug_info(archive: Path, target: str) -> None:
     """
     if is_windows_msvc(target):
         return
-    if sys.platform == "darwin":
-        command = ["strip", "-S", str(archive)]
-    else:
-        command = ["strip", "--strip-debug", "-R", ".llvmbc", "-R", ".llvmcmd", str(archive)]
-    subprocess.run(command, check=True)
+    if target.endswith("-apple-darwin"):
+        if sys.platform != "darwin":
+            return
+        subprocess.run(["strip", "-S", str(archive)], check=True)
+        return
+    command, env = elf_strip_command(archive, target)
+    subprocess.run(command, check=True, env=env)
 
 
 # glibc link sysroot (Linux GNU targets)
@@ -440,7 +501,20 @@ def stage_glibc_sysroot(env, cc: str, dest: Path) -> None:
                 if operand.startswith("/"):
                     location = sysroot + operand if sysroot else operand
                 else:
-                    location = os.path.join(os.path.dirname(source), operand)
+                    sibling = os.path.join(os.path.dirname(source), operand)
+                    if env.exists(sibling):
+                        location = sibling
+                    else:
+                        # Distros such as Debian/Ubuntu place `libgcc_s.so`
+                        # under `/usr/lib/gcc/<triple>/<ver>/` while
+                        # `libgcc_s.so.1` lives in `/lib/<multiarch>/`.
+                        resolved = env.run([cc, f"-print-file-name={operand}"]) if cc else operand
+                        if resolved == operand or not env.exists(resolved):
+                            raise SystemExit(
+                                f"linker script {source} references `{operand}`, "
+                                f"which was not found beside it or via `{cc} -print-file-name={operand}`"
+                            )
+                        location = resolved
                 if base not in staged:
                     staged.add(base)
                     stage(base, location)
@@ -487,7 +561,7 @@ def check(root: Path, target: str) -> None:
         problems.append(f"missing {manifest.relative_to(root)}")
         crates = [RUNTIME_CRATE]
     else:
-        listed = json.loads(manifest.read_text())
+        listed = json.loads(manifest.read_text(encoding="utf-8"))
         crates = [listed["runtime"], *listed["std"]]
         if not listed["std"]:
             problems.append("native-libs.json lists no std crates")
@@ -512,7 +586,7 @@ def check(root: Path, target: str) -> None:
         if not (sdk / required).is_file():
             problems.append(f"missing rust/{required}")
     for manifest_path in sdk.glob("*/Cargo.toml"):
-        if "workspace = true" in manifest_path.read_text():
+        if "workspace = true" in manifest_path.read_text(encoding="utf-8"):
             problems.append(f"{manifest_path.relative_to(root)} inherits from a workspace")
     if problems:
         for problem in problems:

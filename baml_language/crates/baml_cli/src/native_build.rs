@@ -824,14 +824,24 @@ fn resolve_explicit_rustc_path(raw: PathBuf) -> Result<PathBuf> {
     }
 }
 
+fn render_rust_toolchain_toml(channel: &str, cross_target: Option<&str>) -> String {
+    match cross_target {
+        Some(triple) => format!("[toolchain]\nchannel = \"{channel}\"\ntargets = [\"{triple}\"]\n"),
+        None => format!("[toolchain]\nchannel = \"{channel}\"\n"),
+    }
+}
+
 /// Configure pinned `rustc` for the umbrella build:
 /// - If `rustup` is on `PATH` (and `BAML_RUSTC` is unset), write
-///   `rust-toolchain.toml` into `umbrella_dir` using `sdk_channel` or `"1.91.1"`.
+///   `rust-toolchain.toml` into `umbrella_dir` using `sdk_channel` or `"1.91.1"`,
+///   plus `targets = ["<cross_target>"]` when cross-compiling so rustup installs
+///   the target `rust-std` automatically on first use.
 /// - Otherwise, validate `BAML_RUSTC` or `PATH` `rustc --version >= 1.91.1`
 ///   and return the resolved `rustc` path.
 fn configure_rust_toolchain(
     umbrella_dir: &Path,
     sdk_channel: Option<&str>,
+    cross_target: Option<&str>,
 ) -> Result<Option<PathBuf>> {
     let explicit_rustc = native_link::non_empty_os_var(BAML_RUSTC_ENV)
         .map(PathBuf::from)
@@ -839,7 +849,7 @@ fn configure_rust_toolchain(
         .transpose()?;
     if explicit_rustc.is_none() && native_link::find_executable_in_path("rustup").is_some() {
         let channel = sdk_channel.unwrap_or(DEFAULT_TOOLCHAIN_CHANNEL);
-        let toolchain_toml = format!("[toolchain]\nchannel = \"{channel}\"\n");
+        let toolchain_toml = render_rust_toolchain_toml(channel, cross_target);
         write_file_atomic(
             &umbrella_dir.join("rust-toolchain.toml"),
             toolchain_toml.as_bytes(),
@@ -1022,7 +1032,9 @@ fn build_umbrella_staticlib(
     generate_umbrella_crate(&umbrella_dir, &spec)
         .context("failed to generate umbrella staticlib crate")?;
 
-    let explicit_rustc = configure_rust_toolchain(&umbrella_dir, sdk_channel)?;
+    let host_triple = native_link::host_target_triple();
+    let cross_target = (target_triple != host_triple).then_some(target_triple);
+    let explicit_rustc = configure_rust_toolchain(&umbrella_dir, sdk_channel, cross_target)?;
 
     let umbrella_lock = umbrella_dir.join("Cargo.lock");
     if !umbrella_lock.exists()
@@ -1031,8 +1043,6 @@ fn build_umbrella_staticlib(
         let _ = write_file_atomic(&umbrella_lock, lock_bytes);
     }
 
-    let host_triple = native_link::host_target_triple();
-    let cross_target = (target_triple != host_triple).then_some(target_triple);
     let started = Instant::now();
 
     // Try `--offline` first so cached/air-gapped builds never hit the network;
@@ -1391,6 +1401,11 @@ fn run_cargo_umbrella(
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
         .env_remove("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
+        // Avoid ambient LTO overrides (e.g. `CARGO_PROFILE_RELEASE_LTO=thin`)
+        // changing how `std` CGUs are emitted in the umbrella `staticlib`,
+        // which causes duplicate `std` symbols against `libbex2_runtime.a`.
+        .env_remove("CARGO_PROFILE_RELEASE_LTO")
+        .env_remove("CARGO_PROFILE_DEV_LTO")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1534,6 +1549,18 @@ mod tests {
             Some((1, 98, 0))
         );
         assert_eq!(parse_rustc_version("not rustc"), None);
+    }
+
+    #[test]
+    fn render_rust_toolchain_toml_includes_cross_target_only_when_cross_compiling() {
+        assert_eq!(
+            render_rust_toolchain_toml("1.98.0", None),
+            "[toolchain]\nchannel = \"1.98.0\"\n"
+        );
+        assert_eq!(
+            render_rust_toolchain_toml("1.98.0", Some("aarch64-unknown-linux-gnu")),
+            "[toolchain]\nchannel = \"1.98.0\"\ntargets = [\"aarch64-unknown-linux-gnu\"]\n"
+        );
     }
 
     #[test]

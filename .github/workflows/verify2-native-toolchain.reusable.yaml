@@ -134,6 +134,13 @@ jobs:
         with:
           name: wrapper-baml
           path: candidates
+      - name: Ensure rustup
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
       - name: Install, then cross-pack for Linux
         env:
           VERSION: ${{ inputs.version }}
