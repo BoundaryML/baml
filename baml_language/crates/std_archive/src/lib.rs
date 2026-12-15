@@ -10,6 +10,7 @@ mod glue;
 
 use std::{
     collections::HashMap,
+    ffi::OsString,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
 };
@@ -178,16 +179,21 @@ enum PathNodeKind {
 }
 
 struct PathNode {
+    #[cfg(target_family = "wasm")]
+    parent: Option<usize>,
+    #[cfg(target_family = "wasm")]
+    name: OsString,
     kind: PathNodeKind,
-    children: HashMap<String, usize>,
+    children: HashMap<OsString, usize>,
 }
 
 /// Shared component trie for archive path validation.
 ///
 /// Storing each path component once at its tree level avoids quadratic
-/// ancestor-prefix memory growth on deeply nested archives and lets Wasm
-/// enforce a strict metadata byte budget across `extract`, `read_file`, and
-/// `entries`.
+/// ancestor-prefix memory growth on deeply nested archives, preserves lossless
+/// `OsString` keys for native TAR paths, and lets Wasm enforce a strict
+/// metadata byte budget across `extract`, `read_file`, and `entries` while
+/// reconstructing joined output paths lazily from node IDs.
 struct ArchivePaths {
     nodes: Vec<PathNode>,
     #[cfg(target_family = "wasm")]
@@ -198,6 +204,10 @@ impl Default for ArchivePaths {
     fn default() -> Self {
         Self {
             nodes: vec![PathNode {
+                #[cfg(target_family = "wasm")]
+                parent: None,
+                #[cfg(target_family = "wasm")]
+                name: OsString::new(),
                 kind: PathNodeKind::ImplicitDir,
                 children: HashMap::new(),
             }],
@@ -207,35 +217,68 @@ impl Default for ArchivePaths {
     }
 }
 
-/// Rejects duplicate names and file/directory conflicts, including implicit parents.
-fn unique_archive_path(
-    path: &Path,
-    is_directory: bool,
-    seen: &mut ArchivePaths,
-) -> Result<PathBuf, String> {
-    let normalized = archive_path(path)?;
-    let mut parts: Vec<&str> = Vec::new();
-    for comp in normalized.components() {
-        if let Component::Normal(os) = comp {
-            let s = os
+impl ArchivePaths {
+    #[cfg(target_family = "wasm")]
+    fn materialize_joined(&self, dest: &str, node_id: usize) -> Result<String, String> {
+        let mut parts: Vec<&str> = Vec::new();
+        let mut cur = node_id;
+        while let Some(parent) = self.nodes[cur].parent {
+            let s = self.nodes[cur]
+                .name
                 .to_str()
                 .ok_or_else(|| "Path is not valid UTF-8".to_owned())?;
             parts.push(s);
+            cur = parent;
+        }
+        parts.reverse();
+        let base = if is_windows_style_path(dest) {
+            dest.trim_end_matches(['/', '\\'])
+        } else {
+            dest.trim_end_matches('/')
+        };
+        if parts.is_empty() {
+            return Ok(if base.is_empty() {
+                "/".to_owned()
+            } else {
+                base.to_owned()
+            });
+        }
+        let rel = parts.join("/");
+        if base.is_empty() {
+            Ok(format!("/{rel}"))
+        } else {
+            Ok(format!("{base}/{rel}"))
+        }
+    }
+}
+
+/// Rejects duplicate names and file/directory conflicts, including implicit parents.
+/// Returns `(normalized_path, trie_node_id)`.
+fn unique_archive_path_with_node(
+    path: &Path,
+    is_directory: bool,
+    seen: &mut ArchivePaths,
+) -> Result<(PathBuf, usize), String> {
+    let normalized = archive_path(path)?;
+    let mut parts: Vec<OsString> = Vec::new();
+    for comp in normalized.components() {
+        if let Component::Normal(os) = comp {
+            parts.push(os.to_os_string());
         }
     }
 
     let mut cur = 0usize;
     let last_idx = parts.len().saturating_sub(1);
-    for (idx, part) in parts.iter().enumerate() {
+    for (idx, part) in parts.into_iter().enumerate() {
         if seen.nodes[cur].kind == PathNodeKind::File {
             return Err(format!("Conflicting archive path: {}", path.display()));
         }
-        if let Some(&next) = seen.nodes[cur].children.get(*part) {
+        if let Some(&next) = seen.nodes[cur].children.get(&part) {
             cur = next;
         } else {
             #[cfg(target_family = "wasm")]
             {
-                let added = part.len().saturating_add(64);
+                let added = part.as_encoded_bytes().len().saturating_add(64);
                 let next_bytes = seen.metadata_bytes.saturating_add(added);
                 if next_bytes > WASM_MAX_PATH_METADATA_BYTES {
                     return Err(format!(
@@ -255,12 +298,16 @@ fn unique_archive_path(
                 PathNodeKind::ImplicitDir
             };
             seen.nodes.push(PathNode {
+                #[cfg(target_family = "wasm")]
+                parent: Some(cur),
+                #[cfg(target_family = "wasm")]
+                name: part.clone(),
                 kind: init_kind,
                 children: HashMap::new(),
             });
-            seen.nodes[cur].children.insert((*part).to_owned(), new_idx);
+            seen.nodes[cur].children.insert(part, new_idx);
             if idx == last_idx {
-                return Ok(normalized);
+                return Ok((normalized, new_idx));
             }
             cur = new_idx;
         }
@@ -276,9 +323,18 @@ fn unique_archive_path(
                 return Err(format!("Conflicting archive path: {}", path.display()));
             }
             seen.nodes[cur].kind = PathNodeKind::ExplicitDir;
-            Ok(normalized)
+            Ok((normalized, cur))
         }
     }
+}
+
+/// Rejects duplicate names and file/directory conflicts, including implicit parents.
+fn unique_archive_path(
+    path: &Path,
+    is_directory: bool,
+    seen: &mut ArchivePaths,
+) -> Result<PathBuf, String> {
+    unique_archive_path_with_node(path, is_directory, seen).map(|(p, _)| p)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -406,6 +462,12 @@ fn normalize_extract_dest(dest: &str) -> Result<String, OwnedThrow<Io::Owned>> {
         ));
     }
     if is_windows_style_path(dest) {
+        if dest.len() == 2 && dest.as_bytes()[0].is_ascii_alphabetic() && dest.as_bytes()[1] == b':'
+        {
+            return Err(io_err(format!(
+                "Archive destination `{dest}` must not be a bare drive-relative path"
+            )));
+        }
         let trimmed = dest.trim_end_matches(['/', '\\']);
         if trimmed.is_empty() {
             Ok("\\".to_owned())
@@ -428,32 +490,72 @@ fn normalize_extract_dest(dest: &str) -> Result<String, OwnedThrow<Io::Owned>> {
     }
 }
 
-/// Writes an extracted file only if no host-equivalent entry already exists at
-/// `path`, preventing case-insensitive filesystems from silently overwriting an
-/// earlier member (e.g. `Report.txt` vs `report.txt`) while preserving distinct
-/// entries on case-sensitive destinations.
+/// Creates an extracted file exclusively (`OPEN_CREATE_NEW`: `O_CREAT | O_EXCL`,
+/// plus `O_NOFOLLOW` where supported) so neither a concurrent symlink/file race
+/// (CWE-367) nor a case-insensitive archive collision (`Report.txt` vs
+/// `report.txt`) can overwrite an existing file or escape through a symlink.
 #[cfg(target_family = "wasm")]
 async fn host_write_extracted_file(path: &str, bytes: &[u8]) -> Result<(), OwnedThrow<Io::Owned>> {
-    use baml_native_rt::host::fs_proto;
+    use baml_native_rt::host::{self, FsHandle, fs_proto};
 
-    let mut stat_req = Vec::with_capacity(5 + path.len());
-    fs_proto::push_str(&mut stat_req, path);
-    stat_req.push(0); // lstat
-    match host_fs_call_classified(fs_proto::STAT, &stat_req).await {
-        Ok(_) => {
-            return Err(io_err(format!(
-                "Archive member `{path}` conflicts with an already-extracted entry on this filesystem"
-            )));
+    struct HandleGuard(Option<FsHandle>);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            if let Some(h) = self.0.take() {
+                host::fs_close_handle(h);
+            }
         }
-        Err(HostFsErr::NotFound(_)) => {}
-        Err(HostFsErr::Other(err)) => return Err(err),
     }
 
-    let mut wreq = Vec::with_capacity(8 + path.len() + bytes.len());
-    fs_proto::push_str(&mut wreq, path);
-    fs_proto::push_bytes(&mut wreq, bytes);
-    host_fs_call(fs_proto::WRITE_FILE, &wreq).await?;
-    Ok(())
+    let mut open_req = Vec::with_capacity(8 + path.len());
+    fs_proto::push_str(&mut open_req, path);
+    let flags = fs_proto::OPEN_WRITE | fs_proto::OPEN_CREATE_NEW;
+    open_req.extend_from_slice(&flags.to_le_bytes());
+    let open_data = host_fs_call(fs_proto::OPEN, &open_req).await?;
+    let mut cur = open_data.as_slice();
+    let handle = fs_proto::read_u32(&mut cur)
+        .filter(|&h| h != 0)
+        .ok_or_else(|| io_err("Archive extract: host returned invalid file handle".to_owned()))?;
+    let mut guard = HandleGuard(Some(handle));
+
+    let mut written = 0usize;
+    while written < bytes.len() {
+        let chunk = &bytes[written..];
+        let mut wreq = Vec::with_capacity(8 + chunk.len());
+        wreq.extend_from_slice(&handle.to_le_bytes());
+        fs_proto::push_bytes(&mut wreq, chunk);
+        let resp = host_fs_call(fs_proto::FILE_WRITE, &wreq).await?;
+        let mut rcur = resp.as_slice();
+        let raw_n = fs_proto::read_u64(&mut rcur)
+            .ok_or_else(|| io_err("Archive extract: truncated write response".to_owned()))?;
+        let n = usize::try_from(raw_n)
+            .map_err(|_| io_err("Archive extract: write length overflow".to_owned()))?;
+        if n == 0 {
+            return Err(io_err(format!("Archive extract: short write on `{path}`")));
+        }
+        written += n;
+    }
+
+    match host_fs_call_classified(fs_proto::FILE_CLOSE, &handle.to_le_bytes()).await {
+        Ok(_) => {
+            guard.0 = None;
+            Ok(())
+        }
+        Err(HostFsErr::Other(OwnedThrow::Panic(crate::bindings::OwnedPanic::HostUnavailable(
+            _,
+        )))) => {
+            // Custom host without `FILE_CLOSE`: let `HandleGuard` release the handle.
+            Ok(())
+        }
+        Err(HostFsErr::NotFound(msg)) => {
+            guard.0 = None;
+            Err(io_err(msg))
+        }
+        Err(HostFsErr::Other(err)) => {
+            guard.0 = None;
+            Err(err)
+        }
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -467,24 +569,9 @@ async fn host_mkdir_all(path: &str) -> Result<(), OwnedThrow<Io::Owned>> {
 }
 
 #[cfg(target_family = "wasm")]
-fn join_posix(dest: &str, rel: &Path) -> Result<String, String> {
-    let rel_str = path_string(rel)?.replace('\\', "/");
-    let base = if is_windows_style_path(dest) {
-        dest.trim_end_matches(['/', '\\'])
-    } else {
-        dest.trim_end_matches('/')
-    };
-    if base.is_empty() {
-        Ok(format!("/{rel_str}"))
-    } else {
-        Ok(format!("{base}/{rel_str}"))
-    }
-}
-
-#[cfg(target_family = "wasm")]
 enum WasmExtracted {
-    Dir(String),
-    File(String, Vec<u8>, Option<u32>),
+    Dir(usize),
+    File(usize, Vec<u8>, Option<u32>),
 }
 
 /// Hard cap on total expanded archive bytes processed in Wasm linear memory
@@ -570,10 +657,12 @@ async fn extract_archive_host(
     }
 
     // Pass 1: validate all archive entry paths (and declared sizes) before
-    // writing anything to `dest`, so invalid paths fail atomically.
+    // writing anything to `dest`, so invalid paths fail atomically. Store trie
+    // node IDs rather than full joined destination paths to avoid repeating
+    // destination prefixes in memory for archives with many members.
     let mut seen = ArchivePaths::default();
     let mut zip_archive: Option<zip::ZipArchive<Cursor<&[u8]>>> = None;
-    let mut zip_entries: Vec<(usize, String, bool, Option<u32>)> = Vec::new();
+    let mut zip_entries: Vec<(usize, usize, bool, Option<u32>)> = Vec::new();
     let mut plan: Vec<WasmExtracted> = Vec::new();
 
     if format == "zip" {
@@ -582,11 +671,12 @@ async fn extract_archive_host(
         let mut declared_total: u64 = 0;
         for i in 0..archive.len() {
             let file = archive.by_index(i).map_err(|e| io_err(e.to_string()))?;
-            let rel = unique_archive_path(Path::new(file.name()), file.is_dir(), &mut seen)
-                .map_err(io_err)?;
-            let out = join_posix(dest, &rel).map_err(io_err)?;
+            let (rel, node_id) =
+                unique_archive_path_with_node(Path::new(file.name()), file.is_dir(), &mut seen)
+                    .map_err(io_err)?;
+            let _ = path_string(&rel).map_err(io_err)?;
             if file.is_dir() {
-                zip_entries.push((i, out, true, None));
+                zip_entries.push((i, node_id, true, None));
             } else if zip_is_regular(file.unix_mode()) {
                 declared_total = declared_total.saturating_add(file.size());
                 if declared_total > WASM_MAX_EXPANDED_BYTES as u64 {
@@ -594,7 +684,7 @@ async fn extract_archive_host(
                         "Archive expanded size exceeds the {WASM_MAX_EXPANDED_BYTES}-byte Wasm limit"
                     )));
                 }
-                zip_entries.push((i, out, false, file.unix_mode().map(|m| m & 0o777)));
+                zip_entries.push((i, node_id, false, file.unix_mode().map(|m| m & 0o777)));
             }
         }
         zip_archive = Some(archive);
@@ -607,15 +697,15 @@ async fn extract_archive_host(
         let mut total_expanded: usize = 0;
         for entry in archive.entries().map_err(|e| io_err(e.to_string()))? {
             let mut entry = entry.map_err(|e| io_err(e.to_string()))?;
-            let rel = unique_archive_path(
+            let (rel, node_id) = unique_archive_path_with_node(
                 &entry.path().map_err(|e| io_err(e.to_string()))?,
                 entry.header().entry_type().is_dir(),
                 &mut seen,
             )
             .map_err(io_err)?;
-            let out = join_posix(dest, &rel).map_err(io_err)?;
+            let _ = path_string(&rel).map_err(io_err)?;
             if entry.header().entry_type().is_dir() {
-                plan.push(WasmExtracted::Dir(out));
+                plan.push(WasmExtracted::Dir(node_id));
             } else if entry.header().entry_type().is_file() {
                 let mode = entry.header().mode().ok().map(|m| m & 0o777);
                 let remaining = WASM_MAX_EXPANDED_BYTES.saturating_sub(total_expanded);
@@ -631,7 +721,7 @@ async fn extract_archive_host(
                     )));
                 }
                 total_expanded += bytes.len();
-                plan.push(WasmExtracted::File(out, bytes, mode));
+                plan.push(WasmExtracted::File(node_id, bytes, mode));
             }
         }
     }
@@ -640,7 +730,8 @@ async fn extract_archive_host(
         // Reuse the parsed ZIP archive across both passes while still buffering
         // only one entry at a time (dropping the entry borrow before each await).
         let mut total_expanded: usize = 0;
-        for (idx, path, is_dir, mode) in zip_entries {
+        for (idx, node_id, is_dir, mode) in zip_entries {
+            let path = seen.materialize_joined(dest, node_id).map_err(io_err)?;
             if is_dir {
                 host_mkdir_all(&path).await?;
                 continue;
@@ -678,8 +769,12 @@ async fn extract_archive_host(
 
     for item in plan {
         match item {
-            WasmExtracted::Dir(path) => host_mkdir_all(&path).await?,
-            WasmExtracted::File(path, bytes, mode) => {
+            WasmExtracted::Dir(node_id) => {
+                let path = seen.materialize_joined(dest, node_id).map_err(io_err)?;
+                host_mkdir_all(&path).await?;
+            }
+            WasmExtracted::File(node_id, bytes, mode) => {
+                let path = seen.materialize_joined(dest, node_id).map_err(io_err)?;
                 if let Some((parent, _)) = path.rsplit_once('/') {
                     if !parent.is_empty() {
                         host_mkdir_all(parent).await?;

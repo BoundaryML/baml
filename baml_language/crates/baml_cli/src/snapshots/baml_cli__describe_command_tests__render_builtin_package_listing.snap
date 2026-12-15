@@ -127,7 +127,7 @@ class            baml.http.Response               <builtin>/baml/http/http.baml:
 class            baml.http.SseStream              <builtin>/baml/http/http.baml:196
 function         baml.http.fetch                  <builtin>/baml/http/http.baml:289
 function         baml.http.send                   <builtin>/baml/http/http.baml:323
-function         baml.http.send_sse               <builtin>/baml/http/http.baml:354
+function         baml.http.send_sse               <builtin>/baml/http/http.baml:355
 class            baml.http.Server                 <builtin>/baml/http/server.baml:10
 type             baml.http.WsAccept               <builtin>/baml/http/server.baml:159
 function         baml.http.reject_websocket       <builtin>/baml/http/server.baml:167

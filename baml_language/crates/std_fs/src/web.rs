@@ -602,7 +602,10 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
                     host::fs_close_handle(h);
                 }
                 if !self.finished {
-                    self.file.finish_close(&self.progress, CloseResult::Ok);
+                    self.file.finish_close(
+                        &self.progress,
+                        CloseResult::Io("file close was interrupted".to_string()),
+                    );
                 }
             }
         }

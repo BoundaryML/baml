@@ -574,6 +574,7 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
         root.clone()
     };
 
+    let windows_root = is_windows_style_path(&root);
     let mut results = Vec::new();
     // Stack of `(abs_dir, rel_prefix, ancestor_canonical_paths)` frames.
     // Tracking ancestors along each DFS path prevents exponential blowup on
@@ -601,8 +602,8 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
             if !cfg.dot && name.starts_with('.') {
                 continue;
             }
-            let entry_abs = if dir_abs == "/" {
-                format!("/{name}")
+            let entry_abs = if dir_abs.ends_with('/') || (windows_root && dir_abs.ends_with('\\')) {
+                format!("{dir_abs}{name}")
             } else {
                 format!("{dir_abs}/{name}")
             };
@@ -661,7 +662,11 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
             if cfg.only_files && !is_file {
                 continue;
             }
-            let match_abs = entry_abs.replace('\\', "/");
+            let match_abs = if windows_root {
+                entry_abs.replace('\\', "/")
+            } else {
+                entry_abs
+            };
             if pattern.is_match_entry(&entry_rel, &match_abs) {
                 if cfg.absolute {
                     results.push(match_abs);
