@@ -20,6 +20,7 @@
 pub mod alloc_abi;
 pub mod cli_entry;
 pub mod json;
+mod json_text;
 pub mod native_abi;
 pub mod ops;
 pub mod reflect;
