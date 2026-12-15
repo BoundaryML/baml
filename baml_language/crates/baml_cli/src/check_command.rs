@@ -8,24 +8,31 @@ use clap::Args;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome},
+    project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
 };
 
 /// Check BAML source files for compiler errors.
 ///
-/// Discovers the nearest BAML project from the search path, checks every
-/// source file in that project, and prints compiler errors and warnings.
+/// Checks the package you are in, or every package from anywhere else in a
+/// workspace, and prints compiler errors and warnings.
 #[derive(Args, Debug)]
 #[command(after_long_help = "\
 Examples:
   Check the nearest project:
     baml check
 
+  Check one package of a workspace:
+    baml check -p auth
+
   Check a specific project:
     baml check --project-dir ./my-project")]
 pub struct CheckArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    #[command(flatten)]
+    pub packages: PackagesArgs,
 
     /// Also verify native (Cranelift AOT) lowerability without writing any files
     /// or invoking Cargo.
@@ -38,50 +45,77 @@ impl Command for CheckArgs {
 
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         let reporter = Reporter::new();
-        let session = crate::project_session::ProjectSession::open(cx.project_dir.as_deref())?;
-        if session.is_empty() {
+        let packages = Scope::open(cx.project_dir.as_deref())?
+            .many(&self.packages)?
+            .into_iter()
+            .map(resolve_package)
+            .collect::<Result<Vec<_>>>()?;
+        let no_files = packages.iter().all(|package| {
+            package.files.is_empty()
+                && package
+                    .dependencies
+                    .iter()
+                    .all(|dependency| dependency.files.is_empty())
+        });
+        if no_files {
+            let folders: Vec<_> = packages
+                .iter()
+                .map(|package| package.root.display().to_string())
+                .collect();
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
-                session.root().display()
+                folders.join(", ")
             ));
             return Ok(Outcome::new((), ExitCode::Failure));
         }
-        let file_count = session.file_count();
-        let (db, package) = (&session.db, session.package);
+        let file_count: usize = packages.iter().map(|package| package.files.len()).sum();
+        let what = match packages.len() {
+            1 => format!("{file_count} file(s)"),
+            count => format!("{file_count} file(s) in {count} packages"),
+        };
+        // One database for all of them, so an error in a package that others
+        // depend on is reported once.
+        let (db, roots) = build_db_from_packages(&packages);
 
-        reporter.spin("Checking", format!("{file_count} file(s)"));
-        let diagnostics = ProjectDiagnostics::collect(db);
+        reporter.spin("Checking", &what);
+        let diagnostics = ProjectDiagnostics::collect(&db);
         if !diagnostics.is_empty() {
-            let rendered = render_project_diagnostics(db, &diagnostics);
+            let rendered = render_project_diagnostics(&db, &diagnostics);
             #[allow(clippy::print_stderr)]
             {
                 eprintln!("{rendered}");
             }
         }
 
-        // Every diagnostic is rendered above; the world's check is the verdict.
-        let Ok(world) = CheckedWorld::check(&diagnostics, package) else {
+        // Every diagnostic is rendered above; the worlds' checks are the verdict.
+        let worlds: Vec<_> = roots
+            .iter()
+            .map(|&root| CheckedWorld::check(&diagnostics, root))
+            .collect();
+        let Ok(worlds) = worlds.into_iter().collect::<Result<Vec<_>, _>>() else {
             return Ok(Outcome::new((), ExitCode::Failure));
         };
 
         if self.native {
-            reporter.spin("Checking", format!("{file_count} file(s) (native)"));
-            let linked = match world.compile_linked_mir(crate::project_session::CLI_OPT_LEVEL) {
-                Ok(linked) => linked,
-                Err(err) => {
-                    crate::reporter::print_error(format_args!("native check failed: {err}"));
+            reporter.spin("Checking", format!("{what} (native)"));
+            for (world, &root) in worlds.iter().zip(&roots) {
+                let linked = match world.compile_linked_mir(crate::project_session::CLI_OPT_LEVEL) {
+                    Ok(linked) => linked,
+                    Err(err) => {
+                        crate::reporter::print_error(format_args!("native check failed: {err}"));
+                        return Ok(Outcome::new((), ExitCode::Failure));
+                    }
+                };
+                if let Err(err) = crate::native_build::check_native_readonly(&db, root, &linked) {
+                    crate::reporter::print_error(format_args!("{err}"));
                     return Ok(Outcome::new((), ExitCode::Failure));
                 }
-            };
-            if let Err(err) = crate::native_build::check_native_readonly(db, package, &linked) {
-                crate::reporter::print_error(format_args!("{err}"));
-                return Ok(Outcome::new((), ExitCode::Failure));
             }
-            reporter.finish("Finished", format!("checked {file_count} file(s) (native)"));
+            reporter.finish("Finished", format!("checked {what} (native)"));
             return Ok(Outcome::ok(()));
         }
 
-        reporter.finish("Finished", format!("checked {file_count} file(s)"));
+        reporter.finish("Finished", format!("checked {what}"));
         Ok(Outcome::ok(()))
     }
 }

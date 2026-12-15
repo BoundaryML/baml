@@ -7,6 +7,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
+use baml_db::workspace::Package;
 use baml_db::{
     FileId, Span,
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
@@ -27,6 +28,7 @@ use crate::{
     ExitCode,
     commands::release_version,
     output::{Command, CommandContext, Outcome},
+    project_load::{PackagesArgs, Scope},
     reporter::Reporter,
 };
 
@@ -59,7 +61,10 @@ Examples:
     baml generate --project-dir ./my-project
 
   Override the output directory:
-    baml generate --output ./generated")]
+    baml generate --output ./generated
+
+  Generate the clients of one package of a workspace:
+    baml generate -p auth")]
 pub struct GenerateArgs {
     #[command(flatten)]
     pub telemetry: crate::embed_telemetry::EmbedTelemetryArgs,
@@ -68,6 +73,9 @@ pub struct GenerateArgs {
 
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    #[command(flatten)]
+    pub packages: PackagesArgs,
 
     /// Write each SDK to exactly this directory, overriding both
     /// `output_dir` and the directory `package_name` selects
@@ -125,29 +133,18 @@ struct GeneratorDef {
 }
 
 impl AddGeneratorArgs {
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
-        let root = crate::project_load::find_project_root_from(cx.project_dir.as_deref())?
-            .ok_or_else(|| {
-                anyhow!("no BAML project found; run `baml init` before adding a generator")
-            })?;
-        let toml_path = root.join("baml.toml");
-        if !toml_path.is_file() {
-            anyhow::bail!(
-                "`{}` has no baml.toml; run `baml init` before adding a generator",
-                root.display()
-            );
-        }
-
-        let content = std::fs::read_to_string(&toml_path)
-            .with_context(|| format!("failed to read {}", toml_path.display()))?;
-        let manifest = baml_db::manifest::parse(&content)
-            .with_context(|| format!("failed to parse {}", toml_path.display()))?;
-        baml_db::manifest::package_name(&manifest, &toml_path)?;
-        // Every other manifest reader rejects these, so accepting them here
-        // would write a generator into a file that the next build refuses to
-        // load, reporting a failure that names neither this command nor the
-        // table it choked on.
-        baml_db::manifest::reject_stdlib_only_tables(&manifest, &toml_path)?;
+    fn run(&self, cx: &CommandContext, packages: &PackagesArgs) -> Result<Outcome<()>> {
+        let name = match packages.packages.as_slice() {
+            [] if packages.workspace => {
+                crate::usage_bail!("`baml generate add` adds to one package; pass `-p <NAME>`.")
+            }
+            [] => None,
+            [name] => Some(name.as_str()),
+            _ => crate::usage_bail!("`baml generate add` adds to one package; pass `-p` once."),
+        };
+        let package = Scope::open(cx.project_dir.as_deref())?.one(name, "baml generate add")?;
+        let toml_path = package.root.join("baml.toml");
+        let content = package.text;
 
         let mut generator = Generator::from(self.output_type);
         match (self.output_type, self.sdk_import_path.as_deref()) {
@@ -179,6 +176,18 @@ impl AddGeneratorArgs {
         );
         Ok(Outcome::ok(()))
     }
+}
+
+#[allow(clippy::print_stderr)]
+fn print_no_generators(problem: &str) {
+    crate::reporter::print_error(problem);
+    eprintln!();
+    eprintln!("add a generator section to `baml.toml`, for example:");
+    eprintln!();
+    eprintln!("  [generator.my_client]");
+    eprintln!("  output_type = \"python/pydantic\"");
+    eprintln!("  output_dir = \"../python\"");
+    eprintln!("  naming_convention = \"preserve-case\"");
 }
 
 fn parse_add_output_type(value: &str) -> Result<OutputType, String> {
@@ -254,7 +263,7 @@ impl Command for GenerateArgs {
             );
         }
         match &self.command {
-            Some(GenerateCommand::Add(args)) => args.run(cx),
+            Some(GenerateCommand::Add(args)) => args.run(cx, &self.packages),
             None => self.run_generate(cx),
         }
     }
@@ -262,23 +271,60 @@ impl Command for GenerateArgs {
 
 impl GenerateArgs {
     fn run_generate(&self, cx: &CommandContext) -> Result<Outcome<()>> {
-        let failed = || Ok(Outcome::new((), ExitCode::Failure));
         let reporter = Reporter::new();
+        let mut packages = Scope::open(cx.project_dir.as_deref())?.many(&self.packages)?;
+        // One package says itself that it has no generator.
+        if packages.len() > 1 {
+            packages.retain(|package| !package.manifest.generator.is_empty());
+            if packages.is_empty() {
+                print_no_generators("no package here has a `[generator.<name>]` section");
+                return Ok(Outcome::new((), ExitCode::Failure));
+            }
+            if self.output.is_some() && packages.len() > 1 {
+                let names: Vec<_> = packages
+                    .iter()
+                    .map(|package| format!("`{}`", package.name))
+                    .collect();
+                crate::usage_bail!(
+                    "`--output` names one folder, and several packages have a generator: {}. \
+                     Pass `-p <NAME>` to choose one.",
+                    names.join(", ")
+                );
+            }
+        }
         reporter.status(
             "Generating",
             format!("clients with CLI version: {}", release_version()),
         );
+        let mut failed = false;
+        for package in packages {
+            failed |= !self.generate_package(package, &reporter)?;
+        }
+        Ok(Outcome::new(
+            (),
+            if failed {
+                ExitCode::Failure
+            } else {
+                ExitCode::Success
+            },
+        ))
+    }
+
+    /// Write the clients of one package. `false` when it can't, after saying
+    /// why.
+    fn generate_package(&self, package: Package, reporter: &Reporter) -> Result<bool> {
         // Codegen reads types across the whole project, so take the shared
         // session and prime file indexes in parallel, same as describe.
-        let session = crate::project_session::ProjectSession::open(cx.project_dir.as_deref())?;
+        let session = crate::project_session::ProjectSession::open_package(package)?;
         if session.is_empty() {
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
                 session.root().display()
             ));
-            return failed();
+            return Ok(false);
         }
         session.prime();
+        let src = session.resolved.src;
         let (mut db, package, from) = (session.db, session.package, session.resolved.root);
         // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize
         // the root too so Windows short paths and `\\?\` paths can be relativized.
@@ -303,7 +349,7 @@ impl GenerateArgs {
                 &errors.iter().copied().cloned().collect::<Vec<_>>(),
             );
             eprintln!("{rendered}");
-            return failed();
+            return Ok(false);
         }
 
         // Discover generator definitions from `baml.toml`'s
@@ -336,22 +382,12 @@ impl GenerateArgs {
                 &crate::output::diagnostic_render_config(),
             );
             eprintln!("{rendered}");
-            return failed();
+            return Ok(false);
         }
 
         if generators.is_empty() {
-            crate::reporter::print_error("no `[generator.<name>]` sections found in baml.toml");
-            #[allow(clippy::print_stderr)]
-            {
-                eprintln!();
-                eprintln!("add a generator section to `baml.toml`, for example:");
-                eprintln!();
-                eprintln!("  [generator.my_client]");
-                eprintln!("  output_type = \"python/pydantic\"");
-                eprintln!("  output_dir = \"../python\"");
-                eprintln!("  naming_convention = \"preserve-case\"");
-            }
-            return failed();
+            print_no_generators("no `[generator.<name>]` sections found in baml.toml");
+            return Ok(false);
         }
 
         let mut embedded_baml_toml = build_embedded_baml_toml(&from)?;
@@ -401,7 +437,7 @@ impl GenerateArgs {
             )]);
             embedded_baml_toml = format!("{original}\n{}", toml::to_string(&owned)?);
         }
-        let source_root = baml_db::project_source_root(&from);
+        let source_root = baml_db::workspace::source_root(&from, &src);
         let user_baml_files = source_files
             .iter()
             .map(|source_file| {
@@ -530,7 +566,7 @@ impl GenerateArgs {
                             edition: "2024".to_string(),
                         },
                     );
-                    report_skipped(&reporter, "Rust", &generated.warnings, self.show_all_skips);
+                    report_skipped(reporter, "Rust", &generated.warnings, self.show_all_skips);
                     generated
                         .files
                         .into_iter()
@@ -556,7 +592,7 @@ impl GenerateArgs {
                         },
                     )
                     .map_err(|error| anyhow!("failed to generate Go SDK: {error}"))?;
-                    report_skipped(&reporter, "Go", &generated.warnings, self.show_all_skips);
+                    report_skipped(reporter, "Go", &generated.warnings, self.show_all_skips);
                     generated
                         .files
                         .into_iter()
@@ -653,11 +689,11 @@ impl GenerateArgs {
 
         if total_files == 0 {
             crate::reporter::print_error("no files generated (no supported generators found)");
-            return failed();
+            return Ok(false);
         }
 
         reporter.finish("Finished", format!("generated {total_files} file(s)"));
-        Ok(Outcome::ok(()))
+        Ok(true)
     }
 }
 
@@ -1161,6 +1197,7 @@ testset "ONLY_TEST_5246_suite" {
                 project.join("baml.toml"),
                 r#"[package]
 name = "generate_without_tests"
+src = "baml_src"
 [generator.rust]
 output_type = "rust"
 output_dir = "generated"
@@ -1170,6 +1207,7 @@ naming_convention = "preserve-case"
             .unwrap();
 
             let result = GenerateArgs {
+                packages: crate::project_load::PackagesArgs::default(),
                 telemetry: Default::default(),
                 command: None,
                 compiler: Default::default(),
@@ -1243,7 +1281,7 @@ naming_convention = "preserve-case"
 
     fn python_manifest(package_name: &str) -> String {
         format!(
-            "[package]\nname = \"test\"\n\n[generator.py]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"out\"\npackage_name = \"{package_name}\"\n"
+            "[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n\n[generator.py]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"out\"\npackage_name = \"{package_name}\"\n"
         )
     }
 
@@ -1437,6 +1475,7 @@ naming_convention = "preserve-case"
 
     fn generate_project(project: &std::path::Path) -> anyhow::Result<crate::ExitCode> {
         GenerateArgs {
+            packages: crate::project_load::PackagesArgs::default(),
             telemetry: Default::default(),
             command: None,
             compiler: Default::default(),
@@ -1523,7 +1562,7 @@ naming_convention = "preserve-case"
         .unwrap();
         fs::write(
             project.path().join("baml.toml"),
-            "[package]\nname = \"test\"\n\n\
+            "[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n\n\
              [generator.py]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"py\"\n\n\
              [generator.ts]\noutput_type = \"typescript/node\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"ts\"\n",
         )
@@ -1577,7 +1616,7 @@ naming_convention = "preserve-case"
         let project = python_project("unused");
         fs::write(
             project.path().join("baml.toml"),
-            "[package]\nname = \"test\"\n\n\
+            "[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n\n\
              [generator.rs]\noutput_type = \"rust\"\nnaming_convention = \"language\"\noutput_dir = \"rust\"\npackage_name = \"alien_api\"\n\n\
              [generator.go]\noutput_type = \"go\"\nnaming_convention = \"language\"\noutput_dir = \"go\"\npackage_name = \"alien_api\"\nsdk_import_path = \"example.com/test/alien_api\"\n\n\
              [generator.ts]\noutput_type = \"typescript/node\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"ts\"\npackage_name = \"alien-api\"\n",
@@ -1646,7 +1685,7 @@ naming_convention = "preserve-case"
         let project = python_project("unused");
         fs::write(
             project.path().join("baml.toml"),
-            "[package]\nname = \"test\"\n\n\
+            "[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n\n\
              [generator.a]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"out\"\npackage_name = \"first_sdk\"\n\n\
              [generator.b]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"out\"\npackage_name = \"alien_sdk\"\n",
         )
@@ -1669,6 +1708,7 @@ naming_convention = "preserve-case"
         fs::write(package.join("__init__.py"), "# hand-written\n").unwrap();
 
         let error = GenerateArgs {
+            packages: crate::project_load::PackagesArgs::default(),
             telemetry: Default::default(),
             command: None,
             compiler: Default::default(),
@@ -1776,7 +1816,8 @@ naming_convention = "preserve-case"
             directory.path().join("baml.toml"),
             r#"
 [package]
-name = "test"
+name = "test_app"
+src = "baml_src"
 [pack]
 on_initial_telemetry_failure = "abort"
 [pack.env_var_names]
@@ -1870,7 +1911,7 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
         let directory = tempfile::tempdir().unwrap();
         fs::write(
             directory.path().join("baml.toml"),
-            "[package]\nname = \"test\"\n",
+            "[package]\nname = \"test_app\"\n",
         )
         .unwrap();
 
@@ -1878,7 +1919,10 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
             output_type: OutputType::TypescriptNode,
             sdk_import_path: None,
         }
-        .run(&CommandContext::for_test(Some(directory.path())))
+        .run(
+            &CommandContext::for_test(Some(directory.path())),
+            &crate::project_load::PackagesArgs::default(),
+        )
         .unwrap();
 
         assert!(matches!(result.status, crate::ExitCode::Success));

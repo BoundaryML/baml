@@ -162,7 +162,7 @@ fn profile() -> String {
 /// we always emit one — the name is unused since `-o` overrides the
 /// artifact location, but the table itself has to be present.
 pub fn write_project(dir: &std::path::Path, main_source: &str) {
-    std::fs::write(dir.join("baml.toml"), "[package]\nname = \"pack_e2e\"\n").unwrap();
+    std::fs::write(dir.join("baml.toml"), "[package]\nname = \"pack_e2e\"\nsrc = \"baml_src\"\n").unwrap();
     let src = dir.join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("main.baml"), main_source).unwrap();

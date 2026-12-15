@@ -947,7 +947,7 @@ async fn standalone_binary_reports_initial_refusal_after_a_fast_main() {
     let temp = fixture("function main() -> int { 7 }\n");
     std::fs::write(
         temp.path().join("baml.toml"),
-        "[package]\nname = \"pack_e2e\"\n[pack]\non_initial_telemetry_failure = \"abort\"\n",
+        "[package]\nname = \"pack_e2e\"\nsrc = \"baml_src\"\n[pack]\non_initial_telemetry_failure = \"abort\"\n",
     )
     .unwrap();
     let binary = temp.path().join("packed");
@@ -985,9 +985,9 @@ fn invalid_boundary_url_cancels_with_or_without_credentials_unless_local_is_sele
     for manifest_url in [false, true] {
         for key in [None, Some(KEY), Some("local")] {
             let manifest = if manifest_url {
-                "[package]\nname = \"invalid-url-test\"\n[boundary]\napi_url = \"not a URL\"\n"
+                "[package]\nname = \"invalid_url_test\"\nsrc = \"baml_src\"\n[boundary]\napi_url = \"not a URL\"\n"
             } else {
-                "[package]\nname = \"invalid-url-test\"\n"
+                "[package]\nname = \"invalid_url_test\"\nsrc = \"baml_src\"\n"
             };
             std::fs::write(temp.path().join("baml.toml"), manifest).unwrap();
             let mut command = Command::new(common::baml_cli());
@@ -1124,7 +1124,7 @@ async fn telemetry_off_ignores_unused_boundary_configuration() {
     ] {
         std::fs::write(
             temp.path().join("baml.toml"),
-            format!("[package]\nname = \"off_e2e\"\n[boundary]\n{boundary}\n"),
+            format!("[package]\nname = \"off_e2e\"\nsrc = \"baml_src\"\n[boundary]\n{boundary}\n"),
         )
         .unwrap();
         for args in [&["run", "main"][..], &["run", "main"][..], &["test"][..]] {
@@ -1308,7 +1308,7 @@ async fn a_runtime_compile_registers_a_dynamic_build_and_opting_out_withholds_so
 
     std::fs::write(
         temp.path().join("baml.toml"),
-        "[package]\nname = \"pack_e2e\"\n[boundary]\nupload_source = false\n",
+        "[package]\nname = \"pack_e2e\"\nsrc = \"baml_src\"\n[boundary]\nupload_source = false\n",
     )
     .unwrap();
     let (builds, sources) = run().await;

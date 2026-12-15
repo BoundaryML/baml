@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot};
+use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, workspace};
 use baml_exec::log_output::{LogFilter, LogOutput};
 use bex_engine::{
     BexEngine, FunctionCallContext, FunctionCallContextBuilder, UserFunctionCatalog,
@@ -21,9 +21,10 @@ use sys_native::CallId;
 use crate::{
     output::{CommandContext, RawCommand, Report, Style},
     project_load::{
-        find_project_root_from, load_project_or_default, resolve_standalone_file,
+        find_project_root_from, one_project_dir, resolve_search_start, resolve_standalone_file,
         validate_file_project_flags, workspace_db,
     },
+    project_session::ProjectSession,
     reporter::Reporter,
 };
 
@@ -195,10 +196,16 @@ Examples:
     baml run --file script.baml
 
   List available targets:
-    baml run --list")]
+    baml run --list
+
+  Run the web app of a workspace:
+    baml run -p web")]
 pub struct RunArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    #[command(flatten)]
+    pub package: crate::project_load::PackageArg,
 
     /// Function or script to run as the sole entry point.
     ///
@@ -405,6 +412,22 @@ impl RunArgs {
             .map(Option::unwrap_or_default)
     }
 
+    /// Point `--project-dir` at the package `-p`, or the folder, stands for.
+    fn choose_package(&mut self) -> Result<()> {
+        let name = self.package.package.as_deref();
+        if self.file.is_some() {
+            if name.is_some() {
+                crate::usage_bail!("`--file` loads one file and no package; leave out `-p`.");
+            }
+            return Ok(());
+        }
+        // An expression that needs no package runs anywhere.
+        if name.is_some() || self.expression.is_none() {
+            self.project_dir = one_project_dir(self.project_dir.as_deref(), name, "baml run")?;
+        }
+        Ok(())
+    }
+
     fn validate_stdin_consumer(&self, input_source: Option<&str>, input_flag: &str) -> Result<()> {
         baml_exec::ensure_single_stdin_consumer(
             self.context.as_deref(),
@@ -422,6 +445,7 @@ impl RawCommand for RunArgs {
     fn run(&self, cx: &CommandContext) -> Result<crate::ExitCode> {
         let mut args = self.clone();
         args.project_dir.clone_from(&cx.project_dir);
+        args.choose_package()?;
         args.output_format = match cx.format {
             crate::output::OutputFormat::Text => OutputFormat::Text,
             crate::output::OutputFormat::Json | crate::output::OutputFormat::Jsonl => {
@@ -1005,7 +1029,10 @@ impl RunArgs {
             Some(crate::hot_reload::HotWatch {
                 files: match &self.file {
                     Some(file) => crate::hot_reload::HotFiles::File(resolve_standalone_file(file)?),
-                    None => crate::hot_reload::HotFiles::Project(prepared.recording_root.clone()),
+                    None => crate::hot_reload::HotFiles::Project(baml_db::workspace::source_root(
+                        prepared.package.path(&prepared.db),
+                        prepared.package.src(&prepared.db),
+                    )),
                 },
                 built: prepared.recording_sources.iter().cloned().collect(),
             })
@@ -1159,8 +1186,11 @@ impl RunArgs {
                     format!("cannot run: compilation errors in {}", file_path.display()),
                 )
             } else {
-                let session =
-                    crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
+                let session = crate::project_session::ProjectSession::open(
+                    self.project_dir.as_deref(),
+                    None,
+                    "baml run",
+                )?;
                 if session.is_empty() {
                     anyhow::bail!("no `.baml` files found in {}", session.root().display());
                 }
@@ -1980,7 +2010,16 @@ pub(crate) fn expression_db(
         expression_workspace,
     )
     .is_ok();
-    if isolated || discovered_root.is_none() {
+    // At the top of a workspace with several packages there is a project to
+    // try, once the user says which.
+    let in_workspace = || {
+        resolve_search_start(project_dir).is_ok_and(|start| {
+            workspace::locate(&workspace::NativeFiles, &start)
+                .workspace
+                .is_some()
+        })
+    };
+    if isolated || file.is_some() || (discovered_root.is_none() && !in_workspace()) {
         return Ok(ExpressionDb {
             db: expression_db,
             package: expression_workspace,
@@ -1990,8 +2029,14 @@ pub(crate) fn expression_db(
     // The expression may refer to project declarations. Preserve that
     // existing behavior by retrying with the surrounding project only when
     // the isolated compile proves it necessary.
-    let mut project = load_project_or_default(project_dir)?;
-    let expr_path = synthetic_expression_path(project.root(), &project.files);
+    let mut project = ProjectSession::open_lenient(project_dir, None, "baml run")?;
+    let files: Vec<PathBuf> = project
+        .resolved
+        .files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    let expr_path = synthetic_expression_path(&project.resolved.source_root(), &files);
     project
         .db
         .add_or_update_file_in(project.package, &expr_path, &synthetic);
@@ -2440,6 +2485,7 @@ mod tests {
             native: false,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             project_dir: None,
+            package: crate::project_load::PackageArg::default(),
             target_args: Vec::new(),
         }
     }

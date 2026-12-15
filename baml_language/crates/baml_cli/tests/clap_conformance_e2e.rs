@@ -375,7 +375,7 @@ fn materialize() -> tempfile::TempDir {
     std::fs::create_dir_all(&parser).unwrap();
     std::fs::write(
         project.path().join("baml.toml"),
-        "[package]\nname = \"conformance\"\n",
+        "[package]\nname = \"conformance\"\nsrc = \"baml_src\"\n",
     )
     .unwrap();
     let source = repo_root().join("baml_language/wrapper/baml_src/clap");

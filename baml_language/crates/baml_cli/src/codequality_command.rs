@@ -218,7 +218,7 @@ impl Command for CodeQualityArgs {
     fn run(&self, cx: &CommandContext) -> Result<Outcome<CodeQualityReport>> {
         let metrics = self.selected()?;
         let reporter = Reporter::new();
-        let session = ProjectSession::open(cx.project_dir.as_deref())?;
+        let session = ProjectSession::open(cx.project_dir.as_deref(), None, "baml codequality")?;
         if session.is_empty() {
             bail!("no .baml files found in {}", session.root().display());
         }
@@ -703,6 +703,11 @@ mod tests {
 
     fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("baml.toml"),
+            "[package]\nname = \"measured\"\nsrc = \"baml_src\"\n",
+        )
+        .unwrap();
         for (path, text) in files {
             let path = dir.path().join("baml_src").join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -716,7 +721,7 @@ mod tests {
         only: &[&str],
         show: impl Fn(&View, &mut Vec<u8>, &Painter) -> std::io::Result<()>,
     ) -> String {
-        let session = ProjectSession::open(Some(dir)).unwrap();
+        let session = ProjectSession::open(Some(dir), None, "baml codequality").unwrap();
         let only: Vec<PathBuf> = only.iter().map(|p| session.root().join(p)).collect();
         let view = View::new(session, &only);
         let mut out = Vec::new();

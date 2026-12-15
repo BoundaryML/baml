@@ -31,7 +31,7 @@ use crate::{
         layout::{Align, Column, Table},
         run_command,
     },
-    project_load::find_project_root_from,
+    project_load::one_project_root,
 };
 
 #[derive(Debug, Subcommand)]
@@ -556,7 +556,8 @@ impl Command for SchemaArgs {
 }
 
 fn project_root(project_dir: Option<&Path>) -> anyhow::Result<PathBuf> {
-    Ok(match find_project_root_from(project_dir)? {
+    // Recordings are kept in the folder of the package that made them.
+    Ok(match one_project_root(project_dir, "baml query")? {
         Some(root) => root,
         None => match project_dir {
             Some(dir) => dir.to_path_buf(),

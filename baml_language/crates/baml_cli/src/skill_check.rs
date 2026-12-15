@@ -89,10 +89,7 @@ fn version_mismatch(installed: Option<&str>) -> String {
 
 fn project_skill_status(project: Option<&Path>) -> anyhow::Result<SkillStatus> {
     let mut dir = match project {
-        Some(project) => match crate::project_load::find_project_root_from(Some(project))? {
-            Some(root) => root,
-            None => return Ok(SkillStatus::Missing),
-        },
+        Some(project) => crate::project_load::resolve_search_start(Some(project))?,
         None => match std::env::current_dir() {
             Ok(dir) => dir,
             Err(_) => return Ok(SkillStatus::Missing),

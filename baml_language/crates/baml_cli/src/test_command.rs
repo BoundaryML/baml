@@ -22,14 +22,17 @@ use sys_native::CallId;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome, Report, Style},
+    project_load::{PackagesArgs, Scope},
+    project_session::ProjectSession,
     reporter::Reporter,
 };
 
 /// Run BAML tests.
 ///
 /// With no filters, runs every test selected by the active profile, or every
-/// project test when no profile is configured. Use `--list` to discover the
-/// canonical IDs accepted by `--include` and `--exclude`.
+/// test when no profile is configured. In a workspace, runs the tests of the
+/// package you are in, or of every package from anywhere else. Use `--list` to
+/// discover the canonical IDs accepted by `--include` and `--exclude`.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = r#"SELECTORS:
   Test IDs are case-sensitive and canonical: `root[.namespace]::testset::test`.
@@ -50,8 +53,14 @@ PROFILES:
   Profile includes establish the initial candidates; direct CLI includes narrow
   them. Excludes accumulate and always win. Direct scalar options override
   profile scalar options. Profile args cannot contain --profile, --no-profile,
-  --project-dir, --agent-skill-check, --features, --output-format, or --help.
+  --project-dir, --package, --workspace, --agent-skill-check, --features,
+  --output-format, or --help.
   With no default profile, all tests are selected.
+
+WORKSPACES:
+  Each result starts with its package. Selectors match in every package that is
+  selected; `-p` picks the packages. A package that doesn't define the profile
+  `--profile` names uses its own default.
 
 INCREMENTAL TESTING:
   In a git repository, `baml test` runs only the tests the changes since
@@ -74,6 +83,9 @@ Examples:
   List available tests:
     baml test --list
 
+  Run the tests of one package of a workspace:
+    baml test -p auth
+
   Run tests in the payments namespace:
     baml test -i "root.payments::*"
 
@@ -82,6 +94,9 @@ Examples:
 pub struct TestArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    #[command(flatten)]
+    packages: PackagesArgs,
 
     /// Apply a named test profile from `baml.toml`.
     ///
@@ -265,6 +280,9 @@ impl FailFast {
 
 #[derive(Debug)]
 struct TestInvocation {
+    /// The package the tests are in, to name it in messages; `None` outside a
+    /// workspace.
+    package: Option<String>,
     native: bool,
     native_flags: crate::pack_command::NativeBuildFlags,
     list: bool,
@@ -434,6 +452,9 @@ pub(crate) struct TestReport {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct TestResult {
+    /// The package the test is in; absent outside a workspace.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
     /// The canonical ID, valid as an `--include` or `--exclude` selector.
     pub id: String,
     /// Absent for `--list`.
@@ -472,6 +493,42 @@ pub(crate) struct TestSummary {
     pub skipped_unknown: bool,
     pub total: usize,
     pub messages: Vec<String>,
+    /// Whether the run counts as failed, also when no test did.
+    #[serde(skip)]
+    command_failed: bool,
+}
+
+impl TestSummary {
+    fn nothing_selected(&self) -> bool {
+        self.total == 0 && self.skipped == 0 && !self.skipped_unknown
+    }
+
+    /// Count `other`, the summary of another package, in this one.
+    fn merge(&mut self, other: Self) {
+        self.passed += other.passed;
+        self.failed += other.failed;
+        self.tolerated += other.tolerated;
+        self.skipped += other.skipped;
+        self.skipped_unknown |= other.skipped_unknown;
+        self.total += other.total;
+        self.messages.extend(other.messages);
+        self.command_failed |= other.command_failed;
+        if self.outcome == "pass" {
+            self.outcome = other.outcome;
+        }
+    }
+}
+
+impl TestReport {
+    /// Add the results of another package.
+    fn merge(&mut self, other: Self) {
+        self.tests.extend(other.tests);
+        match (&mut self.summary, other.summary) {
+            (Some(summary), Some(other)) => summary.merge(other),
+            (summary @ None, other) => *summary = other,
+            (Some(_), None) => {}
+        }
+    }
 }
 
 impl Report for TestReport {
@@ -483,12 +540,16 @@ impl Report for TestReport {
                 .duration_ms
                 .map(|ms| format!(" ({ms}ms)"))
                 .unwrap_or_default();
+            let id = match &test.package {
+                Some(package) => format!("{package} {}", test.id),
+                None => test.id.clone(),
+            };
             match test.status {
-                None => writeln!(out, "  {}  (<testset>)", test.id)?,
-                Some(TestStatus::Pass) => writeln!(out, "PASS {}{ms}", test.id)?,
-                Some(TestStatus::Tolerated) => writeln!(out, "TOLERATED {}{ms}", test.id)?,
-                Some(TestStatus::Fail) => writeln!(out, "FAIL {}{ms}", test.id)?,
-                Some(TestStatus::Skipped) => writeln!(out, "SKIP {}", test.id)?,
+                None => writeln!(out, "  {id}  (<testset>)")?,
+                Some(TestStatus::Pass) => writeln!(out, "PASS {id}{ms}")?,
+                Some(TestStatus::Tolerated) => writeln!(out, "TOLERATED {id}{ms}")?,
+                Some(TestStatus::Fail) => writeln!(out, "FAIL {id}{ms}")?,
+                Some(TestStatus::Skipped) => writeln!(out, "SKIP {id}")?,
             }
         }
         let Some(summary) = &self.summary else {
@@ -537,19 +598,125 @@ impl Command for TestArgs {
 impl TestArgs {
     fn execute(&self, cx: &CommandContext, report: &mut TestReport) -> Result<ExitCode> {
         let reporter = Reporter::new();
-        // ── 1. Load project ────────────────────────────────────────────────
-        let session = crate::project_session::ProjectSession::open(cx.project_dir.as_deref())?;
-        let invocation =
-            self.resolve_invocation(session.resolved.manifest.as_deref(), session.root())?;
-        crate::output::init(invocation.output)?;
-        if session.is_empty() {
+        let scope = Scope::open(cx.project_dir.as_deref())?;
+        let in_workspace = scope.workspace.is_some();
+        let packages = scope.many(&self.packages)?;
+        let several = packages.len() > 1;
+
+        // Every package's profile is read before any test runs.
+        let profile_exists = self.profile.as_ref().is_none_or(|name| {
+            packages
+                .iter()
+                .any(|package| package.manifest.test.profiles.contains_key(name))
+        });
+        if several && !profile_exists {
+            anyhow::bail!(
+                "none of the selected packages defines the test profile `{}`. Add \
+                 `[test.profiles.{0}]` to the `baml.toml` of the packages it is for.",
+                self.profile.as_deref().unwrap_or_default()
+            );
+        }
+        let mut runs = Vec::new();
+        for package in packages {
+            let mut args = self.clone();
+            // A package without the profile uses its own default.
+            if several
+                && let Some(name) = &args.profile
+                && !package.manifest.test.profiles.contains_key(name)
+            {
+                args.profile = None;
+            }
+            let mut invocation = args.resolve_invocation(Some(&package.text), &package.root)?;
+            invocation.package = in_workspace.then(|| package.name.clone());
+            runs.push((package, invocation));
+        }
+        if let Some((_, invocation)) = runs.first() {
+            crate::output::init(invocation.output)?;
+        }
+
+        // 1. Run each package's tests.
+        let mut status = ExitCode::Success;
+        let mut listed = false;
+        let mut empty = Vec::new();
+        let mut unfinished = Vec::new();
+        for (package, invocation) in runs {
+            let immediate = invocation.fail_fast == FailFast::Immediate;
+            listed |= invocation.list;
+            let (name, label) = (package.name.clone(), invocation.package.clone());
+            let mut part = TestReport::default();
+            let ran = ProjectSession::open_package(package).and_then(|session| {
+                if session.is_empty() {
+                    empty.push(session.root().display().to_string());
+                    return Ok(None);
+                }
+                self.execute_package(session, invocation, &reporter, &mut part)
+                    .map(Some)
+            });
+            let ran = match ran {
+                Ok(Some(ran)) => ran,
+                Ok(None) => continue,
+                // The other packages still have results to give.
+                Err(error) if several => {
+                    crate::reporter::print_anyhow_error(&error);
+                    ExitCode::Failure
+                }
+                Err(error) => return Err(error),
+            };
+            if ran != ExitCode::Success {
+                if part.summary.is_none() {
+                    unfinished.push(format!("`{name}`"));
+                }
+                if status == ExitCode::Success {
+                    status = ran;
+                }
+            }
+            for test in &mut part.tests {
+                test.package.clone_from(&label);
+            }
+            report.merge(part);
+            if immediate && ran != ExitCode::Success {
+                break;
+            }
+        }
+        if report.tests.is_empty()
+            && report.summary.is_none()
+            && unfinished.is_empty()
+            && !empty.is_empty()
+        {
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
-                session.root().display()
+                empty.join(", ")
             ));
             return Ok(crate::ExitCode::Failure);
         }
 
+        // 2. One closing line for all of them.
+        if let Some(summary) = &report.summary {
+            print_summary(summary, &reporter);
+        } else if listed && status == ExitCode::Success {
+            match report.tests.len() {
+                0 => reporter.finish("Finished", "no tests selected"),
+                count => reporter.status("Selected", format!("{count} test(s)")),
+            }
+        }
+        if several && !unfinished.is_empty() {
+            crate::reporter::print_error(format_args!(
+                "could not run the tests of {}; see the errors above",
+                unfinished.join(", ")
+            ));
+        }
+        Ok(status)
+    }
+
+    /// Run or list one package's tests. A failure that leaves no summary has
+    /// been printed.
+    fn execute_package(
+        &self,
+        session: ProjectSession,
+        invocation: TestInvocation,
+        reporter: &Reporter,
+        report: &mut TestReport,
+    ) -> Result<ExitCode> {
         // Narrowing analyzes the change on its own thread while the
         // priorities are ranked and the engine compiles and starts.
         let impact = match &invocation.since {
@@ -588,8 +755,7 @@ impl TestArgs {
         if invocation.native {
             drop(world);
             drop(diagnostics);
-            return self
-                .execute_native(cx, session, invocation, impact, ranking, &reporter, report);
+            return self.execute_native(session, invocation, impact, ranking, reporter, report);
         }
 
         // 3. Compile + engine + runtime
@@ -613,7 +779,7 @@ impl TestArgs {
             )
             .context("failed to create engine")?,
         );
-        let priorities = join_priorities(ranking, &reporter);
+        let priorities = join_priorities(ranking, reporter);
         let unhandled_spawn_failures = Arc::new(AtomicUsize::new(0));
         let unhandled_spawn_failures_for_handler = Arc::clone(&unhandled_spawn_failures);
         engine.set_unhandled_spawn_error_handler(Some(Arc::new(move |report| {
@@ -672,7 +838,7 @@ impl TestArgs {
                 // tests, which returns Null) is a real error — don't silently
                 // continue as if there were no testset tests.
                 crate::reporter::print_error(format_args!("testset discovery failed: {e}"));
-                finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
+                finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
                 return Ok(crate::ExitCode::Failure);
             }
         };
@@ -682,12 +848,13 @@ impl TestArgs {
             impact,
             &mut run_ctx.fail_fast,
             invocation.fail_fast_explicit,
-            &reporter,
+            reporter,
             registry.is_some(),
+            invocation.package.as_deref(),
         ) {
             Ok(selected) => selected,
             Err(()) => {
-                finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
+                finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
                 return Ok(crate::ExitCode::Failure);
             }
         };
@@ -695,7 +862,7 @@ impl TestArgs {
             && let Err(e) = retain_registry_sites(&run_ctx, reg, selected)
         {
             crate::reporter::print_error(format_args!("{e}"));
-            finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
+            finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
             return Ok(crate::ExitCode::Failure);
         }
 
@@ -706,18 +873,18 @@ impl TestArgs {
                     Ok(names) => names,
                     Err(e) => {
                         crate::reporter::print_error(format_args!("failed to list tests: {e}"));
-                        finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Error);
+                        finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Error);
                         return Ok(crate::ExitCode::Failure);
                     }
                 },
                 None => Vec::new(),
             };
 
-            if finish_engine(&run_ctx, &reporter, bex_engine::ProcessStatus::Success) != 0 {
+            if finish_engine(&run_ctx, reporter, bex_engine::ProcessStatus::Success) != 0 {
                 return Ok(crate::ExitCode::Failure);
             }
 
-            let status = list_tests(&reporter, testset_names, report);
+            let status = list_tests(testset_names, report);
             attach_priorities(report, &priorities);
             return Ok(status);
         }
@@ -759,7 +926,7 @@ impl TestArgs {
         } else {
             bex_engine::ProcessStatus::Error
         };
-        let unhandled_spawn_failure_count = finish_engine(&run_ctx, &reporter, status);
+        let unhandled_spawn_failure_count = finish_engine(&run_ctx, reporter, status);
         if unhandled_spawn_failure_count != 0 {
             summary.failed += unhandled_spawn_failure_count;
             summary.total += unhandled_spawn_failure_count;
@@ -770,7 +937,6 @@ impl TestArgs {
             summary,
             command_failed,
             &priorities,
-            &reporter,
             report,
         ))
     }
@@ -891,6 +1057,7 @@ impl TestArgs {
         native_flags.validate(native)?;
 
         let invocation = TestInvocation {
+            package: None,
             native,
             native_flags,
             // Boolean flags compose naturally. Future value-taking scalar test
@@ -944,6 +1111,8 @@ impl TestArgs {
                 "--profile"
                     | "--no-profile"
                     | "--project-dir"
+                    | "--package"
+                    | "--workspace"
                     | "--agent-skill-check"
                     | "--features"
                     | "--output-format"
@@ -951,12 +1120,14 @@ impl TestArgs {
                     | "-h"
             ) || token.starts_with("--profile=")
                 || token.starts_with("--project-dir=")
+                || token.starts_with("--package=")
+                || (token.starts_with("-p") && !token.starts_with("--"))
                 || token.starts_with("--agent-skill-check=")
                 || token.starts_with("--features=")
                 || token.starts_with("--output-format=");
             if bootstrap {
                 anyhow::bail!(
-                    "invalid argument `{token}` in test profile `{name}`: profile args cannot contain --profile, --no-profile, --project-dir, --agent-skill-check, --features, --output-format, or --help"
+                    "invalid argument `{token}` in test profile `{name}`: profile args cannot contain --profile, --no-profile, --project-dir, --package, --workspace, --agent-skill-check, --features, --output-format, or --help"
                 );
             }
         }
@@ -993,8 +1164,7 @@ impl TestArgs {
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn execute_native(
         &self,
-        _cx: &CommandContext,
-        mut session: crate::project_session::ProjectSession,
+        mut session: ProjectSession,
         invocation: TestInvocation,
         impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
         ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
@@ -1011,6 +1181,7 @@ impl TestArgs {
             invocation.fail_fast_explicit,
             reporter,
             true,
+            invocation.package.as_deref(),
         ) else {
             return Ok(ExitCode::Failure);
         };
@@ -1147,7 +1318,7 @@ impl TestArgs {
 
         if invocation.list {
             let tests = parse_native_list_payload(&payload, &framing)?;
-            let status = list_tests(reporter, tests, report);
+            let status = list_tests(tests, report);
             attach_priorities(report, &priorities);
             return Ok(status);
         }
@@ -1159,7 +1330,6 @@ impl TestArgs {
             summary,
             command_failed,
             &priorities,
-            reporter,
             report,
         ))
     }
@@ -1264,6 +1434,7 @@ fn record_runner_crash(report: &mut TestReport, reason: String) {
         skipped_unknown: false,
         total: 1,
         messages: vec![reason],
+        command_failed: true,
     });
 }
 
@@ -1428,6 +1599,7 @@ fn parse_native_list_payload(
             fields[2].parse::<f64>().ok()
         };
         results.push(TestResult {
+            package: None,
             id: fields[1].to_string(),
             status: None,
             duration_ms: None,
@@ -1566,12 +1738,7 @@ fn pattern_matches(pattern: &str, id: &str) -> bool {
 }
 
 /// Record the selected `--list` IDs.
-fn list_tests(reporter: &Reporter, tests: Vec<TestResult>, report: &mut TestReport) -> ExitCode {
-    if tests.is_empty() {
-        reporter.finish("Finished", "no tests selected");
-        return ExitCode::Success;
-    }
-    reporter.status("Selected", format!("{} test(s)", tests.len()));
+fn list_tests(tests: Vec<TestResult>, report: &mut TestReport) -> ExitCode {
     report.tests = tests;
     ExitCode::Success
 }
@@ -1665,6 +1832,7 @@ fn resolve_impact_selection(
     fail_fast_explicit: bool,
     reporter: &Reporter,
     emit_selection: bool,
+    package: Option<&str>,
 ) -> std::result::Result<Option<baml_test_impact::SelectedTests>, ()> {
     let Some(thread) = impact else {
         return Ok(None);
@@ -1688,11 +1856,12 @@ fn resolve_impact_selection(
     if !emit_selection {
         return Ok(None);
     }
+    let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
         baml_test_impact::Selection::All { reasons } => {
             for reason in reasons {
                 reporter.warning(format_args!(
-                    "running every test, since changes since `{}` cannot be narrowed: {reason}",
+                    "running every test{in_package}, since changes since `{}` cannot be narrowed: {reason}",
                     impact.rev
                 ));
             }
@@ -1703,7 +1872,7 @@ fn resolve_impact_selection(
         }
         baml_test_impact::Selection::Some(selected) => {
             crate::reporter::print_note(format_args!(
-                "Selected {} of {} test declarations affected by changes since `{}`{}{}; `baml test --all` runs every test",
+                "Selected {} of {} test declarations{in_package} affected by changes since `{}`{}{}; `baml test --all` runs every test",
                 selected.sites.len(),
                 selected.total,
                 impact.rev,
@@ -1745,33 +1914,44 @@ fn resolved_test_timeout_ms(timeout: crate::optional_duration::OptionalDuration)
     })
 }
 
+/// Keep one package's summary in its report.
 fn finalize_test_report(
     mut summary: TestSummary,
     command_failed: bool,
     priorities: &[(String, f64)],
-    reporter: &Reporter,
     report: &mut TestReport,
 ) -> ExitCode {
     // No flat report was read: nothing ran, or the run itself failed.
     if summary.outcome.is_empty() {
         summary.outcome = if command_failed { "fail" } else { "pass" }.to_owned();
     }
-    let TestSummary {
+    summary.command_failed = command_failed;
+    // Tests that were selected but all skipped still report as skipped.
+    let nothing_selected = summary.nothing_selected();
+    report.summary = Some(summary);
+    attach_priorities(report, priorities);
+    if command_failed && !nothing_selected {
+        ExitCode::Failure
+    } else {
+        ExitCode::Success
+    }
+}
+
+/// The closing line of a run.
+fn print_summary(summary: &TestSummary, reporter: &Reporter) {
+    let &TestSummary {
         passed,
         failed,
         tolerated,
         skipped,
         skipped_unknown,
         total,
+        command_failed,
         ..
     } = summary;
-    report.summary = Some(summary);
-    attach_priorities(report, priorities);
-
-    // Tests that were selected but all skipped still report as skipped.
-    if total == 0 && skipped == 0 && !skipped_unknown {
+    if summary.nothing_selected() {
         reporter.finish("Finished", "no tests selected");
-        return ExitCode::Success;
+        return;
     }
 
     let line = if command_failed && tolerated > 0 {
@@ -1798,10 +1978,8 @@ fn finalize_test_report(
         // `reporter.finish` styles success — print as an error so the
         // bold-red `Error:` carries the visual weight of "tests failed".
         crate::reporter::print_error(format_args!("test failures: {line}"));
-        ExitCode::Failure
     } else {
         reporter.finish("Finished", line);
-        ExitCode::Success
     }
 }
 
@@ -2026,6 +2204,7 @@ fn list_selected_testset_names(
     Ok(string_array_values(names)
         .into_iter()
         .map(|id| TestResult {
+            package: None,
             priority: priorities.get(&id).copied(),
             id,
             status: None,
@@ -2061,6 +2240,7 @@ fn consume_flat_report(
         report
             .tests
             .extend(names.into_iter().enumerate().map(|(i, id)| TestResult {
+                package: None,
                 priority: flat.priorities.get(&id).copied(),
                 id,
                 status: Some(status),
@@ -2284,6 +2464,7 @@ mod tests {
             ]
             .into_iter()
             .map(|id| TestResult {
+                package: None,
                 id: id.to_string(),
                 status: Some(TestStatus::Pass),
                 duration_ms: None,
@@ -2611,6 +2792,7 @@ args = ["--color", "never", "--log", "warn"]
     fn native_test_driver_wires_since_impact_and_priorities_without_replace() {
         let framing = NativeTestFraming::fresh();
         let invocation = TestInvocation {
+            package: None,
             native: true,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             list: false,

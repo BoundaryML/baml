@@ -6,7 +6,8 @@ fn create_project(dir: &Path) {
     std::fs::write(
         dir.join("baml.toml"),
         r#"[package]
-name = "profile-e2e"
+name = "profile_e2e"
+src = "baml_src"
 
 [test]
 default = "regular"

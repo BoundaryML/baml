@@ -15,10 +15,14 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use baml_db::{ProjectDatabase, SourceRoot, baml_compiler2_emit::OptLevel};
+use baml_db::{
+    ProjectDatabase, SourceRoot, baml_compiler2_emit::OptLevel, project_search_dir,
+    workspace::Package,
+};
 
 use crate::project_load::{
-    ResolvedProject, build_db_from_sources, resolve_project_sources, workspace_db,
+    ResolvedProject, Scope, build_db_from_sources, resolve_leniently, resolve_package,
+    resolve_search_start,
 };
 
 /// The optimization level every CLI compile uses (the emit default).
@@ -35,41 +39,35 @@ pub(crate) struct ProjectSession {
 }
 
 impl ProjectSession {
-    /// Strict open: manifest is validated (a build-shaped command must fail
-    /// fast on a broken `baml.toml`). The session may still have zero files —
-    /// commands own their empty-project error text.
-    pub(crate) fn open(from: Option<&Path>) -> Result<Self> {
-        let resolved = resolve_project_sources(from)?;
-        Ok(Self::from_resolved(resolved))
+    /// Strict open of the one package `command` acts on: the one called `name`,
+    /// else the one `from` is in, else the only one. The session may still have
+    /// zero files — commands own their empty-project error text.
+    pub(crate) fn open(from: Option<&Path>, name: Option<&str>, command: &str) -> Result<Self> {
+        Self::open_package(Scope::open(from)?.one(name, command)?)
+    }
+
+    pub(crate) fn open_package(package: Package) -> Result<Self> {
+        Ok(Self::from_resolved(resolve_package(package)?))
     }
 
     /// Lenient open for introspection commands (`describe`): never fails on a
-    /// missing or invalid `baml.toml`. Inside a project the manifest is read
-    /// raw; outside any project the session is an empty database rooted at the
-    /// search directory — introspection always has *something* to work with.
-    pub(crate) fn open_lenient(from: Option<&Path>) -> Result<Self> {
-        match crate::project_load::resolve_project_sources_lenient(from)? {
-            Some(resolved) => Ok(Self::from_resolved(resolved)),
-            None => {
-                let root = crate::project_load::projectless_search_dir(from)?;
-                let (db, package) = workspace_db(&root);
-                Ok(Self {
-                    resolved: ResolvedProject {
-                        root,
-                        manifest: None,
-                        files: Vec::new(),
-                        dependencies: Vec::new(),
-                        dep_edges: Vec::new(),
-                    },
-                    db,
-                    package,
-                })
-            }
-        }
+    /// missing or invalid `baml.toml`. Outside any project the session is an
+    /// empty database rooted at the search directory — introspection always has
+    /// *something* to work with.
+    pub(crate) fn open_lenient(
+        from: Option<&Path>,
+        name: Option<&str>,
+        command: &str,
+    ) -> Result<Self> {
+        let resolved = match resolve_leniently(from, name, command)? {
+            Some(resolved) => resolved,
+            None => ResolvedProject::projectless(project_search_dir(&resolve_search_start(from)?)),
+        };
+        Ok(Self::from_resolved(resolved))
     }
 
     fn from_resolved(resolved: ResolvedProject) -> Self {
-        let (db, package) = build_db_from_sources(&resolved, |_| {});
+        let (db, package) = build_db_from_sources(&resolved);
         Self {
             resolved,
             db,

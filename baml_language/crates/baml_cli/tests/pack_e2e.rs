@@ -165,7 +165,8 @@ function main() -> string {{
             project.path().join("baml.toml"),
             format!(
                 r#"[package]
-name = "version-context"
+name = "version_context"
+src = "baml_src"
 {setting}
 [pack.env_var_names]
 BAML_TELEMETRY = "BAML_TELEMETRY"
@@ -282,7 +283,8 @@ async fn artifact_recording_level_requires_explicit_permission_and_off_skips_aut
     std::fs::write(
         temp.path().join("baml.toml"),
         r#"[package]
-name = "test"
+name = "test_app"
+src = "baml_src"
 [pack.env_var_names]
 BAML_TELEMETRY = "ACME_TELEMETRY"
 "#,
@@ -344,7 +346,8 @@ async fn artifact_initial_failure_warning_is_customizable_and_ignore_is_silent()
             temp.path().join("baml.toml"),
             format!(
                 r#"[package]
-name = "test"
+name = "test_app"
+src = "baml_src"
 [pack]
 on_initial_telemetry_failure = "{action}"
 initial_telemetry_warning_message = "Telemetry unavailable; continuing."
@@ -646,7 +649,7 @@ fn pack_e2e_publisher_renames_the_log_variable() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"pack_e2e\"\n\n[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n",
+        "[package]\nname = \"pack_e2e\"\nsrc = \"baml_src\"\n\n[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n",
     )
     .unwrap();
     let bin = pack(built, tmp.path(), &["main"]);
@@ -926,7 +929,7 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     let manifest = |gc: &str| {
         std::fs::write(
             temp.path().join("baml.toml"),
-            format!("[package]\nname = \"test\"\n{gc}"),
+            format!("[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n{gc}"),
         )
         .unwrap();
     };
@@ -1079,7 +1082,7 @@ function main() -> int {
         std::fs::write(
             dir.join("baml.toml"),
             format!(
-                "[package]\nname = \"gc_probe\"\n[pack.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n{gc}"
+                "[package]\nname = \"gc_probe\"\nsrc = \"baml_src\"\n[pack.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n{gc}"
             ),
         )
         .unwrap();
@@ -1092,7 +1095,7 @@ function main() -> int {
         runs += 1;
         let dir = temp.path().join(format!("run{runs}"));
         std::fs::create_dir_all(dir.join("baml_src")).unwrap();
-        std::fs::write(dir.join("baml.toml"), "[package]\nname = \"run\"\n").unwrap();
+        std::fs::write(dir.join("baml.toml"), "[package]\nname = \"run\"\nsrc = \"baml_src\"\n").unwrap();
         let home = dir.join(".baml");
         let output = command(bin)
             .current_dir(&dir)

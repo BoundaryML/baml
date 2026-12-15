@@ -45,7 +45,7 @@ use crate::{
     commands::release_version,
     native_build::{NativeBuildConfig, NativeBuildOutcome, NativeBuildProfile},
     output::{Command, CommandContext, Outcome, Report, Style},
-    project_load::validate_file_project_flags,
+    project_load::{Scope, validate_file_project_flags},
     reporter::Reporter,
 };
 
@@ -127,7 +127,7 @@ pub(crate) fn load_checked_world<T>(
             standalone.needs_format_hint,
         )
     } else {
-        let session = crate::project_session::ProjectSession::open(project_dir)?;
+        let session = crate::project_session::ProjectSession::open(project_dir, None, "baml pack")?;
         if session.is_empty() {
             anyhow::bail!("no `.baml` files found in {}", session.root().display());
         }
@@ -218,6 +218,9 @@ pub struct PackArgs {
     pub telemetry: crate::embed_telemetry::EmbedTelemetryArgs,
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    #[command(flatten)]
+    pub package: crate::project_load::PackageArg,
 
     /// Function to package as the executable's only entry point.
     ///
@@ -347,6 +350,14 @@ impl Command for PackArgs {
     fn run(&self, cx: &CommandContext) -> Result<Outcome<PackReport>> {
         let mut args = self.clone();
         args.project_dir.clone_from(&cx.project_dir);
+        args.validate_flags()?;
+        if args.file.is_none() {
+            args.project_dir = crate::project_load::one_project_dir(
+                args.project_dir.as_deref(),
+                args.package.package.as_deref(),
+                "baml pack",
+            )?;
+        }
         args.run_with_reporter(&Reporter::new())
     }
 }
@@ -641,6 +652,9 @@ impl PackArgs {
         // combination up front instead of silently preferring one. Same rule
         // as `baml run`.
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
+        if self.file.is_some() && self.package.package.is_some() {
+            crate::usage_bail!("`--file` loads one file and no package; leave out `-p`.");
+        }
         if let Some(target) = self.target.as_deref() {
             if looks_like_path(target) {
                 crate::usage_bail!(
@@ -751,10 +765,7 @@ impl PackArgs {
     /// - `--file <PATH>` single-file mode: file stem (e.g. `foo.baml` →
     ///   `foo`). `baml.toml` isn't consulted — single-file packs are
     ///   intentionally hermetic.
-    /// - Project mode: `[package].name` from `<from>/baml.toml` when a
-    ///   manifest is present, else the project directory name for a
-    ///   manifest-less `baml_src/` project (see
-    ///   [`crate::project_load::resolve_project_name`]).
+    /// - Project mode: the package's `name`.
     fn resolve_output_basename(&self) -> Result<String> {
         if let Some(file) = self.file.as_deref() {
             // Keep `--file` hermetic: derive the name from the file path
@@ -773,7 +784,9 @@ impl PackArgs {
                     )
                 });
         }
-        crate::project_load::resolve_project_name(self.project_dir.as_deref())
+        Ok(Scope::open(self.project_dir.as_deref())?
+            .one(None, "baml pack")?
+            .name)
     }
 }
 
@@ -1256,6 +1269,7 @@ mod tests {
             codegen_only: false,
             native_flags: NativeBuildFlags::default(),
             project_dir: None,
+            package: crate::project_load::PackageArg::default(),
             expression: None,
         }
     }
@@ -1617,12 +1631,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(
             tmp.path().join("baml.toml"),
-            "[package]\nname = \"my-app\"\n",
+            "[package]\nname = \"my_app\"\n",
         )
         .unwrap();
         let mut args = pack_args();
         args.project_dir = Some(tmp.path().to_path_buf());
-        assert_eq!(args.resolve_output_basename().unwrap(), "my-app");
+        assert_eq!(args.resolve_output_basename().unwrap(), "my_app");
     }
 
     /// `--file foo.baml` → file stem.
@@ -1803,7 +1817,7 @@ mod tests {
         // no `.baml` files in `baml_src/`.
         std::fs::write(
             tmp.path().join("baml.toml"),
-            "[package]\nname = \"empty\"\n",
+            "[package]\nname = \"empty\"\nsrc = \"baml_src\"\n",
         )
         .unwrap();
         std::fs::create_dir(tmp.path().join("baml_src")).unwrap();

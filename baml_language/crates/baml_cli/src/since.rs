@@ -13,7 +13,7 @@
 //! Whatever the analysis cannot see runs everything: a changed file under the
 //! project root that is not a `.baml` source (`baml.toml`, a prompt asset, …)
 //! other than known untracked CLI-generated output,
-//! a base revision that does not compile, a merge conflict, or a `.baml` file
+//! a changed package it depends on, a base revision that does not compile, a merge conflict, or a `.baml` file
 //! the project does not load.
 
 use std::{
@@ -157,10 +157,10 @@ fn analyze(
     top: &Path,
     commit: &str,
 ) -> Result<Selection> {
+    if let Some(reason) = changed_dependency(resolved, root, top, commit)? {
+        return Ok(all(reason));
+    }
     let pathspec = root.to_string_lossy().into_owned();
-    let telemetry_dir = root.join(".baml/btel");
-    let recordings_dir = telemetry_dir.join("recordings");
-    let cas_dir = telemetry_dir.join("cas");
     let head: BTreeMap<PathBuf, &str> = resolved
         .files
         .iter()
@@ -221,20 +221,7 @@ fn analyze(
         // The CLI may write untracked output here even in a clean checkout.
         // Tracked files in the directory still appear in the diff above.
         let absolute = top.join(&path);
-        if absolute.starts_with(&recordings_dir)
-            || absolute.starts_with(&cas_dir)
-            || absolute.strip_prefix(&telemetry_dir).is_ok_and(|file| {
-                matches!(
-                    file.to_str(),
-                    Some(
-                        "query.sqlite"
-                            | "query.sqlite-wal"
-                            | "query.sqlite-shm"
-                            | "query.sqlite-journal"
-                    )
-                )
-            })
-        {
+        if is_cli_output(root, &absolute) {
             continue;
         }
         changes.insert(path, Change::Added);
@@ -242,7 +229,7 @@ fn analyze(
     // The directory the compiler loads `.baml` files from. A deleted `.baml`
     // file under it is a deleted source, compared below; anywhere else, also
     // in a package of its own, it is a file a test could read.
-    let source_dir = baml_db::project_source_root(root);
+    let source_dir = baml_db::workspace::source_root(root, &resolved.src);
     let is_source = |path: &Path| {
         path.extension()
             .is_some_and(|extension| extension == "baml")
@@ -288,9 +275,16 @@ fn analyze(
     } else {
         format!("{project}/")
     };
-    let source_prefix = format!("{prefix}baml_src/");
+    let source_prefix = if resolved.src.as_os_str().is_empty() {
+        prefix
+    } else {
+        format!(
+            "{prefix}{}/",
+            resolved.src.to_string_lossy().replace('\\', "/")
+        )
+    };
     if !tree.keys().any(|path| path.starts_with(&source_prefix)) {
-        return Ok(all(format!("`baml_src/` does not exist at `{rev}`")));
+        return Ok(all(format!("`{source_prefix}` does not exist at `{rev}`")));
     }
 
     // The base: each loaded file as it was at `commit`. A loaded file must be
@@ -378,7 +372,7 @@ fn analyze(
             .unwrap_or(true)
     });
 
-    let (mut db, package) = build_db_from_sources(resolved, |_| {});
+    let (mut db, package) = build_db_from_sources(resolved);
     // The graph walks every body on this thread; infer them in parallel first.
     // (The base revision's are inferred by the compile check below.)
     baml_db::prime_inference_parallel(&db);
@@ -406,6 +400,117 @@ fn analyze(
         &head_snapshot,
         assumptions,
     ))
+}
+
+/// Whether `file` is something the CLI itself writes below the package `root`.
+fn is_cli_output(root: &Path, file: &Path) -> bool {
+    let telemetry_dir = root.join(".baml/btel");
+    file.starts_with(telemetry_dir.join("recordings"))
+        || file.starts_with(telemetry_dir.join("cas"))
+        || file.strip_prefix(&telemetry_dir).is_ok_and(|file| {
+            matches!(
+                file.to_str(),
+                Some(
+                    "query.sqlite"
+                        | "query.sqlite-wal"
+                        | "query.sqlite-shm"
+                        | "query.sqlite-journal"
+                )
+            )
+        })
+}
+
+/// The first change since `commit` in a package `resolved` depends on, or in
+/// the workspace's manifest. The graph compares two revisions of one package,
+/// so any such change runs every test.
+fn changed_dependency(
+    resolved: &ResolvedProject,
+    root: &Path,
+    top: &Path,
+    commit: &str,
+) -> Result<Option<String>> {
+    let mut paths = Vec::new();
+    for dependency in &resolved.dependencies {
+        let folder = dunce_canonical(&dependency.root)?;
+        if !folder.starts_with(top) {
+            return Ok(Some(format!(
+                "the dependency `{}` is outside the repository",
+                dependency.package_name
+            )));
+        }
+        paths.push(folder);
+    }
+    if let Some(workspace) = &resolved.workspace {
+        let manifest = dunce_canonical(workspace)?.join(baml_db::BAML_WORKSPACE_TOML);
+        // A package's repository may be a submodule of the workspace's.
+        if !manifest.starts_with(top) {
+            return Ok(Some(format!(
+                "`{}` is outside the repository",
+                baml_db::BAML_WORKSPACE_TOML
+            )));
+        }
+        paths.push(manifest);
+    }
+    if paths.is_empty() {
+        return Ok(None);
+    }
+    let pathspecs: Vec<String> = paths
+        .iter()
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    let list = |args: &[&str]| -> Result<Vec<String>> {
+        let args: Vec<&str> = args
+            .iter()
+            .copied()
+            .chain(pathspecs.iter().map(String::as_str))
+            .collect();
+        git(top, &args)?
+            .split(|&b| b == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8(path.to_vec()).context("git printed a non-UTF-8 path"))
+            .collect()
+    };
+    let mut changed = list(&[
+        "--literal-pathspecs",
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        commit,
+        "--",
+    ])?;
+    changed.extend(
+        list(&[
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+        ])?
+        .into_iter()
+        .filter(|path| {
+            let absolute = top.join(path);
+            !paths.iter().any(|folder| is_cli_output(folder, &absolute))
+        }),
+    );
+    if let Some(path) = changed.first() {
+        return Ok(Some(format!(
+            "`{path}` changed, in a package this one uses"
+        )));
+    }
+    // What the compiler read can differ from what git reports: ignored files,
+    // index flags, clean filters.
+    let loaded = || {
+        resolved
+            .dependencies
+            .iter()
+            .flat_map(|dependency| &dependency.files)
+    };
+    let before = files_at(root, commit, loaded().map(|(path, _)| path.clone()))?;
+    Ok(loaded()
+        .find(|(path, text)| before.get(path).and_then(Option::as_ref) != Some(text))
+        .map(|(path, _)| format!("`{}` changed, in a package this one uses", path.display())))
 }
 
 /// A nested project inherits attributes from its ancestors, which are outside

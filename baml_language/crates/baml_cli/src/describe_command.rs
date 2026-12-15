@@ -50,6 +50,9 @@ pub struct DescribeArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
 
+    #[command(flatten)]
+    pub package: crate::project_load::PackageArg,
+
     /// Symbol, namespace, package, or keyword. Omit to list project symbols.
     pub name: Option<String>,
 
@@ -391,8 +394,11 @@ impl Command for DescribeArgs {
         // baml.String` works anywhere. An empty user-file set is therefore
         // expected, not an error; unresolved names still surface through
         // the per-target "No symbol found" + did-you-mean paths below.
-        let session =
-            crate::project_session::ProjectSession::open_lenient(cx.project_dir.as_deref())?;
+        let session = crate::project_session::ProjectSession::open_lenient(
+            cx.project_dir.as_deref(),
+            self.package.package.as_deref(),
+            "baml describe",
+        )?;
         // Parallel index prime: describe queries the whole-package aggregates,
         // which otherwise derive serially.
         session.prime();
