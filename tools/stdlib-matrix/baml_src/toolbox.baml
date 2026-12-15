@@ -442,7 +442,7 @@ function check_snippet_in(
     code: string,
 ) -> string throws baml.errors.InvalidArgument | baml.errors.Io | baml.errors.Timeout {
     baml.fs.mkdir(`${directory}/baml_src`, baml.fs.MkdirOptions { recursive: true });
-    baml.fs.write(`${directory}/baml.toml`, "[package]\nname = \"snippet\"\n");
+    baml.fs.write(`${directory}/baml.toml`, "[package]\nname = \"snippet\"\nsrc = \"baml_src\"\n");
     baml.fs.write(`${directory}/baml_src/snippet.baml`, code);
     let result = baml.sys.run(
         box.baml_bin,

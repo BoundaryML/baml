@@ -163,7 +163,8 @@ def write_consumer(root: Path, module_version: str) -> None:
     (root / "baml_src").mkdir(parents=True)
     (root / "baml.toml").write_text(
         """[package]
-name = "go-release-smoke"
+name = "go_release_smoke"
+src = "baml_src"
 
 [generator.go_client]
 output_type = "go"

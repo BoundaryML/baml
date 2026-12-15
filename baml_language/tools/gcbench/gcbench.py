@@ -299,7 +299,7 @@ def pack_project_toml(variant):
     only if baml.toml names it (as speedtest's rows do); without this the level is
     fixed at pack time. The variant's pack_toml follows the [pack.env_var_names]
     table, so keys before its first table header add names to that table."""
-    toml = ('[package]\nname = "gcbench_workload"\n\n'
+    toml = ('[package]\nname = "gcbench_workload"\nsrc = "baml_src"\n\n'
             '[pack.env_var_names]\nBAML_TELEMETRY = "BAML_TELEMETRY"\n')
     return toml + ("\n" + variant.pack_toml.strip() + "\n" if variant.pack_toml.strip() else "")
 
@@ -533,7 +533,7 @@ def gc_probe(inst, w, exe, timeout):
     with tempfile.TemporaryDirectory(prefix="gcbench-probe-") as root:
         root = Path(root)
         (root / "baml_src").mkdir()
-        (root / "baml.toml").write_text('[package]\nname = "gcbench_probe"\n')
+        (root / "baml.toml").write_text('[package]\nname = "gcbench_probe"\nsrc = "baml_src"\n')
         level = env_vars.get("BAML_TELEMETRY", "off")
         env = run_env(inst) | {"BAML_HOME": str(root / ".baml"),
                                      "BAML_TELEMETRY": "low" if level == "off" else level}

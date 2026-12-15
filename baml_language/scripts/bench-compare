@@ -209,8 +209,7 @@ BAML
     # Set up a temp project with the workload file
     mkdir -p "$project_dir/baml_src"
     cp "$workload_file" "$project_dir/baml_src/workload.baml"
-    echo '[project]' > "$project_dir/baml.toml"
-    echo 'name = "flamegraph"' >> "$project_dir/baml.toml"
+    printf '[package]\nname = "flamegraph"\nsrc = "baml_src"\n' > "$project_dir/baml.toml"
 
     echo "==> Building baml-cli (profiling profile)..."
     cargo build --profile profiling --bin baml-cli 2>&1 | tail -3
