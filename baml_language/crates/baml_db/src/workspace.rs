@@ -14,7 +14,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use baml_parser::names::{Position, package_name_like, why_refused};
+pub use baml_parser::names::package_name_like;
+use baml_parser::names::{Position, why_refused};
 use baml_project_root::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML};
 
 use crate::manifest::{self, BamlToml, DependencySpec, WorkspaceToml};
@@ -260,7 +261,7 @@ fn checked_name(manifest: &BamlToml) -> Result<String, String> {
     if name.trim().is_empty() {
         return Err("`name` cannot be empty.".to_string());
     }
-    match why_refused(name, Position::Package) {
+    match why_not_a_package_name(name) {
         Some(reason) => Err(format!("`{name}` can't be a package name: {reason}.")),
         None => Ok(name.to_string()),
     }
@@ -277,6 +278,14 @@ fn suggested_name(root: &Path, manifest: &BamlToml) -> String {
         Some(name) => package_name_like(name),
         None => name_for_folder(root),
     }
+}
+
+/// Why `name` can't be the name of a package; `None` if it can.
+pub fn why_not_a_package_name(name: &str) -> Option<String> {
+    if name.trim().is_empty() {
+        return Some("it is empty".to_string());
+    }
+    why_refused(name, Position::Package).map(|reason| reason.to_string())
 }
 
 /// The package name for the folder at `root`.
@@ -476,7 +485,19 @@ pub fn load_workspace(files: &dyn ProjectFiles, root: &Path) -> Workspace {
     problems.extend(shared_names(root, &packages));
     for package in &packages {
         for (key, spec) in &package.manifest.dependencies {
-            problems.extend(dependency_root(files, &package.root, key, spec).err());
+            let Err(problem) = dependency_root(files, &package.root, key, spec) else {
+                continue;
+            };
+            // What is wrong with another package is reported once.
+            let elsewhere = problem.path != package.root.join(BAML_TOML)
+                && problem.path != root.join(BAML_WORKSPACE_TOML);
+            let reported = elsewhere
+                && problems
+                    .iter()
+                    .any(|known: &Problem| known.path == problem.path);
+            if !reported {
+                problems.push(problem);
+            }
         }
     }
 
