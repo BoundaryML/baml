@@ -1,3 +1,5 @@
+import { projectFiles } from './project-files';
+
 /**
  * Shared BAML (BexVM) worker for the /learn2 live playground.
  *
@@ -50,7 +52,7 @@ export function createInitializedBamlWorker(
 
     worker.postMessage({
       type: 'init',
-      initialFiles: { 'baml_src/main.baml': initialCode },
+      initialFiles: projectFiles(initialCode),
       rootPath: '/workspace',
     });
   });
@@ -83,7 +85,7 @@ export function getBamlWorker(initialCode: string): Promise<Worker> {
 
     worker.postMessage({
       type: 'init',
-      initialFiles: { 'baml_src/main.baml': initialCode },
+      initialFiles: projectFiles(initialCode),
       rootPath: '/workspace',
     });
   });

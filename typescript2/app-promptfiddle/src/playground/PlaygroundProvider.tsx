@@ -30,9 +30,21 @@ const STORAGE_KEY = 'baml-playground-files';
 const MEDIA_STORAGE_KEY = 'baml-playground-media';
 const OLD_STORAGE_KEY = 'baml-playground-code'; // migration from single-file
 
-const DEFAULT_FILES: Record<string, string> = {
+/** `files` with the `baml.toml` that makes them a project. */
+function withManifest(files: Record<string, string>): Record<string, string> {
+  if ('baml.toml' in files) return files;
+  const src = Object.keys(files).some((path) => path.startsWith('baml_src/'))
+    ? 'src = "baml_src"\n'
+    : '';
+  return {
+    'baml.toml': `[package]\nname = "playground"\n${src}`,
+    ...files,
+  };
+}
+
+const DEFAULT_FILES: Record<string, string> = withManifest({
   'baml_src/main.baml': defaultBaml,
-};
+});
 
 // ---------------------------------------------------------------------------
 // Persistence helpers
@@ -80,7 +92,7 @@ function loadPersistedFiles(): Record<string, string> {
     return { ...DEFAULT_FILES };
   }
 
-  return result;
+  return withManifest(result);
 }
 
 // ---------------------------------------------------------------------------
