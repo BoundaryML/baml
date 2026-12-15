@@ -355,7 +355,18 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
         let mut vaddr = 0u32;
         for seg in input.segments {
             let align = seg.align.max(1);
-            vaddr = vaddr.next_multiple_of(align);
+            if !align.is_power_of_two() {
+                return Err(EmitError::Module(format!(
+                    "data segment `{}` alignment {align} is not a power of two",
+                    seg.name
+                )));
+            }
+            vaddr = vaddr.checked_next_multiple_of(align).ok_or_else(|| {
+                EmitError::Module(format!(
+                    "data segment `{}` alignment {align} overflows 4 GiB object layout",
+                    seg.name
+                ))
+            })?;
             // Active segment for memory 0: flag 0, i32.const vaddr, end (0x0B).
             data_payload.push(0x00);
             data_payload.push(0x41);
@@ -399,7 +410,12 @@ pub(crate) fn encode_object(input: &ObjectInput<'_>) -> Result<Vec<u8>, EmitErro
                     }
                 }
             }
-            vaddr = vaddr.saturating_add(to_u32(seg.bytes.len()));
+            vaddr = vaddr.checked_add(to_u32(seg.bytes.len())).ok_or_else(|| {
+                EmitError::Module(format!(
+                    "data segment `{}` size overflows 4 GiB object layout",
+                    seg.name
+                ))
+            })?;
         }
 
         let _ = DataSection::new();

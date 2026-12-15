@@ -1446,7 +1446,7 @@ impl Expander<'_, '_> {
                     PTerm::Exit
                 }
                 Terminator::TailCall { callee, args } => {
-                    if self.is_runtime_callee(callee) {
+                    if f.abi == FunctionAbi::Baml && self.is_runtime_callee(callee) {
                         self.store_top_fp(bi, &mut insts, true);
                     }
                     self.push_call(bi, &mut insts, callee, args, true);
@@ -1464,7 +1464,10 @@ impl Expander<'_, '_> {
                             w(Instruction::I32Store(mem(0, 2))),
                         ]);
                     }
-                    if eff.is_site() && self.is_runtime_callee(&sc.callee) {
+                    if eff.is_site()
+                        && f.abi == FunctionAbi::Baml
+                        && self.is_runtime_callee(&sc.callee)
+                    {
                         self.store_top_fp(bi, &mut insts, false);
                     }
                     self.push_call(bi, &mut insts, &sc.callee, &sc.args, false);

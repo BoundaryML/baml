@@ -629,8 +629,49 @@ impl ModuleBuilder {
         ))
     }
 
+    /// Validates that every relocation's 4-byte field and every exported symbol
+    /// offset lies within its owning segment's final byte length.
+    fn validate_segments(&self) -> Result<(), EmitError> {
+        for seg in &self.segments {
+            let len = seg.bytes.len();
+            for r in &seg.relocs {
+                let at = match r {
+                    DataReloc::DataAddr { at, .. }
+                    | DataReloc::DataSymAddr { at, .. }
+                    | DataReloc::FuncTableIndex { at, .. }
+                    | DataReloc::SiteTableAddr { at }
+                    | DataReloc::SiteCount { at }
+                    | DataReloc::DataLen { at }
+                    | DataReloc::TableLen { at } => *at as usize,
+                };
+                if at.checked_add(4).is_none_or(|end| end > len) {
+                    return Err(EmitError::Module(format!(
+                        "relocation at offset {at}..{} exceeds data segment `{}` length {len}",
+                        at.saturating_add(4),
+                        seg.name,
+                    )));
+                }
+            }
+            for sym in &seg.exported_symbols {
+                if (sym.offset as usize) > len {
+                    return Err(EmitError::Module(format!(
+                        "exported symbol `{}` offset {} exceeds data segment `{}` length {len}",
+                        sym.name, sym.offset, seg.name,
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Finishes as a standard WebAssembly relocatable object file (`.o`) for `wasm-ld`.
     pub fn finish_object(mut self) -> Result<ObjectOutput, EmitError> {
+        if self.dynamic_bases.is_some() {
+            return Err(EmitError::Module(
+                "cannot finish a dynamic-mode builder as a relocatable object".into(),
+            ));
+        }
+        self.validate_segments()?;
         let (site_table_seg, site_count) = self.emit_site_table_segment();
         // Resolve meta relocations (`SiteTableAddr`, `SiteCount`, `DataLen`, `TableLen`) in `.o` mode.
         for seg in &mut self.segments {
@@ -685,6 +726,7 @@ impl ModuleBuilder {
         let bases = self
             .dynamic_bases
             .ok_or_else(|| EmitError::Module("builder was not created in dynamic mode".into()))?;
+        self.validate_segments()?;
         let (site_table_seg, site_count) = self.emit_site_table_segment();
 
         let (imports, defined, exported_funcs, mut func_to_slot, mut table_funcs) =
@@ -721,7 +763,13 @@ impl ModuleBuilder {
             let addr = cursor;
             seg_addrs.push(addr);
             for sym in &seg.exported_symbols {
-                sym_addrs.insert(sym.name.clone(), addr + sym.offset);
+                let sym_addr = addr.checked_add(sym.offset).ok_or_else(|| {
+                    EmitError::Module(format!(
+                        "exported data symbol `{}` address overflow ({addr} + {})",
+                        sym.name, sym.offset
+                    ))
+                })?;
+                sym_addrs.insert(sym.name.clone(), sym_addr);
             }
             cursor = cursor
                 .checked_add(to_u32(seg.bytes.len()))
@@ -764,7 +812,14 @@ impl ModuleBuilder {
             for r in &seg.relocs {
                 let (at, val) = match r {
                     DataReloc::DataAddr { at, target, addend } => {
-                        (*at as usize, seg_addrs[target.index() as usize] + *addend)
+                        let base = seg_addrs[target.index() as usize];
+                        let resolved = base.checked_add(*addend).ok_or_else(|| {
+                            EmitError::Module(format!(
+                                "dynamic data relocation overflow ({base} + {addend}) in segment `{}`",
+                                seg.name
+                            ))
+                        })?;
+                        (*at as usize, resolved)
                     }
                     DataReloc::DataSymAddr { at, symbol, addend } => {
                         let base = *sym_addrs.get(symbol).ok_or_else(|| {
@@ -772,7 +827,12 @@ impl ModuleBuilder {
                                 "unresolved data symbol `{symbol}` in dynamic module"
                             ))
                         })?;
-                        (*at as usize, base + *addend)
+                        let resolved = base.checked_add(*addend).ok_or_else(|| {
+                            EmitError::Module(format!(
+                                "dynamic data symbol `{symbol}` relocation overflow ({base} + {addend})"
+                            ))
+                        })?;
+                        (*at as usize, resolved)
                     }
                     DataReloc::FuncTableIndex { at, func } => (*at as usize, func_to_slot[func]),
                     DataReloc::SiteTableAddr { at } => {
@@ -944,14 +1004,24 @@ impl ModuleBuilder {
                         WorkerAddr::DataSymbol(_) => unreachable!(),
                     },
                     Inst::DataAddr { segment, offset } => {
-                        let addr = seg_addrs[segment.index() as usize] + *offset;
+                        let base = seg_addrs[segment.index() as usize];
+                        let addr = base.checked_add(*offset).ok_or_else(|| {
+                            EmitError::Module(format!(
+                                "dynamic code DataAddr overflow ({base} + {offset})"
+                            ))
+                        })?;
                         wf.instruction(&Instruction::I32Const(addr.cast_signed()));
                     }
                     Inst::DataSymAddr { symbol, offset } => {
                         let base = *sym_addrs.get(symbol).ok_or_else(|| {
                             EmitError::Module(format!("unresolved data symbol `{symbol}`"))
                         })?;
-                        wf.instruction(&Instruction::I32Const((base + *offset).cast_signed()));
+                        let addr = base.checked_add(*offset).ok_or_else(|| {
+                            EmitError::Module(format!(
+                                "dynamic code DataSymAddr `{symbol}` overflow ({base} + {offset})"
+                            ))
+                        })?;
+                        wf.instruction(&Instruction::I32Const(addr.cast_signed()));
                     }
                     Inst::FrameAddr(_) => unreachable!("FrameAddr lowered during planning"),
                 }
