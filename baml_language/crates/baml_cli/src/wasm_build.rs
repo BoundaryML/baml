@@ -1114,11 +1114,7 @@ export declare class BamlRuntime {
         };
         let arg_opt = if has_required { "" } else { "?" };
         out.push_str(&format!(
-            "  call(\n\
-             \x20   name: {name_json},\n\
-             \x20   args{arg_opt}: {params_ts},\n\
-             \x20   options?: {{ cli?: boolean; packed?: boolean }},\n\
-             \x20 ): Promise<{ret_ts}>;\n"
+            "  call(name: {name_json}, args{arg_opt}: {params_ts}, options?: {{ cli?: boolean; packed?: boolean }}): Promise<{ret_ts}>;\n"
         ));
     }
 
