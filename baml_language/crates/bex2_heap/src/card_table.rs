@@ -241,16 +241,21 @@ impl CardTable {
     /// Marks every 512B card overlapping `[start, start + len)` dirty.
     #[inline]
     pub fn dirty_range(&self, start: usize, len: usize) {
-        if len == 0
-            || !self
-                .0
-                .range_in_bounds(AddrRange::from_len(HeapAddr::new(start), len))
+        if len == 0 {
+            return;
+        }
+        let Some(end) = start.checked_add(len) else {
+            return;
+        };
+        if !self
+            .0
+            .range_in_bounds(AddrRange::new(HeapAddr::new(start), HeapAddr::new(end)))
         {
             return;
         }
         let bias = self.bias_ptr();
         let first = start >> CARD_SHIFT;
-        let last = (start + len - 1) >> CARD_SHIFT;
+        let last = (end - 1) >> CARD_SHIFT;
         for card_idx in first..=last {
             let ptr = bias.wrapping_add(card_idx);
             let atom = unsafe { AtomicU8::from_ptr(ptr) };

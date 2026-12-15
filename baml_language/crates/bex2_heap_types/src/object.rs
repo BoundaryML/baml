@@ -645,8 +645,8 @@ mod tests {
 
         #[expect(unsafe_code)]
         fn object(&self) -> ThinPtr<Object> {
-            // SAFETY: a `ThinPtr` is a transparent wrapper of the address.
-            unsafe { mem::transmute::<NonNull<u8>, ThinPtr<Object>>(self.start) }
+            // SAFETY: `self.start` points to the object written in this room.
+            unsafe { ThinPtr::from_addr(self.start.cast()) }
         }
 
         /// The first sixteen bytes as two words. Under Miri this fails on a
@@ -734,15 +734,14 @@ mod tests {
     /// A pointer that is never followed.
     #[expect(unsafe_code)]
     fn nowhere<T: ?Sized>() -> ThinPtr<T> {
-        // SAFETY: a `ThinPtr` is a transparent wrapper of the address.
-        unsafe { mem::transmute::<NonNull<TombstoneObject>, ThinPtr<T>>(NonNull::dangling()) }
+        // SAFETY: never dereferenced.
+        unsafe { ThinPtr::from_addr(NonNull::dangling()) }
     }
 
     #[expect(unsafe_code)]
     fn entry() -> EntryPoint {
-        // SAFETY: an `EntryPoint` is a transparent wrapper of the address,
-        // and nothing calls this one.
-        unsafe { mem::transmute::<NonNull<u8>, EntryPoint>(NonNull::dangling()) }
+        // SAFETY: never called.
+        unsafe { EntryPoint::from_ptr(NonNull::dangling()) }
     }
 
     /// A function with `type_params` type parameters and `captures`

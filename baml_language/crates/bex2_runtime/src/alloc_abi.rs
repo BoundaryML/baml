@@ -401,23 +401,3 @@ pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHead
     }
     0
 }
-
-/// Stackless model: prologue slow path, called only when a new frame would
-/// start below `worker.stack_limit`. Raises `baml.panics.StackOverflow`.
-#[cfg(stackless)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWorkerHeader) -> u8 {
-    // SAFETY: Caller passes the live worker.
-    bex2_scheduler::stackless::safepoint_or_overflow(unsafe {
-        &mut *worker_header.cast::<OSWorker>()
-    })
-}
-
-/// Stackless model: back-edge slow path, called when `worker.fuel` runs out.
-/// Refills the fuel and returns `1` when the task should yield.
-#[cfg(stackless)]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
-    // SAFETY: Caller passes the live worker.
-    bex2_scheduler::stackless::safepoint_poll(unsafe { &mut *worker_header.cast::<OSWorker>() })
-}

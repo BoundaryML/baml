@@ -21,18 +21,24 @@ pub fn set_monotonic_clock(clock: MonotonicClockFn) {
     CLOCK.store(clock as *mut (), Ordering::Release);
 }
 
+/// Returns the currently active monotonic clock (the registered clock, or the
+/// target's default clock if none is registered).
+#[inline]
+pub(crate) fn active_clock() -> MonotonicClockFn {
+    let raw = CLOCK.load(Ordering::Acquire);
+    if raw.is_null() {
+        return platform::default_clock;
+    }
+    // SAFETY: the only non-null value ever stored is a `MonotonicClockFn`
+    // converted by `set_monotonic_clock`.
+    unsafe { std::mem::transmute::<*mut (), MonotonicClockFn>(raw) }
+}
+
 /// Nanoseconds from the registered clock, or from the target's default clock
 /// if none is registered.
 #[inline]
 pub fn monotonic_ns() -> u64 {
-    let raw = CLOCK.load(Ordering::Acquire);
-    if raw.is_null() {
-        return platform::default_clock();
-    }
-    // SAFETY: the only non-null value ever stored is a `MonotonicClockFn`
-    // converted by `set_monotonic_clock`.
-    let clock = unsafe { std::mem::transmute::<*mut (), MonotonicClockFn>(raw) };
-    clock()
+    active_clock()()
 }
 
 /// Whether the environment variable `name` is `1` or `true` (any case).

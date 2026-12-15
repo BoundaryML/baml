@@ -463,13 +463,12 @@ mod tests {
     use std::{
         alloc::{Layout, alloc_zeroed, dealloc},
         cell::Cell,
-        mem,
         panic::{self, AssertUnwindSafe},
         ptr::{self, NonNull},
     };
 
     use super::{ArenaDrop, ArenaList, ArenaStart, PackageArena};
-    use crate::{BytesObject, Object, ThinArc, ThinPtr};
+    use crate::{BytesObject, ThinArc, ThinPtr};
 
     /// An arena whose data is `DATA` zero bytes, and where its data starts.
     struct Arena(NonNull<u8>);
@@ -504,8 +503,8 @@ mod tests {
 
         #[expect(unsafe_code)]
         fn thin(&self) -> ThinPtr<PackageArena> {
-            // SAFETY: a `ThinPtr` is a transparent wrapper of the address.
-            unsafe { mem::transmute::<NonNull<u8>, ThinPtr<PackageArena>>(self.0) }
+            // SAFETY: `self.0` is the start of the `PackageArena` allocation.
+            unsafe { ThinPtr::from_addr(self.0.cast()) }
         }
 
         #[expect(unsafe_code)]
@@ -655,7 +654,7 @@ mod tests {
             node.write(ArenaDrop::list(NonNull::new(first).unwrap(), noted.len()));
             PackageArena::register_drop(
                 arena.thin(),
-                mem::transmute::<*mut ArenaDrop, ThinPtr<ArenaDrop>>(node),
+                ThinPtr::from_addr(NonNull::new(node).unwrap().cast()),
             );
         }
     }
@@ -675,13 +674,12 @@ mod tests {
             let node = arena.at::<ArenaDrop>(96);
             let object = arena.at::<BytesObject>(96 + 40);
             object.write(BytesObject::from_arc(bytes.clone()));
-            node.write(ArenaDrop::object(mem::transmute::<
-                *mut BytesObject,
-                ThinPtr<Object>,
-            >(object)));
+            node.write(ArenaDrop::object(ThinPtr::from_addr(
+                NonNull::new(object).unwrap().cast(),
+            )));
             PackageArena::register_drop(
                 arena.thin(),
-                mem::transmute::<*mut ArenaDrop, ThinPtr<ArenaDrop>>(node),
+                ThinPtr::from_addr(NonNull::new(node).unwrap().cast()),
             );
         }
         register_noted(&arena, 40, &[3]);

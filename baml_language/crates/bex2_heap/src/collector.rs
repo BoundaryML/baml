@@ -355,7 +355,8 @@ pub fn collect_stop_the_world_with_mode(
     needed: usize,
     mode: GcMode,
 ) -> CollectOutcome {
-    let t0 = crate::clock::monotonic_ns();
+    let clock = crate::clock::active_clock();
+    let t0 = clock();
 
     let mut outcome = match mode {
         GcMode::Minor => {
@@ -387,7 +388,7 @@ pub fn collect_stop_the_world_with_mode(
         }
     };
 
-    let pause_ns = crate::clock::monotonic_ns().saturating_sub(t0);
+    let pause_ns = clock().saturating_sub(t0);
     outcome.pause_ns = pause_ns;
 
     if gc_stats_enabled() {

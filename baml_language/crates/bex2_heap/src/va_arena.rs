@@ -63,8 +63,24 @@ pub fn max_heap_bytes() -> usize {
 #[cold]
 #[inline(never)]
 pub fn heap_exhausted(space: &str, detail: core::fmt::Arguments<'_>) -> ! {
-    let limit = platform::exhausted_limit_note();
-    panic!("out of memory: the {space} is full ({detail}){limit}");
+    heap_exhausted_with_limit(space, detail, platform::default_limit_bytes())
+}
+
+/// Like [`heap_exhausted`], reporting the explicit `limit_bytes` enforced by
+/// the heap that rejected the allocation (if any).
+#[cold]
+#[inline(never)]
+pub fn heap_exhausted_with_limit(
+    space: &str,
+    detail: core::fmt::Arguments<'_>,
+    limit_bytes: Option<usize>,
+) -> ! {
+    match limit_bytes {
+        Some(limit) => {
+            panic!("out of memory: the {space} is full ({detail}); the heap limit is {limit} bytes")
+        }
+        None => panic!("out of memory: the {space} is full ({detail})"),
+    }
 }
 
 /// Splits a total heap budget into `(nursery, old, large_object)` region sizes
@@ -95,10 +111,11 @@ pub const fn split_heap_budget(max_total: usize) -> (usize, usize, usize) {
 // ============================================================================
 
 /// Regions of linear memory that have been grown and later released. Wasm
-/// memory never shrinks, so released regions are kept here and reused.
+/// memory never shrinks, so released regions are kept here, coalesced, and
+/// split on reuse so callers own only the exact bytes they requested.
 #[derive(Default)]
 pub struct GrowOnlyRegions {
-    /// `(start, len)` of released regions, in release order.
+    /// Sorted, non-overlapping `(start, len)` of released regions.
     free: Vec<(usize, usize)>,
 }
 
@@ -109,7 +126,8 @@ impl GrowOnlyRegions {
 
     /// Returns `(raw_start, raw_len, base, reused)` for a region holding `len`
     /// bytes at `base`, which is aligned to `align`. Reuses a released region if
-    /// one fits, otherwise calls `grow(pages)`.
+    /// one fits (returning any unused prefix/tail to the free list), otherwise
+    /// calls `grow(pages)`.
     pub fn take(
         &mut self,
         len: usize,
@@ -122,25 +140,60 @@ impl GrowOnlyRegions {
             (base.checked_add(len)? <= start.checked_add(raw_len)?).then_some(base)
         };
         if let Some(i) = self.free.iter().position(|r| fits(r).is_some()) {
-            let (start, raw_len) = self.free.swap_remove(i);
+            let (start, raw_len) = self.free.remove(i);
             let base = fits(&(start, raw_len))?;
-            return Some((start, raw_len, base, true));
+            let end = base + len;
+            let raw_end = start + raw_len;
+            if base > start {
+                self.give_back(start, base - start);
+            }
+            if raw_end > end {
+                self.give_back(end, raw_end - end);
+            }
+            return Some((base, len, base, true));
         }
         let slack = if align > WASM_PAGE_SIZE { align } else { 0 };
         let bytes =
             len.checked_add(slack)?.checked_add(WASM_PAGE_SIZE - 1)? & !(WASM_PAGE_SIZE - 1);
         let start = grow(bytes / WASM_PAGE_SIZE)?;
         let base = start.checked_add(align - 1)? & !(align - 1);
-        if base.checked_add(len)? > start.checked_add(bytes)? {
+        let end = base.checked_add(len)?;
+        let raw_end = start.checked_add(bytes)?;
+        if end > raw_end {
             return None;
         }
-        Some((start, bytes, base, false))
+        if base > start {
+            self.give_back(start, base - start);
+        }
+        if raw_end > end {
+            self.give_back(end, raw_end - end);
+        }
+        Some((base, len, base, false))
     }
 
-    /// Returns a region obtained from [`Self::take`] for reuse.
+    /// Returns a region obtained from [`Self::take`] for reuse, coalescing
+    /// adjacent free regions.
     pub fn give_back(&mut self, start: usize, raw_len: usize) {
-        if raw_len != 0 {
-            self.free.push((start, raw_len));
+        if raw_len == 0 {
+            return;
+        }
+        let idx = self.free.partition_point(|&(s, _)| s < start);
+        self.free.insert(idx, (start, raw_len));
+        if idx + 1 < self.free.len() {
+            let (s, l) = self.free[idx];
+            let (ns, nl) = self.free[idx + 1];
+            if s.checked_add(l) == Some(ns) {
+                self.free[idx].1 += nl;
+                self.free.remove(idx + 1);
+            }
+        }
+        if idx > 0 {
+            let (ps, pl) = self.free[idx - 1];
+            let (s, l) = self.free[idx];
+            if ps.checked_add(pl) == Some(s) {
+                self.free[idx - 1].1 += l;
+                self.free.remove(idx);
+            }
         }
     }
 }
@@ -151,12 +204,10 @@ impl GrowOnlyRegions {
 
 #[cfg(unix)]
 mod os {
-    use std::alloc::{Layout, handle_alloc_error};
-
     pub(super) fn try_reserve(
         aligned_len: usize,
         align: usize,
-        page: usize,
+        _page: usize,
     ) -> Option<(*mut u8, usize, usize, usize)> {
         unsafe extern "C" {
             fn mmap(
@@ -184,8 +235,7 @@ mod os {
         let raw_len = aligned_len.checked_add(align)?;
         let ptr = unsafe { mmap(std::ptr::null_mut(), raw_len, PROT_NONE, FLAGS, -1, 0) };
         if ptr == usize::MAX as *mut std::ffi::c_void || ptr.is_null() {
-            let layout = Layout::from_size_align(raw_len.min(isize::MAX as usize), page).unwrap();
-            handle_alloc_error(layout);
+            return None;
         }
         let raw_addr = ptr as usize;
         let base = (raw_addr + align - 1) & !(align - 1);
@@ -256,12 +306,10 @@ mod os {
 
 #[cfg(windows)]
 mod os {
-    use std::alloc::{Layout, handle_alloc_error};
-
     pub(super) fn try_reserve(
         aligned_len: usize,
         align: usize,
-        page: usize,
+        _page: usize,
     ) -> Option<(*mut u8, usize, usize, usize)> {
         unsafe extern "system" {
             fn VirtualAlloc(
@@ -277,8 +325,7 @@ mod os {
         let ptr =
             unsafe { VirtualAlloc(std::ptr::null_mut(), raw_len, MEM_RESERVE, PAGE_NOACCESS) };
         if ptr.is_null() {
-            let layout = Layout::from_size_align(raw_len.min(isize::MAX as usize), page).unwrap();
-            handle_alloc_error(layout);
+            return None;
         }
         let raw_addr = ptr as usize;
         let base = (raw_addr + align - 1) & !(align - 1);
@@ -378,7 +425,7 @@ mod os {
             // memory that this module grew and that no reservation owns.
             unsafe { std::ptr::write_bytes(base as *mut u8, 0, aligned_len) };
         }
-        let usable_len = (raw_addr + raw_len).saturating_sub(base);
+        let usable_len = aligned_len;
         Some((raw_addr as *mut u8, raw_len, base, usable_len))
     }
 
@@ -548,7 +595,7 @@ impl Drop for VaReservation {
 mod platform {
     use std::collections::BTreeMap;
 
-    use super::{HEAP_BASE_ALIGN, HeapVaLayout, VaReservation, heap_exhausted};
+    use super::{HEAP_BASE_ALIGN, HeapVaLayout, VaReservation};
     use crate::{
         addr::{AddrRange, HeapAddr},
         card_table::{CARD_CLEAN, CardTable},
@@ -707,7 +754,7 @@ mod platform {
         ) -> (HeapAddr, usize) {
             let max_blocks = self.max_blocks();
             if cur_blocks >= max_blocks {
-                heap_exhausted("old generation", format_args!("{max_blocks} blocks in use"));
+                va.exhausted("old generation", format_args!("{max_blocks} blocks in use"));
             }
             let add = chunk_blocks.min(max_blocks - cur_blocks);
             let chunk_start = self.range.base.add(cur_blocks * IMMIX_BLOCK_SIZE);
@@ -758,10 +805,19 @@ mod platform {
             va.va.commit(start.as_usize(), mapped_len);
             Some(start)
         }
+
+        #[inline]
+        #[allow(clippy::unused_self)]
+        pub fn reclaim_empty_chunks(
+            &mut self,
+            _va: &HeapVaLayout,
+            _free_extents: &mut BTreeMap<usize, usize>,
+        ) {
+        }
     }
 
-    pub(super) fn exhausted_limit_note() -> String {
-        String::new()
+    pub(super) const fn default_limit_bytes() -> Option<usize> {
+        None
     }
 }
 
@@ -777,7 +833,7 @@ mod platform {
 
     use super::{
         HEAP_BASE_ALIGN, HeapVaLayout, VaReservation, WASM_MIN_MAX_HEAP_BYTES, WASM_PAGE_SIZE,
-        heap_exhausted, max_heap_bytes,
+        heap_exhausted_with_limit, max_heap_bytes,
     };
     use crate::{
         addr::{AddrRange, HeapAddr},
@@ -812,7 +868,13 @@ mod platform {
         pub(super) fn reserve(_initial_size: usize) -> (VaReservation, AddrRange, Self) {
             let max_bytes = max_heap_bytes().max(WASM_MIN_MAX_HEAP_BYTES);
             let nursery_va = wasm_initial_nursery_bytes(max_bytes);
-            let va = VaReservation::reserve(nursery_va, HEAP_BASE_ALIGN);
+            let va = VaReservation::try_reserve(nursery_va, HEAP_BASE_ALIGN).unwrap_or_else(|| {
+                heap_exhausted_with_limit(
+                    "heap",
+                    format_args!("could not reserve {nursery_va} bytes (align {HEAP_BASE_ALIGN})"),
+                    Some(max_bytes),
+                )
+            });
             let nursery = AddrRange::from_len(HeapAddr::new(va.base), nursery_va);
             (
                 va,
@@ -869,6 +931,24 @@ mod platform {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(res.range());
             Some(res)
+        }
+
+        fn release_chunk(&self, space: ChunkSpace, res: VaReservation) {
+            let range = res.range();
+            let len = res.len;
+            let ranges = match space {
+                ChunkSpace::OldGen => &self.old_ranges,
+                ChunkSpace::Los => &self.los_ranges,
+            };
+            let mut guard = ranges
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(pos) = guard.iter().position(|&r| r == range) {
+                guard.swap_remove(pos);
+            }
+            drop(guard);
+            self.used_bytes.fetch_sub(len, Ordering::Relaxed);
+            drop(res);
         }
 
         #[inline]
@@ -960,7 +1040,8 @@ mod platform {
             va: &HeapVaLayout,
             _committed_blocks: usize,
         ) -> usize {
-            va.backing.remaining_bytes() >> IMMIX_BLOCK_SHIFT
+            let avail_pages = va.backing.remaining_bytes() & !(WASM_PAGE_SIZE - 1);
+            avail_pages >> IMMIX_BLOCK_SHIFT
         }
 
         #[inline]
@@ -980,17 +1061,18 @@ mod platform {
             cur_blocks: usize,
             chunk_blocks: usize,
         ) -> (HeapAddr, usize) {
-            let avail_blocks = va.backing.remaining_bytes() >> IMMIX_BLOCK_SHIFT;
+            let avail_pages = va.backing.remaining_bytes() & !(WASM_PAGE_SIZE - 1);
+            let avail_blocks = avail_pages >> IMMIX_BLOCK_SHIFT;
             let add = chunk_blocks.min(avail_blocks);
             if add == 0 {
-                heap_exhausted("old generation", format_args!("{cur_blocks} blocks in use"));
+                va.exhausted("old generation", format_args!("{cur_blocks} blocks in use"));
             }
             let chunk_len = add * IMMIX_BLOCK_SIZE;
             let Some(res) =
                 va.backing
                     .try_reserve_chunk(ChunkSpace::OldGen, chunk_len, IMMIX_BLOCK_SIZE)
             else {
-                heap_exhausted(
+                va.exhausted(
                     "old generation",
                     format_args!("{cur_blocks} blocks in use; linear memory growth failed"),
                 );
@@ -1040,10 +1122,47 @@ mod platform {
             self.chunks.push(res);
             Some(start)
         }
+
+        /// Returns any completely free LOS chunks back to the shared wasm
+        /// region pool and credits the heap budget so Immix can reuse them.
+        pub fn reclaim_empty_chunks(
+            &mut self,
+            va: &HeapVaLayout,
+            free_extents: &mut BTreeMap<usize, usize>,
+        ) {
+            let mut i = 0;
+            while i < self.chunks.len() {
+                let base = self.chunks[i].base;
+                let len = self.chunks[i].len;
+                let fully_free = free_extents
+                    .range(..=base)
+                    .next_back()
+                    .is_some_and(|(&f_start, &f_len)| f_start + f_len >= base + len);
+                if fully_free {
+                    // Carve `[base, base + len)` out of the covering free extent
+                    // (which may have coalesced with adjacent LOS chunks).
+                    let (&f_start, &f_len) = free_extents.range(..=base).next_back().unwrap();
+                    free_extents.remove(&f_start);
+                    let f_end = f_start + f_len;
+                    if base > f_start {
+                        free_extents.insert(f_start, base - f_start);
+                    }
+                    let chunk_end = base + len;
+                    if f_end > chunk_end {
+                        free_extents.insert(chunk_end, f_end - chunk_end);
+                    }
+                    let chunk = self.chunks.swap_remove(i);
+                    va.backing.release_chunk(ChunkSpace::Los, chunk);
+                } else {
+                    i += 1;
+                }
+            }
+        }
     }
 
-    pub(super) fn exhausted_limit_note() -> String {
-        format!("; the heap limit is {} bytes", max_heap_bytes())
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn default_limit_bytes() -> Option<usize> {
+        Some(max_heap_bytes().max(WASM_MIN_MAX_HEAP_BYTES))
     }
 }
 
@@ -1150,6 +1269,13 @@ impl HeapVaLayout {
     pub const fn external_bytes_hard_limit(&self) -> Option<usize> {
         self.backing.external_bytes_hard_limit()
     }
+
+    /// Panics with an `out of memory:` message reporting this heap's stored limit.
+    #[cold]
+    #[inline(never)]
+    pub fn exhausted(&self, space: &str, detail: core::fmt::Arguments<'_>) -> ! {
+        heap_exhausted_with_limit(space, detail, self.external_bytes_hard_limit())
+    }
 }
 
 #[cfg(test)]
@@ -1181,20 +1307,27 @@ mod tests {
         assert!(!reused);
         assert_eq!(start, 3 * WASM_PAGE_SIZE);
         assert_eq!(base, start);
-        assert_eq!(raw_len, 2 * WASM_PAGE_SIZE);
+        assert_eq!(raw_len, 100_000);
 
         let align = 4 * WASM_PAGE_SIZE;
         let (start2, raw_len2, base2, _) = regions.take(WASM_PAGE_SIZE, align, &mut grow).unwrap();
         assert_eq!(base2 % align, 0);
-        assert!(base2 + WASM_PAGE_SIZE <= start2 + raw_len2);
+        assert_eq!(start2, base2);
+        assert_eq!(raw_len2, WASM_PAGE_SIZE);
 
+        // Returning `start` coalesces with the leftover tail of the initial 2-page growth.
         regions.give_back(start, raw_len);
         let (s3, l3, b3, reused3) = regions.take(50_000, 16, &mut grow).unwrap();
         assert!(reused3);
-        assert_eq!((s3, l3, b3), (start, raw_len, start));
-        let (_, _, _, reused4) = regions.take(50_000, 16, &mut grow).unwrap();
-        assert!(!reused4);
+        assert_eq!((s3, l3, b3), (start, 50_000, start));
+        // Second 50_000 take reuses the split tail without calling `grow`.
+        let (s4, l4, b4, reused4) = regions.take(50_000, 16, &mut grow).unwrap();
+        assert!(reused4);
+        assert_eq!((s4, l4, b4), (start + 50_000, 50_000, start + 50_000));
+        // A request larger than any remaining free region grows fresh pages.
+        let (_, _, _, reused5) = regions.take(6 * WASM_PAGE_SIZE, 16, &mut grow).unwrap();
+        assert!(!reused5);
 
-        assert!(regions.take(10, 16, |_| None).is_none());
+        assert!(regions.take(6 * WASM_PAGE_SIZE, 16, |_| None).is_none());
     }
 }

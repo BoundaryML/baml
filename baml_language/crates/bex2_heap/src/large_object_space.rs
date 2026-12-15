@@ -150,10 +150,7 @@ impl LargeObjectSpace {
     ) -> *mut u8 {
         self.try_alloc(size, is_noscan, va, cards)
             .unwrap_or_else(|| {
-                crate::va_arena::heap_exhausted(
-                    "large object space",
-                    format_args!("requested {size} bytes"),
-                )
+                va.exhausted("large object space", format_args!("requested {size} bytes"))
             })
     }
 
@@ -239,6 +236,8 @@ impl LargeObjectSpace {
             cards.clean_range(stw, start, start + mapped_len);
             self.release_extent(start, mapped_len, va);
         }
+        self.backing
+            .reclaim_empty_chunks(va, &mut self.free_extents);
 
         self.live_bytes_after_major = live_bytes;
         self.bytes_allocated_since_major = 0;

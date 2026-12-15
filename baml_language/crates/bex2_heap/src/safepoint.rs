@@ -1808,43 +1808,56 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 return thin_from_raw::<Object>(raw);
             }
         }
+        self.check_external_bytes_cap(s.len(), "string");
         let shared = SharedStr::from(s);
-        let ptr = self.alloc_string_from_shared(shared);
+        let ptr = self.alloc_string_from_shared_checked(shared);
         unsafe { ptr.cast::<Object>() }
+    }
+
+    /// Enforces the heap's external-byte cap (no-op on native where
+    /// `external_bytes_hard_limit()` is `None`), collecting and retrying once
+    /// if reclamation might free enough headroom.
+    fn check_external_bytes_cap(&mut self, byte_len: usize, kind: &str) {
+        let Some(max_bytes) = self.heap.va.external_bytes_hard_limit() else {
+            return;
+        };
+        if byte_len > max_bytes {
+            self.heap.va.exhausted(
+                "heap",
+                format_args!("{kind} allocation of {byte_len} bytes exceeds limit"),
+            );
+        }
+        let cur_ext = self
+            .heap
+            .external_bytes_live
+            .load(Ordering::Relaxed)
+            .saturating_add(self.heap.external_bytes_since_gc.load(Ordering::Relaxed));
+        if cur_ext.saturating_add(byte_len) > max_bytes {
+            self.collect_major(0);
+            let after = self
+                .heap
+                .external_bytes_live
+                .load(Ordering::Relaxed)
+                .saturating_add(self.heap.external_bytes_since_gc.load(Ordering::Relaxed));
+            if after.saturating_add(byte_len) > max_bytes {
+                self.heap.va.exhausted(
+                    "heap",
+                    format_args!("{kind} allocation of {byte_len} bytes exceeds limit"),
+                );
+            }
+        }
     }
 
     /// Allocates a [`StringObject`] wrapping an existing [`SharedStr`] and
     /// registers it in `droppable_objects` + external-bytes pressure tracking.
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {
+        self.check_external_bytes_cap(s.byte_len(), "string");
+        self.alloc_string_from_shared_checked(s)
+    }
+
+    fn alloc_string_from_shared_checked(&mut self, s: SharedStr) -> ThinPtr<StringObject> {
         let byte_len = s.byte_len();
         let char_len = s.char_len();
-        if let Some(max_bytes) = self.heap.va.external_bytes_hard_limit() {
-            if byte_len > max_bytes {
-                crate::va_arena::heap_exhausted(
-                    "heap",
-                    format_args!("string allocation of {byte_len} bytes exceeds limit"),
-                );
-            }
-            let cur_ext = self
-                .heap
-                .external_bytes_live
-                .load(Ordering::Relaxed)
-                .saturating_add(self.heap.external_bytes_since_gc.load(Ordering::Relaxed));
-            if cur_ext.saturating_add(byte_len) > max_bytes {
-                self.collect_major(0);
-                let after = self
-                    .heap
-                    .external_bytes_live
-                    .load(Ordering::Relaxed)
-                    .saturating_add(self.heap.external_bytes_since_gc.load(Ordering::Relaxed));
-                if after.saturating_add(byte_len) > max_bytes {
-                    crate::va_arena::heap_exhausted(
-                        "heap",
-                        format_args!("string allocation of {byte_len} bytes exceeds limit"),
-                    );
-                }
-            }
-        }
         let raw = self.alloc_raw_for_layout(size_of::<StringObject>(), ObjectLayout::String);
         let obj = unsafe {
             raw.cast::<StringObject>().write(StringObject::new(
@@ -1902,20 +1915,28 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 thin_from_raw::<BytesObject>(raw)
             };
         }
-        self.alloc_bytes_from_arc(ThinArc::<[u8]>::from(bytes))
+        self.check_external_bytes_cap(bytes.len(), "bytes");
+        self.alloc_bytes_from_arc_checked(ThinArc::<[u8]>::from(bytes))
     }
 
     /// Allocates a [`BytesObject`] wrapping an existing [`ThinArc<[u8]>`] with
     /// zero copying, registering non-empty buffers in `droppable_objects`.
     pub fn alloc_bytes_from_arc(&mut self, arc: ThinArc<[u8]>) -> ThinPtr<BytesObject> {
         let len = arc.len();
-        let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
         if len == 0 {
+            let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
             return unsafe {
                 raw.cast::<BytesObject>().write(BytesObject::empty());
                 thin_from_raw::<BytesObject>(raw)
             };
         }
+        self.check_external_bytes_cap(len, "bytes");
+        self.alloc_bytes_from_arc_checked(arc)
+    }
+
+    fn alloc_bytes_from_arc_checked(&mut self, arc: ThinArc<[u8]>) -> ThinPtr<BytesObject> {
+        let len = arc.len();
+        let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
         let obj = unsafe {
             raw.cast::<BytesObject>().write(BytesObject::from_arc(arc));
             thin_from_raw::<BytesObject>(raw)
