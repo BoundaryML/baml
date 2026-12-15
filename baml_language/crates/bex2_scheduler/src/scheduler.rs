@@ -423,6 +423,8 @@ struct WorkerLocalCaches {
     local_free_stacks: Vec<BexTaskStack>,
     poll_tick: u64,
     rng_state: u64,
+    /// Last `WorkerSlot::run_token` issued by this worker.
+    run_seq: u64,
 }
 
 impl WorkerLocalCaches {
@@ -432,6 +434,7 @@ impl WorkerLocalCaches {
             local_free_waiters: Vec::with_capacity(LOCAL_WAITER_CACHE_CAP),
             local_free_stacks: Vec::with_capacity(LOCAL_STACK_CACHE_CAP),
             poll_tick: 0,
+            run_seq: 0,
             rng_state: (slot as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
         }
     }
@@ -450,6 +453,14 @@ impl WorkerLocalCaches {
     }
 }
 
+/// The preemption monitor's view of one worker: its last seen `run_token` and
+/// when that token was first seen.
+#[derive(Clone, Copy, Default)]
+struct RunSeen {
+    token: u64,
+    since_ns: u64,
+}
+
 /// Per-`OSWorker` scheduling slot (`next_run_item`, 256-slot `ChaseLevDeque`, 4-ary timer
 /// heap, preemption handshake, and owner-exclusive local freelists).
 #[repr(C, align(128))]
@@ -465,8 +476,10 @@ struct WorkerSlot {
     timers: Mutex<TimerHeap>,
     /// Cached earliest local timer deadline (`u64::MAX` when empty -> 0 syscalls!).
     next_deadline_ns: AtomicU64,
-    /// Monotonic start timestamp (ns) of the currently executing `BexTask` (`0` when idle/scheduler).
-    run_start_ns: AtomicU64,
+    /// Nonzero while a `BexTask` runs on this worker, and different for every run
+    /// (`0` when idle/scheduler). The preemption monitor times a run by how long
+    /// it keeps seeing the same token, so starting a run reads no clock.
+    run_token: AtomicU64,
     /// Cooperative preemption flag checked in `baml_rt_safepoint_poll` / `baml_rt_safepoint_or_overflow`.
     preempt_requested: AtomicBool,
     /// Pointer to live `OSWorker.header.stack_limit` while `worker_loop` is active.
@@ -491,7 +504,7 @@ impl WorkerSlot {
             deque: ChaseLevDeque::new(),
             timers: Mutex::new(TimerHeap::new()),
             next_deadline_ns: AtomicU64::new(u64::MAX),
-            run_start_ns: AtomicU64::new(0),
+            run_token: AtomicU64::new(0),
             preempt_requested: AtomicBool::new(false),
             preempt_stack_limit_ptr: AtomicPtr::new(ptr::null_mut()),
             preempt_guard: AtomicUsize::new(PREEMPT_EXITING),
@@ -1288,6 +1301,7 @@ impl BexScheduler {
     /// reliably preempted during teardown!
     fn preempt_monitor_loop(&self) {
         let quantum = Duration::from_millis(PREEMPT_POLL_MS);
+        let mut runs_seen = vec![RunSeen::default(); self.max_workers];
         let mut stop_guard = self.preempt_mon_lock.lock().unwrap();
         loop {
             if *stop_guard {
@@ -1311,7 +1325,7 @@ impl BexScheduler {
                 // During shutdown or drain timeout, proactively preempt every still-running
                 // worker slot so CPU-bound loops yield and exit `worker_loop` promptly!
                 for slot in 0..self.max_workers {
-                    if self.workers[slot].run_start_ns.load(Ordering::Acquire) != 0 {
+                    if self.workers[slot].run_token.load(Ordering::Acquire) != 0 {
                         self.request_preempt_slot(slot);
                     }
                 }
@@ -1324,7 +1338,7 @@ impl BexScheduler {
                 // sockets into the FIFO global queue BEFORE checking preemption so
                 // long-running tasks yield promptly to let waiting sockets make progress.
                 self.try_poll_io_from_preempt_monitor();
-                self.check_and_preempt_long_runners();
+                self.check_and_preempt_long_runners(&mut runs_seen);
             }
 
             stop_guard = self.preempt_mon_lock.lock().unwrap();
@@ -1335,17 +1349,27 @@ impl BexScheduler {
     /// `OSWorker` has executed the same `BexTask` for `>= PREEMPT_SLICE_NS` (10 ms),
     /// and cooperatively requests preemption via `stack_limit = usize::MAX`.
     ///
+    /// A run is timed from the first poll that saw its `run_token` (`runs_seen`,
+    /// owned by the monitor thread), so it is preempted after running at least
+    /// 10 ms and at most 10 ms plus two poll intervals.
+    ///
     /// Belt-and-suspenders (`NB-50`): if an expired timer exists and NO worker is
     /// currently running, immediately wakes an idle worker to fire it.
-    fn check_and_preempt_long_runners(&self) {
+    fn check_and_preempt_long_runners(&self, runs_seen: &mut [RunSeen]) {
         let mut now_opt: Option<u64> = None;
+        for (slot, seen) in runs_seen.iter_mut().enumerate() {
+            let token = self.workers[slot].run_token.load(Ordering::Acquire);
+            if token != seen.token {
+                seen.token = token;
+                seen.since_ns = *now_opt.get_or_insert_with(monotonic_now_ns);
+            }
+        }
         let has_expired_timer = {
             let earliest = self.min_global_timer_deadline();
             if earliest == u64::MAX {
                 false
             } else {
-                let now = monotonic_now_ns();
-                now_opt = Some(now);
+                let now = *now_opt.get_or_insert_with(monotonic_now_ns);
                 earliest <= now
             }
         };
@@ -1354,11 +1378,10 @@ impl BexScheduler {
         }
         let now = now_opt.unwrap_or_else(monotonic_now_ns);
         let mut any_running = false;
-        for slot in 0..self.max_workers {
-            let start = self.workers[slot].run_start_ns.load(Ordering::Acquire);
-            if start != 0 {
+        for (slot, seen) in runs_seen.iter().enumerate() {
+            if seen.token != 0 {
                 any_running = true;
-                if now.saturating_sub(start) >= PREEMPT_SLICE_NS {
+                if now.saturating_sub(seen.since_ns) >= PREEMPT_SLICE_NS {
                     self.request_preempt_slot(slot);
                 }
             }
@@ -1869,7 +1892,7 @@ impl BexScheduler {
         self.shutdown.store(true, Ordering::SeqCst);
         // Proactively preempt all running slots before waking & joining workers.
         for slot in 0..self.max_workers {
-            if self.workers[slot].run_start_ns.load(Ordering::Acquire) != 0 {
+            if self.workers[slot].run_token.load(Ordering::Acquire) != 0 {
                 self.request_preempt_slot(slot);
             }
         }
@@ -2038,7 +2061,7 @@ impl BexScheduler {
             Ordering::Release,
         );
         ws.preempt_requested.store(false, Ordering::Release);
-        ws.run_start_ns.store(0, Ordering::Release);
+        ws.run_token.store(0, Ordering::Release);
         // Clear `PREEMPT_EXITING` bit so preemption watchdog can observe this worker.
         ws.preempt_guard.store(0, Ordering::Release);
 
@@ -2084,7 +2107,7 @@ impl BexScheduler {
         if is_searching {
             let _ = self.park_state.stop_searching();
         }
-        ws.run_start_ns.store(0, Ordering::Release);
+        ws.run_token.store(0, Ordering::Release);
         ws.preempt_requested.store(false, Ordering::Release);
         // Set `PREEMPT_EXITING` and wait for any in-flight preemption reader to finish.
         ws.preempt_guard.fetch_or(PREEMPT_EXITING, Ordering::AcqRel);
@@ -3369,9 +3392,14 @@ impl BexScheduler {
             t.transfer_target = Value::NULL;
             t.transfer_ctx = Value::NULL;
             ws.preempt_requested.store(false, Ordering::Relaxed);
-            // Record monotonic start timestamp only when watchdog is active (`preempt_mon_started`).
+            // Publish a fresh run token only when the watchdog is active (`preempt_mon_started`).
             if self.preempt_mon_started.load(Ordering::Relaxed) {
-                ws.run_start_ns.store(monotonic_now_ns(), Ordering::Release);
+                let token = {
+                    let mut local = ws.local.borrow_mut();
+                    local.run_seq += 1;
+                    local.run_seq
+                };
+                ws.run_token.store(token, Ordering::Release);
             }
             worker.set_task_stack_limit(t.stack_limit);
 
@@ -3380,7 +3408,7 @@ impl BexScheduler {
             unsafe { enter_task(ptr::from_mut(worker), task) };
 
             // 6. Returned on `worker.scheduler_sp`! Clear preemption timer & save task state.
-            ws.run_start_ns.store(0, Ordering::Release);
+            ws.run_token.store(0, Ordering::Release);
             ws.preempt_requested.store(false, Ordering::Relaxed);
 
             let op = t.park_op;
