@@ -10,6 +10,73 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+/**
+ * Parses a JSON result string while preserving integer tokens outside
+ * `±Number.MAX_SAFE_INTEGER` as exact decimal strings instead of rounding them
+ * to IEEE-754 doubles.
+ */
+function parseJsonPreservingBigInts(src) {
+  if (!/\d{16}/.test(src)) return JSON.parse(src);
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+    if (ch === 34) {
+      // Quoted string: copy verbatim (handling escapes).
+      const start = i++;
+      while (i < n) {
+        const c = src.charCodeAt(i++);
+        if (c === 92) {
+          if (i < n) i++;
+        } else if (c === 34) {
+          break;
+        }
+      }
+      out += src.slice(start, i);
+      continue;
+    }
+    if (ch === 45 || (ch >= 48 && ch <= 57)) {
+      const start = i;
+      if (ch === 45) i++;
+      const digitsStart = i;
+      while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      const digitsLen = i - digitsStart;
+      let isFloat = false;
+      if (i < n && src.charCodeAt(i) === 46) {
+        isFloat = true;
+        i++;
+        while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      }
+      if (i < n && (src.charCodeAt(i) === 101 || src.charCodeAt(i) === 69)) {
+        isFloat = true;
+        i++;
+        if (i < n && (src.charCodeAt(i) === 43 || src.charCodeAt(i) === 45)) i++;
+        while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      }
+      const tok = src.slice(start, i);
+      if (!isFloat && digitsLen >= 16) {
+        try {
+          const bi = BigInt(tok);
+          if (bi > MAX_SAFE_BIGINT || bi < MIN_SAFE_BIGINT) {
+            out += `"${tok}"`;
+            continue;
+          }
+        } catch {
+          // Let `JSON.parse` surface any malformed number syntax.
+        }
+      }
+      out += tok;
+      continue;
+    }
+    out += src[i++];
+  }
+  return JSON.parse(out);
+}
+
 /** Completion status codes (`baml_wasm_complete`). */
 export const Status = Object.freeze({ Data: 0, End: 1, Error: 2, Timeout: 3 });
 
@@ -1696,7 +1763,11 @@ export class BamlRuntime {
       let ap = 0;
       let al = 0;
       try {
-        [ap, al] = this.#put(typeof args === "string" ? args : JSON.stringify(args));
+        const jsonArgs =
+          typeof args === "string"
+            ? args
+            : JSON.stringify(args, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+        [ap, al] = this.#put(jsonArgs);
         handle = this.#exports.baml_wasm_call(np, nl, ap, al, packed ? 2 : cli ? 1 : 0) >>> 0;
       } finally {
         this.#free(np, nl);
@@ -1716,7 +1787,7 @@ export class BamlRuntime {
 
   async call(name, args = {}, options = {}) {
     const outcome = await this.callRaw(name, args, options);
-    if (outcome.status === "returned") return JSON.parse(outcome.json);
+    if (outcome.status === "returned") return parseJsonPreservingBigInts(outcome.json);
     throw new BamlError(outcome);
   }
 

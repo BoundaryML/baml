@@ -251,6 +251,7 @@ pub(crate) fn pack_wasm_artifacts(
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
 ) -> Result<WasmPackOutcome> {
+    validate_wasm_export_signatures(linked, roots)?;
     let wasm_pack_mode = pack_mode
         .map(|pm| convert_pack_mode(roots, pm))
         .transpose()?;
@@ -463,6 +464,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     }
     if (!isMain) return;
     const fs = await nodeImport("node:" + "fs/promises");
+    const fsSync = await nodeImport("node:" + "fs");
     const os = await nodeImport("node:" + "os");
     const path = await nodeImport("node:" + "path");
     const crypto = await nodeImport("node:" + "crypto");
@@ -513,7 +515,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
             case FsOp.RENAME: { const [s, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readStr(req, o); await fs.rename(s, d); return new Uint8Array(0); }
             case FsOp.COPY: { const [s, o] = fsCodec.readStr(req, 0); const [d] = fsCodec.readStr(req, o); await fs.copyFile(s, d); return new Uint8Array(0); }
             case FsOp.CANONICALIZE: { const [p] = fsCodec.readStr(req, 0); return enc.encode(await fs.realpath(p)); }
-            case FsOp.MAKE_TEMP_DIR: { const [pre] = fsCodec.readStr(req, 0); const tb = os.tmpdir(); const tmpl = pre.length === 0 ? (tb.endsWith(path.sep) ? tb : tb + path.sep) : path.join(tb, pre); return enc.encode(await fs.mkdtemp(tmpl)); }
+            case FsOp.MAKE_TEMP_DIR: { const [pre] = fsCodec.readStr(req, 0); const tb = os.tmpdir(); const base = tb.endsWith(path.sep) ? tb : tb + path.sep; return enc.encode(await fs.mkdtemp(base + pre)); }
             case FsOp.CHMOD: { const [p, o] = fsCodec.readStr(req, 0); await fs.chmod(p, v.getUint32(o, true)); return new Uint8Array(0); }
             case FsOp.SYMLINK: { const [t, o] = fsCodec.readStr(req, 0); const [l] = fsCodec.readStr(req, o); await fs.symlink(t, l); return new Uint8Array(0); }
             case FsOp.OPEN: {
@@ -521,7 +523,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               const rd = (fl & 1) !== 0, wr = (fl & 2) !== 0, cr = (fl & 4) !== 0, tr = (fl & 8) !== 0, ap = (fl & 16) !== 0, cn = (fl & 32) !== 0;
               let fh;
               if (cn) {
-                const { constants: fc } = await nodeImport("node:" + "fs");
+                const fc = fsSync.constants;
                 fh = await fs.open(p, (rd ? fc.O_RDWR : fc.O_WRONLY) | fc.O_CREAT | fc.O_EXCL | (fc.O_NOFOLLOW ?? 0), 0o666);
               } else {
                 const m = ap ? (rd ? "a+" : "a") : (wr && tr) ? (rd ? "w+" : "w") : (rd && wr) ? (cr ? "w+" : "r+") : wr ? (cr ? "w" : "r+") : "r";
@@ -551,8 +553,14 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               if (!rec || rec.kind !== "file") throw { code: FsErr.OTHER, message: "File handle is closed" };
               const next = rec.chain.then(async () => {
                 if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-                const { bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.append ? null : rec.pos);
-                rec.pos = rec.append ? (await rec.fh.stat()).size : rec.pos + bytesWritten;
+                let bytesWritten;
+                if (rec.append) {
+                  bytesWritten = fsSync.writeSync(rec.fh.fd, chunk, 0, chunk.length, null);
+                  rec.pos = fsSync.fstatSync(rec.fh.fd).size;
+                } else {
+                  ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
+                  rec.pos += bytesWritten;
+                }
                 return fsCodec.encodeU64(bytesWritten);
               });
               rec.chain = next.catch(() => {});
@@ -653,22 +661,85 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     );
 }
 
-fn ts_type_of(ty: &TyTemplate) -> String {
+fn ty_contains_uint8array(ty: &TyTemplate) -> bool {
+    match ty {
+        TyTemplate::Uint8Array => true,
+        TyTemplate::List(inner) => ty_contains_uint8array(inner),
+        TyTemplate::Map { key, value } => {
+            ty_contains_uint8array(key) || ty_contains_uint8array(value)
+        }
+        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
+            elems.iter().any(ty_contains_uint8array)
+        }
+        _ => false,
+    }
+}
+
+/// Rejects plain exported functions whose return type contains `uint8array`,
+/// because the JSON result codec requires explicit encoding (`to_base64()` /
+/// `to_hex()`) rather than serializing raw bytes implicitly.
+fn validate_wasm_export_signatures(linked: &LinkedMirProgram, roots: &CompileRoots) -> Result<()> {
+    for &fid in &roots.funcs {
+        let (pkg, lf) = linked.func(fid);
+        if let Some(sig) = &lf.body.signature
+            && ty_contains_uint8array(&sig.return_type)
+        {
+            let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
+            anyhow::bail!(
+                "exported function `{name}` returns `uint8array`, which cannot be serialized \
+                 directly to JSON by `baml pack --wasm`; return an explicitly encoded `string` \
+                 (for example via `to_base64()` or `to_hex()`) instead"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn ts_input_type_of(ty: &TyTemplate) -> String {
     match ty {
         TyTemplate::Null => "null".to_string(),
         TyTemplate::Bool => "boolean".to_string(),
         TyTemplate::Int | TyTemplate::Float => "number".to_string(),
         TyTemplate::String => "string".to_string(),
-        TyTemplate::Uint8Array => "number[]".to_string(),
-        TyTemplate::Bigint => "string | number".to_string(),
-        TyTemplate::List(inner) => format!("Array<{}>", ts_type_of(inner)),
-        TyTemplate::Map { value, .. } => format!("Record<string, {}>", ts_type_of(value)),
+        TyTemplate::Uint8Array => "never".to_string(),
+        TyTemplate::Bigint => "string | number | bigint".to_string(),
+        TyTemplate::List(inner) => format!("Array<{}>", ts_input_type_of(inner)),
+        TyTemplate::Map { value, .. } => format!("Record<string, {}>", ts_input_type_of(value)),
         TyTemplate::Tuple(elems) => {
-            let parts: Vec<String> = elems.iter().map(ts_type_of).collect();
+            let parts: Vec<String> = elems.iter().map(ts_input_type_of).collect();
             format!("[{}]", parts.join(", "))
         }
         TyTemplate::Union(members) => {
-            let parts: Vec<String> = members.iter().map(ts_type_of).collect();
+            let parts: Vec<String> = members.iter().map(ts_input_type_of).collect();
+            if parts.is_empty() {
+                "never".to_string()
+            } else {
+                parts.join(" | ")
+            }
+        }
+        TyTemplate::Never => "never".to_string(),
+        _ => "unknown".to_string(),
+    }
+}
+
+fn ts_output_type_of(ty: &TyTemplate) -> String {
+    match ty {
+        TyTemplate::Null => "null".to_string(),
+        TyTemplate::Bool => "boolean".to_string(),
+        TyTemplate::Int | TyTemplate::Float => "number".to_string(),
+        TyTemplate::String => "string".to_string(),
+        TyTemplate::Uint8Array => "never".to_string(),
+        // Safe integers decode as `number`; integers outside `±Number.MAX_SAFE_INTEGER`
+        // are preserved as exact decimal strings by `BamlRuntime.call`.
+        TyTemplate::Bigint => "string | number".to_string(),
+        TyTemplate::List(inner) => format!("Array<{}>", ts_output_type_of(inner)),
+        TyTemplate::Map { value, .. } => format!("Record<string, {}>", ts_output_type_of(value)),
+        TyTemplate::Tuple(elems) => {
+            let parts: Vec<String> = elems.iter().map(ts_output_type_of).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        TyTemplate::Union(members) => {
+            let parts: Vec<String> = members.iter().map(ts_output_type_of).collect();
             if parts.is_empty() {
                 "never".to_string()
             } else {
@@ -837,7 +908,7 @@ export declare class BamlRuntime {
                     let ty = sig
                         .param_types
                         .get(i)
-                        .map_or_else(|| "unknown".to_string(), ts_type_of);
+                        .map_or_else(|| "unknown".to_string(), ts_input_type_of);
                     format!("{pname}{opt}: {ty}")
                 })
                 .collect();
@@ -846,7 +917,7 @@ export declare class BamlRuntime {
             } else {
                 format!("{{ {} }}", fields.join("; "))
             };
-            (params_obj, has_req, ts_type_of(&sig.return_type))
+            (params_obj, has_req, ts_output_type_of(&sig.return_type))
         } else {
             (
                 "Record<string, unknown>".to_string(),

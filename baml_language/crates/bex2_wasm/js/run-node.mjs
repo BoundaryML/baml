@@ -6,7 +6,7 @@
 // zero in-wasm VFS and zero `BAML_WASM_MOUNT` / `syncBack`).
 
 import * as fs from "node:fs/promises";
-import { constants as fsConstants } from "node:fs";
+import { constants as fsConstants, fstatSync, writeSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
@@ -153,13 +153,8 @@ export function createNodeFs() {
           case FsOp.MAKE_TEMP_DIR: {
             const [prefix] = fsCodec.readStr(req, 0);
             const tmpBase = os.tmpdir();
-            const template =
-              prefix.length === 0
-                ? tmpBase.endsWith(path.sep)
-                  ? tmpBase
-                  : tmpBase + path.sep
-                : path.join(tmpBase, prefix);
-            const created = await fs.mkdtemp(template);
+            const base = tmpBase.endsWith(path.sep) ? tmpBase : tmpBase + path.sep;
+            const created = await fs.mkdtemp(base + prefix);
             return encoder.encode(created);
           }
           case FsOp.CHMOD: {
@@ -247,12 +242,12 @@ export function createNodeFs() {
             }
             const next = rec.chain.then(async () => {
               if (rec.closed) throw { code: FsErr.OTHER, message: "File handle is closed" };
-              const pos = rec.append ? null : rec.pos;
-              const { bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, pos);
+              let bytesWritten;
               if (rec.append) {
-                const st = await rec.fh.stat();
-                rec.pos = st.size;
+                bytesWritten = writeSync(rec.fh.fd, chunk, 0, chunk.length, null);
+                rec.pos = fstatSync(rec.fh.fd).size;
               } else {
+                ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, rec.pos));
                 rec.pos += bytesWritten;
               }
               return fsCodec.encodeU64(bytesWritten);

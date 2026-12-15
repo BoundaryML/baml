@@ -277,8 +277,23 @@ impl ToolchainEnv {
                 } else {
                     dir.parent()
                 };
-                if let Some(target_root) = target_root {
-                    let wasm_root = target_root.join(WASM_TARGET_TRIPLE);
+                let mut candidate_roots = Vec::new();
+                if let Some(root) = target_root {
+                    candidate_roots.push(root);
+                    // When the host CLI itself was built with `--target <host-triple>`,
+                    // `exe_dir` is `target/<host-triple>/<profile>` (or `.../deps`),
+                    // while `build-wasm-libs.sh` writes to `target/wasm32-unknown-unknown`.
+                    if root
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(looks_like_target_triple)
+                        && let Some(grandparent) = root.parent()
+                    {
+                        candidate_roots.push(grandparent);
+                    }
+                }
+                for root in candidate_roots {
+                    let wasm_root = root.join(WASM_TARGET_TRIPLE);
                     for prof in ["wasm-runtime", "release", "debug"] {
                         push_unique(
                             format!("dev target/{WASM_TARGET_TRIPLE}/{prof}"),
@@ -423,10 +438,10 @@ pub fn link_wasm_artifact(
     for exp in WASM_REQUIRED_EXPORTS {
         args.push(OsString::from(format!("--export={exp}")));
     }
-    args.push(obj_path.as_os_str().to_os_string());
-    args.push(runtime_lib.as_os_str().to_os_string());
+    args.push(safe_linker_path(&obj_path, false).into_os_string());
+    args.push(safe_linker_path(runtime_lib, false).into_os_string());
     for archive in &extras.archives {
-        args.push(archive.as_os_str().to_os_string());
+        args.push(safe_linker_path(archive, false).into_os_string());
     }
     for dir in &extras.lib_dirs {
         args.push(OsString::from("-L"));
@@ -438,10 +453,10 @@ pub fn link_wasm_artifact(
         }
     }
     for std_lib in std_libs {
-        args.push(std_lib.as_os_str().to_os_string());
+        args.push(safe_linker_path(std_lib, false).into_os_string());
     }
     args.push(OsString::from("-o"));
-    args.push(pre_opt_path.as_os_str().to_os_string());
+    args.push(safe_linker_path(&pre_opt_path, false).into_os_string());
 
     let out = Command::new(&lld)
         .args(&args)
@@ -1460,6 +1475,50 @@ fn parse_linker_command(raw: &OsStr) -> (OsString, Vec<OsString>) {
 
 /// Prefix relative paths starting with `-` (or `/` on MSVC) with `./` so
 /// linkers never misinterpret filenames like `-dir/app` or `-foo.a` as flags.
+/// Returns true when `name` looks like a Cargo target triple directory
+/// (e.g. `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`,
+/// `x86_64-pc-windows-msvc`).
+fn looks_like_target_triple(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('-').collect();
+    if !(3..=4).contains(&parts.len()) || parts.iter().any(|p| p.is_empty()) {
+        return false;
+    }
+    let known_arch = matches!(
+        parts[0],
+        "x86_64"
+            | "aarch64"
+            | "arm64"
+            | "i686"
+            | "i586"
+            | "arm"
+            | "armv7"
+            | "riscv64"
+            | "riscv64gc"
+            | "powerpc64"
+            | "powerpc64le"
+            | "s390x"
+            | "loongarch64"
+            | "wasm32"
+            | "wasm64"
+    );
+    let known_vendor_or_os = parts[1..].iter().any(|p| {
+        matches!(
+            *p,
+            "unknown"
+                | "apple"
+                | "pc"
+                | "linux"
+                | "darwin"
+                | "windows"
+                | "freebsd"
+                | "netbsd"
+                | "openbsd"
+                | "wasi"
+        )
+    });
+    known_arch && known_vendor_or_os
+}
+
 fn safe_linker_path(path: &Path, is_msvc: bool) -> PathBuf {
     if !path.is_relative() {
         return path.to_path_buf();
