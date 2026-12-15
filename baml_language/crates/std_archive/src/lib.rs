@@ -859,93 +859,61 @@ async fn extract_archive_host(
     Ok(())
 }
 
-/// Reads the EOCD (or ZIP64 EOCD) declared central-directory entry count using
-/// checked arithmetic, handling prepended stubs via `archive_offset`.
-fn zip_declared_entry_count(data: &[u8], archive_offset: u64) -> Option<u64> {
-    const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
-    const ZIP64_LOCATOR_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
-    const ZIP64_EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
-
-    let read_u16 = |off: usize| -> Option<u16> {
-        let end = off.checked_add(2)?;
-        let s: [u8; 2] = data.get(off..end)?.try_into().ok()?;
-        Some(u16::from_le_bytes(s))
-    };
-    let read_u32 = |off: usize| -> Option<u32> {
-        let end = off.checked_add(4)?;
-        let s: [u8; 4] = data.get(off..end)?.try_into().ok()?;
-        Some(u32::from_le_bytes(s))
-    };
-    let read_u64 = |off: usize| -> Option<u64> {
-        let end = off.checked_add(8)?;
-        let s: [u8; 8] = data.get(off..end)?.try_into().ok()?;
-        Some(u64::from_le_bytes(s))
-    };
-
-    if data.len() < 22 {
-        return None;
-    }
-    let min_eocd = data.len().saturating_sub(22 + 65_535);
-    let mut eocd_pos = None;
-    let mut fallback_eocd_pos = None;
-    for pos in (min_eocd..=data.len() - 22).rev() {
-        if data.get(pos..pos.checked_add(4)?) == Some(&EOCD_SIG) {
-            let comment_len = usize::from(read_u16(pos.checked_add(20)?)?);
-            let Some(end) = pos.checked_add(22).and_then(|n| n.checked_add(comment_len)) else {
-                continue;
-            };
-            if end == data.len() {
-                eocd_pos = Some(pos);
-                break;
-            }
-            // Match `zip` 2.4.2's tolerance of trailing bytes after EOCD so
-            // archives with trailing garbage still get duplicate-checked.
-            if end < data.len() && fallback_eocd_pos.is_none() {
-                fallback_eocd_pos = Some(pos);
-            }
-        }
-    }
-    let eocd_pos = eocd_pos.or(fallback_eocd_pos)?;
-
-    let entries16 = read_u16(eocd_pos.checked_add(10)?)?;
-    let cd_size32 = read_u32(eocd_pos.checked_add(12)?)?;
-    let cd_offset32 = read_u32(eocd_pos.checked_add(16)?)?;
-    let mut total_entries = u64::from(entries16);
-
-    if (entries16 == u16::MAX || cd_size32 == u32::MAX || cd_offset32 == u32::MAX)
-        && let Some(loc_pos) = eocd_pos.checked_sub(20)
-        && data.get(loc_pos..loc_pos.checked_add(4)?) == Some(&ZIP64_LOCATOR_SIG)
-        && let Some(z64_rel) = read_u64(loc_pos.checked_add(8)?)
-    {
-        let candidates = [
-            archive_offset.checked_add(z64_rel),
-            (archive_offset != 0).then_some(z64_rel),
-        ];
-        for z64_off in candidates.into_iter().flatten() {
-            if let Ok(z64_off) = usize::try_from(z64_off)
-                && let Some(sig_end) = z64_off.checked_add(4)
-                && data.get(z64_off..sig_end) == Some(&ZIP64_EOCD_SIG)
-                && let Some(count_off) = z64_off.checked_add(32)
-                && let Some(n) = read_u64(count_off)
-            {
-                total_entries = n;
-                break;
-            }
-        }
-    }
-    Some(total_entries)
-}
-
 /// Opens a ZIP archive and rejects archives where `zip::ZipArchive` silently
 /// dropped one or more colliding central-directory records (including Unicode
-/// Path `0x7075` overrides, prepended-stub archives, and trailing-byte archives).
+/// Path `0x7075` overrides, prepended-stub archives, trailing-byte archives,
+/// and archives with trailing decoy EOCD records).
+///
+/// `zip::ZipArchive::new` reads `M` contiguous central-directory file headers
+/// starting at `archive.central_directory_start()` and inserts them into an
+/// insertion-ordered `IndexMap` keyed by name (`archive.len() == N <= M`).
+/// When `M == N`, entry `i` sits at the exact offset of the `i`-th contiguous
+/// CDFH record. When `M > N`, the last record `R_{M-1}` survives at some index
+/// `j < N < M` with `central_header_start() > expected_pos_j`, so verifying
+/// every entry's `central_header_start()` against the contiguous CDFH offsets
+/// directly from `archive.central_directory_start()` is exact and always agrees
+/// with whichever EOCD (ZIP32 or ZIP64) `zip` itself accepted.
 fn open_zip_without_duplicates(data: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
-    let archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
-    let Some(declared) = zip_declared_entry_count(data, archive.offset()) else {
-        return Err("Archive central-directory entry count could not be verified".to_owned());
-    };
-    if (archive.len() as u64) < declared {
-        return Err("Archive contains duplicate entries".to_owned());
+    const CDFH_SIG: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+    const CDFH_FIXED_LEN: usize = 46;
+
+    let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+    let mut expected_pos = usize::try_from(archive.central_directory_start())
+        .map_err(|_| "Archive central directory offset out of range".to_owned())?;
+
+    for i in 0..archive.len() {
+        let entry = archive.by_index_raw(i).map_err(|e| e.to_string())?;
+        if entry.central_header_start() != expected_pos as u64 {
+            return Err("Archive contains duplicate entries".to_owned());
+        }
+        let sig_end = expected_pos
+            .checked_add(4)
+            .ok_or_else(|| "Archive central directory header overflow".to_owned())?;
+        if data.get(expected_pos..sig_end) != Some(&CDFH_SIG) {
+            return Err("Archive central directory header could not be verified".to_owned());
+        }
+        let read_u16 = |off: usize| -> Result<usize, String> {
+            let start = expected_pos
+                .checked_add(off)
+                .ok_or_else(|| "Archive central directory header overflow".to_owned())?;
+            let end = start
+                .checked_add(2)
+                .ok_or_else(|| "Archive central directory header overflow".to_owned())?;
+            let bytes: [u8; 2] = data
+                .get(start..end)
+                .and_then(|s| s.try_into().ok())
+                .ok_or_else(|| "Archive central directory header truncated".to_owned())?;
+            Ok(usize::from(u16::from_le_bytes(bytes)))
+        };
+        let name_len = read_u16(28)?;
+        let extra_len = read_u16(30)?;
+        let comment_len = read_u16(32)?;
+        expected_pos = expected_pos
+            .checked_add(CDFH_FIXED_LEN)
+            .and_then(|n| n.checked_add(name_len))
+            .and_then(|n| n.checked_add(extra_len))
+            .and_then(|n| n.checked_add(comment_len))
+            .ok_or_else(|| "Archive central directory header overflow".to_owned())?;
     }
     Ok(archive)
 }
@@ -1054,4 +1022,56 @@ fn archive_entries(data: &[u8], format: &str) -> Result<Vec<String>, String> {
         }
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, body) in entries {
+                w.start_file(*name, opts).unwrap();
+                w.write_all(body).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn rejects_duplicate_zip_even_with_trailing_decoy_eocd() {
+        let valid = make_zip(&[("a.txt", b"one"), ("b.txt", b"two")]);
+        assert!(open_zip_without_duplicates(&valid).is_ok());
+
+        // Craft a valid-looking ZIP with two identical "a.txt" central directory
+        // entries by patching the second entry's filename from "b.txt" to "a.txt"
+        // (both local header and central directory).
+        let mut dup = valid;
+        for i in 0..dup.len().saturating_sub(5) {
+            if &dup[i..i + 5] == b"b.txt" {
+                dup[i..i + 5].copy_from_slice(b"a.txt");
+            }
+        }
+        // Append a trailing decoy EOCD claiming 0 entries on mismatched disk
+        // (disk_number=1, disk_with_cd=0) so `zip` rejects it and falls back
+        // to the real EOCD containing the duplicate.
+        let mut decoy = [0u8; 22];
+        decoy[0..4].copy_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        decoy[4..6].copy_from_slice(&1u16.to_le_bytes());
+        decoy[6..8].copy_from_slice(&0u16.to_le_bytes());
+        dup.extend_from_slice(&decoy);
+
+        let err = open_zip_without_duplicates(&dup).unwrap_err();
+        assert!(
+            err.contains("duplicate"),
+            "expected duplicate error, got: {err}"
+        );
+    }
 }
