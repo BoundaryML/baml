@@ -29,6 +29,14 @@ struct SiteRef {
     index: u32,
 }
 
+/// Copied header fields of a registered safepoint site, safe to hold after
+/// releasing the [`SiteRegistry`] read lock (no borrow into module memory).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SiteHeader {
+    pub frame_size: u32,
+    pub resume_thunk: u32,
+}
+
 /// Flat table from global site id to the site's entry in its module's table.
 pub struct SiteRegistry {
     sites: RwLock<Vec<Option<SiteRef>>>,
@@ -152,13 +160,19 @@ impl SiteRegistry {
         }
     }
 
-    /// The entry for global site id `site`, or `None` for id 0 or an unregistered id.
-    pub fn lookup(&self, site: u32) -> Option<SiteInfo<'static>> {
+    /// Copied header fields for global site id `site`, or `None` for id 0 or an
+    /// unregistered id. Copies out of the table while holding the read lock so
+    /// no borrow can outlive [`Self::unregister`].
+    pub fn lookup(&self, site: u32) -> Option<SiteHeader> {
         let sites = self
             .sites
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Self::lookup_in(&sites, site)
+        let info = Self::lookup_in(&sites, site)?;
+        Some(SiteHeader {
+            frame_size: info.frame_size,
+            resume_thunk: info.resume_thunk,
+        })
     }
 
     fn lookup_in(sites: &[Option<SiteRef>], site: u32) -> Option<SiteInfo<'static>> {
@@ -276,8 +290,8 @@ pub fn unregister_module_sites(site_base: u32, site_count: u32) {
     SITES.unregister(site_base, site_count);
 }
 
-/// Looks up a global site id in the process-wide registry.
-pub fn lookup_site(site: u32) -> Option<SiteInfo<'static>> {
+/// Looks up a global site id's copied header fields in the process-wide registry.
+pub fn lookup_site(site: u32) -> Option<SiteHeader> {
     SITES.lookup(site)
 }
 

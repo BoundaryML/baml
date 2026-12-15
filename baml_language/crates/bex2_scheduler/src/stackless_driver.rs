@@ -268,6 +268,8 @@ struct RootEntry {
     outcome: RootTaskOutcome,
     /// Called once when the task finishes, after `outcome` is recorded.
     on_done: Option<Box<dyn FnOnce() + Send>>,
+    /// True once [`BexScheduler::cancel_root_task`] has abandoned this root.
+    cancelled: bool,
 }
 
 /// Root tasks started by the embedder, with their arguments and outcomes. All
@@ -607,11 +609,20 @@ impl BexScheduler {
     ///
     /// # Safety
     /// `task` is running on `worker`, with its state installed in the worker.
-    #[expect(
-        clippy::unused_self,
-        reason = "called as a scheduler method like `enter_task`"
-    )]
     pub(super) unsafe fn stackless_run_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
+        if unsafe { (*task).is_root } && self.is_root_cancelled(task) {
+            unsafe {
+                (*task).sp = 0;
+                (*task).resume_value = Value::NULL;
+                (*task).resume_raw = 0;
+                (*task).has_exception = 0;
+                (*task).thrown_value = Value::NULL;
+                (*task).thrown_context = Value::NULL;
+                (*task).boot_out = Value::NULL;
+                (*task).park_op = PARK_OP_COMPLETE;
+            }
+            return;
+        }
         let wp: *mut OSWorker = ptr::from_mut(worker);
         // Foreign code may use this provenance: compiled code's accesses
         // through the worker global are accesses through `wp`.
@@ -919,6 +930,7 @@ impl BexScheduler {
                 type_args,
                 outcome: RootTaskOutcome::Pending,
                 on_done: None,
+                cancelled: false,
             },
         );
         drop(table);
@@ -953,6 +965,39 @@ impl BexScheduler {
         table.entries.remove(&id.0).map(|e| e.outcome)
     }
 
+    /// Cancels a root task so it will not execute any more frames if woken,
+    /// clears its completion callback, and removes its record immediately if it
+    /// has already finished.
+    pub fn cancel_root_task(&self, id: RootTaskId) {
+        let mut table = self
+            .roots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(entry) = table.entries.get_mut(&id.0) else {
+            return;
+        };
+        if !matches!(entry.outcome, RootTaskOutcome::Pending) {
+            table.entries.remove(&id.0);
+            return;
+        }
+        entry.cancelled = true;
+        entry.on_done = None;
+        entry.args = Box::new([]);
+        entry.type_args = Box::new([]);
+    }
+
+    fn is_root_cancelled(&self, task: *mut BexTask) -> bool {
+        let table = self
+            .roots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        table
+            .task_to_root
+            .get(&(task as usize))
+            .and_then(|id| table.entries.get(id))
+            .is_some_and(|e| e.cancelled)
+    }
+
     /// `PARK_OP_COMPLETE` for a root task: records the outcome, finishes
     /// program init if this was the init task, and frees the task.
     pub(super) fn complete_stackless_root(&self, slot: usize, task: *mut BexTask) {
@@ -974,15 +1019,22 @@ impl BexScheduler {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let root_id = table.task_to_root.remove(&(task as usize));
-            root_id
-                .and_then(|id| table.entries.get_mut(&id))
-                .map_or((None, None), |e| {
-                    e.outcome = outcome;
-                    e.task = ptr::null_mut();
-                    e.args = Box::new([]);
-                    e.type_args = Box::new([]);
-                    (Some(e.kind), e.on_done.take())
-                })
+            if let Some(id) = root_id {
+                if table.entries.get(&id).is_some_and(|e| e.cancelled) {
+                    let removed = table.entries.remove(&id);
+                    (removed.map(|e| e.kind), None)
+                } else {
+                    table.entries.get_mut(&id).map_or((None, None), |e| {
+                        e.outcome = outcome;
+                        e.task = ptr::null_mut();
+                        e.args = Box::new([]);
+                        e.type_args = Box::new([]);
+                        (Some(e.kind), e.on_done.take())
+                    })
+                }
+            } else {
+                (None, None)
+            }
         };
         if kind == Some(RootKind::ProgramInit) {
             let (error, context) = match outcome {

@@ -109,9 +109,107 @@ impl ReservedModuleData {
 
 impl Drop for ReservedModuleData {
     fn drop(&mut self) {
-        self.host
-            .release_data(self.data_base, self.data_size, MODULE_DATA_ALIGN);
+        // SAFETY: `self.data_base` was returned by a live
+        // `self.host.reserve_data(self.data_size, MODULE_DATA_ALIGN)` call and
+        // `ReservedModuleData` holds sole ownership.
+        unsafe {
+            self.host
+                .release_data(self.data_base, self.data_size, MODULE_DATA_ALIGN);
+        }
     }
+}
+
+/// Free function-table ranges `(host_key, base, len)` reclaimed from modules
+/// that failed before publication / `$init` execution.
+static FREE_TABLE_RANGES: Mutex<Vec<(usize, u32, u32)>> = Mutex::new(Vec::new());
+
+fn host_key(host: &Arc<dyn ModuleHost>) -> usize {
+    Arc::as_ptr(host).cast::<()>() as usize
+}
+
+fn alloc_free_table_range(host: &Arc<dyn ModuleHost>, len: u32) -> Option<u32> {
+    let key = host_key(host);
+    let mut free = lock(&FREE_TABLE_RANGES);
+    let idx = free
+        .iter()
+        .position(|&(k, _, avail)| k == key && avail >= len)?;
+    let (_, base, avail) = free[idx];
+    if avail == len {
+        free.swap_remove(idx);
+    } else {
+        free[idx] = (key, base + len, avail - len);
+    }
+    Some(base)
+}
+
+fn return_free_table_range(host: &Arc<dyn ModuleHost>, base: u32, len: u32) {
+    if len == 0 {
+        return;
+    }
+    let key = host_key(host);
+    let mut free = lock(&FREE_TABLE_RANGES);
+    let mut start = base;
+    let mut end = base.saturating_add(len);
+    let mut i = 0;
+    while i < free.len() {
+        let (k, b, l) = free[i];
+        if k == key {
+            let b_end = b.saturating_add(l);
+            if b_end == start {
+                start = b;
+                free.swap_remove(i);
+                continue;
+            }
+            if end == b {
+                end = b_end;
+                free.swap_remove(i);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    free.push((key, start, end - start));
+}
+
+/// Owns a reserved function-table slot range on a specific [`ModuleHost`].
+/// Dropping returns the range to [`FREE_TABLE_RANGES`] unless disarmed once the
+/// module is published or enters `$init` (where callables may escape).
+struct ReservedTableRange {
+    host: Arc<dyn ModuleHost>,
+    table_base: u32,
+    table_len: u32,
+    retained: bool,
+}
+
+impl ReservedTableRange {
+    fn new(host: Arc<dyn ModuleHost>, table_base: u32, table_len: u32) -> Option<Self> {
+        (table_len != 0).then_some(Self {
+            host,
+            table_base,
+            table_len,
+            retained: false,
+        })
+    }
+
+    fn disarm(&mut self) {
+        self.retained = true;
+    }
+}
+
+impl Drop for ReservedTableRange {
+    fn drop(&mut self) {
+        if !self.retained {
+            return_free_table_range(&self.host, self.table_base, self.table_len);
+        }
+    }
+}
+
+/// Owns both the reserved linear memory block and the reserved function-table
+/// slots for a staged module before registration completes.
+#[derive(Default)]
+struct ReservedModulePlacement {
+    data: Option<ReservedModuleData>,
+    table: Option<ReservedTableRange>,
 }
 
 /// Owns a registered module's safepoint entries and its reserved linear memory
@@ -425,9 +523,14 @@ pub trait ModuleHost: Send + Sync {
     /// Reserves `len` bytes of linear memory aligned to `align` for a
     /// module's data and returns the address.
     fn reserve_data(&self, len: u32, align: u32) -> Result<u32, String>;
-    /// Releases a data reservation made by [`Self::reserve_data`] when a
-    /// subsequent reservation step fails before instantiation.
-    fn release_data(&self, _addr: u32, _len: u32, _align: u32) {}
+    /// Releases a data reservation made by [`Self::reserve_data`].
+    ///
+    /// # Safety
+    ///
+    /// `addr` must have been returned by a live `self.reserve_data(len, align)`
+    /// call, must not be released more than once, and must not be accessed
+    /// after this call returns.
+    unsafe fn release_data(&self, _addr: u32, _len: u32, _align: u32) {}
     /// Grows the function table by `n` slots and returns the first new slot.
     fn grow_table(&self, n: u32) -> Result<u32, String>;
     /// Instantiates `module` against the runtime and calls `done`, now or
@@ -460,14 +563,14 @@ fn module_host() -> Option<Arc<dyn ModuleHost>> {
 struct RuntimeReserve {
     host: Option<Arc<dyn ModuleHost>>,
     ids: Option<IdPlacement>,
-    /// Reserved host data block released automatically on Drop unless
-    /// transferred into an [`Artifact`] via [`Self::take_reserved_data`].
-    reserved_data: Option<ReservedModuleData>,
+    /// Reserved host data block & function-table range released automatically on
+    /// Drop unless transferred into an [`Artifact`] via [`Self::take_reserved`].
+    reserved: ReservedModulePlacement,
 }
 
 impl RuntimeReserve {
-    fn take_reserved_data(&mut self) -> Option<ReservedModuleData> {
-        self.reserved_data.take()
+    fn take_reserved(&mut self) -> ReservedModulePlacement {
+        std::mem::take(&mut self.reserved)
     }
 }
 
@@ -508,11 +611,18 @@ impl Reserve for RuntimeReserve {
         // `module()` reservations can never be overwritten or reused.
         let data_size = data_len.max(1);
         let data_base = host.reserve_data(data_size, MODULE_DATA_ALIGN)?;
-        let reserved = ReservedModuleData::new(Arc::clone(host), data_base, data_size);
-        let table_base = if table_len == 0 {
-            0
+        let reserved_data = ReservedModuleData::new(Arc::clone(host), data_base, data_size);
+        let (table_base, reserved_table) = if table_len == 0 {
+            (0, None)
         } else {
-            host.grow_table(table_len)?
+            let base = match alloc_free_table_range(host, table_len) {
+                Some(reused) => reused,
+                None => host.grow_table(table_len)?,
+            };
+            (
+                base,
+                ReservedTableRange::new(Arc::clone(host), base, table_len),
+            )
         };
         let (site_base, type_index_base) = {
             let mut r = lock(&RESERVED);
@@ -525,7 +635,10 @@ impl Reserve for RuntimeReserve {
             r.type_index = next_ty;
             (site_base, type_index_base)
         };
-        self.reserved_data = reserved;
+        self.reserved = ReservedModulePlacement {
+            data: reserved_data,
+            table: reserved_table,
+        };
         Ok(ModulePlacement {
             data_base,
             data_size,
@@ -541,15 +654,15 @@ impl Reserve for RuntimeReserve {
 // ============================================================================
 
 /// The payload of a `reflect.CompileArtifact`: the module, the reserving host,
-/// the reserved linear-memory data guard, and the packages it was compiled
-/// against (pins), consumed by `_finish`.
+/// the reserved linear-memory data & function-table guards, and the packages it
+/// was compiled against (pins), consumed by `_finish`.
 struct Artifact {
     module: CompiledModule,
     /// The host that reserved `module.module` during `_compile`, retained so
     /// `_finish` instantiates against and releases on the same host even if
     /// `set_module_host` is called in between.
     host: Option<Arc<dyn ModuleHost>>,
-    reserved_data: Option<ReservedModuleData>,
+    reserved: ReservedModulePlacement,
     pins: Vec<(String, PackageArg)>,
 }
 
@@ -743,7 +856,7 @@ fn compile_job(
     let mut reserve = RuntimeReserve {
         host: module_host(),
         ids: None,
-        reserved_data: None,
+        reserved: ReservedModulePlacement::default(),
     };
     let module = (hooks.compile)(CompileJob {
         host_image: image,
@@ -752,13 +865,13 @@ fn compile_job(
         dynamic_packages: surfaces,
         reserve: &mut reserve,
     })?;
-    let reserved_data = reserve.take_reserved_data();
+    let reserved = reserve.take_reserved();
     let host = reserve.host.clone();
     lock(&PLACEMENTS).push(module.ids);
     Ok(Artifact {
         module,
         host,
-        reserved_data,
+        reserved,
         pins: packages,
     })
 }
@@ -784,14 +897,15 @@ enum Phase {
 struct Shared {
     instantiated: Option<Result<InstantiatedModule, String>>,
     /// Held while `host.instantiate` is in flight so cancelling `_finish`
-    /// defers releasing linear memory until the async instantiate settles.
-    pending_data: Option<ReservedModuleData>,
+    /// defers releasing linear memory and function-table slots until the async
+    /// instantiate settles.
+    pending_reserved: Option<ReservedModulePlacement>,
     init_done: bool,
     cancelled: bool,
     waker: Option<usize>,
     /// Cleanup metadata captured when `Phase::Initializing` starts so a dropped
-    /// `_finish` future rolls back the staged package and drains the root task
-    /// outcome once init finishes.
+    /// `_finish` future cancels `$init` and rolls back the staged package
+    /// immediately without waiting for unsettled host ops.
     cleanup_program: Option<usize>,
     cleanup_pkg_id: u32,
     #[cfg(stackless)]
@@ -802,20 +916,20 @@ struct Shared {
 
 impl Shared {
     fn run_cancel_cleanup(&mut self) {
-        if let Some(prog_addr) = self.cleanup_program.take() {
-            // SAFETY: `static_program` lives for the runtime's lifetime.
-            let prog =
-                unsafe { &*(prog_addr as *const crate::static_materialize::MaterializedProgram) };
-            prog.dynamic_packages()
-                .rollback_package(self.cleanup_pkg_id);
-        }
         #[cfg(stackless)]
         if let (Some(sched_addr), Some(id)) =
             (self.cleanup_scheduler.take(), self.cleanup_init_id.take())
         {
             // SAFETY: scheduler lives for the runtime's lifetime.
             let sched = unsafe { &*(sched_addr as *const bex2_scheduler::Scheduler) };
-            let _ = sched.take_root_outcome(id);
+            sched.cancel_root_task(id);
+        }
+        if let Some(prog_addr) = self.cleanup_program.take() {
+            // SAFETY: `static_program` lives for the runtime's lifetime.
+            let prog =
+                unsafe { &*(prog_addr as *const crate::static_materialize::MaterializedProgram) };
+            prog.dynamic_packages()
+                .rollback_package(self.cleanup_pkg_id);
         }
     }
 
@@ -904,16 +1018,18 @@ unsafe extern "C" fn finish_drop(fut: *mut c_void) {
                 s.cancelled = true;
                 if s.instantiated.take().is_some() {
                     // Instantiate already settled before cancellation; release
-                    // the deferred reserved data immediately.
-                    s.pending_data = None;
+                    // the deferred reserved data and table range immediately.
+                    s.pending_reserved = None;
                 }
             }
             Phase::Initializing(_) => {
                 let mut s = lock(&op.shared);
                 s.cancelled = true;
-                if s.init_done {
-                    s.run_cancel_cleanup();
-                }
+                // Cancel the `$init` root immediately (so no further `$init`
+                // frames can execute if an in-flight host op completes later)
+                // and roll back the staged package right away without waiting
+                // for any unsettled host operation.
+                s.run_cancel_cleanup();
             }
             Phase::Start | Phase::Settled | Phase::Done => {}
         }
@@ -939,7 +1055,7 @@ unsafe extern "C" fn finish_poll(
                 {
                     let mut s = lock(&op.shared);
                     s.set_waker(waker);
-                    s.pending_data = op.artifact.reserved_data.take();
+                    s.pending_reserved = Some(std::mem::take(&mut op.artifact.reserved));
                 }
                 op.phase = Phase::Instantiating;
                 let shared = Arc::clone(&op.shared);
@@ -949,8 +1065,8 @@ unsafe extern "C" fn finish_poll(
                         let mut s = lock(&shared);
                         if s.cancelled {
                             // Instantiate has now settled after cancellation;
-                            // release the reserved data block on the reserving host.
-                            s.pending_data = None;
+                            // release reserved data and reclaim table slots.
+                            s.pending_reserved = None;
                         } else {
                             s.instantiated = Some(result);
                             s.wake();
@@ -959,19 +1075,19 @@ unsafe extern "C" fn finish_poll(
                 );
             }
             Phase::Instantiating => {
-                let (result, reserved_data) = {
+                let (result, reserved) = {
                     let mut s = lock(&op.shared);
                     let Some(r) = s.instantiated.take() else {
                         s.set_waker(waker);
                         return NATIVE_ASYNC_WAIT;
                     };
-                    (r, s.pending_data.take())
+                    (r, s.pending_reserved.take().unwrap_or_default())
                 };
                 // Transition out of `Phase::Instantiating` immediately now that
                 // the instantiate callback has settled so error paths release
-                // `reserved_data` via normal `FinishOp` teardown.
+                // `reserved` via normal `FinishOp` teardown.
                 op.phase = Phase::Settled;
-                op.artifact.reserved_data = reserved_data;
+                op.artifact.reserved = reserved;
                 let module = match result {
                     Ok(m) => m,
                     Err(e) => {
@@ -995,9 +1111,10 @@ unsafe extern "C" fn finish_poll(
                 };
                 let pkg = registered.package;
                 op.package = Some(pkg);
+                let mut reserved_table = op.artifact.reserved.table.take();
                 let resources = RetainedModuleResources {
                     sites: registered.sites,
-                    _reserved_data: op.artifact.reserved_data.take(),
+                    _reserved_data: op.artifact.reserved.data.take(),
                 };
                 let pkg_id = op.artifact.module.ids.package;
                 match init {
@@ -1014,16 +1131,24 @@ unsafe extern "C" fn finish_poll(
                             s.cleanup_pkg_id = pkg_id;
                         }
                         match unsafe { spawn_init(w, init, &op.shared, waker) } {
-                            Some(id) => op.phase = Phase::Initializing(id),
+                            Some(id) => {
+                                // `$init` is now scheduled and may escape callables referencing
+                                // its function-table entries, so keep the table range reserved.
+                                if let Some(t) = reserved_table.as_mut() {
+                                    t.disarm();
+                                }
+                                op.phase = Phase::Initializing(id);
+                            }
                             None => {
                                 if let Some(program) = program_of(w) {
                                     // Init never ran so no callable from this package could have
-                                    // escaped; detach resources so sites are retired and module
-                                    // data is freed immediately on rollback.
+                                    // escaped; detach resources so sites are retired, module data
+                                    // is freed, and table slots are reclaimed immediately.
                                     let detached =
                                         program.dynamic_packages().detach_package_resources(pkg_id);
                                     program.dynamic_packages().rollback_package(pkg_id);
                                     drop(detached);
+                                    drop(reserved_table);
                                     w.ext.virtual_cache.clear();
                                 }
                                 throw_user_panic(
@@ -1036,6 +1161,9 @@ unsafe extern "C" fn finish_poll(
                         }
                     }
                     None => {
+                        if let Some(t) = reserved_table.as_mut() {
+                            t.disarm();
+                        }
                         if let Some(program) = program_of(w) {
                             program
                                 .dynamic_packages()
@@ -1364,6 +1492,9 @@ pub mod wasm_host {
 
     impl ModuleHost for WasmModuleHost {
         fn reserve_data(&self, len: u32, align: u32) -> Result<u32, String> {
+            if len == 0 {
+                return Err("cannot reserve zero bytes of module data".to_owned());
+            }
             let layout = std::alloc::Layout::from_size_align(len as usize, align as usize)
                 .map_err(|e| e.to_string())?;
             // SAFETY: non-zero size; released via `release_data` on rollback,
@@ -1378,12 +1509,13 @@ pub mod wasm_host {
             Ok(addr)
         }
 
-        fn release_data(&self, addr: u32, len: u32, align: u32) {
+        unsafe fn release_data(&self, addr: u32, len: u32, align: u32) {
             if addr == 0 || len == 0 {
                 return;
             }
             if let Ok(layout) = std::alloc::Layout::from_size_align(len as usize, align as usize) {
-                // SAFETY: `addr` came from `reserve_data(len, align)`.
+                // SAFETY: caller upholds `ModuleHost::release_data`'s contract
+                // that `addr` came from a live `reserve_data(len, align)` call.
                 unsafe { std::alloc::dealloc(addr as usize as *mut u8, layout) };
             }
         }

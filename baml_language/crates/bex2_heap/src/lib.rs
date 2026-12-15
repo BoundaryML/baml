@@ -38,8 +38,8 @@ pub use collector::{
 pub use frames::{
     FRAME_ALIGN, FRAME_SITE_OFFSET, FrameSlot, INVALID_SITE_ID, MAX_FRAME_SIZE, RunningStack,
     RunningStackFn, SITE_ENTRY_WORDS, SITE_TABLE_HEADER_WORDS, SITE_TABLE_VERSION, SLOT_VALUE_BIT,
-    SiteDesc, SiteInfo, SiteRegistry, SiteTable, SiteTableError, SlotKind, encode_site_table,
-    lookup_site, register_module_sites, register_module_sites_raw,
+    SiteDesc, SiteHeader, SiteInfo, SiteRegistry, SiteTable, SiteTableError, SlotKind,
+    encode_site_table, lookup_site, register_module_sites, register_module_sites_raw,
     register_module_sites_raw_counted, running_stack_fn, set_running_stack_fn, site_registry,
     unregister_module_sites, walk_frame_stack, walk_frame_stack_in,
 };

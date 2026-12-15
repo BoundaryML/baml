@@ -97,6 +97,8 @@ struct ProgramEntry {
 
 struct RolledBackProgram {
     program: Box<MaterializedProgram>,
+    type_base: u32,
+    type_end: u32,
     /// Retained alongside the rolled-back program so any callable carried by a
     /// thrown initializer exception (or escaped before cancellation) can still
     /// read static module data and hit safepoints until [`Registry::release`].
@@ -195,19 +197,31 @@ impl Registry {
     }
 
     /// The module owning runtime type index `ty_idx` and the index within it.
+    /// Searches both live and rolled-back programs so any callable carried by a
+    /// thrown initializer exception can still resolve its relocated type
+    /// indices without exposing rolled-back packages to discovery or mounting.
     fn type_program(&self, ty_idx: usize) -> Option<(&MaterializedProgram, usize)> {
         if !self.has_dynamic_programs.load(Ordering::Relaxed) {
             return None;
         }
         let inner = self.read();
         let idx = u32::try_from(ty_idx).ok()?;
-        let entry = inner
+        if let Some(entry) = inner
             .programs
+            .iter()
+            .find(|e| e.type_base <= idx && idx < e.type_end)
+        {
+            let program: *const MaterializedProgram = &raw const *entry.program;
+            // SAFETY: programs are boxed and never removed before `release`,
+            // which takes the host program by value.
+            return Some((unsafe { &*program }, (idx - entry.type_base) as usize));
+        }
+        let entry = inner
+            .rolled_back_programs
             .iter()
             .find(|e| e.type_base <= idx && idx < e.type_end)?;
         let program: *const MaterializedProgram = &raw const *entry.program;
-        // SAFETY: programs are boxed and never removed before `release`,
-        // which takes the host program by value.
+        // SAFETY: rolled-back programs are boxed and kept alive until `release`.
         Some((unsafe { &*program }, (idx - entry.type_base) as usize))
     }
 
@@ -348,6 +362,8 @@ impl Registry {
                 let entry = inner.programs.swap_remove(i);
                 inner.rolled_back_programs.push(RolledBackProgram {
                     program: entry.program,
+                    type_base: entry.type_base,
+                    type_end: entry.type_end,
                     resources: entry.resources,
                 });
             } else {
@@ -356,7 +372,7 @@ impl Registry {
         }
 
         let has_hooks = !inner.class_hooks.is_empty();
-        let has_programs = !inner.programs.is_empty();
+        let has_programs = !inner.programs.is_empty() || !inner.rolled_back_programs.is_empty();
         drop(inner);
         self.has_dynamic_hooks.store(has_hooks, Ordering::Release);
         self.has_dynamic_programs
@@ -364,14 +380,11 @@ impl Registry {
         self.virtual_cache_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// A dynamically loaded package by runtime id.
+    /// A dynamically registered package by runtime id (including staged
+    /// packages currently running `$init` so lexical `reflect.Package.current()`
+    /// resolves them, while [`Self::loaded_packages`] remains published-only).
     pub fn package(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
-        let inner = self.read();
-        inner
-            .loaded
-            .iter()
-            .find(|(pid, _)| *pid == id)
-            .map(|(_, p)| *p)
+        self.read().packages.get(&id).copied()
     }
 
     /// Resolves a package by its runtime id across both host packages (honoring

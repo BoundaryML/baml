@@ -295,6 +295,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
                 );
             }
         };
+        let mut seen_mount_files: HashMap<String, &str> = HashMap::new();
         for (rel, content) in &surf.files {
             let norm = match normalize_package_relative_path(rel) {
                 Ok(p) => p,
@@ -306,6 +307,17 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
                     );
                 }
             };
+            if let Some(&prev) = seen_mount_files.get(&norm) {
+                if prev != content.as_str() {
+                    return err_response(
+                        "E_CONFLICTING_PATH",
+                        format!("conflicting mounted source files normalize to {norm:?}"),
+                        "conflicting mounted source file path",
+                    );
+                }
+                continue;
+            }
+            seen_mount_files.insert(norm.clone(), content.as_str());
             let p = PathBuf::from(format!("/__mount_{pid}/{norm}"));
             db.add_or_update_file_in(dep_root, &p, content);
         }
@@ -371,6 +383,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         }
     };
     let mut normalized_files = Vec::with_capacity(req.files.len());
+    let mut seen_files: HashMap<String, &str> = HashMap::new();
     for (rel, content) in &req.files {
         let norm = match normalize_package_relative_path(rel) {
             Ok(p) => p,
@@ -378,6 +391,17 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
                 return err_response("E_INVALID_PATH", msg, "invalid source file path");
             }
         };
+        if let Some(&prev) = seen_files.get(&norm) {
+            if prev != content.as_str() {
+                return err_response(
+                    "E_CONFLICTING_PATH",
+                    format!("conflicting source files normalize to {norm:?}"),
+                    "conflicting source file path",
+                );
+            }
+            continue;
+        }
+        seen_files.insert(norm.clone(), content.as_str());
         normalized_files.push((norm, content.clone()));
     }
     for (rel, content) in &normalized_files {
@@ -875,6 +899,28 @@ function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e;
             }
             SidecarCompileResponse::Ok { .. } => {
                 panic!("expected escaping package path to fail compilation");
+            }
+        }
+
+        let conflicting_req = base_req(
+            "conflict_pkg",
+            vec![
+                (
+                    "ns_util/helper.baml".to_string(),
+                    "function a() -> int { return 1; }".to_string(),
+                ),
+                (
+                    r"ns_util\helper.baml".to_string(),
+                    "function a() -> int { return 2; }".to_string(),
+                ),
+            ],
+        );
+        match compile_package(&conflicting_req) {
+            SidecarCompileResponse::Err { diagnostics } => {
+                assert_eq!(diagnostics[0].code, "E_CONFLICTING_PATH");
+            }
+            SidecarCompileResponse::Ok { .. } => {
+                panic!("expected conflicting normalized paths to fail compilation");
             }
         }
     }
