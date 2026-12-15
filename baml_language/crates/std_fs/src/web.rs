@@ -1,0 +1,627 @@
+//! `baml.fs` on wasm: thin async adapter over `baml_host.fs_op` / `fs_close_handle`.
+//!
+//! No in-wasm VFS lives here. In Node the host delegates directly to `node:fs`;
+//! in browsers without an injected `fs` provider, every call returns
+//! `HostUnavailable("filesystem")`.
+
+use std::{
+    future::poll_fn,
+    task::{Context, Poll, Waker},
+};
+
+use baml_native_rt::host::{self, FsHandle, HostOp, Message, Status, fs_proto};
+
+use crate::bindings::{
+    OwnedPanic, OwnedThrow,
+    errors::{InvalidArgument, Io, ParseError},
+    fs::{
+        ChmodError, DirEntry, MakeTempDirError, Metadata, MkdirOptions, Mode, OpenError, ReadError,
+        Whence,
+    },
+    panics::HostUnavailable,
+};
+
+const MAX_READ_LIMIT: usize = 16 * 1024 * 1024;
+
+pub struct Natives;
+
+pub mod fs {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use baml_native_rt::host::{self, FsHandle};
+
+    /// Read/write permissions granted when a file was opened.
+    #[derive(Clone, Copy)]
+    pub(crate) struct FileAccess {
+        pub(crate) can_read: bool,
+        pub(crate) can_write: bool,
+    }
+
+    /// Open file handle owned by the host filesystem provider (`0` = closed).
+    pub struct File {
+        pub(crate) handle: AtomicU32,
+        pub(crate) access: FileAccess,
+    }
+
+    impl File {
+        pub(crate) const fn new(handle: FsHandle, access: FileAccess) -> Self {
+            Self {
+                handle: AtomicU32::new(handle),
+                access,
+            }
+        }
+
+        pub(crate) fn raw(&self) -> Option<FsHandle> {
+            let h = self.handle.load(Ordering::Acquire);
+            (h != 0).then_some(h)
+        }
+
+        pub(crate) fn take(&self) -> Option<FsHandle> {
+            let h = self.handle.swap(0, Ordering::AcqRel);
+            (h != 0).then_some(h)
+        }
+    }
+
+    impl Drop for File {
+        fn drop(&mut self) {
+            if let Some(h) = self.take() {
+                host::fs_close_handle(h);
+            }
+        }
+    }
+
+    /// Advisory filesystem lock handle owned by the host provider (`0` = closed).
+    pub struct Lock {
+        pub(crate) handle: AtomicU32,
+    }
+
+    impl Lock {
+        pub(crate) const fn new(handle: FsHandle) -> Self {
+            Self {
+                handle: AtomicU32::new(handle),
+            }
+        }
+
+        pub(crate) fn take(&self) -> Option<FsHandle> {
+            let h = self.handle.swap(0, Ordering::AcqRel);
+            (h != 0).then_some(h)
+        }
+    }
+
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            if let Some(h) = self.take() {
+                host::fs_close_handle(h);
+            }
+        }
+    }
+}
+
+enum FsErr {
+    Unavailable(String),
+    Io(String),
+}
+
+fn unavailable_panic(what: &str) -> OwnedPanic {
+    OwnedPanic::HostUnavailable(HostUnavailable::Owned {
+        resource: "filesystem".to_string(),
+        message: format!("{what} is not available without a host filesystem provider"),
+    })
+}
+
+fn io_owned(message: String) -> OwnedThrow<Io::Owned> {
+    OwnedThrow::Error(Io::Owned { message })
+}
+
+impl From<FsErr> for OwnedThrow<Io::Owned> {
+    fn from(err: FsErr) -> Self {
+        match err {
+            FsErr::Unavailable(what) => Self::Panic(unavailable_panic(&what)),
+            FsErr::Io(message) => Self::Error(Io::Owned { message }),
+        }
+    }
+}
+
+/// RAII guard for host ops that allocate a host-owned `FsHandle` (`OPEN`, `LOCK`).
+///
+/// If the Rust future is dropped after the host has already queued `Status::End`
+/// (with the allocated handle) into `HostOp` — before the future polls and
+/// transfers ownership into `File` or `Lock` — `Drop` drains the queued message
+/// and immediately releases the handle so neither open files nor advisory locks
+/// can leak across cancelled tasks.
+struct PendingFsHandle {
+    op: Option<HostOp>,
+}
+
+impl Drop for PendingFsHandle {
+    fn drop(&mut self) {
+        let Some(mut op) = self.op.take() else {
+            return;
+        };
+        if let Poll::Ready(Some(Message {
+            status: Status::End,
+            data,
+        })) = op.poll_message(&mut Context::from_waker(Waker::noop()))
+            && let Ok(handle) = decode_handle(&data, "drop")
+        {
+            host::fs_close_handle(handle);
+        }
+    }
+}
+
+async fn call_fs_handle(op_name: &str, kind: u32, req: &[u8]) -> Result<FsHandle, FsErr> {
+    let Some(op) = host::fs_op(kind, req) else {
+        return Err(FsErr::Unavailable(op_name.to_owned()));
+    };
+    let mut pending = PendingFsHandle { op: Some(op) };
+    let msg = poll_fn(|cx| {
+        let Some(op) = pending.op.as_mut() else {
+            return Poll::Ready(None);
+        };
+        op.poll_message(cx)
+    })
+    .await;
+    // Ownership of any handle in `msg` is now transferred to this stack frame;
+    // disarm `pending` before inspecting `msg`.
+    pending.op = None;
+    let Some(msg) = msg else {
+        return Err(FsErr::Io(format!("{op_name}: host closed operation")));
+    };
+    match msg.status {
+        Status::End => decode_handle(&msg.data, op_name),
+        Status::Error | Status::Timeout | Status::Data => {
+            let (code, detail) = fs_proto::decode_error(&msg.data);
+            if code == fs_proto::ERR_UNSUPPORTED {
+                Err(FsErr::Unavailable(if detail.is_empty() {
+                    op_name.to_owned()
+                } else {
+                    detail
+                }))
+            } else {
+                Err(FsErr::Io(detail))
+            }
+        }
+    }
+}
+
+async fn call_fs(op_name: &str, kind: u32, req: &[u8]) -> Result<Vec<u8>, FsErr> {
+    let Some(mut op) = host::fs_op(kind, req) else {
+        return Err(FsErr::Unavailable(op_name.to_owned()));
+    };
+    let Some(msg) = op.next_message().await else {
+        return Err(FsErr::Io(format!("{op_name}: host closed operation")));
+    };
+    match msg.status {
+        Status::End => Ok(msg.data),
+        Status::Error | Status::Timeout | Status::Data => {
+            let (code, detail) = fs_proto::decode_error(&msg.data);
+            if code == fs_proto::ERR_UNSUPPORTED {
+                Err(FsErr::Unavailable(if detail.is_empty() {
+                    op_name.to_owned()
+                } else {
+                    detail
+                }))
+            } else {
+                Err(FsErr::Io(detail))
+            }
+        }
+    }
+}
+
+fn encode_path(path: &str) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(4 + path.len());
+    fs_proto::push_str(&mut buf, path);
+    buf
+}
+
+fn decode_stat(data: &[u8]) -> Result<(u8, u64, bool, Option<i64>), FsErr> {
+    let mut cur = data;
+    let kind = fs_proto::read_u8(&mut cur).ok_or_else(|| FsErr::Io("truncated stat".to_owned()))?;
+    let size =
+        fs_proto::read_u64(&mut cur).ok_or_else(|| FsErr::Io("truncated stat".to_owned()))?;
+    let is_exec =
+        fs_proto::read_u8(&mut cur).ok_or_else(|| FsErr::Io("truncated stat".to_owned()))? != 0;
+    let has_mtime =
+        fs_proto::read_u8(&mut cur).ok_or_else(|| FsErr::Io("truncated stat".to_owned()))? != 0;
+    let mtime_ms =
+        fs_proto::read_i64(&mut cur).ok_or_else(|| FsErr::Io("truncated stat".to_owned()))?;
+    Ok((kind, size, is_exec, has_mtime.then_some(mtime_ms)))
+}
+
+fn decode_handle(data: &[u8], op_name: &str) -> Result<FsHandle, FsErr> {
+    let mut cur = data;
+    let h = fs_proto::read_u32(&mut cur)
+        .filter(|&h| h != 0)
+        .ok_or_else(|| FsErr::Io(format!("{op_name}: host returned invalid handle")))?;
+    Ok(h)
+}
+
+impl crate::bindings::fs::Rust for Natives {
+    async fn open(path: String, mode: Mode) -> Result<crate::fs::File, OpenError> {
+        let (flags, access) = match mode {
+            Mode::R => (
+                fs_proto::OPEN_READ,
+                crate::fs::FileAccess {
+                    can_read: true,
+                    can_write: false,
+                },
+            ),
+            Mode::RPlus => (
+                fs_proto::OPEN_READ | fs_proto::OPEN_WRITE,
+                crate::fs::FileAccess {
+                    can_read: true,
+                    can_write: true,
+                },
+            ),
+            Mode::W => (
+                fs_proto::OPEN_WRITE | fs_proto::OPEN_CREATE | fs_proto::OPEN_TRUNCATE,
+                crate::fs::FileAccess {
+                    can_read: false,
+                    can_write: true,
+                },
+            ),
+            Mode::WPlus => (
+                fs_proto::OPEN_READ
+                    | fs_proto::OPEN_WRITE
+                    | fs_proto::OPEN_CREATE
+                    | fs_proto::OPEN_TRUNCATE,
+                crate::fs::FileAccess {
+                    can_read: true,
+                    can_write: true,
+                },
+            ),
+            Mode::A => (
+                fs_proto::OPEN_APPEND | fs_proto::OPEN_CREATE,
+                crate::fs::FileAccess {
+                    can_read: false,
+                    can_write: true,
+                },
+            ),
+            Mode::APlus => (
+                fs_proto::OPEN_READ | fs_proto::OPEN_APPEND | fs_proto::OPEN_CREATE,
+                crate::fs::FileAccess {
+                    can_read: true,
+                    can_write: true,
+                },
+            ),
+        };
+        let mut req = encode_path(&path);
+        req.extend_from_slice(&flags.to_le_bytes());
+        let handle = call_fs_handle("baml.fs.open", fs_proto::OPEN, &req)
+            .await
+            .map_err(|e| match e {
+                FsErr::Unavailable(what) => OpenError::Panic(unavailable_panic(&what)),
+                FsErr::Io(msg) => OpenError::Io(Io::Owned {
+                    message: format!("Failed to open '{path}': {msg}"),
+                }),
+            })?;
+        Ok(crate::fs::File::new(handle, access))
+    }
+
+    async fn exists(path: String) -> Result<bool, OwnedThrow<Io::Owned>> {
+        let req = encode_path(&path);
+        let data = call_fs("baml.fs.exists", fs_proto::EXISTS, &req).await?;
+        Ok(data.first().copied().unwrap_or(0) != 0)
+    }
+
+    async fn remove(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&path);
+        req.push(fs_proto::REMOVE_FILE);
+        call_fs("baml.fs.remove", fs_proto::REMOVE, &req).await?;
+        Ok(())
+    }
+
+    async fn size(path: String) -> Result<i64, OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&path);
+        req.push(1); // follow symlinks
+        let data = call_fs("baml.fs.size", fs_proto::STAT, &req).await?;
+        let (_, size, _, _) = decode_stat(&data)?;
+        Ok(i64::try_from(size).unwrap_or(i64::MAX))
+    }
+
+    async fn read(path: String) -> Result<String, ReadError> {
+        let req = encode_path(&path);
+        let bytes = call_fs("baml.fs.read", fs_proto::READ_FILE, &req)
+            .await
+            .map_err(|e| match e {
+                FsErr::Unavailable(what) => ReadError::Panic(unavailable_panic(&what)),
+                FsErr::Io(msg) => ReadError::Io(Io::Owned {
+                    message: format!("Failed to read '{path}': {msg}"),
+                }),
+            })?;
+        String::from_utf8(bytes).map_err(|e| {
+            ReadError::ParseError(ParseError::Owned {
+                message: format!("File '{path}' is not valid UTF-8: {e}"),
+            })
+        })
+    }
+
+    async fn write_bytes(path: String, content: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
+        let n = i64::try_from(content.len()).unwrap_or(i64::MAX);
+        let mut req = encode_path(&path);
+        fs_proto::push_bytes(&mut req, &content);
+        call_fs("baml.fs.write_bytes", fs_proto::WRITE_FILE, &req).await?;
+        Ok(n)
+    }
+
+    async fn read_dir(path: String) -> Result<Vec<DirEntry::Owned>, OwnedThrow<Io::Owned>> {
+        let req = encode_path(&path);
+        let data = call_fs("baml.fs.read_dir", fs_proto::READ_DIR, &req).await?;
+        let mut cur = data.as_slice();
+        let count = fs_proto::read_u32(&mut cur)
+            .ok_or_else(|| io_owned("truncated read_dir response".to_owned()))?
+            as usize;
+        let mut entries = Vec::with_capacity(count);
+        for _ in 0..count {
+            let name = fs_proto::read_str(&mut cur)
+                .ok_or_else(|| io_owned("truncated read_dir entry name".to_owned()))?;
+            let kind = fs_proto::read_u8(&mut cur)
+                .ok_or_else(|| io_owned("truncated read_dir entry kind".to_owned()))?;
+            entries.push(DirEntry::Owned {
+                name,
+                is_dir: kind == fs_proto::KIND_DIR,
+                is_file: kind == fs_proto::KIND_FILE,
+                is_symlink: kind == fs_proto::KIND_SYMLINK,
+            });
+        }
+        Ok(entries)
+    }
+
+    async fn mkdir(
+        path: String,
+        options: MkdirOptions::Owned,
+    ) -> Result<(), OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&path);
+        req.push(u8::from(options.recursive));
+        call_fs("baml.fs.mkdir", fs_proto::MKDIR, &req).await?;
+        Ok(())
+    }
+
+    async fn remove_dir(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&path);
+        req.push(fs_proto::REMOVE_DIR);
+        call_fs("baml.fs.remove_dir", fs_proto::REMOVE, &req).await?;
+        Ok(())
+    }
+
+    async fn remove_dir_all(path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&path);
+        req.push(fs_proto::REMOVE_DIR_ALL);
+        call_fs("baml.fs.remove_dir_all", fs_proto::REMOVE, &req).await?;
+        Ok(())
+    }
+
+    async fn chmod(path: String, mode: i64) -> Result<(), ChmodError> {
+        if !(0..=0o7777).contains(&mode) {
+            return Err(ChmodError::InvalidArgument(InvalidArgument::Owned {
+                message: format!("baml.fs.chmod: mode {mode} out of range 0..=0o7777"),
+            }));
+        }
+        let mut req = encode_path(&path);
+        req.extend_from_slice(&u32::try_from(mode).unwrap_or(0).to_le_bytes());
+        call_fs("baml.fs.chmod", fs_proto::CHMOD, &req)
+            .await
+            .map_err(|e| match e {
+                FsErr::Unavailable(what) => ChmodError::Panic(unavailable_panic(&what)),
+                FsErr::Io(msg) => ChmodError::Io(Io::Owned {
+                    message: format!("Failed to chmod '{path}': {msg}"),
+                }),
+            })?;
+        Ok(())
+    }
+
+    async fn symlink(target: String, path: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&target);
+        fs_proto::push_str(&mut req, &path);
+        call_fs("baml.fs.symlink", fs_proto::SYMLINK, &req).await?;
+        Ok(())
+    }
+
+    async fn metadata(path: String) -> Result<Metadata::Owned, OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&path);
+        req.push(1); // follow symlinks
+        let data = call_fs("baml.fs.metadata", fs_proto::STAT, &req).await?;
+        let (kind, _, is_executable, modified_ms) = decode_stat(&data)?;
+        Ok(Metadata::Owned {
+            is_file: kind == fs_proto::KIND_FILE,
+            is_dir: kind == fs_proto::KIND_DIR,
+            is_executable,
+            modified_ms,
+        })
+    }
+
+    async fn rename(source: String, destination: String) -> Result<(), OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&source);
+        fs_proto::push_str(&mut req, &destination);
+        call_fs("baml.fs.rename", fs_proto::RENAME, &req).await?;
+        Ok(())
+    }
+
+    async fn canonicalize(path: String) -> Result<String, OwnedThrow<Io::Owned>> {
+        let req = encode_path(&path);
+        let data = call_fs("baml.fs.canonicalize", fs_proto::CANONICALIZE, &req).await?;
+        Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
+    async fn write_atomic(path: String, content: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&path);
+        fs_proto::push_bytes(&mut req, &content);
+        call_fs("baml.fs.write_atomic", fs_proto::WRITE_ATOMIC, &req).await?;
+        Ok(())
+    }
+
+    async fn make_temp_dir(prefix: String) -> Result<String, MakeTempDirError> {
+        if prefix.contains(['/', '\\']) {
+            return Err(MakeTempDirError::InvalidArgument(InvalidArgument::Owned {
+                message: format!("Temporary directory prefix '{prefix}' contains a path separator"),
+            }));
+        }
+        let req = encode_path(&prefix);
+        let data = call_fs("baml.fs.make_temp_dir", fs_proto::MAKE_TEMP_DIR, &req)
+            .await
+            .map_err(|e| match e {
+                FsErr::Unavailable(what) => MakeTempDirError::Panic(unavailable_panic(&what)),
+                FsErr::Io(msg) => MakeTempDirError::Io(Io::Owned {
+                    message: format!("Failed to create temporary directory: {msg}"),
+                }),
+            })?;
+        String::from_utf8(data).map_err(|e| {
+            MakeTempDirError::Io(Io::Owned {
+                message: format!("Non-UTF-8 path: {e}"),
+            })
+        })
+    }
+
+    async fn lock(path: String, timeout_ms: i64) -> Result<crate::fs::Lock, OwnedThrow<Io::Owned>> {
+        let mut req = encode_path(&path);
+        req.extend_from_slice(&timeout_ms.to_le_bytes());
+        let handle = call_fs_handle("baml.fs.lock", fs_proto::LOCK, &req).await?;
+        Ok(crate::fs::Lock::new(handle))
+    }
+}
+
+impl crate::bindings::fs::File::Rust for crate::fs::File {
+    async fn _read(&self, limit: i64) -> Result<Option<Vec<u8>>, OwnedThrow<Io::Owned>> {
+        let Some(handle) = self.raw() else {
+            return Err(io_owned("File handle is closed".to_string()));
+        };
+        if !self.access.can_read {
+            return Err(io_owned(
+                "File handle was not opened for reading".to_string(),
+            ));
+        }
+        if limit <= 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let cap = u32::try_from(limit)
+            .unwrap_or(u32::MAX)
+            .min(u32::try_from(MAX_READ_LIMIT).unwrap_or(u32::MAX));
+        let mut req = Vec::with_capacity(8);
+        req.extend_from_slice(&handle.to_le_bytes());
+        req.extend_from_slice(&cap.to_le_bytes());
+        let data = call_fs("baml.fs.File.read", fs_proto::FILE_READ, &req).await?;
+        if data.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(data))
+        }
+    }
+
+    async fn _bytes(&self) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
+        let Some(handle) = self.raw() else {
+            return Err(io_owned("File handle is closed".to_string()));
+        };
+        if !self.access.can_read {
+            return Err(io_owned(
+                "File handle was not opened for reading".to_string(),
+            ));
+        }
+        let mut req = Vec::with_capacity(8);
+        req.extend_from_slice(&handle.to_le_bytes());
+        req.extend_from_slice(&0u32.to_le_bytes()); // 0 = read to EOF
+        let data = call_fs("baml.fs.File.bytes", fs_proto::FILE_READ, &req).await?;
+        Ok(data)
+    }
+
+    async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        if let Some(handle) = self.take() {
+            let flush_res = call_fs(
+                "baml.fs.File.close",
+                fs_proto::FILE_FLUSH,
+                &handle.to_le_bytes(),
+            )
+            .await;
+            host::fs_close_handle(handle);
+            flush_res?;
+        }
+        Ok(())
+    }
+
+    async fn seek_from(
+        &self,
+        whence: Whence,
+        offset: i64,
+    ) -> Result<i64, crate::bindings::fs::File::SeekFromError> {
+        use crate::bindings::fs::File::SeekFromError;
+
+        let whence_code = match whence {
+            Whence::Start => {
+                if offset < 0 {
+                    return Err(SeekFromError::InvalidArgument(InvalidArgument::Owned {
+                        message:
+                            "baml.fs.File.seek_from: offset cannot be negative for whence=\"start\""
+                                .to_string(),
+                    }));
+                }
+                fs_proto::SEEK_START
+            }
+            Whence::Current => fs_proto::SEEK_CURRENT,
+            Whence::End => fs_proto::SEEK_END,
+        };
+        let Some(handle) = self.raw() else {
+            return Err(SeekFromError::Io(Io::Owned {
+                message: "File handle is closed".to_string(),
+            }));
+        };
+        let mut req = Vec::with_capacity(13);
+        req.extend_from_slice(&handle.to_le_bytes());
+        req.push(whence_code);
+        req.extend_from_slice(&offset.to_le_bytes());
+        let data = call_fs("baml.fs.File.seek_from", fs_proto::FILE_SEEK, &req)
+            .await
+            .map_err(|e| match e {
+                FsErr::Unavailable(what) => SeekFromError::Panic(unavailable_panic(&what)),
+                FsErr::Io(msg) => SeekFromError::Io(Io::Owned {
+                    message: format!("Failed to seek file: {msg}"),
+                }),
+            })?;
+        let mut cur = data.as_slice();
+        let pos = fs_proto::read_u64(&mut cur).ok_or_else(|| {
+            SeekFromError::Io(Io::Owned {
+                message: "truncated seek response".to_string(),
+            })
+        })?;
+        Ok(i64::try_from(pos).unwrap_or(i64::MAX))
+    }
+
+    async fn _write_some(&self, data: Vec<u8>) -> Result<i64, OwnedThrow<Io::Owned>> {
+        let Some(handle) = self.raw() else {
+            return Err(io_owned("File handle is closed".to_string()));
+        };
+        if !self.access.can_write {
+            return Err(io_owned(
+                "File handle was not opened for writing".to_string(),
+            ));
+        }
+        let mut req = Vec::with_capacity(8 + data.len());
+        req.extend_from_slice(&handle.to_le_bytes());
+        fs_proto::push_bytes(&mut req, &data);
+        let resp = call_fs("baml.fs.File.write", fs_proto::FILE_WRITE, &req).await?;
+        let mut cur = resp.as_slice();
+        let n = fs_proto::read_u64(&mut cur)
+            .ok_or_else(|| io_owned("truncated write response".to_owned()))?;
+        Ok(i64::try_from(n).unwrap_or(i64::MAX))
+    }
+
+    async fn _flush(&self) -> Result<(), OwnedThrow<Io::Owned>> {
+        let Some(handle) = self.raw() else {
+            return Err(io_owned("File handle is closed".to_string()));
+        };
+        call_fs(
+            "baml.fs.File.flush",
+            fs_proto::FILE_FLUSH,
+            &handle.to_le_bytes(),
+        )
+        .await?;
+        Ok(())
+    }
+}
+
+impl crate::bindings::fs::Lock::Rust for crate::fs::Lock {
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn close(&self) {
+        if let Some(handle) = self.take() {
+            host::fs_close_handle(handle);
+        }
+    }
+}

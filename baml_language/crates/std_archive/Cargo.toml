@@ -22,5 +22,8 @@ flate2 = { workspace = true }
 tar = { workspace = true }
 zip = { workspace = true, default-features = false, features = [ "deflate" ] }
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

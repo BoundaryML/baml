@@ -1,5 +1,9 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 pub mod bindings;
 #[cfg(not(test))]
 mod glue;
@@ -11,11 +15,12 @@ mod test_backing {
     }
 }
 
+use std::{future::Future, sync::Arc};
+#[cfg(not(target_family = "wasm"))]
 use std::{
-    future::Future,
     path::PathBuf,
     pin::Pin,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
     task::{Context, Poll, Waker},
 };
 
@@ -37,10 +42,12 @@ pub mod glob {
     pub struct Glob(pub(crate) Arc<GlobPattern>);
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct BlockingFuture<T> {
     state: Arc<Mutex<(Option<T>, Option<Waker>)>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl<T: Send + 'static> BlockingFuture<T> {
     fn spawn(work: impl FnOnce() -> T + Send + 'static) -> Self {
         let state: Arc<Mutex<(Option<T>, Option<Waker>)>> = Arc::new(Mutex::new((None, None)));
@@ -60,6 +67,7 @@ impl<T: Send + 'static> BlockingFuture<T> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl<T> Future for BlockingFuture<T> {
     type Output = T;
 
@@ -121,10 +129,26 @@ impl crate::bindings::glob::Glob::Rust for crate::glob::Glob {
         });
 
         let pattern = Arc::clone(&self.0);
-        match BlockingFuture::spawn(move || run_scan(&pattern, &cfg)).await {
+        #[cfg(not(target_family = "wasm"))]
+        let res = BlockingFuture::spawn(move || run_scan(&pattern, &cfg))
+            .await
+            .map_err(ScanErr::Io);
+        #[cfg(target_family = "wasm")]
+        let res = run_scan_host(&pattern, &cfg).await;
+
+        match res {
             Ok(paths) => Ok(cx.with_gc(|gc| gc.alloc_async(paths))),
-            Err(message) => Err(AsyncGcThrow::Error(
+            Err(ScanErr::Io(message)) => Err(AsyncGcThrow::Error(
                 cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
+            )),
+            #[cfg(target_family = "wasm")]
+            Err(ScanErr::Unavailable(message)) => Err(AsyncGcThrow::Panic(
+                crate::bindings::AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
+                    gc.alloc_async(crate::bindings::panics::HostUnavailable::Owned {
+                        resource: "filesystem".to_string(),
+                        message,
+                    })
+                })),
             )),
         }
     }
@@ -336,6 +360,13 @@ struct ScanConfig {
     only_files: bool,
 }
 
+enum ScanErr {
+    Io(String),
+    #[cfg(target_family = "wasm")]
+    Unavailable(String),
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn run_scan(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, String> {
     let cwd_path = PathBuf::from(&cfg.cwd);
     let abs_cwd = if cwd_path.is_absolute() {
@@ -398,6 +429,165 @@ fn run_scan(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, Stri
             results.push(abs_str);
         } else {
             results.push(rel_str);
+        }
+    }
+    Ok(results)
+}
+
+#[cfg(target_family = "wasm")]
+async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, ScanErr> {
+    use baml_native_rt::host::{self, Status, fs_proto};
+
+    let Some(mut op) = host::fs_op(kind, req) else {
+        return Err(ScanErr::Unavailable(
+            "baml.glob.Glob.scan is not available without a host filesystem provider".to_string(),
+        ));
+    };
+    let Some(msg) = op.next_message().await else {
+        return Err(ScanErr::Io("Walk error: host closed operation".to_string()));
+    };
+    match msg.status {
+        Status::End => Ok(msg.data),
+        Status::Error | Status::Timeout | Status::Data => {
+            let (code, detail) = fs_proto::decode_error(&msg.data);
+            if code == fs_proto::ERR_UNSUPPORTED {
+                Err(ScanErr::Unavailable(detail))
+            } else {
+                Err(ScanErr::Io(detail))
+            }
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, ScanErr> {
+    use baml_native_rt::host::fs_proto;
+
+    let abs_cwd = if cfg.cwd.starts_with('/') {
+        cfg.cwd.trim_end_matches('/').to_owned()
+    } else {
+        let cwd_bytes = host_fs_call(fs_proto::CWD, &[]).await?;
+        let base = String::from_utf8_lossy(&cwd_bytes);
+        let base = base.trim_end_matches('/');
+        if cfg.cwd == "." || cfg.cwd.is_empty() {
+            base.to_owned()
+        } else {
+            format!(
+                "{base}/{}",
+                cfg.cwd.trim_start_matches("./").trim_end_matches('/')
+            )
+        }
+    };
+    let root = if abs_cwd.is_empty() {
+        "/".to_owned()
+    } else {
+        abs_cwd
+    };
+
+    let root_canon = if cfg.follow_symlinks {
+        let mut req = Vec::with_capacity(4 + root.len());
+        fs_proto::push_str(&mut req, &root);
+        match host_fs_call(fs_proto::CANONICALIZE, &req).await {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(_) => root.clone(),
+        }
+    } else {
+        root.clone()
+    };
+
+    let mut results = Vec::new();
+    // Stack of `(abs_dir, rel_prefix, ancestor_canonical_paths)` frames.
+    // Tracking ancestors along each DFS path prevents exponential blowup on
+    // symlink cycles while keeping non-cyclic directory aliases traversable.
+    let mut stack: Vec<(String, String, Vec<String>)> =
+        vec![(root, String::new(), vec![root_canon])];
+    while let Some((dir_abs, rel_prefix, ancestors)) = stack.pop() {
+        let mut req = Vec::with_capacity(4 + dir_abs.len());
+        fs_proto::push_str(&mut req, &dir_abs);
+        let data = host_fs_call(fs_proto::READ_DIR, &req).await?;
+        let mut cur = data.as_slice();
+        let count = fs_proto::read_u32(&mut cur)
+            .ok_or_else(|| ScanErr::Io("truncated read_dir response".to_owned()))?
+            as usize;
+        let mut children = Vec::with_capacity(count);
+        for _ in 0..count {
+            let name = fs_proto::read_str(&mut cur)
+                .ok_or_else(|| ScanErr::Io("truncated read_dir entry".to_owned()))?;
+            let kind = fs_proto::read_u8(&mut cur)
+                .ok_or_else(|| ScanErr::Io("truncated read_dir kind".to_owned()))?;
+            children.push((name, kind));
+        }
+
+        for (name, mut kind) in children {
+            if !cfg.dot && name.starts_with('.') {
+                continue;
+            }
+            let entry_abs = if dir_abs == "/" {
+                format!("/{name}")
+            } else {
+                format!("{dir_abs}/{name}")
+            };
+            let entry_rel = if rel_prefix.is_empty() {
+                name
+            } else {
+                format!("{rel_prefix}/{name}")
+            };
+
+            if kind == fs_proto::KIND_SYMLINK && cfg.follow_symlinks {
+                let mut stat_req = Vec::with_capacity(5 + entry_abs.len());
+                fs_proto::push_str(&mut stat_req, &entry_abs);
+                stat_req.push(1); // follow symlinks
+                match host_fs_call(fs_proto::STAT, &stat_req).await {
+                    Ok(stat_bytes) => {
+                        if let Some(&target_kind) = stat_bytes.first() {
+                            kind = target_kind;
+                        }
+                    }
+                    Err(ScanErr::Io(msg)) => {
+                        if cfg.throw_on_broken {
+                            return Err(ScanErr::Io(format!("Broken symlink: {msg}")));
+                        }
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+
+            let is_dir = kind == fs_proto::KIND_DIR;
+            let is_file = kind == fs_proto::KIND_FILE;
+            if is_dir {
+                if cfg.follow_symlinks {
+                    let mut canon_req = Vec::with_capacity(4 + entry_abs.len());
+                    fs_proto::push_str(&mut canon_req, &entry_abs);
+                    let canon = match host_fs_call(fs_proto::CANONICALIZE, &canon_req).await {
+                        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Err(ScanErr::Io(msg)) => {
+                            if cfg.throw_on_broken {
+                                return Err(ScanErr::Io(format!("Broken symlink: {msg}")));
+                            }
+                            continue;
+                        }
+                        Err(e) => return Err(e),
+                    };
+                    if !ancestors.iter().any(|a| a == &canon) {
+                        let mut next_ancestors = ancestors.clone();
+                        next_ancestors.push(canon);
+                        stack.push((entry_abs.clone(), entry_rel.clone(), next_ancestors));
+                    }
+                } else {
+                    stack.push((entry_abs.clone(), entry_rel.clone(), Vec::new()));
+                }
+            }
+            if cfg.only_files && !is_file {
+                continue;
+            }
+            if pattern.is_match_entry(&entry_rel, &entry_abs) {
+                if cfg.absolute {
+                    results.push(entry_abs);
+                } else {
+                    results.push(entry_rel);
+                }
+            }
         }
     }
     Ok(results)

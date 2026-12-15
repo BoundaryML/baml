@@ -22,3 +22,8 @@ mod test_backing {
 mod os;
 #[cfg(not(target_family = "wasm"))]
 pub use os::*;
+
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+pub use web::*;

@@ -22,6 +22,24 @@ mod test_backing {
     impl ::baml_native_rt::RustClassBacking for crate::http::_TlsKeys {
         type Marker = crate::bindings::http::_TlsKeys::Instance;
     }
+
+    #[cfg(not(target_family = "wasm"))]
+    mod fetch_backing {
+        use crate::{bindings::http, fetch::http as fetch};
+
+        impl ::baml_native_rt::RustClassBacking for fetch::_ResponseBody {
+            type Marker = http::_ResponseBody::Instance;
+        }
+        impl ::baml_native_rt::RustClassBacking for fetch::_SseState {
+            type Marker = http::_SseState::Instance;
+        }
+        impl ::baml_native_rt::RustClassBacking for fetch::_ServerState {
+            type Marker = http::_ServerState::Instance;
+        }
+        impl ::baml_native_rt::RustClassBacking for fetch::_TlsKeys {
+            type Marker = http::_TlsKeys::Instance;
+        }
+    }
 }
 
 // The exported natives use hyper on native targets and the host's fetch on
@@ -31,14 +49,20 @@ mod test_backing {
 #[cfg(not(target_family = "wasm"))]
 mod native;
 #[cfg(not(target_family = "wasm"))]
+pub use native::{Natives, http};
+
+#[cfg(any(test, target_family = "wasm"))]
+#[cfg_attr(not(target_family = "wasm"), allow(unreachable_pub))]
+mod fetch;
+#[cfg(not(target_family = "wasm"))]
 use std::str::FromStr as _;
 use std::time::Duration;
 
 #[cfg(not(target_family = "wasm"))]
 use ::http::{HeaderName, HeaderValue, Method};
 use baml_native_rt::BigInt;
-#[cfg(not(target_family = "wasm"))]
-pub use native::{Natives, http};
+#[cfg(target_family = "wasm")]
+pub use fetch::{Natives, http};
 
 use crate::bindings::time::Duration as BamlDuration;
 
@@ -138,4 +162,193 @@ pub(crate) fn validate_http_headers(
         out.push((name, val));
     }
     Ok(out)
+}
+
+/// Shared WHATWG-compliant incremental Server-Sent Events parser.
+#[cfg_attr(not(any(test, target_family = "wasm")), allow(dead_code))]
+pub(crate) mod sse {
+    /// One parsed Server-Sent Event.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub(crate) struct SseEvent {
+        pub(crate) event: String,
+        pub(crate) data: String,
+        pub(crate) id: Option<String>,
+    }
+
+    const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
+    /// Maximum retained byte length of a single incomplete or complete SSE line.
+    pub(crate) const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+    /// Maximum accumulated byte size of one pending SSE event before dispatch.
+    pub(crate) const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
+
+    /// Incremental WHATWG `text/event-stream` parser:
+    /// - Strips a single leading UTF-8 BOM (even when split across chunks).
+    /// - Scans buffered lines in `O(N)` time per chunk (single trailing drain).
+    /// - Handles `\n`, `\r\n`, and standalone `\r` line endings.
+    /// - Enforces bounded incomplete-line and pending-event memory limits.
+    #[derive(Default)]
+    pub(crate) struct SseParser {
+        buffer: Vec<u8>,
+        /// First byte in `buffer` not yet scanned for a line terminator.
+        scan_pos: usize,
+        bom_checked: bool,
+        event_type: String,
+        data_lines: Vec<String>,
+        event_bytes: usize,
+        id: Option<String>,
+    }
+
+    impl SseParser {
+        fn clear_on_overflow(&mut self) {
+            self.buffer.clear();
+            self.scan_pos = 0;
+            self.event_type.clear();
+            self.data_lines.clear();
+            self.event_bytes = 0;
+        }
+
+        pub(crate) fn feed(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, String> {
+            self.buffer.extend_from_slice(chunk);
+
+            // WHATWG HTML §9.2.6: strip one leading UTF-8 BOM (U+FEFF) from the stream.
+            if !self.bom_checked {
+                if self.buffer.starts_with(&UTF8_BOM) {
+                    self.buffer.drain(..3);
+                    self.scan_pos = 0;
+                    self.bom_checked = true;
+                } else if self.buffer.len() < 3 && UTF8_BOM.starts_with(&self.buffer) {
+                    // Could still be a partial BOM across chunk boundary; wait for more bytes.
+                    return Ok(Vec::new());
+                } else if !self.buffer.is_empty() {
+                    self.bom_checked = true;
+                }
+            }
+
+            let mut events = Vec::new();
+            let mut pos = 0;
+            let mut scan = self.scan_pos.min(self.buffer.len());
+            while let Some((rel_end, skip)) = find_line_end(&self.buffer[scan..]) {
+                let line_end = scan + rel_end;
+                if line_end - pos > MAX_SSE_LINE_BYTES {
+                    self.clear_on_overflow();
+                    return Err(format!(
+                        "SSE line exceeded maximum length of {MAX_SSE_LINE_BYTES} bytes"
+                    ));
+                }
+                let line = String::from_utf8_lossy(&self.buffer[pos..line_end]).into_owned();
+                pos = line_end + skip;
+                scan = pos;
+                self.process_line(&line, &mut events)?;
+            }
+            if pos > 0 {
+                self.buffer.drain(..pos);
+            }
+            if self.buffer.len() > MAX_SSE_LINE_BYTES {
+                self.clear_on_overflow();
+                return Err(format!(
+                    "SSE incomplete line exceeded maximum length of {MAX_SSE_LINE_BYTES} bytes"
+                ));
+            }
+            // Hold a trailing `\r` unscanned so the next chunk determines whether `\n` follows.
+            self.scan_pos = if self.buffer.last() == Some(&b'\r') {
+                self.buffer.len() - 1
+            } else {
+                self.buffer.len()
+            };
+            Ok(events)
+        }
+
+        /// Ends the stream cleanly on EOF: a partial last line is processed and
+        /// any pending event is dispatched even without a closing blank line.
+        /// Must NOT be called on mid-stream errors or timeouts.
+        pub(crate) fn finish(&mut self) -> Result<Vec<SseEvent>, String> {
+            self.bom_checked = true;
+            if !self.buffer.is_empty() {
+                self.buffer.push(b'\n');
+            }
+            let mut events = self.feed(&[])?;
+            self.dispatch(&mut events);
+            Ok(events)
+        }
+
+        fn dispatch(&mut self, events: &mut Vec<SseEvent>) {
+            if !self.data_lines.is_empty() {
+                events.push(SseEvent {
+                    event: if self.event_type.is_empty() {
+                        "message".to_string()
+                    } else {
+                        std::mem::take(&mut self.event_type)
+                    },
+                    data: self.data_lines.join("\n"),
+                    id: self.id.clone(),
+                });
+                self.data_lines.clear();
+            }
+            self.event_type.clear();
+            self.event_bytes = 0;
+        }
+
+        fn process_line(&mut self, line: &str, events: &mut Vec<SseEvent>) -> Result<(), String> {
+            if line.is_empty() {
+                self.dispatch(events);
+                return Ok(());
+            }
+            if line.starts_with(':') {
+                return Ok(());
+            }
+            let (field, value) = match line.split_once(':') {
+                Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+                None => (line, ""),
+            };
+            match field {
+                "event" => {
+                    self.event_bytes = self
+                        .event_bytes
+                        .saturating_sub(self.event_type.len())
+                        .saturating_add(value.len());
+                    if self.event_bytes > MAX_SSE_EVENT_BYTES {
+                        self.clear_on_overflow();
+                        return Err(format!(
+                            "SSE event exceeded maximum size of {MAX_SSE_EVENT_BYTES} bytes"
+                        ));
+                    }
+                    value.clone_into(&mut self.event_type);
+                }
+                "data" => {
+                    // Account for the joining `\n` between data lines as well.
+                    let added = value
+                        .len()
+                        .saturating_add(usize::from(!self.data_lines.is_empty()));
+                    self.event_bytes = self.event_bytes.saturating_add(added);
+                    if self.event_bytes > MAX_SSE_EVENT_BYTES {
+                        self.clear_on_overflow();
+                        return Err(format!(
+                            "SSE event exceeded maximum size of {MAX_SSE_EVENT_BYTES} bytes"
+                        ));
+                    }
+                    self.data_lines.push(value.to_owned());
+                }
+                "id" if !value.contains('\0') => self.id = Some(value.to_owned()),
+                _ => {}
+            }
+            Ok(())
+        }
+    }
+
+    fn find_line_end(bytes: &[u8]) -> Option<(usize, usize)> {
+        for (i, &b) in bytes.iter().enumerate() {
+            if b == b'\n' {
+                return Some((i, 1));
+            }
+            if b == b'\r' {
+                // Hold a trailing '\r' until the next chunk shows whether "\n" follows.
+                if i + 1 == bytes.len() {
+                    return None;
+                }
+                let skip = if bytes[i + 1] == b'\n' { 2 } else { 1 };
+                return Some((i, skip));
+            }
+        }
+        None
+    }
 }

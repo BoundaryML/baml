@@ -1,14 +1,21 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
 use std::{
     collections::HashSet,
-    future::Future,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
+};
+#[cfg(not(target_family = "wasm"))]
+use std::{
+    future::Future,
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     task::{Context, Poll, Waker},
@@ -18,10 +25,12 @@ use crate::bindings::{OwnedThrow, archive::Format, errors::Io};
 
 pub struct Natives;
 
+#[cfg(not(target_family = "wasm"))]
 struct BlockingFuture<T> {
     state: Arc<Mutex<(Option<T>, Option<Waker>)>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl<T: Send + 'static> BlockingFuture<T> {
     fn spawn(work: impl FnOnce() -> T + Send + 'static) -> Self {
         let state: Arc<Mutex<(Option<T>, Option<Waker>)>> = Arc::new(Mutex::new((None, None)));
@@ -41,6 +50,7 @@ impl<T: Send + 'static> BlockingFuture<T> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl<T> Future for BlockingFuture<T> {
     type Output = T;
 
@@ -65,43 +75,66 @@ impl crate::bindings::archive::Rust for Natives {
         format: Format,
         destination: String,
     ) -> Result<(), OwnedThrow<Io::Owned>> {
-        BlockingFuture::spawn(move || {
-            let suffix = format.as_str();
-            let dest = PathBuf::from(destination);
-            std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-            if std::fs::symlink_metadata(&dest)
-                .map_err(|e| e.to_string())?
-                .file_type()
-                .is_symlink()
-                || std::fs::read_dir(&dest)
+        #[cfg(not(target_family = "wasm"))]
+        {
+            BlockingFuture::spawn(move || {
+                let suffix = format.as_str();
+                let dest = PathBuf::from(destination);
+                std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+                if std::fs::symlink_metadata(&dest)
                     .map_err(|e| e.to_string())?
-                    .next()
-                    .is_some()
-            {
-                return Err(
-                    "Archive destination must be an empty directory, not a symlink".to_owned(),
-                );
-            }
-            extract_archive(&data, suffix, &dest)
-        })
-        .await
-        .map_err(io_err)
+                    .file_type()
+                    .is_symlink()
+                    || std::fs::read_dir(&dest)
+                        .map_err(|e| e.to_string())?
+                        .next()
+                        .is_some()
+                {
+                    return Err(
+                        "Archive destination must be an empty directory, not a symlink".to_owned(),
+                    );
+                }
+                extract_archive(&data, suffix, &dest)
+            })
+            .await
+            .map_err(io_err)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            extract_archive_host(&data, format.as_str(), &destination).await
+        }
     }
 
+    #[cfg_attr(target_family = "wasm", allow(clippy::unused_async_trait_impl))]
     async fn read_file(
         data: Vec<u8>,
         format: Format,
         name: String,
     ) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
-        BlockingFuture::spawn(move || read_archive_file(&data, format.as_str(), &name))
-            .await
-            .map_err(io_err)
+        #[cfg(not(target_family = "wasm"))]
+        {
+            BlockingFuture::spawn(move || read_archive_file(&data, format.as_str(), &name))
+                .await
+                .map_err(io_err)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            read_archive_file(&data, format.as_str(), &name).map_err(io_err)
+        }
     }
 
+    #[cfg_attr(target_family = "wasm", allow(clippy::unused_async_trait_impl))]
     async fn entries(data: Vec<u8>, format: Format) -> Result<Vec<String>, OwnedThrow<Io::Owned>> {
-        BlockingFuture::spawn(move || archive_entries(&data, format.as_str()))
-            .await
-            .map_err(io_err)
+        #[cfg(not(target_family = "wasm"))]
+        {
+            BlockingFuture::spawn(move || archive_entries(&data, format.as_str()))
+                .await
+                .map_err(io_err)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            archive_entries(&data, format.as_str()).map_err(io_err)
+        }
     }
 }
 
@@ -168,6 +201,7 @@ fn unique_archive_path(
     Ok(normalized)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn extract_archive(data: &[u8], format: &str, dest: &Path) -> Result<(), String> {
     let mut seen = ArchivePaths::default();
     if format == "zip" {
@@ -215,6 +249,286 @@ fn extract_archive(data: &[u8], format: &str, dest: &Path) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(target_family = "wasm")]
+async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
+    use baml_native_rt::host::{self, Status, fs_proto};
+
+    let Some(mut op) = host::fs_op(kind, req) else {
+        return Err(OwnedThrow::Panic(
+            crate::bindings::OwnedPanic::HostUnavailable(
+                crate::bindings::panics::HostUnavailable::Owned {
+                    resource: "filesystem".to_string(),
+                    message:
+                        "baml.archive.extract is not available without a host filesystem provider"
+                            .to_string(),
+                },
+            ),
+        ));
+    };
+    let Some(msg) = op.next_message().await else {
+        return Err(io_err("Archive extract: host closed operation".to_owned()));
+    };
+    match msg.status {
+        Status::End => Ok(msg.data),
+        Status::Error | Status::Timeout | Status::Data => {
+            let (code, detail) = fs_proto::decode_error(&msg.data);
+            if code == fs_proto::ERR_UNSUPPORTED {
+                Err(OwnedThrow::Panic(
+                    crate::bindings::OwnedPanic::HostUnavailable(
+                        crate::bindings::panics::HostUnavailable::Owned {
+                            resource: "filesystem".to_string(),
+                            message: detail,
+                        },
+                    ),
+                ))
+            } else {
+                Err(io_err(detail))
+            }
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+async fn host_mkdir_all(path: &str) -> Result<(), OwnedThrow<Io::Owned>> {
+    use baml_native_rt::host::fs_proto;
+    let mut req = Vec::with_capacity(5 + path.len());
+    fs_proto::push_str(&mut req, path);
+    req.push(1); // recursive
+    host_fs_call(fs_proto::MKDIR, &req).await?;
+    Ok(())
+}
+
+#[cfg(target_family = "wasm")]
+fn join_posix(dest: &str, rel: &Path) -> Result<String, String> {
+    let rel_str = path_string(rel)?.replace('\\', "/");
+    let base = dest.trim_end_matches('/');
+    if base.is_empty() {
+        Ok(format!("/{rel_str}"))
+    } else {
+        Ok(format!("{base}/{rel_str}"))
+    }
+}
+
+#[cfg(target_family = "wasm")]
+enum WasmExtracted {
+    Dir(String),
+    File(String, Vec<u8>, Option<u32>),
+}
+
+/// Hard cap on total expanded archive bytes processed in Wasm linear memory
+/// so zip/gzip bombs fail cleanly with an `Io` error instead of exhausting
+/// Wasm memory.
+#[cfg(target_family = "wasm")]
+const WASM_MAX_EXPANDED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Erroring byte-limit wrapper placed between `GzDecoder` and `tar::Archive`
+/// on Wasm so oversized TAR headers/extended metadata fail before `tar`
+/// allocates unbounded memory.
+#[cfg(target_family = "wasm")]
+struct LimitedReader<R> {
+    inner: R,
+    remaining: usize,
+}
+
+#[cfg(target_family = "wasm")]
+impl<R> LimitedReader<R> {
+    const fn new(inner: R, limit: usize) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+impl<R: Read> Read for LimitedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let to_read = buf.len().min(self.remaining.saturating_add(1));
+        let n = self.inner.read(&mut buf[..to_read])?;
+        if n > self.remaining {
+            self.remaining = 0;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Archive decoded size exceeds the {WASM_MAX_EXPANDED_BYTES}-byte Wasm limit"
+                ),
+            ));
+        }
+        self.remaining -= n;
+        Ok(n)
+    }
+}
+
+#[cfg(target_family = "wasm")]
+async fn extract_archive_host(
+    data: &[u8],
+    format: &str,
+    dest: &str,
+) -> Result<(), OwnedThrow<Io::Owned>> {
+    use baml_native_rt::host::fs_proto;
+
+    host_mkdir_all(dest).await?;
+
+    // Reject symlink destinations.
+    let mut stat_req = Vec::with_capacity(5 + dest.len());
+    fs_proto::push_str(&mut stat_req, dest);
+    stat_req.push(0); // lstat (do not follow symlinks)
+    let stat_data = host_fs_call(fs_proto::STAT, &stat_req).await?;
+    if stat_data.first().copied() == Some(fs_proto::KIND_SYMLINK) {
+        return Err(io_err(
+            "Archive destination must be an empty directory, not a symlink".to_owned(),
+        ));
+    }
+
+    // Reject non-empty destinations.
+    let mut rd_req = Vec::with_capacity(4 + dest.len());
+    fs_proto::push_str(&mut rd_req, dest);
+    let rd_data = host_fs_call(fs_proto::READ_DIR, &rd_req).await?;
+    let mut cur = rd_data.as_slice();
+    if fs_proto::read_u32(&mut cur).unwrap_or(0) > 0 {
+        return Err(io_err(
+            "Archive destination must be an empty directory, not a symlink".to_owned(),
+        ));
+    }
+
+    // Pass 1: validate all archive entry paths (and declared sizes) before
+    // writing anything to `dest`, so invalid paths fail atomically.
+    let mut seen = ArchivePaths::default();
+    let mut zip_archive: Option<zip::ZipArchive<Cursor<&[u8]>>> = None;
+    let mut zip_entries: Vec<(usize, String, bool, Option<u32>)> = Vec::new();
+    let mut plan: Vec<WasmExtracted> = Vec::new();
+
+    if format == "zip" {
+        let mut archive =
+            zip::ZipArchive::new(Cursor::new(data)).map_err(|e| io_err(e.to_string()))?;
+        let mut declared_total: u64 = 0;
+        for i in 0..archive.len() {
+            let file = archive.by_index(i).map_err(|e| io_err(e.to_string()))?;
+            let rel = unique_archive_path(Path::new(file.name()), file.is_dir(), &mut seen)
+                .map_err(io_err)?;
+            let out = join_posix(dest, &rel).map_err(io_err)?;
+            if file.is_dir() {
+                zip_entries.push((i, out, true, None));
+            } else if zip_is_regular(file.unix_mode()) {
+                declared_total = declared_total.saturating_add(file.size());
+                if declared_total > WASM_MAX_EXPANDED_BYTES as u64 {
+                    return Err(io_err(format!(
+                        "Archive expanded size exceeds the {WASM_MAX_EXPANDED_BYTES}-byte Wasm limit"
+                    )));
+                }
+                zip_entries.push((i, out, false, file.unix_mode().map(|m| m & 0o777)));
+            }
+        }
+        zip_archive = Some(archive);
+    } else {
+        let decoder = LimitedReader::new(
+            flate2::read::GzDecoder::new(Cursor::new(data)),
+            WASM_MAX_EXPANDED_BYTES,
+        );
+        let mut archive = tar::Archive::new(decoder);
+        let mut total_expanded: usize = 0;
+        for entry in archive.entries().map_err(|e| io_err(e.to_string()))? {
+            let mut entry = entry.map_err(|e| io_err(e.to_string()))?;
+            let rel = unique_archive_path(
+                &entry.path().map_err(|e| io_err(e.to_string()))?,
+                entry.header().entry_type().is_dir(),
+                &mut seen,
+            )
+            .map_err(io_err)?;
+            let out = join_posix(dest, &rel).map_err(io_err)?;
+            if entry.header().entry_type().is_dir() {
+                plan.push(WasmExtracted::Dir(out));
+            } else if entry.header().entry_type().is_file() {
+                let mode = entry.header().mode().ok().map(|m| m & 0o777);
+                let remaining = WASM_MAX_EXPANDED_BYTES.saturating_sub(total_expanded);
+                let mut bytes = Vec::new();
+                entry
+                    .by_ref()
+                    .take(remaining as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| io_err(e.to_string()))?;
+                if bytes.len() > remaining {
+                    return Err(io_err(format!(
+                        "Archive expanded size exceeds the {WASM_MAX_EXPANDED_BYTES}-byte Wasm limit"
+                    )));
+                }
+                total_expanded += bytes.len();
+                plan.push(WasmExtracted::File(out, bytes, mode));
+            }
+        }
+    }
+
+    if let Some(mut archive) = zip_archive {
+        // Reuse the parsed ZIP archive across both passes while still buffering
+        // only one entry at a time (dropping the entry borrow before each await).
+        let mut total_expanded: usize = 0;
+        for (idx, path, is_dir, mode) in zip_entries {
+            if is_dir {
+                host_mkdir_all(&path).await?;
+                continue;
+            }
+            let remaining = WASM_MAX_EXPANDED_BYTES.saturating_sub(total_expanded);
+            let bytes = {
+                let file = archive.by_index(idx).map_err(|e| io_err(e.to_string()))?;
+                let mut buf = Vec::new();
+                file.take(remaining as u64 + 1)
+                    .read_to_end(&mut buf)
+                    .map_err(|e| io_err(e.to_string()))?;
+                if buf.len() > remaining {
+                    return Err(io_err(format!(
+                        "Archive expanded size exceeds the {WASM_MAX_EXPANDED_BYTES}-byte Wasm limit"
+                    )));
+                }
+                buf
+            };
+            total_expanded += bytes.len();
+            if let Some((parent, _)) = path.rsplit_once('/') {
+                if !parent.is_empty() {
+                    host_mkdir_all(parent).await?;
+                }
+            }
+            let mut wreq = Vec::with_capacity(8 + path.len() + bytes.len());
+            fs_proto::push_str(&mut wreq, &path);
+            fs_proto::push_bytes(&mut wreq, &bytes);
+            host_fs_call(fs_proto::WRITE_FILE, &wreq).await?;
+            if let Some(m) = mode {
+                let mut creq = Vec::with_capacity(8 + path.len());
+                fs_proto::push_str(&mut creq, &path);
+                creq.extend_from_slice(&m.to_le_bytes());
+                let _ = host_fs_call(fs_proto::CHMOD, &creq).await;
+            }
+        }
+        return Ok(());
+    }
+
+    for item in plan {
+        match item {
+            WasmExtracted::Dir(path) => host_mkdir_all(&path).await?,
+            WasmExtracted::File(path, bytes, mode) => {
+                if let Some((parent, _)) = path.rsplit_once('/') {
+                    if !parent.is_empty() {
+                        host_mkdir_all(parent).await?;
+                    }
+                }
+                let mut wreq = Vec::with_capacity(8 + path.len() + bytes.len());
+                fs_proto::push_str(&mut wreq, &path);
+                fs_proto::push_bytes(&mut wreq, &bytes);
+                host_fs_call(fs_proto::WRITE_FILE, &wreq).await?;
+                if let Some(m) = mode {
+                    let mut creq = Vec::with_capacity(8 + path.len());
+                    fs_proto::push_str(&mut creq, &path);
+                    creq.extend_from_slice(&m.to_le_bytes());
+                    let _ = host_fs_call(fs_proto::CHMOD, &creq).await;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_archive_file(data: &[u8], format: &str, name: &str) -> Result<Vec<u8>, String> {
     let wanted = archive_path(Path::new(name))?;
     let mut bytes = Vec::new();
@@ -233,6 +547,12 @@ fn read_archive_file(data: &[u8], format: &str, name: &str) -> Result<Vec<u8>, S
             }
         }
     } else {
+        #[cfg(target_family = "wasm")]
+        let mut archive = tar::Archive::new(LimitedReader::new(
+            flate2::read::GzDecoder::new(Cursor::new(data)),
+            WASM_MAX_EXPANDED_BYTES,
+        ));
+        #[cfg(not(target_family = "wasm"))]
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(data)));
         for entry in archive.entries().map_err(|e| e.to_string())? {
             let mut entry = entry.map_err(|e| e.to_string())?;
@@ -271,6 +591,12 @@ fn archive_entries(data: &[u8], format: &str) -> Result<Vec<String>, String> {
             }
         }
     } else {
+        #[cfg(target_family = "wasm")]
+        let mut archive = tar::Archive::new(LimitedReader::new(
+            flate2::read::GzDecoder::new(Cursor::new(data)),
+            WASM_MAX_EXPANDED_BYTES,
+        ));
+        #[cfg(not(target_family = "wasm"))]
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(data)));
         for entry in archive.entries().map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
