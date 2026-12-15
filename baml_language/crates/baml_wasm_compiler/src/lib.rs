@@ -907,9 +907,18 @@ mod tests {
         match compile_package(&req) {
             SidecarCompileResponse::Err { diagnostics } => {
                 assert!(!diagnostics.is_empty());
-                assert!(!diagnostics[0].code.is_empty());
-                assert!(!diagnostics[0].message.is_empty());
-                assert_eq!(diagnostics[0].phase, "type");
+                let d = &diagnostics[0];
+                assert!(!d.code.is_empty());
+                assert!(
+                    d.message.contains("int") && d.message.contains("not an int"),
+                    "expected type mismatch details in message, got: {:?}",
+                    d.message
+                );
+                assert!(d.primary_label.is_some());
+                let span = d.span.as_ref().expect("expected source span");
+                assert_eq!(span.file.as_deref(), Some("main.baml"));
+                assert!(span.end > span.start);
+                assert_eq!(d.phase, "type");
             }
             SidecarCompileResponse::Ok { .. } => panic!("expected compile error"),
         }

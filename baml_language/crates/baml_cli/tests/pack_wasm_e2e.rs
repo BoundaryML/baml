@@ -2787,7 +2787,7 @@ function parse_dynamic_json() -> int {
         let s: reflect.Span => s.end > s.start,
         null => false,
       };
-      let has_types = d.message.includes("int") && d.message.includes("string");
+      let has_types = d.message.includes("int") && d.message.includes("not an int") && d.primary_label != null;
       `${phase}|${span_file}|${span_nonempty}|${has_types}`
     },
   };
