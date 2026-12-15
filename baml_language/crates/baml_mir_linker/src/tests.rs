@@ -12,9 +12,10 @@ use baml_bcu::{
     LocalGlobal, LocalTypeDecl,
     mir::{
         BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallLayout, CellId, Constant, ImplKey,
-        InlineCallee, IntrinsicOp, Landing, Local, LocalDecl, MirFunction, MirFunctionBody,
-        Operand, OptLevel, Place, RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature,
-        RuntimeTy, Rvalue, Statement, StatementKind, SyntheticKind, Terminator, TyTemplate,
+        ImplRule, InlineCallee, IntrinsicOp, Landing, Local, LocalDecl, MirFunction,
+        MirFunctionBody, Operand, OptLevel, Place, RuntimeInterface, RuntimeInterfaceBound,
+        RuntimeSignature, RuntimeTy, Rvalue, Statement, StatementKind, SyntheticKind, Terminator,
+        TyTemplate,
     },
 };
 use baml_type::{
@@ -1077,6 +1078,85 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
             }) if id == FuncId::new(0)
         ),
         "expected adopted default method call with ntypeargs = 1 ([Self])"
+    );
+}
+
+/// Links `Show` with impls for `int` (`FuncId(0)`) and `float` (`FuncId(1)`),
+/// optionally a blanket `impl<T> Show for T` (`FuncId(2)`), and a caller whose
+/// receiver parameter is declared `int`; returns the caller's call terminator
+/// after optimization.
+fn primitive_receiver_call(blanket: bool) -> Option<Terminator> {
+    let meta = meta("pkg");
+    let mut module = module(&meta, &["main.baml"]);
+    let show_id = module.type_defs.push_local(type_def(
+        "Show",
+        interface(
+            vec![],
+            vec![("show", vec![RuntimeTy::Unknown], RuntimeTy::Int, None)],
+        ),
+    ));
+    let impls: &[(i64, TyTemplate, usize)] = if blanket {
+        &[
+            (1, TyTemplate::Int, 0),
+            (2, TyTemplate::Float, 0),
+            (3, TyTemplate::TypeArgRef(0), 1),
+        ]
+    } else {
+        &[(1, TyTemplate::Int, 0), (2, TyTemplate::Float, 0)]
+    };
+    for (idx, (answer, pattern, arity)) in impls.iter().enumerate() {
+        let show = module.funcs.push_local(func(
+            free(&format!("show{idx}")),
+            method_returning(RuntimeTy::Unknown, Rvalue::Use(int(*answer))),
+        ));
+        module.impl_rules.push(ImplRule {
+            generic_param_bounds: vec![vec![]; *arity],
+            generic_arity: *arity,
+            ..impl_rule(show_id, pattern.clone(), vec![("show", show)], &[])
+        });
+    }
+    let caller = module.funcs.push_local(func(
+        free("run"),
+        int_fn(
+            1,
+            vec![tmp(RuntimeTy::Int), named("x", RuntimeTy::Int)],
+            vec![
+                block(
+                    0,
+                    vec![],
+                    virtual_call(iface(show_id), "show", vec![copy(1)], 0, 1),
+                ),
+                ret(1),
+            ],
+        ),
+    ));
+    let program = link_and_optimize(&meta, &module, OptLevel::One);
+    bytecode_body(&program.func(caller).1.body).blocks[0]
+        .terminator
+        .clone()
+}
+
+/// A receiver declared `int` dispatches to the `int` impl; when a blanket
+/// impl could also apply, the runtime's pick depends on rule order, so the
+/// call stays virtual.
+#[test]
+fn post_link_devirtualization_of_a_primitive_receiver() {
+    assert!(
+        matches!(
+            primitive_receiver_call(false),
+            Some(Terminator::Call {
+                callee: Operand::Constant(Constant::Function(id)),
+                ..
+            }) if id == FuncId::new(0)
+        ),
+        "an `int` receiver must call the `int` impl"
+    );
+    assert!(
+        matches!(
+            primitive_receiver_call(true),
+            Some(Terminator::VirtualCall { .. })
+        ),
+        "a blanket impl that also applies must keep the call virtual"
     );
 }
 
