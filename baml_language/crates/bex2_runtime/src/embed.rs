@@ -783,23 +783,49 @@ impl Embedding {
         self.calls.contains_key(&id.0)
     }
 
-    /// Cancels every active call (including any running stackless root tasks),
-    /// unpins their argument buffers, and drives the scheduler once so parked
-    /// native async operations (such as dynamic module `_finish` loads) run
-    /// their drop/cancellation hooks promptly.
-    pub fn cancel_all_calls(&mut self) {
+    /// Cancels every active call (including running root tasks and any in-flight
+    /// resumable `FromJson`/`ToJson`/`ToString` hook roots and scheduler pins)
+    /// and drives one bounded cancellation-cleanup turn so parked native async
+    /// operations (such as dynamic module `_finish` loads) run their drop hooks.
+    ///
+    /// Returns `true` if the cleanup turn yielded and more cancellation work
+    /// remains queued.
+    pub fn cancel_all_calls(&mut self) -> bool {
+        let cancel_job = |scheduler: &Scheduler, job: Job| {
+            if let Some(hook) = job.hook {
+                scheduler.cancel_root_task(hook);
+            }
+            if let Some(pin) = job.pin {
+                scheduler.unpin_values(pin);
+            }
+        };
         let calls: Vec<Call> = self.calls.drain().map(|(_, c)| c).collect();
         for call in calls {
             self.scheduler.unpin_values(call.args_pin);
-            if let Phase::Running(root_id) = call.phase {
-                self.scheduler.cancel_root_task(root_id);
+            match call.phase {
+                Phase::ParseArgs { job: Some(job), .. }
+                | Phase::RenderingResult { job, .. }
+                | Phase::RenderingContext { job, .. } => cancel_job(&self.scheduler, job),
+                Phase::RenderingError { job, context_pin } => {
+                    cancel_job(&self.scheduler, job);
+                    if let Some(pin) = context_pin {
+                        self.scheduler.unpin_values(pin);
+                    }
+                }
+                Phase::Running(root_id) => {
+                    self.scheduler.cancel_root_task(root_id);
+                }
+                Phase::ParseArgs { job: None, .. } | Phase::Finished(_) => {}
             }
         }
         // Pump ready cancelled tasks (bounded by a small turn limit so a
         // misbehaving shielded loop can never hang `close()`).
         // SAFETY: `&mut self` grants exclusive access to the embedding's worker.
         let worker = unsafe { &mut *self.worker };
-        let _ = self.scheduler.run_until_idle(worker, Some(10_000_000));
+        matches!(
+            self.scheduler.run_until_idle(worker, Some(10_000_000)),
+            DriverStatus::Yielded
+        )
     }
 
     /// The outcome of call `id`. A finished call's record is removed once its

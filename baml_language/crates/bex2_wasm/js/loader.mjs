@@ -13,6 +13,16 @@ const decoder = new TextDecoder();
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 
+function isWasmModule(val) {
+  if (!val || typeof val !== "object") return false;
+  try {
+    WebAssembly.Module.exports(val);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Serializes JS call arguments to JSON following ECMA-262 `SerializeJSONProperty`
  * (`toJSON(key)` invoked at most once per property/element with its string key,
@@ -839,7 +849,7 @@ export class BamlRuntime {
     this.#WebSocket = options.WebSocket ?? globalThis.WebSocket;
     this.#wsHeaders = isNode || options.WebSocket !== undefined;
     this.#fs = options.fs ?? null;
-    if (options.compiler instanceof WebAssembly.Module) {
+    if (isWasmModule(options.compiler)) {
       this.#compilerModule = options.compiler;
       this.#compiler = null;
     } else {
@@ -1151,7 +1161,14 @@ export class BamlRuntime {
               if (cOut === 0) return -2;
               new Uint8Array(cExp.memory.buffer, cPtr, reqBytes.length).set(reqBytes);
               const rc = cExp.baml_compiler_compile(cPtr, reqBytes.length, cOut);
-              if (rc !== 0) return -2;
+              if (rc !== 0) {
+                // Normal ABI error (e.g. response allocation failure): free our
+                // input buffers and keep the instance usable for future calls.
+                cFree(cPtr, reqBytes.length);
+                cFree(cOut, 8);
+                dispose = false;
+                return -2;
+              }
               const dv = new DataView(cExp.memory.buffer, cOut, 8);
               const rPtr = dv.getUint32(0, true);
               const rLen = dv.getUint32(4, true);
@@ -1162,10 +1179,8 @@ export class BamlRuntime {
               }
               dispose = false;
             } finally {
-              // A Wasm trap (or non-zero error) does not unwind the sidecar's
-              // shadow stack or linear memory; discard the instance so it is
-              // never reused. When a `WebAssembly.Module` was supplied, the
-              // next compile transparently instantiates a fresh sidecar.
+              // Only a Wasm trap or cleanup failure leaves the sidecar's shadow
+              // stack / linear memory uncertain; discard it so it is never reused.
               if (dispose) {
                 self.#compiler = null;
               } else {
@@ -1322,19 +1337,15 @@ export class BamlRuntime {
   }
 
   /**
-   * Retires a cancelled foreign op back into Rust without waking the driver,
-   * remaining usable after `close()` so pending reservations are released once
-   * the host has ruled out further writes.
+   * Retires a cancelled foreign op back into Rust without waking the driver or
+   * allocating in Wasm linear memory, remaining usable after `close()` (even
+   * under OOM) so pending reservations are released once the host has ruled out
+   * further writes.
    */
-  #retireCancelledOp(op, message) {
+  #retireCancelledOp(op) {
     if (!this.#exports || typeof this.#exports.baml_wasm_complete !== "function") return;
     try {
-      const [ptr, len] = this.#put(message);
-      try {
-        this.#exports.baml_wasm_complete(op >>> 0, Status.Error >>> 0, ptr >>> 0, len >>> 0);
-      } finally {
-        this.#free(ptr, len);
-      }
+      this.#exports.baml_wasm_complete(op >>> 0, Status.Error >>> 0, 0, 0);
     } catch {
       // Best-effort cleanup if the Wasm instance has already trapped.
     }
@@ -1914,6 +1925,19 @@ export class BamlRuntime {
     throw new BamlError(outcome);
   }
 
+  #pumpCloseCleanup() {
+    if (!this.#exports || typeof this.#exports.baml_wasm_close !== "function") return;
+    let more = 0;
+    try {
+      more = this.#exports.baml_wasm_close() | 0;
+    } catch {
+      return;
+    }
+    if (more === 1) {
+      setTimeout(() => this.#pumpCloseCleanup(), 0);
+    }
+  }
+
   close() {
     this.#closed = true;
     this.#stdoutSink.flush();
@@ -1927,11 +1951,7 @@ export class BamlRuntime {
       for (const cancel of entry.timers ?? []) cancel();
     }
     this.#ops.clear();
-    try {
-      this.#exports?.baml_wasm_close?.();
-    } catch {
-      // Ignore traps when closing an already-trapped instance.
-    }
+    this.#pumpCloseCleanup();
     const pending = [...this.#calls.values()];
     this.#calls.clear();
     for (const c of pending) {

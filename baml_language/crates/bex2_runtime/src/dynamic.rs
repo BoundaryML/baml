@@ -65,6 +65,8 @@ pub enum LoadError {
     TypeIndexOverlap { base: u32, end: u32 },
     #[error("bound class `{0}` has a different field layout than the host runtime")]
     ClassLayoutMismatch(String),
+    #[error("class type tag {0} is retained by a rolled-back package and cannot be reused")]
+    RetainedClassTagReuse(u64),
 }
 
 /// One dynamically loaded program module, as its descriptor describes it.
@@ -132,6 +134,10 @@ struct Inner {
     packages: HashMap<u32, ThinPtr<PackageObject>>,
     /// Hooks of classes created by dynamic modules, by type tag.
     class_hooks: HashMap<u64, ClassHooks>,
+    /// Class tags owned by rolled-back packages whose hooks/rules remain live
+    /// for escaped instances until [`Registry::release`]; never reusable by new
+    /// registrations.
+    retained_class_tags: HashSet<u64>,
     programs: Vec<ProgramEntry>,
     /// Rolled-back programs kept alive until [`Registry::release`] so borrowed
     /// `&TyTemplate` / `&[Name]` slices and static data used by any escaped
@@ -327,10 +333,10 @@ impl Registry {
         if let Some(rb) = inner.pending_rollbacks.remove(&package_id) {
             for tag in &rb.classes {
                 inner.classes.remove(tag);
-                // Retain `class_hooks` until `release`: type tags are reserved
-                // monotonically so later packages cannot reuse them, and
-                // instances that escaped from a failed `$init` still rely on
-                // their `ToString`/`Equals`/`Hash` hooks.
+                inner.retained_class_tags.insert(*tag);
+                // Retain `class_hooks` until `release`: escaped instances from
+                // a failed `$init` still rely on their `ToString`/`Equals`/`Hash`
+                // hooks, and `retained_class_tags` rejects any reuse of `tag`.
             }
             for tag in &rb.enums {
                 inner.enums.remove(tag);
@@ -616,6 +622,9 @@ impl Inner {
             }
         }
         for (ci, cls) in meta.classes.iter().enumerate() {
+            if self.retained_class_tags.contains(&cls.type_tag) {
+                return Err(LoadError::RetainedClassTagReuse(cls.type_tag));
+            }
             if let Some(existing) = self.classes.get(&cls.type_tag).copied() {
                 // SAFETY: `existing` is a live `ClassObject` registered in
                 // the host or dynamic arena for the lifetime of the runtime.

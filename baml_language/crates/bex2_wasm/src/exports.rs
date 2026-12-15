@@ -394,6 +394,77 @@ fn parse_sidecar_response(
     })
 }
 
+/// Validates that an emitted package surface matches `PackageSurfaceJson`
+/// (required `id == expected_pkg_id`, required string `name`, and valid types
+/// for optional fields) so forwarding it in subsequent compiles never breaks
+/// sidecar deserialization.
+fn validate_emitted_surface(raw: &str, expected_pkg_id: u32) -> bool {
+    use bex2_runtime::embed_json::JsonVal;
+
+    let Ok(JsonVal::Object(entries)) = parse_json(raw) else {
+        return false;
+    };
+    if json_u32(json_obj_get(&entries, "id")) != Some(expected_pkg_id) {
+        return false;
+    }
+    if !matches!(json_obj_get(&entries, "name"), Some(JsonVal::String(_))) {
+        return false;
+    }
+    if let Some(v) = json_obj_get(&entries, "is_lang")
+        && !matches!(v, JsonVal::Bool(_))
+    {
+        return false;
+    }
+    if let Some(v) = json_obj_get(&entries, "exclude_tests")
+        && !matches!(v, JsonVal::Bool(_))
+    {
+        return false;
+    }
+    if let Some(v) = json_obj_get(&entries, "files") {
+        let JsonVal::Array(items) = v else {
+            return false;
+        };
+        if !items.iter().all(|item| {
+            matches!(
+                item,
+                JsonVal::Array(pair)
+                    if pair.len() == 2
+                        && matches!(pair[0], JsonVal::String(_))
+                        && matches!(pair[1], JsonVal::String(_))
+            )
+        }) {
+            return false;
+        }
+    }
+    if let Some(v) = json_obj_get(&entries, "edges") {
+        let JsonVal::Array(items) = v else {
+            return false;
+        };
+        if !items.iter().all(|item| {
+            matches!(
+                item,
+                JsonVal::Array(pair)
+                    if pair.len() == 2
+                        && matches!(pair[0], JsonVal::String(_))
+                        && json_u32(Some(&pair[1])).is_some()
+            )
+        }) {
+            return false;
+        }
+    }
+    for map_field in ["type_defs", "globals"] {
+        if let Some(v) = json_obj_get(&entries, map_field) {
+            let JsonVal::Object(map) = v else {
+                return false;
+            };
+            if !map.iter().all(|(_, mv)| json_u32(Some(mv)).is_some()) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[expect(
     clippy::needless_pass_by_value,
     reason = "signature required by CompilerHooks::compile function pointer"
@@ -448,18 +519,11 @@ fn wasm_sidecar_compile(
             format!("invalid base64 wasm from sidecar compiler: {e}"),
         )]
     })?;
-    let surface_valid = parse_json(&emitted.surface).is_ok_and(|val| {
-        matches!(
-            val,
-            bex2_runtime::embed_json::JsonVal::Object(ref entries)
-                if json_u32(json_obj_get(entries, "id")) == Some(ids.package)
-        )
-    });
-    if !surface_valid {
+    if !validate_emitted_surface(&emitted.surface, ids.package) {
         return Err(vec![CompileDiagnostic::error(
             "E_RUNTIME_COMPILER_HOST",
             format!(
-                "sidecar compiler emit response missing valid package surface for package {}",
+                "sidecar compiler emit response missing valid PackageSurfaceJson for package {}",
                 ids.package
             ),
         )]);
@@ -495,6 +559,10 @@ thread_local! {
     /// Stored separately from `STATE` so `baml_wasm_tick` can borrow `EMBEDDING`
     /// without holding a `STATE` borrow across host callbacks.
     static EMBEDDING: RefCell<Option<Embedding>> = const { RefCell::new(None) };
+    /// Set when `baml_wasm_close` is invoked while `EMBEDDING` is already
+    /// borrowed (e.g. from a synchronous host callback inside `baml_wasm_tick`)
+    /// or while bounded close cleanup still has yielded tasks remaining.
+    static PENDING_CLOSE: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
@@ -1132,22 +1200,34 @@ fn outcome_json(outcome: &CallOutcome) -> String {
     out
 }
 
-/// Cancels all in-flight calls and runs cancellation cleanup hooks (such as
-/// dropping parked dynamic-load `_finish` operations so deferred reservations
-/// are released once any late host instantiation settles).
+/// Cancels all in-flight calls and runs one bounded turn of cancellation
+/// cleanup hooks (such as dropping parked dynamic-load `_finish` operations so
+/// deferred reservations are released once any late host instantiation settles).
+///
+/// Returns `1` if more cleanup work remains (the turn yielded, or `EMBEDDING`
+/// was currently borrowed by an active `baml_wasm_tick` callback and cleanup
+/// has been deferred until that tick unwinds), or `0` once cleanup is idle.
 /// Exported by `baml-lld` for hosts that enable runtime compilation.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn baml_wasm_close() {
+pub(crate) extern "C" fn baml_wasm_close() -> i32 {
     with_state(|state| {
         state.handles.clear();
     });
-    EMBEDDING.with(|slot| {
-        if let Ok(mut borrow) = slot.try_borrow_mut()
-            && let Some(emb) = borrow.as_mut()
-        {
-            emb.cancel_all_calls();
+    PENDING_CLOSE.with(|flag| flag.set(true));
+    let more = EMBEDDING.with(|slot| {
+        if let Ok(mut borrow) = slot.try_borrow_mut() {
+            let yielded = borrow.as_mut().is_some_and(Embedding::cancel_all_calls);
+            if !yielded {
+                PENDING_CLOSE.with(|flag| flag.set(false));
+            }
+            yielded
+        } else {
+            // Re-entered from a synchronous host callback during `baml_wasm_tick`;
+            // `baml_wasm_tick` will run cancellation cleanup before returning.
+            true
         }
     });
+    i32::from(more)
 }
 
 /// `baml_wasm_poll(handle, out) -> i32`: returns `0` while running, `1` once
@@ -1218,7 +1298,21 @@ pub(crate) unsafe extern "C" fn baml_wasm_tick(budget_ns: i64, deadline_out: *mu
                 next_deadline_ns: None,
             };
         };
-        emb.run(u64::try_from(budget_ns).ok())
+        let res = emb.run(u64::try_from(budget_ns).ok());
+        if PENDING_CLOSE.with(Cell::get) {
+            let yielded = emb.cancel_all_calls();
+            if !yielded {
+                PENDING_CLOSE.with(|flag| flag.set(false));
+            }
+            return if yielded {
+                DriverStatus::Yielded
+            } else {
+                DriverStatus::Idle {
+                    next_deadline_ns: None,
+                }
+            };
+        }
+        res
     });
     match status_ {
         DriverStatus::Yielded => status::YIELDED,
