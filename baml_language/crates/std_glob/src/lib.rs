@@ -531,6 +531,31 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
         (trim_trailing_seps(&rooted, true), true)
     } else if win && is_windows_abs_path(&cfg.cwd) {
         (trim_trailing_seps(&cfg.cwd, true), true)
+    } else if win
+        && cfg.cwd.len() >= 2
+        && cfg.cwd.as_bytes()[0].is_ascii_alphabetic()
+        && cfg.cwd.as_bytes()[1] == b':'
+    {
+        // Windows drive-relative path (e.g. `C:other`): if it matches the host
+        // CWD's drive, resolve against host CWD; if it names another drive,
+        // pass it directly to the Windows host without prepending `base`.
+        let same_drive = base_raw.len() >= 2
+            && base_raw.as_bytes()[1] == b':'
+            && base_raw.as_bytes()[0].eq_ignore_ascii_case(&cfg.cwd.as_bytes()[0]);
+        if same_drive {
+            let base = base_raw.trim_end_matches(['/', '\\']);
+            let rest = cfg.cwd[2..]
+                .trim_start_matches("./")
+                .trim_start_matches(".\\");
+            let resolved = if rest.is_empty() || rest == "." {
+                base.to_owned()
+            } else {
+                trim_trailing_seps(&format!("{base}/{rest}"), true)
+            };
+            (resolved, true)
+        } else {
+            (trim_trailing_seps(&cfg.cwd, true), true)
+        }
     } else {
         let base = if win {
             base_raw.trim_end_matches(['/', '\\'])

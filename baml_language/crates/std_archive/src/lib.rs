@@ -887,16 +887,25 @@ fn zip_declared_entry_count(data: &[u8], archive_offset: u64) -> Option<u64> {
     }
     let min_eocd = data.len().saturating_sub(22 + 65_535);
     let mut eocd_pos = None;
+    let mut fallback_eocd_pos = None;
     for pos in (min_eocd..=data.len() - 22).rev() {
         if data.get(pos..pos.checked_add(4)?) == Some(&EOCD_SIG) {
             let comment_len = usize::from(read_u16(pos.checked_add(20)?)?);
-            if pos.checked_add(22)?.checked_add(comment_len) == Some(data.len()) {
+            let Some(end) = pos.checked_add(22).and_then(|n| n.checked_add(comment_len)) else {
+                continue;
+            };
+            if end == data.len() {
                 eocd_pos = Some(pos);
                 break;
             }
+            // Match `zip` 2.4.2's tolerance of trailing bytes after EOCD so
+            // archives with trailing garbage still get duplicate-checked.
+            if end < data.len() && fallback_eocd_pos.is_none() {
+                fallback_eocd_pos = Some(pos);
+            }
         }
     }
-    let eocd_pos = eocd_pos?;
+    let eocd_pos = eocd_pos.or(fallback_eocd_pos)?;
 
     let entries16 = read_u16(eocd_pos.checked_add(10)?)?;
     let cd_size32 = read_u32(eocd_pos.checked_add(12)?)?;
@@ -929,12 +938,13 @@ fn zip_declared_entry_count(data: &[u8], archive_offset: u64) -> Option<u64> {
 
 /// Opens a ZIP archive and rejects archives where `zip::ZipArchive` silently
 /// dropped one or more colliding central-directory records (including Unicode
-/// Path `0x7075` overrides and prepended-stub archives).
+/// Path `0x7075` overrides, prepended-stub archives, and trailing-byte archives).
 fn open_zip_without_duplicates(data: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
     let archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
-    if let Some(declared) = zip_declared_entry_count(data, archive.offset())
-        && (archive.len() as u64) < declared
-    {
+    let Some(declared) = zip_declared_entry_count(data, archive.offset()) else {
+        return Err("Archive central-directory entry count could not be verified".to_owned());
+    };
+    if (archive.len() as u64) < declared {
         return Err("Archive contains duplicate entries".to_owned());
     }
     Ok(archive)
