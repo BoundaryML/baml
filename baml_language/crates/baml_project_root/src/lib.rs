@@ -6,6 +6,7 @@ use std::{
 };
 
 pub const BAML_TOML: &str = "baml.toml";
+pub const BAML_WORKSPACE_TOML: &str = "baml.workspace.toml";
 pub const BAML_SRC_DIR: &str = "baml_src";
 
 /// Resolve the path that project discovery should start from.

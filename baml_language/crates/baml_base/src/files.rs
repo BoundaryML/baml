@@ -74,7 +74,8 @@ pub struct ClaimedIdentity {
 /// id, and every package-level query is keyed on it.
 ///
 /// Every file under the root belongs to the package, and namespaces are
-/// named by the folders between `path` and the file ([`crate::namespace`]).
+/// named by the folders between `path`/`src` and the file
+/// ([`crate::namespace`]).
 /// Per-root inputs (rather than one big table payload) keep invalidation
 /// scoped: adding or removing a file in one root bumps only that root's
 /// `files`, so another package's file-set-derived queries are untouched.
@@ -91,6 +92,12 @@ pub struct SourceRoot {
     /// embedded dependency roots.
     #[returns(ref)]
     pub path: PathBuf,
+
+    /// The folder below `path` that the package's sources are in; empty when
+    /// they are in `path` itself. It is part of no name.
+    #[default]
+    #[returns(ref)]
+    pub src: PathBuf,
 
     #[returns(clone)]
     pub kind: SourceRootKind,

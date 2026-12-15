@@ -857,6 +857,7 @@ impl GlobalState {
                             .db
                             .add_source_root(SourceRootSpec {
                                 path: root_path.clone(),
+                                src: spec.src.clone(),
                                 kind: spec.kind,
                                 self_name: spec.self_name.clone(),
                                 interface: None,
@@ -871,10 +872,11 @@ impl GlobalState {
                         root
                     }
                 };
-                // A root that already exists takes the claim too: its
-                // manifest may have changed, or it was created before
-                // discovery read one.
+                // A root that already exists takes the claim and the source
+                // folder too: its manifest may have changed, or it was created
+                // before discovery read one.
                 self.db.set_claimed_identity(root, spec.claim.clone());
+                self.db.set_source_folder(root, spec.src.clone());
                 // Open overlays are authoritative over the disk text. A
                 // BTreeMap keeps the root's file order deterministic (path
                 // order — the same order CLI discovery loads), so the emitted

@@ -13,6 +13,8 @@ use baml_base::{ClaimedIdentity, Name, SourceRootKind};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RootSpec {
     pub path: PathBuf,
+    /// The folder its sources are in, relative to `path`.
+    pub src: PathBuf,
     pub kind: SourceRootKind,
     /// The package's own name (`[package].name`); `None` for an unnamed
     /// project.

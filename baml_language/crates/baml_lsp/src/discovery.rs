@@ -63,6 +63,7 @@ pub trait ProjectFs: Send + Sync {
 pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
     RootSpec {
         path,
+        src: PathBuf::new(),
         kind: SourceRootKind::Workspace,
         self_name: None,
         claim: ClaimedIdentity::default(),

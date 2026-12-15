@@ -2,7 +2,7 @@
 
 use baml_base::{
     SourceFile, SourceRoot, SourceRootKind, Span,
-    namespace::{BAML_SRC_DIR, folder_names, is_transparent_folder},
+    namespace::{folder_names, is_transparent_folder},
 };
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase};
 use baml_parser::names::{Position, why_refused, with_underscores};
@@ -50,21 +50,18 @@ pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<Misnamed
         .map(|file| (root_relative_path(db, *file), *file))
         .collect();
     files.sort_by(|(left, _), (right, _)| left.cmp(right));
-    // An editor can have files open that are next to `baml_src/`. They are not
-    // the project's, so their folders don't matter.
-    if files.iter().any(|(path, _)| path.starts_with(BAML_SRC_DIR)) {
-        files.retain(|(path, _)| path.starts_with(BAML_SRC_DIR));
-    }
-
+    let src = package.src(db);
+    let source_folder = src.to_string_lossy().replace('\\', "/");
     let mut folders: IndexMap<String, Option<MisnamedFolder>> = IndexMap::new();
     for (relative, file) in files {
-        let mut path = String::new();
+        // An editor can have files open that are beside the source folder. They
+        // are not the package's, so their folders don't matter.
+        let Ok(relative) = relative.strip_prefix(src) else {
+            continue;
+        };
+        let mut path = source_folder.clone();
         let mut directly_in_package = true;
-        for (depth, name) in folder_names(&relative).into_iter().enumerate() {
-            if depth == 0 && name == BAML_SRC_DIR {
-                path = name;
-                continue;
-            }
+        for name in folder_names(relative) {
             path = format!("{path}{}{name}", if path.is_empty() { "" } else { "/" });
             if let Entry::Vacant(entry) = folders.entry(path.clone()) {
                 let message = message(&path, &name, directly_in_package);

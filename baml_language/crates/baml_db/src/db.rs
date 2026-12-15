@@ -36,6 +36,9 @@ pub struct SourceRootSpec {
     /// Root directory (canonicalized when it exists on disk; virtual paths
     /// such as `<builtin>/baml` are kept verbatim).
     pub path: PathBuf,
+    /// The folder below `path` that the package's sources are in; empty when
+    /// they are in `path` itself.
+    pub src: PathBuf,
     pub kind: SourceRootKind,
     /// The package's own name (`[package].name`, or a stdlib package's
     /// language-fixed name); `None` for an unnamed package.
@@ -57,12 +60,20 @@ impl SourceRootSpec {
     pub fn new(path: impl Into<PathBuf>, kind: SourceRootKind) -> Self {
         Self {
             path: path.into(),
+            src: PathBuf::new(),
             kind,
             self_name: None,
             interface: None,
             dependencies: Vec::new(),
             claim: ClaimedIdentity::default(),
         }
+    }
+
+    /// The sources are in the folder `src` below the root's path.
+    #[must_use]
+    pub fn reading(mut self, src: impl Into<PathBuf>) -> Self {
+        self.src = src.into();
+        self
     }
 
     #[must_use]
@@ -623,6 +634,7 @@ impl ProjectDatabase {
     pub fn add_source_root(&mut self, spec: SourceRootSpec) -> Result<SourceRoot, SourceRootError> {
         let SourceRootSpec {
             path,
+            src,
             kind,
             self_name,
             interface,
@@ -671,6 +683,8 @@ impl ProjectDatabase {
             ),
         };
 
+        self.set_source_folder(root, src);
+
         // Insert at the end of this kind's bucket. The table is sorted by
         // kind rank, so `partition_point` finds the boundary.
         let table = self.table();
@@ -703,6 +717,14 @@ impl ProjectDatabase {
             });
         }
         Ok(root)
+    }
+
+    /// Say which folder below `root`'s path its sources are in. Namespaces
+    /// follow.
+    pub fn set_source_folder(&mut self, root: SourceRoot, src: PathBuf) {
+        if src != *root.src(self) {
+            root.set_src(self).to(src);
+        }
     }
 
     /// State what `root`'s manifest claims the package is. A tracked input
@@ -1252,9 +1274,10 @@ fn stdlib_layout() -> &'static StdlibLayout {
                     .dependencies
                     .iter()
                     .map(|(edge, spec)| {
+                        let path = spec.path.as_deref().unwrap_or_default();
                         let target = lexically_normalize(
                             &PathBuf::from(format!("<builtin>/{}", manifest.package))
-                                .join(&spec.path),
+                                .join(path),
                         );
                         let target = target
                             .strip_prefix("<builtin>")
@@ -1264,7 +1287,7 @@ fn stdlib_layout() -> &'static StdlibLayout {
                             .unwrap_or_else(|| {
                                 panic!(
                                     "stdlib package `{}` depends on `{}` at `{}`, which is not an embedded stdlib package",
-                                    manifest.package, edge, spec.path
+                                    manifest.package, edge, path
                                 )
                             });
                         (Name::new(edge.as_str()), target)

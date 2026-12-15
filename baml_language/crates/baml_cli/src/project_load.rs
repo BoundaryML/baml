@@ -414,7 +414,13 @@ fn resolve_manifest_dependencies(
             if let Some(parsed) = &parsed_manifest {
                 for (child_edge, spec) in &parsed.dependencies {
                     match visit_dep(
-                        root_dir, &canonical, child_edge, &spec.path, lenient, visited, order,
+                        root_dir,
+                        &canonical,
+                        child_edge,
+                        spec.path.as_deref().unwrap_or("."),
+                        lenient,
+                        visited,
+                        order,
                         stack,
                     ) {
                         Ok(child_root) => dep_edges.push((child_edge.clone(), child_root)),
@@ -461,7 +467,7 @@ fn resolve_manifest_dependencies(
             root_dir,
             root_dir,
             edge_name,
-            &spec.path,
+            spec.path.as_deref().unwrap_or("."),
             lenient,
             &mut visited,
             &mut order,

@@ -28,6 +28,15 @@ pub fn discover_baml_files_in_tree(dir: &Path) -> Vec<PathBuf> {
     collect_baml_files(&walker(dir))
 }
 
+/// Every file below `dir` that the layout of a project depends on. Walks like
+/// [`discover_baml_files`], except that links to folders are not followed: what
+/// they lead to is checked where it is.
+pub(crate) fn project_files_below(dir: &Path) -> Vec<PathBuf> {
+    let mut builder = walker(dir);
+    builder.follow_links(false);
+    collect_files(&builder, crate::workspace::is_project_file)
+}
+
 fn walker(root: &Path) -> WalkBuilder {
     let mut builder = WalkBuilder::new(root);
     builder.standard_filters(true).follow_links(true);
@@ -35,12 +44,14 @@ fn walker(root: &Path) -> WalkBuilder {
 }
 
 fn collect_baml_files(builder: &WalkBuilder) -> Vec<PathBuf> {
+    collect_files(builder, |path| path.extension() == Some(OsStr::new("baml")))
+}
+
+fn collect_files(builder: &WalkBuilder, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = builder
         .build()
         .filter_map(Result::ok)
-        .filter(|entry| {
-            entry.path().is_file() && entry.path().extension() == Some(OsStr::new("baml"))
-        })
+        .filter(|entry| wanted(entry.path()) && entry.path().is_file())
         .map(ignore::DirEntry::into_path)
         .collect();
     files.sort();

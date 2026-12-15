@@ -1,4 +1,5 @@
-//! Typed deserialization of the project manifest, `baml.toml`.
+//! Typed deserialization of a package's manifest, `baml.toml`, and of the
+//! file that marks the top of a workspace, `baml.workspace.toml`.
 //!
 //! One set of serde structs for every consumer — the CLI (`[scripts]`,
 //! `[generator.*]`, `[test]`), the project loaders (`[package]`,
@@ -50,6 +51,18 @@ pub struct BamlToml {
 
     /// Stray top-level keys. Captured (not denied) so typos surface as
     /// warnings and forward-compatible manifests still load.
+    #[serde(flatten)]
+    pub unknown: IndexMap<String, toml::Value>,
+}
+
+/// The whole `baml.workspace.toml`. An empty one is valid.
+#[derive(Debug, Default, Deserialize)]
+pub struct WorkspaceToml {
+    /// `[dependencies]` that packages opt into with `{ workspace = true }`.
+    /// Paths start from the folder holding this file.
+    #[serde(default)]
+    pub dependencies: IndexMap<String, DependencySpec>,
+
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
 }
@@ -114,6 +127,10 @@ pub struct Package {
     /// guidance-rich error rather than a bare serde "missing field".
     pub name: Option<String>,
 
+    /// `[package].src`: the folder the package's `.baml` files are in,
+    /// relative to the manifest. The manifest's own folder when omitted.
+    pub src: Option<String>,
+
     /// `[package].prelude` — stdlib-only: the package is implicitly reachable
     /// from every package, under its own name, with no `[dependencies]`
     /// entry. The installer honors it for embedded stdlib manifests only; a
@@ -157,13 +174,16 @@ impl Script {
     }
 }
 
-/// One `[dependencies]` entry.
+/// One `[dependencies]` entry. The edge name is the table key.
 ///
-/// Only path dependencies exist: `x = { path = "../x" }`, resolved relative
-/// to the directory holding this manifest. The edge name is the table key.
+/// It has exactly one of `path`, relative to the folder holding the manifest,
+/// and `workspace = true`, which takes the entry of the same name from
+/// `baml.workspace.toml`. [`crate::workspace`] checks that and finds the
+/// package.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct DependencySpec {
-    pub path: String,
+    pub path: Option<String>,
+    pub workspace: Option<bool>,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
@@ -208,6 +228,11 @@ pub struct GeneratorManifest {
 
 /// Parse `baml.toml` text into the typed manifest.
 pub fn parse(content: &str) -> Result<BamlToml, toml::de::Error> {
+    toml::from_str(content)
+}
+
+/// Parse `baml.workspace.toml` text.
+pub fn parse_workspace(content: &str) -> Result<WorkspaceToml, toml::de::Error> {
     toml::from_str(content)
 }
 
@@ -321,13 +346,7 @@ pub fn unknown_field_warnings(manifest: &BamlToml) -> Vec<String> {
             warnings.push(format!("ignoring unrecognized key `{key}` in [package]"));
         }
     }
-    for (name, dependency) in &manifest.dependencies {
-        for key in dependency.unknown.keys() {
-            warnings.push(format!(
-                "ignoring unrecognized key `{key}` in [dependencies.{name}]"
-            ));
-        }
-    }
+    warnings.extend(unknown_dependency_keys(&manifest.dependencies));
     for (name, generator) in &manifest.generator {
         for key in generator.get_ref().unknown.keys() {
             warnings.push(format!(
@@ -351,6 +370,29 @@ pub fn unknown_field_warnings(manifest: &BamlToml) -> Vec<String> {
         }
     }
     warnings
+}
+
+/// The same for `baml.workspace.toml`.
+pub fn unknown_workspace_field_warnings(workspace: &WorkspaceToml) -> Vec<String> {
+    workspace
+        .unknown
+        .keys()
+        // The wrapper reads `toolchain` to choose the executable.
+        .filter(|key| *key != "toolchain")
+        .map(|key| format!("ignoring unrecognized top-level key `{key}` in baml.workspace.toml"))
+        .chain(unknown_dependency_keys(&workspace.dependencies))
+        .collect()
+}
+
+fn unknown_dependency_keys(
+    dependencies: &IndexMap<String, DependencySpec>,
+) -> impl Iterator<Item = String> {
+    dependencies.iter().flat_map(|(name, dependency)| {
+        dependency
+            .unknown
+            .keys()
+            .map(move |key| format!("ignoring unrecognized key `{key}` in [dependencies.{name}]"))
+    })
 }
 
 #[cfg(test)]
@@ -397,7 +439,28 @@ mod tests {
         )
         .unwrap();
         assert!(m.package.as_ref().unwrap().prelude);
-        assert_eq!(m.dependencies["util"].path, "../util");
+        assert_eq!(m.dependencies["util"].path.as_deref(), Some("../util"));
+    }
+
+    #[test]
+    fn parses_a_workspace_manifest() {
+        assert!(parse_workspace("").unwrap().dependencies.is_empty());
+        let w = parse_workspace(
+            "wat = 1\n[toolchain]\nversion = \"1.0.0\"\n\
+             [dependencies]\nauth = { path = \"packages/auth\", pth = \"x\" }\n",
+        )
+        .unwrap();
+        assert_eq!(
+            w.dependencies["auth"].path.as_deref(),
+            Some("packages/auth")
+        );
+        assert_eq!(
+            unknown_workspace_field_warnings(&w),
+            [
+                "ignoring unrecognized top-level key `wat` in baml.workspace.toml",
+                "ignoring unrecognized key `pth` in [dependencies.auth]",
+            ]
+        );
     }
 
     #[test]
