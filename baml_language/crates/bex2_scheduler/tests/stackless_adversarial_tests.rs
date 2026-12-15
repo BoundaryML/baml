@@ -1080,11 +1080,11 @@ fn stack_size_change_between_tasks() {
 
 #[test]
 fn root_tasks_do_not_hold_a_stack_before_they_run() {
-    let _guard = test_guard();
     // WASM_BACKEND.md: task stacks are allocated on first use and pooled. An
     // embedder that starts many calls before running the driver must not
     // need a stack per call up front.
     const SIZE: usize = 1024 * 1024;
+    let _guard = test_guard();
     STACK_PROBE_SIZE.store(SIZE, Ordering::SeqCst);
     StacklessConfig {
         task_stack_size: SIZE,

@@ -23,10 +23,10 @@
 //!    remain, the task completed with `worker.resume_value`.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ffi::c_void,
     ptr,
-    sync::{Arc, Once},
+    sync::{Arc, Mutex, Once},
 };
 
 use bex2_abi::{
@@ -36,13 +36,185 @@ use bex2_heap::{FRAME_SITE_OFFSET, RootVisitor, RunningStack, lookup_site, set_r
 use bex2_heap_types::Value;
 
 use super::{
-    BexScheduler, ExternalPumpStatus, Ordering, WorkerSlotGuard, monotonic_now_ns,
-    pump_external_runtimes,
+    BexScheduler, EXTERNAL_PUMPS, ExternalPumpFn, HAS_EXTERNAL_PUMPS, Ordering, WorkerSlot,
+    WorkerSlotGuard,
+};
+pub(super) use crate::task_stack::{
+    BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
 };
 use crate::{
-    stackless::{ActiveWorkerGuard, call_resume_thunk, time_slice_ns},
-    task::{BexTask, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, RunItem, TASK_DEAD, TASK_RUNNABLE},
+    stackless::{ActiveWorkerGuard, call_resume_thunk, fuel_refill, time_slice_ns},
+    task::{
+        BexTask, NativeFutureTask, PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, RunItem, TASK_DEAD,
+        TASK_RUNNABLE,
+    },
 };
+
+/// Monotonic nanoseconds from the clock registered with
+/// [`bex2_heap::set_monotonic_clock`] (the host clock on wasm).
+#[inline]
+pub fn monotonic_now_ns() -> u64 {
+    bex2_heap::monotonic_ns()
+}
+
+/// Cooperative pump callback status returned by [`ExternalPumpFn`]:
+/// - `0`: no work ran and no runnable work remains (`Idle`).
+/// - `1`: work ran and may have woken BEX tasks/timers/I/O, with none left runnable (`Progressed`).
+/// - `>= 2`: runnable work still remains in the external runtime (`MoreWork`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ExternalPumpStatus {
+    Idle = 0,
+    Progressed = 1,
+    MoreWork = 2,
+}
+
+/// Invokes all registered external runtime pumps once. Returns the highest
+/// [`ExternalPumpStatus`] reported across all pumps. Zero-allocation fast path
+/// when 0–4 pumps are registered.
+pub(crate) fn pump_external_runtimes() -> ExternalPumpStatus {
+    if !HAS_EXTERNAL_PUMPS.load(Ordering::Acquire) {
+        return ExternalPumpStatus::Idle;
+    }
+    let mut inline: [Option<ExternalPumpFn>; 4] = [None; 4];
+    let mut inline_len = 0usize;
+    let overflow: Option<Vec<ExternalPumpFn>> = {
+        let list = EXTERNAL_PUMPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if list.len() <= inline.len() {
+            for (slot, &p) in inline.iter_mut().zip(list.iter()) {
+                *slot = Some(p);
+            }
+            inline_len = list.len();
+            None
+        } else {
+            Some(list.clone())
+        }
+    };
+    let mut status = ExternalPumpStatus::Idle;
+    let fold = |cur: ExternalPumpStatus, rc: u8| match rc {
+        0 => cur,
+        1 => cur.max(ExternalPumpStatus::Progressed),
+        _ => ExternalPumpStatus::MoreWork,
+    };
+    if let Some(extra) = overflow {
+        for pump in extra {
+            // SAFETY: Registered external pump function pointer is `'static`.
+            status = fold(status, unsafe { pump() });
+        }
+    } else {
+        for pump in inline[..inline_len].iter().flatten() {
+            // SAFETY: Registered external pump function pointer is `'static`.
+            status = fold(status, unsafe { pump() });
+        }
+    }
+    status
+}
+
+#[inline]
+pub(super) const fn default_worker_count() -> usize {
+    1
+}
+
+#[inline]
+pub(super) const fn normalize_worker_count(_max_workers: usize) -> usize {
+    1
+}
+
+#[inline]
+pub(super) const fn detect_migrate_stress() -> bool {
+    false
+}
+
+#[inline]
+pub(super) fn init_task_stack(task: &mut BexTask, stack: BexTaskStack) {
+    task.init_stack(stack);
+}
+
+#[inline]
+pub(super) fn init_finalizer_stack(task: &mut BexTask, stack: BexTaskStack) {
+    task.init_stack(stack);
+}
+
+#[inline]
+pub(super) fn unpack_net_wait_extra(extra: usize) -> (u32, bool) {
+    crate::stackless::unpack_net_wait_extra(extra)
+}
+
+/// Zero-sized per-worker local-cache extension (stackless uses one worker and no work-stealing RNG).
+pub(super) struct LocalCacheExtra;
+
+impl LocalCacheExtra {
+    #[inline]
+    pub(super) const fn new(_slot: usize) -> Self {
+        Self
+    }
+}
+
+/// Zero-sized per-worker slot extension (stackless uses a single FIFO run queue).
+pub(super) struct WorkerSlotExtra;
+
+impl WorkerSlotExtra {
+    #[inline]
+    pub(super) const fn new() -> Self {
+        Self
+    }
+}
+
+/// Stackless scheduler backend state: single FIFO run queue and rooted embedder tasks.
+pub(super) struct SchedulerBackend {
+    pub(super) run_queue: Mutex<VecDeque<RunItem>>,
+    pub(super) roots: Mutex<RootTable>,
+}
+
+impl SchedulerBackend {
+    pub(super) fn new(_max_workers: usize) -> Self {
+        Self {
+            run_queue: Mutex::new(VecDeque::new()),
+            roots: Mutex::new(RootTable::default()),
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::unused_self)]
+    pub(super) fn bind_self(&self, _sched: &Arc<BexScheduler>) {}
+}
+
+/// Per-turn preemption budget for stackless execution.
+///
+/// Measures the entire turn (including immediate `ContinueSameTask`
+/// continuations) against the configured fuel and time slice.
+pub(super) struct TaskTurn {
+    start_ns: u64,
+}
+
+impl TaskTurn {
+    #[inline]
+    pub(super) fn begin(worker: &mut OSWorker) -> Self {
+        let start_ns = monotonic_now_ns();
+        worker.set_fuel(fuel_refill());
+        Self { start_ns }
+    }
+
+    #[inline]
+    pub(super) fn mark_run_start(&self, _sched: &BexScheduler, ws: &WorkerSlot) {
+        ws.run_start_ns.store(self.start_ns, Ordering::Release);
+    }
+
+    #[inline]
+    pub(super) fn should_yield_continuation(
+        &self,
+        _sched: &BexScheduler,
+        worker: &mut OSWorker,
+    ) -> bool {
+        // Preserve preemption budget across immediate continuations (e.g. tight
+        // `sleep(0ns)` loops): charge fuel and yield back to the driver once fuel
+        // or the turn time slice is exhausted.
+        let remaining = worker.fuel().saturating_sub(1);
+        worker.set_fuel(remaining);
+        remaining <= 0 || monotonic_now_ns().saturating_sub(self.start_ns) >= time_slice_ns()
+    }
+}
 
 /// Result of one [`BexScheduler::run_until_idle`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +351,78 @@ unsafe extern "C" fn program_init_trampoline(
 
 impl BexScheduler {
     // ========================================================================
+    // Backend hooks shared with `scheduler.rs`
+    // ========================================================================
+
+    pub(super) unsafe fn visit_backend_gc_roots(&self, visitor: &mut dyn RootVisitor) {
+        // SAFETY: called during STW GC.
+        unsafe { self.visit_root_table(visitor) };
+    }
+
+    #[inline]
+    #[allow(clippy::unused_self)]
+    pub(super) fn on_earlier_timer_armed(&self) {}
+
+    pub(super) fn ensure_root_stack(
+        &self,
+        slot: usize,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+    ) -> bool {
+        // SAFETY: `task` is exclusively owned by this turn.
+        let t = unsafe { &mut *task };
+        // Stackless root tasks also get their stack on first run, so
+        // roots that have not started hold no stack.
+        if t.is_root && t.stack.is_none() {
+            match self.try_acquire_stack_fast(Some(slot)) {
+                Ok(stack) => t.init_stack(stack),
+                Err(err) => {
+                    let (exc, ctx) = worker.build_panic_with_cause(
+                        RtPanic::UserPanic(&format!("failed to allocate task stack: {err}")),
+                        Value::NULL,
+                    );
+                    // SAFETY: `task` is non-moving.
+                    let t = unsafe { &mut *task };
+                    t.thrown_value = exc;
+                    t.thrown_context = ctx;
+                    t.has_exception = 1;
+                    self.complete_stackless_root(slot, task);
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub(super) unsafe fn execute_task_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
+        // SAFETY: `task` is running on `worker`, with its state installed in `worker`.
+        unsafe {
+            self.stackless_run_frames(worker, task);
+        }
+    }
+
+    #[inline]
+    pub(super) fn complete_root_task(&self, slot: usize, task: *mut BexTask) {
+        self.complete_stackless_root(slot, task);
+    }
+
+    pub(super) fn drain_backend_queues_on_drop(&self) {
+        for item in std::mem::take(
+            &mut *self
+                .backend
+                .run_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ) {
+            if let Some(nf) = item.as_native_future() {
+                // SAFETY: Consumes queue's reference on dropped scheduler.
+                unsafe { NativeFutureTask::release_ref(nf) };
+            }
+        }
+    }
+
+    // ========================================================================
     // Run queue (replaces the native deques, global queue, and parkers)
     // ========================================================================
 
@@ -191,14 +435,16 @@ impl BexScheduler {
     /// Enqueues a runnable item on the single run queue.
     #[inline]
     pub fn push_global(&self, item: RunItem) {
-        self.run_queue
+        self.backend
+            .run_queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push_back(item);
     }
 
     fn pop_run_item(&self) -> Option<RunItem> {
-        self.run_queue
+        self.backend
+            .run_queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pop_front()
@@ -206,6 +452,7 @@ impl BexScheduler {
 
     fn has_ready_items(&self) -> bool {
         !self
+            .backend
             .run_queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -555,6 +802,7 @@ impl BexScheduler {
 
     fn set_root_on_done(&self, id: RootTaskId, on_done: Box<dyn FnOnce() + Send>) {
         let mut table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -631,6 +879,7 @@ impl BexScheduler {
         self.shutdown.store(false, Ordering::Release);
         let task = task.unwrap_or_else(|| self.tasks.allocate());
         let mut table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -669,6 +918,7 @@ impl BexScheduler {
     /// The outcome of root task `id` (`Pending` also for unknown ids).
     pub fn root_outcome(&self, id: RootTaskId) -> RootTaskOutcome {
         let table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -682,6 +932,7 @@ impl BexScheduler {
     /// `None` while it is still running.
     pub fn take_root_outcome(&self, id: RootTaskId) -> Option<RootTaskOutcome> {
         let mut table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -707,6 +958,7 @@ impl BexScheduler {
         };
         let (kind, on_done) = {
             let mut table = self
+                .backend
                 .roots
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -746,6 +998,7 @@ impl BexScheduler {
     /// [`Self::unpin_values`]. Returns the pin's id.
     pub fn pin_values(&self, values: Vec<Value>) -> u64 {
         let mut table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -758,6 +1011,7 @@ impl BexScheduler {
     /// The current values of pin `id` (empty for an unknown id).
     pub fn pinned_values(&self, id: u64) -> Vec<Value> {
         let table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -767,6 +1021,7 @@ impl BexScheduler {
     /// Replaces value `index` of pin `id`.
     pub fn set_pinned_value(&self, id: u64, index: usize, value: Value) {
         let mut table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -780,6 +1035,7 @@ impl BexScheduler {
     /// Releases pin `id`, returning its current values.
     pub fn unpin_values(&self, id: u64) -> Vec<Value> {
         let mut table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -789,6 +1045,7 @@ impl BexScheduler {
     /// Visits the root table's values (arguments and outcomes).
     pub(super) unsafe fn visit_root_table(&self, visitor: &mut dyn RootVisitor) {
         let mut table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
