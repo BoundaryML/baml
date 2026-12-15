@@ -380,16 +380,20 @@ impl Registry {
         self.virtual_cache_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// A dynamically registered package by runtime id (including staged
-    /// packages currently running `$init` so lexical `reflect.Package.current()`
-    /// resolves them, while [`Self::loaded_packages`] remains published-only).
+    /// A dynamically loaded (published) package by runtime id.
     pub fn package(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
-        self.read().packages.get(&id).copied()
+        let inner = self.read();
+        inner
+            .loaded
+            .iter()
+            .find(|(pid, _)| *pid == id)
+            .map(|(_, p)| *p)
     }
 
     /// Resolves a package by its runtime id across both host packages (honoring
-    /// any explicit `host_keys.packages` runtime-id mapping) and published
-    /// dynamic packages.
+    /// any explicit `host_keys.packages` runtime-id mapping) and dynamically
+    /// registered packages (including staged packages currently running `$init`
+    /// for lexical `reflect.Package.current()`).
     pub(crate) fn package_by_runtime_id(
         &self,
         id: u32,
@@ -403,19 +407,12 @@ impl Registry {
             if let Some(idx) = keys.packages.iter().position(|&pid| pid == id) {
                 return host_packages.get(idx).copied();
             }
-            return inner
-                .loaded
-                .iter()
-                .find(|(pid, _)| *pid == id)
-                .map(|(_, p)| *p);
+            return inner.packages.get(&id).copied();
         }
-        host_packages.get(id as usize).copied().or_else(|| {
-            inner
-                .loaded
-                .iter()
-                .find(|(pid, _)| *pid == id)
-                .map(|(_, p)| *p)
-        })
+        host_packages
+            .get(id as usize)
+            .copied()
+            .or_else(|| inner.packages.get(&id).copied())
     }
 
     /// The dynamically loaded packages, in load order, with their runtime ids.

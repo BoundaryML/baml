@@ -547,10 +547,16 @@ fn staged_package_hidden_until_published_and_rollback_removes_it() {
         program(w).dynamic_packages().package(21).is_none(),
         "uninitialized package must not be returned by package()"
     );
+    assert_eq!(
+        program(w).package_by_runtime_id(21),
+        Some(loaded.package),
+        "lexical lookup must resolve the staged package during `$init`"
+    );
 
     // Simulating `$init` failure: rollback removes the package from lookup.
     program(w).dynamic_packages().rollback_package(21);
     assert!(program(w).dynamic_packages().package(21).is_none());
+    assert!(program(w).package_by_runtime_id(21).is_none());
     assert!(
         program(w)
             .dynamic_packages()
