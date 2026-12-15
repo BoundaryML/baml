@@ -86,6 +86,7 @@ baml_base = { path = "crates/baml_base", default-features = false }
 baml_artifact = { path = "crates/baml_artifact" }
 baml_bcu = { path = "crates/baml_bcu" }
 baml_rust_workspace = { path = "crates/baml_rust_workspace" }
+baml_native_plan = { path = "crates/baml_native_plan" }
 baml_native_rt = { path = "crates/baml_native_rt" }
 baml_cranelift = { path = "crates/baml_cranelift" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }

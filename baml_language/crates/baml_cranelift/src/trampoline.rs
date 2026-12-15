@@ -32,8 +32,8 @@ use crate::{
     reach::{CallValAbi, CompiledFuncSpec, ReachableSet, ScalarAbi, TypeKey},
     rodata::RuntimeTable,
     symbols::{
-        CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, program_init_sig,
-        trampoline_sig,
+        CallValAbiClifExt, CompiledSymbols, RuntimeCallSpec, ScalarAbiClifExt, c_main_sig,
+        cleanup_hook_sig, program_init_sig, trampoline_sig,
     },
 };
 

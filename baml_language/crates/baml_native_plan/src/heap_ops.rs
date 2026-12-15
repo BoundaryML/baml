@@ -1,18 +1,18 @@
-//! Native lowering of MIR heap ops, read from the `[lowering]` column of
-//! [`baml_bcu::heap_op_table`]. `lower.rs` interprets it and `reach.rs` derives
-//! the declarations each op needs from it.
+//! Table-driven lowering of MIR heap ops, read from the `[lowering]` column of
+//! [`baml_bcu::heap_op_table`]. Shared by `baml_cranelift`, `baml_wasm`, and
+//! [`crate::reach`].
 
 use baml_bcu::mir::{CallHeapOp, InlineHeapOp};
 
 use crate::{
     reach::NamedType,
-    symbols::{RuntimeCallSpec, RuntimeFuncs},
+    runtime_imports::{RtImport, rt_field},
 };
 
 /// One argument of a runtime helper call, lowered in [`Phase`] order.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Opnd {
-    /// The mutator (pinned register).
+pub enum Opnd {
+    /// The mutator/worker pointer.
     M,
     /// Value argument `i`, boxed (two words).
     V(usize),
@@ -48,7 +48,7 @@ pub(crate) enum Opnd {
 
 /// When an operand's IR is created: phase by phase, each in operand order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
+pub enum Phase {
     /// Value arguments and scalar unpacks.
     Args,
     /// Static-metadata loads.
@@ -60,10 +60,9 @@ pub(crate) enum Phase {
 }
 
 impl Opnd {
-    pub(crate) const PHASES: [Phase; 4] =
-        [Phase::Args, Phase::Metadata, Phase::Constants, Phase::Late];
+    pub const PHASES: [Phase; 4] = [Phase::Args, Phase::Metadata, Phase::Constants, Phase::Late];
 
-    pub(crate) const fn phase(self) -> Phase {
+    pub const fn phase(self) -> Phase {
         match self {
             Self::M | Self::V(_) | Self::I(_) | Self::IOr0(_) | Self::VOr0(_) | Self::TypeArg => {
                 Phase::Args
@@ -81,7 +80,7 @@ impl Opnd {
     }
 
     /// The number of value arguments an op with these operands requires.
-    pub(crate) fn required_args(opnds: &[Self]) -> usize {
+    pub fn required_args(opnds: &[Self]) -> usize {
         opnds
             .iter()
             .filter_map(|opnd| match *opnd {
@@ -95,17 +94,17 @@ impl Opnd {
 
 /// Declarations an op needs that none of its operands name.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum ReachHint {
+pub enum ReachHint {
     /// The runtime may raise the well-known JSON error classes.
     JsonErrors,
 }
 
 /// How one heap op is lowered.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum Lowering {
+pub enum Lowering {
     /// A call to a `baml_rt_*` helper.
     Rt {
-        rt: fn(&RuntimeFuncs) -> &RuntimeCallSpec,
+        rt: RtImport,
         args: &'static [Opnd],
         hint: Option<ReachHint>,
     },
@@ -125,7 +124,7 @@ pub(crate) enum Lowering {
 }
 
 /// The [`Lowering`] of every heap op, from the table.
-pub(crate) trait HeapLowering {
+pub trait HeapLowering {
     fn lowering(self) -> Lowering;
 }
 
@@ -150,7 +149,7 @@ macro_rules! lowering {
     };
     ($name:ident [$rt:ident($($arg:expr),*) $(+ $hint:ident)?]) => {
         Lowering::Rt {
-            rt: |r| &r.$rt,
+            rt: rt_field::$rt,
             args: &[$($arg),*],
             hint: None $(.or(Some(ReachHint::$hint)))?,
         }
