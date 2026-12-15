@@ -966,3 +966,15 @@ test "bigint_generic_path_spawn_captured_div_by_zero" {
         baml.panics.DivisionByZero => null
     }
 }
+
+// Assigning a bigint literal narrows the local to that literal's type. MIR
+// must know the constant is of it, or the narrow fails verification.
+function bigint_reassigned_literal() -> bigint {
+    let x = 1n;
+    x = 0n;
+    x
+}
+
+test "test_bigint_reassigned_literal" {
+    assert.equal(bigint_reassigned_literal(), 0n)
+}
