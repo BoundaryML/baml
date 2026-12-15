@@ -802,6 +802,7 @@ export class BamlRuntime {
   #detectDeadlocks;
   #deadlineTimer = null;
   #closed = false;
+  #closeCleanupPending = false;
   #budgetNs;
 
   stats = {
@@ -1204,6 +1205,13 @@ export class BamlRuntime {
       },
       instantiate(op, ptr, len) {
         const id = op >>> 0;
+        if (self.#closed) {
+          // Runtime was closed during the same tick (e.g. from a compiler
+          // callback). Defer zero-alloc cancellation so Rust retires the
+          // reservation once the active tick releases its embedding borrow.
+          queueMicrotask(() => self.#retireCancelledOp(id));
+          return;
+        }
         const entry = { kind: "instantiate" };
         self.#ops.set(id, entry);
         const bytes = new Uint8Array(self.#exports.memory.buffer, ptr >>> 0, len >>> 0).slice();
@@ -1228,7 +1236,7 @@ export class BamlRuntime {
             }
             (imports[imp.module] ??= {})[imp.name] = value;
           }
-          if (self.#ops.get(id) !== entry) return null;
+          if (self.#closed || self.#ops.get(id) !== entry) return null;
           const instance = await WebAssembly.instantiate(module, imports);
           const descriptor = instance.exports.BAML_PROGRAM?.value;
           if (typeof descriptor !== "number") {
@@ -1237,20 +1245,22 @@ export class BamlRuntime {
           return fsCodec.encodeU32(descriptor);
         })().then(
           (out) => {
-            if (out === null || self.#ops.get(id) !== entry) {
+            if (out === null || self.#closed || self.#ops.get(id) !== entry) {
+              if (self.#ops.get(id) === entry) self.#ops.delete(id);
               // Acknowledge cancellation back to Rust now that instantiation
               // can no longer touch the reserved memory/table slots, so Rust
               // retires the pending callback and frees its reservation even
               // after `close()`.
-              self.#retireCancelledOp(id, "instantiate cancelled");
+              self.#retireCancelledOp(id);
               return;
             }
             self.#ops.delete(id);
             self.complete(id, Status.End, out);
           },
           (e) => {
-            if (self.#ops.get(id) !== entry) {
-              self.#retireCancelledOp(id, "instantiate cancelled");
+            if (self.#closed || self.#ops.get(id) !== entry) {
+              if (self.#ops.get(id) === entry) self.#ops.delete(id);
+              self.#retireCancelledOp(id);
               return;
             }
             self.#ops.delete(id);
@@ -1925,7 +1935,7 @@ export class BamlRuntime {
     throw new BamlError(outcome);
   }
 
-  #pumpCloseCleanup() {
+  #pumpCloseCleanup(remainingTurns = 16) {
     if (!this.#exports || typeof this.#exports.baml_wasm_close !== "function") return;
     let more = 0;
     try {
@@ -1933,8 +1943,15 @@ export class BamlRuntime {
     } catch {
       return;
     }
-    if (more === 1) {
-      setTimeout(() => this.#pumpCloseCleanup(), 0);
+    // Bound cleanup turns and unref the timer so a non-terminating static
+    // initializer (`ProgramInit`) cannot loop forever or keep Node.js alive.
+    if (more === 1 && remainingTurns > 1 && !this.#closeCleanupPending) {
+      this.#closeCleanupPending = true;
+      const timer = setTimeout(() => {
+        this.#closeCleanupPending = false;
+        this.#pumpCloseCleanup(remainingTurns - 1);
+      }, 0);
+      timer?.unref?.();
     }
   }
 
