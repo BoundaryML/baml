@@ -46,8 +46,6 @@ jobs:
       codegen: ${{ steps.check_codegen.outputs.changed }}
       # Docs example changes need the CLI, but not the full platform/SDK matrix.
       documentation_snippets: ${{ steps.check_documentation_snippets.outputs.changed }}
-      # Flag for typescript2/webview changes
-      webview: ${{ steps.check_webview.outputs.changed }}
       # Flag for typescript2 grammar changes
       grammar: ${{ steps.check_grammar.outputs.changed }}
       # Flag for unsafe code changes (bex_heap) - triggers Miri tests
@@ -300,24 +298,6 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check if webview changed
-        id: check_webview
-        env:
-          MERGE_BASE: ${{ steps.merge_base.outputs.sha }}
-        run: |
-          if git diff --quiet "${MERGE_BASE}...HEAD" -- \
-            ':typescript2/app-vscode-webview/**' \
-            ':typescript2/pkg-playground/**' \
-            ':typescript2/pkg-proto/**' \
-            ':baml_language/crates/bridge_ctypes/types/**' \
-            ':baml_language/crates/bridge_wasm/**' \
-            ':.github/workflows/webview-tests.reusable.yaml' \
-          ; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check if grammar changed
@@ -704,13 +684,6 @@ jobs:
     needs: determine_changes
     if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
     uses: ./.github/workflows/wasm-pack-tests.reusable.yaml
-    secrets: inherit
-
-  webview-tests:
-    name: "Webview Tests"
-    needs: determine_changes
-    if: needs.determine_changes.outputs.webview == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
-    uses: ./.github/workflows/webview-tests.reusable.yaml
     secrets: inherit
 
   grammar-tests:
@@ -1102,7 +1075,6 @@ jobs:
       - wrapper-tests
       - documentation-snippets
       - wasm-pack-tests
-      - webview-tests
       - grammar-tests
       - linguist-compile-gate
       # - miri-tests  # TEMPORARILY DISABLED: miri tests timing out
@@ -1131,7 +1103,6 @@ jobs:
           echo "| wrapper-tests | ${{ needs.wrapper-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| documentation-snippets | ${{ needs.documentation-snippets.result }} |" >> "$GITHUB_STEP_SUMMARY"
           echo "| wasm-pack-tests | ${{ needs.wasm-pack-tests.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| webview-tests | ${{ needs.webview-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| grammar-tests | ${{ needs.grammar-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| linguist-compile-gate | ${{ needs.linguist-compile-gate.result }} |" >> $GITHUB_STEP_SUMMARY
           # echo "| miri-tests | ${{ needs.miri-tests.result }} |" >> $GITHUB_STEP_SUMMARY  # TEMPORARILY DISABLED
@@ -1170,7 +1141,6 @@ jobs:
       - wrapper-tests
       - documentation-snippets
       - wasm-pack-tests
-      - webview-tests
       - grammar-tests
       - linguist-compile-gate
       # - miri-tests  # TEMPORARILY DISABLED: miri tests timing out

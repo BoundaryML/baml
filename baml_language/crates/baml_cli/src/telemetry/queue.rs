@@ -43,7 +43,7 @@ use std::{
     time::Duration,
 };
 
-/// How often a long-running process (LSP, playground) seals and ships its
+/// How often a long-running process (LSP) seals and ships its
 /// live file so events don't wait for process exit. Bounded wire-latency
 /// for any event is roughly this interval.
 pub(super) const ROTATE_INTERVAL: Duration = Duration::from_secs(10 * 60);

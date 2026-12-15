@@ -5,7 +5,6 @@ export { ExecutionPanel } from './ExecutionPanel';
 export type { ExecutionPanelProps } from './ExecutionPanel';
 export type { RuntimePort } from './runtime-port';
 export { WorkerRuntimePort } from './ports/WorkerRuntimePort';
-export { WebSocketRuntimePort } from './ports/WebSocketRuntimePort';
 export { projectLabel, projectLabels, toProjectEntry } from './project-label';
 export type { ProjectEntry } from './project-label';
 export { createRunStoreClient } from './run-store-client';
@@ -79,7 +78,6 @@ export type {
   WorkerOutMessage,
   WorkerInMessage,
   WorkerInitMessage,
-  WebSocketInMessage,
   WebSocketOutMessage,
   ControlFlowGraph,
   DiagnosticEntry,

@@ -20,28 +20,13 @@ use crate::{
 /// the session's negotiated position encoding; advertising it is mandatory
 /// whenever the client offered `positionEncodings`.
 ///
-/// `open_panel` is whether the host installed
-/// [`GlobalState::set_open_panel_handler`]. Code lenses and
-/// [`OPEN_PANEL_COMMAND`] are advertised together and only then: a lens is a
-/// button for that command, so a host that cannot run it must not show one.
-///
 /// Diagnostics are push-only (`publishDiagnostics`); the pull provider is
 /// deliberately absent so editors never show each diagnostic twice.
 /// The BAML-specific protocol versions, published to clients in
 /// `capabilities.experimental.baml` so the extension's version-skew check
 /// has something to read (it silently skips servers that send nothing).
-///
-/// The playground numbers are the ones the `/api/ws` handshake's `hello`
-/// frame sends, so a client can learn them before opening a socket.
-///
-/// Playground protocol 3: `startRun` and `startPreviewRun` carry the
-/// arguments form's JSON text in `args` (protocol 2 sent proto bytes in
-/// `argsBytes`). The two are not compatible, so a client of either refuses
-/// a server of the other instead of hanging on a run that never starts.
 pub(crate) const LSP_PROTOCOL: u32 = 1;
 pub(crate) const MIN_SUPPORTED_CLIENT_LSP_PROTOCOL: u32 = 1;
-pub const PLAYGROUND_PROTOCOL: u32 = 3;
-pub const MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL: u32 = 3;
 
 /// The `BamlServerMetadata` the extension reads from
 /// `capabilities.experimental.baml` (camelCase is the wire contract).
@@ -51,14 +36,11 @@ fn baml_server_metadata() -> serde_json::Value {
             "toolchainVersion": baml_version::CANONICAL_VERSION,
             "lspProtocol": LSP_PROTOCOL,
             "minSupportedClientLspProtocol": MIN_SUPPORTED_CLIENT_LSP_PROTOCOL,
-            "playgroundProtocol": PLAYGROUND_PROTOCOL,
-            "minSupportedClientPlaygroundProtocol": MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL,
-            "capabilities": ["openPlayground.v1", "listProjects.v1", "playgroundWebSocket.v1"],
         }
     })
 }
 
-pub fn server_capabilities(encoding: PositionEncoding, open_panel: bool) -> ServerCapabilities {
+pub fn server_capabilities(encoding: PositionEncoding) -> ServerCapabilities {
     ServerCapabilities {
         position_encoding: Some(encoding.to_lsp_kind()),
         text_document_sync: Some(TextDocumentSyncCapability::Options(
@@ -122,25 +104,17 @@ pub fn server_capabilities(encoding: PositionEncoding, open_panel: bool) -> Serv
             resolve_provider: Some(false),
             ..lsp_types::CompletionOptions::default()
         }),
-        // Lenses ship fully resolved; `codeLens/resolve` is the identity so
-        // clients that honour `resolveProvider` get an answer rather than
-        // `MethodNotFound`.
-        code_lens_provider: open_panel.then_some(lsp_types::CodeLensOptions {
-            resolve_provider: Some(true),
-        }),
-        execute_command_provider: open_panel.then(|| lsp_types::ExecuteCommandOptions {
-            commands: vec![OPEN_PANEL_COMMAND.to_owned()],
-            work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
-        }),
+        code_lens_provider: None,
+        execute_command_provider: None,
         experimental: Some(baml_server_metadata()),
 
         ..ServerCapabilities::default()
     }
 }
 
-pub fn initialize_result(encoding: PositionEncoding, open_panel: bool) -> InitializeResult {
+pub fn initialize_result(encoding: PositionEncoding) -> InitializeResult {
     InitializeResult {
-        capabilities: server_capabilities(encoding, open_panel),
+        capabilities: server_capabilities(encoding),
         server_info: Some(ServerInfo {
             name: "baml-lsp".to_owned(),
             version: Some(baml_version::CANONICAL_VERSION.to_owned()),
@@ -227,10 +201,7 @@ pub(super) fn initialize(
     session_state.snippet_support = snippet_support;
     session_state.workspace_folders = workspace_folders;
     session_state.lifecycle = SessionLifecycle::Initialized;
-    Ok(initialize_result(
-        encoding,
-        state.open_panel_handler().is_some(),
-    ))
+    Ok(initialize_result(encoding))
 }
 
 /// The database is kept: a browser reload re-initializes against the same
@@ -244,103 +215,19 @@ pub(super) fn shutdown(
     Ok(())
 }
 
-/// The one command this server implements: focus the BAML playground on a
-/// function, a test, or a testset. The id is a contract with the VS Code
-/// extension, which registers it client-side and routes it back here as
-/// `workspace/executeCommand`.
-pub const OPEN_PANEL_COMMAND: &str = "baml.openBamlPanel";
-
-/// The single argument of [`OPEN_PANEL_COMMAND`], and the payload handed to
-/// the host. Field names are the wire spelling; every field is optional, so
-/// a bare "open the playground" is `{}`.
+/// Payload carried on code lens items for web/WASM hosts that query
+/// `textDocument/codeLens` directly.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenPanelArgs {
+struct CodeLensArgs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_path: Option<String>,
+    project_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub function_name: Option<String>,
+    function_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub test_name: Option<String>,
+    test_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub testset_name: Option<String>,
-}
-
-/// A resolved open-panel request: what the host is asked to do. `project` is
-/// always a real workspace root — resolution happens here, so hosts never
-/// re-derive it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OpenPanelRequest {
-    pub project: PathBuf,
-    pub function_name: Option<String>,
-    pub test_name: Option<String>,
-    pub testset_name: Option<String>,
-}
-
-pub(super) fn execute_command(
-    state: &mut GlobalState,
-    _session: SessionKey,
-    mut params: lsp_types::ExecuteCommandParams,
-) -> Result<Option<serde_json::Value>, LspError> {
-    if params.command != OPEN_PANEL_COMMAND {
-        return Err(LspError::RequestNotSupported(format!(
-            "workspace/executeCommand ({})",
-            params.command
-        )));
-    }
-    let Some(handler) = state.open_panel_handler().cloned() else {
-        return Err(LspError::RequestNotSupported(format!(
-            "workspace/executeCommand ({OPEN_PANEL_COMMAND}): this host has no playground"
-        )));
-    };
-    // A missing argument means "just open it"; more than one is a client bug
-    // worth reporting rather than guessing at.
-    let args: OpenPanelArgs = match params.arguments.len() {
-        0 => OpenPanelArgs::default(),
-        1 => serde_json::from_value(params.arguments.remove(0)).map_err(|error| {
-            LspError::InvalidParams(format!("{OPEN_PANEL_COMMAND} arguments: {error}"))
-        })?,
-        count => {
-            return Err(LspError::InvalidParams(format!(
-                "{OPEN_PANEL_COMMAND} takes at most one argument, got {count}"
-            )));
-        }
-    };
-
-    let project = match &args.project_path {
-        Some(path) => {
-            let path = paths::canonical_physical_path(std::path::Path::new(path));
-            state
-                .roots()
-                .workspace_roots()
-                .any(|entry| entry.path == path)
-                .then_some(path)
-                .ok_or_else(|| {
-                    LspError::InvalidParams(format!(
-                        "{OPEN_PANEL_COMMAND}: {} is not a workspace root",
-                        args.project_path.as_deref().unwrap_or_default()
-                    ))
-                })?
-        }
-        // No project named: the sole workspace root is unambiguous, and it is
-        // the only shape that exists until the world-viewpoint unit lands.
-        None => state
-            .roots()
-            .workspace_roots()
-            .next()
-            .map(|entry| entry.path.clone())
-            .ok_or_else(|| {
-                LspError::RequestFailed(format!("{OPEN_PANEL_COMMAND}: no BAML project is open"))
-            })?,
-    };
-
-    handler(&OpenPanelRequest {
-        project,
-        function_name: args.function_name,
-        test_name: args.test_name,
-        testset_name: args.testset_name,
-    });
-    Ok(None)
+    testset_name: Option<String>,
 }
 
 /// Code lenses are produced fully resolved.
@@ -853,8 +740,8 @@ pub(super) fn inlay_hint(
     Ok(Some(hints))
 }
 
-/// One lens per runnable item in the file, each carrying a fully-resolved
-/// [`OPEN_PANEL_COMMAND`].
+/// One lens per runnable item in the file, for web/WASM hosts that query
+/// `textDocument/codeLens` directly.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "dispatch-table signature: handlers own their params"
@@ -885,26 +772,26 @@ pub(super) fn code_lens(
             let (title, args) = match action.kind {
                 baml_ide::FileActionKind::RunInPlayground => (
                     "▶ Open 🐑 Playground",
-                    OpenPanelArgs {
+                    CodeLensArgs {
                         project_path: Some(project.clone()),
                         function_name: Some(action.name),
-                        ..OpenPanelArgs::default()
+                        ..CodeLensArgs::default()
                     },
                 ),
                 baml_ide::FileActionKind::RunTest => (
                     "▶ Run test",
-                    OpenPanelArgs {
+                    CodeLensArgs {
                         project_path: Some(project.clone()),
                         test_name: Some(action.name),
-                        ..OpenPanelArgs::default()
+                        ..CodeLensArgs::default()
                     },
                 ),
                 baml_ide::FileActionKind::RunTestSet => (
                     "▶ Run testset",
-                    OpenPanelArgs {
+                    CodeLensArgs {
                         project_path: Some(project.clone()),
                         testset_name: Some(action.name),
-                        ..OpenPanelArgs::default()
+                        ..CodeLensArgs::default()
                     },
                 ),
             };
@@ -912,9 +799,9 @@ pub(super) fn code_lens(
                 range: codec.byte_range_to_lsp(action.name_span),
                 command: Some(lsp_types::Command {
                     title: title.to_owned(),
-                    command: OPEN_PANEL_COMMAND.to_owned(),
+                    command: "baml.run".to_owned(),
                     arguments: Some(vec![serde_json::to_value(&args).unwrap_or_else(|error| {
-                        unreachable!("OpenPanelArgs always serializes: {error}")
+                        unreachable!("CodeLensArgs always serializes: {error}")
                     })]),
                 }),
                 data: None,
@@ -933,69 +820,31 @@ mod tests {
         // The extension reads `capabilities.experimental.baml` and SILENTLY
         // skips the skew check when it is absent — so an empty `experimental`
         // is not a smaller surface, it is an unchecked deployment.
-        let caps = server_capabilities(PositionEncoding::UTF16, false);
+        let caps = server_capabilities(PositionEncoding::UTF16);
         let experimental = caps
             .experimental
             .unwrap_or_else(|| unreachable!("experimental.baml is always published"));
         let baml = &experimental["baml"];
         assert_eq!(baml["lspProtocol"], 1);
         assert_eq!(baml["minSupportedClientLspProtocol"], 1);
-        // The protocol numbers are a contract with the TypeScript clients, so
-        // they are pinned as literals (a silent regression of a constant
-        // fails here) and checked against the range each client compiles in.
-        assert_eq!(baml["playgroundProtocol"], 3, "mirrors the WS hello");
-        assert_eq!(baml["minSupportedClientPlaygroundProtocol"], 3);
         assert!(baml["toolchainVersion"].is_string());
-        for client in [
-            "typescript2/pkg-playground/src/protocol.ts",
-            "typescript2/app-vscode-ext/src/compat.ts",
-        ] {
-            let path = format!("{}/../../../{client}", env!("CARGO_MANIFEST_DIR"));
-            let source =
-                std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
-            let min = ts_const(&source, "BAML_PLAYGROUND_PROTOCOL_MIN");
-            let max = ts_const(&source, "BAML_PLAYGROUND_PROTOCOL_MAX");
-            assert!(
-                (min..=max).contains(&PLAYGROUND_PROTOCOL),
-                "{client} speaks {min}..={max}, not the server's {PLAYGROUND_PROTOCOL}"
-            );
-            assert!(
-                MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL <= max,
-                "{client}'s newest protocol {max} is below the server's minimum \
-                 {MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL}"
-            );
-        }
-    }
-
-    /// The value of `export const NAME = <number>;` in a TypeScript source.
-    fn ts_const(source: &str, name: &str) -> u32 {
-        let needle = format!("export const {name} = ");
-        let start = source
-            .find(&needle)
-            .unwrap_or_else(|| panic!("no `{needle}` in the client source"))
-            + needle.len();
-        source[start..]
-            .split(';')
-            .next()
-            .and_then(|digits| digits.trim().parse().ok())
-            .unwrap_or_else(|| panic!("`{name}` is not an integer literal"))
     }
 
     #[test]
     fn capabilities_advertise_the_negotiated_encoding() {
         assert_eq!(
-            server_capabilities(PositionEncoding::UTF8, false).position_encoding,
+            server_capabilities(PositionEncoding::UTF8).position_encoding,
             Some(lsp_types::PositionEncodingKind::UTF8)
         );
         assert_eq!(
-            server_capabilities(PositionEncoding::UTF16, false).position_encoding,
+            server_capabilities(PositionEncoding::UTF16).position_encoding,
             Some(lsp_types::PositionEncodingKind::UTF16)
         );
     }
 
     #[test]
     fn capabilities_are_incremental_sync_push_diagnostics_only() {
-        let capabilities = server_capabilities(PositionEncoding::UTF16, false);
+        let capabilities = server_capabilities(PositionEncoding::UTF16);
         let Some(TextDocumentSyncCapability::Options(sync)) = capabilities.text_document_sync
         else {
             panic!("text sync options expected");
@@ -1003,38 +852,16 @@ mod tests {
         assert_eq!(sync.change, Some(TextDocumentSyncKind::INCREMENTAL));
         assert_eq!(sync.will_save, Some(false));
         assert!(capabilities.diagnostic_provider.is_none());
+        assert!(capabilities.code_lens_provider.is_none());
+        assert!(capabilities.execute_command_provider.is_none());
     }
 
-    /// Lenses and the command they invoke are advertised together, and only
-    /// when the host can actually run it — a lens for a command the server
-    /// would reject is a button that does nothing.
     #[test]
-    fn code_lens_is_advertised_only_with_a_playground_host() {
-        let without = server_capabilities(PositionEncoding::UTF16, false);
-        assert!(without.code_lens_provider.is_none());
-        assert!(without.execute_command_provider.is_none());
-
-        let with = server_capabilities(PositionEncoding::UTF16, true);
-        assert_eq!(
-            with.code_lens_provider
-                .map(|options| options.resolve_provider),
-            Some(Some(true))
-        );
-        assert_eq!(
-            with.execute_command_provider
-                .map(|options| options.commands),
-            Some(vec![OPEN_PANEL_COMMAND.to_owned()])
-        );
-    }
-
-    /// The lens payload is the command payload: what a lens serializes must
-    /// round-trip through the argument the client sends back.
-    #[test]
-    fn open_panel_args_round_trip_in_the_wire_spelling() {
-        let args = OpenPanelArgs {
+    fn code_lens_args_round_trip_in_the_wire_spelling() {
+        let args = CodeLensArgs {
             project_path: Some("/ws".to_owned()),
             test_name: Some("adds".to_owned()),
-            ..OpenPanelArgs::default()
+            ..CodeLensArgs::default()
         };
         let value = serde_json::to_value(&args).unwrap();
         assert_eq!(
@@ -1043,13 +870,12 @@ mod tests {
             "absent fields are omitted, present ones are camelCase"
         );
         assert_eq!(
-            serde_json::from_value::<OpenPanelArgs>(value).unwrap(),
+            serde_json::from_value::<CodeLensArgs>(value).unwrap(),
             args
         );
-        // A bare open carries no argument at all.
         assert_eq!(
-            serde_json::from_value::<OpenPanelArgs>(serde_json::json!({})).unwrap(),
-            OpenPanelArgs::default()
+            serde_json::from_value::<CodeLensArgs>(serde_json::json!({})).unwrap(),
+            CodeLensArgs::default()
         );
     }
 

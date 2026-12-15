@@ -431,7 +431,7 @@ worst purchase ever,negative".split("\n");
 }
 ```
 
-Agents can run these with `baml test`. Humans can also inspect them in the Playground.
+Run these with `baml test`.
 
 Statistical evaluation is code too. A custom runner can execute a nondeterministic test repeatedly and require a quorum of successful runs:
 

@@ -31,25 +31,6 @@
       }
     },
     {
-      "label": "Watch Webview (v2)",
-      "type": "shell",
-      "command": "pnpm dev",
-      "options": {
-        "cwd": "${workspaceFolder}/typescript2/app-vscode-webview"
-      },
-      "isBackground": true,
-      "problemMatcher": {
-        "pattern": {
-          "regexp": "^$"
-        },
-        "background": {
-          "activeOnStart": true,
-          "beginsPattern": "VITE",
-          "endsPattern": "ready in"
-        }
-      }
-    },
-    {
       "label": "npm: build-vscode",
       "type": "npm",
       "script": "build",

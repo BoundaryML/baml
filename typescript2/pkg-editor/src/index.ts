@@ -12,13 +12,6 @@ export type {
   WorkbenchFs,
 } from './backend';
 
-// Remote (no-WASM) backend for `baml-cli playground` and similar servers.
-export {
-  createRemoteBackend,
-  remoteUrlsFromLocation,
-} from './remote-backend';
-export type { RemoteBackendOptions } from './remote-backend';
-
 // Media helpers (text vs data-URL files).
 export {
   isMediaPath,

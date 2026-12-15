@@ -241,7 +241,7 @@ reason = "baml_* crates (including baml_cranelift) must not depend on btel_* cra
 
 [[namespaces.dependency_rules]]
 pattern = "baml_db"
-allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_test_impact", "baml_test_support"]
+allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_compiler2_metrics", "baml_test_impact", "baml_test_support"]
 reason = "baml_cranelift must not depend on baml_db."
 
 [[namespaces.dependency_rules]]
@@ -251,7 +251,7 @@ reason = "Library crates (including baml_cranelift) must not depend on baml_cli.
 
 [[namespaces.dependency_rules]]
 pattern = "baml_ide"
-allowed_crates = ["baml_cli", "baml_lsp", "baml_lsp_server"]
+allowed_crates = ["baml_cli", "baml_lsp"]
 reason = "baml_cranelift must not depend on baml_ide."
 
 [[namespaces.dependency_rules]]

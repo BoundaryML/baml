@@ -269,8 +269,8 @@ impl Telemetry {
         }
     }
 
-    /// Rotate + ship on a timer so long-running processes (LSP,
-    /// playground) deliver events within [`queue::ROTATE_INTERVAL`]
+    /// Rotate + ship on a timer so long-running processes (LSP)
+    /// deliver events within [`queue::ROTATE_INTERVAL`]
     /// instead of hoarding them until exit. Short commands exit before
     /// the first tick; the extra sleeping thread costs nothing.
     ///

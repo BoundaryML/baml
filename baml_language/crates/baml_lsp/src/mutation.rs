@@ -34,7 +34,7 @@ pub enum SourceMutation {
     },
     /// An editor buffer's text (didOpen/didChange). Authoritative over disk
     /// while the document is open. `version` is `None` for non-editor
-    /// writers (playground edits).
+    /// writers (e.g., WASM host edits).
     SetOverlay {
         path: PathBuf,
         text: String,

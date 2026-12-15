@@ -7,8 +7,7 @@
  *
  *   - app-promptfiddle always routes through its proxy and shows a dedicated
  *     on/off toggle for it (defaulting on).
- *   - The VS Code extension and the baml-cli playground hide it (users bring
- *     their own keys), even if it happens to be present in the shell env.
+ *   - Other hosts can hide it when users bring their own keys.
  *
  * The hosting app configures this once at startup; ExecutionPanel reads it and
  * passes it into ApiKeysDialog as plain props.

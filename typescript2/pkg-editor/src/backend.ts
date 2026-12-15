@@ -3,15 +3,8 @@
  * (workbench setup, in-memory FS, file tracking, language-client lifecycle)
  * and whatever provides language features + function execution.
  *
- * Two implementations exist:
- *
- *   - Worker backend (app-promptfiddle): an in-browser WASM worker acts as
- *     both the LSP endpoint (over a MessageChannel) and the runtime.
- *
- *   - Remote backend (@b/pkg-editor/remote): a real LSP server on the other
- *     end of a WebSocket (e.g. `baml-cli playground`). No WASM in the browser.
- *
- * The workbench is identical in both cases; only the transports differ.
+ * Implemented by the in-browser WASM worker backend (app-promptfiddle), which
+ * acts as both the LSP endpoint (over a MessageChannel) and the runtime.
  */
 
 import type { ConnectionConfig } from 'monaco-languageclient/lcwrapper';

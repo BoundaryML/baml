@@ -40,10 +40,6 @@
       "default": "./src/index.ts",
       "types": "./src/index.ts"
     },
-    "./remote": {
-      "default": "./src/remote-backend.ts",
-      "types": "./src/remote-backend.ts"
-    },
     "./views-workbench.css": "./src/views-workbench.css"
   },
   "files": [

@@ -28,8 +28,7 @@
 				"outFiles": ["${workspaceFolder:typescript2}/app-vscode-ext/dist/**"],
 				"env": {
 				  "VSCODE_DEBUG_MODE": "true",
-				  "BAML_CLI_PATH": "${workspaceFolder:baml_language}/target/debug/baml-cli",
-				  "DEV_BAML_PLAYGROUND_PORT": "4000"
+				  "BAML_CLI_PATH": "${workspaceFolder:baml_language}/target/debug/baml-cli"
 				}
 			  }
 		]
@@ -50,17 +49,7 @@
 			{
 				"label": "build-extension",
 				"type": "shell",
-				"command": "pnpm --filter app-vscode-ext build",
-				"options": {
-					"cwd": "${workspaceFolder:typescript2}"
-				},
-				"group": "build",
-				"problemMatcher": ["$tsc"]
-			},
-			{
-				"label": "build-webview",
-				"type": "shell",
-				"command": "pnpm --filter app-vscode-webview build",
+				"command": "pnpm --filter baml-language build",
 				"options": {
 					"cwd": "${workspaceFolder:typescript2}"
 				},
@@ -69,7 +58,7 @@
 			},
 			{
 				"label": "build-all",
-				"dependsOn": ["build-cli", "build-extension", "build-webview"],
+				"dependsOn": ["build-cli", "build-extension"],
 				"dependsOrder": "parallel",
 				"group": {
 					"kind": "build",

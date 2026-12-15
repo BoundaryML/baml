@@ -12,7 +12,7 @@ use baml_db::{
 
 use crate::reporter::Reporter;
 
-/// The source location shape shared by `run`, `pack`, and `playground`.
+/// The source location shape shared by `run` and `pack`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SourceLocation {
     /// A resolved BAML project root discovered by walking up from `from` or cwd.

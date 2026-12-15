@@ -99,11 +99,6 @@ baml codequality
   --functions [default: false]
   --metrics <LIST>
   <paths>
-baml playground
-  --file <PATH>
-  --no-open [default: false]
-  --port <PORT>
-  -F, --features <FEATURES>
 baml local
 baml local recordings
 baml local recordings query

@@ -39,9 +39,6 @@ class Artifact {
                 `bin/${cli_name()}`,
                 `bin/baml-pack-host${if (windows()) { ".exe" } else { "" }}`,
                 "assets/baml-vscode.vsix",
-                "assets/playground/index.html",
-                "assets/playground/assets/index.js",
-                "assets/playground/assets/index.css",
             ]
         ) {
             ensure(entries.includes(required), `archive missing expected binary or asset ${required}`);

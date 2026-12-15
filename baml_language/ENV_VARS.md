@@ -58,7 +58,7 @@ BAML's heap is garbage collected. After each collection, the next one waits unti
 | growth | `4` | `BAML_GC_GROWTH=2.5` | `[pack.gc]` `growth = 2.5` |
 | min_growth | `8MiB` | `BAML_GC_MIN_GROWTH=4MiB` | `[pack.gc]` `min_growth = "4MiB"` |
 
-- `baml run`, `baml test`, the playground and the generated SDKs that load the native library read the two variables when the runtime starts. The WASM SDK cannot read environment variables and always uses the defaults.
+- `baml run`, `baml test`, and the generated SDKs that load the native library read the two variables when the runtime starts. The WASM SDK cannot read environment variables and always uses the defaults.
 - `baml pack` bakes `[pack.gc]` into the binary. Only `baml pack` checks `[pack.gc]`; `baml run`, `baml test` and `baml check` neither read nor validate it. At startup the variables still win over the baked values, each setting on its own. A publisher can rename the variables the binary reads with `[pack.env_var_names]` (`BAML_GC_GROWTH = "ACME_GC_GROWTH"`), but cannot turn them off; a GC variable cannot be renamed to the other one's standard name. Generated SDKs always read the standard names, so `[bridge.env_var_names]` cannot point another binding at them.
 - `baml pack` itself does not read the variables: they apply to the packed program when it runs, not to the packing.
 - A value that cannot work (`growth` below `0.25`, `min_growth` below `1MiB`, a decimal unit such as `MB`, anything that is not a number) stops startup with an error naming the variable, or fails `baml pack` naming the key. Empty means unset.
@@ -85,7 +85,6 @@ Go, Rust, C++, Java, C# and TypeScript load a native library. Python and Swift l
 | `DEV_BAML_QUERY_FAULT` | Crash injection for telemetry recovery tests. |
 | `DEV_BAML_HEAP_VERIFY` | `off`, `quick`, `full`. Needs the `heap_debug` feature. |
 | `DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE` | Absolute path; each engine appends one JSON line of telemetry diagnostics at shutdown. Needs the `telemetry_diagnostics` feature. |
-| `DEV_BAML_PLAYGROUND_DIR`, `DEV_BAML_PLAYGROUND_PORT` | Serve the playground from a build or a dev server. |
 
 ## Standard variables we read
 

@@ -1,7 +1,7 @@
 /* ═══════════════════════════════════════════════════════════════════════
  * playground.css — Single source of truth for playground design tokens
  *
- * Both app-promptfiddle and app-vscode-webview import this file.
+ * Imported by app-promptfiddle.
  * All playground components in pkg-playground use these tokens.
  * ═══════════════════════════════════════════════════════════════════════ */
 

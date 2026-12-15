@@ -13,10 +13,8 @@
  *                    features (hover, diagnostics, completions) light up once
  *                    the backend is connected.
  *
- * The backend is the only thing that differs between deployments:
- *   - app-promptfiddle injects a WASM-worker backend (LSP + runtime in-browser).
- *   - baml-cli playground injects a remote backend (LSP + runtime over a
- *     WebSocket to a real server). See `@b/pkg-editor/remote`.
+ * The injected backend (e.g. app-promptfiddle's WASM-worker backend) supplies
+ * both the LSP endpoint and runtime in-browser.
  */
 
 import {

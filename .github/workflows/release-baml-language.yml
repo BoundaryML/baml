@@ -357,16 +357,6 @@ jobs:
           name: release-plan
       - run: scripts/baml-language-version stamp --plan release-plan.json
       - uses: ./.github/actions/setup-node2
-      - name: Setup Rust for VSIX WASM build
-        uses: ./.github/actions/setup-rust
-        with:
-          targets: wasm32-unknown-unknown
-          workspace: baml_language
-          prefix-key: v5-rust-baml-vsix-wasm
-          cache-on-failure: true
-          enable-wasm: true
-          enable-cross: false
-          skip-protoc: true
       - run: pnpm --dir typescript2 run vscode:package
       - name: Normalize VSIX asset name
         run: |
@@ -398,10 +388,6 @@ jobs:
         with:
           name: baml-vscode-vsix
           path: typescript2/app-vscode-ext/*.vsix
-      - uses: actions/upload-artifact@v7
-        with:
-          name: baml-playground-dist
-          path: typescript2/app-vscode-webview/dist
 
   # Every channel packs and tests the canonical BAML wrapper before publishing.
   build-baml-wrapper:
