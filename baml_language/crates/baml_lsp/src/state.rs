@@ -9,13 +9,13 @@
 //! deadlines) is plain owner-only data: no locks, nothing to poison.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
 
-use baml_base::{SourceRoot, SourceRootKind};
+use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
 use baml_db::{ProjectDatabase, SourceRootSpec};
 use lsp_types::Url;
 // `std::time::Instant::now()` panics on `wasm32-unknown-unknown`; `web_time`
@@ -25,7 +25,7 @@ use web_time::Instant;
 
 use crate::{
     diagnostics,
-    discovery::{LoadedRoot, NoFs, ProjectFs},
+    discovery::{LayoutProblem, LoadedRoot, NoFs, ProjectFs},
     error::LspError,
     executor::{Executor, Executors, ReadOutcome},
     mutation::SourceMutation,
@@ -295,13 +295,12 @@ pub enum OwnerEvent {
         root: SourceRoot,
         outcome: ReadOutcome<DiagnosticCandidate>,
     },
-    /// Discovery finished: the roots found for `folder`, with their on-disk
-    /// contents. `folder` is `Some` for a discovery the owner asked for
-    /// (roots previously found under it that vanished are reconciled) and
-    /// `None` for a host-supplied root set (upsert only).
+    /// Discovery finished: everything `folder` leads to, with the on-disk
+    /// contents of the roots. It replaces what the folder led to before.
     RootsLoaded {
-        folder: Option<PathBuf>,
+        folder: PathBuf,
         roots: Vec<LoadedRoot>,
+        problems: Vec<LayoutProblem>,
     },
     /// Disk reads finished for individual files; `None` = the file is gone.
     FilesReloaded {
@@ -332,14 +331,25 @@ impl OwnerHandle {
 #[derive(Debug, Default)]
 pub struct Applied {
     pub revision: SourceRevision,
-    /// Roots whose file set or text changed.
+    /// Roots whose file set or text changed, and the roots that depend on
+    /// them.
     pub touched: Vec<SourceRoot>,
     /// Files whose diagnostics must be cleared (their root was removed).
     pub cleared: Vec<PathBuf>,
     /// Mutations the database refused, with why.
     pub rejected: Vec<(SourceMutation, LspError)>,
+    /// Dependencies that could not be linked, with why.
+    pub unlinked: Vec<String>,
     /// The root set changed (added/removed roots).
     pub roots_changed: bool,
+}
+
+/// What one folder led to when it was last discovered.
+#[derive(Debug, Default)]
+pub(crate) struct Found {
+    /// The paths of the roots.
+    pub(crate) roots: HashSet<PathBuf>,
+    pub(crate) problems: Vec<LayoutProblem>,
 }
 
 /// A host's callback for applied source mutations (see
@@ -368,6 +378,12 @@ pub struct GlobalState {
     /// session's workspace folders and, unlike them, never withdrawn: they
     /// cover their projects for the life of the process.
     host_folders: Vec<PathBuf>,
+    /// What each discovered folder led to. A folder counts while it is a host
+    /// or session folder, or has an open document directly in it (see
+    /// [`GlobalState::folder_is_live`]), and keeps its roots served.
+    pub(crate) found: BTreeMap<PathBuf, Found>,
+    /// The manifests that show a problem in the editors.
+    pub(crate) problem_manifests: BTreeSet<PathBuf>,
     sessions: HashMap<SessionKey, SessionState>,
     live_snapshots: Arc<AtomicUsize>,
     executors: Executors,
@@ -415,6 +431,8 @@ impl GlobalState {
             root_state: HashMap::new(),
             provisional_roots: HashSet::new(),
             host_folders: Vec::new(),
+            found: BTreeMap::new(),
+            problem_manifests: BTreeSet::new(),
             sessions: HashMap::new(),
             live_snapshots: Arc::new(AtomicUsize::new(0)),
             executors,
@@ -725,9 +743,10 @@ impl GlobalState {
         self.spawn_discovery(folder);
     }
 
-    /// Whether a host folder or any session's workspace folder encloses
-    /// `path`.
-    pub fn folder_covers(&self, path: &Path) -> bool {
+    /// Whether what `folder` led to is still wanted once `closing` (a document
+    /// about to close, if any) is no longer open: it is a host folder, some
+    /// session's workspace folder, or the folder of an open document.
+    pub(crate) fn folder_is_live(&self, folder: &Path, closing: Option<&Path>) -> bool {
         self.host_folders
             .iter()
             .chain(
@@ -735,19 +754,47 @@ impl GlobalState {
                     .values()
                     .flat_map(|session| &session.workspace_folders),
             )
-            .any(|folder| path.starts_with(folder))
+            .any(|live| live == folder)
+            || self
+                .open_documents
+                .keys()
+                .any(|open| Some(open.as_path()) != closing && open.parent() == Some(folder))
     }
 
-    /// Whether the `Workspace` root at `root_path` still has a reason to be
-    /// served once `closing` (a document about to close, if any) is no
-    /// longer open: another document under it is open, or a folder covers
-    /// it — unless it is provisional, which exists only for its documents.
-    /// The one rule behind folder withdrawal and `didClose`.
-    pub fn root_is_retained(&self, root_path: &Path, closing: Option<&Path>) -> bool {
-        let documents_open = self
-            .open_documents_under(root_path)
-            .any(|(open, _)| Some(open) != closing);
-        documents_open || (!self.is_provisional_root(root_path) && self.folder_covers(root_path))
+    /// The `Workspace` roots that have no reason to be served once `closing`
+    /// (a document about to close, if any) is no longer open. A root is kept
+    /// by an open document under it, by a live folder that led to it, and by
+    /// a kept root that depends on it. A provisional root exists only for its
+    /// documents.
+    pub fn unretained_roots(&self, closing: Option<&Path>) -> Vec<PathBuf> {
+        let live: Vec<&Found> = self
+            .found
+            .iter()
+            .filter(|(folder, _)| self.folder_is_live(folder, closing))
+            .map(|(_, found)| found)
+            .collect();
+        let mut kept: HashSet<SourceRoot> = HashSet::new();
+        let mut pending: Vec<SourceRoot> = self
+            .roots
+            .workspace_roots()
+            .filter(|entry| {
+                self.open_documents_under(&entry.path)
+                    .any(|(open, _)| Some(open) != closing)
+                    || (!self.is_provisional_root(&entry.path)
+                        && live.iter().any(|found| found.roots.contains(&entry.path)))
+            })
+            .map(|entry| entry.root)
+            .collect();
+        while let Some(root) = pending.pop() {
+            if kept.insert(root) {
+                pending.extend(root.dependencies(&self.db).iter().map(|edge| edge.root));
+            }
+        }
+        self.roots
+            .workspace_roots()
+            .filter(|entry| !kept.contains(&entry.root))
+            .map(|entry| entry.path.clone())
+            .collect()
     }
 
     // ── Roots ─────────────────────────────────────────────────────────────
@@ -788,12 +835,21 @@ impl GlobalState {
         let mut applied = Applied::default();
         let mut touched: HashSet<SourceRoot> = HashSet::new();
 
+        let mut declared: Vec<(SourceRoot, Vec<(Name, PathBuf)>)> = Vec::new();
         for mutation in batch {
             match self.apply_one(&mutation, &mut applied) {
-                Ok(roots) => touched.extend(roots),
+                Ok(roots) => {
+                    if let SourceMutation::UpsertRoot { spec, .. } = mutation {
+                        declared
+                            .extend(roots.iter().map(|root| (*root, spec.dependencies.clone())));
+                    }
+                    touched.extend(roots);
+                }
                 Err(error) => applied.rejected.push((mutation, error)),
             }
         }
+        applied.unlinked = self.link(declared);
+        self.add_dependents(&mut touched);
 
         if applied.roots_changed {
             self.rebuild_roots_view();
@@ -839,6 +895,51 @@ impl GlobalState {
         applied
     }
 
+    /// Link the roots to the dependencies they declare; returns what could
+    /// not be linked.
+    fn link(&mut self, declared: Vec<(SourceRoot, Vec<(Name, PathBuf)>)>) -> Vec<String> {
+        let edges = declared
+            .into_iter()
+            .map(|(root, dependencies)| {
+                let edges = dependencies
+                    .into_iter()
+                    .filter_map(|(name, path)| {
+                        let path = baml_db::canonicalize_lossy(&path);
+                        let target = self.db.source_root_for_path(&path)?;
+                        (target.path(&self.db) == &path)
+                            .then_some(Dependency { name, root: target })
+                    })
+                    .collect();
+                (root, edges)
+            })
+            .collect();
+        self.db
+            .replace_dependencies(edges)
+            .into_iter()
+            .map(|(root, error)| format!("{}: {error}", root.path(&self.db).display()))
+            .collect()
+    }
+
+    /// Add every workspace root that depends on one of `touched`, directly or
+    /// through others: its diagnostics and its build can change with it.
+    fn add_dependents(&self, touched: &mut HashSet<SourceRoot>) {
+        loop {
+            let before = touched.len();
+            for root in self.root_state.keys() {
+                if root
+                    .dependencies(&self.db)
+                    .iter()
+                    .any(|edge| touched.contains(&edge.root))
+                {
+                    touched.insert(*root);
+                }
+            }
+            if touched.len() == before {
+                return;
+            }
+        }
+    }
+
     fn apply_one(
         &mut self,
         mutation: &SourceMutation,
@@ -872,9 +973,13 @@ impl GlobalState {
                         root
                     }
                 };
-                // A root that already exists takes the claim and the source
-                // folder too: its manifest may have changed, or it was created
-                // before discovery read one.
+                // A root that already exists takes what the manifest says too:
+                // it may have changed, or the root was created before discovery
+                // read one.
+                if spec.self_name != root.self_name(&self.db) {
+                    self.db.set_self_name(root, spec.self_name.clone());
+                    applied.roots_changed = true;
+                }
                 self.db.set_claimed_identity(root, spec.claim.clone());
                 self.db.set_source_folder(root, spec.src.clone());
                 // Open overlays are authoritative over the disk text. A
@@ -936,7 +1041,15 @@ impl GlobalState {
                     .db
                     .source_root_for_path(path)
                     .ok_or_else(|| LspError::NoRootForPath(path.clone()))?;
-                self.db.add_or_update_file_in(root, path, text);
+                let sources =
+                    baml_db::workspace::source_root(root.path(&self.db), root.src(&self.db));
+                if path.starts_with(sources) {
+                    self.db.add_or_update_file_in(root, path, text);
+                } else {
+                    // Only an open buffer puts a file beside the source
+                    // folder in the package.
+                    self.db.remove_file(path);
+                }
                 Ok(vec![root])
             }
             SourceMutation::RemoveFile { path } => {

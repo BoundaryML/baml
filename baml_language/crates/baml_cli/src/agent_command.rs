@@ -111,11 +111,10 @@ fn detect_install_root() -> Result<PathBuf> {
 
 /// Pick the install root for project-local agent skills.
 ///
-/// Inside a git repo, the nearest baml.toml (else baml_src) owner wins, but
-/// the walk never leaves the repo; with no project marker the repo root is
-/// used, since that is where agent harnesses discover `.claude/skills/`.
+/// Inside a git repo, the top of the workspace wins, else the nearest package,
+/// but the walk never leaves the repo; with neither the repo root is used, since that is where agent harnesses discover `.claude/skills/`.
 /// Outside a git repo the walk stops before the user's home directory —
-/// a stray `~/baml_src` must not pull installs into `$HOME` — or, when no
+/// a stray `~/baml.toml` must not pull installs into `$HOME` — or, when no
 /// home directory is known, doesn't leave the current directory at all; the
 /// fallback is always the current directory. All inputs must be
 /// pre-canonicalized.
@@ -123,7 +122,7 @@ fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<
     // A toplevel that doesn't contain cwd (an exported GIT_DIR/GIT_WORK_TREE
     // pointing at a dotfiles worktree in $HOME) is not the project being
     // worked in; neither is one rooted at — or containing — the home
-    // directory itself, which would reopen the stray-~/baml_src hole this
+    // directory itself, which would reopen the stray-~/baml.toml hole this
     // function exists to close. Ignore both rather than install there.
     let git_toplevel = git_toplevel.filter(|toplevel| {
         cwd.starts_with(toplevel) && !home.is_some_and(|home| home.starts_with(toplevel))
@@ -144,15 +143,14 @@ fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<
         // at all. Installing at cwd is always safe.
         (None, None) => vec![cwd.to_path_buf()],
     };
-    baml_db::find_baml_project_root_from_ancestors(
-        ancestors,
-        |dir| dir.join(baml_db::BAML_TOML).is_file(),
-        |dir| dir.join(baml_db::BAML_SRC_DIR).is_dir(),
-    )
-    .unwrap_or_else(|| match git_toplevel {
-        Some(toplevel) => toplevel.to_path_buf(),
-        None => cwd.to_path_buf(),
-    })
+    let nearest = |name: &str| ancestors.iter().find(|dir| dir.join(name).is_file());
+    nearest(baml_db::BAML_WORKSPACE_TOML)
+        .or_else(|| nearest(baml_db::BAML_TOML))
+        .cloned()
+        .unwrap_or_else(|| match git_toplevel {
+            Some(toplevel) => toplevel.to_path_buf(),
+            None => cwd.to_path_buf(),
+        })
 }
 
 /// Canonicalized toplevel of the git repo containing `dir`, if any.
@@ -415,8 +413,8 @@ mod tests {
     fn install_root_never_escapes_git_repo() {
         let tmp = tempfile::tempdir().unwrap();
         let outer = tmp.path().canonicalize().unwrap();
-        // A baml_src above the repo must not pull the install outside it.
-        fs::create_dir_all(outer.join("baml_src")).unwrap();
+        // A package above the repo must not pull the install outside it.
+        fs::write(outer.join("baml.toml"), "").unwrap();
         let toplevel = outer.join("repo");
         let cwd = toplevel.join("sub");
         fs::create_dir_all(&cwd).unwrap();
@@ -451,7 +449,7 @@ mod tests {
         let home = tmp.path().canonicalize().unwrap();
         // A repo rooted at $HOME (dotfiles-as-git-repo) must not turn the
         // stray-marker hole back on: the home boundary still applies.
-        fs::create_dir_all(home.join("baml_src")).unwrap();
+        fs::write(home.join("baml.toml"), "").unwrap();
         let cwd = home.join("nomad");
         fs::create_dir_all(&cwd).unwrap();
 
@@ -465,7 +463,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         // No git scope and no home boundary: never adopt a marker above cwd.
-        fs::create_dir_all(base.join("baml_src")).unwrap();
+        fs::write(base.join("baml.toml"), "").unwrap();
         let cwd = base.join("a/b");
         fs::create_dir_all(&cwd).unwrap();
 
@@ -475,12 +473,12 @@ mod tests {
     }
 
     #[test]
-    fn install_root_ignores_stray_baml_src_at_home() {
+    fn install_root_ignores_stray_manifest_at_home() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        // Regression: a stray ~/baml_src used to make installs from ~/some/dir
+        // Regression: a stray ~/baml.toml used to make installs from ~/some/dir
         // land the skills in $HOME.
-        fs::create_dir_all(home.join("baml_src")).unwrap();
+        fs::write(home.join("baml.toml"), "").unwrap();
         let cwd = home.join("nomad");
         fs::create_dir_all(&cwd).unwrap();
 
@@ -490,24 +488,24 @@ mod tests {
     }
 
     #[test]
-    fn install_root_accepts_baml_src_owner_below_home() {
+    fn install_root_is_the_top_of_the_workspace() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        let project = home.join("work");
-        let cwd = project.join("sub");
-        fs::create_dir_all(&cwd).unwrap();
-        fs::create_dir_all(project.join("baml_src")).unwrap();
+        let desk = home.join("desk");
+        let package = desk.join("packages/auth");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("baml.toml"), "").unwrap();
+        assert_eq!(detect_install_root_in(&package, None, Some(&home)), package);
 
-        let root = detect_install_root_in(&cwd, None, Some(&home));
-
-        assert_eq!(root, project);
+        fs::write(desk.join("baml.workspace.toml"), "").unwrap();
+        assert_eq!(detect_install_root_in(&package, None, Some(&home)), desk);
     }
 
     #[test]
     fn install_root_in_home_itself_is_home() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().canonicalize().unwrap();
-        fs::create_dir_all(home.join("baml_src")).unwrap();
+        fs::write(home.join("baml.toml"), "").unwrap();
 
         let root = detect_install_root_in(&home, None, Some(&home));
 
@@ -522,22 +520,6 @@ mod tests {
         let nested = root.join("a/b");
         fs::create_dir_all(&nested).unwrap();
         fs::write(root.join("baml.toml"), "[package]\nname = \"x\"\n").unwrap();
-
-        let old = std::env::current_dir().unwrap();
-        std::env::set_current_dir(&nested).unwrap();
-        let detected = detect_install_root().unwrap();
-        std::env::set_current_dir(old).unwrap();
-
-        assert_eq!(detected, root.canonicalize().unwrap());
-    }
-
-    #[test]
-    fn root_detection_accepts_baml_src_only_project() {
-        let _guard = cwd_lock().lock().unwrap();
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("project");
-        let nested = root.join("baml_src/nested");
-        fs::create_dir_all(&nested).unwrap();
 
         let old = std::env::current_dir().unwrap();
         std::env::set_current_dir(&nested).unwrap();

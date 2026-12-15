@@ -8,18 +8,17 @@
 //! on the executor, so there is nothing to await into.
 //!
 //! [`WasmProjectFs`] is the thin adapter the LSP needs: read a file, and find
-//! the projects under a folder. Project *identity* is not re-decided here —
-//! [`baml_db::project_resolution`] owns the `baml.toml`-owner /
-//! `baml_src/`-owner rule, and its predicate-based entry point takes this
-//! filesystem's answers, so the browser and `baml check` agree on what a
-//! project is.
+//! the projects a folder leads to. What a project *is* is not re-decided here —
+//! [`baml_db::workspace`] owns that and takes this filesystem's answers, so the
+//! browser and `baml check` agree.
 
 use std::path::{Path, PathBuf};
 
-use baml_lsp::{
-    DiscoveredRoot, ProjectFs,
-    discovery::{retain_outermost_manifest_projects, workspace_root_spec},
+use baml_db::{
+    project_resolution::BAML_TOML,
+    workspace::{ProjectFiles, is_project_file},
 };
+use baml_lsp::{Discovery, ProjectFs, discovery::discover};
 use js_sys::{Array, Uint8Array};
 use serde::{Deserialize, Serialize};
 use sys_wasm::SendWrapper;
@@ -139,12 +138,12 @@ impl WasmVfs {
     }
 }
 
-/// How deep discovery walks below a folder looking for project markers.
+/// How deep discovery walks below a folder looking for projects.
 ///
 /// The browser filesystem has no ignore files to prune with (`.gitignore`,
 /// which `NativeFs` honours through `ignore::WalkBuilder`), so an unbounded
 /// walk of a large mounted tree would block the single JS thread. Editable
-/// browser projects are shallow; a marker further down than this is not
+/// browser projects are shallow; a project further down than this is not
 /// discovered, and opening a file inside it still mints a root for it.
 const DISCOVERY_DEPTH: usize = 8;
 
@@ -169,16 +168,10 @@ impl WasmProjectFs {
         self.vfs.inner()
     }
 
-    fn is_dir(&self, path: &Path) -> bool {
+    fn is(&self, file_type: &str, path: &Path) -> bool {
         self.vfs()
             .vfs_metadata(&path.to_string_lossy())
-            .is_ok_and(|metadata| metadata.file_type == "directory")
-    }
-
-    fn is_file(&self, path: &Path) -> bool {
-        self.vfs()
-            .vfs_metadata(&path.to_string_lossy())
-            .is_ok_and(|metadata| metadata.file_type == "file")
+            .is_ok_and(|metadata| metadata.file_type == file_type)
     }
 
     /// Names of `dir`'s entries paired with whether each is a directory.
@@ -209,46 +202,80 @@ impl WasmProjectFs {
             .collect()
     }
 
-    /// Every directory at or below `folder` that carries a project marker.
-    fn marked_roots(&self, folder: &Path) -> Vec<PathBuf> {
-        let mut roots = Vec::new();
-        let mut frontier = vec![(folder.to_path_buf(), 0usize)];
-        while let Some((dir, depth)) = frontier.pop() {
-            if self.is_file(&dir.join(baml_db::project_resolution::BAML_TOML))
-                || self.is_dir(&dir.join(baml_db::project_resolution::BAML_SRC_DIR))
-            {
-                roots.push(dir.clone());
-            }
-            if depth == DISCOVERY_DEPTH {
-                continue;
-            }
-            for (child, is_dir) in self.entries(&dir) {
-                if is_dir {
-                    frontier.push((child, depth + 1));
-                }
-            }
-        }
-        roots
-    }
-
-    /// `.baml` files under a project's source root, without those of a package
-    /// (a directory with its own `baml.toml`) inside it.
-    fn baml_files(&self, source_root: &Path) -> Vec<PathBuf> {
+    /// The files below `dir` that `wanted` accepts, sorted. `enter` says for
+    /// each folder, and how deep below `dir` it is, whether to look inside.
+    fn walk(
+        &self,
+        dir: &Path,
+        wanted: impl Fn(&Path) -> bool,
+        enter: impl Fn(&Path, usize) -> bool,
+    ) -> Vec<PathBuf> {
         let mut files = Vec::new();
-        let mut frontier = vec![source_root.to_path_buf()];
-        while let Some(dir) = frontier.pop() {
+        let mut frontier = vec![(dir.to_path_buf(), 0usize)];
+        while let Some((dir, depth)) = frontier.pop() {
             for (child, is_dir) in self.entries(&dir) {
-                if is_dir {
-                    if !self.is_file(&child.join(baml_db::project_resolution::BAML_TOML)) {
-                        frontier.push(child);
+                if !is_dir {
+                    if wanted(&child) {
+                        files.push(child);
                     }
-                } else if child.extension().is_some_and(|ext| ext == "baml") {
-                    files.push(child);
+                } else if enter(&child, depth + 1) {
+                    frontier.push((child, depth + 1));
                 }
             }
         }
         files.sort();
         files
+    }
+}
+
+/// Folders the machine's filesystem would hide: tools keep their own copies of
+/// BAML files in them.
+fn is_hidden(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
+impl ProjectFiles for WasmProjectFs {
+    fn is_file(&self, path: &Path) -> bool {
+        self.is("file", path)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.is("directory", path)
+    }
+
+    fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+        ProjectFs::read_to_string(self, path)
+    }
+
+    fn real_path(&self, path: &Path) -> Option<PathBuf> {
+        let real = baml_db::workspace::without_dots(path);
+        (self.is_file(&real) || self.is_dir(&real)).then_some(real)
+    }
+
+    fn folders_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = self
+            .entries(dir)
+            .into_iter()
+            .filter(|(_, is_dir)| *is_dir)
+            .map(|(folder, _)| folder)
+            .collect();
+        folders.sort();
+        folders
+    }
+
+    fn project_files_below(&self, dir: &Path) -> Vec<PathBuf> {
+        self.walk(dir, is_project_file, |folder, depth| {
+            depth <= DISCOVERY_DEPTH && !is_hidden(folder)
+        })
+    }
+
+    fn package_files(&self, dir: &Path) -> Vec<PathBuf> {
+        self.walk(
+            dir,
+            |file| file.extension().is_some_and(|ext| ext == "baml"),
+            |folder, _| !is_hidden(folder) && !self.is_file(&folder.join(BAML_TOML)),
+        )
     }
 }
 
@@ -266,32 +293,7 @@ impl ProjectFs for WasmProjectFs {
         })
     }
 
-    fn discover_roots(&self, folder: &Path) -> Vec<DiscoveredRoot> {
-        let mut roots = Vec::new();
-        // The folder itself may sit inside a project (the host opened
-        // `baml_src/`, or a subdirectory of it).
-        roots.extend(
-            baml_db::project_resolution::find_baml_project_root_from_ancestors(
-                folder.ancestors().map(Path::to_path_buf),
-                |dir| self.is_file(&dir.join(baml_db::project_resolution::BAML_TOML)),
-                |dir| self.is_dir(&dir.join(baml_db::project_resolution::BAML_SRC_DIR)),
-            ),
-        );
-        roots.extend(self.marked_roots(folder));
-        roots.sort();
-        roots.dedup();
-        retain_outermost_manifest_projects(&mut roots, |root| {
-            self.is_file(&root.join(baml_db::project_resolution::BAML_TOML))
-        });
-        roots
-            .into_iter()
-            .map(|root| {
-                let source_root = baml_db::project_resolution::project_source_root(&root);
-                DiscoveredRoot {
-                    files: self.baml_files(&source_root),
-                    spec: workspace_root_spec(root),
-                }
-            })
-            .collect()
+    fn discover_roots(&self, folder: &Path) -> Discovery {
+        discover(self, folder)
     }
 }

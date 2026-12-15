@@ -1475,6 +1475,7 @@ dependencies = [
 name = "bex_events"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_project_root",
  "base64 0.22.1",
  "bex_vm_types",
  "btel_types",

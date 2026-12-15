@@ -38,6 +38,8 @@ pub trait ProjectFiles {
     /// Every [project file](is_project_file) below `dir`, sorted, without
     /// those the host ignores.
     fn project_files_below(&self, dir: &Path) -> Vec<PathBuf>;
+    /// The `.baml` files of the package whose source folder is `dir`, sorted.
+    fn package_files(&self, dir: &Path) -> Vec<PathBuf>;
 }
 
 /// Whether the layout of a project depends on the file at `path`.
@@ -84,6 +86,89 @@ impl ProjectFiles for NativeFiles {
 
     fn project_files_below(&self, dir: &Path) -> Vec<PathBuf> {
         crate::discovery::project_files_below(dir)
+    }
+
+    fn package_files(&self, dir: &Path) -> Vec<PathBuf> {
+        crate::discover_baml_files(dir)
+    }
+}
+
+/// `path` without `.` and `..`, for filesystems without links.
+pub fn without_dots(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            _ => plain.push(component),
+        }
+    }
+    plain
+}
+
+/// Files in memory, by absolute path. There are no links, and nothing is
+/// ignored.
+#[derive(Debug, Default, Clone)]
+pub struct FileMap(pub BTreeMap<PathBuf, String>);
+
+impl ProjectFiles for FileMap {
+    fn is_file(&self, path: &Path) -> bool {
+        self.0.contains_key(path)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.0
+            .keys()
+            .any(|file| file != path && file.starts_with(path))
+    }
+
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        self.0
+            .get(path)
+            .cloned()
+            .ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+
+    fn real_path(&self, path: &Path) -> Option<PathBuf> {
+        let real = without_dots(path);
+        (self.is_file(&real) || self.is_dir(&real)).then_some(real)
+    }
+
+    fn folders_in(&self, dir: &Path) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = self
+            .0
+            .keys()
+            .filter_map(|file| {
+                let mut below = file.strip_prefix(dir).ok()?.components();
+                let folder = below.next()?;
+                below.next().map(|_| dir.join(folder))
+            })
+            .collect();
+        folders.dedup();
+        folders
+    }
+
+    fn project_files_below(&self, dir: &Path) -> Vec<PathBuf> {
+        self.0
+            .keys()
+            .filter(|file| file.starts_with(dir) && is_project_file(file))
+            .cloned()
+            .collect()
+    }
+
+    fn package_files(&self, dir: &Path) -> Vec<PathBuf> {
+        let in_inner_package = |file: &Path| {
+            file.ancestors()
+                .skip(1)
+                .take_while(|folder| *folder != dir)
+                .any(|folder| self.is_file(&folder.join(BAML_TOML)))
+        };
+        self.project_files_below(dir)
+            .into_iter()
+            .filter(|file| file.extension() == Some(OsStr::new("baml")) && !in_inner_package(file))
+            .collect()
     }
 }
 
@@ -231,6 +316,22 @@ pub fn load_package(files: &dyn ProjectFiles, root: &Path) -> Result<Package, Pr
         message.push_str(&format!("{table}\n    {}", lines.join("\n    ")));
     }
     Err(Problems(vec![Problem::new(path, message.trim_end())]))
+}
+
+/// The manifest of the package at `root` and its source folder, as well as they
+/// can be told when [`load_package`] refuses it. `None` if the manifest can't
+/// be read.
+pub fn manifest_as_written(files: &dyn ProjectFiles, root: &Path) -> Option<(BamlToml, PathBuf)> {
+    let (_, manifest) = read_manifest(files, &root.join(BAML_TOML), manifest::parse).ok()?;
+    let src = source_folder(files, root, &manifest).unwrap_or_else(|_| {
+        let baml_src = PathBuf::from(BAML_SRC_DIR);
+        if files.is_dir(&root.join(&baml_src)) {
+            baml_src
+        } else {
+            PathBuf::new()
+        }
+    });
+    Some((manifest, src))
 }
 
 fn read_manifest<T>(
@@ -415,6 +516,15 @@ pub struct Workspace {
     pub problems: Vec<Problem>,
 }
 
+/// The folders of the packages of the workspace at `root`.
+pub fn package_folders(files: &dyn ProjectFiles, root: &Path) -> Vec<PathBuf> {
+    [APPS_DIR, PACKAGES_DIR]
+        .into_iter()
+        .flat_map(|folder| files.folders_in(&root.join(folder)))
+        .filter(|folder| files.is_file(&folder.join(BAML_TOML)))
+        .collect()
+}
+
 /// Read the workspace at `root` and check its layout.
 pub fn load_workspace(files: &dyn ProjectFiles, root: &Path) -> Workspace {
     let mut problems = Vec::new();
@@ -431,11 +541,7 @@ pub fn load_workspace(files: &dyn ProjectFiles, root: &Path) -> Workspace {
         |(_, manifest)| manifest,
     );
 
-    let package_roots: Vec<PathBuf> = [APPS_DIR, PACKAGES_DIR]
-        .into_iter()
-        .flat_map(|folder| files.folders_in(&root.join(folder)))
-        .filter(|folder| files.is_file(&folder.join(BAML_TOML)))
-        .collect();
+    let package_roots = package_folders(files, root);
 
     let found = files.project_files_below(root);
     let mut misplaced = Vec::new();

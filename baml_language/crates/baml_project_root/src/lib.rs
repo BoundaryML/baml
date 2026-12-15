@@ -31,48 +31,13 @@ pub fn project_search_dir(path: &Path) -> PathBuf {
     }
 }
 
-/// Walk `start` and its ancestors looking for a BAML project marker, stopping at
-/// the filesystem root. Prefer any `baml.toml` owner over manifest-less
-/// `baml_src/` markers; if no manifest is found, use the nearest directory that
-/// owns a `baml_src/` child.
+/// The folder of the package that `start` is in: the nearest with a
+/// `baml.toml`.
 pub fn find_baml_project_root(start: &Path) -> Option<PathBuf> {
-    let start = project_search_dir(start);
-    find_baml_project_root_from_ancestors(
-        start.ancestors().map(Path::to_path_buf),
-        |dir| dir.join(BAML_TOML).is_file(),
-        |dir| dir.join(BAML_SRC_DIR).is_dir(),
-    )
-}
-
-/// The directory the BAML files of the project at `project_root` are in. No
-/// `.baml` file outside it belongs to the project.
-pub fn project_source_root(project_root: &Path) -> PathBuf {
-    project_root.join(BAML_SRC_DIR)
-}
-
-/// Shared project-root selection rule for callers that use non-`std::path`
-/// filesystems, such as LSP VFS paths.
-pub fn find_baml_project_root_from_ancestors<P, I, HasToml, HasBamlSrc>(
-    ancestors: I,
-    mut has_baml_toml: HasToml,
-    mut has_baml_src_dir: HasBamlSrc,
-) -> Option<P>
-where
-    P: Clone,
-    I: IntoIterator<Item = P>,
-    HasToml: FnMut(&P) -> bool,
-    HasBamlSrc: FnMut(&P) -> bool,
-{
-    let mut nearest_baml_src_owner = None;
-    for dir in ancestors {
-        if has_baml_toml(&dir) {
-            return Some(dir);
-        }
-        if nearest_baml_src_owner.is_none() && has_baml_src_dir(&dir) {
-            nearest_baml_src_owner = Some(dir.clone());
-        }
-    }
-    nearest_baml_src_owner
+    project_search_dir(start)
+        .ancestors()
+        .find(|dir| dir.join(BAML_TOML).is_file())
+        .map(Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -98,54 +63,19 @@ mod tests {
         dir
     }
 
-    fn valid_manifest() -> &'static str {
-        "[package]\nname = \"test-project\"\n"
-    }
-
     #[test]
-    fn walks_up_from_baml_src_dir() {
-        let tmp = temp_dir("walks_up_from_baml_src_dir");
-        fs::write(tmp.join(BAML_TOML), valid_manifest()).unwrap();
-        let src = tmp.join(BAML_SRC_DIR);
-        fs::create_dir(&src).unwrap();
-
-        assert_eq!(find_baml_project_root(&src), Some(tmp.clone()));
-
-        let _ = fs::remove_dir_all(tmp);
-    }
-
-    #[test]
-    fn walks_up_from_nested_baml_src_dir() {
-        let tmp = temp_dir("walks_up_from_nested_baml_src_dir");
-        let nested = tmp.join(BAML_SRC_DIR).join("nested").join("deeper");
+    fn the_nearest_manifest_marks_the_project() {
+        let tmp = temp_dir("nearest");
+        let inner = tmp.join("packages/inner");
+        let nested = inner.join("baml_src/nested");
         fs::create_dir_all(&nested).unwrap();
+        assert_eq!(find_baml_project_root(&nested), None);
 
+        fs::write(tmp.join(BAML_TOML), "").unwrap();
         assert_eq!(find_baml_project_root(&nested), Some(tmp.clone()));
+        fs::write(inner.join(BAML_TOML), "").unwrap();
+        assert_eq!(find_baml_project_root(&nested), Some(inner));
 
         let _ = fs::remove_dir_all(tmp);
-    }
-
-    #[test]
-    fn prefers_baml_toml_over_nearer_baml_src_marker() {
-        let tmp = temp_dir("prefers_baml_toml");
-        fs::write(tmp.join(BAML_TOML), valid_manifest()).unwrap();
-        let nested = tmp.join("child").join(BAML_SRC_DIR).join("nested");
-        fs::create_dir_all(&nested).unwrap();
-
-        assert_eq!(find_baml_project_root(&nested), Some(tmp.clone()));
-
-        let _ = fs::remove_dir_all(tmp);
-    }
-
-    #[test]
-    fn generic_resolver_prefers_manifest_over_nearer_baml_src() {
-        let ancestors = ["child/nested", "child", ""];
-        let root = find_baml_project_root_from_ancestors(
-            ancestors,
-            |dir| dir.is_empty(),
-            |dir| *dir == "child",
-        );
-
-        assert_eq!(root, Some(""));
     }
 }

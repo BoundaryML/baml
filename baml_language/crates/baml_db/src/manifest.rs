@@ -24,7 +24,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 /// The whole `baml.toml`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct BamlToml {
     /// `[package]`. Optional at the type level so the lenient
     /// introspection / `[scripts]` paths can parse a manifest that hasn't
@@ -236,22 +236,9 @@ pub fn parse_workspace(content: &str) -> Result<WorkspaceToml, toml::de::Error> 
     toml::from_str(content)
 }
 
-/// Why a manifest's `[package].name` could not be resolved.
+/// What a project's manifest may not have.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
-    #[error(
-        "{path}: missing `[package]` table.\nAdd:\n\n    [package]\n    name = \"<your-project-name>\"\n"
-    )]
-    MissingPackageTable { path: std::path::PathBuf },
-    #[error("{path}: `[package]` is missing `name = \"<your-project-name>\"`.")]
-    MissingPackageName { path: std::path::PathBuf },
-    #[error("{path}: `[package].name` cannot be empty.")]
-    EmptyPackageName { path: std::path::PathBuf },
-    #[error(
-        "{path}: `[dependencies]` is not supported in a project manifest yet: package imports are \
-         pending a design pass. Remove the table; a project reaches the standard library implicitly."
-    )]
-    DependenciesUnsupported { path: std::path::PathBuf },
     #[error(
         "{path}: `[package].prelude` is reserved for the standard library's own manifests. Remove it."
     )]
@@ -275,33 +262,6 @@ pub fn reject_stdlib_only_tables(
         });
     }
     Ok(())
-}
-
-/// Resolve and validate `[package].name`, reproducing the Cargo-style rule
-/// that a manifest, once written, must name its package. Returns the name so
-/// `baml pack` can reuse it for artifact naming.
-pub fn package_name(
-    manifest: &BamlToml,
-    toml_path: &std::path::Path,
-) -> Result<String, ManifestError> {
-    let package = manifest
-        .package
-        .as_ref()
-        .ok_or_else(|| ManifestError::MissingPackageTable {
-            path: toml_path.to_path_buf(),
-        })?;
-    let name = package
-        .name
-        .as_ref()
-        .ok_or_else(|| ManifestError::MissingPackageName {
-            path: toml_path.to_path_buf(),
-        })?;
-    if name.trim().is_empty() {
-        return Err(ManifestError::EmptyPackageName {
-            path: toml_path.to_path_buf(),
-        });
-    }
-    Ok(name.clone())
 }
 
 /// What the manifest claims the package is (BEP-085): `[package]`'s name,
@@ -590,29 +550,6 @@ mod tests {
             Err(ManifestError::PreludeUnsupported {
                 path: path.to_path_buf()
             })
-        );
-    }
-
-    #[test]
-    fn package_name_requires_table_and_name() {
-        let path = std::path::Path::new("baml.toml");
-        assert!(
-            package_name(&parse("[scripts]\n").unwrap(), path)
-                .unwrap_err()
-                .to_string()
-                .contains("[package]")
-        );
-        assert!(
-            package_name(&parse("[package]\n").unwrap(), path)
-                .unwrap_err()
-                .to_string()
-                .contains("name")
-        );
-        assert!(
-            package_name(&parse("[package]\nname = \"\"\n").unwrap(), path)
-                .unwrap_err()
-                .to_string()
-                .contains("cannot be empty")
         );
     }
 

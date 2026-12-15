@@ -45,9 +45,10 @@ pub fn root_relative_path(db: &dyn crate::Db, file: SourceFile) -> std::path::Pa
 /// which only an editor has open, keeps its root-relative path.
 pub fn source_relative_path(db: &dyn crate::Db, file: SourceFile) -> std::path::PathBuf {
     let relative = root_relative_path(db, file);
+    let relative = relative.strip_prefix(".").unwrap_or(&relative);
     match relative.strip_prefix(file.source_root(db).src(db)) {
         Ok(inner) => inner.to_path_buf(),
-        Err(_) => relative,
+        Err(_) => relative.to_path_buf(),
     }
 }
 

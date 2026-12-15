@@ -31,6 +31,7 @@ pub fn discover_baml_files_in_tree(dir: &Path) -> Vec<PathBuf> {
 /// Every file below `dir` that the layout of a project depends on. Walks like
 /// [`discover_baml_files`], except that links to folders are not followed: what
 /// they lead to is checked where it is.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn project_files_below(dir: &Path) -> Vec<PathBuf> {
     let mut builder = walker(dir);
     builder.follow_links(false);

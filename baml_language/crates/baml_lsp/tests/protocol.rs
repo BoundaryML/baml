@@ -3,15 +3,16 @@
 //! `ProjectFs` that counts every read and every discovery walk.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicUsize},
     time::{Duration, Instant},
 };
 
+use baml_db::workspace::FileMap;
 use baml_lsp::{
     ClientSender, GlobalState, LspError, OwnerEvent, SessionKey,
-    discovery::{DiscoveredRoot, ProjectFs, workspace_root_spec},
+    discovery::{Discovery, ProjectFs, discover},
     executor::{Executor, Executors, Inline, Job, ThreadPool},
     snapshot::TaskFailure,
     state::DIAGNOSTICS_DEBOUNCE,
@@ -61,8 +62,8 @@ impl RecordingSender {
     }
 }
 
-/// An in-memory filesystem: `projects` are project-root directories; a
-/// `.baml` file belongs to the innermost project root above it.
+/// An in-memory filesystem. A folder in `projects` has a `baml.toml`, which
+/// names `baml_src` as its source folder if there is one.
 #[derive(Default)]
 struct MemFs {
     files: Mutex<HashMap<PathBuf, String>>,
@@ -77,6 +78,31 @@ impl MemFs {
             .lock()
             .unwrap()
             .insert(path.into(), text.to_owned());
+    }
+
+    /// Every file there is, with the manifests of the projects.
+    fn all(&self) -> BTreeMap<PathBuf, String> {
+        let files = self.files.lock().unwrap();
+        let manifests = self
+            .projects
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|root| {
+                let src = root.join("baml_src");
+                let named = files.keys().any(|file| file.starts_with(&src));
+                let src = if named { "src = \"baml_src\"\n" } else { "" };
+                (
+                    root.join("baml.toml"),
+                    format!("[package]\nname = \"app\"\n{src}"),
+                )
+            })
+            .collect::<Vec<_>>();
+        files
+            .iter()
+            .map(|(path, text)| (path.clone(), text.clone()))
+            .chain(manifests)
+            .collect()
     }
 
     fn remove(&self, path: &Path) {
@@ -119,33 +145,9 @@ impl ProjectFs for MemFs {
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
     }
 
-    fn discover_roots(&self, folder: &Path) -> Vec<DiscoveredRoot> {
+    fn discover_roots(&self, folder: &Path) -> Discovery {
         self.walks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let files = self.files.lock().unwrap();
-        let projects = self.projects.lock().unwrap();
-        projects
-            .iter()
-            .filter(|root| folder.starts_with(root) || root.starts_with(folder))
-            .map(|root| {
-                let mut owned: Vec<PathBuf> = files
-                    .keys()
-                    .filter(|path| {
-                        let owner = projects
-                            .iter()
-                            .filter(|project| path.starts_with(project))
-                            .max_by_key(|project| project.components().count());
-                        owner == Some(root)
-                    })
-                    .filter(|path| path.extension().is_some_and(|ext| ext == "baml"))
-                    .cloned()
-                    .collect();
-                owned.sort();
-                DiscoveredRoot {
-                    spec: workspace_root_spec(root.clone()),
-                    files: owned,
-                }
-            })
-            .collect()
+        discover(&FileMap(self.all()), folder)
     }
 }
 
@@ -2578,4 +2580,205 @@ fn a_propagated_panic_retries_diagnostics_but_a_real_panic_does_not() {
         "a real panic waits for the next edit rather than re-running the \
          query that panicked"
     );
+}
+
+// ── Workspaces ───────────────────────────────────────────────────────────
+
+const BOT: &str = "function greet(u: identity.User) -> string { u.name }\n";
+const USER: &str = "class User { name string }\n";
+
+/// `apps/bot`, which uses `packages/identity`.
+fn desk() -> Harness {
+    let h = Harness::new();
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\n");
+    h.fs.write(
+        h.ws.join("baml.workspace.toml"),
+        "[dependencies]\nidentity = { path = \"packages/identity\" }\n",
+    );
+    h.fs.write(
+        h.ws.join("apps/bot/baml.toml"),
+        &(package("bot") + "[dependencies]\nidentity = { workspace = true }\n"),
+    );
+    h.fs.write(h.ws.join("apps/bot/main.baml"), BOT);
+    h.fs.write(
+        h.ws.join("packages/identity/baml.toml"),
+        &package("identity"),
+    );
+    h.fs.write(h.ws.join("packages/identity/user.baml"), USER);
+    h
+}
+
+fn served(h: &Harness) -> Vec<String> {
+    let mut served: Vec<String> = h
+        .state
+        .roots()
+        .workspace_roots()
+        .map(|entry| {
+            entry
+                .path
+                .strip_prefix(&h.ws)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    served.sort();
+    served
+}
+
+fn last_has_error(h: &Harness, session: SessionKey, file: &str) -> bool {
+    h.sender(session)
+        .publications_for(&h.uri(file))
+        .last()
+        .is_some_and(has_error)
+}
+
+/// Names of another package resolve, whichever folder is open, and follow
+/// unsaved edits in that package.
+#[test]
+fn a_package_sees_the_packages_it_depends_on() {
+    for opened in ["", "apps/bot"] {
+        let mut h = desk();
+        let s = SessionKey(1);
+        let folder = h.ws.join(opened);
+        h.init_session_with_folders(
+            s,
+            &[lsp_types::PositionEncodingKind::UTF16],
+            std::slice::from_ref(&folder),
+        );
+        h.settle();
+        assert_eq!(served(&h), ["apps/bot", "packages/identity"], "{opened}");
+        assert!(!last_has_error(&h, s, "apps/bot/main.baml"), "{opened}");
+
+        let main = h.uri("apps/bot/main.baml");
+        h.open(s, &main, 1, BOT);
+        let definition = h
+            .request(
+                s,
+                "textDocument/definition",
+                position_params(&main, pos_of(BOT, "User")),
+            )
+            .unwrap();
+        assert!(
+            definition
+                .to_string()
+                .contains("packages/identity/user.baml"),
+            "{definition}"
+        );
+
+        let user = h.uri("packages/identity/user.baml");
+        h.open(s, &user, 1, USER);
+        h.change(s, &user, 2, "class User { full_name string }\n");
+        h.settle();
+        assert!(last_has_error(&h, s, "apps/bot/main.baml"), "{opened}");
+    }
+}
+
+/// Opening one file serves its package and what that depends on; closing it
+/// releases all of them.
+#[test]
+fn one_open_file_serves_its_workspace_until_it_closes() {
+    let mut h = desk();
+    let s = SessionKey(1);
+    h.init_session_with_folders(s, &[lsp_types::PositionEncodingKind::UTF16], &[]);
+    let main = h.uri("apps/bot/main.baml");
+    h.open(s, &main, 1, BOT);
+    h.settle();
+    assert_eq!(served(&h), ["apps/bot", "packages/identity"]);
+    assert!(!last_has_error(&h, s, "apps/bot/main.baml"));
+
+    h.close(s, &main);
+    h.settle();
+    assert_eq!(served(&h), Vec::<String>::new());
+}
+
+/// A project kept only by an open document keeps its dependencies.
+#[test]
+fn a_kept_package_keeps_what_it_depends_on() {
+    let mut h = desk();
+    let s = SessionKey(1);
+    h.init_session(s, &[lsp_types::PositionEncodingKind::UTF16]);
+    h.settle();
+    let main = h.uri("apps/bot/main.baml");
+    h.open(s, &main, 1, BOT);
+    h.notify(
+        s,
+        "workspace/didChangeWorkspaceFolders",
+        json!({ "event": {
+            "added": [],
+            "removed": [{ "uri": Url::from_file_path(&h.ws).unwrap(), "name": "ws" }],
+        } }),
+    )
+    .unwrap();
+    h.settle();
+    assert_eq!(served(&h), ["apps/bot", "packages/identity"]);
+    assert!(!last_has_error(&h, s, "apps/bot/main.baml"));
+}
+
+/// What is wrong with the layout shows on the manifest concerned and clears
+/// when it is fixed; what concerns no manifest is said once.
+#[test]
+fn layout_problems_show_until_they_are_fixed() {
+    let mut h = desk();
+    h.fs.write(h.ws.join("stray.baml"), "class S { x int }\n");
+    let bot = h.ws.join("apps/bot/baml.toml");
+    let fine = h.fs.files.lock().unwrap()[&bot].clone();
+    h.fs.write(
+        bot.clone(),
+        &fine.replace("name = \"bot\"", "name = \"my-bot\""),
+    );
+    let s = SessionKey(1);
+    h.init_session(s, &[lsp_types::PositionEncodingKind::UTF16]);
+    h.settle();
+
+    let manifest = h.uri("apps/bot/baml.toml");
+    let shown = h.sender(s).publications_for(&manifest);
+    let message = &shown.last().unwrap().diagnostics[0].message;
+    assert!(message.contains("name = \"my_bot\""), "{message}");
+    let said = |h: &Harness| {
+        h.sender(s)
+            .methods()
+            .iter()
+            .filter(|method| *method == "window/showMessage")
+            .count()
+    };
+    assert_eq!(said(&h), 1);
+    assert!(
+        !last_has_error(&h, s, "apps/bot/main.baml"),
+        "the package is served all the same"
+    );
+
+    h.fs.write(bot, &fine);
+    h.notify(
+        s,
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": manifest, "type": 2 }] }),
+    )
+    .unwrap();
+    h.settle();
+    let shown = h.sender(s).publications_for(&manifest);
+    assert!(shown.last().unwrap().diagnostics.is_empty(), "{shown:?}");
+    assert_eq!(said(&h), 1, "the stray file was already reported");
+}
+
+/// A file outside the source folder is not in the package, even when the
+/// editor says it changed.
+#[test]
+fn a_changed_file_outside_the_source_folder_is_not_read() {
+    let mut h = Harness::new();
+    h.fs.add_project(&h.ws);
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    h.settle();
+    h.fs.write(h.ws.join("other.baml"), BAD_SOURCE);
+    h.notify(
+        s,
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": h.uri("other.baml"), "type": 1 }] }),
+    )
+    .unwrap();
+    h.settle();
+    assert!(h.state.file_text(&h.ws.join("other.baml")).is_none());
+    assert!(!last_has_error(&h, s, "other.baml"));
 }

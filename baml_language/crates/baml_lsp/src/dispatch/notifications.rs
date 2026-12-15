@@ -15,7 +15,7 @@ use std::{
 };
 
 use baml_base::SourceRootKind;
-use baml_db::project_resolution::{BAML_SRC_DIR, BAML_TOML};
+use baml_db::project_resolution::{BAML_TOML, BAML_WORKSPACE_TOML};
 use lsp_types::{
     DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
@@ -23,6 +23,7 @@ use lsp_types::{
 };
 
 use crate::{
+    diagnostics,
     discovery::workspace_root_spec,
     error::LspError,
     mutation::SourceMutation,
@@ -52,12 +53,11 @@ fn first_rejection(applied: Applied) -> Result<(), LspError> {
     }
 }
 
-/// A `baml.toml` file or a `baml_src` directory: its parent's project set
-/// may have changed.
-fn is_project_marker(path: &Path) -> bool {
+/// Whether the packages, or where their files are, may have changed with
+/// `path`.
+fn is_manifest(path: &Path) -> bool {
     path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name == BAML_TOML || name == BAML_SRC_DIR)
+        .is_some_and(|name| name == BAML_TOML || name == BAML_WORKSPACE_TOML)
 }
 
 fn is_baml_source(path: &Path) -> bool {
@@ -81,6 +81,7 @@ pub(super) fn initialized(
     // A session joining a server whose roots are already settled needs one
     // full publication; nothing else would push standing diagnostics to it.
     state.schedule_publications_for(session);
+    diagnostics::publish_problems(state);
     Ok(())
 }
 
@@ -279,36 +280,50 @@ pub(super) fn did_close(
 
 impl GlobalState {
     /// Drop a document's overlay. The text stays until the disk reload
-    /// posted here reconciles it (`SetDisk`/`RemoveFile`), unless the root
-    /// itself goes: a root nothing retains once this document closes (see
-    /// [`GlobalState::root_is_retained`]) is removed with it — a provisional
-    /// root always, a discovered project once its folder was withdrawn.
-    /// Closing an untracked path is a no-op.
+    /// posted here reconciles it (`SetDisk`/`RemoveFile`), unless its root
+    /// goes: the roots nothing retains once this document closes (see
+    /// [`GlobalState::unretained_roots`]) are removed with it. Closing an
+    /// untracked path is a no-op.
     pub fn close_document(&mut self, path: &Path) {
         if self.open_document(path).is_none() {
             return;
         }
-        let unretained_root = self
+        let unretained = self.unretained_roots(Some(path));
+        let goes = self
             .roots()
             .root_for_path(path)
-            .filter(|entry| entry.kind == SourceRootKind::Workspace)
-            .filter(|entry| !self.root_is_retained(&entry.path, Some(path)))
-            .map(|entry| entry.path.clone());
+            .is_some_and(|entry| unretained.contains(&entry.path));
         let mut batch = vec![SourceMutation::CloseDocument {
             path: path.to_path_buf(),
         }];
-        match unretained_root {
-            Some(root) => {
-                batch.push(SourceMutation::RemoveRoot { path: root });
-                let applied = self.apply(batch);
-                log_rejections(&applied, "didClose");
-            }
-            None => {
-                let applied = self.apply(batch);
-                log_rejections(&applied, "didClose");
-                self.spawn_reload(vec![path.to_path_buf()]);
-            }
+        batch.extend(
+            unretained
+                .into_iter()
+                .map(|path| SourceMutation::RemoveRoot { path }),
+        );
+        let applied = self.apply(batch);
+        log_rejections(&applied, "didClose");
+        if !goes {
+            self.spawn_reload(vec![path.to_path_buf()]);
         }
+        diagnostics::publish_problems(self);
+    }
+
+    /// The discovered folders that a change to the manifests in `changed` can
+    /// lead somewhere else.
+    fn folders_changed_by(&self, changed: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+        self.found
+            .iter()
+            .filter(|(folder, _)| self.folder_is_live(folder, None))
+            .filter(|(folder, found)| {
+                changed.iter().any(|dir| {
+                    dir.starts_with(folder)
+                        || folder.starts_with(dir)
+                        || found.roots.iter().any(|root| root == dir)
+                })
+            })
+            .map(|(folder, _)| folder.clone())
+            .collect()
     }
 }
 
@@ -330,15 +345,15 @@ pub(super) fn did_change_configuration(
 }
 
 /// Only the named URIs are touched: a deleted source leaves the database
-/// inline; created/changed sources are re-read on the executor; a project
-/// marker (`baml.toml`, `baml_src`) re-runs discovery for its directory.
+/// inline; created/changed sources are re-read on the executor; a manifest
+/// re-runs the discoveries it can change.
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_change_watched_files(
     state: &mut GlobalState,
     _session: SessionKey,
     params: DidChangeWatchedFilesParams,
 ) -> Result<(), LspError> {
-    let mut rediscover: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut manifests: BTreeSet<PathBuf> = BTreeSet::new();
     let mut reload: Vec<PathBuf> = Vec::new();
     let mut batch: Vec<SourceMutation> = Vec::new();
     for change in params.changes {
@@ -349,8 +364,8 @@ pub(super) fn did_change_watched_files(
                 continue;
             }
         };
-        if is_project_marker(&path) {
-            rediscover.extend(path.parent().map(Path::to_path_buf));
+        if is_manifest(&path) {
+            manifests.extend(path.parent().map(Path::to_path_buf));
             continue;
         }
         if !is_baml_source(&path) {
@@ -372,16 +387,15 @@ pub(super) fn did_change_watched_files(
     let applied = state.apply(batch);
     log_rejections(&applied, "didChangeWatchedFiles");
     state.spawn_reload(reload);
-    for folder in rediscover {
+    for folder in state.folders_changed_by(&manifests) {
         state.spawn_discovery(folder);
     }
     Ok(())
 }
 
 /// Added folders are discovered; withdrawn folders drop the workspace roots
-/// under them that nothing retains any more ([`GlobalState::root_is_retained`]):
-/// no host or session folder still covers them and no document under them
-/// is open — an open document keeps its project until it closes.
+/// that nothing retains any more ([`GlobalState::unretained_roots`]): an open
+/// document keeps its project until it closes.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "uniform dispatch-table signature"
@@ -414,13 +428,7 @@ pub(super) fn did_change_workspace_folders(
         }
     }
 
-    let orphaned: Vec<PathBuf> = state
-        .roots()
-        .workspace_roots()
-        .filter(|entry| removed.iter().any(|folder| entry.path.starts_with(folder)))
-        .filter(|entry| !state.root_is_retained(&entry.path, None))
-        .map(|entry| entry.path.clone())
-        .collect();
+    let orphaned = state.unretained_roots(None);
     let applied = state.apply(
         orphaned
             .into_iter()
@@ -432,6 +440,7 @@ pub(super) fn did_change_workspace_folders(
     for folder in added {
         state.spawn_discovery(folder);
     }
+    diagnostics::publish_problems(state);
     Ok(())
 }
 

@@ -147,6 +147,11 @@ fn stdio_transcript_end_to_end() {
     let workspace = temp.path().canonicalize().unwrap();
     let src = workspace.join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        workspace.join("baml.toml"),
+        "[package]\nname = \"app\"\nsrc = \"baml_src\"\n",
+    )
+    .unwrap();
     std::fs::write(src.join("main.baml"), VALID).unwrap();
     let broken_path = src.join("broken.baml");
     std::fs::write(&broken_path, BROKEN).unwrap();

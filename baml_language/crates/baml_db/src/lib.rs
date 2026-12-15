@@ -43,8 +43,7 @@ pub use program::{
     ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
 };
 pub use project_resolution::{
-    BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, find_baml_project_root,
-    find_baml_project_root_from_ancestors, project_search_dir, project_source_root,
+    BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, find_baml_project_root, project_search_dir,
     resolve_project_search_start,
 };
 pub use salsa::Setter;

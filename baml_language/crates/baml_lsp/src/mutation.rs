@@ -21,6 +21,10 @@ pub struct RootSpec {
     pub self_name: Option<Name>,
     /// What the project's manifest claims the package is.
     pub claim: ClaimedIdentity,
+    /// The packages it depends on, as the name it gives each and the path of
+    /// its root. They are linked once the whole batch is in, so a batch can
+    /// list its roots in any order.
+    pub dependencies: Vec<(Name, PathBuf)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

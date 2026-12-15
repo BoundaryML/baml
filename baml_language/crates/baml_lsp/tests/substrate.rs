@@ -20,6 +20,8 @@ fn workspace(state: &mut GlobalState, root: &str, files: &[(&str, &str)]) {
     let applied = state.apply(vec![SourceMutation::UpsertRoot {
         spec: RootSpec {
             path: PathBuf::from(root),
+            src: PathBuf::new(),
+            dependencies: Vec::new(),
             self_name: None,
             kind: SourceRootKind::Workspace,
             claim: baml_base::ClaimedIdentity::default(),
@@ -206,6 +208,8 @@ fn a_reupserted_root_takes_the_current_claim() {
         let applied = state.apply(vec![SourceMutation::UpsertRoot {
             spec: RootSpec {
                 path: PathBuf::from("/ws"),
+                src: PathBuf::new(),
+                dependencies: Vec::new(),
                 self_name: None,
                 kind: SourceRootKind::Workspace,
                 claim,

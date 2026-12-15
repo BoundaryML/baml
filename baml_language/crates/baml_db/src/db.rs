@@ -727,6 +727,13 @@ impl ProjectDatabase {
         }
     }
 
+    /// Name `root`'s package.
+    pub fn set_self_name(&mut self, root: SourceRoot, self_name: Option<Name>) {
+        if self_name != root.self_name(self) {
+            root.set_self_name(self).to(self_name);
+        }
+    }
+
     /// State what `root`'s manifest claims the package is. A tracked input
     /// change: the claim is part of the package's interface, so the root's
     /// interface digest and everything compiled against it follow.
@@ -761,6 +768,36 @@ impl ProjectDatabase {
         edges.push(dependency);
         from.set_dependencies(self).to(edges);
         Ok(())
+    }
+
+    /// Replace the declared dependencies of each of `declared`'s roots. Edges
+    /// that can't be added are left out and returned.
+    pub fn replace_dependencies(
+        &mut self,
+        declared: Vec<(SourceRoot, Vec<Dependency>)>,
+    ) -> Vec<(SourceRoot, SourceRootError)> {
+        let prelude: Vec<Dependency> = self.stdlib_prelude.iter().cloned().collect();
+        let changed: Vec<(SourceRoot, Vec<Dependency>)> = declared
+            .into_iter()
+            .filter(|(root, edges)| {
+                let now = root.dependencies(self);
+                now.len() != prelude.len() + edges.len() || !now.ends_with(edges)
+            })
+            .collect();
+        // All of them first lose their old edges, which could close a cycle
+        // with the new ones.
+        for (root, _) in &changed {
+            root.set_dependencies(self).to(prelude.clone());
+        }
+        let mut refused = Vec::new();
+        for (root, edges) in changed {
+            for edge in edges {
+                if let Err(error) = self.add_dependency(root, edge) {
+                    refused.push((root, error));
+                }
+            }
+        }
+        refused
     }
 
     /// The full edge list of a new root of `kind`: the stdlib prelude (for
