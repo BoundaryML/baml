@@ -504,6 +504,21 @@ pub fn missing_manifest(files: &dyn ProjectFiles, root: &Path) -> Problem {
     Problem::new(path, message)
 }
 
+/// The package that `folder` is in or is, when it only lacks its `baml.toml`:
+/// the folder around the nearest `baml_src/`, or `folder` itself if it
+/// `is_package`. Only for a folder in no package and no workspace.
+pub fn package_without_manifest(
+    files: &dyn ProjectFiles,
+    folder: &Path,
+    is_package: bool,
+) -> Option<Problem> {
+    folder
+        .ancestors()
+        .find(|dir| files.is_dir(&dir.join(BAML_SRC_DIR)))
+        .or_else(|| is_package.then_some(folder))
+        .map(|root| missing_manifest(files, root))
+}
+
 /// A workspace and its packages.
 #[derive(Debug)]
 pub struct Workspace {

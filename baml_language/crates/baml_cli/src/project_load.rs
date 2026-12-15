@@ -1,7 +1,7 @@
 //! Which package a command acts on, and reading that package into memory.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -113,20 +113,22 @@ impl Scope {
     pub(crate) fn find(from: Option<&Path>) -> Result<Option<Self>> {
         let start = resolve_search_start(from)?;
         let location = workspace::locate(&NativeFiles, &start);
-        match location.workspace {
-            Some(top) => Self::workspace(top, location.package).map(Some),
-            None => match location.package {
-                Some(root) => Ok(Some(Self {
-                    workspace: None,
-                    packages: vec![workspace::load_package(&NativeFiles, &root)?],
-                    here: Some(root),
-                })),
-                None => {
-                    refuse_missing_manifest(&start, from.is_some())?;
-                    Ok(None)
-                }
+        let scope = match (&location.workspace, &location.package) {
+            (Some(top), here) => Self::workspace(top.clone(), here.clone())?,
+            (None, Some(root)) => Self {
+                workspace: None,
+                packages: vec![workspace::load_package(&NativeFiles, root)?],
+                here: Some(root.clone()),
             },
+            (None, None) => {
+                refuse_missing_manifest(&start, from.is_some())?;
+                return Ok(None);
+            }
+        };
+        if from.is_some() {
+            refuse_unread_files(&start, &location)?;
         }
+        Ok(Some(scope))
     }
 
     fn workspace(top: PathBuf, here: Option<PathBuf>) -> Result<Self> {
@@ -276,24 +278,90 @@ fn takes_package(command: &str) -> bool {
 }
 
 /// Say which `baml.toml` to create when `start` is in no package but has BAML
-/// files where one would be: below the nearest `baml_src/`, or, where the user
-/// meant this very folder (`explicit`), next to each other in it.
+/// files where one would be. `explicit` is whether the user meant this very
+/// folder.
 fn refuse_missing_manifest(start: &Path, explicit: bool) -> Result<()> {
     let folder = project_search_dir(start);
-    let has_baml_files = |dir: &Path| {
-        std::fs::read_dir(dir).is_ok_and(|entries| {
-            entries
-                .flatten()
-                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "baml"))
-        })
-    };
-    let root = folder
-        .ancestors()
-        .find(|dir| dir.join(BAML_SRC_DIR).is_dir())
-        .or_else(|| (explicit && has_baml_files(&folder)).then_some(folder.as_path()));
-    match root {
-        Some(root) => Err(Problems(vec![workspace::missing_manifest(&NativeFiles, root)]).into()),
+    let is_package = explicit && !baml_files_in(&folder).is_empty();
+    match workspace::package_without_manifest(&NativeFiles, &folder, is_package) {
+        Some(problem) => Err(Problems(vec![problem]).into()),
         None => Ok(()),
+    }
+}
+
+/// The BAML files directly in `dir`, ignored ones too.
+fn baml_files_in(dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "baml"))
+        .collect()
+}
+
+/// The user named `start`. Refuse to act on the project around it when that
+/// doesn't read the BAML files there: they would be skipped without a word.
+fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<()> {
+    let folder = project_search_dir(start);
+    let packages = match (&location.package, &location.workspace) {
+        (Some(root), _) => vec![root.clone()],
+        (None, Some(top)) => workspace::package_folders(&NativeFiles, top),
+        (None, None) => return Ok(()),
+    };
+    let source_roots: Vec<PathBuf> = packages
+        .iter()
+        .filter_map(|root| {
+            let (_, src) = workspace::manifest_as_written(&NativeFiles, root)?;
+            Some(workspace::source_root(root, &src))
+        })
+        .collect();
+    // The folder of a package, or one above it, stands for the package.
+    if source_roots
+        .iter()
+        .any(|source| source.starts_with(&folder))
+    {
+        return Ok(());
+    }
+    let mut files = discover_baml_files(&folder);
+    if files.is_empty() {
+        files = baml_files_in(&folder);
+    }
+    if files.is_empty() {
+        return Ok(());
+    }
+    // Compared without links: a package may reach a folder through one.
+    let real = |path: PathBuf| std::fs::canonicalize(&path).unwrap_or(path);
+    let read: HashSet<PathBuf> = source_roots
+        .iter()
+        .flat_map(|source| discover_baml_files(source))
+        .map(real)
+        .collect();
+    if files.into_iter().map(real).all(|file| read.contains(&file)) {
+        return Ok(());
+    }
+    let folder_name = folder.display();
+    match (&location.package, source_roots.as_slice()) {
+        (Some(_), [source]) if !folder.starts_with(source) => {
+            let own_package = match &location.workspace {
+                Some(_) => format!(
+                    "move the folder to `{}/` or `{}/` with a `{BAML_TOML}`",
+                    workspace::APPS_DIR,
+                    workspace::PACKAGES_DIR
+                ),
+                None => format!("create `{}`", folder.join(BAML_TOML).display()),
+            };
+            anyhow::bail!(
+                "the `.baml` files in `{folder_name}` are in no package: the one around it only \
+                 reads `{}`.\nMove them there, or {own_package} to make them a package of their \
+                 own.",
+                source.display()
+            )
+        }
+        _ => anyhow::bail!(
+            "baml would skip `.baml` files in `{folder_name}`: they are hidden, or a file such as \
+             `.gitignore` leaves them out.\nMove them, or change that file."
+        ),
     }
 }
 
@@ -301,7 +369,11 @@ fn refuse_missing_manifest(start: &Path, explicit: bool) -> Result<()> {
 /// package of its workspace. Reads no more than it has to, so it works for
 /// commands that don't load the package's sources.
 pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathBuf>> {
-    let location = workspace::locate(&NativeFiles, &resolve_search_start(from)?);
+    let start = resolve_search_start(from)?;
+    let location = workspace::locate(&NativeFiles, &start);
+    if from.is_some() {
+        refuse_unread_files(&start, &location)?;
+    }
     if location.package.is_some() {
         return Ok(location.package);
     }
@@ -798,7 +870,7 @@ mod tests {
             ("baml_src/main.baml", MAIN),
             ("baml_src/llm/chat/reply.baml", ""),
             ("stray.baml", "function wrong() -> int { 2 }"),
-            ("components/other.baml", ""),
+            ("components/button.tsx", ""),
         ]);
         for from in ["", "baml_src", "baml_src/llm/chat", "components"] {
             for session in [project.open(from), project.open_lenient(from)] {
@@ -1093,6 +1165,79 @@ mod tests {
             let error = project.error(from);
             assert!(error.contains("`tools/report/`"), "{error}");
         }
+    }
+
+    /// A folder the user names has its BAML files read, or the command says why
+    /// not. A folder without any stands for the package around it.
+    #[test]
+    fn the_files_of_a_named_folder_are_never_skipped() {
+        let project = Project::new(&[
+            ("baml.toml", "[package]\nname = \"app\"\nsrc = \"lib\"\n"),
+            ("lib/main.baml", MAIN),
+            ("lib/billing/fee.baml", ""),
+            ("scratch/notes.md", ""),
+        ]);
+        let refused = |from: &str| {
+            let from = project.root().join(from);
+            let [scope, root] = [
+                Scope::find(Some(&from)).map(drop).unwrap_err(),
+                find_project_root_from(Some(&from)).map(drop).unwrap_err(),
+            ]
+            .map(|error| error.to_string());
+            assert_eq!(scope, root);
+            scope
+        };
+        for from in ["", "lib", "lib/billing", "scratch"] {
+            assert_eq!(project.one(from, None, "baml run").unwrap(), "app");
+        }
+
+        project.write("scratch/other.baml", "");
+        let error = refused("scratch");
+        assert!(
+            error.contains("`.baml` files in `")
+                && error.contains(&format!(
+                    "only reads `{}`",
+                    project.root().join("lib").display()
+                ))
+                && error.contains(
+                    &project
+                        .root()
+                        .join("scratch/baml.toml")
+                        .display()
+                        .to_string()
+                ),
+            "{error}"
+        );
+        // Naming the package itself is not naming that folder.
+        assert_eq!(project.one("", None, "baml run").unwrap(), "app");
+
+        project.write(".ignore", "ignored\n*.tmp.baml\n");
+        project.write("lib/ignored/old.baml", "");
+        project.write("lib/drafts/a.tmp.baml", "");
+        for from in ["lib/ignored", "lib/drafts"] {
+            let error = refused(from);
+            assert!(error.contains("`.gitignore`"), "{error}");
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_named_folder_in_a_workspace_are_never_skipped() {
+        let project = Project::workspace();
+        project.write("apps/app/baml.toml", IN_BAML_SRC);
+        project.write("apps/app/baml_src/main.baml", MAIN);
+        fs::remove_file(project.root().join("apps/app/main.baml")).unwrap();
+        project.write("apps/app/scratch/other.baml", "");
+        let error = project.error("apps/app/scratch");
+        assert!(
+            error.contains("only reads") && error.contains("move the folder to `apps/`"),
+            "{error}"
+        );
+
+        project.write(".ignore", "ignored\n");
+        project.write("ignored/old.baml", "");
+        let error = project.error("ignored");
+        assert!(error.contains("`.gitignore`"), "{error}");
+        assert_eq!(project.many("docs", &[], false).unwrap().len(), 3);
     }
 
     /// Finding packages skips what git ignores; a command in an ignored

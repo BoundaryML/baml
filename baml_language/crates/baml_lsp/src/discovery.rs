@@ -15,7 +15,7 @@ use std::{
 
 use baml_base::{ClaimedIdentity, Name, SourceRootKind};
 use baml_db::{
-    project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML},
+    project_resolution::{BAML_TOML, BAML_WORKSPACE_TOML},
     workspace::{self, ProjectFiles},
 };
 
@@ -143,14 +143,13 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     }
     let checked = |root: &Path| tops.iter().any(|top| root.starts_with(top));
 
-    if here.package.is_none()
-        && here.workspace.is_none()
-        && let Some(root) = folder
-            .ancestors()
-            .find(|dir| dir.file_name() == Some(OsStr::new(BAML_SRC_DIR)))
-            .and_then(Path::parent)
-    {
-        found(workspace::missing_manifest(files, root));
+    if here.package.is_none() && here.workspace.is_none() {
+        let is_package = below.iter().any(|path| {
+            path.parent() == Some(folder) && path.extension() == Some(OsStr::new("baml"))
+        });
+        workspace::package_without_manifest(files, folder, is_package)
+            .into_iter()
+            .for_each(&mut found);
     }
 
     let mut roots: BTreeMap<PathBuf, DiscoveredRoot> = BTreeMap::new();
@@ -547,19 +546,26 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_in_no_package_leads_to_nothing() {
-        let tree = Tree::new(&[("scratch/a.baml", ""), ("old/baml_src/x/a.baml", "")]);
-        assert_eq!(tree.discover("scratch"), (vec![], vec![]));
+    fn a_folder_without_a_manifest_says_which_to_create() {
+        let tree = Tree::new(&[
+            ("scratch/a.baml", ""),
+            ("old/baml_src/x/a.baml", ""),
+            ("notes/a.md", ""),
+        ]);
+        assert_eq!(tree.discover("notes"), (vec![], vec![]));
         // Looking from far above says nothing about every old project.
         assert_eq!(tree.discover(""), (vec![], vec![]));
-        let (roots, problems) = tree.discover("old/baml_src/x");
-        assert_eq!(roots, Vec::<String>::new());
-        let [problem] = problems.as_slice() else {
-            panic!("{problems:?}");
-        };
-        assert!(
-            problem.contains("name = \"old\"\n    src = \"baml_src\""),
-            "{problem}"
-        );
+        for (from, expected) in [
+            ("scratch", "name = \"scratch\""),
+            ("old", "name = \"old\"\n    src = \"baml_src\""),
+            ("old/baml_src/x", "name = \"old\"\n    src = \"baml_src\""),
+        ] {
+            let (roots, problems) = tree.discover(from);
+            assert_eq!(roots, Vec::<String>::new());
+            let [problem] = problems.as_slice() else {
+                panic!("{problems:?}");
+            };
+            assert!(problem.contains(expected), "{problem}");
+        }
     }
 }

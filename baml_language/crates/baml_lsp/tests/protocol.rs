@@ -2761,6 +2761,61 @@ fn layout_problems_show_until_they_are_fixed() {
     assert_eq!(said(&h), 1, "the stray file was already reported");
 }
 
+/// The editor shows what `baml check` would refuse a package for.
+#[test]
+fn a_package_the_cli_refuses_shows_why_in_the_editor() {
+    for (files, on_manifest, expected) in [
+        (
+            &[("baml.toml", "[package]\nname = \"app\"\nsrc = \"lib\"\n")][..],
+            true,
+            "`src = \"lib\"` names a folder that doesn't exist",
+        ),
+        (
+            &[("baml.toml", "[package]\nname = \"app\"\nsrc = \"../lib\"\n")],
+            true,
+            "`src`",
+        ),
+        (
+            &[
+                ("baml.toml", "[package]\nname = \"app\"\n"),
+                ("baml_src/main.baml", ""),
+            ],
+            true,
+            "src = \"baml_src\"",
+        ),
+        (
+            &[("baml_src/main.baml", "")],
+            false,
+            "src = \\\"baml_src\\\"",
+        ),
+        (&[("main.baml", "")], false, "has no `baml.toml`"),
+    ] {
+        let mut h = Harness::new();
+        for (path, text) in files {
+            h.fs.write(h.ws.join(path), text);
+        }
+        let s = SessionKey(1);
+        h.init_session(s, &[]);
+        h.settle();
+        let shown = h.sender(s).publications_for(&h.uri("baml.toml"));
+        let said = h
+            .sender(s)
+            .methods()
+            .iter()
+            .filter(|method| *method == "window/showMessage")
+            .count();
+        if on_manifest {
+            let message = &shown.last().unwrap().diagnostics[0].message;
+            assert!(message.contains(expected), "{message}");
+            assert_eq!(said, 0);
+        } else {
+            assert!(shown.is_empty(), "{shown:?}");
+            let sent = format!("{:?}", h.sender(s).sent.lock().unwrap());
+            assert!(said == 1 && sent.contains(expected), "{said}: {sent}");
+        }
+    }
+}
+
 /// A file outside the source folder is not in the package, even when the
 /// editor says it changed.
 #[test]

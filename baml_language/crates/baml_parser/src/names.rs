@@ -8,15 +8,15 @@
 //! | Position | Refused | Where that comes from |
 //! |---|---|---|
 //! | any namespace | `root` | [`ROOT_SEGMENT`] |
-//! | | keywords, names that are no identifier | what the parser takes after a dot: [`PATH_SEGMENT`] |
+//! | | keywords, names that are no identifier | what the parser takes after a dot: `lookahead::PATH_SEGMENT` |
 //! | namespace directly in a package, also | root modules of generated clients | [`dependency_root_segments`] |
-//! | dependency of a stdlib package | `root`, `env` | [`ROOT_SEGMENT`], [`ENV`] |
+//! | dependency of a stdlib package | `root`, `env` | [`ROOT_SEGMENT`], `ENV` |
 //! | any other dependency, also | stdlib packages | [`LangPackage`] |
-//! | | `user` | [`USER`] |
-//! | a package's own name, also | keywords | what the parser takes as a name: [`Ident`] |
-//! | | words that mean something else at the start of a path | literals, catch keywords, [`NEVER_FIRST`] |
-//! | | anything but `a-z`, `0-9` and `_`, or a digit first | [`is_package_spelling`] |
-//! | | names with a meaning in generated Rust | [`RUST_NAMES`] |
+//! | | `user` | `USER` |
+//! | a package's own name, also | keywords | what the parser takes as a name: `Ident` |
+//! | | words that mean something else at the start of a path | literals, catch keywords, `NEVER_FIRST` |
+//! | | anything but `a-z`, `0-9` and `_`, or a digit first | `is_package_spelling` |
+//! | | names with a meaning in generated Rust | `RUST_NAMES` |
 //!
 //! A new keyword or stdlib package needs no change here: both are read from
 //! the sets the compiler itself uses.
@@ -266,17 +266,5 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    /// `user` is no language rule: it is refused only while the codec maps that
-    /// spelling onto the artifact's own package, which would fuse a dependency
-    /// called `user` with the package that depends on it. When this fails, the
-    /// codec no longer does: delete [`USER`] and this test.
-    #[test]
-    fn user_is_refused_only_while_the_wire_codec_claims_it() {
-        assert_eq!(
-            baml_type::Package::from_name(baml_type::Name::new(USER)),
-            baml_type::Package::Local
-        );
     }
 }

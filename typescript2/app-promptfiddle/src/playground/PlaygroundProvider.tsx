@@ -68,7 +68,7 @@ function loadPersistedFiles(): Record<string, string> {
     if (Object.keys(result).length === 0) {
       const oldCode = localStorage.getItem(OLD_STORAGE_KEY);
       if (oldCode && oldCode.length > 0) {
-        result['main.baml'] = oldCode;
+        result['baml_src/main.baml'] = oldCode;
         localStorage.removeItem(OLD_STORAGE_KEY);
       }
     }

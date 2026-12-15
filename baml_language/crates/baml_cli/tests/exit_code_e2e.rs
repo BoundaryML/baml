@@ -2191,7 +2191,7 @@ fn write_files(dir: &Path, files: &[(&str, &str)]) {
 }
 
 /// The same name reaches a function from `run`, `test` and `describe`, and
-/// `_` folders and nested packages add nothing to it.
+/// `_` folders, folders without BAML and nested packages add nothing to it.
 #[test]
 fn folders_are_namespaces_in_every_command() {
     let built = &common::baml_cli();
@@ -2207,6 +2207,8 @@ fn folders_are_namespaces_in_every_command() {
                 "baml_src/billing/stripe/_internal/fee.baml",
                 "function fee() -> int { 3 }\n\ntest \"fee\" { assert.equal(fee(), 3) }\n",
             ),
+            // No BAML in it, so its name doesn't matter.
+            ("baml_src/test/words.txt", "hello\n"),
             (
                 "baml_src/vendored/baml.toml",
                 "[package]\nname = \"vendored\"\nsrc = \"baml_src\"\n",
