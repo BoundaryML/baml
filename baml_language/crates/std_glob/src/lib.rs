@@ -515,38 +515,43 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
     use baml_native_rt::host::fs_proto;
 
     // Follow the host's path rules so POSIX names like `C:logs` resolve
-    // relative to the host's working directory instead of being misclassified
-    // as Windows drive-absolute paths.
-    let (root, windows_root) = if cfg.cwd.starts_with('/') {
+    // relative to the host's working directory and Windows root-relative paths
+    // like `\src` or `/src` resolve against the host's drive root.
+    let cwd_bytes = host_fs_call(fs_proto::CWD, &[]).await?;
+    let base_raw = String::from_utf8_lossy(&cwd_bytes);
+    let win = is_windows_style_path(&base_raw);
+    let (root, windows_root) = if !win && cfg.cwd.starts_with('/') {
         (trim_trailing_seps(&cfg.cwd, false), false)
+    } else if win
+        && (cfg.cwd.starts_with('/') || cfg.cwd.starts_with('\\'))
+        && !is_windows_abs_path(&cfg.cwd)
+        && base_raw.as_bytes().get(1) == Some(&b':')
+    {
+        let rooted = format!("{}{}", &base_raw[..2], cfg.cwd);
+        (trim_trailing_seps(&rooted, true), true)
+    } else if win && is_windows_abs_path(&cfg.cwd) {
+        (trim_trailing_seps(&cfg.cwd, true), true)
     } else {
-        let cwd_bytes = host_fs_call(fs_proto::CWD, &[]).await?;
-        let base_raw = String::from_utf8_lossy(&cwd_bytes);
-        let win = is_windows_style_path(&base_raw);
-        if win && is_windows_abs_path(&cfg.cwd) {
-            (trim_trailing_seps(&cfg.cwd, true), true)
+        let base = if win {
+            base_raw.trim_end_matches(['/', '\\'])
         } else {
-            let base = if win {
-                base_raw.trim_end_matches(['/', '\\'])
+            base_raw.trim_end_matches('/')
+        };
+        let resolved = if cfg.cwd == "." || cfg.cwd.is_empty() {
+            if base.is_empty() {
+                "/".to_owned()
             } else {
-                base_raw.trim_end_matches('/')
-            };
-            let resolved = if cfg.cwd == "." || cfg.cwd.is_empty() {
-                if base.is_empty() {
-                    "/".to_owned()
-                } else {
-                    base.to_owned()
-                }
+                base.to_owned()
+            }
+        } else {
+            let rel = if win {
+                cfg.cwd.trim_start_matches("./").trim_start_matches(".\\")
             } else {
-                let rel = if win {
-                    cfg.cwd.trim_start_matches("./").trim_start_matches(".\\")
-                } else {
-                    cfg.cwd.trim_start_matches("./")
-                };
-                trim_trailing_seps(&format!("{base}/{rel}"), win)
+                cfg.cwd.trim_start_matches("./")
             };
-            (resolved, win)
-        }
+            trim_trailing_seps(&format!("{base}/{rel}"), win)
+        };
+        (resolved, win)
     };
 
     // Match native `walkdir` root semantics:

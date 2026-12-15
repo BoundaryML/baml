@@ -733,9 +733,7 @@ async fn extract_archive_host(
     let mut plan: Vec<WasmExtracted> = Vec::new();
 
     if format == "zip" {
-        reject_duplicate_zip_cd_entries(data).map_err(io_err)?;
-        let mut archive =
-            zip::ZipArchive::new(Cursor::new(data)).map_err(|e| io_err(e.to_string()))?;
+        let mut archive = open_zip_without_duplicates(data).map_err(io_err)?;
         let mut declared_total: u64 = 0;
         for i in 0..archive.len() {
             let file = archive.by_index(i).map_err(|e| io_err(e.to_string()))?;
@@ -861,119 +859,85 @@ async fn extract_archive_host(
     Ok(())
 }
 
-/// Scans the ZIP Central Directory directly to reject duplicate member names
-/// before `zip::ZipArchive` (which deduplicates entries by name) silently drops
-/// earlier colliding records.
-fn reject_duplicate_zip_cd_entries(data: &[u8]) -> Result<(), String> {
+/// Reads the EOCD (or ZIP64 EOCD) declared central-directory entry count using
+/// checked arithmetic, handling prepended stubs via `archive_offset`.
+fn zip_declared_entry_count(data: &[u8], archive_offset: u64) -> Option<u64> {
     const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
     const ZIP64_LOCATOR_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
     const ZIP64_EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
-    const CD_HEADER_SIG: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
 
     let read_u16 = |off: usize| -> Option<u16> {
-        let s: [u8; 2] = data.get(off..off + 2)?.try_into().ok()?;
+        let end = off.checked_add(2)?;
+        let s: [u8; 2] = data.get(off..end)?.try_into().ok()?;
         Some(u16::from_le_bytes(s))
     };
     let read_u32 = |off: usize| -> Option<u32> {
-        let s: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+        let end = off.checked_add(4)?;
+        let s: [u8; 4] = data.get(off..end)?.try_into().ok()?;
         Some(u32::from_le_bytes(s))
     };
     let read_u64 = |off: usize| -> Option<u64> {
-        let s: [u8; 8] = data.get(off..off + 8)?.try_into().ok()?;
+        let end = off.checked_add(8)?;
+        let s: [u8; 8] = data.get(off..end)?.try_into().ok()?;
         Some(u64::from_le_bytes(s))
     };
 
     if data.len() < 22 {
-        return Ok(());
+        return None;
     }
     let min_eocd = data.len().saturating_sub(22 + 65_535);
     let mut eocd_pos = None;
     for pos in (min_eocd..=data.len() - 22).rev() {
-        if data[pos..pos + 4] == EOCD_SIG {
-            let comment_len = usize::from(read_u16(pos + 20).unwrap_or(0));
-            if pos + 22 + comment_len == data.len() {
+        if data.get(pos..pos.checked_add(4)?) == Some(&EOCD_SIG) {
+            let comment_len = usize::from(read_u16(pos.checked_add(20)?)?);
+            if pos.checked_add(22)?.checked_add(comment_len) == Some(data.len()) {
                 eocd_pos = Some(pos);
                 break;
             }
         }
     }
-    let Some(eocd_pos) = eocd_pos else {
-        return Ok(());
-    };
+    let eocd_pos = eocd_pos?;
 
-    let entries16 = read_u16(eocd_pos + 10).unwrap_or(0);
-    let cd_size32 = read_u32(eocd_pos + 12).unwrap_or(0);
-    let cd_offset32 = read_u32(eocd_pos + 16).unwrap_or(0);
+    let entries16 = read_u16(eocd_pos.checked_add(10)?)?;
+    let cd_size32 = read_u32(eocd_pos.checked_add(12)?)?;
+    let cd_offset32 = read_u32(eocd_pos.checked_add(16)?)?;
+    let mut total_entries = u64::from(entries16);
 
-    let (mut cd_offset, mut cd_size, mut total_entries) = (
-        u64::from(cd_offset32),
-        u64::from(cd_size32),
-        u64::from(entries16),
-    );
     if (entries16 == u16::MAX || cd_size32 == u32::MAX || cd_offset32 == u32::MAX)
-        && eocd_pos >= 20
-        && data[eocd_pos - 20..eocd_pos - 16] == ZIP64_LOCATOR_SIG
-        && let Some(z64_off) = read_u64(eocd_pos - 12).and_then(|o| usize::try_from(o).ok())
-        && data.get(z64_off..z64_off + 4) == Some(&ZIP64_EOCD_SIG)
+        && let Some(loc_pos) = eocd_pos.checked_sub(20)
+        && data.get(loc_pos..loc_pos.checked_add(4)?) == Some(&ZIP64_LOCATOR_SIG)
+        && let Some(z64_rel) = read_u64(loc_pos.checked_add(8)?)
     {
-        if let Some(n) = read_u64(z64_off + 32) {
-            total_entries = n;
-        }
-        if let Some(sz) = read_u64(z64_off + 40) {
-            cd_size = sz;
-        }
-        if let Some(off) = read_u64(z64_off + 48) {
-            cd_offset = off;
+        let candidates = [
+            archive_offset.checked_add(z64_rel),
+            (archive_offset != 0).then_some(z64_rel),
+        ];
+        for z64_off in candidates.into_iter().flatten() {
+            if let Ok(z64_off) = usize::try_from(z64_off)
+                && let Some(sig_end) = z64_off.checked_add(4)
+                && data.get(z64_off..sig_end) == Some(&ZIP64_EOCD_SIG)
+                && let Some(count_off) = z64_off.checked_add(32)
+                && let Some(n) = read_u64(count_off)
+            {
+                total_entries = n;
+                break;
+            }
         }
     }
+    Some(total_entries)
+}
 
-    let Ok(mut cursor) = usize::try_from(cd_offset) else {
-        return Ok(());
-    };
-    let Ok(cd_size_usize) = usize::try_from(cd_size) else {
-        return Ok(());
-    };
-    let Some(cd_end) = cursor.checked_add(cd_size_usize) else {
-        return Ok(());
-    };
-    if cd_end > data.len() {
-        return Ok(());
+/// Opens a ZIP archive and rejects archives where `zip::ZipArchive` silently
+/// dropped one or more colliding central-directory records (including Unicode
+/// Path `0x7075` overrides and prepended-stub archives).
+fn open_zip_without_duplicates(data: &[u8]) -> Result<zip::ZipArchive<Cursor<&[u8]>>, String> {
+    let archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+    if let Some(declared) = zip_declared_entry_count(data, archive.offset())
+        && (archive.len() as u64) < declared
+    {
+        return Err("Archive contains duplicate entries".to_owned());
     }
-
-    let mut raw_seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
-    let mut norm_seen = ArchivePaths::default();
-    for _ in 0..total_entries {
-        if cursor + 46 > cd_end || data.get(cursor..cursor + 4) != Some(&CD_HEADER_SIG) {
-            break;
-        }
-        let name_len = usize::from(read_u16(cursor + 28).unwrap_or(0));
-        let extra_len = usize::from(read_u16(cursor + 30).unwrap_or(0));
-        let comment_len = usize::from(read_u16(cursor + 32).unwrap_or(0));
-        let name_start = cursor + 46;
-        let Some(name_end) = name_start.checked_add(name_len) else {
-            break;
-        };
-        if name_end > cd_end {
-            break;
-        }
-        let name_bytes = &data[name_start..name_end];
-        if !raw_seen.insert(name_bytes) {
-            let display = String::from_utf8_lossy(name_bytes);
-            return Err(format!("Archive contains duplicate entry `{display}`"));
-        }
-        if let Ok(name_str) = std::str::from_utf8(name_bytes) {
-            let is_dir = name_str.ends_with('/') || name_str.ends_with('\\');
-            let _ = unique_archive_path(Path::new(name_str), is_dir, &mut norm_seen)?;
-        }
-        let Some(next) = name_end
-            .checked_add(extra_len)
-            .and_then(|n| n.checked_add(comment_len))
-        else {
-            break;
-        };
-        cursor = next;
-    }
-    Ok(())
+    Ok(archive)
 }
 
 fn read_archive_file(data: &[u8], format: &str, name: &str) -> Result<Vec<u8>, String> {
@@ -982,8 +946,7 @@ fn read_archive_file(data: &[u8], format: &str, name: &str) -> Result<Vec<u8>, S
     let mut seen = ArchivePaths::default();
     let mut found = false;
     if format == "zip" {
-        reject_duplicate_zip_cd_entries(data)?;
-        let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+        let mut archive = open_zip_without_duplicates(data)?;
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
             if unique_archive_path(Path::new(file.name()), file.is_dir(), &mut seen)? == wanted
@@ -1045,8 +1008,7 @@ fn archive_entries(data: &[u8], format: &str) -> Result<Vec<String>, String> {
     let mut seen = ArchivePaths::default();
     let mut paths = Vec::new();
     if format == "zip" {
-        reject_duplicate_zip_cd_entries(data)?;
-        let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+        let mut archive = open_zip_without_duplicates(data)?;
         for i in 0..archive.len() {
             let entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let path = unique_archive_path(Path::new(entry.name()), entry.is_dir(), &mut seen)?;
