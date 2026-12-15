@@ -168,9 +168,6 @@ def uri_of(path: Path) -> str:
 def write_project(root: Path, files: dict[str, str]) -> None:
     source = root / "baml_src"
     source.mkdir(parents=True)
-    (root / "baml.toml").write_text(
-        f'[package]\nname = "{root.name}"\nsrc = "baml_src"\n'
-    )
     for name, text in files.items():
         (source / name).write_text(text)
 

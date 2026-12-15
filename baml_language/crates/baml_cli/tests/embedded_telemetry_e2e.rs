@@ -171,7 +171,6 @@ fn manifest(overrides: &str) -> String {
     format!(
         r#"[package]
 name = "embedded_test"
-src = "baml_src"
 [boundary]
 project = "publisher/app"
 [pack.build]

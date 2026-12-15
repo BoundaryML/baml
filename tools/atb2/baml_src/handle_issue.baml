@@ -254,7 +254,7 @@ function check_on_canary(r: Repro, n: int) -> Verdict {
         };
     }
     if (!r.files.has("baml.toml")) {
-        baml.fs.write(dir + "/baml.toml", "[package]\nname = \"repro" + n.to_string() + "\"\nsrc = \"baml_src\"\n");
+        baml.fs.write(dir + "/baml.toml", "[package]\nname = \"repro" + n.to_string() + "\"\n");
     };
     let prefixed = r.files.keys()
         .filter((k: string) -> bool {

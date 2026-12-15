@@ -61,7 +61,7 @@ fn gofmt_is_available() -> bool {
 fn create_project(dir: &Path, source: &str) {
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
     let src = dir.join("baml_src");
@@ -75,7 +75,7 @@ fn create_project_with_generator(dir: &Path, source: &str) {
     create_project(dir, source);
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.py]\n\
          output_type = \"python/pydantic\"\n\
          output_dir = \"..\"\n\
@@ -88,7 +88,7 @@ fn create_project_with_go_generator(dir: &Path, source: &str) {
     create_project(dir, source);
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.go_client]\n\
          output_type = \"go\"\n\
          output_dir = \".\"\n\
@@ -262,7 +262,7 @@ fn generate_reports_identifier_renames_on_stderr() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.py]\n\
          output_type = \"python/pydantic\"\n\
          output_dir = \"generated\"\n\
@@ -309,7 +309,7 @@ fn generate_typescript_language_naming_convention_returns_diagnostic() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.ts_client]\n\
          output_type = \"typescript/node\"\n\
          output_dir = \".\"\n\
@@ -358,7 +358,7 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     .unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.rust]\n\
          output_type = \"rust\"\n\
          output_dir = \"rust\"\n\
@@ -555,7 +555,7 @@ fn generate_rust_summarizes_standard_library_skips() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.rust_client]\n\
          output_type = \"rust\"\n\
          output_dir = \".\"\n\
@@ -663,7 +663,7 @@ fn run_without_target_runs_main_script_without_function() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n\n[scripts]\nmain = [\"--\", \"--name\", \"Ada\"]\n",
+        "[package]\nname = \"test_project\"\n\n[scripts]\nmain = [\"--\", \"--name\", \"Ada\"]\n",
     )
     .unwrap();
 
@@ -1152,14 +1152,13 @@ test "slow" {
 }
 
 /// The `--project-dir <DIR>` invocation recommended by project discovery accepts
-/// an explicit project directory.
+/// an explicit directory with a `baml_src/` and no `baml.toml`.
 #[test]
 fn test_accepts_explicit_directory_as_project() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
     let source_dir = tmp.path().join("project/baml_src");
     std::fs::create_dir_all(&source_dir).unwrap();
-    write_files(&tmp.path().join("project"), &[MANIFEST]);
     std::fs::write(
         source_dir.join("standalone.baml"),
         r#"
@@ -2031,7 +2030,6 @@ fn fmt_check_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     for (name, contents) in files {
         std::fs::write(src.join(name), contents).unwrap();
     }
-    write_files(tmp.path(), &[MANIFEST]);
     tmp
 }
 
@@ -2176,12 +2174,6 @@ fn fmt_keeps_crlf_line_endings() {
 // Folders and namespaces
 // ============================================================================
 
-/// A manifest for a project whose files are in `baml_src/`.
-const MANIFEST: (&str, &str) = (
-    "baml.toml",
-    "[package]\nname = \"app\"\nsrc = \"baml_src\"\n",
-);
-
 fn write_files(dir: &Path, files: &[(&str, &str)]) {
     for (path, text) in files {
         let path = dir.join(path);
@@ -2211,7 +2203,7 @@ fn folders_are_namespaces_in_every_command() {
             ("baml_src/test/words.txt", "hello\n"),
             (
                 "baml_src/vendored/baml.toml",
-                "[package]\nname = \"vendored\"\nsrc = \"baml_src\"\n",
+                "[package]\nname = \"vendored\"\n",
             ),
             (
                 "baml_src/vendored/main.baml",
@@ -2292,85 +2284,88 @@ fn misnamed_folders_are_the_only_errors() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "6");
 }
 
-/// Every command that reads the project gives the same error, however the
-/// project is named, with the lines to write.
+/// A name that can't be used stops every command that builds the project, with
+/// the line to write.
 #[test]
-fn a_project_that_has_to_change_says_what_to_write() {
-    let built = &common::baml_cli();
-    let main = ("baml_src/main.baml", "function main() -> int { 1 }\n");
-    let cases = [
-        // No `baml.toml`: the whole file.
-        (
-            vec![("my-app/baml_src/main.baml", main.1)],
-            "my-app",
-            "baml.toml` with:\n\n    [package]\n    name = \"my_app\"\n    src = \"baml_src\"\n",
-        ),
-        // A bad name and a `baml_src/` that `src` doesn't name: both lines.
-        (
-            vec![
-                ("app/baml.toml", "[package]\nname = \"my-app\"\n"),
-                ("app/baml_src/main.baml", main.1),
-            ],
-            "app",
-            "Set this in its `[package]` table:\n\n    name = \"my_app\"\n    src = \"baml_src\"\n",
-        ),
-        (
-            vec![
-                (
-                    "app/baml.toml",
-                    "[package]\nname = \"app\"\nsrc = \"lib\"\n",
-                ),
-                ("app/main.baml", main.1),
-            ],
-            "app",
-            "`src = \"lib\"` names a folder that doesn't exist",
-        ),
-    ];
-    for (files, project, expected) in cases {
-        let tmp = tempfile::tempdir().unwrap();
-        write_files(tmp.path(), &files);
-        let project = tmp.path().join(project);
-        for command in ["check", "run", "test", "generate", "describe", "fmt"] {
-            let expression = vec!["run", "-e", "main()"];
-            for (cwd, args) in [
-                (project.as_path(), vec![command]),
-                (project.as_path(), expression),
-                (
-                    tmp.path(),
-                    vec![command, "--project-dir", project.to_str().unwrap()],
-                ),
-            ] {
-                let output = run_baml_cli(built, cwd, &args);
-                assert!(!output.status.success(), "{args:?}");
-                let errors = String::from_utf8_lossy(&output.stderr);
-                assert_eq!(errors.matches(expected).count(), 1, "{args:?}: {errors}");
-            }
-        }
-    }
-}
-
-/// Only the folder `src` names is read.
-#[test]
-fn files_outside_the_source_folder_are_not_read() {
+fn an_unusable_package_name_says_what_to_write() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
     write_files(
         tmp.path(),
         &[
-            MANIFEST,
+            ("baml.toml", "[package]\nname = \"my-app\"\n"),
             ("baml_src/main.baml", "function main() -> int { 1 }\n"),
-            ("stray.baml", "function main() -> int { 2 }\n"),
         ],
+    );
+    for command in ["check", "run", "test", "generate", "fmt"] {
+        let output = run_baml_cli(built, tmp.path(), &[command]);
+        assert!(!output.status.success(), "{command}");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            errors.contains("`my-app` can't be a package name")
+                && errors.contains("\n\n    name = \"my_app\"\n"),
+            "{command}: {errors}"
+        );
+    }
+}
+
+/// Only `baml_src/` is read. Without one, every command that reads the project
+/// gives the same error, however the project is named.
+#[test]
+fn a_project_without_baml_src_says_to_create_it() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    let main = ("main.baml", "function main() -> int { 1 }\n");
+    write_files(
+        tmp.path(),
+        &[("baml.toml", "[package]\nname = \"app\"\n"), main],
+    );
+    let elsewhere = tempfile::tempdir().unwrap();
+    write_files(elsewhere.path(), &[main]);
+    let elsewhere = elsewhere.path().to_str().unwrap();
+
+    for command in ["check", "run", "test", "generate", "describe", "fmt"] {
+        for args in [vec![command], vec![command, "--project-dir", elsewhere]] {
+            let output = run_baml_cli(built, tmp.path(), &args);
+            assert!(!output.status.success(), "{args:?}");
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                errors.matches("has no `baml_src/` folder").count(),
+                1,
+                "{args:?}: {errors}"
+            );
+            assert!(
+                errors.contains("move the `.baml` files into it"),
+                "{args:?}: {errors}"
+            );
+        }
+    }
+
+    std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
+    std::fs::rename(
+        tmp.path().join("main.baml"),
+        tmp.path().join("baml_src/main.baml"),
+    )
+    .unwrap();
+    write_files(
+        tmp.path(),
+        &[("stray.baml", "function main() -> int { 2 }\n")],
     );
     let output = run_baml_cli(built, tmp.path(), &["run", "main"]);
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
 }
 
+// ============================================================================
+// Tests for manifest-less execution: `baml.toml` is opt-in, a `baml_src/`
+// directory alone is a valid project for run/test/generate/pack.
+// ============================================================================
+
+/// `baml run --list` works on a `baml_src/`-only project (no `baml.toml`).
 #[test]
-fn run_list_shows_the_project_functions() {
+fn run_list_without_baml_toml_using_baml_src_succeeds() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    write_files(tmp.path(), &[MANIFEST]);
+    // No baml.toml — just a baml_src/ directory with a function.
     let src = tmp.path().join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
@@ -2383,7 +2378,7 @@ fn run_list_shows_the_project_functions() {
 
     assert!(
         output.status.success(),
-        "Expected exit 0 for `baml run --list` on the project, got: {:?}\nstdout: {}\nstderr: {}",
+        "Expected exit 0 for `baml run --list` on a baml_src-only project, got: {:?}\nstdout: {}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -2395,12 +2390,13 @@ fn run_list_shows_the_project_functions() {
     );
 }
 
-/// `answer` is pure (no LLM), so it runs hermetically.
+/// `baml run <fn>` actually *executes* a function in a manifest-less
+/// `baml_src/` project — the headline of this change, proven end-to-end
+/// (not just `--list`). `answer` is pure (no LLM), so it runs hermetically.
 #[test]
-fn run_executes_a_function_by_name() {
+fn run_execute_function_without_baml_toml_succeeds() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    write_files(tmp.path(), &[MANIFEST]);
     let src = tmp.path().join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
@@ -2413,7 +2409,7 @@ fn run_executes_a_function_by_name() {
 
     assert!(
         output.status.success(),
-        "Expected exit 0 executing a function on the project, got: {:?}\nstdout: {}\nstderr: {}",
+        "Expected exit 0 executing a function on a baml_src-only project, got: {:?}\nstdout: {}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -2764,11 +2760,12 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
     assert_eq!(generic_box_get["return_type"].as_str(), Some("T"));
 }
 
+/// `baml run -e <expr>` picks up a manifest-less `baml_src/` project's
+/// definitions (the `has_explicit_project` marker now accepts `baml_src/`).
 #[test]
-fn run_expr_sees_the_project_functions() {
+fn run_expr_without_baml_toml_picks_up_baml_src_context() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    write_files(tmp.path(), &[MANIFEST]);
     let src = tmp.path().join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
@@ -2785,7 +2782,7 @@ fn run_expr_sees_the_project_functions() {
 
     assert!(
         output.status.success(),
-        "Expected exit 0 for `run -e` calling a project function, got: {:?}\nstdout: {}\nstderr: {}",
+        "Expected exit 0 for `run -e` referencing a baml_src-only project fn, got: {:?}\nstdout: {}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
@@ -2891,7 +2888,7 @@ fn run_expr_preserves_project_file_named_expr() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
     std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
@@ -2924,7 +2921,7 @@ fn run_expr_checks_project_file_named_expr() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
     std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
@@ -3065,11 +3062,13 @@ fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
     }
 }
 
+/// `baml test` reaches test discovery on a manifest-less `baml_src/`
+/// project: a project with no test blocks reports that no tests were selected,
+/// proving the loader accepted it rather than bailing on the missing manifest.
 #[test]
-fn test_without_tests_says_none_are_selected() {
+fn test_without_baml_toml_using_baml_src_reaches_discovery() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    write_files(tmp.path(), &[MANIFEST]);
     let src = tmp.path().join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
@@ -3083,7 +3082,7 @@ fn test_without_tests_says_none_are_selected() {
     assert_eq!(
         output.status.code(),
         Some(0),
-        "Expected exit code 0 on a project with no tests, got: {:?}\nstderr: {}",
+        "Expected exit code 0 on a manifest-less project, got: {:?}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stderr),
     );
@@ -3206,11 +3205,14 @@ fn shebang_can_name_a_specific_function() {
     );
 }
 
+/// Generators are declared in `baml.toml`'s `[generator.<name>]` sections,
+/// so a manifest-less `baml_src/`-only project has nowhere to declare one:
+/// `baml generate` reports the missing-generator hint rather than producing
+/// output.
 #[test]
-fn generate_without_generators_says_so() {
+fn generate_without_baml_toml_reports_no_generators() {
     let built = &common::baml_cli();
     let tmp = tempfile::tempdir().unwrap();
-    write_files(tmp.path(), &[MANIFEST]);
     let src = tmp.path().join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
@@ -3224,7 +3226,7 @@ fn generate_without_generators_says_so() {
     assert_eq!(
         output.status.code(),
         Some(1),
-        "Expected exit 1 for a project with no generators, got: {:?}\nstderr: {}",
+        "Expected exit 1 for a manifest-less project with no generators, got: {:?}\nstderr: {}",
         output.status.code(),
         String::from_utf8_lossy(&output.stderr),
     );

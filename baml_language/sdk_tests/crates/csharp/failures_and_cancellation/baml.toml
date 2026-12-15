@@ -1,6 +1,5 @@
 [package]
 name = "csharp_failures_and_cancellation"
-src = "baml_src"
 
 [generator.csharp]
 output_type = "csharp"

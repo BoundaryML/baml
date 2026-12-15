@@ -38,7 +38,7 @@ use baml_sdkgen_types::{
 use crate::naming::{BamlFqn, CppName, CppNameKind, CppNames, GeneratorIdent, NameRequest};
 
 /// A user BAML source path as it should appear in the emitter's
-/// inlined-baml output, relative to the source folder. Only the path is
+/// inlined-baml output, relative to the `baml_src/` root. Only the path is
 /// embedded (as a reference comment); the runtime payload is bytecode.
 pub type UserBamlFile = PathBuf;
 

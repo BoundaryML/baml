@@ -1,3 +1,2 @@
 [package]
 name = "pkg_callbacks"
-src = "baml_src"

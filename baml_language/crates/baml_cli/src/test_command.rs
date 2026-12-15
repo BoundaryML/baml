@@ -626,7 +626,7 @@ impl TestArgs {
             {
                 args.profile = None;
             }
-            let mut invocation = args.resolve_invocation(Some(&package.text), &package.root)?;
+            let mut invocation = args.resolve_invocation(package.text.as_deref(), &package.root)?;
             invocation.package = in_workspace.then(|| package.name.clone());
             runs.push((package, invocation));
         }

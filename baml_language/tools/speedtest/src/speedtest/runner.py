@@ -64,7 +64,7 @@ def build_baml(cli, workload, stage):
     # A packed executable records at the level baked in at pack time unless
     # baml.toml lets it read BAML_TELEMETRY, which is what each BAML row sets.
     (project / "baml.toml").write_text(
-        '[package]\nname = "speedtest_workload"\nsrc = "baml_src"\n\n'
+        '[package]\nname = "speedtest_workload"\n\n'
         '[pack.env_var_names]\nBAML_TELEMETRY = "BAML_TELEMETRY"\n'
     )
     shutil.copy(workload["files"]["baml"], src / "main.baml")

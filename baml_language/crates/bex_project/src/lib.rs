@@ -235,37 +235,28 @@ pub fn prepare(
             name: "baml.toml supplied with both relative and absolute paths".to_owned(),
         });
     }
-    let manifest = manifest
+    let claim = manifest
         .map(|(_, text)| baml_db::manifest::parse(text))
         .transpose()
         .map_err(|error| RuntimeError::InvalidArgument {
             name: format!("baml.toml: {error}"),
-        })?;
-    // The root of an in-memory filesystem spells itself as the empty path.
-    let root_folder = std::path::Path::new(match root_path.as_str() {
-        "" => "/",
-        path => path,
-    });
-    let src = source_folder(root_folder, &files, manifest.as_ref())?;
-    let claim = manifest
+        })?
         .map(|manifest| baml_db::manifest::claimed_identity(&manifest))
         .unwrap_or_default();
     let mut db = baml_db::ProjectDatabase::new();
     db.ensure_stdlib_sources();
     let root = db
-        .add_source_root(
-            baml_db::SourceRootSpec::new(root_folder, baml_base::SourceRootKind::Workspace)
-                .reading(src.clone()),
-        )
+        .add_source_root(baml_db::SourceRootSpec::new(
+            root_path.as_str(),
+            baml_base::SourceRootKind::Workspace,
+        ))
         .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
     db.set_claimed_identity(root, claim);
     db.add_or_update_files_in(
         root,
         files
             .iter()
-            .filter(|(path, _)| {
-                !is_manifest(path) && below_root(root_folder, path).starts_with(&src)
-            })
+            .filter(|(path, _)| !is_manifest(path))
             .map(|(path, text)| (path.as_path(), text.as_str())),
     );
 
@@ -299,41 +290,6 @@ pub fn prepare(
         program,
         sys_ops,
         artifact_telemetry: None,
-    })
-}
-
-/// `path` relative to the project's folder, however it was written.
-fn below_root<'a>(root: &std::path::Path, path: &'a crate::fs::FsPath) -> &'a std::path::Path {
-    let path = path.as_path();
-    let path = path.strip_prefix(root).unwrap_or(path);
-    path.strip_prefix(".").unwrap_or(path)
-}
-
-/// The folder the sources are in, as the CLI decides it for the same files on
-/// disk.
-fn source_folder(
-    root: &std::path::Path,
-    files: &HashMap<crate::fs::FsPath, String>,
-    manifest: Option<&baml_db::manifest::BamlToml>,
-) -> Result<std::path::PathBuf, RuntimeError> {
-    use baml_db::workspace;
-    let files = workspace::FileMap(
-        files
-            .iter()
-            .map(|(path, text)| (root.join(below_root(root, path)), text.clone()))
-            .collect(),
-    );
-    let refused = |reason: String| RuntimeError::InvalidArgument { name: reason };
-    let none = baml_db::manifest::BamlToml::default();
-    workspace::source_folder(&files, root, manifest.unwrap_or(&none)).map_err(|problem| {
-        if manifest.is_none() {
-            return refused(workspace::missing_manifest(&files, root).message);
-        }
-        let mut message = format!("baml.toml has to change: {}", problem.reason);
-        if let Some(line) = problem.line {
-            message.push_str(&format!(" Set this in its `[package]` table: {line}"));
-        }
-        refused(message)
     })
 }
 
@@ -444,56 +400,6 @@ mod bytecode_artifact_tests {
                 .as_deref(),
             Some("4.5.6")
         );
-    }
-
-    #[test]
-    fn source_runtime_reads_the_source_folder_of_the_manifest() {
-        let at = |root: &str, files: &[(&str, &str)]| {
-            let mut path = vfs::VfsPath::new(vfs::MemoryFS::new());
-            if !root.is_empty() {
-                path = path.join(root).unwrap();
-            }
-            let files = files
-                .iter()
-                .map(|(path, text)| (FsPath::from_str((*path).to_owned()), (*text).to_owned()))
-                .collect();
-            prepare(path, sys_ops::SysOps::native(), files)
-        };
-        let manifest = ("baml.toml", "[package]\nname = 'app'\nsrc = 'baml_src'\n");
-        let main = "function main() -> int { root.billing.fee() }";
-        let fee = "function fee() -> int { 7 }";
-        for (root, prefix) in [
-            ("project", ""),
-            ("project", "./"),
-            ("project", "/project/"),
-            ("", "/"),
-        ] {
-            let main_path = format!("{prefix}baml_src/main.baml");
-            let fee_path = format!("{prefix}baml_src/billing/fee.baml");
-            let stray = format!("{prefix}old/main.baml");
-            at(
-                root,
-                &[
-                    manifest,
-                    (&main_path, main),
-                    (&fee_path, fee),
-                    (&stray, main),
-                ],
-            )
-            .unwrap_or_else(|error| panic!("{root} {prefix}: {error}"));
-
-            let Err(RuntimeError::InvalidArgument { name }) = at(
-                root,
-                &[("baml.toml", "[package]\nname = 'app'\n"), (&main_path, "")],
-            ) else {
-                panic!("{root} {prefix}: an unnamed baml_src is refused");
-            };
-            assert!(name.contains("src = \"baml_src\""), "{name}");
-            let Err(RuntimeError::InvalidArgument { name }) = at(root, &[(&main_path, "")]) else {
-                panic!("{root} {prefix}: a baml_src without a manifest is refused");
-            };
-            assert!(name.contains("has no `baml.toml`"), "{name}");
-        }
     }
 
     #[test]

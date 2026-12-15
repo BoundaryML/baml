@@ -1,6 +1,5 @@
 [package]
 name = "baml_wrapper"
-src = "baml_src"
 # WARNING: Releasing canary after changing this version publishes a new
 # baml-wrapper-* tag. Homebrew Core will likely open an automated version-bump
 # PR. Monitor the release workflow and Homebrew PR until both succeed.

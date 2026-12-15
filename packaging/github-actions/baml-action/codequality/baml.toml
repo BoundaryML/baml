@@ -1,6 +1,5 @@
 [package]
 name = "codequality_comment"
-src = "baml_src"
 
 [toolchain]
 version = "0.23.1-nightly.20261101.a"

@@ -1,6 +1,5 @@
 [package]
 name = "wrapper_e2e"
-src = "baml_src"
 
 # CI keeps distinct end-to-end contracts; exhaustive permutations and deliberate
 # transport stalls remain in the full suite (run without --profile).
@@ -13,7 +12,6 @@ args = [
     "--include", "root::toolchain selection::environment channel overrides project",
     "--include", "root::toolchain selection::project is discovered from nested directory",
     "--include", "root::toolchain selection::closest project selector wins",
-    "--include", "root::toolchain selection::workspace version applies inside its packages",
     "--include", "root::toolchain selection::environment bypasses malformed project",
     "--include", "root::toolchain selection::project prefix selects another project",
     "--include", "root::toolchain selection::query project argument does not select local project",
@@ -44,7 +42,6 @@ args = [
     "--include", "root::toolchain installation::explicit and resolved installs verify downloaded executable",
     # toolchain management
     "--include", "root::toolchain management::use updates project and preserves global default",
-    "--include", "root::toolchain management::use inside a package selects for the whole workspace",
     "--include", "root::toolchain management::global use preserves project selection",
     "--include", "root::toolchain management::update advances project channel only",
     "--include", "root::toolchain management::failed update preserves usable toolchain",

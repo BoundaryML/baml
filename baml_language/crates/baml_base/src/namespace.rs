@@ -2,6 +2,8 @@
 
 use std::path::{Component, Path};
 
+pub use baml_project_root::BAML_SRC_DIR;
+
 use crate::Name;
 
 /// Whether a folder of this name only organizes files: its files belong to
@@ -10,11 +12,12 @@ pub fn is_transparent_folder(name: &str) -> bool {
     name.starts_with('_')
 }
 
-/// The namespace of the file at `relative` to its package's source folder: the
-/// names of the folders it is in, outermost first, without those that start
-/// with `_`. The file's own name never counts.
+/// The namespace of the file at `relative` to its package's folder: the names
+/// of the folders it is in, outermost first, without those that start with
+/// `_`. The file's own name never counts, and neither does the `baml_src/` a
+/// project keeps its files in. Files that are not on disk may leave it out.
 pub fn namespace_path(relative: &Path) -> Vec<Name> {
-    folder_names(relative)
+    folder_names(relative.strip_prefix(BAML_SRC_DIR).unwrap_or(relative))
         .into_iter()
         .filter(|name| !is_transparent_folder(name))
         .map(Name::new)
@@ -49,6 +52,14 @@ mod tests {
         assert_eq!(namespace("user.baml"), "");
         assert_eq!(namespace("oauth/provider.baml"), "oauth");
         assert_eq!(namespace("oauth/github/client.baml"), "oauth.github");
+    }
+
+    #[test]
+    fn the_source_folder_is_in_no_name() {
+        assert_eq!(namespace("baml_src/user.baml"), "");
+        assert_eq!(namespace("baml_src/oauth/_x/github/a.baml"), "oauth.github");
+        assert_eq!(namespace("baml_src/baml_src/a.baml"), "baml_src");
+        assert_eq!(namespace("oauth/baml_src/a.baml"), "oauth.baml_src");
     }
 
     #[test]

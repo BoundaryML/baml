@@ -2,10 +2,10 @@
 
 use baml_base::{
     SourceFile, SourceRoot, SourceRootKind, Span,
-    namespace::{folder_names, is_transparent_folder},
+    namespace::{BAML_SRC_DIR, folder_names, is_transparent_folder},
 };
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase};
-use baml_parser::names::{Position, why_refused, with_underscores};
+use baml_parser::names::{Position, why_refused};
 use indexmap::{IndexMap, map::Entry};
 use text_size::TextRange;
 
@@ -15,7 +15,7 @@ use crate::{file_package::root_relative_path, package::visible_packages};
 /// package mean anything.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct MisnamedFolder {
-    /// The folder, relative to the folder with the package's `baml.toml`.
+    /// The folder, relative to its package: `baml_src/support/my-prompts`.
     pub path: String,
     /// What is wrong and what to do about it.
     pub message: String,
@@ -50,18 +50,21 @@ pub fn misnamed_folders(db: &dyn crate::Db, package: SourceRoot) -> Vec<Misnamed
         .map(|file| (root_relative_path(db, *file), *file))
         .collect();
     files.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let src = package.src(db);
-    let source_folder = src.to_string_lossy().replace('\\', "/");
+    // An editor can have files open that are next to `baml_src/`. They are not
+    // the project's, so their folders don't matter.
+    if files.iter().any(|(path, _)| path.starts_with(BAML_SRC_DIR)) {
+        files.retain(|(path, _)| path.starts_with(BAML_SRC_DIR));
+    }
+
     let mut folders: IndexMap<String, Option<MisnamedFolder>> = IndexMap::new();
     for (relative, file) in files {
-        // An editor can have files open that are beside the source folder. They
-        // are not the package's, so their folders don't matter.
-        let Ok(relative) = relative.strip_prefix(src) else {
-            continue;
-        };
-        let mut path = source_folder.clone();
+        let mut path = String::new();
         let mut directly_in_package = true;
-        for name in folder_names(relative) {
+        for (depth, name) in folder_names(&relative).into_iter().enumerate() {
+            if depth == 0 && name == BAML_SRC_DIR {
+                path = name;
+                continue;
+            }
             path = format!("{path}{}{name}", if path.is_empty() { "" } else { "/" });
             if let Entry::Vacant(entry) = folders.entry(path.clone()) {
                 let message = message(&path, &name, directly_in_package);
@@ -130,7 +133,10 @@ fn suggestion(name: &str, position: Position) -> Option<String> {
     if name == "test" {
         return Some("tests".to_string());
     }
-    let spelled = with_underscores(name);
+    let spelled: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     (spelled != name
         && !is_transparent_folder(&spelled)
         && why_refused(&spelled, position).is_none())

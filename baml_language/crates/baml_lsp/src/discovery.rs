@@ -15,7 +15,7 @@ use std::{
 
 use baml_base::{ClaimedIdentity, Name, SourceRootKind};
 use baml_db::{
-    project_resolution::{BAML_TOML, BAML_WORKSPACE_TOML},
+    project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, project_source_root},
     workspace::{self, ProjectFiles},
 };
 
@@ -74,11 +74,11 @@ pub trait ProjectFs: Send + Sync {
 }
 
 /// The `Workspace` root spec for a package that declares no name, such as one
-/// minted for a document that lies outside every package.
+/// with only a `baml_src/`, or one minted for a document that lies outside
+/// every package.
 pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
     RootSpec {
         path,
-        src: PathBuf::new(),
         kind: SourceRootKind::Workspace,
         self_name: None,
         claim: ClaimedIdentity::default(),
@@ -109,6 +109,16 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
         .cloned()
         .chain(folders_with(BAML_TOML))
         .collect();
+    // Without a `baml.toml` a `baml_src/` makes a package by itself, but not
+    // inside another one.
+    let without_manifest: BTreeSet<PathBuf> = below
+        .iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|dir| dir.starts_with(folder) && dir.file_name() == Some(OsStr::new(BAML_SRC_DIR)))
+        .filter_map(|dir| dir.parent().map(Path::to_path_buf))
+        .filter(|root| workspace::locate(files, root).package.as_ref() == Some(root))
+        .collect();
+    pending.extend(without_manifest);
     let mut problems: BTreeSet<LayoutProblem> = BTreeSet::new();
     let mut found = |problem: workspace::Problem| {
         let on_manifest = problem
@@ -143,22 +153,13 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     }
     let checked = |root: &Path| tops.iter().any(|top| root.starts_with(top));
 
-    if here.package.is_none() && here.workspace.is_none() {
-        let is_package = below.iter().any(|path| {
-            path.parent() == Some(folder) && path.extension() == Some(OsStr::new("baml"))
-        });
-        workspace::package_without_manifest(files, folder, is_package)
-            .into_iter()
-            .for_each(&mut found);
-    }
-
     let mut roots: BTreeMap<PathBuf, DiscoveredRoot> = BTreeMap::new();
     while let Some(root) = pending.pop_first() {
         if roots.contains_key(&root) {
             continue;
         }
         let manifest = match workspace::load_package(files, &root) {
-            Ok(package) => Some((package.manifest, package.src)),
+            Ok(package) => Some(package.manifest),
             Err(reported) => {
                 if !checked(&root) {
                     reported.0.into_iter().for_each(&mut found);
@@ -167,8 +168,7 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
             }
         };
         let mut spec = workspace_root_spec(root.clone());
-        if let Some((manifest, src)) = manifest {
-            spec.src = src;
+        if let Some(manifest) = manifest {
             spec.claim = baml_db::manifest::claimed_identity(&manifest);
             spec.self_name = spec.claim.name.as_deref().map(Name::new);
             for (key, dependency) in &manifest.dependencies {
@@ -182,7 +182,7 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
                 }
             }
         }
-        let files = files.package_files(&workspace::source_root(&root, &spec.src));
+        let files = files.package_files(&project_source_root(&root));
         roots.insert(root, DiscoveredRoot { spec, files });
     }
     Discovery {
@@ -415,29 +415,37 @@ mod tests {
     #[test]
     fn a_folder_leads_to_the_package_around_it_and_those_below() {
         let tree = Tree::new(&[
-            ("baml.toml", "[package]\nname = \"p\"\nsrc = \"lib\"\n"),
-            ("lib/a.baml", ""),
-            ("lib/nested/b.baml", ""),
+            ("baml.toml", &named("p")),
+            ("baml_src/a.baml", ""),
+            ("baml_src/nested/b.baml", ""),
             // A file outside the source folder is not one of the package's.
             ("stray.baml", ""),
             // Neither is one of a package inside it.
-            ("lib/inner/baml.toml", &named("inner")),
-            ("lib/inner/c.baml", ""),
+            ("baml_src/inner/baml.toml", &named("inner")),
+            ("baml_src/inner/baml_src/c.baml", ""),
+            // A folder with only a `baml_src/` is none of its own in here.
+            ("tools/baml_src/d.baml", ""),
             // Skipped folders are never scanned.
             ("node_modules/pkg/baml.toml", &named("pkg")),
+            ("node_modules/old/baml_src/e.baml", ""),
         ]);
-        let p = ": lib/a.baml lib/nested/b.baml".to_string();
-        assert_eq!(tree.discover("lib/nested"), (vec![p.clone()], vec![]));
+        let p = ": baml_src/a.baml baml_src/nested/b.baml".to_string();
+        assert_eq!(tree.discover("baml_src/nested"), (vec![p.clone()], vec![]));
         assert_eq!(
             tree.discover(""),
-            (vec![p, "lib/inner: lib/inner/c.baml".to_string()], vec![])
+            (
+                vec![
+                    p,
+                    "baml_src/inner: baml_src/inner/baml_src/c.baml".to_string()
+                ],
+                vec![]
+            )
         );
 
         let spec = NativeFs.discover_roots(&tree.at("")).roots.remove(0).spec;
         assert_eq!(
             spec,
             RootSpec {
-                src: PathBuf::from("lib"),
                 self_name: Some(Name::new("p")),
                 claim: ClaimedIdentity {
                     name: Some("p".to_owned()),
@@ -460,16 +468,16 @@ mod tests {
                 "desk/apps/bot/baml.toml",
                 "[package]\nname = \"bot\"\n[dependencies]\nid = { workspace = true }\nshared = { path = \"../../../shared\" }\n",
             ),
-            ("desk/apps/bot/main.baml", ""),
+            ("desk/apps/bot/baml_src/main.baml", ""),
             ("desk/packages/identity/baml.toml", identity),
-            ("desk/packages/identity/user.baml", ""),
+            ("desk/packages/identity/baml_src/user.baml", ""),
             ("shared/baml.toml", &named("shared")),
-            ("shared/x.baml", ""),
+            ("shared/baml_src/x.baml", ""),
         ]);
         let all = vec![
-            "desk/apps/bot: desk/apps/bot/main.baml".to_string(),
-            "desk/packages/identity: desk/packages/identity/user.baml".to_string(),
-            "shared: shared/x.baml".to_string(),
+            "desk/apps/bot: desk/apps/bot/baml_src/main.baml".to_string(),
+            "desk/packages/identity: desk/packages/identity/baml_src/user.baml".to_string(),
+            "shared: shared/baml_src/x.baml".to_string(),
         ];
         for folder in ["desk", "desk/packages/identity", "desk/apps"] {
             assert_eq!(tree.discover(folder), (all.clone(), vec![]), "{folder}");
@@ -490,14 +498,14 @@ mod tests {
     fn mistakes_are_reported_and_everything_readable_is_served() {
         let tree = Tree::new(&[
             ("broken/baml.toml", "[package\nname = broken"),
-            ("broken/a.baml", ""),
+            ("broken/baml_src/a.baml", ""),
             ("old/baml.toml", "[package]\nname = \"my-app\"\n"),
             ("old/baml_src/a.baml", ""),
             ("unnamed/baml.toml", "[package]\n"),
-            ("unnamed/a.baml", ""),
+            ("unnamed/baml_src/a.baml", ""),
         ]);
         let (roots, problems) = tree.discover("broken");
-        assert_eq!(roots, vec!["broken: broken/a.baml"]);
+        assert_eq!(roots, vec!["broken: broken/baml_src/a.baml"]);
         assert!(problems[0].contains("failed to parse"), "{problems:?}");
 
         let (roots, problems) = tree.discover("old");
@@ -505,10 +513,7 @@ mod tests {
         let [problem] = problems.as_slice() else {
             panic!("{problems:?}");
         };
-        assert!(
-            problem.contains("name = \"my_app\"\n    src = \"baml_src\""),
-            "{problem}"
-        );
+        assert!(problem.ends_with("name = \"my_app\""), "{problem}");
 
         let found = NativeFs.discover_roots(&tree.at("unnamed"));
         assert_eq!(found.roots[0].spec.self_name, None);
@@ -527,7 +532,7 @@ mod tests {
                 "apps/bot/baml.toml",
                 "[package]\nname = \"bot\"\n[dependencies]\ngone = { path = \"../gone\" }\n",
             ),
-            ("apps/bot/main.baml", ""),
+            ("apps/bot/baml_src/main.baml", ""),
         ]);
         let found = NativeFs.discover_roots(&tree.at(""));
         assert_eq!(found.roots.len(), 1);
@@ -546,26 +551,30 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_without_a_manifest_says_which_to_create() {
+    fn a_baml_src_without_a_manifest_is_a_package_outside_workspaces() {
         let tree = Tree::new(&[
             ("scratch/a.baml", ""),
             ("old/baml_src/x/a.baml", ""),
             ("notes/a.md", ""),
+            ("desk/baml.workspace.toml", ""),
+            ("desk/packages/auth/baml_src/a.baml", ""),
         ]);
-        assert_eq!(tree.discover("notes"), (vec![], vec![]));
-        // Looking from far above says nothing about every old project.
-        assert_eq!(tree.discover(""), (vec![], vec![]));
-        for (from, expected) in [
-            ("scratch", "name = \"scratch\""),
-            ("old", "name = \"old\"\n    src = \"baml_src\""),
-            ("old/baml_src/x", "name = \"old\"\n    src = \"baml_src\""),
-        ] {
-            let (roots, problems) = tree.discover(from);
-            assert_eq!(roots, Vec::<String>::new());
-            let [problem] = problems.as_slice() else {
-                panic!("{problems:?}");
-            };
-            assert!(problem.contains(expected), "{problem}");
+        let old = vec!["old: old/baml_src/x/a.baml".to_string()];
+        for folder in ["old", "old/baml_src/x"] {
+            assert_eq!(tree.discover(folder), (old.clone(), vec![]));
         }
+        for folder in ["notes", "scratch"] {
+            assert_eq!(tree.discover(folder), (vec![], vec![]));
+        }
+        let (roots, problems) = tree.discover("");
+        assert_eq!(roots, old);
+        assert!(
+            matches!(problems.as_slice(), [problem] if problem.contains("has no `baml.toml`")),
+            "{problems:?}"
+        );
+        assert_eq!(
+            NativeFs.discover_roots(&tree.at("old")).roots[0].spec,
+            workspace_root_spec(tree.at("old"))
+        );
     }
 }

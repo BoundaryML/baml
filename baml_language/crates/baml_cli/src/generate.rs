@@ -144,7 +144,12 @@ impl AddGeneratorArgs {
         };
         let package = Scope::open(cx.project_dir.as_deref())?.one(name, "baml generate add")?;
         let toml_path = package.root.join("baml.toml");
-        let content = package.text;
+        let Some(content) = package.text else {
+            anyhow::bail!(
+                "`{}` has no baml.toml; run `baml init` before adding a generator",
+                package.root.display()
+            );
+        };
 
         let mut generator = Generator::from(self.output_type);
         match (self.output_type, self.sdk_import_path.as_deref()) {
@@ -324,7 +329,6 @@ impl GenerateArgs {
             return Ok(false);
         }
         session.prime();
-        let src = session.resolved.src;
         let (mut db, package, from) = (session.db, session.package, session.resolved.root);
         // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize
         // the root too so Windows short paths and `\\?\` paths can be relativized.
@@ -437,7 +441,7 @@ impl GenerateArgs {
             )]);
             embedded_baml_toml = format!("{original}\n{}", toml::to_string(&owned)?);
         }
-        let source_root = baml_db::workspace::source_root(&from, &src);
+        let source_root = baml_db::project_source_root(&from);
         let user_baml_files = source_files
             .iter()
             .map(|source_file| {
@@ -771,9 +775,11 @@ fn manifest_file_id() -> FileId {
 /// validated `GeneratorDef`s plus any diagnostics collected during
 /// validation (spans point into `baml.toml` via [`manifest_file_id()`]).
 ///
-/// A malformed manifest is impossible to reach here: the strict project
-/// loader parses and validates `baml.toml` before we ever get this far, so a
-/// parse error returns empty rather than double-reporting.
+/// A manifest-less project (`baml_src/` only) has no `baml.toml`, hence no
+/// generators — the caller surfaces that as the "no `[generator]` sections"
+/// hint. A malformed manifest is impossible to reach here: the strict
+/// project loader parses and validates `baml.toml` before we ever get this
+/// far, so a parse error returns empty rather than double-reporting.
 fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
     let mut generators = Vec::new();
     let mut diags = Vec::new();
@@ -1195,7 +1201,6 @@ testset "ONLY_TEST_5246_suite" {
                 project.join("baml.toml"),
                 r#"[package]
 name = "generate_without_tests"
-src = "baml_src"
 [generator.rust]
 output_type = "rust"
 output_dir = "generated"
@@ -1279,7 +1284,7 @@ naming_convention = "preserve-case"
 
     fn python_manifest(package_name: &str) -> String {
         format!(
-            "[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n\n[generator.py]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"out\"\npackage_name = \"{package_name}\"\n"
+            "[package]\nname = \"test_app\"\n\n[generator.py]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"out\"\npackage_name = \"{package_name}\"\n"
         )
     }
 
@@ -1560,7 +1565,7 @@ naming_convention = "preserve-case"
         .unwrap();
         fs::write(
             project.path().join("baml.toml"),
-            "[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n\n\
+            "[package]\nname = \"test_app\"\n\n\
              [generator.py]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"py\"\n\n\
              [generator.ts]\noutput_type = \"typescript/node\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"ts\"\n",
         )
@@ -1614,7 +1619,7 @@ naming_convention = "preserve-case"
         let project = python_project("unused");
         fs::write(
             project.path().join("baml.toml"),
-            "[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n\n\
+            "[package]\nname = \"test_app\"\n\n\
              [generator.rs]\noutput_type = \"rust\"\nnaming_convention = \"language\"\noutput_dir = \"rust\"\npackage_name = \"alien_api\"\n\n\
              [generator.go]\noutput_type = \"go\"\nnaming_convention = \"language\"\noutput_dir = \"go\"\npackage_name = \"alien_api\"\nsdk_import_path = \"example.com/test/alien_api\"\n\n\
              [generator.ts]\noutput_type = \"typescript/node\"\nnaming_convention = \"preserve-case\"\noutput_dir = \"ts\"\npackage_name = \"alien-api\"\n",
@@ -1683,7 +1688,7 @@ naming_convention = "preserve-case"
         let project = python_project("unused");
         fs::write(
             project.path().join("baml.toml"),
-            "[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n\n\
+            "[package]\nname = \"test_app\"\n\n\
              [generator.a]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"out\"\npackage_name = \"first_sdk\"\n\n\
              [generator.b]\noutput_type = \"python/pydantic\"\nnaming_convention = \"language\"\noutput_dir = \"out\"\npackage_name = \"alien_sdk\"\n",
         )
@@ -1815,7 +1820,6 @@ naming_convention = "preserve-case"
             r#"
 [package]
 name = "test_app"
-src = "baml_src"
 [pack]
 on_initial_telemetry_failure = "abort"
 [pack.env_var_names]
@@ -1912,6 +1916,7 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
             "[package]\nname = \"test_app\"\n",
         )
         .unwrap();
+        fs::create_dir(directory.path().join("baml_src")).unwrap();
 
         let result = AddGeneratorArgs {
             output_type: OutputType::TypescriptNode,

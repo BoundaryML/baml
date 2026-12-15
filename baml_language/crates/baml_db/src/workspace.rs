@@ -1,11 +1,14 @@
 //! Which package a path belongs to, where that package's files are, and how
 //! the packages of a workspace are laid out.
 //!
-//! A package is a folder with a `baml.toml`. A workspace is a folder with a
-//! `baml.workspace.toml`; its packages are the folders directly inside its
-//! `apps/` and `packages/` that have a `baml.toml`, and no `.baml` file in it
-//! may be outside a package. Every host asks the same functions through
-//! [`ProjectFiles`], so the CLI, the language server and the browser agree.
+//! A package is a folder with a `baml.toml` and a `baml_src/`, which holds its
+//! `.baml` files. A workspace is a folder with a `baml.workspace.toml`; its
+//! packages are the folders directly inside its `apps/` and `packages/` that
+//! have a `baml.toml`, and no `.baml` file in it may be outside a package.
+//! Outside a workspace a package can do without the `baml.toml`.
+//!
+//! Every host asks the same functions through [`ProjectFiles`], so the CLI, the
+//! language server and the browser agree.
 
 use std::{
     collections::BTreeMap,
@@ -16,7 +19,10 @@ use std::{
 
 pub use baml_parser::names::package_name_like;
 use baml_parser::names::{Position, why_refused};
-use baml_project_root::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML};
+use baml_project_root::{
+    BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, find_baml_project_root_from_ancestors,
+    project_source_root,
+};
 
 use crate::manifest::{self, BamlToml, DependencySpec, WorkspaceToml};
 
@@ -225,113 +231,112 @@ pub struct Location {
 }
 
 /// Find the package and the workspace that `path` is in. The nearest of each
-/// counts, and a package around a workspace is not a part of it.
+/// counts, and a package around a workspace is not a part of it. Only outside a
+/// workspace can a `baml_src/` without a `baml.toml` make a package.
 pub fn locate(files: &dyn ProjectFiles, path: &Path) -> Location {
-    let nearest = |name: &str| {
+    let workspace = path
+        .ancestors()
+        .find(|dir| files.is_file(&dir.join(BAML_WORKSPACE_TOML)))
+        .map(Path::to_path_buf);
+    let package = find_baml_project_root_from_ancestors(
         path.ancestors()
-            .find(|dir| files.is_file(&dir.join(name)))
-            .map(Path::to_path_buf)
-    };
-    let workspace = nearest(BAML_WORKSPACE_TOML);
-    let package = nearest(BAML_TOML).filter(|package| {
-        workspace
-            .as_ref()
-            .is_none_or(|workspace| package.starts_with(workspace))
-    });
+            .take_while(|dir| workspace.as_ref().is_none_or(|top| dir.starts_with(top))),
+        |dir| files.is_file(&dir.join(BAML_TOML)),
+        |dir| workspace.is_none() && files.is_dir(&project_source_root(dir)),
+    )
+    .map(Path::to_path_buf);
     Location { workspace, package }
 }
 
 /// A package whose manifest has been read.
 #[derive(Debug)]
 pub struct Package {
-    /// The folder with its `baml.toml`.
+    /// The folder with its `baml.toml` and its `baml_src/`.
     pub root: PathBuf,
-    /// The text of its `baml.toml`.
-    pub text: String,
+    /// The text of its `baml.toml`; `None` if it has none.
+    pub text: Option<String>,
     pub manifest: BamlToml,
-    /// `[package].name`.
+    /// `[package].name`, or the name of its folder if it has no `baml.toml`.
     pub name: String,
-    /// The folder its `.baml` files are in, relative to `root`; empty for
-    /// `root` itself.
-    pub src: PathBuf,
 }
 
-impl Package {
-    /// The folder its `.baml` files are in.
-    pub fn source_root(&self) -> PathBuf {
-        source_root(&self.root, &self.src)
-    }
-}
-
-/// `root`/`src`, without the trailing separator that joining an empty path
-/// adds.
-pub fn source_root(root: &Path, src: &Path) -> PathBuf {
-    root.components().chain(src.components()).collect()
-}
-
-/// Read the package at `root` and check its name and its `src`, reporting
-/// everything wrong with the two at once.
+/// Read the package at `root` and check its name and that it has a
+/// `baml_src/`, reporting everything wrong with the two at once.
 pub fn load_package(files: &dyn ProjectFiles, root: &Path) -> Result<Package, Problems> {
     let path = root.join(BAML_TOML);
+    let no_sources = missing_source_folder(files, root);
+    if !files.is_file(&path) {
+        return match no_sources {
+            Some(problem) => Err(Problems(vec![problem])),
+            None => Ok(Package {
+                root: root.to_path_buf(),
+                text: None,
+                manifest: BamlToml::default(),
+                name: root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            }),
+        };
+    }
     let (text, manifest) = read_manifest(files, &path, manifest::parse)?;
     if let Err(error) = manifest::reject_stdlib_only_tables(&manifest, &path) {
         return Err(Problems(vec![Problem::new(path, error.to_string())]));
     }
-
-    let mut reasons = Vec::new();
-    let mut lines = Vec::new();
+    let mut problems = Vec::new();
     let name = checked_name(&manifest).unwrap_or_else(|reason| {
-        reasons.push(reason);
-        let name = suggested_name(root, &manifest);
-        lines.push(format!("name = \"{name}\""));
-        name
+        problems.push(unusable_name(root, &manifest, &reason));
+        String::new()
     });
-    let src = source_folder(files, root, &manifest).unwrap_or_else(|refused| {
-        reasons.push(refused.reason);
-        lines.extend(refused.line);
-        PathBuf::new()
-    });
-    if reasons.is_empty() {
-        return Ok(Package {
-            root: root.to_path_buf(),
-            text,
-            manifest,
-            name,
-            src,
-        });
+    problems.extend(no_sources);
+    if !problems.is_empty() {
+        return Err(Problems(problems));
     }
-
-    let mut message = format!("`{}` has to change:\n", path.display());
-    for reason in reasons {
-        message.push_str(&format!("  - {reason}\n"));
-    }
-    if !lines.is_empty() {
-        let table = if manifest.package.is_some() {
-            message.push_str("Set this in its `[package]` table:\n");
-            ""
-        } else {
-            message.push_str("Add this to it:\n");
-            "\n    [package]"
-        };
-        message.push_str(&format!("{table}\n    {}", lines.join("\n    ")));
-    }
-    Err(Problems(vec![Problem::new(path, message.trim_end())]))
+    Ok(Package {
+        root: root.to_path_buf(),
+        text: Some(text),
+        manifest,
+        name,
+    })
 }
 
-/// The manifest of the package at `root` and its source folder, as well as they
-/// can be told when [`load_package`] refuses it. `None` if the manifest can't
-/// be read.
-pub fn manifest_as_written(files: &dyn ProjectFiles, root: &Path) -> Option<(BamlToml, PathBuf)> {
-    let (_, manifest) = read_manifest(files, &root.join(BAML_TOML), manifest::parse).ok()?;
-    let src = source_folder(files, root, &manifest).unwrap_or_else(|_| {
-        let baml_src = PathBuf::from(BAML_SRC_DIR);
-        if files.is_dir(&root.join(&baml_src)) {
-            baml_src
-        } else {
-            PathBuf::new()
-        }
-    });
-    Some((manifest, src))
+/// The manifest of the package at `root`, also when [`load_package`] refuses
+/// it. `None` if it can't be read.
+pub fn manifest_as_written(files: &dyn ProjectFiles, root: &Path) -> Option<BamlToml> {
+    read_manifest(files, &root.join(BAML_TOML), manifest::parse)
+        .ok()
+        .map(|(_, manifest)| manifest)
+}
+
+/// The problem with a package at `root` that has no `baml_src/`.
+fn missing_source_folder(files: &dyn ProjectFiles, root: &Path) -> Option<Problem> {
+    let source_root = project_source_root(root);
+    (!files.is_dir(&source_root)).then(|| {
+        Problem::new(
+            root.join(BAML_TOML),
+            format!(
+                "`{}` has no `{BAML_SRC_DIR}/` folder, which a project's BAML files have to be \
+                 in.\nCreate `{}/` and move the `.baml` files into it.",
+                root.display(),
+                source_root.display()
+            ),
+        )
+    })
+}
+
+/// The problem with a manifest whose package has no usable name, with the line
+/// to write.
+fn unusable_name(root: &Path, manifest: &BamlToml, reason: &str) -> Problem {
+    let path = root.join(BAML_TOML);
+    let name = suggested_name(root, manifest);
+    let fix = if manifest.package.is_some() {
+        format!("Set this in its `[package]` table:\n\n    name = \"{name}\"")
+    } else {
+        format!("Add this to it:\n\n    [package]\n    name = \"{name}\"")
+    };
+    let message = format!("`{}` has to change: {reason}\n{fix}", path.display());
+    Problem::new(path, message)
 }
 
 fn read_manifest<T>(
@@ -394,129 +399,25 @@ pub fn name_for_folder(root: &Path) -> String {
     package_name_like(&root.file_name().unwrap_or_default().to_string_lossy())
 }
 
-/// Why a package's source folder can't be used.
-pub struct RefusedSource {
-    pub reason: String,
-    /// The line of `[package]` that would fix it, where there is one.
-    pub line: Option<String>,
-}
-
-/// The folder the `.baml` files of the package at `root` are in, relative to
-/// `root`; empty for `root` itself.
-pub fn source_folder(
-    files: &dyn ProjectFiles,
-    root: &Path,
-    manifest: &BamlToml,
-) -> Result<PathBuf, RefusedSource> {
-    let has_baml_src = files.is_dir(&root.join(BAML_SRC_DIR))
-        && !files.is_file(&root.join(BAML_SRC_DIR).join(BAML_TOML));
-    let offer = || has_baml_src.then(|| format!("src = \"{BAML_SRC_DIR}\""));
-    let written = manifest
-        .package
-        .as_ref()
-        .and_then(|package| package.src.as_deref());
-
-    let src = match written {
-        None => PathBuf::new(),
-        Some(written) => {
-            let Some(lexical) = inside(Path::new(written)).filter(|_| !written.is_empty()) else {
-                return Err(RefusedSource {
-                    reason: format!(
-                        "`src = \"{written}\"` is not a folder inside the package. `src` is \
-                         relative to `baml.toml`, and `\".\"` is the package's own folder."
-                    ),
-                    line: offer(),
-                });
-            };
-            if !files.is_dir(&source_root(root, &lexical)) {
-                return Err(RefusedSource {
-                    reason: format!(
-                        "`src = \"{written}\"` names a folder that doesn't exist. Create it, or \
-                         set `src` to the folder your `.baml` files are in."
-                    ),
-                    line: offer(),
-                });
-            }
-            let real = files
-                .real_path(root)
-                .zip(files.real_path(&source_root(root, &lexical)));
-            match real {
-                Some((real_root, real_src)) => match real_src.strip_prefix(&real_root) {
-                    Ok(src) => src.to_path_buf(),
-                    Err(_) => {
-                        return Err(RefusedSource {
-                            reason: format!(
-                                "`src = \"{written}\"` is a link to a folder outside the package, \
-                                 `{}`.",
-                                real_src.display()
-                            ),
-                            line: offer(),
-                        });
-                    }
-                },
-                None => lexical,
-            }
-        }
-    };
-    if has_baml_src && !src.starts_with(BAML_SRC_DIR) {
-        return Err(RefusedSource {
-            reason: format!(
-                "The package has a `{BAML_SRC_DIR}/` folder that `src` doesn't name. Name it, or \
-                 rename the folder if your `.baml` files aren't in it."
-            ),
-            line: offer(),
-        });
-    }
-    Ok(src)
-}
-
-/// `path` without `.` and `..`, or `None` if it leaves the folder it starts
-/// from.
-fn inside(path: &Path) -> Option<PathBuf> {
-    let mut inside = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(name) => inside.push(name),
-            Component::CurDir => {}
-            Component::ParentDir if inside.pop() => {}
-            _ => return None,
-        }
-    }
-    Some(inside)
-}
-
-/// The problem with a folder that has BAML files but no `baml.toml`, with the
-/// whole file to create.
+/// The problem with a folder of a workspace that has BAML files but no
+/// `baml.toml`, with the whole file to create.
 pub fn missing_manifest(files: &dyn ProjectFiles, root: &Path) -> Problem {
     let path = root.join(BAML_TOML);
-    let src = if files.is_dir(&root.join(BAML_SRC_DIR)) {
-        format!("\n    src = \"{BAML_SRC_DIR}\"")
-    } else {
-        String::new()
-    };
-    let message = format!(
-        "`{}` has no `{BAML_TOML}`, which every BAML package needs. Create `{}` with:\n\n    \
-         [package]\n    name = \"{}\"{src}",
+    let source_root = project_source_root(root);
+    let mut message = format!(
+        "`{}` has no `{BAML_TOML}`, which every package of a workspace needs. Create `{}` \
+         with:\n\n    [package]\n    name = \"{}\"",
         root.display(),
         path.display(),
         name_for_folder(root),
     );
+    if !files.is_dir(&source_root) {
+        message.push_str(&format!(
+            "\n\nand move its `.baml` files into `{}/`.",
+            source_root.display()
+        ));
+    }
     Problem::new(path, message)
-}
-
-/// The package that `folder` is in or is, when it only lacks its `baml.toml`:
-/// the folder around the nearest `baml_src/`, or `folder` itself if it
-/// `is_package`. Only for a folder in no package and no workspace.
-pub fn package_without_manifest(
-    files: &dyn ProjectFiles,
-    folder: &Path,
-    is_package: bool,
-) -> Option<Problem> {
-    folder
-        .ancestors()
-        .find(|dir| files.is_dir(&dir.join(BAML_SRC_DIR)))
-        .or_else(|| is_package.then_some(folder))
-        .map(|root| missing_manifest(files, root))
 }
 
 /// A workspace and its packages.
@@ -673,8 +574,8 @@ pub fn misplaced_package(files: &dyn ProjectFiles, root: &Path, folder: &Path) -
             from_top(root, nested)
         ),
         (None, Some(outer)) => format!(
-            "`{place}/{BAML_TOML}` is inside the package `{}/`, where every folder is already a \
-             namespace. Delete this `{BAML_TOML}`, or move `{place}/` directly into \
+            "`{place}/{BAML_TOML}` is inside the package `{}/`, and a package can't contain \
+             another one. Delete this `{BAML_TOML}`, or move `{place}/` directly into \
              `{APPS_DIR}/` or `{PACKAGES_DIR}/` in `{top}`.",
             from_top(root, outer)
         ),
@@ -787,14 +688,14 @@ pub fn dependency_root(
             found.display()
         )));
     }
-    if !files.is_file(&found.join(BAML_TOML)) {
+    let top = locate(files, &found).workspace;
+    if top.is_some() && !files.is_file(&found.join(BAML_TOML)) {
         let missing = missing_manifest(files, &found);
         return Err(Problem {
             message: format!("dependency `{key}` can't be loaded: {missing}"),
             ..missing
         });
     }
-    let top = locate(files, &found).workspace;
     if top.is_some_and(|top| found.parent() == Some(&top.join(APPS_DIR))) {
         return Err(problem(format!(
             "dependency `{key}` in `{}` is an app (`{}`), and nothing can depend on an app. Move \
@@ -863,10 +764,16 @@ mod tests {
     struct Project(tempfile::TempDir);
 
     impl Project {
+        /// A project with `files`, and with a `baml_src/` next to each
+        /// `baml.toml`.
         fn new(files: &[(&str, &str)]) -> Self {
             let project = Self(tempfile::tempdir().unwrap());
             for (path, text) in files {
                 project.write(path, text);
+                if let Some(package) = path.strip_suffix(BAML_TOML) {
+                    let sources = project.root().join(package).join(BAML_SRC_DIR);
+                    fs::create_dir_all(sources).unwrap();
+                }
             }
             project
         }
@@ -920,96 +827,51 @@ mod tests {
     }
 
     #[test]
-    fn sources_are_in_the_package_folder_unless_src_names_another() {
-        for (line, src) in [
-            ("", ""),
-            ("src = \".\"", ""),
-            ("src = \"./\"", ""),
-            ("src = \"code\"", "code"),
-            ("src = \"./code/inner/\"", "code/inner"),
-            ("src = \"code/../code\"", "code"),
-        ] {
-            let project = Project::new(&[
-                ("baml.toml", &(named("shop") + line)),
-                ("code/inner/a.baml", ""),
-            ]);
-            let package = load_package(&NativeFiles, &project.root()).unwrap();
-            assert_eq!(package.src, Path::new(src), "{line}");
-            assert_eq!(
-                package.source_root(),
-                source_root(&project.root(), Path::new(src))
-            );
-        }
-    }
-
-    #[test]
-    fn src_has_to_exist_inside_the_package() {
-        for src in ["", "..", "../other", "a/../..", "/tmp"] {
-            let project =
-                Project::new(&[("baml.toml", &format!("{}src = \"{src}\"\n", named("shop")))]);
-            let error = project.package_error("");
-            assert!(error.contains("not a folder inside the package"), "{error}");
-        }
-        let project = Project::new(&[("baml.toml", &(named("shop") + "src = \"code\"\n"))]);
-        let error = project.package_error("");
-        assert!(error.contains("doesn't exist"), "{error}");
+    fn a_package_without_baml_src_is_told_to_make_one() {
+        let project = Project::new(&[("a.baml", ""), ("shop/a.baml", "")]);
+        let advice = "`shop` has no `baml_src/` folder, which a project's BAML files have to be \
+                      in.\nCreate `shop/baml_src/` and move the `.baml` files into it.";
+        assert_eq!(project.package_error("shop"), advice);
+        project.write("shop/baml.toml", &named("shop"));
+        assert_eq!(project.package_error("shop"), advice);
         // A file is no folder.
-        project.write("code", "");
-        assert!(project.package_error("").contains("doesn't exist"));
+        project.write("shop/baml_src", "");
+        assert_eq!(project.package_error("shop"), advice);
     }
 
     #[test]
-    #[cfg(unix)]
-    fn src_can_not_be_a_link_out_of_the_package() {
-        let project = Project::new(&[
-            ("shop/baml.toml", &(named("shop") + "src = \"code\"\n")),
-            ("other/a.baml", ""),
-        ]);
-        std::os::unix::fs::symlink(
-            project.root().join("other"),
-            project.root().join("shop/code"),
-        )
-        .unwrap();
-        let error = project.package_error("shop");
-        assert!(error.contains("a link to a folder outside"), "{error}");
+    fn an_unusable_name_and_a_missing_baml_src_are_reported_together() {
+        let project = Project::new(&[]);
+        project.write("baml.toml", "[package]\nname = \"my-app\"\n");
+        let error = project.package_error("");
+        assert!(
+            error.starts_with(
+                "`baml.toml` has to change: `my-app` can't be a package name: a package name has \
+                 only lowercase letters, digits and `_`, and doesn't start with a digit.\n\
+                 Set this in its `[package]` table:\n\n    \
+                 name = \"my_app\"\n\n"
+            ),
+            "{error}"
+        );
+        assert!(error.contains("has no `baml_src/` folder"), "{error}");
+        project.write("baml.toml", &named("my_app"));
+        project.write("baml_src/main.baml", "");
+        let package = load_package(&NativeFiles, &project.root()).unwrap();
+        assert_eq!(package.name, "my_app");
     }
 
     #[test]
-    fn a_name_and_a_baml_src_are_reported_together_with_the_lines_to_write() {
-        let project = Project::new(&[
-            ("baml.toml", "[package]\nname = \"my-app\"\n"),
-            ("baml_src/main.baml", ""),
-        ]);
+    fn outside_a_workspace_a_package_needs_no_manifest() {
+        let project = Project::new(&[("My-Shop/baml_src/a.baml", "")]);
+        let root = project.root().join("My-Shop");
+        let package = load_package(&NativeFiles, &root).unwrap();
+        assert_eq!((package.name.as_str(), package.text), ("My-Shop", None));
         assert_eq!(
-            project.package_error(""),
-            "`baml.toml` has to change:\n  \
-             - `my-app` can't be a package name: a package name has only lowercase letters, \
-             digits and `_`, and doesn't start with a digit.\n  \
-             - The package has a `baml_src/` folder that `src` doesn't name. Name it, or rename \
-             the folder if your `.baml` files aren't in it.\n\
-             Set this in its `[package]` table:\n\n    \
-             name = \"my_app\"\n    \
-             src = \"baml_src\""
+            locate(&NativeFiles, &root.join("baml_src")).package,
+            Some(root.clone())
         );
-        project.write(
-            "baml.toml",
-            "[package]\nname = \"my_app\"\nsrc = \"baml_src\"\n",
-        );
-        load_package(&NativeFiles, &project.root()).unwrap();
-    }
-
-    #[test]
-    fn a_baml_src_is_fine_when_the_sources_are_in_it_or_it_is_a_package() {
-        let project = Project::new(&[
-            ("baml.toml", &(named("shop") + "src = \"baml_src/code\"\n")),
-            ("baml_src/code/a.baml", ""),
-        ]);
-        load_package(&NativeFiles, &project.root()).unwrap();
-        let project = Project::new(&[
-            ("baml.toml", &named("shop")),
-            ("baml_src/baml.toml", &named("inner")),
-        ]);
-        load_package(&NativeFiles, &project.root()).unwrap();
+        project.write("baml.workspace.toml", "");
+        assert_eq!(locate(&NativeFiles, &root).package, None);
     }
 
     #[test]
@@ -1040,11 +902,14 @@ mod tests {
         };
         assert_eq!(
             missing("my-shop"),
-            "`my-shop` has no `baml.toml`, which every BAML package needs. Create \
-             `my-shop/baml.toml` with:\n\n    [package]\n    name = \"my_shop\"\n    \
-             src = \"baml_src\""
+            "`my-shop` has no `baml.toml`, which every package of a workspace needs. Create \
+             `my-shop/baml.toml` with:\n\n    [package]\n    name = \"my_shop\""
         );
-        assert!(missing("flat").ends_with("    name = \"flat\""));
+        assert!(
+            missing("flat").ends_with(
+                "    name = \"flat\"\n\nand move its `.baml` files into `flat/baml_src/`."
+            )
+        );
     }
 
     #[test]
@@ -1298,21 +1163,17 @@ mod tests {
     }
 
     #[test]
-    fn a_dependency_needs_a_manifest() {
+    fn only_a_dependency_in_a_workspace_needs_a_manifest() {
         let project = Project::new(&[("app/baml.toml", ""), ("auth/baml_src/a.baml", "")]);
         let spec = manifest::parse("[dependencies]\nid = { path = \"../auth\" }").unwrap();
-        let problem = dependency_root(
-            &NativeFiles,
-            &project.root().join("app"),
-            "id",
-            &spec.dependencies["id"],
-        )
-        .unwrap_err();
-        let message = project.relative(&problem.message);
+        let app = project.root().join("app");
+        let found = || dependency_root(&NativeFiles, &app, "id", &spec.dependencies["id"]);
+        assert_eq!(found(), Ok(project.root().join("auth")));
+        project.write("baml.workspace.toml", "");
+        let message = project.relative(&found().unwrap_err().message);
         assert!(
             message.starts_with("dependency `id` can't be loaded: `auth` has no `baml.toml`"),
             "{message}"
         );
-        assert!(message.ends_with("src = \"baml_src\""), "{message}");
     }
 }

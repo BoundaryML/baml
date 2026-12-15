@@ -19,7 +19,8 @@ pub struct RootEntry {
     pub root: SourceRoot,
     pub path: PathBuf,
     /// What the package calls itself in `[package].name`, or `None` when it
-    /// declares no name. A reader with no name to show falls back to the
+    /// declares no name, which is every project discovered by a `baml_src/`
+    /// marker alone. A reader with no name to show falls back to the
     /// project's directory rather than to the unnamed default.
     pub self_name: Option<Name>,
     pub kind: SourceRootKind,

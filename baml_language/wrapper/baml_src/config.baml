@@ -326,7 +326,6 @@ class ProjectShape {
 
 class PackageShape {
     name: string?,
-    src: string?,
     version: string?,
     prelude: bool?,
 }

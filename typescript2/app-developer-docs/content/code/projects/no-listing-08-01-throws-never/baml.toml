@@ -1,6 +1,5 @@
 [package]
 name = "no_listing_08_01_throws_never"
-src = "baml_src"
 
 # [scripts]
 # dev = "-f main"

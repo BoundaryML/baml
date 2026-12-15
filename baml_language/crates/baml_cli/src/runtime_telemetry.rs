@@ -89,18 +89,18 @@ pub(crate) fn create_engine_with_context(
     )
 }
 
-/// The session's `.baml` sources keyed by path relative to its source folder:
-/// the source `--hot` compares each save with.
+/// The session's `.baml` sources keyed by path relative to the project root,
+/// stored with each recording.
 pub(crate) fn session_sources(
     session: &crate::project_session::ProjectSession,
 ) -> Vec<(String, String)> {
-    let root = session.resolved.source_root();
+    let root = session.root();
     session
         .resolved
         .files
         .iter()
         .map(|(path, content)| {
-            let path = path.strip_prefix(&root).unwrap_or(path);
+            let path = path.strip_prefix(root).unwrap_or(path);
             (path.to_string_lossy().into_owned(), content.clone())
         })
         .collect()

@@ -1,3 +1,2 @@
 [package]
 name = "stream_span_lifetime"
-src = "baml_src"

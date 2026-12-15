@@ -7,7 +7,6 @@ fn create_project(dir: &Path) {
         dir.join("baml.toml"),
         r#"[package]
 name = "profile_e2e"
-src = "baml_src"
 
 [test]
 default = "regular"

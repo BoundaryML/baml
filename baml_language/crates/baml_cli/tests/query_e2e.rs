@@ -1,6 +1,4 @@
 //! `baml query` in fresh processes over recordings made by `baml run`.
-mod common;
-
 use std::{io::Write as _, path::Path, process::Command};
 
 use serde_json::Value;
@@ -73,10 +71,12 @@ const STATS: &str =
 #[test]
 fn launch_context_reaches_processes_roots_and_futures_without_nested_overrides() {
     let project = tempfile::tempdir().unwrap();
-    common::write_project(
-        project.path(),
+    std::fs::create_dir(project.path().join("baml_src")).unwrap();
+    std::fs::write(
+        project.path().join("baml_src/main.baml"),
         include_str!("../../baml_tests/baml_src/trace_context/query.baml"),
-    );
+    )
+    .unwrap();
     let context = r#"{"distinct_id":"launch-user","metadata":{"root":"launch","count":42,"ratio":1.5,"enabled":true}}"#;
     std::fs::write(project.path().join("context.json"), context).unwrap();
     for source in [context, "@context.json"] {
@@ -134,7 +134,8 @@ fn launch_context_reaches_processes_roots_and_futures_without_nested_overrides()
 #[test]
 fn jsonl_rejects_duplicate_column_names() {
     let project = tempfile::tempdir().unwrap();
-    common::write_project(project.path(), PROGRAM);
+    std::fs::create_dir(project.path().join("baml_src")).unwrap();
+    std::fs::write(project.path().join("baml_src/main.baml"), PROGRAM).unwrap();
     let run = |format: &str| {
         cli(
             project.path(),
@@ -168,7 +169,8 @@ fn jsonl_rejects_duplicate_column_names() {
 #[test]
 fn fresh_query_processes_index_once_and_then_only_new_files() {
     let project = tempfile::tempdir().unwrap();
-    common::write_project(project.path(), PROGRAM);
+    std::fs::create_dir(project.path().join("baml_src")).unwrap();
+    std::fs::write(project.path().join("baml_src/main.baml"), PROGRAM).unwrap();
 
     // Before anything ran: an empty answer, and nothing is created.
     let (code, empty) = query(project.path(), "SELECT COUNT(*) FROM spans");

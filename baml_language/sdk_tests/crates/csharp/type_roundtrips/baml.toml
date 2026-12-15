@@ -1,6 +1,5 @@
 [package]
 name = "csharp_type_roundtrips"
-src = "baml_src"
 
 [generator.csharp]
 output_type = "csharp"

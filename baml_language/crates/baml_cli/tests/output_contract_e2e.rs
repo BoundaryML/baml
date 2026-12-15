@@ -31,7 +31,7 @@ fn project(source: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("baml.toml"),
-        "[package]\nname = \"contract\"\nsrc = \"baml_src\"\n\n\
+        "[package]\nname = \"contract\"\n\n\
          [generator.py]\n\
          output_type = \"python/pydantic\"\n\
          output_dir = \"generated\"\n\

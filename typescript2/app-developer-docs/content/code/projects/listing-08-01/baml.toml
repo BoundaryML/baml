@@ -1,6 +1,5 @@
 [package]
 name = "listing_08_01"
-src = "baml_src"
 
 # [scripts]
 # dev = "-f main"

@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use baml_db::{discover_baml_files, discover_baml_files_in_tree};
+use baml_db::{discover_baml_files, discover_baml_files_in_tree, project_source_root};
 use baml_fmt::FormatOptions;
 use clap::Args;
 use serde::Serialize;
@@ -300,7 +300,7 @@ fn discover_project_files(
     let files = scope
         .many(chosen)?
         .iter()
-        .flat_map(|package| discover_baml_files(&package.source_root()))
+        .flat_map(|package| discover_baml_files(&project_source_root(&package.root)))
         .collect();
     Ok(Some(files))
 }
@@ -378,7 +378,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(
             tmp.path().join("baml.toml"),
-            "[package]\nname = \"fmt_test\"\nsrc = \"baml_src\"\n",
+            "[package]\nname = \"fmt_test\"\n",
         )
         .unwrap();
         let nested_dir = tmp.path().join("baml_src/nested");
@@ -400,11 +400,7 @@ mod tests {
         let inner = root.join("baml_src/inner");
         fs::create_dir_all(inner.join("baml_src")).unwrap();
         for dir in [&root, &inner] {
-            fs::write(
-                dir.join("baml.toml"),
-                "[package]\nname = \"fmt_test\"\nsrc = \"baml_src\"\n",
-            )
-            .unwrap();
+            fs::write(dir.join("baml.toml"), "[package]\nname = \"fmt_test\"\n").unwrap();
             fs::write(dir.join("baml_src/main.baml"), "").unwrap();
         }
         fs::write(root.join("stray.baml"), "").unwrap();
@@ -425,6 +421,6 @@ mod tests {
 
         fs::remove_dir_all(root.join("baml_src")).unwrap();
         let error = discover_project_files(Some(&root), &PackagesArgs::default()).unwrap_err();
-        assert!(error.to_string().contains("a folder that doesn't exist"));
+        assert!(error.to_string().contains("has no `baml_src/` folder"));
     }
 }

@@ -1,3 +1,2 @@
 [package]
 name = "no_listing_22_02_non_exhaustive_match"
-src = "baml_src"

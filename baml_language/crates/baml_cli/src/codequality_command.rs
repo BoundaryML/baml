@@ -41,7 +41,7 @@ Examples:
     baml codequality --files
 
   Every function under one directory, by nesting depth:
-    baml codequality --functions --all --metrics nesting,cognitive baml_src/agents
+    baml codequality --functions --all --metrics nesting,cognitive agents
 
   Every metric as JSON, for other tools:
     baml codequality --output-format json")]
@@ -703,11 +703,6 @@ mod tests {
 
     fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("baml.toml"),
-            "[package]\nname = \"measured\"\nsrc = \"baml_src\"\n",
-        )
-        .unwrap();
         for (path, text) in files {
             let path = dir.path().join("baml_src").join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

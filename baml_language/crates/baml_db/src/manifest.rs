@@ -127,10 +127,6 @@ pub struct Package {
     /// guidance-rich error rather than a bare serde "missing field".
     pub name: Option<String>,
 
-    /// `[package].src`: the folder the package's `.baml` files are in,
-    /// relative to the manifest. The manifest's own folder when omitted.
-    pub src: Option<String>,
-
     /// `[package].prelude` — stdlib-only: the package is implicitly reachable
     /// from every package, under its own name, with no `[dependencies]`
     /// entry. The installer honors it for embedded stdlib manifests only; a

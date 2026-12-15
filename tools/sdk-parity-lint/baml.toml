@@ -1,3 +1,2 @@
 [package]
 name = "sdk_parity_lint"
-src = "baml_src"

@@ -958,7 +958,6 @@ impl GlobalState {
                             .db
                             .add_source_root(SourceRootSpec {
                                 path: root_path.clone(),
-                                src: spec.src.clone(),
                                 kind: spec.kind,
                                 self_name: spec.self_name.clone(),
                                 interface: None,
@@ -981,7 +980,6 @@ impl GlobalState {
                     applied.roots_changed = true;
                 }
                 self.db.set_claimed_identity(root, spec.claim.clone());
-                self.db.set_source_folder(root, spec.src.clone());
                 // Open overlays are authoritative over the disk text. A
                 // BTreeMap keeps the root's file order deterministic (path
                 // order — the same order CLI discovery loads), so the emitted
@@ -1041,9 +1039,10 @@ impl GlobalState {
                     .db
                     .source_root_for_path(path)
                     .ok_or_else(|| LspError::NoRootForPath(path.clone()))?;
-                let sources =
-                    baml_db::workspace::source_root(root.path(&self.db), root.src(&self.db));
-                if path.starts_with(sources) {
+                let root_path = root.path(&self.db);
+                if path.starts_with(baml_db::project_source_root(root_path))
+                    || self.is_provisional_root(root_path)
+                {
                     self.db.add_or_update_file_in(root, path, text);
                 } else {
                     // Only an open buffer puts a file beside the source

@@ -1,3 +1,2 @@
 [package]
 name = "vision_examples"
-src = "baml_src"

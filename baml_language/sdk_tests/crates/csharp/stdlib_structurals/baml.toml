@@ -1,6 +1,5 @@
 [package]
 name = "csharp_stdlib_structurals"
-src = "baml_src"
 
 [generator.csharp]
 output_type = "csharp"

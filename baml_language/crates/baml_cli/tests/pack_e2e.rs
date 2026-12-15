@@ -166,7 +166,6 @@ function main() -> string {{
             format!(
                 r#"[package]
 name = "version_context"
-src = "baml_src"
 {setting}
 [pack.env_var_names]
 BAML_TELEMETRY = "BAML_TELEMETRY"
@@ -284,7 +283,6 @@ async fn artifact_recording_level_requires_explicit_permission_and_off_skips_aut
         temp.path().join("baml.toml"),
         r#"[package]
 name = "test_app"
-src = "baml_src"
 [pack.env_var_names]
 BAML_TELEMETRY = "ACME_TELEMETRY"
 "#,
@@ -347,7 +345,6 @@ async fn artifact_initial_failure_warning_is_customizable_and_ignore_is_silent()
             format!(
                 r#"[package]
 name = "test_app"
-src = "baml_src"
 [pack]
 on_initial_telemetry_failure = "{action}"
 initial_telemetry_warning_message = "Telemetry unavailable; continuing."
@@ -649,7 +646,7 @@ fn pack_e2e_publisher_renames_the_log_variable() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"pack_e2e\"\nsrc = \"baml_src\"\n\n[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n",
+        "[package]\nname = \"pack_e2e\"\n\n[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n",
     )
     .unwrap();
     let bin = pack(built, tmp.path(), &["main"]);
@@ -703,34 +700,32 @@ fn pack_e2e_sys_exit_propagates_to_shell() {
     assert_eq!(out.status.code(), Some(42));
 }
 
-/// `pack` reads the folder `src` names, and its own folder without one.
+/// Pack a **manifest-less** `baml_src/`-only project (no `baml.toml`) and
+/// run the resulting binary. Proves the whole pack pipeline works without a
+/// manifest; `-o` overrides the artifact path, so the dir-name fallback in
+/// `resolve_project_name` is covered separately by the unit tests.
 #[test]
-fn pack_e2e_reads_the_source_folder() {
+fn pack_e2e_manifest_less_baml_src() {
     let built = common::ensure_built();
-    let source = "function main(name: string) -> string { \"hi, \" + name }\n";
-    for (manifest, file) in [
-        ("[package]\nname = \"app\"\n", "main.baml"),
-        (
-            "[package]\nname = \"app\"\nsrc = \"lib/baml\"\n",
-            "lib/baml/main.baml",
-        ),
-    ] {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join(file);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(tmp.path().join("baml.toml"), manifest).unwrap();
-        std::fs::write(file, source).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    // No baml.toml — sources live under baml_src/.
+    let src = tmp.path().join("baml_src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("main.baml"),
+        "function main(name: string) -> string { \"hi, \" + name }\n",
+    )
+    .unwrap();
 
-        let bin = pack(built, tmp.path(), &["main"]);
-        let out = run(&bin, &["--name", "Ada"]);
-        assert!(
-            out.status.success(),
-            "{manifest}: exited {:?}; stderr:\n{}",
-            out.status.code(),
-            String::from_utf8_lossy(&out.stderr),
-        );
-        assert!(String::from_utf8_lossy(&out.stdout).contains("hi, Ada"));
-    }
+    let bin = pack(built, tmp.path(), &["main"]);
+    let out = run(&bin, &["--name", "Ada"]);
+    assert!(
+        out.status.success(),
+        "manifest-less packed binary exited {:?}; stderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("hi, Ada"));
 }
 
 fn run_with_context(binary: &Path, args: &[&str], context: Option<&str>, stdin: &str) -> Output {
@@ -931,7 +926,7 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     let manifest = |gc: &str| {
         std::fs::write(
             temp.path().join("baml.toml"),
-            format!("[package]\nname = \"test_app\"\nsrc = \"baml_src\"\n{gc}"),
+            format!("[package]\nname = \"test_app\"\n{gc}"),
         )
         .unwrap();
     };
@@ -1084,7 +1079,7 @@ function main() -> int {
         std::fs::write(
             dir.join("baml.toml"),
             format!(
-                "[package]\nname = \"gc_probe\"\nsrc = \"baml_src\"\n[pack.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n{gc}"
+                "[package]\nname = \"gc_probe\"\n[pack.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n{gc}"
             ),
         )
         .unwrap();
@@ -1097,11 +1092,7 @@ function main() -> int {
         runs += 1;
         let dir = temp.path().join(format!("run{runs}"));
         std::fs::create_dir_all(dir.join("baml_src")).unwrap();
-        std::fs::write(
-            dir.join("baml.toml"),
-            "[package]\nname = \"run\"\nsrc = \"baml_src\"\n",
-        )
-        .unwrap();
+        std::fs::write(dir.join("baml.toml"), "[package]\nname = \"run\"\n").unwrap();
         let home = dir.join(".baml");
         let output = command(bin)
             .current_dir(&dir)

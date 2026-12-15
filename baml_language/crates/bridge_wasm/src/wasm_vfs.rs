@@ -235,6 +235,12 @@ fn is_hidden(dir: &Path) -> bool {
         .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
+/// Folders of packages and builds, which an ignore file leaves out on a disk.
+fn is_build_output(dir: &Path) -> bool {
+    dir.file_name()
+        .is_some_and(|name| name == "node_modules" || name == "target" || name == "dist")
+}
+
 impl ProjectFiles for WasmProjectFs {
     fn is_file(&self, path: &Path) -> bool {
         self.is("file", path)
@@ -266,7 +272,7 @@ impl ProjectFiles for WasmProjectFs {
 
     fn project_files_below(&self, dir: &Path) -> Vec<PathBuf> {
         self.walk(dir, is_project_file, |folder, depth| {
-            depth <= DISCOVERY_DEPTH && !is_hidden(folder)
+            depth <= DISCOVERY_DEPTH && !is_hidden(folder) && !is_build_output(folder)
         })
     }
 

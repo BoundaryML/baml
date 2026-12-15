@@ -22,8 +22,7 @@ use baml_syntax::{
 };
 use bex_vm_types::DeclFingerprints;
 
-/// The fingerprint of every declaration in `files`, by path below the
-/// folder the sources are in.
+/// The fingerprint of every declaration in `files`, by project-relative path.
 pub fn declaration_fingerprints<'a>(
     files: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> DeclFingerprints {

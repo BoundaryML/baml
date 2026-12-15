@@ -15,7 +15,7 @@ use std::{
 };
 
 use baml_base::SourceRootKind;
-use baml_db::project_resolution::{BAML_TOML, BAML_WORKSPACE_TOML};
+use baml_db::project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML};
 use lsp_types::{
     DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidChangeWorkspaceFoldersParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
@@ -53,11 +53,11 @@ fn first_rejection(applied: Applied) -> Result<(), LspError> {
     }
 }
 
-/// Whether the packages, or where their files are, may have changed with
-/// `path`.
-fn is_manifest(path: &Path) -> bool {
+/// A manifest or a `baml_src` directory: the packages may have changed with it.
+fn is_project_marker(path: &Path) -> bool {
     path.file_name()
-        .is_some_and(|name| name == BAML_TOML || name == BAML_WORKSPACE_TOML)
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| [BAML_TOML, BAML_WORKSPACE_TOML, BAML_SRC_DIR].contains(&name))
 }
 
 fn is_baml_source(path: &Path) -> bool {
@@ -345,8 +345,8 @@ pub(super) fn did_change_configuration(
 }
 
 /// Only the named URIs are touched: a deleted source leaves the database
-/// inline; created/changed sources are re-read on the executor; a manifest
-/// re-runs the discoveries it can change.
+/// inline; created/changed sources are re-read on the executor; a project
+/// marker re-runs the discoveries it can change.
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_change_watched_files(
     state: &mut GlobalState,
@@ -364,7 +364,7 @@ pub(super) fn did_change_watched_files(
                 continue;
             }
         };
-        if is_manifest(&path) {
+        if is_project_marker(&path) {
             manifests.extend(path.parent().map(Path::to_path_buf));
             continue;
         }

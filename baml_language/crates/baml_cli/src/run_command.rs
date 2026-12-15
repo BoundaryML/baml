@@ -8,7 +8,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, workspace};
+use baml_db::{CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot};
 use baml_exec::log_output::{LogFilter, LogOutput};
 use bex_engine::{
     BexEngine, FunctionCallContext, FunctionCallContextBuilder, UserFunctionCatalog,
@@ -545,7 +545,7 @@ impl RunArgs {
         }
 
         // Helpful redirect when the user typed a path as the positional
-        // (e.g. `baml run main.baml`). Positional `<TARGET>` is
+        // (e.g. `baml run baml_src/main.baml`). Positional `<TARGET>` is
         // always a function name; for a `.baml` source use `--file`.
         if let Some(target) = &self.target
             && looks_like_path(target)
@@ -585,7 +585,7 @@ impl RunArgs {
             Self::print_run_help_to_stderr();
             Ok(crate::ExitCode::Failure)
         };
-        if is_default && self.file.is_none() && !is_in_project(self.project_dir.as_deref(), true)? {
+        if is_default && self.file.is_none() && !is_in_project(self.project_dir.as_deref())? {
             return print_help();
         }
 
@@ -780,7 +780,7 @@ impl RunArgs {
         if self.file.is_some() {
             return self.run_single_target(ENTRY_POINT, reporter);
         }
-        if !is_in_project(self.project_dir.as_deref(), true)? {
+        if !is_in_project(self.project_dir.as_deref())? {
             return print_help();
         }
         let prepared = self.load_and_compile()?;
@@ -1026,10 +1026,7 @@ impl RunArgs {
             Some(crate::hot_reload::HotWatch {
                 files: match &self.file {
                     Some(file) => crate::hot_reload::HotFiles::File(resolve_standalone_file(file)?),
-                    None => crate::hot_reload::HotFiles::Project(baml_db::workspace::source_root(
-                        prepared.package.path(&prepared.db),
-                        prepared.package.src(&prepared.db),
-                    )),
+                    None => crate::hot_reload::HotFiles::Project(prepared.recording_root.clone()),
                 },
                 built: prepared.recording_sources.iter().cloned().collect(),
             })
@@ -2007,7 +2004,7 @@ pub(crate) fn expression_db(
         expression_workspace,
     )
     .is_ok();
-    if isolated || file.is_some() || !is_in_project(project_dir, project_dir.is_some())? {
+    if isolated || file.is_some() || !is_in_project(project_dir)? {
         return Ok(ExpressionDb {
             db: expression_db,
             package: expression_workspace,
@@ -2024,7 +2021,7 @@ pub(crate) fn expression_db(
         .iter()
         .map(|(path, _)| path.clone())
         .collect();
-    let expr_path = synthetic_expression_path(&project.resolved.source_root(), &files);
+    let expr_path = synthetic_expression_path(project.root(), &files);
     project
         .db
         .add_or_update_file_in(project.package, &expr_path, &synthetic);

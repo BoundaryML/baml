@@ -118,11 +118,6 @@ fn matching_skill_allows_detected_agent() {
 fn selected_project_uses_its_skill() {
     let cwd = tempfile::tempdir().unwrap();
     let project = project_with_skill(&common::installed_skill_content());
-    fs::write(
-        project.path().join("baml.toml"),
-        "[package]\nname = \"app\"\nsrc = \"baml_src\"\n",
-    )
-    .unwrap();
     let source_dir = project.path().join("baml_src");
     fs::create_dir_all(&source_dir).unwrap();
     fs::write(
@@ -148,11 +143,6 @@ fn selected_project_uses_its_skill() {
 fn selected_project_does_not_use_cwd_skill() {
     let cwd = project_with_skill(&common::installed_skill_content());
     let project = tempfile::tempdir().unwrap();
-    fs::write(
-        project.path().join("baml.toml"),
-        "[package]\nname = \"app\"\nsrc = \"baml_src\"\n",
-    )
-    .unwrap();
     let source_dir = project.path().join("baml_src");
     fs::create_dir_all(&source_dir).unwrap();
     fs::write(

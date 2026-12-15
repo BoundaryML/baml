@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use baml_db::{
-    BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, discover_baml_files_in_tree,
-    workspace::{self, APPS_DIR, NativeFiles, PACKAGES_DIR, Problems, ProjectFiles as _},
+    BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, discover_baml_files_in_tree, project_source_root,
+    workspace::{self, APPS_DIR, NativeFiles, PACKAGES_DIR, ProjectFiles as _},
 };
 use clap::Args;
 
@@ -24,9 +24,9 @@ use crate::{
 
 /// Start a BAML project in the given directory (default `.`).
 ///
-/// In an empty directory, creates `baml.toml` and `main.baml`. Next to an app
-/// in another language, keeps the BAML files apart from it in `baml_src/`.
-/// Stops if the directory already has a BAML project.
+/// Creates `baml.toml`, and a folder for the BAML files with a first
+/// `main.baml`. The directory may already exist, but it must not already
+/// contain a BAML manifest.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -63,8 +63,10 @@ impl Command for InitArgs {
         let name = package_name(self.name.as_deref(), &root)?;
         refuse_existing_project(&root)?;
         let location = workspace::locate(&NativeFiles, &root);
-        if let Some(package) = &location.package {
-            return Err(inside_a_package(package, "baml init"));
+        if let Some(package) = &location.package
+            && *package != root
+        {
+            return Err(inside_a_package(package, &name, false));
         }
         if let Some(top) = &location.workspace {
             if self.workspace {
@@ -79,10 +81,12 @@ impl Command for InitArgs {
             refuse_taken_name(top, &name)?;
         }
 
-        let in_app = is_existing_app(&root);
         let layout = if self.workspace {
-            let strays = discover_baml_files_in_tree(&root);
-            if let Some(stray) = strays.first() {
+            let packages = workspace::package_folders(&NativeFiles, &root);
+            if let Some(stray) = discover_baml_files_in_tree(&root)
+                .iter()
+                .find(|file| !packages.iter().any(|package| file.starts_with(package)))
+            {
                 anyhow::bail!(
                     "`{}` is a BAML file already in this folder, and in a workspace every one \
                      belongs to a package. Use `baml init` without `--workspace`, or move the \
@@ -90,7 +94,12 @@ impl Command for InitArgs {
                     stray.display()
                 );
             }
-            let folder = if in_app { PACKAGES_DIR } else { APPS_DIR };
+            refuse_taken_name(&root, &name)?;
+            let folder = if is_existing_app(&root) {
+                PACKAGES_DIR
+            } else {
+                APPS_DIR
+            };
             let package = root.join(folder).join(&name);
             if package.exists() {
                 anyhow::bail!(
@@ -102,13 +111,11 @@ impl Command for InitArgs {
             Layout {
                 workspace: Some(root.clone()),
                 package,
-                src: None,
                 name,
             }
         } else {
             Layout {
                 workspace: None,
-                src: in_app.then_some(BAML_SRC_DIR),
                 package: root.clone(),
                 name,
             }
@@ -180,7 +187,7 @@ impl Command for NewArgs {
                 refuse_outside_package_folders(top, &target)?;
             }
         } else if let Some(package) = &location.package {
-            return Err(inside_a_package(package, "baml new"));
+            return Err(inside_a_package(package, &name, self.app));
         } else if self.app {
             crate::usage_bail!(
                 "`--app` chooses a folder of a workspace, and this isn't one. Leave it out to \
@@ -207,7 +214,6 @@ impl Command for NewArgs {
         let layout = Layout {
             workspace: None,
             package: target,
-            src: None,
             name,
         };
         layout.write()?;
@@ -264,10 +270,6 @@ fn refuse_existing_project(root: &Path) -> Result<()> {
             );
         }
     }
-    if root.join(BAML_SRC_DIR).is_dir() {
-        let problem = workspace::missing_manifest(&NativeFiles, root);
-        return Err(Problems(vec![problem]).into());
-    }
     Ok(())
 }
 
@@ -306,29 +308,26 @@ fn refuse_taken_name(top: &Path, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Why nothing can be added inside the single package at `root`, and how to
-/// turn it into a workspace.
-fn inside_a_package(root: &Path, command: &str) -> anyhow::Error {
-    let manifest = std::fs::read_to_string(root.join(BAML_TOML))
-        .ok()
-        .and_then(|text| baml_db::manifest::parse(&text).ok());
-    let package = manifest
+/// Why the package `new` can't be added inside the single package at `root`,
+/// and how to turn that into a workspace.
+fn inside_a_package(root: &Path, new: &str, app: bool) -> anyhow::Error {
+    let manifest = workspace::manifest_as_written(&NativeFiles, root);
+    let name = manifest
         .as_ref()
-        .and_then(|manifest| manifest.package.as_ref());
-    let name = package
-        .and_then(|package| package.name.clone())
+        .and_then(|manifest| manifest.package.as_ref()?.name.clone())
         .filter(|name| workspace::why_not_a_package_name(name).is_none())
         .unwrap_or_else(|| workspace::name_for_folder(root));
-    let files = match package.and_then(|package| package.src.as_deref()) {
-        Some(src) if !matches!(src, "." | "./") => {
-            format!("`{BAML_TOML}` and `{}/`", src.trim_end_matches('/'))
-        }
-        _ => format!("`{BAML_TOML}` and the `.baml` files"),
-    };
-    let mut steps = vec![format!(
-        "Move {files} into `{APPS_DIR}/{name}/` if you run it, or `{PACKAGES_DIR}/{name}/` \
-             if other packages use it."
-    )];
+    let mut steps = Vec::new();
+    if !root.join(BAML_TOML).is_file() {
+        steps.push(format!(
+            "Run `baml init` in `{}` to create its `{BAML_TOML}`.",
+            root.display()
+        ));
+    }
+    steps.push(format!(
+        "Move `{BAML_TOML}` and `{BAML_SRC_DIR}/` into `{APPS_DIR}/{name}/` if you run it, or \
+         `{PACKAGES_DIR}/{name}/` if other packages use it."
+    ));
     if manifest.is_some_and(|manifest| {
         manifest
             .dependencies
@@ -343,7 +342,8 @@ fn inside_a_package(root: &Path, command: &str) -> anyhow::Error {
         "Create an empty `{BAML_WORKSPACE_TOML}` in `{}`.",
         root.display()
     ));
-    steps.push(format!("Run `{command}` again."));
+    let flag = if app { "--app " } else { "" };
+    steps.push(format!("Run `baml new {flag}{new}` there."));
     let steps: Vec<String> = steps
         .iter()
         .enumerate()
@@ -381,8 +381,7 @@ const APP_FILES: [&str; 18] = [
 /// The same, for files that have a name of their own.
 const APP_EXTENSIONS: [&str; 4] = ["csproj", "fsproj", "sln", "slnx"];
 
-/// Whether `root` already holds an app in another language, whose folders are
-/// not BAML namespaces.
+/// Whether `root` already holds an app in another language.
 fn is_existing_app(root: &Path) -> bool {
     APP_FILES
         .iter()
@@ -397,16 +396,15 @@ fn is_existing_app(root: &Path) -> bool {
         })
 }
 
-/// BAML files next to the app were there before `src` was chosen.
+/// Point out BAML files that are outside the package's `baml_src/`.
 fn warn_of_unread_files(layout: &Layout) {
-    let Some(src) = layout.src else { return };
-    let source_root = layout.package.join(src);
+    let source_root = project_source_root(&layout.package);
     if let Some(unread) = discover_baml_files_in_tree(&layout.package)
         .iter()
         .find(|file| !file.starts_with(&source_root))
     {
         crate::reporter::print_warning(format_args!(
-            "`{}` is outside `{src}/`, so baml doesn't read it; move your BAML files there",
+            "`{}` is outside `{BAML_SRC_DIR}/`, so baml doesn't read it; move your BAML files there",
             unread.display()
         ));
     }
@@ -418,15 +416,13 @@ struct Layout {
     workspace: Option<PathBuf>,
     /// The folder of the package.
     package: PathBuf,
-    /// Its `src`, if that isn't the package's own folder.
-    src: Option<&'static str>,
     name: String,
 }
 
 impl Layout {
     fn write(&self) -> Result<()> {
         let reporter = Reporter::new();
-        let source_root = self.package.join(self.src.unwrap_or_default());
+        let source_root = project_source_root(&self.package);
         std::fs::create_dir_all(&source_root)
             .with_context(|| format!("failed to create directory {}", source_root.display()))?;
         if let Some(top) = &self.workspace {
@@ -435,7 +431,7 @@ impl Layout {
         write(
             &reporter,
             &self.package.join(BAML_TOML),
-            &render_baml_toml(&self.name, self.src),
+            &render_baml_toml(&self.name),
         )?;
         // Files that are already there are the package's code.
         if discover_baml_files_in_tree(&source_root).is_empty() {
@@ -450,14 +446,11 @@ fn write(reporter: &Reporter, path: &Path, text: &str) -> Result<()> {
     std::fs::write(path, text).with_context(|| format!("failed to write {}", path.display()))
 }
 
-fn render_baml_toml(name: &str, src: Option<&str>) -> String {
-    let src = src
-        .map(|src| format!("src = \"{src}\"\n"))
-        .unwrap_or_default();
+fn render_baml_toml(name: &str) -> String {
     format!(
         r#"[package]
 name = "{name}"
-{src}
+
 # [scripts]
 # dev = "-f main"
 
@@ -561,7 +554,7 @@ mod tests {
         fn assert_package(&self, path: &str, name: &str) {
             let package = workspace::load_package(&NativeFiles, &self.path(path)).unwrap();
             assert_eq!(package.name, name);
-            assert!(!baml_db::discover_baml_files(&package.source_root()).is_empty());
+            assert!(!baml_db::discover_baml_files(&project_source_root(&package.root)).is_empty());
         }
 
         fn assert_workspace_works(&self, names: &[&str]) {
@@ -581,12 +574,12 @@ mod tests {
     // ── baml init ─────────────────────────────────────────────────────────
 
     #[test]
-    fn init_in_an_empty_folder_makes_one_flat_package() {
+    fn init_in_an_empty_folder_makes_one_package() {
         let folder = Folder::new(&[]);
         folder.init("my-cool-app", false).unwrap();
         assert_eq!(
             folder.files(),
-            ["my-cool-app/baml.toml", "my-cool-app/main.baml"]
+            ["my-cool-app/baml.toml", "my-cool-app/baml_src/main.baml"]
         );
         folder.assert_package("my-cool-app", "my_cool_app");
         assert!(
@@ -596,17 +589,13 @@ mod tests {
         );
     }
 
-    /// The app's own folders don't become namespaces.
     #[test]
-    fn init_in_an_app_keeps_the_baml_in_baml_src() {
-        for file in ["package.json", "pyproject.toml", "go.mod", "Shop.csproj"] {
-            let folder = Folder::new(&[(&format!("shop/{file}"), ""), ("shop/src/a.ts", "")]);
-            folder.init("shop", false).unwrap();
-            folder.assert_package("shop", "shop");
-            assert!(folder.path("shop/baml_src/main.baml").is_file(), "{file}");
-            assert!(folder.read("shop/baml.toml").contains("src = \"baml_src\""));
-            assert!(!folder.path("shop/main.baml").exists());
-        }
+    fn init_in_an_app_makes_the_same_package() {
+        let folder = Folder::new(&[("shop/package.json", ""), ("shop/src/a.ts", "")]);
+        folder.init("shop", false).unwrap();
+        folder.assert_package("shop", "shop");
+        assert!(folder.path("shop/baml_src/main.baml").is_file());
+        assert_eq!(folder.files().len(), 4);
     }
 
     #[test]
@@ -617,7 +606,7 @@ mod tests {
             folder.files(),
             [
                 "apps/desk/baml.toml",
-                "apps/desk/main.baml",
+                "apps/desk/baml_src/main.baml",
                 "baml.workspace.toml"
             ]
         );
@@ -626,63 +615,58 @@ mod tests {
 
     #[test]
     fn init_workspace_in_an_app_makes_a_package() {
-        let folder = Folder::new(&[("package.json", "{}")]);
-        folder.init_named("", true, Some("desk")).unwrap();
-        assert_eq!(
-            folder.files(),
-            [
-                "baml.workspace.toml",
-                "package.json",
-                "packages/desk/baml.toml",
-                "packages/desk/main.baml"
-            ]
+        for file in ["package.json", "pyproject.toml", "go.mod", "Shop.csproj"] {
+            let folder = Folder::new(&[(file, "")]);
+            folder.init_named("", true, Some("desk")).unwrap();
+            assert!(folder.path("baml.workspace.toml").is_file());
+            assert!(folder.path("packages/desk/baml_src/main.baml").is_file());
+            folder.assert_workspace_works(&["desk"]);
+        }
+    }
+
+    #[test]
+    fn init_workspace_around_packages_needs_a_name_they_do_not_have() {
+        let folder = Folder::new(&[
+            ("packages/auth/baml.toml", "[package]\nname = \"auth\"\n"),
+            ("packages/auth/baml_src/user.baml", ""),
+        ]);
+        let before = folder.files();
+        let error = folder.init_named("", true, Some("auth")).unwrap_err();
+        assert!(
+            error.to_string().contains("already called `auth`"),
+            "{error}"
         );
-        folder.assert_workspace_works(&["desk"]);
+        assert_eq!(folder.files(), before);
+        folder.init_named("", true, Some("web")).unwrap();
+        folder.assert_workspace_works(&["web", "auth"]);
     }
 
     #[test]
     fn init_stops_where_there_is_a_project() {
-        for (file, text) in [
-            ("baml.toml", PACKAGE),
-            ("baml.workspace.toml", ""),
-            ("baml_src/main.baml", "// mine"),
-        ] {
+        for (file, text) in [("baml.toml", PACKAGE), ("baml.workspace.toml", "")] {
             for workspace in [false, true] {
                 let folder = Folder::new(&[(file, text)]);
                 let error = folder.init("", workspace).unwrap_err().to_string();
-                assert!(
-                    error.contains("already") || error.contains("Create"),
-                    "{error}"
-                );
+                assert!(error.contains("already"), "{error}");
                 assert_eq!(folder.files(), [file]);
                 assert_eq!(folder.read(file), text);
             }
         }
     }
 
-    /// A `baml_src/` without a manifest is an earlier project: the error has
-    /// the file it is missing.
-    #[test]
-    fn init_next_to_baml_src_prints_the_manifest_to_create() {
-        let folder = Folder::new(&[("my-app/baml_src/main.baml", "")]);
-        let error = folder.init("my-app", false).unwrap_err().to_string();
-        assert!(
-            error.ends_with("name = \"my_app\"\n    src = \"baml_src\""),
-            "{error}"
-        );
-    }
-
     #[test]
     fn init_keeps_baml_files_that_are_there() {
-        let folder = Folder::new(&[("chat.baml", "// mine")]);
-        folder.init_named("", false, Some("app")).unwrap();
-        assert_eq!(folder.files(), ["baml.toml", "chat.baml"]);
+        let folder = Folder::new(&[("app/baml_src/chat.baml", "// mine")]);
+        folder.init("app", false).unwrap();
+        assert_eq!(folder.files(), ["app/baml.toml", "app/baml_src/chat.baml"]);
 
         // In a workspace they would be in no package.
-        let folder = Folder::new(&[("chat.baml", "// mine")]);
-        let error = folder.init("", true).unwrap_err().to_string();
-        assert!(error.contains("chat.baml"), "{error}");
-        assert_eq!(folder.files(), ["chat.baml"]);
+        for file in ["chat.baml", "baml_src/main.baml"] {
+            let folder = Folder::new(&[(file, "// mine")]);
+            let error = folder.init("", true).unwrap_err().to_string();
+            assert!(error.contains("already in this folder"), "{error}");
+            assert_eq!(folder.files(), [file]);
+        }
     }
 
     #[test]
@@ -746,10 +730,13 @@ mod tests {
     // ── baml new ──────────────────────────────────────────────────────────
 
     #[test]
-    fn new_outside_any_project_makes_one_flat_package() {
+    fn new_outside_any_project_makes_one_package() {
         let folder = Folder::new(&[]);
         folder.add("auth", false).unwrap();
-        assert_eq!(folder.files(), ["auth/baml.toml", "auth/main.baml"]);
+        assert_eq!(
+            folder.files(),
+            ["auth/baml.toml", "auth/baml_src/main.baml"]
+        );
 
         let error = folder.add("web", true).unwrap_err().to_string();
         assert!(error.contains("baml init --workspace"), "{error}");
@@ -777,7 +764,7 @@ mod tests {
         let folder = Folder::new(&[
             (
                 "baml.toml",
-                "[package]\nname = \"shop\"\nsrc = \"baml_src\"\n[dependencies]\na = { path = \"../a\" }\n",
+                "[package]\nname = \"shop\"\n[dependencies]\na = { path = \"../a\" }\n",
             ),
             ("baml_src/main.baml", ""),
         ]);
@@ -790,11 +777,17 @@ mod tests {
                 "`packages/shop/`",
                 "Update each `path`",
                 "empty `baml.workspace.toml`",
+                "Run `baml new auth`",
             ] {
                 assert!(error.contains(part), "{part}: {error}");
             }
             assert_eq!(folder.files(), before);
         }
+        // A project without a manifest has to get one first.
+        fs::remove_file(folder.path("baml.toml")).unwrap();
+        let error = folder.add("web", true).unwrap_err().to_string();
+        assert!(error.contains("1. Run `baml init` in"), "{error}");
+        assert!(error.contains("Run `baml new --app web`"), "{error}");
     }
 
     #[test]

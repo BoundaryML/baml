@@ -12,8 +12,7 @@ fn write(dir: &Path, path: &str, text: &str) {
 }
 
 /// `apps/desk` uses `packages/auth`, under another name that the workspace
-/// shares; `packages/search` uses nothing. The source folder of `auth` could
-/// not be a namespace, and needn't be: it is in no name.
+/// shares; `packages/search` uses nothing.
 fn create_workspace(dir: &Path) {
     write(
         dir,
@@ -27,20 +26,20 @@ fn create_workspace(dir: &Path) {
     );
     write(
         dir,
-        "apps/desk/main.baml",
+        "apps/desk/baml_src/main.baml",
         "function main() -> string {\n    identity.oauth.greet(\"ada\")\n}\n\n\
          test \"same\" {\n    assert.equal(main(), \"hi ada\")\n}\n",
     );
     write(
         dir,
         "packages/auth/baml.toml",
-        "[package]\nname = \"auth\"\nsrc = \"my-src/test\"\n\n[test]\ndefault = \"quick\"\n\n\
+        "[package]\nname = \"auth\"\n\n[test]\ndefault = \"quick\"\n\n\
          [test.profiles.quick]\nargs = [\"-x\", \"slow\"]\n\n\
          [test.profiles.ci]\nargs = [\"-i\", \"slow\"]\n",
     );
     write(
         dir,
-        "packages/auth/my-src/test/oauth/greet.baml",
+        "packages/auth/baml_src/oauth/greet.baml",
         "function greet(name: string) -> string {\n    \"hi \" + name\n}\n\n\
          test \"same\" {\n    assert.is_true(true)\n}\n\n\
          test \"slow\" {\n    assert.is_true(true)\n}\n",
@@ -52,7 +51,7 @@ fn create_workspace(dir: &Path) {
     );
     write(
         dir,
-        "packages/search/index.baml",
+        "packages/search/baml_src/index.baml",
         "function find() -> int {\n    1\n}\n\ntest \"same\" {\n    assert.equal(find(), 1)\n}\n",
     );
     write(dir, "docs/notes.md", "");
@@ -114,14 +113,8 @@ fn test_runs_the_packages_it_is_pointed_at() {
     ];
     assert_eq!(listed(dir, "", &[]), all);
     assert_eq!(listed(dir, "docs", &[]), all);
-    assert_eq!(
-        listed(dir, "packages/auth/my-src/test", &["--workspace"]),
-        all
-    );
-    assert_eq!(
-        listed(dir, "packages/auth/my-src/test/oauth", &[]),
-        all[..1]
-    );
+    assert_eq!(listed(dir, "packages/auth/baml_src", &["--workspace"]), all);
+    assert_eq!(listed(dir, "packages/auth/baml_src/oauth", &[]), all[..1]);
     assert_eq!(listed(dir, "packages/auth", &["-p", "search"]), all[2..]);
     assert_eq!(listed(dir, "", &["-p", "desk", "-p", "search"]), all[1..]);
 
@@ -198,7 +191,7 @@ fn a_failure_in_one_package_fails_the_run() {
     create_workspace(dir);
     write(
         dir,
-        "packages/search/index.baml",
+        "packages/search/baml_src/index.baml",
         "test \"same\" {\n    assert.equal(1, 2)\n}\n",
     );
     let (code, stdout, stderr) = run(dir, "", &["test"]);
@@ -221,7 +214,7 @@ fn since_covers_the_packages_a_package_uses() {
 
     write(
         dir,
-        "packages/auth/my-src/test/oauth/greet.baml",
+        "packages/auth/baml_src/oauth/greet.baml",
         "function greet(name: string) -> string {\n    \"hello \" + name\n}\n",
     );
     assert_eq!(listed(dir, "", &since), ["desk root::same"]);

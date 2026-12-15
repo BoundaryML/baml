@@ -21,7 +21,6 @@ fn project() -> tempfile::TempDir {
         project.path().join("baml.toml"),
         r#"[package]
 name = "run_context"
-src = "baml_src"
 [scripts]
 json = ["--function", "Check", "--", "--json-args", "-"]
 dash = ["--function", "Check", "--", "--value", "-"]

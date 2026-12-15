@@ -1,3 +1,2 @@
 [package]
 name = "pkg_io"
-src = "baml_src"

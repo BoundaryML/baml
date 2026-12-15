@@ -765,7 +765,7 @@ impl PackArgs {
     /// - `--file <PATH>` single-file mode: file stem (e.g. `foo.baml` →
     ///   `foo`). `baml.toml` isn't consulted — single-file packs are
     ///   intentionally hermetic.
-    /// - Project mode: the package's `name`.
+    /// - Project mode: the package's `name`, else the name of its folder.
     fn resolve_output_basename(&self) -> Result<String> {
         if let Some(file) = self.file.as_deref() {
             // Keep `--file` hermetic: derive the name from the file path
@@ -1634,6 +1634,7 @@ mod tests {
             "[package]\nname = \"my_app\"\n",
         )
         .unwrap();
+        std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
         let mut args = pack_args();
         args.project_dir = Some(tmp.path().to_path_buf());
         assert_eq!(args.resolve_output_basename().unwrap(), "my_app");
@@ -1814,10 +1815,10 @@ mod tests {
     fn test_load_project_empty_dir_errors() {
         let tmp = tempfile::tempdir().unwrap();
         // Write a valid manifest so the project root is recognized, but
-        // no `.baml` files in its source folder.
+        // no `.baml` files in `baml_src/`.
         std::fs::write(
             tmp.path().join("baml.toml"),
-            "[package]\nname = \"empty\"\nsrc = \"baml_src\"\n",
+            "[package]\nname = \"empty\"\n",
         )
         .unwrap();
         std::fs::create_dir(tmp.path().join("baml_src")).unwrap();

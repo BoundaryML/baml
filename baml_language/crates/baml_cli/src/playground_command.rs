@@ -1,11 +1,18 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use baml_db::{
+    discover_baml_files, project_source_root,
+    workspace::{self, NativeFiles},
+};
 use clap::Args;
 
 use crate::{
     output::{Command, CommandContext, Outcome},
-    project_load::{Scope, resolve_standalone_file, validate_file_project_flags},
+    project_load::{
+        Scope, find_project_root_from, not_in_a_project, resolve_search_start,
+        resolve_standalone_file, validate_file_project_flags,
+    },
 };
 
 /// Open the BAML playground in a browser.
@@ -103,16 +110,17 @@ fn workspace_roots(from: Option<&Path>, file: Option<&Path>) -> Result<Vec<PathB
     if let Some(file) = file {
         return Ok(vec![resolve_standalone_file(file)?]);
     }
-    let scope = Scope::open(from)?;
-    let has_files = scope
+    find_project_root_from(from)?;
+    // The playground's LSP discovers projects itself, and there a `baml.toml`
+    // owns every `baml_src/` below it. Check the project it will find.
+    let location = workspace::locate(&NativeFiles, &resolve_search_start(from)?);
+    let Some(root) = location.workspace.or(location.package) else {
+        return Err(not_in_a_project(from)?);
+    };
+    let has_files = Scope::open(Some(&root))?
         .packages
         .iter()
-        .any(|package| !baml_db::discover_baml_files(&package.source_root()).is_empty());
-    let root = match (scope.workspace, scope.packages.as_slice()) {
-        (Some(top), _) => top,
-        (None, [package]) => package.root.clone(),
-        (None, _) => unreachable!("only a workspace has any other number of packages"),
-    };
+        .any(|package| !discover_baml_files(&project_source_root(&package.root)).is_empty());
     if !has_files {
         anyhow::bail!("no `.baml` files found in {}", root.display());
     }
@@ -178,7 +186,7 @@ mod tests {
     use super::*;
 
     fn valid_manifest() -> &'static str {
-        "[package]\nname = \"test_project\"\nsrc = \"baml_src\"\n"
+        "[package]\nname = \"test_project\"\n"
     }
 
     fn env_with(present: &'static [&'static str]) -> impl Fn(&str) -> bool {
@@ -212,19 +220,28 @@ mod tests {
         assert!(!is_headless_session(env_with(&[])));
     }
 
-    /// BAML files alone are not a project; the error has the `baml.toml` to
-    /// create.
     #[test]
-    fn project_mode_needs_a_manifest() {
-        for file in ["loose.baml", "baml_src/main.baml"] {
-            let tmp = TempDir::new().unwrap();
-            let path = tmp.path().join(file);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, "function main() -> int { 1 }").unwrap();
+    fn project_mode_errors_without_project_marker() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(
+            tmp.path().join("loose.baml"),
+            "function main() -> int { 1 }",
+        )
+        .unwrap();
 
-            let err = workspace_roots(Some(tmp.path()), None).unwrap_err();
-            assert!(format!("{err}").contains("has no `baml.toml`"), "{err}");
-        }
+        let err = workspace_roots(Some(tmp.path()), None).unwrap_err();
+        assert!(format!("{err}").contains("doesn't look like it belongs to a BAML project"));
+    }
+
+    #[test]
+    fn project_mode_accepts_baml_src_marker() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("baml_src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("main.baml"), "function main() -> int { 1 }").unwrap();
+
+        let roots = workspace_roots(Some(tmp.path()), None).unwrap();
+        assert_eq!(roots, vec![std::fs::canonicalize(tmp.path()).unwrap()]);
     }
 
     /// In a workspace the playground opens every package.
@@ -234,10 +251,10 @@ mod tests {
         fs::write(tmp.path().join("baml.workspace.toml"), "").unwrap();
         for name in ["auth", "search"] {
             let package = tmp.path().join("packages").join(name);
-            fs::create_dir_all(&package).unwrap();
+            fs::create_dir_all(package.join("baml_src")).unwrap();
             let manifest = format!("[package]\nname = \"{name}\"\n");
             fs::write(package.join("baml.toml"), manifest).unwrap();
-            fs::write(package.join("main.baml"), "").unwrap();
+            fs::write(package.join("baml_src/main.baml"), "").unwrap();
         }
         let top = fs::canonicalize(tmp.path()).unwrap();
         for from in ["", "packages/auth"] {

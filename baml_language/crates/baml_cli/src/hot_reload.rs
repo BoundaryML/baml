@@ -22,9 +22,9 @@ pub(crate) struct HotWatch {
 }
 
 pub(crate) enum HotFiles {
-    /// A package, by the folder its sources are in: the files project
-    /// discovery finds, ignore files included, so a patch compiles what the
-    /// program was built from.
+    /// A project, by its root: the files project discovery finds, ignore files
+    /// and source root included, so a patch compiles what the program was
+    /// built from.
     Project(PathBuf),
     /// One standalone file (`--file`).
     File(PathBuf),
@@ -40,18 +40,20 @@ pub(crate) fn file_key(path: &Path) -> String {
 }
 
 /// The sources as they stand on disk, keyed as the baseline keys them:
-/// relative to the source folder, or by file name for a standalone file.
+/// relative to the project root, or by file name for a standalone file.
 /// `None` when a file cannot be read, such as while an editor replaces it.
 fn read_sources(files: &HotFiles) -> Option<BTreeMap<String, String>> {
     match files {
-        HotFiles::Project(root) => baml_db::discover_baml_files(root)
-            .into_iter()
-            .map(|path| {
-                let text = std::fs::read_to_string(&path).ok()?;
-                let relative = path.strip_prefix(root).unwrap_or(&path);
-                Some((relative.to_string_lossy().into_owned(), text))
-            })
-            .collect(),
+        HotFiles::Project(root) => {
+            baml_db::discover_baml_files(&baml_db::project_source_root(root))
+                .into_iter()
+                .map(|path| {
+                    let text = std::fs::read_to_string(&path).ok()?;
+                    let relative = path.strip_prefix(root).unwrap_or(&path);
+                    Some((relative.to_string_lossy().into_owned(), text))
+                })
+                .collect()
+        }
         HotFiles::File(path) => std::fs::read_to_string(path)
             .ok()
             .map(|text| BTreeMap::from([(file_key(path), text)])),

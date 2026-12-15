@@ -2988,7 +2988,7 @@ mod tests {
     }
 
     #[test]
-    fn history_project_root_for_project_is_the_package_folder() {
+    fn history_project_root_for_project_uses_manifestless_project_owner() {
         let root = unique_temp_dir("baml-lsp-history-root");
         let source_dir = root.join("baml_src/ns");
         std::fs::create_dir_all(&source_dir).expect("source dir should be created");
@@ -2997,7 +2997,6 @@ mod tests {
             "function Test() -> int { 1 }\n",
         )
         .expect("source file should be created");
-        std::fs::write(root.join("baml.toml"), "").expect("manifest should be created");
 
         assert_eq!(
             history_project_root_for_project(&source_dir.to_string_lossy()),
@@ -3145,11 +3144,6 @@ mod tests {
         let temp_path = temp.path().canonicalize().unwrap();
         let workspace = temp_path.join("workspace");
         std::fs::create_dir_all(workspace.join("baml_src")).unwrap();
-        std::fs::write(
-            workspace.join("baml.toml"),
-            "[package]\nname = \"app\"\nsrc = \"baml_src\"\n",
-        )
-        .unwrap();
         std::fs::write(
             workspace.join("baml_src/main.baml"),
             "class Point {\n    x int\n}\n",

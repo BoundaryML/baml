@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use baml_project_root::{BAML_TOML, find_baml_project_root};
+use baml_project_root::{BAML_SRC_DIR, BAML_TOML};
 
 use crate::{
     ids::BoundaryId,
@@ -102,7 +102,16 @@ pub fn list_boundary_dirs(search_roots: &[PathBuf]) -> Vec<PathBuf> {
 #[must_use]
 pub fn resolve_project_root(path: impl AsRef<Path>) -> PathBuf {
     let path = path.as_ref();
-    find_baml_project_root(path).unwrap_or_else(|| path.to_path_buf())
+    let mut nearest_baml_src_owner = None;
+    for ancestor in path.ancestors() {
+        if ancestor.join(BAML_TOML).is_file() {
+            return ancestor.to_path_buf();
+        }
+        if nearest_baml_src_owner.is_none() && ancestor.join(BAML_SRC_DIR).is_dir() {
+            nearest_baml_src_owner = Some(ancestor.to_path_buf());
+        }
+    }
+    nearest_baml_src_owner.unwrap_or_else(|| path.to_path_buf())
 }
 
 fn candidate_history_roots(root: &Path) -> Vec<PathBuf> {
@@ -134,7 +143,7 @@ fn collect_nested_history_roots(root: &Path, depth: usize, roots: &mut Vec<PathB
         if matches!(name, ".git" | "node_modules" | "target" | ".next") {
             continue;
         }
-        if path.join(BAML_TOML).is_file() {
+        if path.join(BAML_TOML).is_file() || path.join(BAML_SRC_DIR).is_dir() {
             roots.push(path.join(".baml").join(HISTORY_DIR_NAME));
         }
         collect_nested_history_roots(&path, depth + 1, roots);
@@ -195,22 +204,33 @@ mod tests {
     }
 
     #[test]
-    fn resolve_project_root_is_the_nearest_manifest() {
-        let root = temp_dir("manifest");
+    fn resolve_project_root_accepts_manifestless_baml_src_project() {
+        let root = temp_dir("manifestless");
+        let nested = root.join("baml_src/ns");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("main.baml"), "function Test() -> int { 1 }\n").unwrap();
+
+        assert_eq!(resolve_project_root(&root), root);
+        assert_eq!(resolve_project_root(&nested), root);
+    }
+
+    #[test]
+    fn resolve_project_root_prefers_manifest_over_nearer_baml_src_marker() {
+        let root = temp_dir("manifest-preferred");
         let nested = root.join("pkg/baml_src");
         fs::create_dir_all(&nested).unwrap();
-        fs::write(root.join("baml.toml"), "").unwrap();
+        fs::write(root.join("baml.toml"), "[package]\nname = \"root\"\n").unwrap();
 
         assert_eq!(resolve_project_root(&nested), root);
     }
 
     #[test]
-    fn list_boundary_dirs_searches_nested_projects() {
-        let workspace = temp_dir("nested-projects");
+    fn list_boundary_dirs_searches_manifestless_nested_projects() {
+        let workspace = temp_dir("nested-manifestless");
         let project = workspace.join("demo");
         let history = project.join(".baml/history-v1/1-Test-baml_id_1_AAAAAAAAAAAAAAAAAAAAAA");
+        fs::create_dir_all(project.join("baml_src")).unwrap();
         fs::create_dir_all(&history).unwrap();
-        fs::write(project.join("baml.toml"), "").unwrap();
 
         assert_eq!(list_boundary_dirs(&[workspace]), vec![history]);
     }
@@ -237,7 +257,7 @@ mod tests {
     #[test]
     fn history_root_is_v1_and_never_legacy() {
         let root = temp_dir("history-v1-root");
-        fs::write(root.join("baml.toml"), "").unwrap();
+        fs::create_dir_all(root.join("baml_src")).unwrap();
         let legacy = root.join(".baml/history/1-Test-baml_id_1_AAAAAAAAAAAAAAAAAAAAAA");
         fs::create_dir_all(&legacy).unwrap();
         fs::write(legacy.join("value-1.bamlvalue"), b"legacy").unwrap();
@@ -282,7 +302,7 @@ mod tests {
     #[test]
     fn candidate_history_roots_includes_direct_marker() {
         let root = temp_dir("candidate-root");
-        fs::write(root.join("baml.toml"), "").unwrap();
+        fs::create_dir_all(root.join("baml_src")).unwrap();
 
         assert!(
             candidate_history_roots(Path::new(&root))

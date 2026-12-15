@@ -462,7 +462,7 @@ class Package {
     ///
     /// # Parameters
     ///
-    /// - `files`: source text keyed by path, below the package's source folder.
+    /// - `files`: source text keyed by path, as the package's `baml_src`.
     /// - `packages`: packages the source may depend on, keyed by the alias it
     ///   imports them under.
     ///

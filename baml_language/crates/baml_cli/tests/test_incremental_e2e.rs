@@ -53,7 +53,7 @@ test "alone" {
 fn write_project(dir: &Path) {
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"incremental_e2e\"\nsrc = \"baml_src\"\n",
+        "[package]\nname = \"incremental_e2e\"\n",
     )
     .unwrap();
     std::fs::write(dir.join(".gitignore"), ".baml-home/\n").unwrap();
@@ -448,7 +448,7 @@ fn create_project_vouching(dir: &Path, facts: &str) {
     create_project(dir);
     std::fs::write(
         dir.join("baml.toml"),
-        format!("[package]\nname = \"incremental_e2e\"\nsrc = \"baml_src\"\n\n[test.incremental]\n{facts}"),
+        format!("[package]\nname = \"incremental_e2e\"\n\n[test.incremental]\n{facts}"),
     )
     .unwrap();
     std::fs::write(
@@ -509,7 +509,7 @@ fn a_changed_manifest_runs_every_test() {
     create_project(tmp.path());
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"incremental_e2e\"\nsrc = \"baml_src\"\n\n# a comment\n",
+        "[package]\nname = \"incremental_e2e\"\n\n# a comment\n",
     )
     .unwrap();
     let output = run(
@@ -777,11 +777,7 @@ fn deleting_a_file_of_a_package_inside_the_project_runs_every_test() {
     create_project(tmp.path());
     let inner = tmp.path().join("baml_src/inner");
     std::fs::create_dir(&inner).unwrap();
-    std::fs::write(
-        inner.join("baml.toml"),
-        "[package]\nname = \"inner\"\nsrc = \"baml_src\"\n",
-    )
-    .unwrap();
+    std::fs::write(inner.join("baml.toml"), "[package]\nname = \"inner\"\n").unwrap();
     std::fs::write(inner.join("fixture.baml"), "// v1\n").unwrap();
     git(tmp.path(), &["add", "."]);
     git(tmp.path(), &["commit", "--quiet", "-m", "inner"]);
@@ -804,7 +800,7 @@ fn a_folder_that_becomes_a_package_runs_every_test() {
     git(tmp.path(), &["commit", "--quiet", "-m", "inner"]);
     std::fs::write(
         tmp.path().join("baml_src/inner/baml.toml"),
-        "[package]\nname = \"inner\"\nsrc = \"baml_src\"\n",
+        "[package]\nname = \"inner\"\n",
     )
     .unwrap();
     let (names, stderr) = listed_with_reason(tmp.path());

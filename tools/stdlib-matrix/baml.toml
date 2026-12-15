@@ -1,3 +1,2 @@
 [package]
 name = "stdlib_matrix"
-src = "baml_src"

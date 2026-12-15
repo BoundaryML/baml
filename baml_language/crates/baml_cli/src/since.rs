@@ -229,7 +229,7 @@ fn analyze(
     // The directory the compiler loads `.baml` files from. A deleted `.baml`
     // file under it is a deleted source, compared below; anywhere else, also
     // in a package of its own, it is a file a test could read.
-    let source_dir = baml_db::workspace::source_root(root, &resolved.src);
+    let source_dir = baml_db::project_source_root(root);
     let is_source = |path: &Path| {
         path.extension()
             .is_some_and(|extension| extension == "baml")
@@ -275,16 +275,12 @@ fn analyze(
     } else {
         format!("{project}/")
     };
-    let source_prefix = if resolved.src.as_os_str().is_empty() {
-        prefix
-    } else {
-        format!(
-            "{prefix}{}/",
-            resolved.src.to_string_lossy().replace('\\', "/")
-        )
-    };
+    let source_prefix = format!("{prefix}{}/", baml_db::BAML_SRC_DIR);
     if !tree.keys().any(|path| path.starts_with(&source_prefix)) {
-        return Ok(all(format!("`{source_prefix}` does not exist at `{rev}`")));
+        return Ok(all(format!(
+            "`{}/` does not exist at `{rev}`",
+            baml_db::BAML_SRC_DIR
+        )));
     }
 
     // The base: each loaded file as it was at `commit`. A loaded file must be

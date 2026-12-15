@@ -124,7 +124,7 @@ fn materialize(skill: &Skill) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::write(
         dir.path().join("baml.toml"),
-        "[package]\nname = \"skill_examples\"\nsrc = \"baml_src\"\n",
+        "[package]\nname = \"skill_examples\"\n",
     )
     .expect("write baml.toml");
     for example in &skill.examples {
