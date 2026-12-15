@@ -14,3 +14,4 @@ syn = { workspace = true }
 
 [dev-dependencies]
 baml_type = { workspace = true }
+borsh = { workspace = true }

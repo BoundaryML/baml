@@ -24,8 +24,8 @@
 //! and stay concrete.
 //!
 //! `N: Clone` is required at the declaration because a family member is a
-//! cloneable value tree — the derived `Clone` needs it, and so does
-//! `BorshDeserialize` for the `Box<Ty<N>>` positions (via `ToOwned`). Any head
+//! cloneable value tree — its `Clone` needs it, and so does `BorshDeserialize`
+//! for the `Box<Ty<N>>` positions (via `ToOwned`). Any head
 //! representation worth having (a name, an interned id, a heap handle) is
 //! cloneable, so this rules out nothing real.
 //!
@@ -390,7 +390,7 @@ mod tests {
     /// A deeply-nested type that is realized (no type variables) and has a
     /// concrete top-level variant, so it is representable in every member.
     /// Exercises `Map`/`List`/`Union`, the `Function` satellite +
-    /// `Vec<Option<_>>` bound, and the `Interface<TypeName>` `Vec<(Name, _)>` binding.
+    /// its parameters, and the `Interface<TypeName>` binding list.
     fn deep_concrete() -> Ty<TypeName> {
         Ty::Map {
             key: Box::new(Ty::String),
@@ -504,8 +504,8 @@ mod tests {
     /// misses is a pointer that never gets forwarded, i.e. a dangling reference
     /// after the next move. The walk is generated from the same variant list as
     /// the enum, so it cannot drift — this test pins that the *shapes* are all
-    /// descended into (behind `Box`, through `Vec`, through the recursive field
-    /// of a satellite, and through the `Vec<(Name, _)>` associated-type binding,
+    /// descended into (behind `Box`, through `Box<[_]>`, through the recursive field
+    /// of a satellite, and through the `Box<[(Name, _)]>` associated-type binding,
     /// whose head sits in a tuple element).
     #[test]
     fn visit_heads_reaches_every_head() {
@@ -520,7 +520,7 @@ mod tests {
                 )]),
                 ret: Box::new(Ty::Interface(
                     4,
-                    // Through a `Vec` of nested types...
+                    // Through a sequence of nested types...
                     Box::new([Ty::TypeAlias(5)]),
                     // ...and through the tuple element of a binding list.
                     Box::new([(Name::new("Item"), Ty::Class(6, Box::new([])))]),
@@ -558,9 +558,9 @@ mod tests {
     /// silent loss the head walkers cannot catch.
     #[test]
     fn map_heads_rebuilds_at_a_new_head() {
-        // Covers a satellite inside a `Vec` (`Function::params`), a satellite
-        // behind a `Box` (the projection's `interface`), a head in a `Vec` of
-        // nested types, and one in a `Vec<(Name, _)>` tuple element.
+        // Covers a satellite in a sequence (`Function::params`), a satellite
+        // behind a `Box` (the projection's `interface`), a head in a sequence
+        // of nested types, and one in a binding's tuple.
         let t: Interned = Ty::AssociatedTypeProjection {
             base: Box::new(Ty::Function {
                 params: Box::new([FunctionParamTy::required(
@@ -994,12 +994,21 @@ mod tests {
 
     /// A second family of indirections, sharing where `Boxed` owns: what a
     /// node over anything but boxes looks like to the traits written for it.
-    struct Shared;
+    enum Shared {}
 
-    impl crate::RefLike for Shared {
+    // SAFETY: an `Rc<T>` is an address and an `Rc<[T]>` an address and a
+    // length, whatever `T` is. The counts are kept the same way for each, and
+    // the last drop frees what was allocated, which has the same layout. An
+    // `Rc` gives a `&mut` to its referent only while it is the only one.
+    #[expect(unsafe_code)]
+    unsafe impl crate::RefLike for Shared {
         type One<T> = std::rc::Rc<T>;
         type Many<T> = std::rc::Rc<[T]>;
+    }
 
+    // SAFETY: a cloned `Rc` has the same referent.
+    #[expect(unsafe_code)]
+    unsafe impl crate::CloneRef for Shared {
         fn clone_one<T: Clone>(one: &std::rc::Rc<T>) -> std::rc::Rc<T> {
             std::rc::Rc::clone(one)
         }
@@ -1009,7 +1018,10 @@ mod tests {
         }
     }
 
-    impl crate::ReadRef for Shared {
+    // SAFETY: an `Rc` gives out only its referent, which nothing writes while
+    // it is shared.
+    #[expect(unsafe_code)]
+    unsafe impl crate::ReadRef for Shared {
         fn one<T>(one: &std::rc::Rc<T>) -> &T {
             one
         }
@@ -1080,6 +1092,34 @@ mod tests {
             unreachable!("both are the map built above")
         };
         assert!(std::rc::Rc::ptr_eq(a, b));
+
+        // The walks read through the family: the same heads and children,
+        // in the same order.
+        let mut shared_heads = Vec::new();
+        shared.visit_heads(&mut |head| shared_heads.push(head.clone()));
+        let mut boxed_heads = Vec::new();
+        boxed.visit_heads(&mut |head| boxed_heads.push(head.clone()));
+        assert_eq!(shared_heads, boxed_heads);
+        let mut shared_children = Vec::new();
+        shared.visit_children(&mut |child| shared_children.push(format!("{child:?}")));
+        let mut boxed_children = Vec::new();
+        boxed.visit_children(&mut |child| boxed_children.push(format!("{child:?}")));
+        assert_eq!(shared_children, boxed_children);
+
+        // Mapping heads reads any family and builds the boxed tree, so the
+        // identity map is how a tree behind other pointers is copied out.
+        assert_eq!(shared.map_heads(&mut TypeName::clone), boxed);
+
+        // The conversions between members hold at any family: a narrower
+        // member is read in place, and widening it back is the same tree.
+        let realized = <&crate::RealizedTyIn<TypeName, Shared>>::try_from(&shared)
+            .unwrap_or_else(|not| unreachable!("the tree is realized: {not}"));
+        assert_eq!(realized.as_ty(), &shared);
+        let with_error: SharedTy = SharedTy::List(std::rc::Rc::new(SharedTy::Error));
+        assert_eq!(
+            <&crate::RealizedTyIn<TypeName, Shared>>::try_from(&with_error),
+            Err(NotRealizedTy { variant: "Error" })
+        );
 
         // Ordered as the boxed tree orders: by variant, then by children.
         let shared_list: SharedTy = SharedTy::List(std::rc::Rc::new(SharedTy::Int));

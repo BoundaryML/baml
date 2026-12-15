@@ -20,10 +20,18 @@
 //! master derives are written out here, mirroring what the derive would have
 //! produced at `Boxed`:
 //!
-//! - `Clone` at any family, through `RefLike::clone_one` / `clone_many`;
+//! - `Clone` at any family whose indirections can be copied (`CloneRef`);
 //! - `PartialEq`, `Eq`, `PartialOrd`, `Ord`, `Hash` and `Debug` at any family
 //!   that can be read (`ReadRef`), by reading through each indirection;
-//! - the borsh pair at `Boxed` only: decoding has to allocate.
+//! - the borsh pair at `Boxed` only: the wire format is the boxed tree's, and
+//!   decoding has to allocate. Borsh's `EnumExt`, which its derive also
+//!   implements, is left out.
+//!
+//! One thing a derive gives cannot be written out: a constant of a type whose
+//! `PartialEq` is derived can be a pattern, and a constant of a node cannot.
+//!
+//! Each node also gets `with_refs`, which reads it as the same node at a
+//! family of indirections with the same representation (`SameRepr`).
 
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
@@ -34,7 +42,7 @@ use syn::{
 
 use crate::{
     convert::{boxed_slice_arg, contains_recursion, path_head, unsupported, wrapper_arg},
-    emit::{is_doc, satellite_name_for},
+    emit::{is_doc, member_variants, satellite_name_for},
     parse::{Family, MVariant},
 };
 
@@ -44,7 +52,7 @@ pub(crate) fn node_ident(name: &Ident) -> Ident {
 }
 
 /// The parameter every node takes for its family of indirections.
-fn ptr_param() -> Ident {
+pub(crate) fn ptr_param() -> Ident {
     format_ident!("P")
 }
 
@@ -123,6 +131,12 @@ impl NodeAttrs {
         }
         let wire = derived.contains(&Derived::BorshSerialize)
             || derived.contains(&Derived::BorshDeserialize);
+        if !wire && borsh_discriminant.is_some() {
+            return Err(syn::Error::new(
+                proc_macro2::Span::call_site(),
+                "ty_family: the `borsh` option is for a family that derives a borsh trait",
+            ));
+        }
         if wire && borsh_discriminant != Some(true) {
             return Err(syn::Error::new(
                 proc_macro2::Span::call_site(),
@@ -148,25 +162,50 @@ impl Cx<'_> {
 
     /// The field type of a node: the DSL's type with its boxes replaced by
     /// the family's indirections and its family types retargeted to nodes.
+    ///
+    /// This is where a field's shape is checked: the rest of the module
+    /// handles what is accepted here.
+    ///
+    /// A `Box` inside any other type (`Vec<Box<u32>>`) is refused. Left as it
+    /// is, it would be owned on the heap whatever the family, in a tree that
+    /// is meant to hold its children another way. A `Box` in a tuple or in
+    /// another `Box` could be replaced, but not read by [`Self::view`]: the
+    /// tuple or the referent holds an indirection, which does not compare or
+    /// format as the box does.
+    ///
+    /// An `Option` of a family type that is not boxed is refused. It has no
+    /// tag of its own: `None` is stored as a tag the node does not use, and
+    /// which one that is depends on how many variants the member has. So the
+    /// bytes of `None` in one member are not `None` in another, and the
+    /// conversions that read one member as another would be wrong. `None` of
+    /// an `Option<Box<..>>` is the same bytes in each.
     fn node_type(&self, ty: &Type) -> TokenStream {
         let refs = self.refs();
         let p = ptr_param();
         if let Some(inner) = boxed_slice_arg(ty) {
+            if has_box(inner) {
+                return unsupported(ty);
+            }
             let inner = self.node_type(inner);
             return quote!(<#p as #refs::RefLike>::Many<#inner>);
         }
         if let Some(inner) = wrapper_arg(ty, "Box") {
+            if has_box(inner) {
+                return unsupported(ty);
+            }
             let inner = self.node_type(inner);
             return quote!(<#p as #refs::RefLike>::One<#inner>);
         }
-        if let Some(inner) = wrapper_arg(ty, "Option") {
-            if holds_node(self.family, inner) {
-                return unsupported(ty);
-            }
+        if let Some(inner) = wrapper_arg(ty, "Option")
+            && wrapper_arg(inner, "Box").is_some()
+        {
             let inner = self.node_type(inner);
             return quote!(::core::option::Option<#inner>);
         }
         if let Type::Tuple(tuple) = ty {
+            if has_box(ty) {
+                return unsupported(ty);
+            }
             let elems = tuple.elems.iter().map(|elem| self.node_type(elem));
             return quote!(( #(#elems,)* ));
         }
@@ -185,7 +224,9 @@ impl Cx<'_> {
                 PathArguments::Parenthesized(_) => unsupported(ty),
             };
         }
-        if contains_recursion(self.family, ty) {
+        // `Self` is the member, spelled so that the rest of the macro does not
+        // see a family type: the narrowing walk would pass it by.
+        if contains_recursion(self.family, ty) || has_box(ty) || mentions(ty, "Self") {
             return unsupported(ty);
         }
         quote!(#ty)
@@ -210,16 +251,10 @@ impl Cx<'_> {
     fn view(&self, ty: &Type, place: TokenStream) -> TokenStream {
         let refs = self.refs();
         let p = ptr_param();
-        if let Some(inner) = boxed_slice_arg(ty) {
-            if has_box(inner) {
-                return unsupported(ty);
-            }
+        if boxed_slice_arg(ty).is_some() {
             return quote!(<#p as #refs::ReadRef>::many(#place));
         }
-        if let Some(inner) = wrapper_arg(ty, "Box") {
-            if has_box(inner) {
-                return unsupported(ty);
-            }
+        if wrapper_arg(ty, "Box").is_some() {
             return quote!(<#p as #refs::ReadRef>::one(#place));
         }
         if !has_box(ty) {
@@ -238,10 +273,10 @@ impl Cx<'_> {
         let refs = self.refs();
         let p = ptr_param();
         if boxed_slice_arg(ty).is_some() {
-            return quote!(<#p as #refs::RefLike>::clone_many(#place));
+            return quote!(<#p as #refs::CloneRef>::clone_many(#place));
         }
         if wrapper_arg(ty, "Box").is_some() {
-            return quote!(<#p as #refs::RefLike>::clone_one(#place));
+            return quote!(<#p as #refs::CloneRef>::clone_one(#place));
         }
         if !has_box(ty) {
             return quote!(::core::clone::Clone::clone(#place));
@@ -254,16 +289,23 @@ impl Cx<'_> {
     }
 }
 
-/// Whether `ty` spells a `Box` anywhere: an indirection the node replaces.
-fn has_box(ty: &Type) -> bool {
-    fn walk(tokens: TokenStream) -> bool {
+/// Whether `ty` spells a `Box` anywhere: an indirection the node replaces, so
+/// that a field of it is not a value of `ty`. A `Box` where the node cannot
+/// replace it ([`Cx::node_type`]) is refused.
+pub(crate) fn has_box(ty: &Type) -> bool {
+    mentions(ty, "Box")
+}
+
+/// Whether `name` is written anywhere in `ty`.
+fn mentions(ty: &Type, name: &str) -> bool {
+    fn walk(tokens: TokenStream, name: &str) -> bool {
         tokens.into_iter().any(|tt| match tt {
-            proc_macro2::TokenTree::Ident(id) => id == "Box",
-            proc_macro2::TokenTree::Group(group) => walk(group.stream()),
+            proc_macro2::TokenTree::Ident(id) => id == name,
+            proc_macro2::TokenTree::Group(group) => walk(group.stream(), name),
             proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => false,
         })
     }
-    walk(quote!(#ty))
+    walk(quote!(#ty), name)
 }
 
 // ── Generics ─────────────────────────────────────────────────────────────────
@@ -300,41 +342,42 @@ impl NodeGenerics<'_> {
     }
 
     fn args(&self) -> Vec<TokenStream> {
-        self.generics
-            .params
-            .iter()
-            .map(|param| match param {
-                GenericParam::Type(t) => {
-                    let ident = &t.ident;
-                    quote!(#ident)
-                }
-                GenericParam::Lifetime(l) => {
-                    let lifetime = &l.lifetime;
-                    quote!(#lifetime)
-                }
-                GenericParam::Const(c) => {
-                    let ident = &c.ident;
-                    quote!(#ident)
-                }
-            })
-            .collect()
+        generic_args(self.generics)
     }
 
-    /// `(impl generics, self type)` for an impl at every family meeting
-    /// `family_bound` (`RefLike` or `ReadRef`).
+    /// The impl generics for an impl at every family of indirections that
+    /// offers `needs`: `lead` (a lifetime, say) first, then the declared
+    /// parameters, each type parameter also bounded by `extra`, then the
+    /// family.
+    fn impl_generics(
+        &self,
+        lead: Option<&TokenStream>,
+        extra: Option<&TokenStream>,
+        needs: &[Needs],
+    ) -> TokenStream {
+        let lead = lead.into_iter();
+        let params = self.params(extra);
+        let refs = self.refs;
+        let p = ptr_param();
+        let bounds = needs.iter().map(|need| match need {
+            Needs::Read => quote!(#refs::ReadRef),
+            Needs::Clone => quote!(#refs::CloneRef),
+        });
+        quote!(<#(#lead,)* #(#params,)* #p: #refs::RefLike #(+ #bounds)*>)
+    }
+
+    /// `(impl generics, self type)` for an impl on `node` at every family of
+    /// indirections that offers `needs`.
     fn at_any(
         &self,
         node: &Ident,
         extra: Option<&TokenStream>,
-        family_bound: &str,
+        needs: &[Needs],
     ) -> (TokenStream, TokenStream) {
-        let params = self.params(extra);
         let args = self.args();
-        let refs = self.refs;
         let p = ptr_param();
-        let bound = format_ident!("{family_bound}");
         (
-            quote!(<#(#params,)* #p: #refs::#bound>),
+            self.impl_generics(None, extra, needs),
             quote!(#node<#(#args,)* #p>),
         )
     }
@@ -388,6 +431,148 @@ impl NodeGenerics<'_> {
         quote! {
             #(#docs)*
             pub type #name<#(#params),*> = #node<#(#args,)* #refs::Boxed>;
+        }
+    }
+}
+
+/// `(impl generics, self type)` for an impl on the node `name` is an alias
+/// of, at every family of indirections that can be read.
+pub(crate) fn readable(
+    family: &Family,
+    generics: &Generics,
+    name: &Ident,
+) -> (TokenStream, TokenStream) {
+    NodeGenerics {
+        generics,
+        refs: &family.pointers,
+    }
+    .at_any(&node_ident(name), None, &[Needs::Read])
+}
+
+/// The node `name` is an alias of, at the declared parameters and any family
+/// of indirections: `TyIn<N, P>`.
+pub(crate) fn node_ty(family: &Family, generics: &Generics, name: &Ident) -> TokenStream {
+    let node = node_ident(name);
+    let args = NodeGenerics {
+        generics,
+        refs: &family.pointers,
+    }
+    .args();
+    let p = ptr_param();
+    quote!(#node<#(#args,)* #p>)
+}
+
+/// The declared parameters as arguments: `N` for `N: Clone`.
+pub(crate) fn generic_args(generics: &Generics) -> Vec<TokenStream> {
+    generics
+        .params
+        .iter()
+        .map(|param| match param {
+            GenericParam::Type(t) => {
+                let ident = &t.ident;
+                quote!(#ident)
+            }
+            GenericParam::Lifetime(l) => {
+                let lifetime = &l.lifetime;
+                quote!(#lifetime)
+            }
+            GenericParam::Const(c) => {
+                let ident = &c.ident;
+                quote!(#ident)
+            }
+        })
+        .collect()
+}
+
+/// [`Cx::node_type`] of `ty` in a node whose nested positions hold `target`,
+/// for code outside this module.
+pub(crate) fn node_type(family: &Family, target: &Ident, ty: &Type) -> TokenStream {
+    Cx { family, target }.node_type(ty)
+}
+
+/// What an impl over every family of indirections asks of the family.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Needs {
+    /// Its indirections are read through.
+    Read,
+    /// Its indirections are copied.
+    Clone,
+}
+
+/// [`NodeGenerics::impl_generics`], for an impl outside this module.
+pub(crate) fn impl_generics(
+    family: &Family,
+    generics: &Generics,
+    lead: Option<&TokenStream>,
+    extra: Option<&TokenStream>,
+    needs: &[Needs],
+) -> TokenStream {
+    NodeGenerics {
+        generics,
+        refs: &family.pointers,
+    }
+    .impl_generics(lead, extra, needs)
+}
+
+/// What `place` (a reference to an indirection to one value) points at.
+/// Parenthesized: it flows into method chains.
+pub(crate) fn read_one(family: &Family, place: &TokenStream) -> TokenStream {
+    let refs = &family.pointers;
+    let p = ptr_param();
+    quote!((<#p as #refs::ReadRef>::one(#place)))
+}
+
+/// The slice `place` (a reference to an indirection to a sequence) points at.
+pub(crate) fn read_many(family: &Family, place: &TokenStream) -> TokenStream {
+    let refs = &family.pointers;
+    let p = ptr_param();
+    quote!((<#p as #refs::ReadRef>::many(#place)))
+}
+
+/// `with_refs`: the node read as the same node at a family of indirections
+/// with the same representation.
+fn gen_with_refs(generics: &NodeGenerics, node: &Ident) -> TokenStream {
+    let (impl_g, self_ty) = generics.at_any(node, None, &[]);
+    let where_c = &generics.generics.where_clause;
+    let args = generics.args();
+    let refs = generics.refs;
+    let p = ptr_param();
+    let target = quote!(#node<#(#args,)* __Q>);
+    quote! {
+        impl #impl_g #self_ty #where_c {
+            /// This node, read through the indirections of `__Q`.
+            ///
+            /// What a tree stored behind raw pointers becomes while what it
+            /// points at is known to be there: the same bytes, at a family
+            /// whose indirections can be read.
+            ///
+            /// # Safety
+            ///
+            /// Every indirection reachable from this node, read as the `__Q`
+            /// indirection it has the representation of, is one that `__Q`
+            /// allows: for a family that reads through its indirections,
+            /// what each points at is a built value that nothing writes for
+            /// as long as the family says it can be read.
+            pub unsafe fn with_refs<__Q>(&self) -> &#target
+            where
+                #p: #refs::SameRepr<__Q>,
+                __Q: #refs::RefLike,
+            {
+                const {
+                    ::core::assert!(
+                        ::core::mem::size_of::<Self>() == ::core::mem::size_of::<#target>()
+                            && ::core::mem::align_of::<Self>() == ::core::mem::align_of::<#target>(),
+                        "ty_family: two families with the same representation \
+                         must give a node the same size and alignment",
+                    );
+                };
+                // SAFETY: `SameRepr` says each indirection of the two
+                // families is laid out alike, the node is `repr(C)` around
+                // them, and the caller says each is valid as read. The fields of
+                // a tuple in it are ordered by their sizes, alignments and
+                // niches, which `SameRepr` makes the same.
+                unsafe { &*::core::ptr::from_ref(self).cast::<#target>() }
+            }
         }
     }
 }
@@ -494,9 +679,6 @@ pub(crate) fn gen_member_node(
     docs: &[TokenStream],
     alias_generics: &Generics,
 ) -> TokenStream {
-    if let Err(e) = check_ptr_param(&family.generics) {
-        return e;
-    }
     let cx = Cx {
         family,
         target: child,
@@ -514,8 +696,12 @@ pub(crate) fn gen_member_node(
         let fields = match &variant.fields {
             Fields::Unit => quote!(),
             Fields::Unnamed(unnamed) => {
-                let tys = unnamed.unnamed.iter().map(|field| cx.node_type(&field.ty));
-                quote!(( #(#tys),* ))
+                let fields = unnamed.unnamed.iter().map(|field| {
+                    let attrs = &field.attrs;
+                    let ty = cx.node_type(&field.ty);
+                    quote!(#(#attrs)* #ty)
+                });
+                quote!(( #(#fields),* ))
             }
             Fields::Named(named) => {
                 let fields = named.named.iter().map(|field| {
@@ -537,17 +723,19 @@ pub(crate) fn gen_member_node(
     let alias = generics.alias(docs, name, &node, alias_generics);
     let shapes: Vec<Shape> = variants.iter().map(|v| Shape::of_variant(v)).collect();
     let impls = gen_impls(family, &cx, &generics, &node, &shapes);
+    let with_refs = gen_with_refs(&generics, &node);
     quote! {
         #[doc = #node_doc]
         // `repr(C, u8)`: a layout-stable `{ u8 tag, C-union payload }` shared
-        // identically across the family, so members with matching size/align are
-        // mutually transmutable.
+        // identically across the family, so that a value of one member can be
+        // read as another that has its variant (see `crate::convert`).
         #[repr(C, u8)]
         pub enum #node #declaration {
             #(#body),*
         }
         #alias
         #impls
+        #with_refs
     }
 }
 
@@ -561,9 +749,6 @@ pub(crate) fn gen_satellite_node(
     docs: &[TokenStream],
     alias_generics: &Generics,
 ) -> TokenStream {
-    if let Err(e) = check_ptr_param(sat_generics) {
-        return e;
-    }
     let cx = Cx {
         family,
         target: member,
@@ -590,6 +775,7 @@ pub(crate) fn gen_satellite_node(
     // parameter, and what a boxed satellite printed before it had one.
     let shapes = [Shape::of_struct(sat_name, fields)];
     let impls = gen_impls(family, &cx, &generics, &node, &shapes);
+    let with_refs = gen_with_refs(&generics, &node);
     quote! {
         #[doc = #node_doc]
         // `repr(C)`: a fixed field order shared across the family so a satellite
@@ -602,36 +788,95 @@ pub(crate) fn gen_satellite_node(
         }
         #alias
         #impls
+        #with_refs
     }
 }
 
-/// Whether `ty` holds a family type and is not itself a box.
-///
-/// An `Option` of such a type is refused. It has no tag of its own: `None` is
-/// stored as a tag the node does not use, and which one that is depends on
-/// how many variants the member has. So the bytes of `None` in one member are
-/// not `None` in another, and the conversions that read one member as another
-/// would be wrong. `Option<Box<..>>` is `None` at the same bytes in each.
-fn holds_node(family: &Family, ty: &Type) -> bool {
-    wrapper_arg(ty, "Box").is_none() && contains_recursion(family, ty)
-}
-
-/// The node's parameter name is the macro's: a family that already uses it
-/// for something else cannot be given one.
-fn check_ptr_param(generics: &Generics) -> Result<(), TokenStream> {
+/// Refuses a family that no node could be written for, where it is declared.
+/// The generated code would not compile either, but would not say why.
+pub(crate) fn check(family: &Family) -> syn::Result<()> {
     let p = ptr_param();
-    let clash = generics.params.iter().any(|param| match param {
-        GenericParam::Type(t) => t.ident == p,
-        GenericParam::Const(c) => c.ident == p,
-        GenericParam::Lifetime(_) => false,
-    });
-    if clash {
-        let msg = format!(
-            "ty_family: the parameter name `{p}` is the family of indirections every node takes"
-        );
-        return Err(quote! { ::core::compile_error!(#msg); });
+    let generics =
+        std::iter::once(&family.generics).chain(family.satellites.iter().map(|sat| &sat.generics));
+    for param in generics.flat_map(|generics| &generics.params) {
+        let ident = match param {
+            GenericParam::Type(t) => &t.ident,
+            GenericParam::Const(c) => &c.ident,
+            GenericParam::Lifetime(_) => continue,
+        };
+        if *ident == p {
+            return Err(taken(ident, &p));
+        }
+    }
+    for variant in &family.variants {
+        check_attrs(&variant.attrs)?;
+        variant
+            .fields
+            .iter()
+            .try_for_each(|field| check_field(field, &p))?;
+    }
+    for sat in &family.satellites {
+        sat.fields
+            .iter()
+            .try_for_each(|field| check_field(field, &p))?;
+        if !sat.fields.iter().any(|field| takes_ptr(family, field)) {
+            return Err(syn::Error::new_spanned(
+                &sat.name,
+                format!(
+                    "ty_family: `{}` holds no family type and no box, so it is the same for \
+                     every member; declare it outside the family",
+                    sat.name
+                ),
+            ));
+        }
+    }
+    for member in &family.members {
+        let nests = member_variants(family, member)
+            .flat_map(|variant| &variant.fields)
+            .any(|field| takes_ptr(family, field));
+        if member.child_member().is_some() && !nests {
+            return Err(syn::Error::new_spanned(
+                &member.name,
+                format!(
+                    "ty_family: no variant of `{}` holds a family type or a box, so it cannot \
+                     be generic over its indirections",
+                    member.name
+                ),
+            ));
+        }
     }
     Ok(())
+}
+
+/// Whether a node uses its indirection parameter in `field`.
+fn takes_ptr(family: &Family, field: &Field) -> bool {
+    has_box(&field.ty) || contains_recursion(family, &field.ty)
+}
+
+fn check_field(field: &Field, p: &Ident) -> syn::Result<()> {
+    check_attrs(&field.attrs)?;
+    if mentions(&field.ty, &p.to_string()) {
+        return Err(taken(&field.ty, p));
+    }
+    Ok(())
+}
+
+fn taken(at: &impl quote::ToTokens, p: &Ident) -> syn::Error {
+    syn::Error::new_spanned(
+        at,
+        format!("ty_family: the name `{p}` is taken: every node has a parameter of that name"),
+    )
+}
+
+/// The impls written out here follow no `#[borsh(..)]` on a variant or field.
+fn check_attrs(attrs: &[Attribute]) -> syn::Result<()> {
+    match attrs.iter().find(|attr| attr.path().is_ident("borsh")) {
+        Some(attr) => Err(syn::Error::new_spanned(
+            attr,
+            "ty_family: `borsh` options on a variant or field are not supported",
+        )),
+        None => Ok(()),
+    }
 }
 
 fn gen_impls(
@@ -670,7 +915,7 @@ fn views(cx: &Cx, shape: &Shape, prefix: &str) -> Vec<TokenStream> {
 
 fn gen_clone(cx: &Cx, generics: &NodeGenerics, node: &Ident, shapes: &[Shape]) -> TokenStream {
     let bound = quote!(::core::clone::Clone);
-    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), "RefLike");
+    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), &[Needs::Clone]);
     let where_c = &generics.generics.where_clause;
     let arms = shapes.iter().map(|shape| {
         let pattern = shape.pattern("__a");
@@ -696,7 +941,7 @@ fn gen_clone(cx: &Cx, generics: &NodeGenerics, node: &Ident, shapes: &[Shape]) -
 
 fn gen_partial_eq(cx: &Cx, generics: &NodeGenerics, node: &Ident, shapes: &[Shape]) -> TokenStream {
     let bound = quote!(::core::cmp::PartialEq);
-    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), "ReadRef");
+    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), &[Needs::Read]);
     let where_c = &generics.generics.where_clause;
     let arms = shapes
         .iter()
@@ -733,7 +978,7 @@ fn gen_partial_eq(cx: &Cx, generics: &NodeGenerics, node: &Ident, shapes: &[Shap
 /// derive checks that, so this does too, in a function that is never called.
 fn gen_eq(cx: &Cx, generics: &NodeGenerics, node: &Ident, shapes: &[Shape]) -> TokenStream {
     let bound = quote!(::core::cmp::Eq);
-    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), "ReadRef");
+    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), &[Needs::Read]);
     let where_c = &generics.generics.where_clause;
     let arms = shapes.iter().map(|shape| {
         let pattern = shape.pattern("__a");
@@ -762,8 +1007,7 @@ enum OrdKind {
 }
 
 /// `PartialOrd` or `Ord`, as the derive orders: by variant (the explicit
-/// discriminant, which is monotone in declaration order), then by each field
-/// in turn.
+/// discriminant), then by each field in turn.
 fn gen_ord(
     cx: &Cx,
     generics: &NodeGenerics,
@@ -787,7 +1031,7 @@ fn gen_ord(
             quote!(::core::cmp::Ordering::Equal),
         ),
     };
-    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), "ReadRef");
+    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), &[Needs::Read]);
     let where_c = &generics.generics.where_clause;
     let arms = shapes.iter().map(|shape| {
         let left = shape.pattern("__a");
@@ -806,8 +1050,7 @@ fn gen_ord(
             }
         }
     });
-    // Only an enum has two shapes to order by tag.
-    let by_tag = shapes.iter().all(|shape| shape.tag.is_some()).then(|| {
+    let by_tag = (shapes.len() > 1).then(|| {
         let tags = shapes.iter().map(|shape| {
             let any = shape.any();
             let tag = shape.tag.map(Literal::u8_unsuffixed);
@@ -826,7 +1069,6 @@ fn gen_ord(
     });
     quote! {
         impl #impl_g #trait_path for #self_ty #where_c {
-            #[allow(unreachable_patterns)]
             fn #method(&self, other: &Self) -> #ret {
                 match (self, other) {
                     #(#arms)*
@@ -839,12 +1081,11 @@ fn gen_ord(
 
 fn gen_hash(cx: &Cx, generics: &NodeGenerics, node: &Ident, shapes: &[Shape]) -> TokenStream {
     let bound = quote!(::core::hash::Hash);
-    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), "ReadRef");
+    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), &[Needs::Read]);
     let where_c = &generics.generics.where_clause;
-    // As the derive: an enum hashes which variant it is, then its fields.
-    let variant = shapes
-        .iter()
-        .all(|shape| shape.tag.is_some())
+    // As the derive: which variant it is, where there is more than one, and
+    // then its fields.
+    let variant = (shapes.len() > 1)
         .then(|| quote!(::core::hash::Hash::hash(&::core::mem::discriminant(self), state);));
     let arms = shapes.iter().map(|shape| {
         let pattern = shape.pattern("__a");
@@ -869,7 +1110,7 @@ fn gen_hash(cx: &Cx, generics: &NodeGenerics, node: &Ident, shapes: &[Shape]) ->
 
 fn gen_debug(cx: &Cx, generics: &NodeGenerics, node: &Ident, shapes: &[Shape]) -> TokenStream {
     let bound = quote!(::core::fmt::Debug);
-    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), "ReadRef");
+    let (impl_g, self_ty) = generics.at_any(node, Some(&bound), &[Needs::Read]);
     let where_c = &generics.generics.where_clause;
     let arms = shapes.iter().map(|shape| {
         let pattern = shape.pattern("__a");
