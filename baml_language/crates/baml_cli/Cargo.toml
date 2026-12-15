@@ -18,6 +18,7 @@ workspace = true
 
 [dependencies]
 baml_artifact = { workspace = true }
+baml_base = { workspace = true }
 baml_bcu = { workspace = true }
 baml_builtins2 = { workspace = true }
 baml_cranelift = { workspace = true }

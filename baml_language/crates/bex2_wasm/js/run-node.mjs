@@ -211,12 +211,14 @@ export function createNodeFs() {
             const h = nextHandle++;
             let inodeKey = null;
             if (ap) {
+              let st;
               try {
-                const st = await fh.stat();
-                if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`;
-              } catch {
-                // Non-regular fds (pipes/sockets) do not track a regular-file offset.
+                st = await fh.stat();
+              } catch (e) {
+                await fh.close().catch(() => {});
+                throw e;
               }
+              if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`;
             }
             handles.set(h, {
               fh,

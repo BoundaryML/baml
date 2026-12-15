@@ -11,10 +11,11 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_bcu::mir::{RealizedTy, TyTemplate};
+use baml_base::LangPackage;
+use baml_bcu::mir::{RealizedTy, StructuralInterface, TyTemplate};
 use baml_cranelift::{CompileRoots, PackMode as NativePackMode};
 use baml_db::{ProjectDatabase, SourceRoot};
-use baml_mir_linker::LinkedMirProgram;
+use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use base64::Engine as _;
 use flate2::{Compression, write::GzEncoder};
 
@@ -127,30 +128,15 @@ fn stage_temp_file(parent: &Path, contents: &[u8], executable: bool) -> Result<t
 /// Stable 64-bit FNV-1a hash used to keep publish lock filenames short and
 /// bounded regardless of output stem length (avoiding `ENAMETOOLONG` on
 /// 255-byte component filesystems).
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
 /// Publishes a group of staged files into their final destinations atomically
-/// with rollback and cross-process serialization: an exclusive lock file in
-/// `parent` prevents overlapping `pack --wasm` writers targeting the same
-/// output stem from interleaving companions from different generations, and if
+/// with rollback and cross-process serialization: a single exclusive lock file
+/// per output directory prevents overlapping `pack --wasm` writers (including
+/// case-variant filenames such as `Tool.mjs` and `tool.mjs` on case-insensitive
+/// filesystems) from interleaving companions from different generations, and if
 /// any companion cannot be installed (e.g. a directory occupies its target
 /// path), previously published companions are restored.
-fn publish_staged_files(
-    parent: &Path,
-    lock_stem: &str,
-    items: Vec<(PathBuf, tempfile::TempPath)>,
-) -> Result<()> {
-    let lock_path = parent.join(format!(
-        ".baml-pack-{:016x}.lock",
-        fnv1a_64(lock_stem.as_bytes())
-    ));
+fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>) -> Result<()> {
+    let lock_path = parent.join(".baml-pack-wasm.lock");
     let lock_file = fs::OpenOptions::new()
         .create(true)
         .read(true)
@@ -327,11 +313,7 @@ pub(crate) fn pack_wasm_artifacts(
     }
     to_publish.push((mjs_path.clone(), staged_mjs));
     to_publish.push((dts_path.clone(), staged_dts));
-    let lock_stem = mjs_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("output");
-    publish_staged_files(parent, lock_stem, to_publish)?;
+    publish_staged_files(parent, to_publish)?;
 
     Ok(WasmPackOutcome::Built {
         entrypoint_mjs: mjs_path,
@@ -540,7 +522,11 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
               }
               const h = nextHandle++;
               let inodeKey = null;
-              if (ap) { try { const st = await fh.stat(); if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`; } catch {} }
+              if (ap) {
+                let st;
+                try { st = await fh.stat(); } catch (e) { await fh.close().catch(() => {}); throw e; }
+                if (st.isFile()) inodeKey = `${st.dev}:${st.ino}`;
+              }
               handles.set(h, { fh, pos: 0, append: ap, inodeKey, kind: "file", closed: false, chain: Promise.resolve() });
               return fsCodec.encodeU32(h);
             }
@@ -679,167 +665,295 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
     );
 }
 
-fn class_has_custom_to_json(
+/// Matches the planner's structural `ToJson` interface decision
+/// (`baml_native_plan/src/reach.rs`), rejecting unrelated user-defined
+/// interfaces that merely happen to be named `ToJson`.
+fn is_structural_to_json_interface(
     linked: &LinkedMirProgram,
-    cid: baml_bcu::TypeDefId,
-    cls: &baml_bcu::LocalClassDecl,
+    iface_id: baml_bcu::TypeDefId,
 ) -> bool {
-    if cls
-        .methods
-        .iter()
-        .any(|(name, _)| name.as_str() == "$hook.to_json" || name.as_str() == "to_json")
-    {
-        return true;
+    let (pkg_idx, td) = linked.type_def(iface_id);
+    let baml_bcu::LocalTypeDecl::Interface(decl) = &td.decl else {
+        return false;
+    };
+    if let Some((kind, _)) = &decl.structural_default {
+        return *kind == StructuralInterface::ToJson;
     }
+    linked.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Baml)
+        && td.name.as_str() == "ToJson"
+}
+
+fn class_has_custom_to_json(linked: &LinkedMirProgram, cid: baml_bcu::TypeDefId) -> bool {
     linked.impl_rules.iter().any(|(_, rule)| {
-        let (_, iface_td) = linked.type_def(rule.interface);
-        let is_to_json_iface = iface_td.name.as_str() == "ToJson";
-        is_to_json_iface
-            && matches!(
-                &rule.for_ty_pattern,
-                TyTemplate::Class(target, _) if *target == cid
-            )
+        matches!(
+            &rule.for_ty_pattern,
+            TyTemplate::Class(target, _) if *target == cid
+        ) && is_structural_to_json_interface(linked, rule.interface)
+            && StructuralInterface::ToJson
+                .native_methods()
+                .iter()
+                .any(|&(method_name, _)| {
+                    rule.methods.iter().any(|(n, fid)| {
+                        n.as_str() == method_name
+                            && !linked.func(*fid).1.body.origin.is_auto_derived()
+                    })
+                })
     })
 }
 
-fn realized_ty_contains_unencoded_uint8array(
-    linked: &LinkedMirProgram,
-    ty: &RealizedTy,
-    visited: &mut std::collections::HashSet<baml_bcu::TypeDefId>,
-) -> bool {
-    match ty {
-        RealizedTy::Uint8Array => true,
-        RealizedTy::List(inner) => {
-            realized_ty_contains_unencoded_uint8array(linked, inner, visited)
-        }
-        RealizedTy::Map { key, value } => {
-            realized_ty_contains_unencoded_uint8array(linked, key, visited)
-                || realized_ty_contains_unencoded_uint8array(linked, value, visited)
-        }
-        RealizedTy::Tuple(elems) | RealizedTy::Union(elems) => elems
-            .iter()
-            .any(|e| realized_ty_contains_unencoded_uint8array(linked, e, visited)),
-        RealizedTy::Class(cid, args) => {
-            if !visited.insert(*cid) {
-                return false;
-            }
-            let found = if let baml_bcu::LocalTypeDecl::Class(cls) = &linked.type_def(*cid).1.decl {
-                if class_has_custom_to_json(linked, *cid, cls) {
-                    false
-                } else {
-                    let arg_templates: Vec<TyTemplate> =
-                        args.iter().map(realized_to_template).collect();
-                    cls.fields.iter().any(|f| {
-                        !f.skip
-                            && ty_contains_unencoded_uint8array(
-                                linked,
-                                &f.template,
-                                &arg_templates,
-                                visited,
-                            )
-                    })
-                }
-            } else {
-                false
-            };
-            visited.remove(cid);
-            found
-        }
-        RealizedTy::TypeAlias(aid) => {
-            if !visited.insert(*aid) {
-                return false;
-            }
-            let found = if let baml_bcu::LocalTypeDecl::RecursiveTypeAlias { definition } =
-                &linked.type_def(*aid).1.decl
-            {
-                realized_ty_contains_unencoded_uint8array(linked, definition, visited)
-            } else {
-                false
-            };
-            visited.remove(aid);
-            found
-        }
-        _ => false,
-    }
+/// Canonical instantiated type key used for preflight `uint8array` reachability
+/// checking so generic instantiations like `Box<Box<uint8array>>` remain
+/// distinct while completed checks are memoized in O(N) time.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum ResolvedCheckTy {
+    Uint8Array,
+    List(Box<Self>),
+    Map(Box<Self>, Box<Self>),
+    Tuple(Vec<Self>),
+    Union(Vec<Self>),
+    Class(baml_bcu::TypeDefId, Vec<Self>),
+    TypeAlias(baml_bcu::TypeDefId),
+    Other,
 }
 
-fn realized_to_template(ty: &RealizedTy) -> TyTemplate {
+fn resolve_realized_ty(ty: &RealizedTy) -> ResolvedCheckTy {
     match ty {
-        RealizedTy::Uint8Array => TyTemplate::Uint8Array,
-        RealizedTy::List(inner) => TyTemplate::List(Box::new(realized_to_template(inner))),
-        RealizedTy::Map { key, value } => TyTemplate::Map {
-            key: Box::new(realized_to_template(key)),
-            value: Box::new(realized_to_template(value)),
-        },
+        RealizedTy::Uint8Array => ResolvedCheckTy::Uint8Array,
+        RealizedTy::List(inner) => ResolvedCheckTy::List(Box::new(resolve_realized_ty(inner))),
+        RealizedTy::Map { key, value } => ResolvedCheckTy::Map(
+            Box::new(resolve_realized_ty(key)),
+            Box::new(resolve_realized_ty(value)),
+        ),
         RealizedTy::Tuple(elems) => {
-            TyTemplate::Tuple(elems.iter().map(realized_to_template).collect())
+            ResolvedCheckTy::Tuple(elems.iter().map(resolve_realized_ty).collect())
         }
         RealizedTy::Union(elems) => {
-            TyTemplate::Union(elems.iter().map(realized_to_template).collect())
+            ResolvedCheckTy::Union(elems.iter().map(resolve_realized_ty).collect())
         }
         RealizedTy::Class(cid, args) => {
-            TyTemplate::Class(*cid, args.iter().map(realized_to_template).collect())
+            ResolvedCheckTy::Class(*cid, args.iter().map(resolve_realized_ty).collect())
         }
-        RealizedTy::TypeAlias(aid) => TyTemplate::TypeAlias(*aid),
-        _ => TyTemplate::Unknown,
+        RealizedTy::TypeAlias(aid) => ResolvedCheckTy::TypeAlias(*aid),
+        _ => ResolvedCheckTy::Other,
     }
 }
 
-fn ty_contains_unencoded_uint8array(
-    linked: &LinkedMirProgram,
-    ty: &TyTemplate,
-    type_args: &[TyTemplate],
-    visited: &mut std::collections::HashSet<baml_bcu::TypeDefId>,
-) -> bool {
+fn resolve_ty_template(ty: &TyTemplate, type_args: &[ResolvedCheckTy]) -> ResolvedCheckTy {
     match ty {
-        TyTemplate::Uint8Array => true,
+        TyTemplate::Uint8Array => ResolvedCheckTy::Uint8Array,
         TyTemplate::List(inner) => {
-            ty_contains_unencoded_uint8array(linked, inner, type_args, visited)
+            ResolvedCheckTy::List(Box::new(resolve_ty_template(inner, type_args)))
         }
-        TyTemplate::Map { key, value } => {
-            ty_contains_unencoded_uint8array(linked, key, type_args, visited)
-                || ty_contains_unencoded_uint8array(linked, value, type_args, visited)
-        }
-        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => elems
-            .iter()
-            .any(|e| ty_contains_unencoded_uint8array(linked, e, type_args, visited)),
+        TyTemplate::Map { key, value } => ResolvedCheckTy::Map(
+            Box::new(resolve_ty_template(key, type_args)),
+            Box::new(resolve_ty_template(value, type_args)),
+        ),
+        TyTemplate::Tuple(elems) => ResolvedCheckTy::Tuple(
+            elems
+                .iter()
+                .map(|e| resolve_ty_template(e, type_args))
+                .collect(),
+        ),
+        TyTemplate::Union(elems) => ResolvedCheckTy::Union(
+            elems
+                .iter()
+                .map(|e| resolve_ty_template(e, type_args))
+                .collect(),
+        ),
         TyTemplate::TypeArgRef(idx) => type_args
             .get(*idx as usize)
-            .is_some_and(|arg| ty_contains_unencoded_uint8array(linked, arg, &[], visited)),
-        TyTemplate::Class(cid, args) => {
-            if !visited.insert(*cid) {
-                return false;
-            }
-            let found = if let baml_bcu::LocalTypeDecl::Class(cls) = &linked.type_def(*cid).1.decl {
-                if class_has_custom_to_json(linked, *cid, cls) {
-                    false
-                } else {
-                    cls.fields.iter().any(|f| {
-                        !f.skip
-                            && ty_contains_unencoded_uint8array(linked, &f.template, args, visited)
-                    })
+            .cloned()
+            .unwrap_or(ResolvedCheckTy::Other),
+        TyTemplate::Class(cid, args) => ResolvedCheckTy::Class(
+            *cid,
+            args.iter()
+                .map(|a| resolve_ty_template(a, type_args))
+                .collect(),
+        ),
+        TyTemplate::TypeAlias(aid) => ResolvedCheckTy::TypeAlias(*aid),
+        _ => ResolvedCheckTy::Other,
+    }
+}
+
+#[derive(Copy, Clone)]
+struct CheckOutcome {
+    found: bool,
+    min_back: Option<usize>,
+    truncated: bool,
+}
+
+impl CheckOutcome {
+    const FOUND: Self = Self {
+        found: true,
+        min_back: None,
+        truncated: false,
+    };
+    const CLEAN: Self = Self {
+        found: false,
+        min_back: None,
+        truncated: false,
+    };
+
+    fn merge_clean(&mut self, other: Self) {
+        self.min_back = min_opt(self.min_back, other.min_back);
+        self.truncated |= other.truncated;
+    }
+}
+
+struct Uint8ArrayChecker<'a> {
+    linked: &'a LinkedMirProgram,
+    /// Completed results for fully closed subgraphs (or confirmed `true` hits).
+    memo: std::collections::HashMap<ResolvedCheckTy, bool>,
+    /// Active recursion stack mapping each in-progress nominal instantiation to
+    /// its recursion depth so cycles never loop and provisional `false` results
+    /// that depended on an ancestor cycle are never falsely memoized.
+    active: std::collections::HashMap<ResolvedCheckTy, usize>,
+}
+
+impl<'a> Uint8ArrayChecker<'a> {
+    const MAX_DEPTH: usize = 64;
+
+    fn new(linked: &'a LinkedMirProgram) -> Self {
+        Self {
+            linked,
+            memo: std::collections::HashMap::new(),
+            active: std::collections::HashMap::new(),
+        }
+    }
+
+    fn contains_unencoded(&mut self, ty: &ResolvedCheckTy) -> bool {
+        self.check(ty, 0).found
+    }
+
+    /// Checks whether `ty` can reach an unencoded `uint8array`.
+    /// When `min_back` is `Some(d)` with `d < depth` or `truncated` is true, a
+    /// `false` outcome depended on an ancestor cycle or depth cap and is not
+    /// cached until unwinding past `d`.
+    fn check(&mut self, ty: &ResolvedCheckTy, depth: usize) -> CheckOutcome {
+        if depth >= Self::MAX_DEPTH {
+            return CheckOutcome {
+                found: false,
+                min_back: None,
+                truncated: true,
+            };
+        }
+        match ty {
+            ResolvedCheckTy::Uint8Array => CheckOutcome::FOUND,
+            ResolvedCheckTy::Other => CheckOutcome::CLEAN,
+            ResolvedCheckTy::List(inner) => self.check(inner, depth + 1),
+            ResolvedCheckTy::Map(key, value) => {
+                let mut acc = CheckOutcome::CLEAN;
+                let k = self.check(key, depth + 1);
+                if k.found {
+                    return CheckOutcome::FOUND;
                 }
-            } else {
-                false
-            };
-            visited.remove(cid);
-            found
-        }
-        TyTemplate::TypeAlias(aid) => {
-            if !visited.insert(*aid) {
-                return false;
+                acc.merge_clean(k);
+                let v = self.check(value, depth + 1);
+                if v.found {
+                    return CheckOutcome::FOUND;
+                }
+                acc.merge_clean(v);
+                acc
             }
-            let found = if let baml_bcu::LocalTypeDecl::RecursiveTypeAlias { definition } =
-                &linked.type_def(*aid).1.decl
-            {
-                realized_ty_contains_unencoded_uint8array(linked, definition, visited)
-            } else {
-                false
-            };
-            visited.remove(aid);
-            found
+            ResolvedCheckTy::Tuple(elems) | ResolvedCheckTy::Union(elems) => {
+                let mut acc = CheckOutcome::CLEAN;
+                for elem in elems {
+                    let res = self.check(elem, depth + 1);
+                    if res.found {
+                        return CheckOutcome::FOUND;
+                    }
+                    acc.merge_clean(res);
+                }
+                acc
+            }
+            ResolvedCheckTy::Class(cid, args) => {
+                if let Some(&cached) = self.memo.get(ty) {
+                    return if cached {
+                        CheckOutcome::FOUND
+                    } else {
+                        CheckOutcome::CLEAN
+                    };
+                }
+                if let Some(&ancestor_depth) = self.active.get(ty) {
+                    return CheckOutcome {
+                        found: false,
+                        min_back: Some(ancestor_depth),
+                        truncated: false,
+                    };
+                }
+                self.active.insert(ty.clone(), depth);
+                let mut acc = CheckOutcome::CLEAN;
+                if let baml_bcu::LocalTypeDecl::Class(cls) = &self.linked.type_def(*cid).1.decl
+                    && !class_has_custom_to_json(self.linked, *cid)
+                {
+                    // Visit every runtime field (including `@skip` fields, which
+                    // remain in runtime metadata and are still visited by the
+                    // lean JSON encoder).
+                    for field in &cls.fields {
+                        let field_ty = resolve_ty_template(&field.template, args);
+                        let res = self.check(&field_ty, depth + 1);
+                        if res.found {
+                            acc = CheckOutcome::FOUND;
+                            break;
+                        }
+                        acc.merge_clean(res);
+                    }
+                }
+                self.active.remove(ty);
+                if acc.found {
+                    self.memo.insert(ty.clone(), true);
+                    CheckOutcome::FOUND
+                } else if !acc.truncated && acc.min_back.is_none_or(|d| d >= depth) {
+                    self.memo.insert(ty.clone(), false);
+                    CheckOutcome::CLEAN
+                } else {
+                    acc
+                }
+            }
+            ResolvedCheckTy::TypeAlias(aid) => {
+                if let Some(&cached) = self.memo.get(ty) {
+                    return if cached {
+                        CheckOutcome::FOUND
+                    } else {
+                        CheckOutcome::CLEAN
+                    };
+                }
+                if let Some(&ancestor_depth) = self.active.get(ty) {
+                    return CheckOutcome {
+                        found: false,
+                        min_back: Some(ancestor_depth),
+                        truncated: false,
+                    };
+                }
+                self.active.insert(ty.clone(), depth);
+                let res = if let baml_bcu::LocalTypeDecl::RecursiveTypeAlias { definition } =
+                    &self.linked.type_def(*aid).1.decl
+                {
+                    let def_ty = resolve_realized_ty(definition);
+                    self.check(&def_ty, depth + 1)
+                } else {
+                    CheckOutcome::CLEAN
+                };
+                self.active.remove(ty);
+                if res.found {
+                    self.memo.insert(ty.clone(), true);
+                    CheckOutcome::FOUND
+                } else if !res.truncated && res.min_back.is_none_or(|d| d >= depth) {
+                    self.memo.insert(ty.clone(), false);
+                    CheckOutcome::CLEAN
+                } else {
+                    res
+                }
+            }
         }
-        _ => false,
+    }
+}
+
+fn min_opt(a: Option<usize>, b: Option<usize>) -> Option<usize> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
     }
 }
 
@@ -848,19 +962,20 @@ fn ty_contains_unencoded_uint8array(
 /// `uint8array`, because the JSON result codec requires explicit encoding
 /// (`to_base64()` / `to_hex()`) rather than serializing raw bytes implicitly.
 fn validate_wasm_export_signatures(linked: &LinkedMirProgram, roots: &CompileRoots) -> Result<()> {
+    let mut checker = Uint8ArrayChecker::new(linked);
     for &fid in &roots.funcs {
         let (pkg, lf) = linked.func(fid);
-        let mut visited = std::collections::HashSet::new();
-        if let Some(sig) = &lf.body.signature
-            && ty_contains_unencoded_uint8array(linked, &sig.return_type, &[], &mut visited)
-        {
-            let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
-            anyhow::bail!(
-                "exported function `{name}` returns `uint8array` (directly or in a serialized \
-                 class field), which cannot be serialized directly to JSON by `baml pack --wasm`; \
-                 return an explicitly encoded `string` (for example via `to_base64()` or \
-                 `to_hex()`) or implement `ToJson` instead"
-            );
+        if let Some(sig) = &lf.body.signature {
+            let ret_ty = resolve_ty_template(&sig.return_type, &[]);
+            if checker.contains_unencoded(&ret_ty) {
+                let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
+                anyhow::bail!(
+                    "exported function `{name}` returns `uint8array` (directly or in a serialized \
+                     class field), which cannot be serialized directly to JSON by `baml pack --wasm`; \
+                     return an explicitly encoded `string` (for example via `to_base64()` or \
+                     `to_hex()`) or implement `ToJson` instead"
+                );
+            }
         }
     }
     Ok(())
@@ -1086,22 +1201,26 @@ export declare class BamlRuntime {
                     .get(i)
                     .map_or_else(|| "unknown".to_string(), ts_input_type_of);
                 named_fields.push(format!("{pname}{opt}: {ty}"));
-                let tuple_elem = if is_opt && last_req.is_none_or(|lr| i > lr) {
-                    format!("{pname}?: {ty}")
-                } else if is_opt {
-                    format!("{pname}: {ty} | undefined")
-                } else {
-                    format!("{pname}: {ty}")
-                };
-                tuple_elems.push(tuple_elem);
+                // Positional arrays cannot skip an interior defaulted argument
+                // without sending `null`, so every tuple element carries its
+                // concrete parameter type; trailing defaults are modeled as a
+                // union of tuple arities below so explicit `undefined` is not
+                // accepted as an omitted non-nullable default.
+                tuple_elems.push(format!("{pname}: {ty}"));
             }
+            let min_arity = last_req.map_or(0, |lr| lr + 1);
             let params = if named_fields.is_empty() {
                 "Record<string, never> | []".to_string()
             } else {
+                let mut tuple_variants: Vec<String> =
+                    Vec::with_capacity(tuple_elems.len() - min_arity + 1);
+                for arity in min_arity..=tuple_elems.len() {
+                    tuple_variants.push(format!("[{}]", tuple_elems[..arity].join(", ")));
+                }
                 format!(
-                    "{{ {} }} | [{}]",
+                    "{{ {} }} | {}",
                     named_fields.join("; "),
-                    tuple_elems.join(", ")
+                    tuple_variants.join(" | ")
                 )
             };
             (params, has_req, ts_output_type_of(&sig.return_type))

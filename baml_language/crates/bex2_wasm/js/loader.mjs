@@ -1763,10 +1763,19 @@ export class BamlRuntime {
       let ap = 0;
       let al = 0;
       try {
+        let normalizedArgs = args;
+        if (Array.isArray(args)) {
+          // Preserve explicit `null` for nullable parameters while trimming
+          // trailing omitted `undefined` slots so defaulted parameters take
+          // their BAML defaults instead of being JSON-encoded as `null`.
+          let end = args.length;
+          while (end > 0 && args[end - 1] === undefined) end--;
+          if (end !== args.length) normalizedArgs = args.slice(0, end);
+        }
         const jsonArgs =
-          typeof args === "string"
-            ? args
-            : JSON.stringify(args, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
+          typeof normalizedArgs === "string"
+            ? normalizedArgs
+            : JSON.stringify(normalizedArgs, (_k, v) => (typeof v === "bigint" ? v.toString() : v));
         [ap, al] = this.#put(jsonArgs);
         handle = this.#exports.baml_wasm_call(np, nl, ap, al, packed ? 2 : cli ? 1 : 0) >>> 0;
       } finally {
