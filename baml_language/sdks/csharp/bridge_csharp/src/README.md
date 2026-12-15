@@ -28,7 +28,7 @@ Configure the C# generator in `baml.toml`:
 
 ```toml
 [package]
-name = "my-application"
+name = "my_application"
 
 [generator.csharp]
 output_type = "csharp"
