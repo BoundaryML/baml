@@ -7,7 +7,7 @@ import {
   WorkerRuntimePort,
 } from '@b/pkg-playground';
 import { MAIN_FILE, projectFiles } from '@/playground/project-files';
-import { createRawBamlWorker } from '@/playground/spawnBamlWorker';
+import { createRawBamlWorker } from '@/playground/spawn-baml-worker';
 
 // The runtime behind a live BAML editor (./baml-editor.tsx): a worker holding the compiler and the
 // VM as WebAssembly, with the editor's code as its one project. A worker holds one project, so each

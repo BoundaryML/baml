@@ -18,8 +18,8 @@ import { projectFiles } from './project-files';
  */
 export function createRawBamlWorker(): Worker {
   return new Worker(new URL('./baml-worker.ts', import.meta.url), {
-    type: 'module',
     name: 'BAML Editor Worker',
+    type: 'module',
   });
 }
 
@@ -51,9 +51,9 @@ export function createInitializedBamlWorker(
     worker.addEventListener('message', onReady);
 
     worker.postMessage({
-      type: 'init',
       initialFiles: projectFiles(initialCode),
       rootPath: '/workspace',
+      type: 'init',
     });
   });
 }
@@ -67,8 +67,8 @@ export function getBamlWorker(initialCode: string): Promise<Worker> {
     let worker: Worker;
     try {
       worker = new Worker(new URL('./baml-worker.ts', import.meta.url), {
-        type: 'module',
         name: 'BAML Learn Worker',
+        type: 'module',
       });
     } catch (err) {
       readyPromise = null;
@@ -84,9 +84,9 @@ export function getBamlWorker(initialCode: string): Promise<Worker> {
     worker.addEventListener('message', onReady);
 
     worker.postMessage({
-      type: 'init',
       initialFiles: projectFiles(initialCode),
       rootPath: '/workspace',
+      type: 'init',
     });
   });
 

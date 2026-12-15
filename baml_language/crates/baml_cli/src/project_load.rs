@@ -1215,7 +1215,8 @@ mod tests {
                 && error.contains(
                     &project
                         .root()
-                        .join("scratch/baml.toml")
+                        .join("scratch")
+                        .join(BAML_TOML)
                         .display()
                         .to_string()
                 ),

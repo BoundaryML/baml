@@ -2619,7 +2619,7 @@ fn served(h: &Harness) -> Vec<String> {
                 .strip_prefix(&h.ws)
                 .unwrap()
                 .to_string_lossy()
-                .into_owned()
+                .replace('\\', "/")
         })
         .collect();
     served.sort();

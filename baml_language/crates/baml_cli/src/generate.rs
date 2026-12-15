@@ -7,10 +7,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_db::workspace::Package;
 use baml_db::{
     FileId, Span,
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
+    workspace::Package,
 };
 use baml_sdkgen_types::{
     GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType, SkipWarning,

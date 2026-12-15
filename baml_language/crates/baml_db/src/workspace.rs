@@ -856,7 +856,7 @@ fn shared_dependency(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, path::MAIN_SEPARATOR};
 
     use super::*;
 
@@ -881,11 +881,17 @@ mod tests {
             fs::write(path, text).unwrap();
         }
 
-        /// `text` without the folder the project is in.
+        /// `text` without the folder the project is in, and with `/` between
+        /// folders on every platform.
         fn relative(&self, text: &str) -> String {
-            let root = self.root();
-            text.replace(&format!("{}/", root.display()), "")
-                .replace(&root.display().to_string(), "TOP")
+            let root = self.root().display().to_string();
+            let text = text.replace(&format!("{root}{MAIN_SEPARATOR}"), "");
+            let text = text.replace(&root, "TOP");
+            if cfg!(windows) {
+                text.replace('\\', "/")
+            } else {
+                text
+            }
         }
 
         fn package_error(&self, root: &str) -> String {
