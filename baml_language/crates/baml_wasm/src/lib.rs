@@ -24,8 +24,10 @@ pub use ir::{
     TypeId, ValueLocal,
 };
 pub use lower::{
-    CompileError, CompileOptions, ImportedFunction, PackMode, PackTargetSpec, RuntimeProfile,
-    UnsupportedMir, WasmObject, compile, compile_object, runtime_import_signature, worker_layout,
+    CompileError, CompileOptions, DynamicSpec, ImportedFunction, PackMode, PackTargetSpec,
+    RuntimeProfile, UnsupportedMir, WasmObject, compile, compile_dynamic, compile_object,
+    compile_object_with_image, compile_with_image, reaches_runtime_compile,
+    runtime_import_signature, worker_layout,
 };
 pub use module::{
     DataReloc, DynamicModuleOutput, ExportedDataSym, ModuleBuilder, ObjectOutput, validate_module,

@@ -72,6 +72,321 @@ pub(crate) extern "C" fn baml_wasm_enable_type_algebra() {
     bex2_runtime::ops::install_type_algebra_hooks();
 }
 
+/// Optional link-time hook called by `program.o`'s `baml_wasm_register_hooks`
+/// only when the program uses `reflect.Package.compile`. Not exported, so
+/// `--gc-sections` strips `runtime_compile`, `StaticLinkKeys`, and the sidecar
+/// compiler bridge when unused.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn baml_wasm_enable_runtime_compile(descriptor: *const u32) -> i32 {
+    if descriptor.is_null() {
+        return status::OK;
+    }
+    let res = EMBEDDING.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(emb) = borrow.as_mut() else {
+            return Ok(());
+        };
+        unsafe { bex2_runtime::runtime_compile::enable_for_host(emb.worker(), descriptor as usize) }
+    });
+    match res {
+        Ok(()) => {
+            host::set_foreign_completion_handler(bex2_runtime::runtime_compile::complete_foreign);
+            bex2_runtime::runtime_compile::set_compiler_hooks(
+                bex2_runtime::runtime_compile::CompilerHooks {
+                    compile: wasm_sidecar_compile,
+                },
+            );
+            status::OK
+        }
+        Err(e) => with_state(|state| fail(state, status::INVALID, e.to_string())),
+    }
+}
+
+#[link(wasm_import_module = "baml_host")]
+unsafe extern "C" {
+    /// Invokes the host's sidecar `compiler.wasm` (or JS compiler callback) with
+    /// a JSON `SidecarCompileRequest` (`req_ptr[..req_len]`). Writes `(ptr, len)`
+    /// allocated via `baml_wasm_alloc` into `out_pair` and returns `0` on success,
+    /// `-1` when no compiler was supplied, or `-2` on host error.
+    fn compile_package(req_ptr: *const u8, req_len: usize, out_pair: *mut u32) -> i32;
+}
+
+fn call_host_compiler(
+    req_json: &str,
+) -> Result<String, Vec<bex2_runtime::runtime_compile::CompileDiagnostic>> {
+    use bex2_runtime::runtime_compile::CompileDiagnostic;
+    let mut out_pair = [0u32; 2];
+    // SAFETY: `req_json` is valid for reads; `out_pair` is valid for 2 `u32` writes.
+    let rc = unsafe { compile_package(req_json.as_ptr(), req_json.len(), out_pair.as_mut_ptr()) };
+    if rc == -1 {
+        return Err(vec![CompileDiagnostic::error(
+            "E_RUNTIME_COMPILER_UNAVAILABLE",
+            "reflect.Package.compile is not available: pass `{ compiler }` to BamlRuntime.instantiate()",
+        )]);
+    }
+    if rc != 0 || out_pair[0] == 0 {
+        return Err(vec![CompileDiagnostic::error(
+            "E_RUNTIME_COMPILER_HOST",
+            format!("sidecar compiler invocation failed with status {rc}"),
+        )]);
+    }
+    let ptr = out_pair[0] as usize as *mut u8;
+    let len = out_pair[1] as usize;
+    // SAFETY: host allocated `(ptr, len)` via `baml_wasm_alloc` and wrote valid UTF-8.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    unsafe { baml_wasm_free(ptr, len) };
+    String::from_utf8(bytes).map_err(|e| {
+        vec![CompileDiagnostic::error(
+            "E_RUNTIME_COMPILER_HOST",
+            format!("sidecar compiler returned invalid UTF-8: {e}"),
+        )]
+    })
+}
+
+fn json_obj_get<'a>(
+    entries: &'a [(String, bex2_runtime::embed_json::JsonVal)],
+    key: &str,
+) -> Option<&'a bex2_runtime::embed_json::JsonVal> {
+    entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+fn json_u32(val: Option<&bex2_runtime::embed_json::JsonVal>) -> Option<u32> {
+    match val {
+        Some(bex2_runtime::embed_json::JsonVal::Int(n)) => u32::try_from(*n).ok(),
+        _ => None,
+    }
+}
+
+fn json_str(val: Option<&bex2_runtime::embed_json::JsonVal>) -> Option<&str> {
+    match val {
+        Some(bex2_runtime::embed_json::JsonVal::String(s)) => Some(s.as_str()),
+        _ => None,
+    }
+}
+
+fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in bytes {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' | b'\t' => continue,
+            _ => return Err("invalid base64 character"),
+        };
+        buf = (buf << 6) | u32::from(v);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            #[allow(clippy::cast_possible_truncation)]
+            out.push((buf >> bits) as u8);
+            buf &= (1u32 << bits) - 1;
+        }
+    }
+    Ok(out)
+}
+
+fn format_sidecar_request(
+    package_name: &str,
+    files: &[(String, String)],
+    host_image: &[u8],
+    dry_run: bool,
+    ids: Option<bex2_runtime::runtime_compile::IdPlacement>,
+    placement: Option<bex2_runtime::runtime_compile::ModulePlacement>,
+) -> String {
+    let mut out = String::with_capacity(256);
+    out.push_str(r#"{"package_name":"#);
+    write_escaped_str(&mut out, package_name);
+    out.push_str(r#","files":["#);
+    for (i, (path, content)) in files.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        write_escaped_str(&mut out, path);
+        out.push(',');
+        write_escaped_str(&mut out, content);
+        out.push(']');
+    }
+    out.push(']');
+    if let Ok(text) = std::str::from_utf8(host_image)
+        && let Ok(bex2_runtime::embed_json::JsonVal::Object(entries)) = parse_json(text)
+        && let Some(bex2_runtime::embed_json::JsonVal::Object(pkgs)) =
+            json_obj_get(&entries, "host_package_ids")
+    {
+        out.push_str(r#","host_package_ids":{"#);
+        for (i, (k, v)) in pkgs.iter().enumerate() {
+            if let bex2_runtime::embed_json::JsonVal::Int(id) = v {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_escaped_str(&mut out, k);
+                out.push(':');
+                out.push_str(&id.to_string());
+            }
+        }
+        out.push('}');
+    }
+    out.push_str(r#","dry_run":"#);
+    out.push_str(if dry_run { "true" } else { "false" });
+    if let Some(ids) = ids {
+        let _ = write!(
+            out,
+            r#","package_id":{},"type_def_base":{},"global_base":{}"#,
+            ids.package, ids.type_def_base, ids.global_base
+        );
+    }
+    if let Some(p) = placement {
+        let _ = write!(
+            out,
+            r#","data_base":{},"table_base":{},"site_base":{},"type_index_base":{}"#,
+            p.data_base, p.table_base, p.site_base, p.type_index_base
+        );
+    }
+    out.push('}');
+    out
+}
+
+struct ParsedSidecarResponse {
+    wasm_b64: String,
+    type_def_count: u32,
+    global_count: u32,
+    data_len: u32,
+    table_len: u32,
+    site_count: u32,
+    static_type_count: u32,
+}
+
+fn parse_sidecar_response(
+    raw: &str,
+) -> Result<ParsedSidecarResponse, Vec<bex2_runtime::runtime_compile::CompileDiagnostic>> {
+    use bex2_runtime::runtime_compile::CompileDiagnostic;
+    let parsed = parse_json(raw).map_err(|e| {
+        vec![CompileDiagnostic::error(
+            "E_RUNTIME_COMPILER_HOST",
+            format!("invalid JSON from sidecar compiler: {e}"),
+        )]
+    })?;
+    let bex2_runtime::embed_json::JsonVal::Object(entries) = parsed else {
+        return Err(vec![CompileDiagnostic::error(
+            "E_RUNTIME_COMPILER_HOST",
+            "sidecar compiler response must be a JSON object",
+        )]);
+    };
+    let ok = json_str(json_obj_get(&entries, "ok")) == Some("true");
+    if !ok {
+        let mut diags = Vec::new();
+        if let Some(bex2_runtime::embed_json::JsonVal::Array(arr)) =
+            json_obj_get(&entries, "diagnostics")
+        {
+            for item in arr {
+                if let bex2_runtime::embed_json::JsonVal::Object(d) = item {
+                    diags.push(CompileDiagnostic {
+                        code: json_str(json_obj_get(d, "code"))
+                            .unwrap_or("E_COMPILE")
+                            .to_owned(),
+                        message: json_str(json_obj_get(d, "message"))
+                            .unwrap_or("compilation failed")
+                            .to_owned(),
+                        severity: json_str(json_obj_get(d, "severity")).map(str::to_owned),
+                        title: json_str(json_obj_get(d, "title")).map(str::to_owned),
+                        phase: json_str(json_obj_get(d, "phase")).map(str::to_owned),
+                        primary_label: None,
+                    });
+                }
+            }
+        }
+        if diags.is_empty() {
+            diags.push(CompileDiagnostic::error(
+                "E_COMPILE",
+                "sidecar compilation failed",
+            ));
+        }
+        return Err(diags);
+    }
+    let wasm_b64 = json_str(json_obj_get(&entries, "wasm_b64"))
+        .unwrap_or("")
+        .to_owned();
+    let type_def_count = json_u32(json_obj_get(&entries, "type_def_count")).unwrap_or(0);
+    let global_count = json_u32(json_obj_get(&entries, "global_count")).unwrap_or(0);
+    let data_len = json_u32(json_obj_get(&entries, "data_len")).unwrap_or(0);
+    let table_len = json_u32(json_obj_get(&entries, "table_len")).unwrap_or(0);
+    let site_count = json_u32(json_obj_get(&entries, "site_count")).unwrap_or(0);
+    let static_type_count = json_u32(json_obj_get(&entries, "static_type_count")).unwrap_or(0);
+    Ok(ParsedSidecarResponse {
+        wasm_b64,
+        type_def_count,
+        global_count,
+        data_len,
+        table_len,
+        site_count,
+        static_type_count,
+    })
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature required by CompilerHooks::compile function pointer"
+)]
+fn wasm_sidecar_compile(
+    job: bex2_runtime::runtime_compile::CompileJob<'_>,
+) -> Result<
+    bex2_runtime::runtime_compile::CompiledModule,
+    Vec<bex2_runtime::runtime_compile::CompileDiagnostic>,
+> {
+    use bex2_runtime::runtime_compile::{CompileDiagnostic, CompiledModule};
+    let pkg_name = "dynamic_pkg";
+    // Pass 1: dry-run to measure exact type/global/data/table/site counts.
+    let probe_req = format_sidecar_request(pkg_name, &job.files, job.host_image, true, None, None);
+    let probe_raw = call_host_compiler(&probe_req)?;
+    let probe = parse_sidecar_response(&probe_raw)?;
+
+    // Reserve exact runtime IDs and module placement in the host.
+    let ids = job
+        .reserve
+        .ids(probe.type_def_count, probe.global_count)
+        .map_err(|e| vec![CompileDiagnostic::error("E_RUNTIME_RESERVE", e)])?;
+    let placement = job
+        .reserve
+        .module(
+            probe.data_len,
+            probe.table_len,
+            probe.site_count,
+            probe.static_type_count,
+        )
+        .map_err(|e| vec![CompileDiagnostic::error("E_RUNTIME_RESERVE", e)])?;
+
+    // Pass 2: compile with the reserved bases.
+    let emit_req = format_sidecar_request(
+        pkg_name,
+        &job.files,
+        job.host_image,
+        false,
+        Some(ids),
+        Some(placement),
+    );
+    let emit_raw = call_host_compiler(&emit_req)?;
+    let emitted = parse_sidecar_response(&emit_raw)?;
+    let bytes = decode_base64(&emitted.wasm_b64).map_err(|e| {
+        vec![CompileDiagnostic::error(
+            "E_RUNTIME_COMPILER_HOST",
+            format!("invalid base64 wasm from sidecar compiler: {e}"),
+        )]
+    })?;
+
+    Ok(CompiledModule {
+        bytes,
+        surface: Vec::new(),
+        ids,
+        module: placement,
+    })
+}
+
 /// A call handle: a running call, or a call that failed/finished synchronously.
 enum Handle {
     Running(CallId),

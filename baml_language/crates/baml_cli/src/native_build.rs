@@ -466,7 +466,28 @@ pub(crate) fn build_wasm_linked_module(
     };
     let wasm_target = native_link::WASM_TARGET_TRIPLE;
 
-    let compile_wasm_obj = || baml_wasm::compile_object(linked, roots, pack_mode, &wasm_opts);
+    let host_image = baml_wasm::reaches_runtime_compile(linked, roots).then(|| {
+        let pkg_map: serde_json::Map<String, serde_json::Value> = linked
+            .packages
+            .iter()
+            .filter_map(|p| {
+                let name = p.meta.claimed.name.as_deref()?;
+                Some((name.to_owned(), serde_json::Value::from(p.idx.raw())))
+            })
+            .collect();
+        serde_json::to_vec(&serde_json::json!({ "host_package_ids": pkg_map }))
+            .expect("host package map serializes")
+    });
+    let compile_wasm_obj = || match &host_image {
+        Some(image) => baml_wasm::compile_object_with_image(
+            linked,
+            roots,
+            pack_mode,
+            &wasm_opts,
+            image.clone(),
+        ),
+        None => baml_wasm::compile_object(linked, roots, pack_mode, &wasm_opts),
+    };
 
     let needed_user_crates = baml_cranelift::reachable_user_rust_crates(linked, roots);
     let (wasm_obj, runtime_lib, extras) = if needed_user_crates.is_empty() {

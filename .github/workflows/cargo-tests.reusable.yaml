@@ -1541,10 +1541,14 @@ jobs:
             -- -D warnings
         working-directory: baml_language
 
+      - name: "Build baml_wasm_compiler sidecar for wasm32"
+        run: cargo build --target wasm32-unknown-unknown --profile wasm-runtime -p baml_wasm_compiler
+        working-directory: baml_language
+
       - name: "Run stackless scheduler adversarial and Wasm runtime unit tests"
         run: |
           RUSTFLAGS="--cfg baml_stackless" cargo nextest run -p bex2_scheduler --test stackless_tests --test stackless_adversarial_tests
-          cargo nextest run -p baml_wasm -p bex2_runtime --test wasm_abi_drift
+          cargo nextest run -p baml_wasm -p baml_wasm_compiler -p bex2_runtime --test dynamic_load_tests --test wasm_abi_drift
         working-directory: baml_language
 
       - name: "Run Wasm CLI E2E and differential tests"
