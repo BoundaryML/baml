@@ -1,0 +1,187 @@
+name: BAML Release - Verify native toolchain
+
+# Pre-publish gate: installs the candidate wrapper and toolchain archives into
+# an empty BAML_HOME with the official installer, then checks, tests, runs and
+# packs the Rust extension examples (`examples/rust_ext/{pkg_regex,pkg_io,app}`)
+# with `--native` and runs the packed binaries. The checkout is sparse (no
+# `baml_language/`), so the toolchain cannot borrow a development checkout's
+# Rust SDK or prebuilt runtime archives.
+#
+# Covered: macOS arm64/x86_64, Linux GNU arm64/x86_64 (required), Windows
+# x64 and macOS -> Linux GNU cross-packing (best-effort, see
+# baml_language/docs/native-toolchain.md). Not covered: Linux musl hosts and
+# Windows arm64 (no native runner); their archives still pass the layout
+# check in build2-toolchain.
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: "Exact repository commit under test"
+        type: string
+        required: true
+      version:
+        description: "Canonical toolchain version"
+        type: string
+        required: true
+      wrapper_version:
+        description: "Wrapper version packed for this release"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: Verify --native (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.experimental }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, runner: blacksmith-6vcpu-macos-latest, experimental: false }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel, experimental: false }
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-latest, experimental: false }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, experimental: false }
+          - { target: x86_64-pc-windows-msvc, runner: windows-latest, experimental: true }
+    env:
+      CARGO_NET_RETRY: 10
+      RUSTUP_MAX_RETRIES: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            examples/rust_ext
+      - name: Confirm no compiler checkout is present
+        run: test ! -e baml_language
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-${{ matrix.target }}
+          path: candidates
+      - uses: actions/download-artifact@v8
+        with:
+          name: wrapper-baml
+          path: candidates
+      - name: Ensure rustup
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: Install, then check, test, run and pack the Rust extension examples
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ inputs.version }}
+          WRAPPER_VERSION: ${{ inputs.wrapper_version }}
+        run: |
+          set -euo pipefail
+          py=python3
+          if [[ "$TARGET" == *windows-msvc ]]; then py=python; fi
+          rustup --version
+          "$py" scripts/baml-verify-native-release \
+            --target "$TARGET" \
+            --version "$VERSION" \
+            --wrapper-version "$WRAPPER_VERSION" \
+            --artifacts candidates \
+            --work "$RUNNER_TEMP/native-verify" \
+            --log "$RUNNER_TEMP/native-verify-$TARGET.json"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-verify-${{ matrix.target }}
+          path: ${{ runner.temp }}/native-verify-${{ matrix.target }}.json
+          if-no-files-found: ignore
+
+  # Cross-compiling to Linux GNU: pack from macOS (the CLI downloads
+  # `lib/x86_64-unknown-linux-gnu/`, including its glibc sysroot, from that
+  # target's candidate archive), then run the binaries on Linux. Best-effort
+  # until it has passed a few releases.
+  cross-pack-linux-gnu:
+    name: Cross-pack --native (aarch64-apple-darwin -> x86_64-unknown-linux-gnu)
+    runs-on: blacksmith-6vcpu-macos-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            examples/rust_ext
+      - name: Confirm no compiler checkout is present
+        run: test ! -e baml_language
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-aarch64-apple-darwin
+          path: candidates
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-x86_64-unknown-linux-gnu
+          path: candidates
+      - uses: actions/download-artifact@v8
+        with:
+          name: wrapper-baml
+          path: candidates
+      - name: Install, then cross-pack for Linux
+        env:
+          VERSION: ${{ inputs.version }}
+          WRAPPER_VERSION: ${{ inputs.wrapper_version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/baml-verify-native-release \
+            --target aarch64-apple-darwin \
+            --version "$VERSION" \
+            --wrapper-version "$WRAPPER_VERSION" \
+            --artifacts candidates \
+            --work "$RUNNER_TEMP/native-verify" \
+            --cross-target x86_64-unknown-linux-gnu \
+            --cross-out "$RUNNER_TEMP/cross-packed" \
+            --log "$RUNNER_TEMP/native-cross-pack.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: native-cross-packed-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/cross-packed
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-cross-pack-log
+          path: ${{ runner.temp }}/native-cross-pack.json
+          if-no-files-found: ignore
+
+  cross-run-linux-gnu:
+    name: Run cross-packed --native binaries (x86_64-unknown-linux-gnu)
+    needs: [cross-pack-linux-gnu]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-cross-packed-x86_64-unknown-linux-gnu
+          path: cross-packed
+      - name: Run the binaries packed on macOS
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/baml-verify-native-release \
+            --target x86_64-unknown-linux-gnu \
+            --version "$VERSION" \
+            --run-packed cross-packed

@@ -24,7 +24,7 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 ├── login/cache/                  shared Boundary login cache
 │   └── <endpoint-hash>.json       saved login for one endpoint
 ├── telemetry.toml                CLI analytics opt-out
-├── toolchains/<version>/         installed baml-cli
+├── toolchains/<version>/         installed baml-cli, native runtime (lib/<target>/) and Rust SDK (rust/)
 ├── manifest-cache/
 └── bridges/<version>/<target>/   native library, shared by every language
 ```

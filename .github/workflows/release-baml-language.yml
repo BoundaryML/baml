@@ -416,6 +416,19 @@ jobs:
       source_sha: ${{ needs.plan.outputs.source_sha }}
       wrapper_version: ${{ needs.plan.outputs.wrapper_version }}
 
+  # Every channel installs the candidate toolchain with the official installer
+  # and builds the Rust extension examples with `--native` before publishing.
+  verify-native-toolchain:
+    name: Verify native toolchain
+    needs: [plan, build-toolchain, build-baml-wrapper]
+    uses: ./.github/workflows/verify2-native-toolchain.reusable.yaml
+    permissions:
+      contents: read
+    with:
+      source_sha: ${{ needs.plan.outputs.source_sha }}
+      version: ${{ needs.plan.outputs.version }}
+      wrapper_version: ${{ needs.plan.outputs.wrapper_version }}
+
   wrapper-tests:
     name: Wrapper tests
     needs: [plan, build-baml-wrapper]
@@ -605,6 +618,8 @@ jobs:
       - build-vsix
       - build-baml-wrapper
       - wrapper-tests
+      # `--native` must work from a clean install before anything publishes.
+      - verify-native-toolchain
       - build-python-sdk
       - build-nodejs-sdk
       - build-web-sdk
