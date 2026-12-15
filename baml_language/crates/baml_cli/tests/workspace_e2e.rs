@@ -12,7 +12,8 @@ fn write(dir: &Path, path: &str, text: &str) {
 }
 
 /// `apps/desk` uses `packages/auth`, under another name that the workspace
-/// shares; `packages/search` uses nothing.
+/// shares; `packages/search` uses nothing. The source folder of `auth` could
+/// not be a namespace, and needn't be: it is in no name.
 fn create_workspace(dir: &Path) {
     write(
         dir,
@@ -33,13 +34,13 @@ fn create_workspace(dir: &Path) {
     write(
         dir,
         "packages/auth/baml.toml",
-        "[package]\nname = \"auth\"\nsrc = \"lib\"\n\n[test]\ndefault = \"quick\"\n\n\
+        "[package]\nname = \"auth\"\nsrc = \"my-src/test\"\n\n[test]\ndefault = \"quick\"\n\n\
          [test.profiles.quick]\nargs = [\"-x\", \"slow\"]\n\n\
          [test.profiles.ci]\nargs = [\"-i\", \"slow\"]\n",
     );
     write(
         dir,
-        "packages/auth/lib/oauth/greet.baml",
+        "packages/auth/my-src/test/oauth/greet.baml",
         "function greet(name: string) -> string {\n    \"hi \" + name\n}\n\n\
          test \"same\" {\n    assert.is_true(true)\n}\n\n\
          test \"slow\" {\n    assert.is_true(true)\n}\n",
@@ -113,15 +114,21 @@ fn test_runs_the_packages_it_is_pointed_at() {
     ];
     assert_eq!(listed(dir, "", &[]), all);
     assert_eq!(listed(dir, "docs", &[]), all);
-    assert_eq!(listed(dir, "packages/auth/lib", &["--workspace"]), all);
-    assert_eq!(listed(dir, "packages/auth/lib/oauth", &[]), all[..1]);
+    assert_eq!(
+        listed(dir, "packages/auth/my-src/test", &["--workspace"]),
+        all
+    );
+    assert_eq!(
+        listed(dir, "packages/auth/my-src/test/oauth", &[]),
+        all[..1]
+    );
     assert_eq!(listed(dir, "packages/auth", &["-p", "search"]), all[2..]);
     assert_eq!(listed(dir, "", &["-p", "desk", "-p", "search"]), all[1..]);
 
     let (code, stdout, stderr) = run(dir, "", &["test"]);
     assert_eq!(code, 0, "{stdout}\n{stderr}");
     for name in all {
-        assert!(stderr.contains(&format!("PASS {name}")), "{stderr}");
+        assert!(stdout.contains(&format!("PASS {name}")), "{stdout}");
     }
     assert!(stderr.contains("3 passed, 0 failed, 3 total"), "{stderr}");
 }
@@ -194,14 +201,14 @@ fn a_failure_in_one_package_fails_the_run() {
         "packages/search/index.baml",
         "test \"same\" {\n    assert.equal(1, 2)\n}\n",
     );
-    let (code, _, stderr) = run(dir, "", &["test"]);
+    let (code, stdout, stderr) = run(dir, "", &["test"]);
     assert_ne!(code, 0);
-    assert!(stderr.contains("FAIL search root::same"), "{stderr}");
+    assert!(stdout.contains("FAIL search root::same"), "{stdout}");
     assert!(stderr.contains("2 passed, 1 failed, 3 total"), "{stderr}");
 }
 
 #[test]
-fn a_changed_dependency_runs_the_tests_of_what_uses_it() {
+fn since_covers_the_packages_a_package_uses() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     create_workspace(dir);
@@ -209,14 +216,20 @@ fn a_changed_dependency_runs_the_tests_of_what_uses_it() {
     git(dir, &["add", "."]);
     git(dir, &["commit", "--quiet", "-m", "base"]);
     let since = ["--since", "HEAD", "--incremental"];
-    assert!(listed(dir, "", &since).is_empty());
+    // The tests of a package that uses others are never narrowed.
+    assert_eq!(listed(dir, "", &since), ["desk root::same"]);
 
     write(
         dir,
-        "packages/auth/lib/oauth/greet.baml",
+        "packages/auth/my-src/test/oauth/greet.baml",
         "function greet(name: string) -> string {\n    \"hello \" + name\n}\n",
     );
     assert_eq!(listed(dir, "", &since), ["desk root::same"]);
+    let (_, _, stderr) = run(dir, "", &[&["test", "--list"][..], &since].concat());
+    assert!(
+        stderr.contains("greet.baml` changed, in a package this one uses"),
+        "{stderr}"
+    );
 }
 
 #[test]

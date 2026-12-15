@@ -1814,7 +1814,7 @@ mod tests {
     fn test_load_project_empty_dir_errors() {
         let tmp = tempfile::tempdir().unwrap();
         // Write a valid manifest so the project root is recognized, but
-        // no `.baml` files in `baml_src/`.
+        // no `.baml` files in its source folder.
         std::fs::write(
             tmp.path().join("baml.toml"),
             "[package]\nname = \"empty\"\nsrc = \"baml_src\"\n",

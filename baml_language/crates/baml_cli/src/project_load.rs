@@ -384,6 +384,19 @@ pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathB
     Ok((packages.len() == 1).then(|| packages.remove(0).root))
 }
 
+/// Whether `from` (or cwd when omitted) is in a package or a workspace. A
+/// project that only lacks its `baml.toml` is an error; see
+/// [`refuse_missing_manifest`] for `explicit`.
+pub(crate) fn is_in_project(from: Option<&Path>, explicit: bool) -> Result<bool> {
+    let start = resolve_search_start(from)?;
+    let location = workspace::locate(&NativeFiles, &start);
+    if location.package.is_none() && location.workspace.is_none() {
+        refuse_missing_manifest(&start, explicit)?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 /// [`find_project_root_from`], where a workspace with several packages is an
 /// error that asks for the one `command` should act on.
 pub(crate) fn one_project_root(from: Option<&Path>, command: &str) -> Result<Option<PathBuf>> {

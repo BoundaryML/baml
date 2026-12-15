@@ -21,7 +21,7 @@ use sys_native::CallId;
 use crate::{
     output::{CommandContext, RawCommand, Report, Style},
     project_load::{
-        find_project_root_from, one_project_dir, resolve_search_start, resolve_standalone_file,
+        find_project_root_from, is_in_project, one_project_dir, resolve_standalone_file,
         validate_file_project_flags, workspace_db,
     },
     project_session::ProjectSession,
@@ -585,10 +585,7 @@ impl RunArgs {
             Self::print_run_help_to_stderr();
             Ok(crate::ExitCode::Failure)
         };
-        if is_default
-            && self.file.is_none()
-            && find_project_root_from(self.project_dir.as_deref())?.is_none()
-        {
+        if is_default && self.file.is_none() && !is_in_project(self.project_dir.as_deref(), true)? {
             return print_help();
         }
 
@@ -783,7 +780,7 @@ impl RunArgs {
         if self.file.is_some() {
             return self.run_single_target(ENTRY_POINT, reporter);
         }
-        if find_project_root_from(self.project_dir.as_deref())?.is_none() {
+        if !is_in_project(self.project_dir.as_deref(), true)? {
             return print_help();
         }
         let prepared = self.load_and_compile()?;
@@ -2010,16 +2007,7 @@ pub(crate) fn expression_db(
         expression_workspace,
     )
     .is_ok();
-    // At the top of a workspace with several packages there is a project to
-    // try, once the user says which.
-    let in_workspace = || {
-        resolve_search_start(project_dir).is_ok_and(|start| {
-            workspace::locate(&workspace::NativeFiles, &start)
-                .workspace
-                .is_some()
-        })
-    };
-    if isolated || file.is_some() || (discovered_root.is_none() && !in_workspace()) {
+    if isolated || file.is_some() || !is_in_project(project_dir, project_dir.is_some())? {
         return Ok(ExpressionDb {
             db: expression_db,
             package: expression_workspace,

@@ -2331,8 +2331,10 @@ fn a_project_that_has_to_change_says_what_to_write() {
         write_files(tmp.path(), &files);
         let project = tmp.path().join(project);
         for command in ["check", "run", "test", "generate", "describe", "fmt"] {
+            let expression = vec!["run", "-e", "main()"];
             for (cwd, args) in [
                 (project.as_path(), vec![command]),
+                (project.as_path(), expression),
                 (
                     tmp.path(),
                     vec![command, "--project-dir", project.to_str().unwrap()],
@@ -2364,12 +2366,6 @@ fn files_outside_the_source_folder_are_not_read() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "1");
 }
 
-// ============================================================================
-// Tests for manifest-less execution: `baml.toml` is opt-in, a `baml_src/`
-// directory alone is a valid project for run/test/generate/pack.
-// ============================================================================
-
-/// `baml run --list` works on a `baml_src/`-only project (no `baml.toml`).
 #[test]
 fn run_list_shows_the_project_functions() {
     let built = &common::baml_cli();
@@ -2399,9 +2395,7 @@ fn run_list_shows_the_project_functions() {
     );
 }
 
-/// `baml run <fn>` actually *executes* a function in a manifest-less
-/// `baml_src/` project — the headline of this change, proven end-to-end
-/// (not just `--list`). `answer` is pure (no LLM), so it runs hermetically.
+/// `answer` is pure (no LLM), so it runs hermetically.
 #[test]
 fn run_executes_a_function_by_name() {
     let built = &common::baml_cli();
@@ -2770,8 +2764,6 @@ function read_item<T extends BoxLike>(box: T) -> T.Item {
     assert_eq!(generic_box_get["return_type"].as_str(), Some("T"));
 }
 
-/// `baml run -e <expr>` picks up a manifest-less `baml_src/` project's
-/// definitions (the `has_explicit_project` marker now accepts `baml_src/`).
 #[test]
 fn run_expr_sees_the_project_functions() {
     let built = &common::baml_cli();
@@ -3073,9 +3065,6 @@ fn run_expr_takes_its_value_from_a_final_expression_or_its_returns() {
     }
 }
 
-/// `baml test` reaches test discovery on a manifest-less `baml_src/`
-/// project: a project with no test blocks reports that no tests were selected,
-/// proving the loader accepted it rather than bailing on the missing manifest.
 #[test]
 fn test_without_tests_says_none_are_selected() {
     let built = &common::baml_cli();
@@ -3217,10 +3206,6 @@ fn shebang_can_name_a_specific_function() {
     );
 }
 
-/// Generators are declared in `baml.toml`'s `[generator.<name>]` sections,
-/// so a manifest-less `baml_src/`-only project has nowhere to declare one:
-/// `baml generate` reports the missing-generator hint rather than producing
-/// output.
 #[test]
 fn generate_without_generators_says_so() {
     let built = &common::baml_cli();

@@ -12,9 +12,9 @@
 //!
 //! Whatever the analysis cannot see runs everything: a changed file under the
 //! project root that is not a `.baml` source (`baml.toml`, a prompt asset, …)
-//! other than known untracked CLI-generated output,
-//! a changed package it depends on, a base revision that does not compile, a merge conflict, or a `.baml` file
-//! the project does not load.
+//! other than known untracked CLI-generated output, a changed package it
+//! depends on, a base revision that does not compile, a merge conflict, or a
+//! `.baml` file the project does not load.
 
 use std::{
     collections::{BTreeMap, HashMap},

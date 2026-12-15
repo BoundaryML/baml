@@ -771,11 +771,9 @@ fn manifest_file_id() -> FileId {
 /// validated `GeneratorDef`s plus any diagnostics collected during
 /// validation (spans point into `baml.toml` via [`manifest_file_id()`]).
 ///
-/// A manifest-less project (`baml_src/` only) has no `baml.toml`, hence no
-/// generators — the caller surfaces that as the "no `[generator]` sections"
-/// hint. A malformed manifest is impossible to reach here: the strict
-/// project loader parses and validates `baml.toml` before we ever get this
-/// far, so a parse error returns empty rather than double-reporting.
+/// A malformed manifest is impossible to reach here: the strict project
+/// loader parses and validates `baml.toml` before we ever get this far, so a
+/// parse error returns empty rather than double-reporting.
 fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
     let mut generators = Vec::new();
     let mut diags = Vec::new();
