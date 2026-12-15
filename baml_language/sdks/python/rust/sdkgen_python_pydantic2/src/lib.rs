@@ -149,7 +149,7 @@ const HEADER: &str = concat!(
 );
 
 /// A user BAML source file as it should appear in `_inlinedbaml.py`.
-/// `rel_path` is relative to the `baml_src/` root (e.g. `"lorem/foo.baml"`).
+/// `rel_path` is relative to the source folder (e.g. `"lorem/foo.baml"`).
 pub type UserBamlFile = (PathBuf, String);
 
 /// Generated Python file tree plus deterministic public host-name renames.

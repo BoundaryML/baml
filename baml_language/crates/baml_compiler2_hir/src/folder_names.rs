@@ -15,7 +15,7 @@ use crate::{file_package::root_relative_path, package::visible_packages};
 /// package mean anything.
 #[derive(Debug, Clone, PartialEq, Eq, salsa::SalsaValue)]
 pub struct MisnamedFolder {
-    /// The folder, relative to its package: `baml_src/support/my-prompts`.
+    /// The folder, relative to the folder with the package's `baml.toml`.
     pub path: String,
     /// What is wrong and what to do about it.
     pub message: String,

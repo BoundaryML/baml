@@ -545,7 +545,7 @@ impl RunArgs {
         }
 
         // Helpful redirect when the user typed a path as the positional
-        // (e.g. `baml run baml_src/main.baml`). Positional `<TARGET>` is
+        // (e.g. `baml run main.baml`). Positional `<TARGET>` is
         // always a function name; for a `.baml` source use `--file`.
         if let Some(target) = &self.target
             && looks_like_path(target)

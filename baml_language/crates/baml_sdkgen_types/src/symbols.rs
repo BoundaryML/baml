@@ -15,8 +15,8 @@ pub enum Symbol {
 /// Where the symbol was defined in user BAML source.
 #[derive(Clone, Debug)]
 pub struct Origin {
-    /// Path of the defining `.baml` file, relative to the
-    /// `baml_src/` root. Same string form as keys in
+    /// Path of the defining `.baml` file, relative to the source
+    /// folder. Same string form as keys in
     /// `_inlinedbaml.py`'s FILES dict.
     pub source_file_path: String,
     /// Byte offset of the symbol's definition start within that

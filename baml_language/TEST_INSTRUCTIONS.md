@@ -263,12 +263,13 @@ you can't see, `describe` it; do not guess stdlib names or signatures.
 ## Setting up a project
 
 ```bash
-$BAML init <dir> --name <name>      # scaffolds <dir>/baml.toml + <dir>/baml_src/main.baml
+$BAML init <dir> --name <name>      # scaffolds <dir>/baml.toml + <dir>/main.baml
                                     # (refuses to clobber an existing baml.toml)
 $BAML new <dir>                     # like init but creates a fresh dir (errors if it exists)
 ```
 
-`baml.toml` minimum is just `[package]\nname = "..."`. Source lives under `baml_src/**.baml`.
+`baml.toml` minimum is just `[package]\nname = "..."`. Source lives next to it, or in the folder that
+`src` names (`src = "baml_src"`).
 An optional `[scripts]` table aliases `baml run` invocations (e.g. `dev = "-f main"`).
 
 ## Running code
