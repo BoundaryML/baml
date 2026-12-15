@@ -342,10 +342,6 @@ pub struct Applied {
     pub roots_changed: bool,
 }
 
-/// A host's callback for applied source mutations (see
-/// [`GlobalState::set_source_observer`]).
-pub type SourceObserver = Arc<dyn Fn(&Applied) + Send + Sync>;
-
 pub struct GlobalState {
     db: ProjectDatabase,
     revision: SourceRevision,
@@ -371,12 +367,6 @@ pub struct GlobalState {
     /// short instead of letting it burn to completion.
     in_flight_reads: HashMap<(SessionKey, lsp_server::RequestId), salsa::CancellationToken>,
     fs: Arc<dyn ProjectFs>,
-    /// Notified after every batch that advanced the revision, so a host can
-    /// drive work that is not the protocol layer's business (e.g., WASM host
-    /// rebuilds). The observer is called on the owner thread with the owner's
-    /// own `&Applied`: it must only hand the facts off (a channel send), never
-    /// block or re-enter the state.
-    source_observer: Option<SourceObserver>,
     handle: OwnerHandle,
     events: crossbeam_channel::Receiver<OwnerEvent>,
 }
@@ -412,7 +402,6 @@ impl GlobalState {
             executors,
             in_flight_reads: HashMap::new(),
             fs,
-            source_observer: None,
             handle: OwnerHandle { tx },
             events,
         };
@@ -429,12 +418,6 @@ impl GlobalState {
 
     pub fn fs(&self) -> &Arc<dyn ProjectFs> {
         &self.fs
-    }
-
-    /// Install the host's source-change observer (see the field docs). One
-    /// observer per process; installing a second replaces the first.
-    pub fn set_source_observer(&mut self, observer: SourceObserver) {
-        self.source_observer = Some(observer);
     }
 
     // ── Read side ─────────────────────────────────────────────────────────
@@ -814,9 +797,6 @@ impl GlobalState {
         }
         // A removed root's markers must not outlive it in any editor.
         diagnostics::publish_cleared(self, &applied.cleared);
-        if let Some(observer) = &self.source_observer {
-            observer(&applied);
-        }
         applied
     }
 

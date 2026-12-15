@@ -11,12 +11,9 @@
   "private": true,
   "scripts": {
     "build": "turbo run build",
-    "build:wasm": "wasm-pack build ../baml_language/crates/bridge_wasm --target web --out-dir ../../../typescript2/pkg-playground/wasm --release --scope b",
     "clean": "pnpm -r clean",
     "dev:cargo": "cargo watch -C ../baml_language  --ignore '**/target/**' --skip-local-deps --watch-when-idle -w crates -x 'build -p baml_cli'",
-    "dev:promptfiddle": "turbo run dev --filter app-promptfiddle --filter @b/pkg-playground '//#dev:wasm'",
     "dev:vscode": "turbo run dev --filter=baml-language '//#dev:cargo'",
-    "dev:wasm": "BRIDGE_WASM_FORCE_RERUN=1 npx nodemon --watch ../baml_language --ignore '**/target/**' --ext rs,toml --exec \"pnpm build:wasm\"",
     "dev:website": "turbo run dev --filter app-website",
     "format": "biome check",
     "format:ci": "biome ci --changed --no-errors-on-unmatched",

@@ -1215,71 +1215,15 @@ fn feature_harness() -> Harness {
     harness
 }
 
-/// A workspace with one file containing a runnable function and a test.
-const LENS_FIXTURE: &str = "function greet(name: string) -> string {\n    name\n}\n\n\
-                            test \"greets\" {\n    assert.is_true(greet(\"a\") == \"a\")\n}\n";
-
-fn lens_harness() -> Harness {
-    let mut harness = Harness::new();
-    harness.fs.add_project(&harness.ws);
-    harness.fs.write(harness.ws.join("lens.baml"), LENS_FIXTURE);
-    harness.init_session(SessionKey(1), &[lsp_types::PositionEncodingKind::UTF16]);
-    harness.settle();
-    harness
-}
-
-/// Code lenses remain callable directly by hosts that want runnable test/function
-/// positions, even though the server does not advertise `codeLensProvider`.
-#[test]
-fn code_lenses_report_functions_and_tests() {
-    let mut harness = lens_harness();
-    let uri = harness.uri("lens.baml");
-    let response = harness
-        .request(
-            SessionKey(1),
-            "textDocument/codeLens",
-            serde_json::json!({ "textDocument": { "uri": uri } }),
-        )
-        .expect("code lenses succeed");
-    let lenses = response.as_array().expect("lens array");
-    assert_eq!(
-        lenses.len(),
-        2,
-        "one per function and test, got: {lenses:?}"
-    );
-
-    let project = harness.ws.to_string_lossy().into_owned();
-    let function_lens = &lenses[0];
-    assert_eq!(
-        function_lens["command"]["arguments"][0],
-        serde_json::json!({ "projectPath": project, "functionName": "greet" })
-    );
-    // Positioned on the name token, not the whole declaration.
-    assert_eq!(function_lens["range"]["start"]["line"], 0);
-    assert_eq!(
-        function_lens["range"]["start"]["character"],
-        serde_json::json!(9)
-    );
-
-    let test_lens = &lenses[1];
-    assert_eq!(
-        test_lens["command"]["arguments"][0],
-        serde_json::json!({ "projectPath": project, "testName": "greets" })
-    );
-    assert_eq!(test_lens["command"]["title"], "▶ Run test");
-
-    // Lenses ship resolved: `codeLens/resolve` is the identity.
-    let resolved = harness
-        .request(SessionKey(1), "codeLens/resolve", function_lens.clone())
-        .expect("resolve succeeds");
-    assert_eq!(&resolved, function_lens);
-}
-
+/// Code lenses and executeCommand are neither advertised nor supported.
 #[test]
 fn initialize_does_not_advertise_code_lens_or_execute_command() {
     let mut harness = Harness::new();
     harness.fs.add_project(&harness.ws);
-    harness.fs.write(harness.ws.join("lens.baml"), LENS_FIXTURE);
+    harness.fs.write(
+        harness.ws.join("lens.baml"),
+        "function greet(name: string) -> string {\n    name\n}\n",
+    );
     let sender = Arc::new(RecordingSender::default());
     harness.senders.insert(SessionKey(1), Arc::clone(&sender));
     harness.state.open_session(SessionKey(1), sender);
@@ -1303,6 +1247,19 @@ fn initialize_does_not_advertise_code_lens_or_execute_command() {
         .notify(SessionKey(1), "initialized", json!({}))
         .unwrap();
     harness.settle();
+
+    let uri = harness.uri("lens.baml");
+    let lens_error = harness
+        .request(
+            SessionKey(1),
+            "textDocument/codeLens",
+            serde_json::json!({ "textDocument": { "uri": uri } }),
+        )
+        .expect_err("textDocument/codeLens is not supported");
+    assert!(
+        matches!(lens_error, LspError::RequestNotSupported(_)),
+        "got {lens_error:?}"
+    );
 
     let error = harness
         .request(

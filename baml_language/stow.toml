@@ -467,7 +467,6 @@ approved_suffixes = ["typescript_web"]
 link_crates = ["bex_project", "sys_native", "sys_types"]
 
 # Bridge crates should go through bex_project for runtime access, not depend on bex internals directly.
-# bridge_wasm needs bex_heap and bex_resource_types for low-level sys ops.
 # bridge_python and bridge_cffi need bex_events for event handling.
 [[namespaces.dependency_rules]]
 pattern.select = "bex_*"

@@ -5,7 +5,7 @@ packages:
 # pnpm 11 promotes un-approved postinstall builds to errors. Approve the
 # transitive build-script dependencies the lockfile currently pulls in.
 allowBuilds:
-  '@bufbuild/buf': true
+  '@bufbuild/buf': set this to true or false
   '@mongodb-js/zstd': true
   # downloads a prebuilt binary; @posthog/nextjs-config shells out to it
   '@posthog/cli': true

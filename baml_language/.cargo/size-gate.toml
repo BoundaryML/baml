@@ -1,16 +1,14 @@
 baseline_dir = ".ci/size-gate"
 
-# The size gate tracks the three artifacts users actually ship:
+# The size gate tracks the artifacts users actually ship:
 #   1. baml-cli       — the CLI binary (measured on every native platform)
 #   2. packed-program — a trivial program built with `baml pack`, i.e. the
 #                       pack-host binary + bytecode envelope a user ships
 #                       (measured on every native platform)
-#   3. bridge_wasm    — the WASM build
 #
 # Each artifact is gated on ONE metric (`gate`):
 #   * binaries (baml-cli, packed-program) gate on FILE size — the actual
 #     on-disk size a user installs/ships.
-#   * bridge_wasm gates on GZIP — what ships over the wire.
 # The non-gated size is still measured and shown in the report (clearly
 # marked), but it is not what we benchmark against.
 #
@@ -82,18 +80,3 @@ host_package = "baml_pack_host"
 host_bin = "baml-pack-host"
 fixture = "crates/tools_size_gate/fixtures/minimal.baml"
 function = "Identity"
-
-# WASM is gated on GZIP (the download size), not file size — that's what
-# actually ships over the wire. gate = "gzip" makes both the ceiling and
-# the delta use gzip, and the report flags it.
-[artifacts.bridge_wasm]
-kind = "cdylib"
-gate = "gzip"
-package = "bridge_wasm"
-target = "wasm32-unknown-unknown"
-no_default_features = true
-wasm = true
-policy.max_delta_pct = 3.0
-
-[artifacts.bridge_wasm.platform.wasm32-unknown-unknown]
-max_gzip_bytes = "5.6 MiB"

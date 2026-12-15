@@ -247,7 +247,6 @@ define_request_tables! {
     owner {
         "initialize" => initialize,
         "shutdown" => shutdown,
-        "codeLens/resolve" => code_lens_resolve,
     }
     snapshot {
         "baml/stdlibSource" => stdlib_source,
@@ -262,7 +261,6 @@ define_request_tables! {
         "workspace/symbol" => workspace_symbol,
         "textDocument/semanticTokens/range" => semantic_tokens_range,
         "textDocument/inlayHint" => inlay_hint,
-        "textDocument/codeLens" => code_lens,
     }
     snapshot_commit {
         "textDocument/semanticTokens/full" => semantic_tokens_full,

@@ -28,7 +28,6 @@
       "!**/.turbo/**",
       "!**/*.min.*",
       "!app-website/public/aiesyd26/**",
-      "!pkg-editor/src/themes/**",
       "!bun.lock",
       "!**/.vscode-test/**",
       "!**/tools/oxlint/anti-slop/**",
@@ -112,7 +111,6 @@
         }
       },
       "includes": [
-        "pkg-editor/package.json",
         "pkg-grammar/src/baml.ts",
         "pkg-grammar-treesitter/grammar.js"
       ]

@@ -44,5 +44,5 @@ pub use mutation::SourceMutation;
 pub use snapshot::{RequestCx, Snapshot};
 pub use state::{
     Applied, ClientSender, GlobalState, OwnerEvent, OwnerHandle, Responder, SessionKey,
-    SourceObserver, SourceRevision,
+    SourceRevision,
 };

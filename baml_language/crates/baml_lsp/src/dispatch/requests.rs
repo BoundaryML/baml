@@ -215,34 +215,6 @@ pub(super) fn shutdown(
     Ok(())
 }
 
-/// Payload carried on code lens items for web/WASM hosts that query
-/// `textDocument/codeLens` directly.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CodeLensArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    project_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    function_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    test_name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    testset_name: Option<String>,
-}
-
-/// Code lenses are produced fully resolved.
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "dispatch-table signature: every handler is fallible"
-)]
-pub(super) fn code_lens_resolve(
-    _state: &mut GlobalState,
-    _session: SessionKey,
-    lens: lsp_types::CodeLens,
-) -> Result<lsp_types::CodeLens, LspError> {
-    Ok(lens)
-}
-
 // ── Snapshot ─────────────────────────────────────────────────────────────
 
 /// Whole-document formatting. A file that does not parse yields no edits
@@ -740,77 +712,6 @@ pub(super) fn inlay_hint(
     Ok(Some(hints))
 }
 
-/// One lens per runnable item in the file, for web/WASM hosts that query
-/// `textDocument/codeLens` directly.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "dispatch-table signature: handlers own their params"
-)]
-pub(super) fn code_lens(
-    snap: &Snapshot,
-    params: lsp_types::CodeLensParams,
-) -> Result<Option<Vec<lsp_types::CodeLens>>, LspError> {
-    let path = paths::canonical_document_path(snap.roots(), &params.text_document.uri)?;
-    let db = snap.db();
-    let Some(file) = db.get_file(&path) else {
-        return Err(LspError::FileNotFound(path));
-    };
-    // Lenses run things, and only a workspace root has a runtime to run them
-    // in; stdlib and dependency files are read-only views.
-    let Some(project) = snap
-        .roots()
-        .root_for_path(&path)
-        .filter(|entry| entry.kind == baml_db::SourceRootKind::Workspace)
-        .map(|entry| entry.path.to_string_lossy().into_owned())
-    else {
-        return Ok(None);
-    };
-    let codec = PositionCodec::new(file.text(db), snap.cx().encoding);
-    let lenses = baml_ide::file_actions(db, file)
-        .into_iter()
-        .map(|action| {
-            let (title, args) = match action.kind {
-                baml_ide::FileActionKind::RunInPlayground => (
-                    "▶ Open 🐑 Playground",
-                    CodeLensArgs {
-                        project_path: Some(project.clone()),
-                        function_name: Some(action.name),
-                        ..CodeLensArgs::default()
-                    },
-                ),
-                baml_ide::FileActionKind::RunTest => (
-                    "▶ Run test",
-                    CodeLensArgs {
-                        project_path: Some(project.clone()),
-                        test_name: Some(action.name),
-                        ..CodeLensArgs::default()
-                    },
-                ),
-                baml_ide::FileActionKind::RunTestSet => (
-                    "▶ Run testset",
-                    CodeLensArgs {
-                        project_path: Some(project.clone()),
-                        testset_name: Some(action.name),
-                        ..CodeLensArgs::default()
-                    },
-                ),
-            };
-            lsp_types::CodeLens {
-                range: codec.byte_range_to_lsp(action.name_span),
-                command: Some(lsp_types::Command {
-                    title: title.to_owned(),
-                    command: "baml.run".to_owned(),
-                    arguments: Some(vec![serde_json::to_value(&args).unwrap_or_else(|error| {
-                        unreachable!("CodeLensArgs always serializes: {error}")
-                    })]),
-                }),
-                data: None,
-            }
-        })
-        .collect();
-    Ok(Some(lenses))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,29 +755,6 @@ mod tests {
         assert!(capabilities.diagnostic_provider.is_none());
         assert!(capabilities.code_lens_provider.is_none());
         assert!(capabilities.execute_command_provider.is_none());
-    }
-
-    #[test]
-    fn code_lens_args_round_trip_in_the_wire_spelling() {
-        let args = CodeLensArgs {
-            project_path: Some("/ws".to_owned()),
-            test_name: Some("adds".to_owned()),
-            ..CodeLensArgs::default()
-        };
-        let value = serde_json::to_value(&args).unwrap();
-        assert_eq!(
-            value,
-            serde_json::json!({ "projectPath": "/ws", "testName": "adds" }),
-            "absent fields are omitted, present ones are camelCase"
-        );
-        assert_eq!(
-            serde_json::from_value::<CodeLensArgs>(value).unwrap(),
-            args
-        );
-        assert_eq!(
-            serde_json::from_value::<CodeLensArgs>(serde_json::json!({})).unwrap(),
-            CodeLensArgs::default()
-        );
     }
 
     #[test]

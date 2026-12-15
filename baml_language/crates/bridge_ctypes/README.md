@@ -18,10 +18,6 @@ cd sdks/typescript/bridge_typescript && pnpm build:debug
 # generated header off:
 #   pnpm build:proto && pnpm build:tag-generated-files
 
-# TypeScript (ts-proto / buf) — typescript2/pkg-proto consumer
-cd typescript2/pkg-proto && pnpm generate
-#   -> typescript2/pkg-proto/src/generated/baml_bridge/cffi/v1/*.ts
-
 # Go (protoc-gen-go)
 sdks/go/baml_go/internal/cffi/generate.sh
 #   -> sdks/go/baml_go/internal/cffi/*.pb.go
@@ -37,6 +33,6 @@ sdks/swift/scripts/generate-protos.sh
 #      manifest; CI checks it on Linux instead of running the plugin)
 ```
 
-Other consumers (`bridge_cffi`, `bridge_wasm`, `sdks/python/rust/bridge_python`) use the Rust prost types via `bridge_ctypes` — nothing extra to regenerate. `sdks/rust/bridge_rust` is the exception: it vendors the generated file (see above) because it publishes to crates.io and must not depend on this engine-coupled crate.
+Other consumers (`bridge_cffi`, `sdks/python/rust/bridge_python`) use the Rust prost types via `bridge_ctypes` — nothing extra to regenerate. `sdks/rust/bridge_rust` is the exception: it vendors the generated file (see above) because it publishes to crates.io and must not depend on this engine-coupled crate.
 
 No generated clients exist for Ruby, Java/Kotlin, C#/.NET, or PHP. The Java and C# bridges read and write the wire by hand (`sdks/java/baml_bridge` `ProtoReader`, `sdks/csharp/bridge_csharp` `BamlGeneratedCanonicalCodecs.cs`, and the C# generator's metadata encoder), as does the engine's trace encoder (`crates/bex_engine/src/trace_value_encode.rs`): a change to a message's fields is mirrored there by hand.

@@ -7,8 +7,8 @@ VS Code extension and web apps for BAML.
 ```
 typescript2/
 ├── app-vscode-ext/      # VS Code extension (LSP client and grammar)
-├── app-promptfiddle/    # Standalone web app
-└── pkg-playground/      # Shared web playground logic
+├── app-website/         # boundaryml.com website
+└── pkg-grammar/         # Canonical BAML TextMate grammar
 ```
 
 ## Development
@@ -18,7 +18,7 @@ typescript2/
 pnpm install
 
 # Build all packages
-pnpm build && pnpm build:wasm
+pnpm build
 
 # Type check all packages
 pnpm typecheck
@@ -55,35 +55,6 @@ The VSIX is written to `app-vscode-ext/` as:
 
 ```text
 baml-language-<version>.vsix
-```
-
-What `pnpm vscode:package` does:
-
-1. Removes stale packaged outputs:
-
-   ```bash
-   rm -rf app-vscode-ext/dist app-vscode-ext/*.vsix
-   ```
-
-2. Builds the VS Code extension host bundle:
-
-   ```bash
-   pnpm --filter baml-language build
-   ```
-
-3. Packages the VSIX:
-
-   ```bash
-   cd app-vscode-ext
-   pnpm dlx @vscode/vsce package --no-dependencies --allow-missing-repository --skip-license
-   ```
-
-The packaged extension includes `dist/extension.js` and the TextMate grammar. It launches `baml lsp` through the wrapper, so the same VSIX can work across supported platforms and project toolchain pins.
-
-### Standalone Web App
-
-```bash
-pnpm dev:promptfiddle
 ```
 
 ## Testing Instructions

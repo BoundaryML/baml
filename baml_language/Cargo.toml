@@ -117,7 +117,6 @@ baml_test_impact = { path = "crates/baml_test_impact" }
 baml_compiler2_metrics = { path = "crates/baml_compiler2_metrics" }
 baml_compiler2_mir = { path = "crates/baml_compiler2_mir" }
 baml_compiler2_emit = { path = "crates/baml_compiler2_emit" }
-baml_compiler2_visualization = { path = "crates/baml_compiler2_visualization" }
 baml_compiler_diagnostics = { path = "crates/baml_compiler_diagnostics" }
 bex_project = { path = "crates/bex_project", default-features = false }
 bex_engine = { path = "crates/bex_engine", default-features = false }
@@ -231,7 +230,6 @@ cbindgen = "=0.29.0"
 cc = "1.2"
 clap = { version = "4.4.6", features = [ "cargo", "derive" ] }
 console = "0.16"
-console_error_panic_hook = "0.1"
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 cranelift-module = "0.138"
@@ -375,7 +373,6 @@ ureq = { version = "3", default-features = false, features = [ "rustls", "gzip" 
 url = "2.5"
 uuid = { version = "1", features = [ "serde", "v4" ] }
 walkdir = { version = "2.4" }
-tsify = { version = "0.5", features = [ "js" ] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 gloo-timers = { version = "0.3", features = [ "futures" ] }
@@ -394,7 +391,6 @@ napi-derive = "3.5.6"
 napi-build = "2.3.2"
 wiremock = "0.6"
 vfs = "0.12"
-wasm-logger = "0.2.0"
 web-time = "1.1.0"
 getrandom = { version = "0.2" }
 getrandom_03 = { package = "getrandom", version = "0.3", features = [ "wasm_js" ] }
