@@ -2034,7 +2034,7 @@ impl BexScheduler {
         // Publish `worker.header.stack_limit` for cooperative preemption poisoning.
         let ws = &self.workers[slot];
         ws.preempt_stack_limit_ptr.store(
-            ptr::from_ref(&worker.header.stack_limit).cast_mut(),
+            ptr::from_ref(&*worker.header.stack_limit).cast_mut(),
             Ordering::Release,
         );
         ws.preempt_requested.store(false, Ordering::Release);
@@ -3039,7 +3039,7 @@ impl BexScheduler {
         if !parent.is_null() && unsafe { (*parent).shielded_depth == 0 && (*parent).is_cancelled() }
         {
             let ty_opt = extract_type_ptr(future_ty_val);
-            let future_val = worker.alloc_future_val_typed(ptr::null_mut(), ty_opt);
+            let future_val = worker.alloc_future_val_typed(0, ty_opt);
             return self.finish_pre_cancelled_future(slot, future_val);
         }
 
@@ -3086,8 +3086,7 @@ impl BexScheduler {
 
         // Allocate `FutureObject` (may trigger GC; caller stack is anchored & `r_entry`/`r_ty` are rooted!).
         let ty_opt = extract_type_ptr(worker.get_root(r_ty));
-        let future_val =
-            worker.alloc_future_val_typed(ptr::without_provenance_mut(child_handle), ty_opt);
+        let future_val = worker.alloc_future_val_typed(child_handle as u64, ty_opt);
         let live_entry = worker.get_root(r_entry);
         worker.pop_roots_to(mark);
 
@@ -3167,7 +3166,7 @@ impl BexScheduler {
         if parent_already_cancelled || token_already_cancelled {
             let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
             worker.pop_roots_to(mark);
-            let future_val = worker.alloc_future_val_typed(ptr::null_mut(), fut_ty);
+            let future_val = worker.alloc_future_val_typed(0, fut_ty);
             return self.finish_pre_cancelled_future(slot, future_val);
         }
 
@@ -3217,8 +3216,7 @@ impl BexScheduler {
 
         // Allocate `FutureObject` (may trigger GC; `r_plan` is rooted!).
         let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
-        let future_val =
-            worker.alloc_future_val_typed(ptr::without_provenance_mut(child_handle), fut_ty);
+        let future_val = worker.alloc_future_val_typed(child_handle as u64, fut_ty);
         let live_plan = worker.get_root(r_plan);
         worker.pop_roots_to(mark);
 
@@ -3353,9 +3351,9 @@ impl BexScheduler {
             t.has_switch_frame = false;
             t.switch_frame_has_result_value = false;
             t.gc_nursery_dirty.store(2, Ordering::Relaxed);
-            worker.ext.current_task = task.cast::<c_void>();
+            *worker.ext.current_task = task.cast::<c_void>();
             t.current_worker = ptr::from_mut(worker).cast::<c_void>();
-            worker.header.anchor_head = t.saved_anchor_head;
+            *worker.header.anchor_head = t.saved_anchor_head;
             worker.ext.thrown_value = t.thrown_value;
             worker.ext.thrown_context = t.thrown_context;
             worker.ext.has_exception = t.has_exception;
@@ -3385,8 +3383,8 @@ impl BexScheduler {
 
             let op = t.park_op;
             t.park_op = PARK_OP_NONE;
-            t.saved_anchor_head = worker.header.anchor_head;
-            worker.header.anchor_head = ptr::null_mut();
+            t.saved_anchor_head = worker.header.anchor_head.get();
+            *worker.header.anchor_head = ptr::null_mut();
             t.thrown_value = worker.ext.thrown_value;
             t.thrown_context = worker.ext.thrown_context;
             t.has_exception = worker.ext.has_exception;
@@ -3399,7 +3397,7 @@ impl BexScheduler {
             worker.ext.handling_ctx = Value::NULL;
             worker.ext.transfer_target = Value::NULL;
             worker.ext.transfer_ctx = Value::NULL;
-            worker.ext.current_task = ptr::null_mut();
+            *worker.ext.current_task = ptr::null_mut();
             t.current_worker = ptr::null_mut();
             worker.set_task_stack_limit(ptr::null_mut());
             t.gc_nursery_dirty.store(2, Ordering::Relaxed);
@@ -5213,7 +5211,8 @@ impl BexScheduler {
         if future.is_null() || unsafe { future_status(future) } != FUTURE_PENDING {
             return false;
         }
-        let handle = unsafe { (*future).task.load(Ordering::Acquire) }.addr();
+        let handle =
+            bex2_heap_types::usize_from_u64(unsafe { (*future).task.load(Ordering::Acquire) });
         if handle == 0 {
             return false;
         }

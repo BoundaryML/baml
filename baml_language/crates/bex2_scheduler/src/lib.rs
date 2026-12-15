@@ -138,8 +138,8 @@ fn raw_enum_ptr(en: *const u8) -> Option<ThinPtr<EnumObject>> {
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_spawn_closure(
     worker: *mut OSWorker,
-    entry_hdr: usize,
-    entry_pay: usize,
+    entry_hdr: u64,
+    entry_pay: u64,
     out: *mut Value,
 ) {
     // SAFETY: Caller guarantees `worker` is valid and anchored.
@@ -166,10 +166,10 @@ pub unsafe extern "C" fn baml_rt_spawn_closure(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_spawn_closure_typed(
     worker: *mut OSWorker,
-    entry_hdr: usize,
-    entry_pay: usize,
-    ty_hdr: usize,
-    ty_pay: usize,
+    entry_hdr: u64,
+    entry_pay: u64,
+    ty_hdr: u64,
+    ty_pay: u64,
     out: *mut Value,
 ) {
     // SAFETY: Caller guarantees `worker` is valid and anchored.
@@ -199,8 +199,8 @@ pub unsafe extern "C" fn baml_rt_spawn_closure_typed(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_spawn_plan_direct(
     worker: *mut OSWorker,
-    plan_hdr: usize,
-    plan_pay: usize,
+    plan_hdr: u64,
+    plan_pay: u64,
     packed_slots: usize,
     out: *mut Value,
 ) {
@@ -296,8 +296,8 @@ pub unsafe extern "C" fn baml_rt_shield_exit(worker: *mut OSWorker) {
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_future_cancel(
     worker: *mut OSWorker,
-    fut_hdr: usize,
-    fut_pay: usize,
+    fut_hdr: u64,
+    fut_pay: u64,
 ) -> u8 {
     let w = unsafe { &*worker };
     let val = value_from_parts(fut_hdr, fut_pay);
@@ -312,7 +312,7 @@ pub unsafe extern "C" fn baml_rt_future_cancel(
 
 /// `Future.is_settled(self) -> bool`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_is_settled(fut_hdr: usize, fut_pay: usize) -> u8 {
+pub unsafe extern "C" fn baml_rt_future_is_settled(fut_hdr: u64, fut_pay: u64) -> u8 {
     let val = value_from_parts(fut_hdr, fut_pay);
     let Some(fut) = value_as_future(val) else {
         return 0;
@@ -322,7 +322,7 @@ pub unsafe extern "C" fn baml_rt_future_is_settled(fut_hdr: usize, fut_pay: usiz
 
 /// `Future.is_cancelled(self) -> bool`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_is_cancelled(fut_hdr: usize, fut_pay: usize) -> u8 {
+pub unsafe extern "C" fn baml_rt_future_is_cancelled(fut_hdr: u64, fut_pay: u64) -> u8 {
     let val = value_from_parts(fut_hdr, fut_pay);
     let Some(fut) = value_as_future(val) else {
         return 0;
@@ -332,7 +332,7 @@ pub unsafe extern "C" fn baml_rt_future_is_cancelled(fut_hdr: usize, fut_pay: us
 
 /// `Future.is_result(self) -> bool`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_is_result(fut_hdr: usize, fut_pay: usize) -> u8 {
+pub unsafe extern "C" fn baml_rt_future_is_result(fut_hdr: u64, fut_pay: u64) -> u8 {
     let val = value_from_parts(fut_hdr, fut_pay);
     let Some(fut) = value_as_future(val) else {
         return 0;
@@ -342,7 +342,7 @@ pub unsafe extern "C" fn baml_rt_future_is_result(fut_hdr: usize, fut_pay: usize
 
 /// `Future.is_error(self) -> bool`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_is_error(fut_hdr: usize, fut_pay: usize) -> u8 {
+pub unsafe extern "C" fn baml_rt_future_is_error(fut_hdr: u64, fut_pay: u64) -> u8 {
     let val = value_from_parts(fut_hdr, fut_pay);
     let Some(fut) = value_as_future(val) else {
         return 0;
@@ -358,8 +358,8 @@ pub unsafe extern "C" fn baml_rt_future_is_error(fut_hdr: usize, fut_pay: usize)
 pub unsafe extern "C" fn baml_rt_future_state(
     _worker: *mut OSWorker,
     state_enum: *const u8,
-    fut_hdr: usize,
-    fut_pay: usize,
+    fut_hdr: u64,
+    fut_pay: u64,
     out: *mut Value,
 ) {
     let val = value_from_parts(fut_hdr, fut_pay);
@@ -385,7 +385,7 @@ pub unsafe extern "C" fn baml_rt_future_state(
 /// Assigns and returns a permanent, settlement-invariant and GC-relocation-invariant
 /// non-zero identity ID stored in `FutureObject::identity_id`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_future_id(fut_hdr: usize, fut_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_future_id(fut_hdr: u64, fut_pay: u64) -> i64 {
     let val = value_from_parts(fut_hdr, fut_pay);
     let Some(fut) = value_as_future(val) else {
         return 0;
@@ -414,8 +414,8 @@ pub unsafe extern "C" fn baml_rt_cancel_token_new(
 pub unsafe extern "C" fn baml_rt_cancel_token_any(
     worker: *mut OSWorker,
     token_cls: *const u8,
-    tokens_hdr: usize,
-    tokens_pay: usize,
+    tokens_hdr: u64,
+    tokens_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -446,8 +446,8 @@ pub unsafe extern "C" fn baml_rt_cancel_token_any(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_cancel_token_cancel(
     worker: *mut OSWorker,
-    token_hdr: usize,
-    token_pay: usize,
+    token_hdr: u64,
+    token_pay: u64,
 ) -> i64 {
     let w = unsafe { &*worker };
     let val = value_from_parts(token_hdr, token_pay);
@@ -465,10 +465,7 @@ pub unsafe extern "C" fn baml_rt_cancel_token_cancel(
 
 /// `CancelToken.is_cancelled(self) -> bool`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_cancel_token_is_cancelled(
-    token_hdr: usize,
-    token_pay: usize,
-) -> u8 {
+pub unsafe extern "C" fn baml_rt_cancel_token_is_cancelled(token_hdr: u64, token_pay: u64) -> u8 {
     let val = value_from_parts(token_hdr, token_pay);
     let Some(tok) = extract_rust_handle_arc::<CancelTokenInner>(val) else {
         return 0;
@@ -511,21 +508,21 @@ pub unsafe extern "C" fn baml_rt_semaphore_new(
 
 /// `Semaphore.capacity(self) -> int`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_semaphore_capacity(sem_hdr: usize, sem_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_semaphore_capacity(sem_hdr: u64, sem_pay: u64) -> i64 {
     extract_rust_handle_arc::<SemaphoreInner>(value_from_parts(sem_hdr, sem_pay))
         .map_or(0, |s| s.capacity() as i64)
 }
 
 /// `Semaphore.active_count(self) -> int`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_semaphore_active_count(sem_hdr: usize, sem_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_semaphore_active_count(sem_hdr: u64, sem_pay: u64) -> i64 {
     extract_rust_handle_arc::<SemaphoreInner>(value_from_parts(sem_hdr, sem_pay))
         .map_or(0, |s| s.active_count() as i64)
 }
 
 /// `Semaphore.queued_count(self) -> int`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_semaphore_queued_count(sem_hdr: usize, sem_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_semaphore_queued_count(sem_hdr: u64, sem_pay: u64) -> i64 {
     extract_rust_handle_arc::<SemaphoreInner>(value_from_parts(sem_hdr, sem_pay))
         .map_or(0, |s| s.queued_count() as i64)
 }
@@ -534,8 +531,8 @@ pub unsafe extern "C" fn baml_rt_semaphore_queued_count(sem_hdr: usize, sem_pay:
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_semaphore_admit(
     worker: *mut OSWorker,
-    sem_hdr: usize,
-    sem_pay: usize,
+    sem_hdr: u64,
+    sem_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -565,8 +562,8 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit(
 pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
     worker: *mut OSWorker,
     permit_cls: *const u8,
-    sem_hdr: usize,
-    sem_pay: usize,
+    sem_hdr: u64,
+    sem_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -597,7 +594,7 @@ pub unsafe extern "C" fn baml_rt_semaphore_admit_permit(
 
 /// `baml.sync._admitted(permit: Permit) -> bool`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_semaphore_admitted(held_hdr: usize, held_pay: usize) -> u8 {
+pub unsafe extern "C" fn baml_rt_semaphore_admitted(held_hdr: u64, held_pay: u64) -> u8 {
     extract_permit_hold(value_from_parts(held_hdr, held_pay))
         .map_or(1, |h| u8::from(h.is_admitted()))
 }
@@ -622,8 +619,8 @@ pub unsafe fn semaphore_permit(w: &mut OSWorker, permit_cls: *const u8, held: Va
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_semaphore_release_permit(
     worker: *mut OSWorker,
-    held_hdr: usize,
-    held_pay: usize,
+    held_hdr: u64,
+    held_pay: u64,
 ) {
     let w = unsafe { &*worker };
     let Some(hold) = extract_permit_hold(value_from_parts(held_hdr, held_pay)) else {
@@ -641,8 +638,8 @@ pub unsafe extern "C" fn baml_rt_semaphore_release_permit(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_permit_release(
     worker: *mut OSWorker,
-    permit_hdr: usize,
-    permit_pay: usize,
+    permit_hdr: u64,
+    permit_pay: u64,
 ) {
     let w = unsafe { &*worker };
     let Some(hold) = extract_permit_hold(value_from_parts(permit_hdr, permit_pay)) else {
@@ -663,8 +660,8 @@ pub unsafe extern "C" fn baml_rt_permit_release(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_sync_held(
     worker: *mut OSWorker,
-    key_hdr: usize,
-    key_pay: usize,
+    key_hdr: u64,
+    key_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -710,8 +707,8 @@ pub unsafe extern "C" fn baml_rt_sync_held(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_sync_enter(
     worker: *mut OSWorker,
-    key_hdr: usize,
-    key_pay: usize,
+    key_hdr: u64,
+    key_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -757,7 +754,7 @@ pub unsafe extern "C" fn baml_rt_sync_enter(
 
 /// `baml.sync._exit(held) -> void`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: usize, key_pay: usize) {
+pub unsafe extern "C" fn baml_rt_sync_exit(worker: *mut OSWorker, key_hdr: u64, key_pay: u64) {
     let w = unsafe { &*worker };
     let key = value_from_parts(key_hdr, key_pay);
     let task_ptr = w.ext.current_task.cast::<BexTask>();
@@ -801,7 +798,7 @@ fn extract_type_object_ptr(val: Value) -> Option<ThinPtr<TypeObject>> {
 
 /// Borrows `&ChannelInner` from a `Channel<T>` `Value` without touching `Arc` refcounts.
 #[inline]
-unsafe fn borrow_channel<'a>(ch_hdr: usize, ch_pay: usize) -> Option<&'a ChannelInner> {
+unsafe fn borrow_channel<'a>(ch_hdr: u64, ch_pay: u64) -> Option<&'a ChannelInner> {
     unsafe {
         extract_rust_handle_ref::<ChannelInner>(
             value_from_parts(ch_hdr, ch_pay),
@@ -812,7 +809,7 @@ unsafe fn borrow_channel<'a>(ch_hdr: usize, ch_pay: usize) -> Option<&'a Channel
 
 /// Borrows `&TaskIdInner` from a `TaskId` `Value` without touching `Arc` refcounts.
 #[inline]
-unsafe fn borrow_task_id<'a>(id_hdr: usize, id_pay: usize) -> Option<&'a TaskIdInner> {
+unsafe fn borrow_task_id<'a>(id_hdr: u64, id_pay: u64) -> Option<&'a TaskIdInner> {
     unsafe {
         extract_rust_handle_ref::<TaskIdInner>(
             value_from_parts(id_hdr, id_pay),
@@ -827,8 +824,8 @@ pub unsafe extern "C" fn baml_rt_channel_new(
     worker: *mut OSWorker,
     channel_cls: *const u8,
     capacity: i64,
-    ty_hdr: usize,
-    ty_pay: usize,
+    ty_hdr: u64,
+    ty_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -867,10 +864,10 @@ fn wake_channel_peers(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
     worker: *mut OSWorker,
-    ch_hdr: usize,
-    ch_pay: usize,
-    val_hdr: usize,
-    val_pay: usize,
+    ch_hdr: u64,
+    ch_pay: u64,
+    val_hdr: u64,
+    val_pay: u64,
 ) -> i64 {
     let w = unsafe { &*worker };
     let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
@@ -888,8 +885,8 @@ pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
     worker: *mut OSWorker,
-    ch_hdr: usize,
-    ch_pay: usize,
+    ch_hdr: u64,
+    ch_pay: u64,
     out: *mut Value,
 ) -> i64 {
     let w = unsafe { &*worker };
@@ -911,11 +908,7 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
 
 /// `Channel.close(self) -> void throws never`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_channel_close(
-    worker: *mut OSWorker,
-    ch_hdr: usize,
-    ch_pay: usize,
-) {
+pub unsafe extern "C" fn baml_rt_channel_close(worker: *mut OSWorker, ch_hdr: u64, ch_pay: u64) {
     let w = unsafe { &*worker };
     let Some(ch) = (unsafe { borrow_channel(ch_hdr, ch_pay) }) else {
         return;
@@ -930,19 +923,19 @@ pub unsafe extern "C" fn baml_rt_channel_close(
 
 /// `Channel.is_closed(self) -> bool throws never`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_channel_is_closed(ch_hdr: usize, ch_pay: usize) -> u8 {
+pub unsafe extern "C" fn baml_rt_channel_is_closed(ch_hdr: u64, ch_pay: u64) -> u8 {
     unsafe { borrow_channel(ch_hdr, ch_pay) }.map_or(1, |ch| u8::from(ch.is_closed()))
 }
 
 /// `Channel.len(self) -> int throws never`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_channel_len(ch_hdr: usize, ch_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_channel_len(ch_hdr: u64, ch_pay: u64) -> i64 {
     unsafe { borrow_channel(ch_hdr, ch_pay) }.map_or(0, |ch| ch.len() as i64)
 }
 
 /// `Channel.capacity(self) -> int? throws never`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_channel_capacity(ch_hdr: usize, ch_pay: usize, out: *mut Value) {
+pub unsafe extern "C" fn baml_rt_channel_capacity(ch_hdr: u64, ch_pay: u64, out: *mut Value) {
     let res = match unsafe { borrow_channel(ch_hdr, ch_pay) }.and_then(ChannelInner::capacity) {
         Some(cap) => Value::int(cap as i64),
         None => Value::NULL,
@@ -955,7 +948,7 @@ pub unsafe extern "C" fn baml_rt_channel_capacity(ch_hdr: usize, ch_pay: usize, 
 /// Computes the monotonic deadline (ns) from an optional `bigint` nanosecond timeout:
 /// `null` -> `u64::MAX` (infinite wait), `<= 0` -> `0` (non-positive), `> 0` -> `now + ns`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_channel_deadline_ns(ns_hdr: usize, ns_pay: usize) -> u64 {
+pub unsafe extern "C" fn baml_rt_channel_deadline_ns(ns_hdr: u64, ns_pay: u64) -> u64 {
     let val = value_from_parts(ns_hdr, ns_pay);
     if val.is_null() {
         return u64::MAX;
@@ -995,8 +988,8 @@ pub unsafe extern "C" fn baml_rt_channel_throw_recv_err(
     status: i64,
     closed_cls: *const u8,
     err_cls: *const u8,
-    duration_hdr: usize,
-    duration_pay: usize,
+    duration_hdr: u64,
+    duration_pay: u64,
 ) {
     let w = unsafe { &mut *worker };
     let duration = value_from_parts(duration_hdr, duration_pay);
@@ -1066,12 +1059,7 @@ pub unsafe extern "C" fn baml_rt_task_id_current(
 
 /// `TaskId.eq(self, other: TaskId) -> bool throws never`.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-pub unsafe extern "C" fn baml_rt_task_id_eq(
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
-) -> u8 {
+pub unsafe extern "C" fn baml_rt_task_id_eq(a_hdr: u64, a_pay: u64, b_hdr: u64, b_pay: u64) -> u8 {
     let a = unsafe { borrow_task_id(a_hdr, a_pay) };
     let b = unsafe { borrow_task_id(b_hdr, b_pay) };
     u8::from(match (a, b) {
@@ -1084,8 +1072,8 @@ pub unsafe extern "C" fn baml_rt_task_id_eq(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_task_id_hash(
     worker: *mut OSWorker,
-    id_hdr: usize,
-    id_pay: usize,
+    id_hdr: u64,
+    id_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -1103,8 +1091,8 @@ pub unsafe extern "C" fn baml_rt_task_id_hash(
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_task_id_to_string(
     worker: *mut OSWorker,
-    id_hdr: usize,
-    id_pay: usize,
+    id_hdr: u64,
+    id_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };

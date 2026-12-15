@@ -30,7 +30,7 @@
 
 use std::{
     ffi::c_void,
-    ptr::{self, NonNull},
+    ptr::NonNull,
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -292,7 +292,7 @@ impl PackageInitTable {
                 }
                 ClaimAction::NeedAlloc => {
                     if prealloc_future.is_none() {
-                        prealloc_future = Some(worker.alloc_future_val(ptr::null_mut()));
+                        prealloc_future = Some(worker.alloc_future_val(0));
                     }
                     if prealloc_task.is_none() {
                         prealloc_task = Some(tasks.allocate());
@@ -432,7 +432,7 @@ impl PackageInitTable {
                 StaticBegin::Done => return worker,
                 StaticBegin::NeedAlloc => {
                     // Allocate FutureObject OUTSIDE `self.state` mutex!
-                    let future_val = unsafe { (&mut *worker).alloc_future_val(ptr::null_mut()) };
+                    let future_val = unsafe { (&mut *worker).alloc_future_val(0) };
                     prealloc_future = Some(future_val);
                 }
                 StaticBegin::CycleError => {
@@ -619,7 +619,7 @@ impl PackageInitTable {
             match action {
                 DynBegin::NeedAlloc => {
                     // Allocate FutureObject OUTSIDE `self.state` mutex (STW GC safe!).
-                    let future_val = unsafe { (&mut *worker).alloc_future_val(ptr::null_mut()) };
+                    let future_val = unsafe { (&mut *worker).alloc_future_val(0) };
                     prealloc_future = Some(future_val);
                 }
                 DynBegin::Skip => return PKG_INIT_SKIP,
@@ -1245,8 +1245,8 @@ mod aarch64_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_await_slow(
         _worker: *mut OSWorker,
-        _future_hdr: usize,
-        _future_pay: usize,
+        _future_hdr: u64,
+        _future_pay: u64,
         _shielded: usize,
         _out_res: *mut Value,
     ) -> *mut OSWorker {
@@ -1290,8 +1290,8 @@ mod aarch64_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_sleep(
         _worker: *mut OSWorker,
-        _delay_hdr: usize,
-        _delay_pay: usize,
+        _delay_hdr: u64,
+        _delay_pay: u64,
         _shielded: usize,
     ) -> *mut OSWorker {
         naked_asm!(
@@ -1515,8 +1515,8 @@ mod x86_64_sysv_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_await_slow(
         _worker: *mut OSWorker,
-        _future_hdr: usize,
-        _future_pay: usize,
+        _future_hdr: u64,
+        _future_pay: u64,
         _shielded: usize,
         _out_res: *mut Value,
     ) -> *mut OSWorker {
@@ -1564,8 +1564,8 @@ mod x86_64_sysv_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_sleep(
         _worker: *mut OSWorker,
-        _delay_hdr: usize,
-        _delay_pay: usize,
+        _delay_hdr: u64,
+        _delay_pay: u64,
         _shielded: usize,
     ) -> *mut OSWorker {
         naked_asm!(

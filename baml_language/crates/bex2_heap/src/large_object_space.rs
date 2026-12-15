@@ -41,6 +41,9 @@ pub struct LargeObjectSpace {
     free_extents: BTreeMap<usize, usize>,
     /// Live LOS objects keyed by object start address (`start -> LargeObjectEntry`).
     pub objects: BTreeMap<usize, LargeObjectEntry>,
+    /// Demand-grown linear memory chunks owned by LOS on wasm32.
+    #[cfg(target_family = "wasm")]
+    wasm_chunks: Vec<crate::va_arena::VaReservation>,
     /// Total `obj_size` bytes allocated in LOS since the last Major GC.
     pub bytes_allocated_since_major: usize,
     /// Total live `obj_size` bytes in LOS after the last Major GC.
@@ -55,6 +58,8 @@ impl LargeObjectSpace {
             watermark: base,
             free_extents: BTreeMap::new(),
             objects: BTreeMap::new(),
+            #[cfg(target_family = "wasm")]
+            wasm_chunks: Vec::new(),
             bytes_allocated_since_major: 0,
             live_bytes_after_major: 0,
         }
@@ -62,7 +67,14 @@ impl LargeObjectSpace {
 
     #[inline]
     pub fn contains(&self, addr: usize) -> bool {
-        addr >= self.base && addr < self.end
+        #[cfg(target_family = "wasm")]
+        {
+            self.entry_for_addr(addr).is_some()
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            addr >= self.base && addr < self.end
+        }
     }
 
     /// Total byte size of currently live LOS objects.
@@ -112,14 +124,29 @@ impl LargeObjectSpace {
             va.va.reclaim_physical_pages(ext_start, mapped_len);
             ext_start
         } else {
-            let next = self.watermark.checked_add(mapped_len)?;
-            if next > self.end {
-                return None;
+            #[cfg(target_family = "wasm")]
+            {
+                let res =
+                    va.try_reserve_wasm_los_chunk(mapped_len, crate::va_arena::WASM_PAGE_SIZE)?;
+                let s = res.base;
+                let extra = res.len.saturating_sub(mapped_len);
+                if extra >= page {
+                    self.free_extents.insert(s + mapped_len, extra);
+                }
+                self.wasm_chunks.push(res);
+                s
             }
-            let s = self.watermark;
-            self.watermark = next;
-            va.va.commit(s, mapped_len);
-            s
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let next = self.watermark.checked_add(mapped_len)?;
+                if next > self.end {
+                    return None;
+                }
+                let s = self.watermark;
+                self.watermark = next;
+                va.va.commit(s, mapped_len);
+                s
+            }
         };
 
         cards.commit_for_heap_range(start, mapped_len, CARD_CLEAN);
@@ -139,7 +166,10 @@ impl LargeObjectSpace {
                 is_noscan,
             },
         );
-        self.bytes_allocated_since_major = self.bytes_allocated_since_major.saturating_add(size);
+        // Charge `mapped_len` (page-rounded footprint) rather than logical `size`
+        // so 64 KiB wasm pages do not undercount real linear-memory pressure by 4-8x.
+        self.bytes_allocated_since_major =
+            self.bytes_allocated_since_major.saturating_add(mapped_len);
         Some(start as *mut u8)
     }
 
@@ -153,7 +183,12 @@ impl LargeObjectSpace {
         cards: &CardTable,
     ) -> *mut u8 {
         self.try_alloc(size, is_noscan, va, cards)
-            .expect("bex2 Large Object Space virtual address space exhausted")
+            .unwrap_or_else(|| {
+                crate::va_arena::heap_exhausted(
+                    "large object space",
+                    format_args!("requested {size} bytes"),
+                )
+            })
     }
 
     /// Returns the live [`LargeObjectEntry`] containing `addr`, if any.

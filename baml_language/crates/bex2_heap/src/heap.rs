@@ -438,6 +438,15 @@ impl Heap {
 
         let min_major_trigger = if compact {
             (aligned_initial * 4).max(64 * 1024)
+        } else if cfg!(target_family = "wasm") {
+            #[cfg(target_family = "wasm")]
+            {
+                (va.wasm_max_bytes() / 8).clamp(2 * 1024 * 1024, 4 * 1024 * 1024)
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                32 * 1024 * 1024
+            }
         } else {
             32 * 1024 * 1024
         };
@@ -457,9 +466,7 @@ impl Heap {
         let start = spaces.active_nursery_start();
         let end = spaces.active_nursery_end();
 
-        let stress_gc = std::env::var("BAML_GC_STRESS")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+        let stress_gc = crate::clock::env_flag("BAML_GC_STRESS");
 
         Self {
             va,
@@ -792,11 +799,45 @@ impl Heap {
     // Allocation & Pressure Heuristics
     // ========================================================================
 
+    #[inline]
+    const fn owned_gc_threshold() -> usize {
+        if cfg!(target_family = "wasm") {
+            16
+        } else {
+            OWNED_GC_THRESHOLD
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::unused_self)]
+    fn external_bytes_gc_threshold(&self) -> usize {
+        #[cfg(target_family = "wasm")]
+        {
+            (self.va.wasm_max_bytes() / 8).clamp(1024 * 1024, 4 * 1024 * 1024)
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            EXTERNAL_BYTES_GC_THRESHOLD
+        }
+    }
+
+    /// Number of `RustInstanceObject`s allocated since the last GC.
+    #[inline]
+    pub fn owned_since_gc(&self) -> usize {
+        self.owned_since_gc.load(Ordering::Relaxed)
+    }
+
+    /// Number of `RustInstanceObject`s promoted to Old-Gen since the last Major GC.
+    #[inline]
+    pub fn old_owned_since_major(&self) -> usize {
+        self.old_owned_since_major.load(Ordering::Relaxed)
+    }
+
     /// Returns `true` if enough `RustInstanceObject`s have been allocated to warrant a GC.
     #[inline]
     pub fn should_collect_for_owned(&self) -> bool {
         let live = self.owned_live_after_gc.load(Ordering::Relaxed);
-        let limit = OWNED_GC_THRESHOLD.max(live.saturating_mul(2));
+        let limit = Self::owned_gc_threshold().max(live.saturating_mul(2));
         self.owned_since_gc.load(Ordering::Relaxed) >= limit
     }
 
@@ -805,7 +846,9 @@ impl Heap {
     #[inline]
     pub fn should_collect_for_external(&self) -> bool {
         let live = self.external_bytes_live.load(Ordering::Relaxed);
-        let limit = EXTERNAL_BYTES_GC_THRESHOLD.max(live.saturating_mul(2));
+        let limit = self
+            .external_bytes_gc_threshold()
+            .max(live.saturating_mul(2));
         self.external_bytes_since_gc.load(Ordering::Relaxed) >= limit
     }
 
@@ -815,7 +858,7 @@ impl Heap {
     pub(crate) fn should_run_major_after_minor(&self, stw: &StwGuard<'_>) -> bool {
         let _ = stw;
         let spaces = unsafe { &*self.spaces.get() };
-        if spaces.immix.is_near_exhaustion() {
+        if spaces.immix.is_near_exhaustion(&self.va) {
             return true;
         }
         let large_object_since = self
@@ -831,12 +874,14 @@ impl Heap {
             return true;
         }
         let ext_live = self.external_bytes_live.load(Ordering::Relaxed);
-        let ext_limit = EXTERNAL_BYTES_GC_THRESHOLD.max(ext_live.saturating_mul(2));
+        let ext_limit = self
+            .external_bytes_gc_threshold()
+            .max(ext_live.saturating_mul(2));
         if self.old_external_bytes_since_major.load(Ordering::Relaxed) >= ext_limit {
             return true;
         }
         let owned_live = self.owned_live_after_gc.load(Ordering::Relaxed);
-        let owned_limit = OWNED_GC_THRESHOLD.max(owned_live.saturating_mul(2));
+        let owned_limit = Self::owned_gc_threshold().max(owned_live.saturating_mul(2));
         self.old_owned_since_major.load(Ordering::Relaxed) >= owned_limit
     }
 
@@ -845,9 +890,11 @@ impl Heap {
     /// proactive Major GC before allocating in LOS (`NB-69`).
     #[inline]
     pub fn should_collect_major_for_large_object(&self, aligned_size: usize) -> bool {
+        let page = os_page_size();
+        let mapped_len = aligned_size.saturating_add(page - 1) & !(page - 1);
         let trigger = self.major_gc_trigger.load(Ordering::Acquire);
         let since = self.large_object_bytes_since_major.load(Ordering::Relaxed);
-        since.saturating_add(aligned_size) >= trigger
+        since.saturating_add(mapped_len) >= trigger
     }
 
     /// Attempts to allocate a `> LARGE_OBJECT_THRESHOLD` object directly in the non-moving
@@ -858,10 +905,12 @@ impl Heap {
         debug_assert!(
             aligned_size > LARGE_OBJECT_THRESHOLD && aligned_size.is_multiple_of(VALUE_ALIGN)
         );
+        let page = os_page_size();
+        let mapped_len = aligned_size.checked_add(page - 1)? & !(page - 1);
         let mut los = self.large_object_space.lock().unwrap();
         let ptr = los.try_alloc(aligned_size, is_noscan, &self.va, &self.cards)?;
         self.large_object_bytes_since_major
-            .fetch_add(aligned_size, Ordering::Relaxed);
+            .fetch_add(mapped_len, Ordering::Relaxed);
         Some(ptr)
     }
 
@@ -869,7 +918,12 @@ impl Heap {
     /// Object Space (thread-safe via `los` mutex).
     pub fn alloc_large_object(&self, aligned_size: usize, is_noscan: bool) -> *mut u8 {
         self.try_alloc_large_object(aligned_size, is_noscan)
-            .expect("bex2 Large Object Space virtual address space exhausted")
+            .unwrap_or_else(|| {
+                crate::va_arena::heap_exhausted(
+                    "large object space",
+                    format_args!("requested {aligned_size} bytes"),
+                )
+            })
     }
 
     /// Interns an immutable [`TypeObject`] with an optional `canonical_id` in this

@@ -1,4 +1,7 @@
-use std::{cell::UnsafeCell, ptr};
+use std::{
+    cell::UnsafeCell,
+    ptr::{self, NonNull},
+};
 
 use crate::Value;
 
@@ -53,6 +56,10 @@ impl SharedValue {
         self.0.get_mut()
     }
 
+    pub const fn into_inner(self) -> Value {
+        self.0.into_inner()
+    }
+
     /// A value that nothing else can reach, as a slot.
     #[expect(unsafe_code)]
     pub const fn from_mut(value: &mut Value) -> &mut Self {
@@ -66,6 +73,19 @@ impl SharedValue {
     pub const fn from_mut_slice(values: &mut [Value]) -> &mut [Self] {
         // SAFETY: as in `from_mut`, for each of them.
         unsafe { &mut *(ptr::from_mut(values) as *mut [Self]) }
+    }
+
+    /// The value at `value`, as a slot.
+    ///
+    /// # Safety
+    ///
+    /// For all of `'a`, `value` is a value that is allocated and that is read
+    /// and written only as a slot is.
+    #[expect(unsafe_code)]
+    pub const unsafe fn from_ptr<'a>(value: NonNull<Value>) -> &'a Self {
+        // SAFETY: a slot is a transparent wrapper of a value, and the rest is
+        // the caller's contract.
+        unsafe { value.cast::<Self>().as_ref() }
     }
 
     /// Where the value is, to read or write with no synchronization.
@@ -679,6 +699,7 @@ mod slot {
     }
 
     /// Takes the busy flag, and returns the header the slot held.
+    #[allow(clippy::assertions_on_constants)]
     fn lock(header: &AtomicU64) -> u64 {
         loop {
             // The `or` returns the old word and sets the flag in one step, so
@@ -687,6 +708,12 @@ mod slot {
             if old & Value::BUSY_WORD == 0 {
                 return old;
             }
+            // Wasm runs one worker that never preempts inside this module, so
+            // a held flag there means a slot was left locked.
+            debug_assert!(
+                !cfg!(target_family = "wasm"),
+                "SharedValue slot found busy on a single-worker target"
+            );
             hint::spin_loop();
         }
     }

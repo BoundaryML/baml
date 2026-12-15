@@ -29,7 +29,7 @@ pub struct InterfaceObject {
     /// For `pkg.path1.path2.MyInterface` this is `"path1.path2"`
     pub namespace_path: Option<SharedStr>,
     pub static_rules: ArenaList<ImplRuleObject>,
-    pub dynamic_rules: RwLock<Option<ThinPtr<ImplRuleTableObject>>>,
+    pub dynamic_rules: DynamicRules,
     pub method_count: u32,
     /// Language structural default kind (`ToString`, `ToJson`, `FromJson`, `Equals`,
     /// `Hash`, `Compare`), if this interface provides a runtime structural fallback.
@@ -45,6 +45,37 @@ pub struct InterfaceObject {
 unsafe impl ObjectTail for InterfaceObject {
     unsafe fn tail_len(prefix: &Self) -> u64 {
         u64::from(prefix.method_count)
+    }
+}
+
+/// The lock over the rules of an interface that are added at run time, padded
+/// to 24 bytes so that the methods of an [`InterfaceObject`] start at the same
+/// offset on every target (the size of an `RwLock` depends on the platform).
+#[repr(C, align(8))]
+pub struct DynamicRules {
+    lock: RwLock<Option<ThinPtr<ImplRuleTableObject>>>,
+    _pad: [u8; DYNAMIC_RULES_PAD],
+}
+
+const DYNAMIC_RULES_SIZE: usize = 24;
+const DYNAMIC_RULES_PAD: usize =
+    DYNAMIC_RULES_SIZE - ::core::mem::size_of::<RwLock<Option<ThinPtr<ImplRuleTableObject>>>>();
+const _: () = assert!(::core::mem::size_of::<DynamicRules>() == DYNAMIC_RULES_SIZE);
+
+impl DynamicRules {
+    pub const fn new(rules: Option<ThinPtr<ImplRuleTableObject>>) -> Self {
+        Self {
+            lock: RwLock::new(rules),
+            _pad: [0; DYNAMIC_RULES_PAD],
+        }
+    }
+}
+
+impl ::core::ops::Deref for DynamicRules {
+    type Target = RwLock<Option<ThinPtr<ImplRuleTableObject>>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.lock
     }
 }
 

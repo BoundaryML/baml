@@ -4,7 +4,7 @@ use core::{
     sync::atomic::{AtomicPtr, AtomicU8, Ordering},
 };
 
-use crate::{ObjectHeader, ObjectLayout, ThinArc};
+use crate::{ObjectHeader, ObjectLayout, ThinArc, Word64};
 
 /// Mutable but not resizable byte buffer (`uint8array`) with STW-deferred
 /// copy-on-write backing storage.
@@ -21,18 +21,21 @@ use crate::{ObjectHeader, ObjectLayout, ThinArc};
 pub struct BytesObject {
     pub(crate) header: ObjectHeader,
     pub len: u64,
-    text: AtomicPtr<c_void>,
+    text: Word64<AtomicPtr<c_void>>,
 }
 const _: () = assert!(::core::mem::size_of::<BytesObject>() == 32);
 const _: () = assert!(::core::mem::align_of::<BytesObject>() == 16);
 const _: () = assert!(::core::mem::needs_drop::<BytesObject>());
 
 impl BytesObject {
+    /// Byte offset of the atomic backing-arc pointer field (`text`).
+    pub const TEXT_OFFSET: usize = ::core::mem::offset_of!(Self, text);
+
     pub const fn empty() -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Bytes),
             len: 0,
-            text: AtomicPtr::new(ptr::null_mut()),
+            text: Word64::new(AtomicPtr::new(ptr::null_mut())),
         }
     }
 
@@ -53,7 +56,7 @@ impl BytesObject {
             Self {
                 header: ObjectHeader::new(ObjectLayout::Bytes),
                 len: len as u64,
-                text: AtomicPtr::new(ThinArc::into_raw(arc).as_ptr()),
+                text: Word64::new(AtomicPtr::new(ThinArc::into_raw(arc).as_ptr())),
             }
         }
     }
