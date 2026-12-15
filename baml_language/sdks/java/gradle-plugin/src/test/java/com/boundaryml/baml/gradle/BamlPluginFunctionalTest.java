@@ -82,6 +82,7 @@ class BamlPluginFunctionalTest {
         writeFile("baml.toml", """
             [package]
             name = "consumer"
+            src = "baml_src"
 
             [generator.java_client]
             output_type = "java"
@@ -142,6 +143,71 @@ class BamlPluginFunctionalTest {
             () -> "generateBaml should be UP-TO-DATE on rerun; output:\n" + second.getOutput());
     }
 
+    /** The sources are wherever the CLI reads them, not in a fixed folder. */
+    @Test
+    void aChangedBamlFileRegeneratesWhereverItIs() throws IOException {
+        writeConsumer("build.gradle.kts", "baml.toml", "");
+        writeFile("main.baml", "function one() -> int { 1 }\n");
+        Map<String, String> env = envWithFakeBamlOnPath();
+
+        assertGenerate(TaskOutcome.SUCCESS, env);
+        assertGenerate(TaskOutcome.UP_TO_DATE, env);
+
+        writeFile("billing/fees.baml", "function two() -> int { 2 }\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+
+        // Other files, and BAML files the build copied, change nothing.
+        writeFile("notes.txt", "hello\n");
+        writeFile("build/resources/main/copy.baml", "function three() -> int { 3 }\n");
+        assertGenerate(TaskOutcome.UP_TO_DATE, env);
+    }
+
+    /** In a workspace, a change in another package regenerates this one too. */
+    @Test
+    void aChangeInTheWorkspaceRegenerates() throws IOException {
+        writeConsumer(
+            "build.gradle.kts",
+            "desk/apps/bot/baml.toml",
+            "srcDir.set(layout.projectDirectory.dir(\"desk/apps/bot\"))");
+        writeFile("desk/baml.workspace.toml", "");
+        writeFile("desk/apps/bot/main.baml", "function one() -> int { 1 }\n");
+        writeFile("desk/packages/auth/baml.toml", "[package]\nname = \"auth\"\n");
+        writeFile("desk/packages/auth/user.baml", "class User { id string }\n");
+        Map<String, String> env = envWithFakeBamlOnPath();
+
+        assertGenerate(TaskOutcome.SUCCESS, env);
+        assertGenerate(TaskOutcome.UP_TO_DATE, env);
+
+        writeFile("desk/packages/auth/user.baml", "class User { id int }\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+
+        writeFile("desk/baml.workspace.toml", "[dependencies]\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+    }
+
+    private void writeConsumer(String script, String manifest, String settings) throws IOException {
+        writeSettings("consumer");
+        writeFile(script, "plugins {\n    id(\"com.boundaryml.baml\")\n}\n"
+            + "baml {\n    manageDependencies.set(false)\n    " + settings + "\n}\n");
+        writeFile(manifest, """
+            [package]
+            name = "consumer"
+
+            [generator.java_client]
+            output_type = "java"
+            output_dir = "."
+            naming_convention = "preserve-case"
+            """);
+    }
+
+    private void assertGenerate(TaskOutcome expected, Map<String, String> env) {
+        BuildResult result = runner("generateBaml", "--stacktrace").withEnvironment(env).build();
+        assertEquals(
+            expected,
+            result.task(":generateBaml").getOutcome(),
+            () -> "unexpected outcome; output:\n" + result.getOutput());
+    }
+
     // ---- (c) missing executable → task fails with install hint ----------------
 
     @Test
@@ -159,6 +225,7 @@ class BamlPluginFunctionalTest {
         writeFile("baml.toml", """
             [package]
             name = "consumer"
+            src = "baml_src"
 
             [generator.java_client]
             output_type = "java"
@@ -195,7 +262,7 @@ class BamlPluginFunctionalTest {
      * Java source set carries {@code generateBaml} as a build dependency — the
      * edge that a bare-directory {@code srcDir} would NOT create.
      *
-     * <p>No {@code baml} CLI and no {@code baml_src} are needed: the wiring
+     * <p>No {@code baml} CLI and no {@code .baml} files are needed: the wiring
      * exists at configuration time regardless of whether the CLI is present
      * (the task is never executed here).
      */

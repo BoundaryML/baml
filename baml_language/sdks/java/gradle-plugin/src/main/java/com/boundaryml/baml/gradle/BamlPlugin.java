@@ -1,8 +1,10 @@
 package com.boundaryml.baml.gradle;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -16,6 +18,7 @@ import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.Dependency;
 import org.gradle.api.artifacts.dsl.DependencyHandler;
 import org.gradle.api.file.Directory;
+import org.gradle.api.file.FileTree;
 import org.gradle.api.plugins.JavaPlugin;
 import org.gradle.api.plugins.JavaPluginExtension;
 import org.gradle.api.provider.Provider;
@@ -46,7 +49,7 @@ import org.gradle.language.jvm.tasks.ProcessResources;
  *
  * <p>The generated tree lands under
  * {@code build/generated/sources/baml/java/main} and is (re)generated only when
- * {@code baml.toml}, {@code baml_src/**}, or the resolved CLI version change.
+ * {@code baml.toml}, a {@code .baml} file, or the resolved CLI version changes.
  */
 public class BamlPlugin implements Plugin<Project> {
 
@@ -106,7 +109,7 @@ public class BamlPlugin implements Plugin<Project> {
             TASK_NAME, GenerateBamlTask.class, task -> {
                 task.setGroup("baml");
                 task.setDescription(
-                    "Generates the typed BAML Java SDK from baml_src/ into "
+                    "Generates the typed BAML Java SDK from the BAML package into "
                         + "build/" + OUTPUT_DIR + ".");
                 task.getBamlExecutable().set(executable);
                 // Version resolved lazily at input-snapshot time (execution
@@ -115,7 +118,8 @@ public class BamlPlugin implements Plugin<Project> {
                     providers.provider(() -> resolveVersion(executable.get())));
                 task.getSrcDir().set(extension.getSrcDir());
                 task.getBamlToml().set(extension.getSrcDir().file("baml.toml"));
-                task.getBamlSources().from(extension.getSrcDir().dir("baml_src"));
+                task.getBamlSources().from(
+                    extension.getSrcDir().map(dir -> bamlFiles(project, dir.getAsFile())));
                 task.getOutputDir().set(
                     project.getLayout().getBuildDirectory().dir(OUTPUT_DIR));
             });
@@ -160,6 +164,36 @@ public class BamlPlugin implements Plugin<Project> {
         // consumer-facing behaviour (dependencies declared, never eagerly
         // resolved) is identical.
         project.afterEvaluate(p -> manageDependencies(p, extension));
+    }
+
+    /**
+     * The files that can change what {@code baml generate} writes for the
+     * package in {@code packageDir}; see {@link GenerateBamlTask#getBamlSources()}.
+     */
+    private static FileTree bamlFiles(Project project, File packageDir) {
+        File top = workspaceOf(packageDir);
+        return project.fileTree(top == null ? packageDir : top, tree -> {
+            tree.include("**/*.baml", "**/baml.toml", "**/baml.workspace.toml");
+            tree.exclude("**/.*/**");
+            // Resources copied into this build are outputs, not sources.
+            Path root = tree.getDir().toPath().toAbsolutePath().normalize();
+            Path build = project.getLayout().getBuildDirectory().get().getAsFile()
+                .toPath().toAbsolutePath().normalize();
+            if (build.startsWith(root) && !build.equals(root)) {
+                tree.exclude(
+                    root.relativize(build).toString().replace(File.separatorChar, '/') + "/**");
+            }
+        });
+    }
+
+    /** The closest folder at or above {@code dir} with a {@code baml.workspace.toml}. */
+    private static File workspaceOf(File dir) {
+        for (File at = dir.getAbsoluteFile(); at != null; at = at.getParentFile()) {
+            if (new File(at, "baml.workspace.toml").isFile()) {
+                return at;
+            }
+        }
+        return null;
     }
 
     /**

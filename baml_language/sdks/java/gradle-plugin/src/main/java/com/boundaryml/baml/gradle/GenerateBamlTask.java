@@ -23,8 +23,8 @@ import org.gradle.process.ExecOperations;
 /**
  * Runs {@code baml generate} to produce the typed BAML Java SDK.
  *
- * <p>Cacheable and incremental: the declared inputs are {@code baml.toml}, every
- * file under {@code baml_src/}, and the resolved CLI version string; the output
+ * <p>Cacheable and incremental: the declared inputs are {@code baml.toml}, the
+ * files in {@link #getBamlSources()}, and the resolved CLI version string; the output
  * is {@code build/generated/sources/baml/java/main}. Gradle skips the task as
  * {@code UP-TO-DATE} when none of those changed.
  *
@@ -48,7 +48,12 @@ public abstract class GenerateBamlTask extends DefaultTask {
     @PathSensitive(PathSensitivity.RELATIVE)
     public abstract RegularFileProperty getBamlToml();
 
-    /** Every file under {@code baml_src/} — the BAML sources. */
+    /**
+     * Every {@code .baml} file and BAML manifest in the package's folder, or in
+     * the whole workspace when the package is in one, so a change in a package
+     * it depends on counts too. The CLI alone decides which of them belong to
+     * the package; a change in any other only costs an extra run.
+     */
     @InputFiles
     @PathSensitive(PathSensitivity.RELATIVE)
     public abstract ConfigurableFileCollection getBamlSources();

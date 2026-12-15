@@ -3,8 +3,8 @@
 // `generateBaml` task that shells out to the installed `baml` CLI (which owns
 // toolchain/version resolution) and wires its output tree
 // (build/generated/sources/baml/java/main) into the main source set, so the
-// typed BAML Java SDK is (re)generated incrementally whenever baml_src/ or
-// baml.toml change and skipped as UP-TO-DATE otherwise.
+// typed BAML Java SDK is (re)generated incrementally whenever a .baml file or
+// baml.toml changes and skipped as UP-TO-DATE otherwise.
 //
 // The plugin also auto-manages the BAML runtime: applying it injects
 // `com.boundaryml:baml-bridge` at the plugin's own version plus the native jar
@@ -100,7 +100,7 @@ gradlePlugin {
             implementationClass = "com.boundaryml.baml.gradle.BamlPlugin"
             displayName = "BAML Gradle Plugin"
             description =
-                "Generate the typed BAML Java SDK from baml_src/ at build time and auto-manage " +
+                "Generate the typed BAML Java SDK from .baml files at build time and auto-manage " +
                     "the matching baml-bridge runtime (and its native engine jar) — so " +
                     "`plugins { id(\"com.boundaryml.baml\") version \"X\" }` is the whole setup."
             tags.set(listOf("baml", "llm", "codegen"))
@@ -160,7 +160,7 @@ publishing {
         pom {
             name.set("BAML Gradle Plugin")
             description.set(
-                "Gradle plugin that generates the typed BAML Java SDK from baml_src/ at " +
+                "Gradle plugin that generates the typed BAML Java SDK from .baml files at " +
                     "build time and auto-manages the baml-bridge runtime + native jar.",
             )
             url.set("https://github.com/BoundaryML/baml")
