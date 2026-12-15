@@ -1192,7 +1192,7 @@ impl Expander<'_, '_> {
                     ]);
                 }
                 Spill::Raw(l) => {
-                    // Store as 8-byte zero-extended Word64 (`i64.store`) so high 4 bytes are 0.
+                    // Store as 8-byte zero-extended AbiSlot (`i64.store`) so high 4 bytes are 0.
                     out.extend([
                         w(Instruction::LocalGet(my)),
                         w(Instruction::LocalGet(l)),

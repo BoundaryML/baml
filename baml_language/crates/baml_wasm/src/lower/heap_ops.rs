@@ -166,7 +166,7 @@ impl FnCx<'_, '_> {
                     A::P(Operand::Local(p))
                 }
                 Opnd::BinaryOps => {
-                    // Spill 10 interface pointers (8-byte Word64 slots each) to frame scratch.
+                    // Spill 10 interface pointers (8-byte AbiSlot slots each) to frame scratch.
                     let off = self.scratch(u32_of(BINARY_OPS.len() * 8));
                     for (bi, &(nt, _)) in BINARY_OPS.iter().enumerate() {
                         let ptr = self.optional_interface_ptr(self.m.reach.lang.named(nt));

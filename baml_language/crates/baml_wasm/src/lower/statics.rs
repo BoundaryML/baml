@@ -110,7 +110,7 @@ impl StructWriter {
         self.u64(off, v as u64);
     }
 
-    /// Writes a relocatable data pointer (`seg + addend`) into an 8-byte `Word64`
+    /// Writes a relocatable data pointer (`seg + addend`) into an 8-byte `AbiSlot`
     /// slot (relocation on the low 4 bytes; high 4 bytes stay 0).
     fn data_ptr(&mut self, off: usize, seg: DataSegId, addend: u32) {
         self.u64(off, 0);
@@ -131,7 +131,7 @@ impl StructWriter {
         });
     }
 
-    /// Writes a relocatable function pointer (`FuncTableIndex`) into an 8-byte `Word64` slot.
+    /// Writes a relocatable function pointer (`FuncTableIndex`) into an 8-byte `AbiSlot` slot.
     fn func_ptr_word64(&mut self, off: usize, func: FuncId) {
         self.u64(off, 0);
         self.relocs.push(DataReloc::FuncTableIndex {
