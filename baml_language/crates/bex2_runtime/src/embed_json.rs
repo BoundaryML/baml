@@ -737,7 +737,7 @@ pub(crate) fn decode_value_lean(
         },
         RealizedTy::Bigint => match node {
             JsonVal::Int(i) => Ok(w.alloc_bigint_i128_val(i128::from(*i))),
-            JsonVal::BigInt(s) => {
+            JsonVal::BigInt(s) | JsonVal::String(s) => {
                 let limbs = decimal_to_twos_comp_limbs(s)?;
                 Ok(w.alloc_bigint_val(&limbs))
             }
