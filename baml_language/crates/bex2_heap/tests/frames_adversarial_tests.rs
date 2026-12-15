@@ -207,14 +207,14 @@ fn reused_region_is_reported_for_zero_fill_and_best_fit_is_not_required() {
         Some(start)
     };
     let (s, l, b, reused) = regions.take(10, 16, &mut grow).unwrap();
-    assert!(!reused && b == s && l == WASM_PAGE_SIZE);
+    assert!(!reused && b == s && l == 10);
     regions.give_back(s, l);
-    // A request larger than the released region grows instead.
+    // A request larger than the released (coalesced) region grows instead.
     let (_, _, _, reused) = regions.take(WASM_PAGE_SIZE + 1, 16, &mut grow).unwrap();
     assert!(!reused);
-    // A request that fits reuses it, and says so.
-    let (s2, _, _, reused) = regions.take(WASM_PAGE_SIZE, 16, &mut grow).unwrap();
-    assert!(reused && s2 == s);
+    // A request that fits reuses the coalesced first page, and says so.
+    let (s2, l2, _, reused) = regions.take(WASM_PAGE_SIZE, 16, &mut grow).unwrap();
+    assert!(reused && s2 == s && l2 == WASM_PAGE_SIZE);
     // Requests whose size overflows are refused, not wrapped.
     assert!(regions.take(usize::MAX - 10, 16, &mut grow).is_none());
 }
