@@ -468,30 +468,38 @@ async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, ScanErr> {
 }
 
 #[cfg(target_family = "wasm")]
-fn is_abs_scan_path(p: &str) -> bool {
+fn is_windows_style_path(p: &str) -> bool {
     let b = p.as_bytes();
-    b.starts_with(b"/")
-        || b.starts_with(b"\\")
-        || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+    b.starts_with(b"\\\\") || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+#[cfg(target_family = "wasm")]
+fn is_abs_scan_path(p: &str) -> bool {
+    p.starts_with('/') || is_windows_style_path(p)
 }
 
 #[cfg(target_family = "wasm")]
 fn trim_trailing_seps(p: &str) -> String {
-    let trimmed = p.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        if p.starts_with('\\') {
+    if is_windows_style_path(p) {
+        let trimmed = p.trim_end_matches(['/', '\\']);
+        if trimmed.is_empty() {
             "\\".to_owned()
+        } else if trimmed.len() == 2
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && p.len() > 2
+        {
+            format!("{trimmed}/")
         } else {
-            "/".to_owned()
+            trimmed.to_owned()
         }
-    } else if trimmed.len() == 2
-        && trimmed.as_bytes()[0].is_ascii_alphabetic()
-        && trimmed.as_bytes()[1] == b':'
-        && p.len() > 2
-    {
-        format!("{trimmed}/")
     } else {
-        trimmed.to_owned()
+        let trimmed = p.trim_end_matches('/');
+        if trimmed.is_empty() {
+            "/".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
     }
 }
 
@@ -504,7 +512,12 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
     } else {
         let cwd_bytes = host_fs_call(fs_proto::CWD, &[]).await?;
         let base_raw = String::from_utf8_lossy(&cwd_bytes);
-        let base = base_raw.trim_end_matches(['/', '\\']);
+        let win = is_windows_style_path(&base_raw);
+        let base = if win {
+            base_raw.trim_end_matches(['/', '\\'])
+        } else {
+            base_raw.trim_end_matches('/')
+        };
         if cfg.cwd == "." || cfg.cwd.is_empty() {
             if base.is_empty() {
                 "/".to_owned()
@@ -512,21 +525,43 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
                 base.to_owned()
             }
         } else {
-            trim_trailing_seps(&format!(
-                "{base}/{}",
+            let rel = if win {
                 cfg.cwd.trim_start_matches("./").trim_start_matches(".\\")
-            ))
+            } else {
+                cfg.cwd.trim_start_matches("./")
+            };
+            trim_trailing_seps(&format!("{base}/{rel}"))
         }
     };
 
-    // Check the root entry first so an existing regular file returns no matches
-    // (matching native `walkdir` which skips depth 0) while missing or
-    // inaccessible roots still propagate errors.
-    let mut root_stat_req = Vec::with_capacity(5 + root.len());
-    fs_proto::push_str(&mut root_stat_req, &root);
-    root_stat_req.push(u8::from(cfg.follow_symlinks));
-    let root_stat = host_fs_call(fs_proto::STAT, &root_stat_req).await?;
-    if root_stat.first().copied() != Some(fs_proto::KIND_DIR) {
+    // Match native `walkdir` root semantics:
+    // - Missing/inaccessible non-link root propagates the error.
+    // - Root symlink is ALWAYS followed (even when `follow_symlinks == false`),
+    //   and a dangling root symlink honors `throw_on_broken`.
+    // - An existing regular file (or symlink to one) returns `[]`.
+    let mut root_lstat_req = Vec::with_capacity(5 + root.len());
+    fs_proto::push_str(&mut root_lstat_req, &root);
+    root_lstat_req.push(0); // lstat
+    let root_lstat = host_fs_call(fs_proto::STAT, &root_lstat_req).await?;
+    let root_kind = match root_lstat.first().copied() {
+        Some(fs_proto::KIND_SYMLINK) => {
+            let mut follow_req = Vec::with_capacity(5 + root.len());
+            fs_proto::push_str(&mut follow_req, &root);
+            follow_req.push(1); // follow root symlink
+            match host_fs_call(fs_proto::STAT, &follow_req).await {
+                Ok(stat_bytes) => stat_bytes.first().copied(),
+                Err(ScanErr::NotFound(msg)) => {
+                    if cfg.throw_on_broken {
+                        return Err(ScanErr::Io(format!("Broken symlink: {msg}")));
+                    }
+                    return Ok(Vec::new());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        other => other,
+    };
+    if root_kind != Some(fs_proto::KIND_DIR) {
         return Ok(Vec::new());
     }
 
@@ -577,7 +612,8 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
                 format!("{rel_prefix}/{name}")
             };
 
-            if kind == fs_proto::KIND_SYMLINK && cfg.follow_symlinks {
+            let was_symlink = kind == fs_proto::KIND_SYMLINK;
+            if was_symlink && cfg.follow_symlinks {
                 let mut stat_req = Vec::with_capacity(5 + entry_abs.len());
                 fs_proto::push_str(&mut stat_req, &entry_abs);
                 stat_req.push(1); // follow symlinks
@@ -605,7 +641,7 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
                     fs_proto::push_str(&mut canon_req, &entry_abs);
                     let canon = match host_fs_call(fs_proto::CANONICALIZE, &canon_req).await {
                         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-                        Err(ScanErr::NotFound(msg)) => {
+                        Err(ScanErr::NotFound(msg)) if was_symlink => {
                             if cfg.throw_on_broken {
                                 return Err(ScanErr::Io(format!("Broken symlink: {msg}")));
                             }

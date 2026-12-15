@@ -9,7 +9,7 @@ pub mod bindings;
 mod glue;
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
 };
@@ -165,11 +165,46 @@ fn zip_is_regular(mode: Option<u32>) -> bool {
     matches!(mode.unwrap_or(0) & 0o170_000, 0 | 0o100_000)
 }
 
-#[derive(Default)]
+/// Hard cap on cumulative path-bookkeeping memory in Wasm so archives with
+/// deeply nested paths cannot exhaust linear memory during validation.
+#[cfg(target_family = "wasm")]
+const WASM_MAX_PATH_METADATA_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PathNodeKind {
+    ImplicitDir,
+    ExplicitDir,
+    File,
+}
+
+struct PathNode {
+    kind: PathNodeKind,
+    children: HashMap<String, usize>,
+}
+
+/// Shared component trie for archive path validation.
+///
+/// Storing each path component once at its tree level avoids quadratic
+/// ancestor-prefix memory growth on deeply nested archives and lets Wasm
+/// enforce a strict metadata byte budget across `extract`, `read_file`, and
+/// `entries`.
 struct ArchivePaths {
-    entries: HashSet<PathBuf>,
-    files: HashSet<PathBuf>,
-    directories: HashSet<PathBuf>,
+    nodes: Vec<PathNode>,
+    #[cfg(target_family = "wasm")]
+    metadata_bytes: usize,
+}
+
+impl Default for ArchivePaths {
+    fn default() -> Self {
+        Self {
+            nodes: vec![PathNode {
+                kind: PathNodeKind::ImplicitDir,
+                children: HashMap::new(),
+            }],
+            #[cfg(target_family = "wasm")]
+            metadata_bytes: 0,
+        }
+    }
 }
 
 /// Rejects duplicate names and file/directory conflicts, including implicit parents.
@@ -179,26 +214,71 @@ fn unique_archive_path(
     seen: &mut ArchivePaths,
 ) -> Result<PathBuf, String> {
     let normalized = archive_path(path)?;
-    if seen.entries.contains(&normalized) {
-        return Err(format!("Duplicate archive path: {}", path.display()));
+    let mut parts: Vec<&str> = Vec::new();
+    for comp in normalized.components() {
+        if let Component::Normal(os) = comp {
+            let s = os
+                .to_str()
+                .ok_or_else(|| "Path is not valid UTF-8".to_owned())?;
+            parts.push(s);
+        }
     }
-    if (!is_directory && seen.directories.contains(&normalized))
-        || normalized
-            .ancestors()
-            .skip(1)
-            .any(|parent| seen.files.contains(parent))
-    {
-        return Err(format!("Conflicting archive path: {}", path.display()));
+
+    let mut cur = 0usize;
+    let last_idx = parts.len().saturating_sub(1);
+    for (idx, part) in parts.iter().enumerate() {
+        if seen.nodes[cur].kind == PathNodeKind::File {
+            return Err(format!("Conflicting archive path: {}", path.display()));
+        }
+        if let Some(&next) = seen.nodes[cur].children.get(*part) {
+            cur = next;
+        } else {
+            #[cfg(target_family = "wasm")]
+            {
+                let added = part.len().saturating_add(64);
+                let next_bytes = seen.metadata_bytes.saturating_add(added);
+                if next_bytes > WASM_MAX_PATH_METADATA_BYTES {
+                    return Err(format!(
+                        "Archive path metadata exceeds the {WASM_MAX_PATH_METADATA_BYTES}-byte Wasm limit"
+                    ));
+                }
+                seen.metadata_bytes = next_bytes;
+            }
+            let new_idx = seen.nodes.len();
+            let init_kind = if idx == last_idx {
+                if is_directory {
+                    PathNodeKind::ExplicitDir
+                } else {
+                    PathNodeKind::File
+                }
+            } else {
+                PathNodeKind::ImplicitDir
+            };
+            seen.nodes.push(PathNode {
+                kind: init_kind,
+                children: HashMap::new(),
+            });
+            seen.nodes[cur].children.insert((*part).to_owned(), new_idx);
+            if idx == last_idx {
+                return Ok(normalized);
+            }
+            cur = new_idx;
+        }
     }
-    seen.entries.insert(normalized.clone());
-    if is_directory {
-        seen.directories.insert(normalized.clone());
-    } else {
-        seen.files.insert(normalized.clone());
+
+    // Reached an existing node (including root node `0` when `parts.is_empty()`).
+    match seen.nodes[cur].kind {
+        PathNodeKind::ExplicitDir | PathNodeKind::File => {
+            Err(format!("Duplicate archive path: {}", path.display()))
+        }
+        PathNodeKind::ImplicitDir => {
+            if !is_directory {
+                return Err(format!("Conflicting archive path: {}", path.display()));
+            }
+            seen.nodes[cur].kind = PathNodeKind::ExplicitDir;
+            Ok(normalized)
+        }
     }
-    seen.directories
-        .extend(normalized.ancestors().skip(1).map(Path::to_path_buf));
-    Ok(normalized)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -307,10 +387,17 @@ async fn host_fs_call(kind: u32, req: &[u8]) -> Result<Vec<u8>, OwnedThrow<Io::O
     }
 }
 
+#[cfg(target_family = "wasm")]
+fn is_windows_style_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.starts_with(b"\\\\") || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
 /// Normalizes an extraction destination so preflight (`mkdir`/`lstat`/`readdir`)
 /// and extraction writes target the exact same path, rejecting empty paths and
-/// stripping trailing separators (which would force `lstat` on Linux/POSIX to
-/// traverse a trailing-slash symlink) without collapsing filesystem roots.
+/// stripping trailing path separators (which would force `lstat` on Linux/POSIX
+/// to traverse a trailing-slash symlink) without collapsing filesystem roots or
+/// stripping literal trailing backslashes on POSIX paths.
 #[cfg(target_family = "wasm")]
 fn normalize_extract_dest(dest: &str) -> Result<String, OwnedThrow<Io::Owned>> {
     if dest.is_empty() {
@@ -318,21 +405,26 @@ fn normalize_extract_dest(dest: &str) -> Result<String, OwnedThrow<Io::Owned>> {
             "Archive destination path cannot be empty".to_owned(),
         ));
     }
-    let trimmed = dest.trim_end_matches(['/', '\\']);
-    if trimmed.is_empty() {
-        Ok(if dest.starts_with('\\') {
-            "\\".to_owned()
+    if is_windows_style_path(dest) {
+        let trimmed = dest.trim_end_matches(['/', '\\']);
+        if trimmed.is_empty() {
+            Ok("\\".to_owned())
+        } else if trimmed.len() == 2
+            && trimmed.as_bytes()[0].is_ascii_alphabetic()
+            && trimmed.as_bytes()[1] == b':'
+            && dest.len() > 2
+        {
+            Ok(format!("{trimmed}/"))
         } else {
-            "/".to_owned()
-        })
-    } else if trimmed.len() == 2
-        && trimmed.as_bytes()[0].is_ascii_alphabetic()
-        && trimmed.as_bytes()[1] == b':'
-        && dest.len() > 2
-    {
-        Ok(format!("{trimmed}/"))
+            Ok(trimmed.to_owned())
+        }
     } else {
-        Ok(trimmed.to_owned())
+        let trimmed = dest.trim_end_matches('/');
+        if trimmed.is_empty() {
+            Ok("/".to_owned())
+        } else {
+            Ok(trimmed.to_owned())
+        }
     }
 }
 
@@ -377,7 +469,11 @@ async fn host_mkdir_all(path: &str) -> Result<(), OwnedThrow<Io::Owned>> {
 #[cfg(target_family = "wasm")]
 fn join_posix(dest: &str, rel: &Path) -> Result<String, String> {
     let rel_str = path_string(rel)?.replace('\\', "/");
-    let base = dest.trim_end_matches(['/', '\\']);
+    let base = if is_windows_style_path(dest) {
+        dest.trim_end_matches(['/', '\\'])
+    } else {
+        dest.trim_end_matches('/')
+    };
     if base.is_empty() {
         Ok(format!("/{rel_str}"))
     } else {

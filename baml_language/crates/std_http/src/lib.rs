@@ -266,9 +266,9 @@ pub(crate) mod sse {
         }
 
         /// Marks EOF on the internal buffer so any partial final line is terminated
-        /// once before parsing remaining batches.
+        /// once before parsing remaining batches (preserving leading BOM detection
+        /// so a single-chunk EOF payload starting with a UTF-8 BOM still strips it).
         pub(crate) fn mark_eof(&mut self) {
-            self.bom_checked = true;
             if !self.buffer.is_empty() && self.buffer.last() != Some(&b'\n') {
                 self.buffer.push(b'\n');
             }
@@ -295,10 +295,10 @@ pub(crate) mod sse {
                     self.buffer.drain(..3);
                     self.scan_pos = 0;
                     self.bom_checked = true;
-                } else if self.buffer.len() < 3 && UTF8_BOM.starts_with(&self.buffer) {
+                } else if !eof && self.buffer.len() < 3 && UTF8_BOM.starts_with(&self.buffer) {
                     // Could still be a partial BOM across chunk boundary; wait for more bytes.
                     return SseFeedResult::default();
-                } else if !self.buffer.is_empty() {
+                } else if eof || !self.buffer.is_empty() {
                     self.bom_checked = true;
                 }
             }

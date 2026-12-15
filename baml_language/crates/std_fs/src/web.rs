@@ -26,7 +26,13 @@ const MAX_READ_LIMIT: usize = 16 * 1024 * 1024;
 pub struct Natives;
 
 pub mod fs {
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::{
+        sync::{
+            Arc, Mutex, PoisonError,
+            atomic::{AtomicU32, Ordering},
+        },
+        task::Waker,
+    };
 
     use baml_native_rt::host::{self, FsHandle};
 
@@ -37,34 +43,90 @@ pub mod fs {
         pub(crate) can_write: bool,
     }
 
-    /// Open file handle owned by the host filesystem provider (`0` = closed).
+    #[derive(Clone)]
+    pub(crate) enum CloseResult {
+        Ok,
+        Io(String),
+        Unavailable(String),
+    }
+
+    pub(crate) struct CloseProgress {
+        pub(crate) result: Option<CloseResult>,
+        pub(crate) waiters: Vec<Waker>,
+    }
+
+    pub(crate) enum FileState {
+        Open(FsHandle),
+        Closing(Arc<Mutex<CloseProgress>>),
+        Closed,
+    }
+
+    pub(crate) enum CloseTransition {
+        Perform(FsHandle, Arc<Mutex<CloseProgress>>),
+        Wait(Arc<Mutex<CloseProgress>>),
+        AlreadyClosed,
+    }
+
+    /// Open file handle owned by the host filesystem provider.
     pub struct File {
-        pub(crate) handle: AtomicU32,
+        pub(crate) state: Mutex<FileState>,
         pub(crate) access: FileAccess,
     }
 
     impl File {
-        pub(crate) const fn new(handle: FsHandle, access: FileAccess) -> Self {
+        pub(crate) fn new(handle: FsHandle, access: FileAccess) -> Self {
             Self {
-                handle: AtomicU32::new(handle),
+                state: Mutex::new(FileState::Open(handle)),
                 access,
             }
         }
 
         pub(crate) fn raw(&self) -> Option<FsHandle> {
-            let h = self.handle.load(Ordering::Acquire);
-            (h != 0).then_some(h)
+            let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match *guard {
+                FileState::Open(h) => Some(h),
+                FileState::Closing(_) | FileState::Closed => None,
+            }
         }
 
-        pub(crate) fn take(&self) -> Option<FsHandle> {
-            let h = self.handle.swap(0, Ordering::AcqRel);
-            (h != 0).then_some(h)
+        pub(crate) fn begin_close(&self) -> CloseTransition {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*guard {
+                FileState::Open(h) => {
+                    let handle = *h;
+                    let progress = Arc::new(Mutex::new(CloseProgress {
+                        result: None,
+                        waiters: Vec::new(),
+                    }));
+                    *guard = FileState::Closing(Arc::clone(&progress));
+                    CloseTransition::Perform(handle, progress)
+                }
+                FileState::Closing(progress) => CloseTransition::Wait(Arc::clone(progress)),
+                FileState::Closed => CloseTransition::AlreadyClosed,
+            }
+        }
+
+        pub(crate) fn finish_close(&self, progress: &Mutex<CloseProgress>, outcome: CloseResult) {
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                *state = FileState::Closed;
+            }
+            let waiters = {
+                let mut p = progress.lock().unwrap_or_else(PoisonError::into_inner);
+                p.result = Some(outcome);
+                std::mem::take(&mut p.waiters)
+            };
+            for w in waiters {
+                w.wake();
+            }
         }
     }
 
     impl Drop for File {
         fn drop(&mut self) {
-            if let Some(h) = self.take() {
+            let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
+            if let FileState::Open(h) = *state {
+                *state = FileState::Closed;
                 host::fs_close_handle(h);
             }
         }
@@ -524,47 +586,110 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
     }
 
     async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        struct CloseGuard(Option<FsHandle>);
-        impl Drop for CloseGuard {
+        use std::sync::{Arc, Mutex, PoisonError};
+
+        use crate::fs::{CloseProgress, CloseResult, CloseTransition};
+
+        struct CloseGuard<'a> {
+            file: &'a crate::fs::File,
+            handle: Option<FsHandle>,
+            progress: Arc<Mutex<CloseProgress>>,
+            finished: bool,
+        }
+        impl Drop for CloseGuard<'_> {
             fn drop(&mut self) {
-                if let Some(h) = self.0.take() {
+                if let Some(h) = self.handle.take() {
                     host::fs_close_handle(h);
                 }
-            }
-        }
-        if let Some(handle) = self.take() {
-            let mut guard = CloseGuard(Some(handle));
-            let flush_res = call_fs(
-                "baml.fs.File.close",
-                fs_proto::FILE_FLUSH,
-                &handle.to_le_bytes(),
-            )
-            .await;
-            let close_res = call_fs(
-                "baml.fs.File.close",
-                fs_proto::FILE_CLOSE,
-                &handle.to_le_bytes(),
-            )
-            .await;
-            match close_res {
-                Ok(_) => {
-                    guard.0 = None;
-                    flush_res?;
-                }
-                Err(FsErr::Unavailable(_)) => {
-                    // Older/custom host without `FILE_CLOSE`: fall back to `Drop`
-                    // invoking `host::fs_close_handle` and preserve `flush_res`.
-                    flush_res?;
-                }
-                Err(err) => {
-                    // Host handled `FILE_CLOSE` and reported a close I/O error.
-                    guard.0 = None;
-                    flush_res?;
-                    return Err(err.into());
+                if !self.finished {
+                    self.file.finish_close(&self.progress, CloseResult::Ok);
                 }
             }
         }
-        Ok(())
+
+        let to_throw = |res: CloseResult| -> Result<(), OwnedThrow<Io::Owned>> {
+            match res {
+                CloseResult::Ok => Ok(()),
+                CloseResult::Io(msg) => Err(io_owned(msg)),
+                CloseResult::Unavailable(what) => Err(OwnedThrow::Panic(unavailable_panic(&what))),
+            }
+        };
+
+        match self.begin_close() {
+            CloseTransition::AlreadyClosed => Ok(()),
+            CloseTransition::Wait(progress) => {
+                let outcome = poll_fn(|cx| {
+                    let mut p = progress.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(res) = p.result.clone() {
+                        Poll::Ready(res)
+                    } else {
+                        p.waiters.push(cx.waker().clone());
+                        Poll::Pending
+                    }
+                })
+                .await;
+                to_throw(outcome)
+            }
+            CloseTransition::Perform(handle, progress) => {
+                let mut guard = CloseGuard {
+                    file: self,
+                    handle: Some(handle),
+                    progress: Arc::clone(&progress),
+                    finished: false,
+                };
+                // Skip `FILE_FLUSH` on read-only handles: Windows `FlushFileBuffers`
+                // (used by Node's `fh.sync()`) fails on handles opened without write access.
+                let flush_res = if self.access.can_write {
+                    call_fs(
+                        "baml.fs.File.close",
+                        fs_proto::FILE_FLUSH,
+                        &handle.to_le_bytes(),
+                    )
+                    .await
+                } else {
+                    Ok(Vec::new())
+                };
+                let close_res = call_fs(
+                    "baml.fs.File.close",
+                    fs_proto::FILE_CLOSE,
+                    &handle.to_le_bytes(),
+                )
+                .await;
+                let final_outcome = match close_res {
+                    Ok(_) => {
+                        guard.handle = None;
+                        match flush_res {
+                            Ok(_) => CloseResult::Ok,
+                            Err(FsErr::Io(m)) => CloseResult::Io(m),
+                            Err(FsErr::Unavailable(w)) => CloseResult::Unavailable(w),
+                        }
+                    }
+                    Err(FsErr::Unavailable(_)) => {
+                        // Older/custom host without `FILE_CLOSE`: fall back to void close
+                        // handle import and preserve `flush_res`.
+                        if let Some(h) = guard.handle.take() {
+                            host::fs_close_handle(h);
+                        }
+                        match flush_res {
+                            Ok(_) => CloseResult::Ok,
+                            Err(FsErr::Io(m)) => CloseResult::Io(m),
+                            Err(FsErr::Unavailable(w)) => CloseResult::Unavailable(w),
+                        }
+                    }
+                    Err(FsErr::Io(close_msg)) => {
+                        guard.handle = None;
+                        match flush_res {
+                            Ok(_) => CloseResult::Io(close_msg),
+                            Err(FsErr::Io(m)) => CloseResult::Io(m),
+                            Err(FsErr::Unavailable(w)) => CloseResult::Unavailable(w),
+                        }
+                    }
+                };
+                guard.finished = true;
+                self.finish_close(&progress, final_outcome.clone());
+                to_throw(final_outcome)
+            }
+        }
     }
 
     async fn seek_from(
@@ -637,6 +762,9 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         let Some(handle) = self.raw() else {
             return Err(io_owned("File handle is closed".to_string()));
         };
+        if !self.access.can_write {
+            return Ok(());
+        }
         call_fs(
             "baml.fs.File.flush",
             fs_proto::FILE_FLUSH,

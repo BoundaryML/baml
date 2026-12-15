@@ -563,6 +563,22 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
     loop {
         assert!(r.error.is_none(), "unexpected error: {:?}", r.error);
         assert!(!r.events.is_empty());
+        let batch_cost: usize = r
+            .events
+            .iter()
+            .map(|e| {
+                e.event
+                    .len()
+                    .saturating_add(e.data.len())
+                    .saturating_add(e.id.as_deref().map_or(0, str::len))
+                    .saturating_add(64)
+            })
+            .sum();
+        assert!(
+            batch_cost <= crate::sse::MAX_SSE_BATCH_BYTES,
+            "SSE batch exceeded limit: {batch_cost} > {}",
+            crate::sse::MAX_SSE_BATCH_BYTES
+        );
         total_events += r.events.len();
         batches += 1;
         if !r.has_more {
@@ -576,7 +592,14 @@ fn sse_parser_rejects_unbounded_line_and_event_overflow() {
         "expected multiple bounded batches, got {batches}"
     );
 
-    // 5. Invalid low surrogate in JSON response head fails without panic.
+    // 5. Leading UTF-8 BOM is stripped even when the very first chunk carries EOF.
+    let mut p_bom_eof = crate::sse::SseParser::default();
+    let r_bom = p_bom_eof.feed_chunk(b"\xEF\xBB\xBFdata: bom-eof", true);
+    assert!(r_bom.error.is_none());
+    assert_eq!(r_bom.events.len(), 1);
+    assert_eq!(r_bom.events[0].data, "bom-eof");
+
+    // 6. Invalid low surrogate in JSON response head fails without panic.
     let bad = br#"{"status":200,"url":"https://example.test/\uD800\u0041","headers":[]}"#;
     assert!(decode_response_head(bad).is_err());
 }
