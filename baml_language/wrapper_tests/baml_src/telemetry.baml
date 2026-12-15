@@ -66,7 +66,6 @@ testset "wrapper telemetry" {
                     "generate",
                     "fmt",
                     "lsp",
-                    "playground",
                     "init",
                     "new",
                     "pack",

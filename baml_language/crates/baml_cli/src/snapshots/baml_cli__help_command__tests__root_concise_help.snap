@@ -17,7 +17,6 @@ Commands:
   generate     Generate client code from BAML definitions
   describe     Describe a BAML symbol
   codequality  Show code quality metrics
-  playground   Open the BAML playground in a browser
   local        Commands that also exist under `baml cloud`, run on this machine
   cloud        Boundary Cloud: everything that needs an account
   query        Shortcut for `recordings query`: cloud when logged in, otherwise local

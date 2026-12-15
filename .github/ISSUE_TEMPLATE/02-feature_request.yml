@@ -9,7 +9,7 @@ body:
       description: Which Boundary product would this feature be for?
       options:
         - BAML
-        - VS Code Playground
+        - VS Code Extension
         - Boundary Studio
         - Prompt Fiddle
         - Other

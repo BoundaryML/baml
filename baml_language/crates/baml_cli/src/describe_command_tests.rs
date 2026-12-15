@@ -1711,12 +1711,6 @@ fn render_keyword_cleanup() {
 }
 
 #[test]
-fn render_keyword_playground() {
-    let output = capture_keyword("playground");
-    insta::assert_snapshot!(output);
-}
-
-#[test]
 fn render_keyword_baml_sdk() {
     let output = capture_keyword("baml_sdk");
     insta::assert_snapshot!(output);
@@ -1761,14 +1755,7 @@ fn dispatch_language_topic_resolves_to_keyword() {
     // Language/SDK + pattern topics and CLI-command topics route to keyword
     // docs, not package resolution.
     let db = simple_project();
-    for name in [
-        "python",
-        "typescript",
-        "baml_sdk",
-        "patterns",
-        "pattern",
-        "playground",
-    ] {
+    for name in ["python", "typescript", "baml_sdk", "patterns", "pattern"] {
         assert!(
             matches!(
                 dispatch(&db, package(&db), name),

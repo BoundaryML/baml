@@ -28,59 +28,13 @@ export NODE_OPTIONS="${NODE_OPTIONS:-} --max-old-space-size=6144"
 # Vercel runs this from typescript2/app-website/ (the project Root Directory).
 cd "${VERCEL_BUILD_SCRIPT_DIR}/.."
 
-proto_dir="../pkg-proto/src/generated"
-proto_cache_dir=".next/cache/pkg_proto_generated"
-proto_cache_key="$(
-  { git -C ../.. ls-files -s baml_language/crates/bridge_ctypes/types typescript2/pkg-proto 2>/dev/null || true; } \
-    | cksum \
-    | awk '{print $1 "-" $2}'
-)"
-
-# Must match the generated modules pkg-proto/src imports. The proto layout has
-# churned (baml_events.proto was deleted, baml_handle.proto was added), and a
-# stale entry here lets an old cache restore satisfy the check and skip
-# generation, leaving a newly-imported module (e.g. baml_handle.ts) absent and
-# breaking the Next build. Keep this in sync with the `./generated/...` imports
-# under pkg-proto/src.
-check_proto_exists() {
-  [[ -s "${proto_dir}/baml_bridge/cffi/v1/baml_handle.ts" ]] &&
-    [[ -s "${proto_dir}/baml_bridge/cffi/v1/baml_inbound.ts" ]] &&
-    [[ -s "${proto_dir}/baml_bridge/cffi/v1/baml_outbound.ts" ]]
-}
-
-if ! check_proto_exists &&
-  [[ -f "${proto_cache_dir}/.cache-key" ]] &&
-  [[ "$(cat "${proto_cache_dir}/.cache-key")" == "$proto_cache_key" ]] &&
-  [[ -s "${proto_cache_dir}/baml_bridge/cffi/v1/baml_handle.ts" ]]; then
-  echo "==> [0/5] Restore pkg-proto generated files from Vercel build cache"
-  mkdir -p "$proto_dir"
-  cp -R "${proto_cache_dir}/." "$proto_dir/"
-fi
-
-echo "==> [1/5] Install bridge_wasm from npm"
-bash scripts/restore-bridge-wasm-from-npm.sh
-
-echo "==> [2/5] Ensure pnpm is on PATH"
+echo "==> [1/3] Ensure pnpm is on PATH"
 if ! command -v pnpm >/dev/null 2>&1; then
   corepack enable pnpm || npm install -g pnpm
 fi
 
-if check_proto_exists; then
-  echo "==> [3/5] pkg-proto generated files already exist; skipping generation"
-else
-  echo "==> [3/5] Generate pkg-proto files"
-  ( cd ../ && pnpm --filter @b/pkg-proto generate )
-fi
-
-if check_proto_exists; then
-  echo "==> [3/5] Save pkg-proto generated files to Vercel build cache"
-  mkdir -p "$proto_cache_dir"
-  cp -R "${proto_dir}/." "$proto_cache_dir/"
-  printf '%s\n' "$proto_cache_key" > "${proto_cache_dir}/.cache-key"
-fi
-
-echo "==> [4/5] Install JS deps from the monorepo root (workspace:* + link: deps need workspace context)"
+echo "==> [2/3] Install JS deps from the monorepo root"
 ( cd ../ && pnpm install --frozen-lockfile --prod=false )
 
-echo "==> [5/5] Build Next site"
+echo "==> [3/3] Build Next site"
 pnpm build

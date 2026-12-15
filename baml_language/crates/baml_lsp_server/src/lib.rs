@@ -27,25 +27,13 @@
 
 #[cfg(feature = "deadlock-watchdog")]
 mod deadlock_watchdog;
-pub mod engine;
 pub mod lsp_ingress;
 pub mod lsp_runtime;
 pub mod native_lsp_sender;
-pub mod playground_btel;
-pub mod playground_env;
-pub mod playground_http;
-pub mod playground_io;
-pub mod playground_notify;
-pub mod playground_runs;
-pub mod playground_seam;
-pub mod playground_sender;
-pub mod playground_server;
-pub mod playground_session;
-pub mod playground_ws;
 
 use std::{
     io::{BufRead, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -53,15 +41,7 @@ use std::{
 use anyhow::Context as _;
 use baml_lsp::{GlobalState, OwnerEvent, discovery::NativeFs, executor::Executors};
 
-use crate::{
-    lsp_runtime::{LspRuntime, SubmitResult},
-    playground_env::{PlaygroundEnv, PlaygroundEnvState},
-    playground_http::{PlaygroundHttp, PlaygroundHttpState},
-    playground_io::{PlaygroundIo, PlaygroundIoState},
-    playground_seam::PlaygroundSeam,
-    playground_session::PlaygroundSessionStore,
-    playground_ws::WsOutMessage,
-};
+use crate::lsp_runtime::{LspRuntime, SubmitResult};
 
 // ---------------------------------------------------------------------------
 // Bounded outbound frames: no transport hides an unbounded writer queue
@@ -365,127 +345,11 @@ fn resolve_stdlib_dir() -> Option<PathBuf> {
         .then(|| std::fs::canonicalize(&checkout).unwrap_or(checkout))
 }
 
-/// The platform every playground engine runs on, built per project root.
-///
-/// The playground intercepts exactly three namespaces so fetch logs, env
-/// prompts and `baml.io` reads reach the webview; everything else is the
-/// native platform. One process serves every open project, so an engine's
-/// relative paths resolve against its own project root rather than the
-/// process's directory, which is never changed.
-pub struct PlaygroundPlatform {
-    broadcast_tx: tokio::sync::broadcast::Sender<WsOutMessage>,
-    run_store: Arc<bex_events::run::InMemoryRunStore>,
-    env_state: Arc<PlaygroundEnvState>,
-    io_state: Arc<PlaygroundIoState>,
-}
-
-impl PlaygroundPlatform {
-    pub fn new(
-        broadcast_tx: tokio::sync::broadcast::Sender<WsOutMessage>,
-        run_store: Arc<bex_events::run::InMemoryRunStore>,
-        env_state: Arc<PlaygroundEnvState>,
-        io_state: Arc<PlaygroundIoState>,
-    ) -> Self {
-        Self {
-            broadcast_tx,
-            run_store,
-            env_state,
-            io_state,
-        }
-    }
-
-    /// The `SysOps` for an engine of the project at `root`.
-    ///
-    /// The base is the native platform, not an empty builder. A playground
-    /// run is an ordinary program run — it must have the whole platform, and
-    /// the set of operations it needs is not enumerable here. Building up
-    /// from `SysOpsBuilder::new()` left everything unlisted throwing
-    /// `Unsupported`, which broke `baml.time.Instant.now` and so every test
-    /// run, since `testing.run_test` times each one.
-    pub fn for_root(&self, root: &Path) -> sys_ops::SysOps {
-        use sys_native::SysOpsExt as _;
-
-        let http_state = Arc::new(PlaygroundHttpState::new(
-            self.broadcast_tx.clone(),
-            self.run_store.clone(),
-        ));
-        sys_ops::SysOpsBuilder::from_ops(sys_ops::SysOps::native_in(root.to_path_buf()))
-            .with_http_instance(Arc::new(PlaygroundHttp(http_state)))
-            .with_env_instance(Arc::new(PlaygroundEnv(self.env_state.clone())))
-            .with_io_instance(Arc::new(PlaygroundIo(self.io_state.clone())))
-            .build()
-    }
-}
-
-/// Who the playground is opened for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PlaygroundOpenTarget {
-    /// `baml lsp`: an editor drives the process over stdio and the playground
-    /// runs alongside it, for the extension's webview.
-    LspClient,
-    /// `baml playground`: no editor client — the browser is the only front
-    /// end, and the HTTP server is the process's foreground work.
-    Browser,
-}
-
-/// Options for [`run_playground_server`] (browser mode only).
-#[derive(Default)]
-pub struct PlaygroundServerOptions {
-    /// Bind exactly this port; error if unavailable. `None` scans from 4265.
-    pub port: Option<u16>,
-    /// Open the local browser once the server is up.
-    pub open_browser: bool,
-    /// Called once with the bound port, before anything is served. The
-    /// process's terminal output belongs to the caller — a library that owns
-    /// stdout cannot also be the stdio LSP host — so this is how `baml
-    /// playground` prints its banner.
-    pub on_listening: Option<Box<dyn FnOnce(u16) + Send>>,
-}
-
-impl std::fmt::Debug for PlaygroundServerOptions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PlaygroundServerOptions")
-            .field("port", &self.port)
-            .field("open_browser", &self.open_browser)
-            .field("on_listening", &self.on_listening.is_some())
-            .finish()
-    }
-}
-
 /// Run the native BAML LSP server over stdio until the client exits.
 ///
 /// Returns `Err` when the client sent `exit` before completing `shutdown`
 /// (the LSP lifecycle's abnormal termination), so the process exits nonzero.
 pub fn run_server(workspace_roots: Vec<PathBuf>) -> anyhow::Result<()> {
-    run_server_inner(
-        PlaygroundOpenTarget::LspClient,
-        workspace_roots,
-        None,
-        PlaygroundServerOptions::default(),
-    )
-}
-
-/// Run the standalone browser playground: the same server, with the HTTP host
-/// in the foreground and no stdio client.
-pub fn run_playground_server(
-    workspace_roots: Vec<PathBuf>,
-    playground_dir_override: Option<PathBuf>,
-    options: PlaygroundServerOptions,
-) -> anyhow::Result<()> {
-    run_server_inner(
-        PlaygroundOpenTarget::Browser,
-        workspace_roots,
-        playground_dir_override,
-        options,
-    )
-}
-
-fn run_server_inner(
-    open_target: PlaygroundOpenTarget,
-    workspace_roots: Vec<PathBuf>,
-    playground_dir_override: Option<PathBuf>,
-    options: PlaygroundServerOptions,
-) -> anyhow::Result<()> {
     let workspace_roots = absolutize_workspace_roots(workspace_roots)?;
 
     // Tracing → stderr so vscode-languageclient captures it in the "BAML
@@ -526,12 +390,9 @@ fn run_server_inner(
     }
     let state = GlobalState::with_fs(Executors::native_default(), stdlib_dir, Arc::new(NativeFs));
     let runtime = LspRuntime::new(state)?;
-    let tokio_runtime = tokio::runtime::Runtime::new()?;
 
     // Outbound LSP frames: bounded and charged against one process budget;
-    // there is no unbounded writer queue. In stdio mode a writer thread
-    // drains them to stdout; in browser mode a bridge thread forwards them
-    // to `/api/lsp` instead.
+    // there is no unbounded writer queue.
     let (writer_tx, writer_rx) = crossbeam_channel::bounded::<OutboundFrame>(512);
     let writer_tx = Arc::new(writer_tx);
     let writer_budget = OutboundBudget::new();
@@ -540,127 +401,12 @@ fn run_server_inner(
         &writer_budget,
     ));
 
-    // ── Playground host ──────────────────────────────────────────────────
-    let (broadcast_tx, _) = tokio::sync::broadcast::channel::<WsOutMessage>(64);
-    // Terminal runs beyond the cap are evicted from memory; the playground
-    // rehydrates them on demand from the disk-backed history store.
-    let run_store = Arc::new(bex_events::run::InMemoryRunStore::new(
-        bex_events::run::RunRetentionPolicy {
-            max_terminal_runs: Some(100),
-            ..Default::default()
-        },
-    ));
-    let env_state = Arc::new(PlaygroundEnvState::new(
-        broadcast_tx.clone(),
-        run_store.clone(),
-        Arc::new(PlaygroundSessionStore::default()),
-    ));
-    let io_state = Arc::new(PlaygroundIoState::new(
-        broadcast_tx.clone(),
-        run_store.clone(),
-    ));
-    let platform = Arc::new(PlaygroundPlatform::new(
-        broadcast_tx.clone(),
-        run_store.clone(),
-        env_state.clone(),
-        io_state.clone(),
-    ));
-
-    // Bind the playground port before anything advertises it. Browser mode is
-    // useless without the server; stdio mode keeps serving the editor.
-    let (playground_listener, playground_port) = match tokio_runtime.block_on(async {
-        match options.port {
-            Some(port) => playground_server::bind_exact_port(port)
-                .await
-                .map(|listener| (listener, port)),
-            None => playground_server::pick_port(4265, 100).await,
-        }
-    }) {
-        Ok((listener, port)) => (Some(listener), port),
-        Err(error) => {
-            if open_target == PlaygroundOpenTarget::Browser {
-                return Err(error);
-            }
-            tracing::error!("Could not find a playground port: {error}");
-            // BUG: port 0 is a sentinel this host does not act on. The panel
-            // handler is installed unconditionally below, so `baml.openBamlPanel`
-            // still answers, sending `baml/openPlayground` with `port: 0`; the
-            // extension then builds a webview whose port mapping and injected
-            // `ws://localhost:0/api/ws` name no server, and it spins forever
-            // with no message saying why. Either withhold the handler when
-            // there is no listener (no lenses, `RequestNotSupported`, which the
-            // extension already surfaces) or send the failure so the client can
-            // say the playground is unavailable.
-            (None, 0)
-        }
-    };
-    if let Some(announce) = options.on_listening {
-        announce(playground_port);
-    }
-
-    // Where the most recent `OpenPlayground` pointed, so a page that connects
-    // afterwards (a fresh window, or a reconnect) can be navigated there.
-    let current_open_target: playground_sender::SharedOpenTarget =
-        Arc::new(std::sync::Mutex::new(None));
-    let playground_sender = Arc::new(playground_sender::NativePlaygroundSender::new(
-        broadcast_tx.clone(),
-        lsp_sender.clone(),
-        playground_port,
-        open_target == PlaygroundOpenTarget::Browser,
-        current_open_target.clone(),
-    ));
-
-    let runtimes = Arc::new(engine::RuntimeRegistry::default());
-    let seam = PlaygroundSeam::new(
-        runtime.clone(),
-        runtimes,
-        playground_sender.clone(),
-        env_state.clone(),
-        platform,
-    );
-    {
-        // The pipeline task and its debounce timer need the tokio context.
-        let _enter = tokio_runtime.enter();
-        seam.spawn_source_pipeline();
-    }
-
-    // How this host runs `baml.openBamlPanel`: the sender decides whether
-    // that means navigating a browser page or telling the editor to open its
-    // webview. Installed before any client connects, because `initialize`
-    // reads it to decide whether to advertise code lenses at all.
-    let panel_sender = playground_sender.clone();
-    runtime
-        .owner()
-        .post(OwnerEvent::Call(Box::new(move |state| {
-            state.set_open_panel_handler(Arc::new(move |request: &baml_lsp::OpenPanelRequest| {
-                panel_sender.send_playground_notification(
-                    &playground_notify::PlaygroundNotification::OpenPlayground {
-                        project: request.project.to_string_lossy().into_owned(),
-                        function_name: request.function_name.clone(),
-                        test_name: request.test_name.clone(),
-                        testset_name: request.testset_name.clone(),
-                    },
-                );
-            }));
-        })));
-
-    // Mirror of what the browser editor has per file: written by the
-    // `/api/lsp` bridge on didOpen/didChange, read by the disk watcher so the
-    // browser's own write-throughs are not echoed back as external changes.
-    let doc_mirror: playground_server::DocMirror =
-        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
-    // Broadcast LSP output destined for `/api/lsp`: root notifications and
-    // disk-change pushes. Responses never travel here — the ingress runtime
-    // routes those per session.
-    let (lsp_out_tx, _lsp_out_rx) = tokio::sync::broadcast::channel::<OutboundFrame>(256);
-
     // The command line's roots are the host's own workspace folders:
     // discovered now, before any client connects (a session that initializes
     // later receives the standing diagnostics in full), and covering their
-    // projects for the life of the process. In editor mode they join whatever
-    // folders the client announces; in browser mode they are the only ones.
+    // projects for the life of the process.
     {
-        let roots = workspace_roots.clone();
+        let roots = workspace_roots;
         runtime
             .owner()
             .post(OwnerEvent::Call(Box::new(move |state| {
@@ -670,123 +416,7 @@ fn run_server_inner(
             })));
     }
 
-    let Some(listener) = playground_listener else {
-        anyhow::ensure!(
-            open_target == PlaygroundOpenTarget::LspClient,
-            "could not start the playground server"
-        );
-        return run_stdio_loop(&runtime, &writer_tx, &writer_budget, writer_rx, &lsp_sender);
-    };
-
-    if open_target == PlaygroundOpenTarget::Browser {
-        // Nothing drains `writer_rx` in browser mode (no stdout writer), so
-        // the bridge owns it and fans LSP output out to `/api/lsp`.
-        let lsp_out_tx_bridge = lsp_out_tx.clone();
-        std::thread::Builder::new()
-            .name("lsp-ws-bridge".into())
-            .spawn(move || {
-                while let Ok(frame) = writer_rx.recv() {
-                    let _ = lsp_out_tx_bridge.send(frame);
-                }
-            })?;
-
-        if options.open_browser
-            && let Some(project) = workspace_roots.first()
-        {
-            playground_sender.send_playground_notification(
-                &playground_notify::PlaygroundNotification::OpenPlayground {
-                    project: project.to_string_lossy().into_owned(),
-                    function_name: None,
-                    test_name: None,
-                    testset_name: None,
-                },
-            );
-        }
-
-        // Watch for external edits (another editor, a formatter) for the
-        // session's lifetime: they reach the database *and* the browser model.
-        let _disk_watcher = playground_server::spawn_disk_watcher(
-            &workspace_roots,
-            lsp_out_tx.clone(),
-            writer_budget,
-            doc_mirror.clone(),
-            runtime.owner().clone(),
-        );
-
-        return tokio_runtime.block_on(playground_server::run(
-            listener,
-            seam,
-            broadcast_tx,
-            env_state,
-            io_state,
-            run_store,
-            playground_dir_override,
-            lsp_out_tx,
-            runtime,
-            doc_mirror,
-            workspace_roots,
-            current_open_target,
-        ));
-    }
-
-    tokio_runtime.spawn(playground_host_task(
-        listener,
-        seam,
-        broadcast_tx,
-        env_state,
-        io_state,
-        run_store,
-        playground_dir_override,
-        lsp_out_tx,
-        runtime.clone(),
-        doc_mirror,
-        workspace_roots,
-        current_open_target,
-    ));
-
     run_stdio_loop(&runtime, &writer_tx, &writer_budget, writer_rx, &lsp_sender)
-}
-
-/// The playground host in editor mode: a background task, whose exit is only
-/// worth an error line when it is not "the host was never configured".
-#[allow(clippy::too_many_arguments)]
-async fn playground_host_task(
-    listener: tokio::net::TcpListener,
-    seam: Arc<PlaygroundSeam>,
-    broadcast_tx: tokio::sync::broadcast::Sender<WsOutMessage>,
-    env_state: Arc<PlaygroundEnvState>,
-    io_state: Arc<PlaygroundIoState>,
-    run_store: Arc<bex_events::run::InMemoryRunStore>,
-    playground_dir_override: Option<PathBuf>,
-    lsp_out_tx: tokio::sync::broadcast::Sender<OutboundFrame>,
-    runtime: Arc<LspRuntime>,
-    doc_mirror: playground_server::DocMirror,
-    workspace_roots: Vec<PathBuf>,
-    current_open_target: playground_sender::SharedOpenTarget,
-) {
-    let Err(error) = playground_server::run(
-        listener,
-        seam,
-        broadcast_tx,
-        env_state,
-        io_state,
-        run_store,
-        playground_dir_override,
-        lsp_out_tx,
-        runtime,
-        doc_mirror,
-        workspace_roots,
-        current_open_target,
-    )
-    .await
-    else {
-        return;
-    };
-    if error.is::<playground_server::PlaygroundNotConfigured>() {
-        tracing::info!("Playground assets are not configured; running without it: {error}");
-    } else {
-        tracing::error!("Playground server exited: {error}");
-    }
 }
 
 /// The stdio session and its read loop: the editor drives the process here.
@@ -932,71 +562,6 @@ fn absolutize_workspace_roots(workspace_roots: Vec<PathBuf>) -> anyhow::Result<V
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The playground's platform is the native one. Regression for a table
-    /// built up from an empty `SysOpsBuilder`, which left everything the host
-    /// did not name throwing `Unsupported` — `baml.time.Instant.now` among
-    /// them, and `testing.run_test` times every test, so no test could ever
-    /// pass in the playground.
-    #[tokio::test]
-    async fn playground_sys_ops_provide_the_whole_native_platform() {
-        let (broadcast_tx, _rx) = tokio::sync::broadcast::channel(8);
-        let run_store = Arc::new(bex_events::run::InMemoryRunStore::new(
-            bex_events::run::RunRetentionPolicy::default(),
-        ));
-        let env_state = Arc::new(PlaygroundEnvState::new(
-            broadcast_tx.clone(),
-            run_store.clone(),
-            Arc::new(PlaygroundSessionStore::default()),
-        ));
-        let io_state = Arc::new(PlaygroundIoState::new(
-            broadcast_tx.clone(),
-            run_store.clone(),
-        ));
-        let platform = PlaygroundPlatform::new(broadcast_tx, run_store, env_state, io_state);
-        // A fixed working directory must be absolute, and a leading slash is
-        // not absolute on Windows, where an absolute path carries a prefix.
-        // The directory is never read or written here; only its shape matters.
-        let project = if cfg!(windows) {
-            PathBuf::from(r"C:\sysops-test")
-        } else {
-            PathBuf::from("/sysops-test")
-        };
-        let sys_ops = Arc::new(platform.for_root(&project));
-
-        let mut db = baml_db::ProjectDatabase::new();
-        db.ensure_stdlib_sources();
-        let root = db
-            .add_source_root(baml_db::SourceRootSpec::new(
-                project.clone(),
-                baml_db::SourceRootKind::Workspace,
-            ))
-            .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
-        db.add_or_update_file_in(
-            root,
-            &project.join("main.baml"),
-            "function stamp() -> bool throws never {\n    \
-             let start = baml.time.Instant.now();\n    \
-             start.elapsed().to_milliseconds() >= 0n\n}\n",
-        );
-        let program = db
-            .get_bytecode(root)
-            .unwrap_or_else(|e| unreachable!("the fixture compiles: {e}"));
-
-        let engine = Arc::new(
-            engine::construct_engine_candidate(program, sys_ops, baml_lsp::SourceRevision(1), None)
-                .unwrap_or_else(|e| unreachable!("the engine constructs: {e}"))
-                .into_engine(),
-        );
-        let context =
-            bex_project::FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
-        let value = engine
-            .call_function("stamp", Vec::new(), context, true)
-            .await
-            .expect("a timed function runs on the playground platform");
-        assert_eq!(value, bex_project::BexExternalValue::Bool(true));
-        bex_project::Bex::shutdown(engine, None).await;
-    }
 
     fn framed(body: &str) -> Vec<u8> {
         format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
@@ -1148,82 +713,5 @@ mod tests {
                 .expect("workspace roots should absolutize");
 
         assert_eq!(roots, vec![cwd.join("relative-workspace"), absolute]);
-    }
-
-    /// Two projects served by one process each read their own files: an
-    /// engine's relative paths resolve against its project root, and the
-    /// process never changes directory to make that so.
-    #[tokio::test]
-    async fn playground_engines_resolve_paths_against_their_own_project() {
-        let (broadcast_tx, _rx) = tokio::sync::broadcast::channel(8);
-        let run_store = Arc::new(bex_events::run::InMemoryRunStore::new(
-            bex_events::run::RunRetentionPolicy::default(),
-        ));
-        let env_state = Arc::new(PlaygroundEnvState::new(
-            broadcast_tx.clone(),
-            run_store.clone(),
-            Arc::new(PlaygroundSessionStore::default()),
-        ));
-        let io_state = Arc::new(PlaygroundIoState::new(
-            broadcast_tx.clone(),
-            run_store.clone(),
-        ));
-        let platform = PlaygroundPlatform::new(broadcast_tx, run_store, env_state, io_state);
-
-        let process_dir = std::env::current_dir().expect("cwd should be available");
-        let mut engines = Vec::new();
-        for note in ["first", "second"] {
-            let project = tempfile::tempdir().expect("temp project");
-            let root = project
-                .path()
-                .canonicalize()
-                .expect("temp project canonicalizes");
-            std::fs::write(root.join("note.txt"), note).expect("note written");
-
-            let mut db = baml_db::ProjectDatabase::new();
-            db.ensure_stdlib_sources();
-            let package = db
-                .add_source_root(baml_db::SourceRootSpec::new(
-                    root.clone(),
-                    baml_db::SourceRootKind::Workspace,
-                ))
-                .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
-            db.add_or_update_file_in(
-                package,
-                &root.join("main.baml"),
-                "function note() -> string throws baml.errors.Io | baml.errors.ParseError {\n    \
-                 baml.fs.read(\"note.txt\")\n}\n",
-            );
-            let program = db
-                .get_bytecode(package)
-                .unwrap_or_else(|e| unreachable!("the fixture compiles: {e}"));
-            let engine = engine::construct_engine_candidate(
-                program,
-                Arc::new(platform.for_root(&root)),
-                baml_lsp::SourceRevision(1),
-                None,
-            )
-            .unwrap_or_else(|e| unreachable!("the engine constructs: {e}"))
-            .into_engine();
-            engines.push((project, Arc::new(engine), note));
-        }
-
-        for (_project, engine, note) in &engines {
-            let context =
-                bex_project::FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
-            let value = engine
-                .call_function("note", Vec::new(), context, true)
-                .await
-                .unwrap_or_else(|e| unreachable!("the note reads: {e:?}"));
-            let bex_engine::BexExternalValue::String(read) = value else {
-                unreachable!("note() returns a string, got {value:?}");
-            };
-            assert_eq!(read.to_string(), *note);
-        }
-        assert_eq!(
-            std::env::current_dir().expect("cwd should be available"),
-            process_dir,
-            "serving a project must not change the process's directory"
-        );
     }
 }

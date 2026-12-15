@@ -101,10 +101,6 @@ function families() -> Family[] {
             expectation: Unfingerprinted { why: "the Rust reference does not link baml_artifact" },
         },
         Family {
-            name: "baml-playground-dist",
-            expectation: Unfingerprinted { why: "playground assets run no BAML engine" },
-        },
-        Family {
             name: "baml-vscode-vsix",
             expectation: Unfingerprinted { why: "the extension runs no BAML engine" },
         },
@@ -326,7 +322,6 @@ test "every artifact name belongs to exactly one family" {
         "rust-wrapper-x86_64-unknown-linux-musl",
         "wrapper-baml",
         "baml-wrapper-tests-x86_64-unknown-linux-gnu",
-        "baml-playground-dist",
         "baml-vscode-vsix",
         "rust-sdk-crate",
         "go-sdk-mirror",

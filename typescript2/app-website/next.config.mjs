@@ -259,12 +259,7 @@ const nextConfig = {
     // turbopackPersistentCaching: true,
     // useCache: true,
   },
-  transpilePackages: [
-    'unist-util-visit',
-    'mdast',
-    '@b/pkg-playground',
-    '@b/pkg-proto',
-  ],
+  transpilePackages: ['unist-util-visit', 'mdast'],
   serverExternalPackages: ['shiki', '@boundaryml/baml'],
 
   webpack: (config, { dev, webpack, nextRuntime }) => {

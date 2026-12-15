@@ -118,7 +118,6 @@ baml_test_impact = { path = "crates/baml_test_impact" }
 baml_compiler2_metrics = { path = "crates/baml_compiler2_metrics" }
 baml_compiler2_mir = { path = "crates/baml_compiler2_mir" }
 baml_compiler2_emit = { path = "crates/baml_compiler2_emit" }
-baml_compiler2_visualization = { path = "crates/baml_compiler2_visualization" }
 baml_compiler_diagnostics = { path = "crates/baml_compiler_diagnostics" }
 bex_project = { path = "crates/bex_project", default-features = false }
 bex_engine = { path = "crates/bex_engine", default-features = false }
@@ -214,7 +213,6 @@ aws-config = { path = "forks/aws-config", package = "forked_aws_config" }
 aws-sigv4 = { path = "forks/aws-sigv4", package = "forked_aws_sigv4" }
 aws-smithy-eventstream = { path = "forks/aws-smithy-eventstream", package = "forked_aws_smithy_eventstream" }
 google-cloud-auth = { path = "forks/google-cloud-auth", package = "forked_google_cloud_auth" }
-axum = { version = "0.8.4", default-features = false, features = [ "http1", "matched-path", "original-uri", "query", "tokio", "ws" ] }
 bitflags = "2"
 # Native `borsh` derives on the entire Program type graph (bex_vm_types +
 # baml_type + baml_exec envelope). The pack envelope was previously
@@ -233,7 +231,6 @@ cbindgen = "=0.29.0"
 cc = "1.2"
 clap = { version = "4.4.6", features = [ "cargo", "derive" ] }
 console = "0.16"
-console_error_panic_hook = "0.1"
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"
 cranelift-module = "0.138"
@@ -279,7 +276,6 @@ logos = { version = "0.15" }
 loom = { version = "0.7" }
 lsp-server = "0.7.6"
 lsp-types = "0.95.0"
-notify = "7.0"
 nunny = { version = "0.2", default-features = false, features = [ "alloc" ] }
 once_cell = "1.19"
 ouroboros = "0.18.5"
@@ -367,7 +363,6 @@ tokio = { version = "1.36" }
 tokio-rustls = { version = "0.26", default-features = false, features = [ "logging", "tls12" ] }
 tokio-tungstenite = { version = "0.29.0" }
 tokio-util = { version = "0.7" }
-tower-http = { version = "0.6.6", features = [ "fs" ] }
 tracing = { version = "0.1.40" }
 tracing-subscriber = { version = "0.3.18", default-features = false, features = [
   "env-filter",
@@ -379,7 +374,6 @@ ureq = { version = "3", default-features = false, features = [ "rustls", "gzip" 
 url = "2.5"
 uuid = { version = "1", features = [ "serde", "v4" ] }
 walkdir = { version = "2.4" }
-tsify = { version = "0.5", features = [ "js" ] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 gloo-timers = { version = "0.3", features = [ "futures" ] }
@@ -398,7 +392,6 @@ napi-derive = "3.5.6"
 napi-build = "2.3.2"
 wiremock = "0.6"
 vfs = "0.12"
-wasm-logger = "0.2.0"
 web-time = "1.1.0"
 getrandom = { version = "0.2" }
 getrandom_03 = { package = "getrandom", version = "0.3", features = [ "wasm_js" ] }

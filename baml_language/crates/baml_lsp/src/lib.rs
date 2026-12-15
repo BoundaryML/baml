@@ -38,14 +38,11 @@ pub mod state;
 #[cfg(not(target_arch = "wasm32"))]
 pub use discovery::NativeFs;
 pub use discovery::{DiscoveredRoot, LoadedRoot, NoFs, ProjectFs};
-pub use dispatch::{
-    MIN_SUPPORTED_CLIENT_PLAYGROUND_PROTOCOL, OPEN_PANEL_COMMAND, OpenPanelArgs, OpenPanelRequest,
-    PLAYGROUND_PROTOCOL, initialize_result, server_capabilities,
-};
+pub use dispatch::{initialize_result, server_capabilities};
 pub use error::LspError;
 pub use mutation::SourceMutation;
 pub use snapshot::{RequestCx, Snapshot};
 pub use state::{
-    Applied, ClientSender, GlobalState, OpenPanelHandler, OwnerEvent, OwnerHandle, Responder,
-    SessionKey, SourceObserver, SourceRevision,
+    Applied, ClientSender, GlobalState, OwnerEvent, OwnerHandle, Responder, SessionKey,
+    SourceRevision,
 };

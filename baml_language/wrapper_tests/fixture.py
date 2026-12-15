@@ -196,9 +196,6 @@ class FixtureFiles:
             "bin/baml-cli" + SUFFIX: source.read_bytes(),
             "bin/baml-pack-host" + SUFFIX: b"pack host",
             "assets/baml-vscode.vsix": b"vsix",
-            "assets/playground/index.html": b"html",
-            "assets/playground/assets/index.js": b"js",
-            "assets/playground/assets/index.css": b"css",
         }
         if identity:
             files["bin/baml-cli.identity"] = identity.encode()

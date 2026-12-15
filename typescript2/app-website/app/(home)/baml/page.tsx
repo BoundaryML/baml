@@ -2,7 +2,6 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { createMetadata } from '@/app/_lib/metadata';
 import { LINKS } from '@/components/home/ui';
-import { LiveCode } from '@/components/playground/live-code';
 import { BLOG_WRAP, BlogShell } from '../blog/_lib/shell';
 import { SAMPLES, type Sample } from './_components/examples';
 
@@ -11,7 +10,7 @@ import { SAMPLES, type Sample } from './_components/examples';
 
 // /baml: BAML introduced as a post, for a reader who has not heard of it and wants to know what it
 // is, why it is a language, and whether its claims hold. It is one column in the blog's measure,
-// read top to bottom, and every BAML sample in it is a live editor.
+// read top to bottom.
 //
 // Every number on this page is one the homepage already states (components/home/practical.tsx),
 // and every command is one the quickstart documents.
@@ -27,14 +26,17 @@ export const metadata = createMetadata({
   type: 'article',
 });
 
-/** A BAML sample, as a live editor. */
+/** A BAML sample, rendered as a static code block with its filename. */
 function Baml({ sample }: { sample: Sample }) {
   return (
-    <LiveCode
-      code={sample.code}
-      filename={sample.file}
-      runnable={sample.runnable}
-    />
+    <figure className="my-6 overflow-hidden rounded-xl border border-rule bg-raised">
+      <figcaption className="border-b border-rule px-4 py-2 font-mono text-[12px] text-muted">
+        {sample.file}
+      </figcaption>
+      <pre className="!my-0 !rounded-none !border-0 overflow-x-auto">
+        <code>{sample.code.trimEnd()}</code>
+      </pre>
+    </figure>
   );
 }
 
@@ -95,13 +97,6 @@ export default function Page() {
                 BAML functions like their own.
               </li>
             </ul>
-            <p>
-              The BAML on this page is live. Each sample is an editor backed by
-              the real compiler and virtual machine, built as WebAssembly and
-              running in this tab, so nothing you type is sent to a server. Edit
-              a sample and the compiler rechecks it. Press <strong>Run</strong>{' '}
-              and it executes.
-            </p>
 
             <h2 id="why">Why a language</h2>
             <p>
@@ -149,7 +144,7 @@ export default function Page() {
             <p>
               The same holds for a union. <code>match</code> picks an arm by the
               value's type, and the compiler checks that every member of the
-              union has one. Delete an arm below to see the error.
+              union has one.
             </p>
             <Baml sample={SAMPLES.match} />
 
@@ -182,11 +177,6 @@ export default function Page() {
               doc comments are what the model reads.
             </p>
             <Baml sample={SAMPLES.agent} />
-            <p>
-              This one has no Run button, because calling the model needs an API
-              key. It is still checked as you edit: change the return type and
-              the compiler follows it through.
-            </p>
 
             <h3 id="tests">Tests are part of the language</h3>
             <p>

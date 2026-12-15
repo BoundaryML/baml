@@ -14,9 +14,6 @@ on:
     paths:
       - "typescript2/app-website/**"
       - "typescript2/pkg-grammar/**"
-      - "typescript2/pkg-playground/**"
-      - "typescript2/pkg-proto/**"
-      - "baml_language/crates/bridge_ctypes/types/**"
       - "typescript2/package.json"
       - "typescript2/pnpm-lock.yaml"
       - "typescript2/pnpm-workspace.yaml"
@@ -64,9 +61,6 @@ jobs:
             case "$file" in
               typescript2/app-website/* | \
               typescript2/pkg-grammar/* | \
-              typescript2/pkg-playground/* | \
-              typescript2/pkg-proto/* | \
-              baml_language/crates/bridge_ctypes/types/* | \
               typescript2/package.json | \
               typescript2/pnpm-lock.yaml | \
               typescript2/pnpm-workspace.yaml | \
@@ -112,12 +106,6 @@ jobs:
         run: git lfs pull --include="${{ steps.lfs.outputs.include }}"
       - name: Setup Node.js and pnpm
         uses: ./.github/actions/setup-node2
-      - name: Install bridge_wasm from npm
-        run: bash scripts/restore-bridge-wasm-from-npm.sh
-        working-directory: typescript2/app-website
-      - name: Generate pkg-proto files
-        run: pnpm --filter @b/pkg-proto generate
-        working-directory: typescript2
       - name: Restore the Next build cache
         uses: actions/cache@v6
         with:

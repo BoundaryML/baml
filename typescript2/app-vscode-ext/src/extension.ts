@@ -1,5 +1,3 @@
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import {
   STDLIB_SCHEME,
   STDLIB_SOURCE_METHOD,
@@ -16,24 +14,18 @@ import {
 import {
   BAML_LSP_PROTOCOL_MAX,
   BAML_LSP_PROTOCOL_MIN,
-  BAML_PLAYGROUND_PROTOCOL_MAX,
-  BAML_PLAYGROUND_PROTOCOL_MIN,
   type BamlServerMetadata,
   isProtocolCompatible,
 } from './compat';
-import { WebviewPanel } from './panels/WebviewPanel';
 
 // ── One client per window ────────────────────────────────────────────────
 //
 // The server multiplexes projects: it receives the window's workspace
 // folders, discovers every BAML project underneath them, and serves ALL
-// `.baml` documents, including read-only stdlib documents, which belong
-// to no project and previously caused the extension to spawn a doomed
-// sibling server per stdlib directory (its `baml.openBamlPanel`
-// registration collided with the first client's and start() rejected).
-// One client also makes the `baml.trace.server` setting work (the client
-// id is the literal `baml`), and Start/Stop/Restart act on the whole
-// window instead of one arbitrary project.
+// `.baml` documents, including read-only stdlib documents. One client also
+// makes the `baml.trace.server` setting work (the client id is the literal
+// `baml`), and Start/Stop/Restart act on the whole window instead of one
+// arbitrary project.
 
 let client: LanguageClient | undefined;
 /** The restart in flight, so a second request queues instead of racing. */
@@ -41,11 +33,7 @@ let restarting: Promise<void> | undefined;
 let stdlibDocuments: StdlibDocuments;
 let stdlibConnection: vscode.Disposable | undefined;
 let clientStartFailed = false;
-let knownProjects: ProjectEntry[] = [];
-let currentServerState: 'starting' | 'running' | 'stopped' | 'error' =
-  'starting';
 let statusBarItem: vscode.StatusBarItem | undefined;
-let playgroundDir: string | undefined;
 
 // ── The `baml` wrapper ───────────────────────────────────────────────────
 //
@@ -97,36 +85,6 @@ function getExtVersion(): string {
   );
 }
 
-/** A project as the server lists it: its root path, and the name it declares
- * in `[package].name` if it declares one. */
-interface ProjectEntry {
-  path: string;
-  name?: string;
-}
-
-/**
- * How a project reads in the status bar.
- *
- * A package that names itself is shown by that name. Most do not, and the
- * fallback is the directory, kept with its parent so two checkouts of one
- * project stay apart.
- */
-function projectLabel(project: ProjectEntry): string {
-  if (project.name) {
-    return project.name;
-  }
-  const normalized = path.normalize(project.path);
-  const name = path.basename(normalized);
-  const parent = path.basename(path.dirname(normalized));
-  return parent && parent !== name ? `${parent}/${name}` : name || project.path;
-}
-
-/** Escape text for trusted Markdown, so a path's brackets or asterisks
- * cannot break the link that carries it. */
-function escapeMarkdown(text: string): string {
-  return text.replace(/[\\`*_[\]()<>]/g, '\\$&');
-}
-
 function buildStatusTooltip(
   serverState: 'starting' | 'running' | 'stopped' | 'error',
 ): vscode.MarkdownString {
@@ -141,23 +99,6 @@ function buildStatusTooltip(
   );
   md.appendMarkdown('---\n\n');
   md.appendMarkdown('[$(output) Open Logs](command:baml.openLogs)\n\n');
-
-  const projects = [...knownProjects].sort((left, right) =>
-    projectLabel(left).localeCompare(projectLabel(right)),
-  );
-  if (projects.length > 0) {
-    for (const project of projects) {
-      const encoded = encodeURIComponent(JSON.stringify(project.path));
-      md.appendMarkdown(
-        `[$(play) Open Playground — ${escapeMarkdown(projectLabel(project))}](command:baml.openPlayground?${encoded})\n\n`,
-      );
-    }
-  } else {
-    md.appendMarkdown(
-      '[$(play) Open Playground](command:baml.openPlayground)\n\n',
-    );
-  }
-
   md.appendMarkdown('---\n\n');
 
   if (serverState === 'running') {
@@ -177,7 +118,6 @@ function buildStatusTooltip(
 }
 
 function updateStatusBar(state: 'starting' | 'running' | 'stopped' | 'error') {
-  currentServerState = state;
   if (!statusBarItem) return;
   switch (state) {
     case 'starting':
@@ -196,68 +136,7 @@ function updateStatusBar(state: 'starting' | 'running' | 'stopped' | 'error') {
   statusBarItem.tooltip = buildStatusTooltip(state);
 }
 
-function refreshTooltip() {
-  if (statusBarItem) {
-    statusBarItem.tooltip = buildStatusTooltip(currentServerState);
-  }
-}
-
-function getPlaygroundDir(
-  context: vscode.ExtensionContext,
-): string | undefined {
-  const playgroundDir = vscode.Uri.joinPath(
-    context.extensionUri,
-    'dist',
-    'playground',
-  ).fsPath;
-  return fs.existsSync(playgroundDir) ? playgroundDir : undefined;
-}
-
-function playgroundArgsForPath(projectPath?: string): {
-  args: string[];
-  cwd?: string;
-} {
-  if (!projectPath) {
-    return { args: ['playground'] };
-  }
-
-  try {
-    const stat = fs.statSync(projectPath);
-    if (stat.isFile()) {
-      return {
-        args: ['playground', '--file', projectPath],
-        cwd: path.dirname(projectPath),
-      };
-    }
-    if (stat.isDirectory()) {
-      return {
-        args: ['playground', '--project-dir', projectPath],
-        cwd: projectPath,
-      };
-    }
-  } catch {
-    // Fall through to --project-dir. The CLI will surface the real path error.
-  }
-
-  return { args: ['playground', '--project-dir', projectPath] };
-}
-
-function openPlaygroundInBrowserTerminal(projectPath?: string): void {
-  const { args, cwd } = playgroundArgsForPath(projectPath);
-  // The CLI IS the terminal's process (no shell): a shell-hosted server gets
-  // killed about a second in when the Python extension reclaims the new
-  // terminal to type its venv activation (it interrupts the foreground
-  // process first). No shell also means no quoting and no shell integration.
-  const terminal = vscode.window.createTerminal({
-    name: 'BAML Playground',
-    shellArgs: args,
-    shellPath: wrapper.path,
-    ...(cwd ? { cwd } : {}),
-  });
-  terminal.show(false);
-}
-
-function createClient(context: vscode.ExtensionContext): LanguageClient {
+function createClient(): LanguageClient {
   wrapper = resolveWrapper();
   const cwd = serverWorkingDirectory();
   const serverOptions: ServerOptions = {
@@ -265,10 +144,6 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
     command: wrapper.path,
     options: {
       ...(cwd ? { cwd } : {}),
-      env: {
-        ...process.env,
-        ...(playgroundDir ? { DEV_BAML_PLAYGROUND_DIR: playgroundDir } : {}),
-      },
     },
   };
 
@@ -285,20 +160,11 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
     ],
     initializationOptions: {
       bamlClient: {
-        capabilities: [
-          'openPlayground.v1',
-          'listProjects.v1',
-          'playgroundWebSocket.v1',
-        ],
         extensionVersion: getExtVersion(),
         kind: 'vscode',
         supportedLspProtocol: {
           max: BAML_LSP_PROTOCOL_MAX,
           min: BAML_LSP_PROTOCOL_MIN,
-        },
-        supportedPlaygroundProtocol: {
-          max: BAML_PLAYGROUND_PROTOCOL_MAX,
-          min: BAML_PLAYGROUND_PROTOCOL_MIN,
         },
       },
     },
@@ -343,46 +209,10 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
       case State.Stopped:
         stdlibConnection?.dispose();
         stdlibConnection = undefined;
-        knownProjects = [];
         updateStatusBar(clientStartFailed ? 'error' : 'stopped');
         break;
     }
   });
-
-  created.onNotification(
-    'baml/openPlayground',
-    async (params: {
-      port: number;
-      projectPath: string;
-      functionName?: string;
-      testName?: string;
-      testsetName?: string;
-    }) => {
-      await WebviewPanel.render(context.extensionUri, params.port, {
-        project: params.projectPath,
-        ...(params.functionName !== undefined
-          ? { functionName: params.functionName }
-          : {}),
-        ...(params.testName !== undefined ? { testName: params.testName } : {}),
-        ...(params.testsetName !== undefined
-          ? { testsetName: params.testsetName }
-          : {}),
-      });
-    },
-  );
-
-  created.onNotification(
-    'baml/listProjects',
-    (params: { projects: (ProjectEntry | string)[] }) => {
-      // A server older than this extension lists bare paths. That skew is the
-      // designed arrangement, not an edge case: the wrapper exists so a
-      // project can pin an older toolchain than the editor is running.
-      knownProjects = (params.projects ?? []).map((project) =>
-        typeof project === 'string' ? { path: project } : project,
-      );
-      refreshTooltip();
-    },
-  );
 
   return created;
 }
@@ -417,7 +247,7 @@ async function startClient(): Promise<void> {
  * never stops, not even on deactivate, still handling notifications into
  * shared state.
  */
-function restartClient(context: vscode.ExtensionContext): Promise<void> {
+function restartClient(): Promise<void> {
   const queued = (restarting ?? Promise.resolve())
     // A failed restart must not poison the ones behind it.
     .catch(() => undefined)
@@ -427,7 +257,7 @@ function restartClient(context: vscode.ExtensionContext): Promise<void> {
       if (current && current.state !== State.Stopped) {
         await current.stop();
       }
-      client = createClient(context);
+      client = createClient();
       await startClient();
     });
   restarting = queued;
@@ -464,7 +294,6 @@ function validateServerCompatibility(client: LanguageClient) {
 export async function activate(context: vscode.ExtensionContext) {
   stdlibDocuments = new StdlibDocuments(vscode);
   context.subscriptions.push(stdlibDocuments);
-  playgroundDir = getPlaygroundDir(context);
 
   statusBarItem = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Left,
@@ -475,7 +304,7 @@ export async function activate(context: vscode.ExtensionContext) {
   statusBarItem.show();
   context.subscriptions.push(statusBarItem);
 
-  client = createClient(context);
+  client = createClient();
 
   // ── Commands ────────────────────────────────────────────────────────
 
@@ -487,7 +316,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
   context.subscriptions.push(
     vscode.commands.registerCommand('baml.restartLanguageServer', async () => {
-      await restartClient(context);
+      await restartClient();
       if (client?.state === State.Running) {
         vscode.window.showInformationMessage('BAML Language Server restarted.');
       }
@@ -505,7 +334,7 @@ export async function activate(context: vscode.ExtensionContext) {
       if (next.path === wrapper.path && next.source === wrapper.source) {
         return;
       }
-      await restartClient(context);
+      await restartClient();
     }),
   );
 
@@ -525,40 +354,6 @@ export async function activate(context: vscode.ExtensionContext) {
         vscode.window.showInformationMessage('BAML Language Server started.');
       }
     }),
-  );
-
-  // "Open Playground" accepts an optional project path (passed from the
-  // status bar tooltip links). Routes through the LSP so
-  // NativePlaygroundSender can decide how to open it (and attach the port).
-  context.subscriptions.push(
-    vscode.commands.registerCommand(
-      'baml.openPlayground',
-      async (projectPath?: string) => {
-        if (!client || client.state !== State.Running) {
-          vscode.window.showWarningMessage(
-            'BAML Language Server is not running.',
-          );
-          return;
-        }
-        const args: Record<string, unknown> = {};
-        if (projectPath) {
-          args.projectPath = projectPath;
-        }
-        await client.sendRequest('workspace/executeCommand', {
-          arguments: [args],
-          command: 'baml.openBamlPanel',
-        });
-      },
-    ),
-  );
-
-  context.subscriptions.push(
-    vscode.commands.registerCommand(
-      'baml.openPlaygroundInBrowser',
-      (projectPath?: string) => {
-        openPlaygroundInBrowserTerminal(projectPath);
-      },
-    ),
   );
 
   // Activation fires on `onLanguage:baml`, so a BAML document exists (or

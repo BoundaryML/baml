@@ -140,31 +140,6 @@ const ENV_OPTS: Opt[] = [
   },
   {
     icon: (
-      <svg
-        aria-hidden="true"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.7}
-        viewBox="0 0 24 24"
-      >
-        <circle cx="12" cy="12" r="9" />
-        <path
-          d="M3 12h18M12 3a15 15 0 0 1 0 18 15 15 0 0 1 0-18"
-          strokeLinecap="round"
-        />
-      </svg>
-    ),
-    id: 'noide',
-    label: 'No IDE',
-    lines: [
-      {
-        cmd: 'baml playground',
-        note: '# opens in your browser, no editor needed',
-      },
-    ],
-  },
-  {
-    icon: (
       <svg aria-hidden="true" fill="currentColor" viewBox="0 0 24 24">
         <circle cx="5" cy="12" r="1.7" />
         <circle cx="12" cy="12" r="1.7" />
@@ -178,7 +153,6 @@ const ENV_OPTS: Opt[] = [
         cmd: 'baml lsp',
         note: "# run this as your editor's language server (Zed, JetBrains, Neovim)",
       },
-      { cmd: 'baml playground', note: '# or open the browser playground' },
     ],
   },
 ];
@@ -622,11 +596,11 @@ export function TryBaml({ compact = false }: { compact?: boolean } = {}) {
             <Section label="Copy project commands" lines={project} />
           </div>
         )}
-        {/* The compact unit stops at "it runs". Editor and playground setup,
-            and generating the bridge into your own codebase, are the next
-            step wherever this appears. */}
+        {/* The compact unit stops at "it runs". Editor setup and generating
+            the bridge into your own codebase are the next step wherever this
+            appears. */}
         <p className={styles.next}>
-          Next: <a href="/quickstart">editor and playground setup</a>, and{' '}
+          Next: <a href="/quickstart">editor setup</a>, and{' '}
           <a href="/quickstart">calling BAML from your language</a>
         </p>
       </div>

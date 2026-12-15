@@ -165,7 +165,7 @@ impl Fetcher {
     /// Download the release archive and verify its checksum, *without*
     /// validating the full product layout. Callers that only need a single
     /// binary out of the archive (`fetch_binary`) don't care whether the
-    /// archive also ships the vsix or playground assets: extracting one entry
+    /// archive also ships the vsix: extracting one entry
     /// by name into memory is safe regardless of the surrounding layout, and
     /// the checksum is what guarantees authenticity.
     fn download_and_verify(&self) -> Result<Vec<u8>, FetchError> {
@@ -183,7 +183,7 @@ impl Fetcher {
 
     /// Pull a single binary out of the release archive. Used by `baml pack`
     /// (to embed `baml-pack-host`). Deliberately skips archive layout
-    /// validation: requiring the playground assets / vsix here would make
+    /// validation: requiring the vsix here would make
     /// `baml pack` fail on an archive that has a perfectly good host binary.
     /// Extraction itself errors with
     /// `BinaryNotInArchive` if the requested binary is absent.

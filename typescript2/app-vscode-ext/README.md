@@ -1,8 +1,7 @@
 # BAML
 
 BAML language support for Visual Studio Code and Cursor, including syntax
-highlighting, hover information, completions, diagnostics, go-to-definition,
-and the BAML playground.
+highlighting, hover information, completions, diagnostics, and go-to-definition.
 
 ## Installation
 

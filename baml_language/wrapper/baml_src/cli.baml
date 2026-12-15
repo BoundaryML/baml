@@ -19,7 +19,6 @@ const CLI_COMMANDS = [
     "generate",
     "fmt",
     "lsp",
-    "playground",
     "init",
     "new",
     "pack",
@@ -47,7 +46,7 @@ const ROOT_HELP = `
 
     CLI commands (provided by the selected toolchain):
       new, init, check, fmt, test, run, pack, generate, describe, codequality,
-      playground, local, cloud, query, login, logout, ide, agent, telemetry, lsp
+      local, cloud, query, login, logout, ide, agent, telemetry, lsp
 
     Options:
       --project-dir <path>      Select a filesystem project

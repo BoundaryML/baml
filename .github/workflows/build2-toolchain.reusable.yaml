@@ -53,10 +53,6 @@ jobs:
         with:
           name: baml-vscode-vsix
           path: vsix
-      - uses: actions/download-artifact@v8
-        with:
-          name: baml-playground-dist
-          path: playground-dist
       - name: Stamp version
         run: scripts/baml-language-version stamp --plan release-plan.json
       - name: Setup Rust
@@ -125,15 +121,10 @@ jobs:
           vsix="$(find vsix -maxdepth 1 -name '*.vsix' -print -quit)"
           test -n "$vsix"
           cp "$vsix" staging/assets/baml-vscode.vsix
-          mkdir -p staging/assets/playground
-          cp -R playground-dist/. staging/assets/playground/
           if test -f "staging/bin/baml$suffix"; then
             exit 1
           fi
           test -f staging/assets/baml-vscode.vsix
-          test -f staging/assets/playground/index.html
-          test -f staging/assets/playground/assets/index.js
-          test -f staging/assets/playground/assets/index.css
           cp LICENSE staging/LICENSE
           echo "$VERSION" > staging/VERSION
           if [[ "$TARGET" == *windows-msvc ]]; then

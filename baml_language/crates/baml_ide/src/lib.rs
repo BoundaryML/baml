@@ -12,7 +12,7 @@
 //! (one engine: substring mode for `workspace/symbol`, ranked word/docstring
 //! mode for topic queries), [`render`] (one type/signature renderer), and
 //! the structured extraction in [`info`]; features (definitions, references,
-//! semantic tokens, outline, inlay hints, lenses) are views over that core.
+//! semantic tokens, outline, inlay hints) are views over that core.
 //! [`completion`] is being rebuilt additively rather than ported — the old
 //! implementation's context detection was the known-broken part — so a
 //! position it has not classified yet offers nothing instead of guessing.
@@ -20,14 +20,10 @@
 //! LSP protocol layer, ANSI with the CLI painter, and `--json` is serde on
 //! the structs here.
 
-pub mod actions;
 pub mod annotations;
-pub mod cfg;
 pub mod completion;
-pub mod cursor_context;
 pub mod definition;
 pub mod describe;
-pub mod env_vars;
 pub mod export;
 #[cfg(test)]
 mod global_variable_tests;
@@ -36,7 +32,6 @@ pub mod listing;
 #[cfg(test)]
 mod mounted_package_tests;
 pub mod outline;
-pub mod param_schema;
 pub mod rename;
 pub mod render;
 pub mod resolve;
@@ -49,24 +44,20 @@ mod test_support;
 pub mod tokens;
 pub mod usages;
 
-pub use actions::{FileAction, FileActionKind, file_actions};
 pub use annotations::{AnnotationKind, InlineAnnotation, file_annotations};
 // Re-exported so protocol/CLI consumers convert kinds without depending on
 // the compiler crates directly.
 pub use baml_compiler2_hir::contributions::DefinitionKind;
 pub use baml_compiler2_metrics as metrics;
-pub use cfg::ast_control_flow_graph;
 pub use completion::{
     Completion, CompletionInsert, CompletionKind, CompletionRelevance, completions,
 };
-pub use cursor_context::{CursorContext, find_source_file, playground_cursor_context};
 pub use definition::definition_at;
 pub use describe::{
     DepRef, ImplRow, InterfaceMember, InterfaceMemberCategory, ItemKind, LocalKind, MemberKind,
     MethodRef, RefSite, SymbolDescription, SymbolKind, describe, describe_by_definition,
     describe_item_member,
 };
-pub use env_vars::all_env_var_names;
 pub use export::{PackageExport, export_package};
 pub use info::{FunctionParamInfo, MethodSig, TypeInfo, type_at, type_info_for_definition};
 pub use listing::{
@@ -74,18 +65,11 @@ pub use listing::{
     resolve_builtin_type_target, resolve_target,
 };
 pub use outline::{OutlineItem, file_outline};
-pub use param_schema::{FieldSchema, FieldSchemaField, ParamSchema, TypeSchema};
 pub use rename::{RenameError, prepare_rename, rename};
 pub use resolve::{Location, SymbolTarget, symbol_at, target_definition};
 pub use search::{SearchHit, SymbolInfo, search_ranked, search_symbols};
 pub use symbol_pool::build_symbol_pool;
-pub use symbols::{
-    FunctionListing, FunctionOrigin, FunctionSourcePosition, FunctionSymbol, Internals,
-    list_functions_with_metadata,
-};
-// Editor primitive: cursor-position token lookup. First-class API — callers
-// (e.g. the playground cursor context) must not depend on feature modules'
-// internals.
+pub use symbols::Internals;
 pub use syntax::find_token_at_offset;
 pub use tokens::{
     ModifierSet, SemanticToken, SemanticTokenType, TOKEN_MODIFIERS, TOKEN_TYPES,

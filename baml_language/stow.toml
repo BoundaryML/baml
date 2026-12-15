@@ -241,7 +241,7 @@ reason = "baml_* crates (including baml_cranelift) must not depend on btel_* cra
 
 [[namespaces.dependency_rules]]
 pattern = "baml_db"
-allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_test_impact", "baml_test_support"]
+allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_compiler2_metrics", "baml_test_impact", "baml_test_support"]
 reason = "baml_cranelift must not depend on baml_db."
 
 [[namespaces.dependency_rules]]
@@ -251,7 +251,7 @@ reason = "Library crates (including baml_cranelift) must not depend on baml_cli.
 
 [[namespaces.dependency_rules]]
 pattern = "baml_ide"
-allowed_crates = ["baml_cli", "baml_lsp", "baml_lsp_server"]
+allowed_crates = ["baml_cli", "baml_lsp"]
 reason = "baml_cranelift must not depend on baml_ide."
 
 [[namespaces.dependency_rules]]
@@ -467,7 +467,6 @@ approved_suffixes = ["typescript_web"]
 link_crates = ["bex_project", "sys_native", "sys_types"]
 
 # Bridge crates should go through bex_project for runtime access, not depend on bex internals directly.
-# bridge_wasm needs bex_heap and bex_resource_types for low-level sys ops.
 # bridge_python and bridge_cffi need bex_events for event handling.
 [[namespaces.dependency_rules]]
 pattern.select = "bex_*"

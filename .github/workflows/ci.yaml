@@ -46,8 +46,6 @@ jobs:
       codegen: ${{ steps.check_codegen.outputs.changed }}
       # Docs example changes need the CLI, but not the full platform/SDK matrix.
       documentation_snippets: ${{ steps.check_documentation_snippets.outputs.changed }}
-      # Flag for typescript2/webview changes
-      webview: ${{ steps.check_webview.outputs.changed }}
       # Flag for typescript2 grammar changes
       grammar: ${{ steps.check_grammar.outputs.changed }}
       # Flag for unsafe code changes (bex_heap) - triggers Miri tests
@@ -110,7 +108,6 @@ jobs:
         run: |
           if git diff --quiet "${MERGE_BASE}...HEAD" -- \
             ':baml_language/**' \
-            ':typescript2/app-promptfiddle/src/playground/default.baml' \
             ':scripts/baml-language-version' \
             ':scripts/baml-wrapper-version' \
             ':scripts/baml-release-manifests' \
@@ -143,7 +140,6 @@ jobs:
             ':.github/workflows/cargo-tests.reusable.yaml' \
             ':.github/workflows/compiler-tests.reusable.yaml' \
             ':.github/workflows/size-gate.reusable.yaml' \
-            ':.github/workflows/wasm-pack-tests.reusable.yaml' \
           ; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -300,24 +296,6 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Check if webview changed
-        id: check_webview
-        env:
-          MERGE_BASE: ${{ steps.merge_base.outputs.sha }}
-        run: |
-          if git diff --quiet "${MERGE_BASE}...HEAD" -- \
-            ':typescript2/app-vscode-webview/**' \
-            ':typescript2/pkg-playground/**' \
-            ':typescript2/pkg-proto/**' \
-            ':baml_language/crates/bridge_ctypes/types/**' \
-            ':baml_language/crates/bridge_wasm/**' \
-            ':.github/workflows/webview-tests.reusable.yaml' \
-          ; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Check if grammar changed
@@ -699,20 +677,6 @@ jobs:
       contents: read
       pull-requests: write
 
-  wasm-pack-tests:
-    name: "WASM Pack Tests"
-    needs: determine_changes
-    if: needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
-    uses: ./.github/workflows/wasm-pack-tests.reusable.yaml
-    secrets: inherit
-
-  webview-tests:
-    name: "Webview Tests"
-    needs: determine_changes
-    if: needs.determine_changes.outputs.webview == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
-    uses: ./.github/workflows/webview-tests.reusable.yaml
-    secrets: inherit
-
   grammar-tests:
     name: "Grammar Tests"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
@@ -963,7 +927,6 @@ jobs:
         working-directory: baml_language/sdks/typescript/bridge_typescript
 
       # Node / TypeScript (protobufjs) — writes into sdks/typescript/bridge_typescript/typescript_src/proto/.
-      # build:debug also regenerates typescript2/pkg-proto/src/generated/ (ts-proto / buf).
       - name: "Generate Node/TypeScript proto bindings (sdks/typescript/bridge_typescript)"
         run: pnpm build:debug
         working-directory: baml_language/sdks/typescript/bridge_typescript
@@ -997,7 +960,6 @@ jobs:
             baml_language/sdks/rust/bridge_rust/src/wire
             baml_language/sdks/swift/Sources/BamlBridge/Proto
             baml_language/sdks/swift/Sources/CBamlBridge/include
-            typescript2/pkg-proto
           )
           README="baml_language/crates/bridge_ctypes/README.md"
           STATUS=$(git status --porcelain -- "${PATHS[@]}")
@@ -1101,8 +1063,6 @@ jobs:
       - cargo-tests
       - wrapper-tests
       - documentation-snippets
-      - wasm-pack-tests
-      - webview-tests
       - grammar-tests
       - linguist-compile-gate
       # - miri-tests  # TEMPORARILY DISABLED: miri tests timing out
@@ -1130,8 +1090,6 @@ jobs:
           echo "| cargo-tests | ${{ needs.cargo-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| wrapper-tests | ${{ needs.wrapper-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| documentation-snippets | ${{ needs.documentation-snippets.result }} |" >> "$GITHUB_STEP_SUMMARY"
-          echo "| wasm-pack-tests | ${{ needs.wasm-pack-tests.result }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| webview-tests | ${{ needs.webview-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| grammar-tests | ${{ needs.grammar-tests.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| linguist-compile-gate | ${{ needs.linguist-compile-gate.result }} |" >> $GITHUB_STEP_SUMMARY
           # echo "| miri-tests | ${{ needs.miri-tests.result }} |" >> $GITHUB_STEP_SUMMARY  # TEMPORARILY DISABLED
@@ -1169,8 +1127,6 @@ jobs:
       - cargo-tests
       - wrapper-tests
       - documentation-snippets
-      - wasm-pack-tests
-      - webview-tests
       - grammar-tests
       - linguist-compile-gate
       # - miri-tests  # TEMPORARILY DISABLED: miri tests timing out
