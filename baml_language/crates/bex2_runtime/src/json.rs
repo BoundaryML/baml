@@ -382,6 +382,149 @@ impl JsonNode {
     }
 }
 
+/// Reads an in-memory BAML `json` [`Value`] onto `tape`, exactly as
+/// [`JsonNode::from_baml_json`] reads it into a tree: the same checks in the
+/// same order, the same errors and paths, `NaN`/`±Infinity` kept (`NB-24`),
+/// seqlock map snapshots (`NB-40`). A map's keys are distinct strings, so the
+/// tape's objects never repeat a key.
+pub(crate) unsafe fn read_baml_json_tape(
+    w: &mut OSWorker,
+    tape: &mut Tape,
+    val: Value,
+) -> Result<(), DecodeErr> {
+    tape.clear();
+    let mut active = Vec::new();
+    unsafe { read_baml_json_tape_depth(w, tape, val, &mut active, 0) }
+}
+
+unsafe fn read_baml_json_tape_depth(
+    w: &mut OSWorker,
+    tape: &mut Tape,
+    val: Value,
+    active: &mut Vec<usize>,
+    depth: usize,
+) -> Result<(), DecodeErr> {
+    if depth >= MAX_RECURSION_DEPTH {
+        return Err(DecodeErr::new("maximum JSON nesting depth exceeded"));
+    }
+    let val = unwrap_cells(val).unwrap_or(val);
+    if val.is_null() {
+        tape.nodes.push(TapeNode::Null);
+        return Ok(());
+    }
+    if let Some(b) = val.as_boolean() {
+        tape.nodes.push(TapeNode::Bool(b));
+        return Ok(());
+    }
+    if let Some(i) = val.as_int() {
+        tape.nodes.push(TapeNode::Int(i));
+        return Ok(());
+    }
+    if let Some(f) = val.as_float() {
+        tape.nodes.push(TapeNode::Float(f));
+        return Ok(());
+    }
+    let Some(layout) = (unsafe { value_layout(val) }) else {
+        return Err(DecodeErr::new("value is not a valid JSON value"));
+    };
+    match layout {
+        ObjectLayout::BigInt => {
+            let node = tape.push_bigint(unsafe { bigint_to_num(val) });
+            tape.nodes.push(node);
+            Ok(())
+        }
+        ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
+            let (start, len) = tape.push_text(unsafe { read_str(val).unwrap_or("") });
+            tape.nodes.push(TapeNode::Str { start, len });
+            Ok(())
+        }
+        ObjectLayout::Array => {
+            let raw = value_as_raw_ptr(val);
+            if active
+                .iter()
+                .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
+            {
+                return Err(DecodeErr::new("cyclic JSON value"));
+            }
+            let mark = w.root_mark();
+            let r_arr = w.push_root(val);
+            active.push(r_arr);
+            let at = tape.nodes.len();
+            tape.nodes.push(TapeNode::Null);
+            let mut i = 0u32;
+            let res = loop {
+                let cur_arr = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
+                let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
+                if i as usize >= cur_len {
+                    break Ok(());
+                }
+                let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                let elem = unsafe { (*data.add(i as usize)).get_relaxed() };
+                if let Err(e) =
+                    unsafe { read_baml_json_tape_depth(w, tape, elem, active, depth + 1) }
+                {
+                    break Err(e.prepend_index(i as usize));
+                }
+                i += 1;
+            };
+            active.pop();
+            w.pop_roots_to(mark);
+            res?;
+            let end = tape.next_index();
+            tape.nodes[at] = TapeNode::Array { len: i, end };
+            Ok(())
+        }
+        ObjectLayout::Map => {
+            let raw = value_as_raw_ptr(val);
+            if active
+                .iter()
+                .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
+            {
+                return Err(DecodeErr::new("cyclic JSON value"));
+            }
+            let mark = w.root_mark();
+            let r_map = w.push_root(val);
+            active.push(r_map);
+            let snapshot = unsafe { snapshot_map_entries_rooted(w, r_map) };
+            let first_entry_root = w.root_mark();
+            for &(k, v, _) in &snapshot {
+                w.push_root(k);
+                w.push_root(v);
+            }
+            let at = tape.nodes.len();
+            tape.nodes.push(TapeNode::Null);
+            let mut res = Ok(());
+            for n in 0..snapshot.len() {
+                let kv = w.get_root(first_entry_root + 2 * n);
+                let Some(k_str) = (unsafe { read_str(kv) }) else {
+                    res = Err(DecodeErr::new("JSON objects require string keys"));
+                    break;
+                };
+                let (start, len) = tape.push_text(k_str);
+                tape.nodes.push(TapeNode::Str { start, len });
+                let vv = w.get_root(first_entry_root + 2 * n + 1);
+                if let Err(e) = unsafe { read_baml_json_tape_depth(w, tape, vv, active, depth + 1) }
+                {
+                    let key = tape.str_at(start, len).to_owned();
+                    res = Err(e.prepend_key(&key));
+                    break;
+                }
+            }
+            active.pop();
+            w.pop_roots_to(mark);
+            res?;
+            let end = tape.next_index();
+            #[allow(clippy::cast_possible_truncation)]
+            let len = snapshot.len() as u32;
+            tape.nodes[at] = TapeNode::Object { len, end };
+            Ok(())
+        }
+        _ => Err(DecodeErr::new(format!(
+            "expected JSON value, got runtime layout {layout:?}"
+        ))),
+    }
+}
+
 /// A JSON number as the decoder reads it.
 #[derive(Clone, Copy)]
 pub(crate) enum JsonNum<'a> {
