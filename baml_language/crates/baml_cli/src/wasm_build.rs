@@ -11,7 +11,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_base::LangPackage;
 use baml_bcu::mir::{RealizedTy, StructuralInterface, TyTemplate};
 use baml_cranelift::{CompileRoots, PackMode as NativePackMode};
 use baml_db::{ProjectDatabase, SourceRoot};
@@ -157,62 +156,49 @@ fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>
             );
         }
     }
-    enum Backup {
-        File(PathBuf),
-        #[cfg(unix)]
-        Symlink(PathBuf),
-    }
-
-    // Keep track of (dst, optional backup) for rollback without ever removing
-    // an existing entrypoint before its replacement is atomically renamed over it.
-    let mut published: Vec<(PathBuf, Option<Backup>)> = Vec::with_capacity(items.len());
+    // Keep track of (dst, optional backup path) for rollback without ever
+    // removing an existing file or symlink before its replacement is atomically
+    // renamed over it.
+    let mut published: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(items.len());
     let mut backups_to_clean: Vec<PathBuf> = Vec::new();
     let result: Result<()> = (|| {
         for (dst, staged) in items {
             let backup = match fs::symlink_metadata(&dst) {
                 Ok(meta) => {
+                    let b = tempfile::Builder::new()
+                        .prefix(".baml-backup-")
+                        .tempfile_in(parent)
+                        .with_context(|| {
+                            format!("failed to create backup slot in {}", parent.display())
+                        })?
+                        .into_temp_path();
+                    let b_path = b.to_path_buf();
+                    drop(b);
                     #[cfg(unix)]
                     if meta.file_type().is_symlink() {
                         let target = fs::read_link(&dst).with_context(|| {
                             format!("failed to read existing symlink {}", dst.display())
                         })?;
-                        Some(Backup::Symlink(target))
-                    } else {
-                        let b = tempfile::Builder::new()
-                            .prefix(".baml-backup-")
-                            .tempfile_in(parent)
-                            .with_context(|| {
-                                format!("failed to create backup slot in {}", parent.display())
-                            })?
-                            .into_temp_path();
-                        let b_path = b.to_path_buf();
-                        drop(b);
-                        // Hard-link (or copy) without unlinking `dst` so
-                        // concurrent readers never observe ENOENT while the
-                        // replacement is being installed.
-                        if fs::hard_link(&dst, &b_path).is_err() {
-                            fs::copy(&dst, &b_path).with_context(|| {
-                                format!(
-                                    "failed to back up existing {} before replacing",
-                                    dst.display()
-                                )
-                            })?;
-                        }
-                        backups_to_clean.push(b_path.clone());
-                        Some(Backup::File(b_path))
+                        // Materialize the backup symlink in `parent` upfront so
+                        // rollback can atomically rename it over `dst` without
+                        // unlinking `dst` first.
+                        std::os::unix::fs::symlink(&target, &b_path).with_context(|| {
+                            format!(
+                                "failed to back up existing symlink {} before replacing",
+                                dst.display()
+                            )
+                        })?;
+                    } else if fs::hard_link(&dst, &b_path).is_err() {
+                        fs::copy(&dst, &b_path).with_context(|| {
+                            format!(
+                                "failed to back up existing {} before replacing",
+                                dst.display()
+                            )
+                        })?;
                     }
                     #[cfg(not(unix))]
                     {
                         let _ = meta;
-                        let b = tempfile::Builder::new()
-                            .prefix(".baml-backup-")
-                            .tempfile_in(parent)
-                            .with_context(|| {
-                                format!("failed to create backup slot in {}", parent.display())
-                            })?
-                            .into_temp_path();
-                        let b_path = b.to_path_buf();
-                        drop(b);
                         if fs::hard_link(&dst, &b_path).is_err() {
                             fs::copy(&dst, &b_path).with_context(|| {
                                 format!(
@@ -221,9 +207,9 @@ fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>
                                 )
                             })?;
                         }
-                        backups_to_clean.push(b_path.clone());
-                        Some(Backup::File(b_path))
                     }
+                    backups_to_clean.push(b_path.clone());
+                    Some(b_path)
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                 Err(e) => {
@@ -244,14 +230,10 @@ fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>
     if let Err(err) = result {
         for (dst, backup) in published.into_iter().rev() {
             match backup {
-                Some(Backup::File(b_path)) => {
-                    // Atomically replace `dst` with its backup without an ENOENT window.
+                Some(b_path) => {
+                    // Atomically replace `dst` with its backup file or symlink
+                    // without exposing an ENOENT window to concurrent readers.
                     let _ = fs::rename(&b_path, &dst);
-                }
-                #[cfg(unix)]
-                Some(Backup::Symlink(target)) => {
-                    let _ = fs::remove_file(&dst);
-                    let _ = std::os::unix::fs::symlink(target, &dst);
                 }
                 None => {
                     let _ = fs::remove_file(&dst);
@@ -621,7 +603,7 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
                     });
                   } else {
                     ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
-                    rec.pos = null;
+                    try { const st = await rec.fh.stat(); rec.pos = st.isCharacterDevice() ? st.size : null; } catch { rec.pos = null; }
                   }
                 } else {
                   if (rec.pos === null) throw { code: FsErr.OTHER, message: "file cursor position is unknown" };
@@ -743,8 +725,10 @@ fn is_structural_to_json_interface(
     if let Some((kind, _)) = &decl.structural_default {
         return *kind == StructuralInterface::ToJson;
     }
-    linked.package(*pkg_idx).kind == PackageKind::Language(LangPackage::Baml)
-        && td.name.as_str() == "ToJson"
+    matches!(
+        linked.package(*pkg_idx).kind,
+        PackageKind::Language(lang) if lang.manifest_name() == "baml"
+    ) && td.name.as_str() == "ToJson"
 }
 
 fn class_has_custom_to_json(linked: &LinkedMirProgram, cid: baml_bcu::TypeDefId) -> bool {
@@ -780,63 +764,106 @@ enum ResolvedCheckTy {
     Other,
 }
 
-fn resolve_realized_ty(ty: &RealizedTy) -> ResolvedCheckTy {
-    match ty {
-        RealizedTy::Uint8Array => ResolvedCheckTy::Uint8Array,
-        RealizedTy::List(inner) => ResolvedCheckTy::List(Box::new(resolve_realized_ty(inner))),
-        RealizedTy::Map { key, value } => ResolvedCheckTy::Map(
-            Box::new(resolve_realized_ty(key)),
-            Box::new(resolve_realized_ty(value)),
-        ),
-        RealizedTy::Tuple(elems) => {
-            ResolvedCheckTy::Tuple(elems.iter().map(resolve_realized_ty).collect())
+impl ResolvedCheckTy {
+    fn node_count(&self) -> usize {
+        match self {
+            Self::Uint8Array | Self::Other | Self::TypeAlias(_) => 1,
+            Self::List(inner) => 1 + inner.node_count(),
+            Self::Map(k, v) => 1 + k.node_count() + v.node_count(),
+            Self::Tuple(es) | Self::Union(es) | Self::Class(_, es) => {
+                1 + es.iter().map(Self::node_count).sum::<usize>()
+            }
         }
-        RealizedTy::Union(elems) => {
-            ResolvedCheckTy::Union(elems.iter().map(resolve_realized_ty).collect())
-        }
-        RealizedTy::Class(cid, args) => {
-            ResolvedCheckTy::Class(*cid, args.iter().map(resolve_realized_ty).collect())
-        }
-        RealizedTy::TypeAlias(aid) => ResolvedCheckTy::TypeAlias(*aid),
-        _ => ResolvedCheckTy::Other,
     }
 }
 
-fn resolve_ty_template(ty: &TyTemplate, type_args: &[ResolvedCheckTy]) -> ResolvedCheckTy {
-    match ty {
+fn spend_budget(budget: &mut usize, cost: usize) -> Option<()> {
+    *budget = budget.checked_sub(cost)?;
+    Some(())
+}
+
+fn resolve_realized_ty(ty: &RealizedTy, budget: &mut usize) -> Option<ResolvedCheckTy> {
+    spend_budget(budget, 1)?;
+    Some(match ty {
+        RealizedTy::Uint8Array => ResolvedCheckTy::Uint8Array,
+        RealizedTy::List(inner) => {
+            ResolvedCheckTy::List(Box::new(resolve_realized_ty(inner, budget)?))
+        }
+        RealizedTy::Map { key, value } => ResolvedCheckTy::Map(
+            Box::new(resolve_realized_ty(key, budget)?),
+            Box::new(resolve_realized_ty(value, budget)?),
+        ),
+        RealizedTy::Tuple(elems) => ResolvedCheckTy::Tuple(
+            elems
+                .iter()
+                .map(|e| resolve_realized_ty(e, budget))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        RealizedTy::Union(elems) => ResolvedCheckTy::Union(
+            elems
+                .iter()
+                .map(|e| resolve_realized_ty(e, budget))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        RealizedTy::Class(cid, args) => ResolvedCheckTy::Class(
+            *cid,
+            args.iter()
+                .map(|a| resolve_realized_ty(a, budget))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        RealizedTy::TypeAlias(aid) => ResolvedCheckTy::TypeAlias(*aid),
+        _ => ResolvedCheckTy::Other,
+    })
+}
+
+fn resolve_ty_template(
+    ty: &TyTemplate,
+    type_args: &[ResolvedCheckTy],
+    budget: &mut usize,
+) -> Option<ResolvedCheckTy> {
+    if let TyTemplate::TypeArgRef(idx) = ty {
+        return match type_args.get(*idx as usize) {
+            Some(arg) => {
+                spend_budget(budget, arg.node_count())?;
+                Some(arg.clone())
+            }
+            None => {
+                spend_budget(budget, 1)?;
+                Some(ResolvedCheckTy::Other)
+            }
+        };
+    }
+    spend_budget(budget, 1)?;
+    Some(match ty {
         TyTemplate::Uint8Array => ResolvedCheckTy::Uint8Array,
         TyTemplate::List(inner) => {
-            ResolvedCheckTy::List(Box::new(resolve_ty_template(inner, type_args)))
+            ResolvedCheckTy::List(Box::new(resolve_ty_template(inner, type_args, budget)?))
         }
         TyTemplate::Map { key, value } => ResolvedCheckTy::Map(
-            Box::new(resolve_ty_template(key, type_args)),
-            Box::new(resolve_ty_template(value, type_args)),
+            Box::new(resolve_ty_template(key, type_args, budget)?),
+            Box::new(resolve_ty_template(value, type_args, budget)?),
         ),
         TyTemplate::Tuple(elems) => ResolvedCheckTy::Tuple(
             elems
                 .iter()
-                .map(|e| resolve_ty_template(e, type_args))
-                .collect(),
+                .map(|e| resolve_ty_template(e, type_args, budget))
+                .collect::<Option<Vec<_>>>()?,
         ),
         TyTemplate::Union(elems) => ResolvedCheckTy::Union(
             elems
                 .iter()
-                .map(|e| resolve_ty_template(e, type_args))
-                .collect(),
+                .map(|e| resolve_ty_template(e, type_args, budget))
+                .collect::<Option<Vec<_>>>()?,
         ),
-        TyTemplate::TypeArgRef(idx) => type_args
-            .get(*idx as usize)
-            .cloned()
-            .unwrap_or(ResolvedCheckTy::Other),
         TyTemplate::Class(cid, args) => ResolvedCheckTy::Class(
             *cid,
             args.iter()
-                .map(|a| resolve_ty_template(a, type_args))
-                .collect(),
+                .map(|a| resolve_ty_template(a, type_args, budget))
+                .collect::<Option<Vec<_>>>()?,
         ),
         TyTemplate::TypeAlias(aid) => ResolvedCheckTy::TypeAlias(*aid),
         _ => ResolvedCheckTy::Other,
-    }
+    })
 }
 
 enum Uint8ArrayScan {
@@ -846,16 +873,24 @@ enum Uint8ArrayScan {
 }
 
 /// Iteratively checks whether `root` can reach an unencoded `uint8array` field
-/// in O(V + E) time per export, visiting each distinct resolved nominal
-/// instantiation at most once even across cyclic diamond graphs. If a
-/// polymorphic-recursive type graph exceeds `MAX_VISITED_TYPES`, returns
-/// `GraphTooComplex` rather than silently treating an incomplete scan as clean.
-fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: ResolvedCheckTy) -> Uint8ArrayScan {
+/// in bounded work (`MAX_TYPE_NODES` total resolved type nodes) and O(V + E)
+/// nominal visits per export, visiting each distinct resolved instantiation at
+/// most once even across cyclic diamond graphs. Non-regular generic expansions
+/// (such as `Grow<Pair<T, T>>`) hit the node budget before allocating oversized
+/// keys and return `GraphTooComplex` instead of silently treating an incomplete
+/// scan as clean.
+fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: &TyTemplate) -> Uint8ArrayScan {
     const MAX_VISITED_TYPES: usize = 4096;
+    const MAX_TYPE_NODES: usize = 16_384;
+
+    let mut budget = MAX_TYPE_NODES;
+    let Some(root_ty) = resolve_ty_template(root, &[], &mut budget) else {
+        return Uint8ArrayScan::GraphTooComplex;
+    };
 
     let mut visited: std::collections::HashSet<ResolvedCheckTy> = std::collections::HashSet::new();
     let mut queue: std::collections::VecDeque<ResolvedCheckTy> =
-        std::collections::VecDeque::from([root]);
+        std::collections::VecDeque::from([root_ty]);
 
     while let Some(ty) = queue.pop_front() {
         match ty {
@@ -883,7 +918,12 @@ fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: ResolvedCheckTy) -
                     // remain in runtime metadata and are still visited by the
                     // lean JSON encoder).
                     for field in &cls.fields {
-                        queue.push_back(resolve_ty_template(&field.template, args));
+                        let Some(field_ty) =
+                            resolve_ty_template(&field.template, args, &mut budget)
+                        else {
+                            return Uint8ArrayScan::GraphTooComplex;
+                        };
+                        queue.push_back(field_ty);
                     }
                 }
             }
@@ -897,7 +937,10 @@ fn scan_unencoded_uint8array(linked: &LinkedMirProgram, root: ResolvedCheckTy) -
                 if let baml_bcu::LocalTypeDecl::RecursiveTypeAlias { definition } =
                     &linked.type_def(aid).1.decl
                 {
-                    queue.push_back(resolve_realized_ty(definition));
+                    let Some(def_ty) = resolve_realized_ty(definition, &mut budget) else {
+                        return Uint8ArrayScan::GraphTooComplex;
+                    };
+                    queue.push_back(def_ty);
                 }
             }
         }
@@ -913,8 +956,7 @@ fn validate_wasm_export_signatures(linked: &LinkedMirProgram, roots: &CompileRoo
     for &fid in &roots.funcs {
         let (pkg, lf) = linked.func(fid);
         if let Some(sig) = &lf.body.signature {
-            let ret_ty = resolve_ty_template(&sig.return_type, &[]);
-            match scan_unencoded_uint8array(linked, ret_ty) {
+            match scan_unencoded_uint8array(linked, &sig.return_type) {
                 Uint8ArrayScan::Clean => {}
                 Uint8ArrayScan::FoundBytes => {
                     let name = baml_wasm::format_func_display_name(linked, *pkg, &lf.key);
@@ -1197,7 +1239,7 @@ export declare class BamlRuntime {
     out.push_str(
         r#"  call<T = unknown>(
     name: string,
-    args: string[] | Record<string, unknown> | unknown[] | string,
+    args: string[] | string,
     options: { cli: true; packed?: boolean } | { cli?: boolean; packed: true },
   ): Promise<T | null>;
 "#,

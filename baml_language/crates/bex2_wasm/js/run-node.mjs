@@ -283,7 +283,12 @@ export function createNodeFs() {
                   });
                 } else {
                   ({ bytesWritten } = await rec.fh.write(chunk, 0, chunk.length, null));
-                  rec.pos = null;
+                  try {
+                    const st = await rec.fh.stat();
+                    rec.pos = st.isCharacterDevice() ? st.size : null;
+                  } catch {
+                    rec.pos = null;
+                  }
                 }
               } else {
                 if (rec.pos === null) {
