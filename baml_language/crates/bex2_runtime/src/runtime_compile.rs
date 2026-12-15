@@ -572,13 +572,34 @@ pub fn set_module_host(host: Arc<dyn ModuleHost>) {
 }
 
 fn module_host() -> Option<Arc<dyn ModuleHost>> {
-    #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))]
     let mut guard = lock(&MODULE_HOST);
-    #[cfg(target_family = "wasm")]
     if guard.is_none() {
-        *guard = Some(Arc::new(wasm_host::WasmModuleHost));
+        *guard = host_platform::default_module_host();
     }
     guard.clone()
+}
+
+#[cfg(target_family = "wasm")]
+mod host_platform {
+    use std::sync::Arc;
+
+    use super::{ModuleHost, wasm_host};
+
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn default_module_host() -> Option<Arc<dyn ModuleHost>> {
+        Some(Arc::new(wasm_host::WasmModuleHost))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod host_platform {
+    use std::sync::Arc;
+
+    use super::ModuleHost;
+
+    pub(super) const fn default_module_host() -> Option<Arc<dyn ModuleHost>> {
+        None
+    }
 }
 
 // ============================================================================
@@ -905,10 +926,7 @@ fn compile_job(
 // `_finish`
 // ============================================================================
 
-#[cfg(stackless)]
-type InitId = bex2_scheduler::RootTaskId;
-#[cfg(not(stackless))]
-type InitId = u64;
+use init_driver::{InitCleanup, InitId, spawn_init, take_init_outcome};
 
 enum Phase {
     Start,
@@ -933,22 +951,12 @@ struct Shared {
     /// immediately without waiting for unsettled host ops.
     cleanup_program: Option<usize>,
     cleanup_pkg_id: u32,
-    #[cfg(stackless)]
-    cleanup_init_id: Option<InitId>,
-    #[cfg(stackless)]
-    cleanup_scheduler: Option<usize>,
+    init_cleanup: InitCleanup,
 }
 
 impl Shared {
     fn run_cancel_cleanup(&mut self) {
-        #[cfg(stackless)]
-        if let (Some(sched_addr), Some(id)) =
-            (self.cleanup_scheduler.take(), self.cleanup_init_id.take())
-        {
-            // SAFETY: scheduler lives for the runtime's lifetime.
-            let sched = unsafe { &*(sched_addr as *const bex2_scheduler::Scheduler) };
-            sched.cancel_root_task(id);
-        }
+        self.init_cleanup.cancel();
         if let Some(prog_addr) = self.cleanup_program.take() {
             // SAFETY: `static_program` lives for the runtime's lifetime.
             let prog =
@@ -1314,75 +1322,125 @@ enum InitOutcome {
 }
 
 #[cfg(stackless)]
-unsafe fn spawn_init(
-    w: &mut OSWorker,
-    init: ProgramInitFn,
-    shared: &Arc<Mutex<Shared>>,
-    waker: *const c_void,
-) -> Option<InitId> {
-    let scheduler = bex2_scheduler::Scheduler::from_worker(w)?;
-    {
-        let mut s = lock(shared);
-        s.set_waker(waker);
-        s.cleanup_scheduler = Some(std::ptr::from_ref(scheduler) as usize);
-    }
-    let shared_cb = Arc::clone(shared);
-    let on_done = Box::new(move || {
-        let mut s = lock(&shared_cb);
-        s.init_done = true;
-        if s.cancelled {
-            s.run_cancel_cleanup();
-        } else {
-            s.wake();
-        }
-    });
-    // A wasm program module's init entry point is a `TrampolineFn`; the
-    // descriptor word is the same either way.
-    #[cfg(target_family = "wasm")]
-    let id = unsafe {
-        scheduler.spawn_package_init_trampoline(
-            std::mem::transmute::<ProgramInitFn, bex2_abi::TrampolineFn>(init),
-            on_done,
-        )
+mod init_driver {
+    use std::{
+        ffi::c_void,
+        sync::{Arc, Mutex},
     };
-    #[cfg(not(target_family = "wasm"))]
-    let id = unsafe { scheduler.spawn_package_init(init, on_done) };
-    {
-        let mut s = lock(shared);
-        s.cleanup_init_id = Some(id);
-        if s.cancelled && s.init_done {
-            s.run_cancel_cleanup();
-        }
-    }
-    Some(id)
-}
 
-#[cfg(not(stackless))]
-unsafe fn spawn_init(
-    _w: &mut OSWorker,
-    _init: ProgramInitFn,
-    _shared: &Arc<Mutex<Shared>>,
-    _waker: *const c_void,
-) -> Option<InitId> {
-    None
-}
-
-#[cfg(stackless)]
-fn take_init_outcome(w: &OSWorker, id: InitId) -> InitOutcome {
+    use bex2_abi::{OSWorker, ProgramInitFn};
     use bex2_scheduler::RootTaskOutcome;
-    let Some(scheduler) = bex2_scheduler::Scheduler::from_worker(w) else {
-        return InitOutcome::Pending;
-    };
-    match scheduler.take_root_outcome(id) {
-        None | Some(RootTaskOutcome::Pending) => InitOutcome::Pending,
-        Some(RootTaskOutcome::Returned(_)) => InitOutcome::Ok,
-        Some(RootTaskOutcome::Threw { value, context }) => InitOutcome::Threw(value, context),
+
+    use super::{InitOutcome, Shared, lock};
+
+    pub(super) type InitId = bex2_scheduler::RootTaskId;
+
+    #[derive(Default)]
+    pub(super) struct InitCleanup {
+        init_id: Option<InitId>,
+        scheduler: Option<usize>,
+    }
+
+    impl InitCleanup {
+        pub(super) fn cancel(&mut self) {
+            if let (Some(sched_addr), Some(id)) = (self.scheduler.take(), self.init_id.take()) {
+                // SAFETY: scheduler lives for the runtime's lifetime.
+                let sched = unsafe { &*(sched_addr as *const bex2_scheduler::Scheduler) };
+                sched.cancel_root_task(id);
+            }
+        }
+    }
+
+    pub(super) unsafe fn spawn_init(
+        w: &mut OSWorker,
+        init: ProgramInitFn,
+        shared: &Arc<Mutex<Shared>>,
+        waker: *const c_void,
+    ) -> Option<InitId> {
+        let scheduler = bex2_scheduler::Scheduler::from_worker(w)?;
+        {
+            let mut s = lock(shared);
+            s.set_waker(waker);
+            s.init_cleanup.scheduler = Some(std::ptr::from_ref(scheduler) as usize);
+        }
+        let shared_cb = Arc::clone(shared);
+        let on_done = Box::new(move || {
+            let mut s = lock(&shared_cb);
+            s.init_done = true;
+            if s.cancelled {
+                s.run_cancel_cleanup();
+            } else {
+                s.wake();
+            }
+        });
+        // A wasm program module's init entry point is a `TrampolineFn`; the
+        // descriptor word is the same either way.
+        #[cfg(target_family = "wasm")]
+        let id = unsafe {
+            scheduler.spawn_package_init_trampoline(
+                std::mem::transmute::<ProgramInitFn, bex2_abi::TrampolineFn>(init),
+                on_done,
+            )
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let id = unsafe { scheduler.spawn_package_init(init, on_done) };
+        {
+            let mut s = lock(shared);
+            s.init_cleanup.init_id = Some(id);
+            if s.cancelled && s.init_done {
+                s.run_cancel_cleanup();
+            }
+        }
+        Some(id)
+    }
+
+    pub(super) fn take_init_outcome(w: &OSWorker, id: InitId) -> InitOutcome {
+        let Some(scheduler) = bex2_scheduler::Scheduler::from_worker(w) else {
+            return InitOutcome::Pending;
+        };
+        match scheduler.take_root_outcome(id) {
+            None | Some(RootTaskOutcome::Pending) => InitOutcome::Pending,
+            Some(RootTaskOutcome::Returned(_)) => InitOutcome::Ok,
+            Some(RootTaskOutcome::Threw { value, context }) => InitOutcome::Threw(value, context),
+        }
     }
 }
 
 #[cfg(not(stackless))]
-fn take_init_outcome(_w: &OSWorker, _id: InitId) -> InitOutcome {
-    InitOutcome::Ok
+mod init_driver {
+    use std::{
+        ffi::c_void,
+        sync::{Arc, Mutex},
+    };
+
+    use bex2_abi::{OSWorker, ProgramInitFn};
+
+    use super::{InitOutcome, Shared};
+
+    pub(super) type InitId = u64;
+
+    /// Zero-sized on stackful targets (dynamic `$init` requires the stackless scheduler).
+    #[derive(Default)]
+    pub(super) struct InitCleanup;
+
+    impl InitCleanup {
+        #[inline]
+        #[allow(clippy::unused_self)]
+        pub(super) fn cancel(&mut self) {}
+    }
+
+    pub(super) unsafe fn spawn_init(
+        _w: &mut OSWorker,
+        _init: ProgramInitFn,
+        _shared: &Arc<Mutex<Shared>>,
+        _waker: *const c_void,
+    ) -> Option<InitId> {
+        None
+    }
+
+    pub(super) fn take_init_outcome(_w: &OSWorker, _id: InitId) -> InitOutcome {
+        InitOutcome::Ok
+    }
 }
 
 // ============================================================================

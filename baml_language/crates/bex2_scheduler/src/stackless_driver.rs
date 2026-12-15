@@ -614,8 +614,7 @@ impl BexScheduler {
         if unsafe { (*task).is_root } && self.is_root_cancelled(task) {
             unsafe {
                 (*task).sp = 0;
-                (*task).resume_value = Value::NULL;
-                (*task).resume_raw = 0;
+                (*task).resume.reset();
                 (*task).has_exception = 0;
                 (*task).thrown_value = Value::NULL;
                 (*task).thrown_context = Value::NULL;
