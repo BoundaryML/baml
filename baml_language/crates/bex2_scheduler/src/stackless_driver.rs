@@ -976,6 +976,7 @@ impl BexScheduler {
     pub fn cancel_root_task(&self, id: RootTaskId) {
         let cancel_target = {
             let mut table = self
+                .backend
                 .roots
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1015,6 +1016,7 @@ impl BexScheduler {
 
     fn is_root_cancelled(&self, task: *mut BexTask) -> bool {
         let table = self
+            .backend
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
