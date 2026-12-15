@@ -1,0 +1,281 @@
+//! The commands that act on several packages, in a workspace on disk.
+
+mod common;
+use std::{path::Path, process::Command};
+
+use common::git;
+
+fn write(dir: &Path, path: &str, text: &str) {
+    let path = dir.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// `apps/desk` uses `packages/auth`, under another name that the workspace
+/// shares; `packages/search` uses nothing.
+fn create_workspace(dir: &Path) {
+    write(
+        dir,
+        "baml.workspace.toml",
+        "[dependencies]\nidentity = { path = \"packages/auth\" }\n",
+    );
+    write(
+        dir,
+        "apps/desk/baml.toml",
+        "[package]\nname = \"desk\"\n\n[dependencies]\nidentity = { workspace = true }\n",
+    );
+    write(
+        dir,
+        "apps/desk/main.baml",
+        "function main() -> string {\n    identity.oauth.greet(\"ada\")\n}\n\n\
+         test \"same\" {\n    assert.equal(main(), \"hi ada\")\n}\n",
+    );
+    write(
+        dir,
+        "packages/auth/baml.toml",
+        "[package]\nname = \"auth\"\nsrc = \"lib\"\n\n[test]\ndefault = \"quick\"\n\n\
+         [test.profiles.quick]\nargs = [\"-x\", \"slow\"]\n\n\
+         [test.profiles.ci]\nargs = [\"-i\", \"slow\"]\n",
+    );
+    write(
+        dir,
+        "packages/auth/lib/oauth/greet.baml",
+        "function greet(name: string) -> string {\n    \"hi \" + name\n}\n\n\
+         test \"same\" {\n    assert.is_true(true)\n}\n\n\
+         test \"slow\" {\n    assert.is_true(true)\n}\n",
+    );
+    write(
+        dir,
+        "packages/search/baml.toml",
+        "[package]\nname = \"search\"\n",
+    );
+    write(
+        dir,
+        "packages/search/index.baml",
+        "function find() -> int {\n    1\n}\n\ntest \"same\" {\n    assert.equal(find(), 1)\n}\n",
+    );
+    write(dir, "docs/notes.md", "");
+}
+
+/// Runs in `from`, a folder of the workspace at `dir`: exit code, stdout and
+/// stderr.
+fn run(dir: &Path, from: &str, args: &[&str]) -> (i32, String, String) {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[update]\nauto_check = false\n",
+    )
+    .unwrap();
+    let output = common::isolate_git(&mut Command::new(common::baml_cli()))
+        .args(args)
+        .current_dir(dir.join(from))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env("BAML_HOME", home.path())
+        .output()
+        .unwrap();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+/// The tests `baml test --list` prints, as `package id`.
+fn listed(dir: &Path, from: &str, args: &[&str]) -> Vec<String> {
+    let mut command = vec!["test", "--list"];
+    command.extend(args);
+    let (code, stdout, stderr) = run(dir, from, &command);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    let mut tests: Vec<String> = stdout
+        .lines()
+        .filter(|line| line.contains("::"))
+        .map(|line| {
+            let mut words = line.split_whitespace();
+            format!("{} {}", words.next().unwrap(), words.next().unwrap())
+        })
+        .collect();
+    tests.sort();
+    tests
+}
+
+#[test]
+fn test_runs_the_packages_it_is_pointed_at() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    let all = [
+        "auth root.oauth::same",
+        "desk root::same",
+        "search root::same",
+    ];
+    assert_eq!(listed(dir, "", &[]), all);
+    assert_eq!(listed(dir, "docs", &[]), all);
+    assert_eq!(listed(dir, "packages/auth/lib", &["--workspace"]), all);
+    assert_eq!(listed(dir, "packages/auth/lib/oauth", &[]), all[..1]);
+    assert_eq!(listed(dir, "packages/auth", &["-p", "search"]), all[2..]);
+    assert_eq!(listed(dir, "", &["-p", "desk", "-p", "search"]), all[1..]);
+
+    let (code, stdout, stderr) = run(dir, "", &["test"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    for name in all {
+        assert!(stderr.contains(&format!("PASS {name}")), "{stderr}");
+    }
+    assert!(stderr.contains("3 passed, 0 failed, 3 total"), "{stderr}");
+}
+
+#[test]
+fn a_profile_applies_where_it_exists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    // `auth` has `ci`; the others run as they do without a profile.
+    assert_eq!(
+        listed(dir, "", &["--profile", "ci"]),
+        [
+            "auth root.oauth::slow",
+            "desk root::same",
+            "search root::same"
+        ]
+    );
+    // `desk` has none at all, and `auth` falls back to its default.
+    write(
+        dir,
+        "packages/search/baml.toml",
+        "[package]\nname = \"search\"\n\n[test.profiles.night]\nargs = [\"-x\", \"same\"]\n",
+    );
+    assert_eq!(
+        listed(dir, "", &["--profile", "night"]),
+        ["auth root.oauth::same", "desk root::same"]
+    );
+    let (code, _, stderr) = run(dir, "", &["test", "--profile", "nope"]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("[test.profiles.nope]"), "{stderr}");
+}
+
+#[test]
+fn json_results_name_the_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    let (code, stdout, stderr) = run(
+        dir,
+        "",
+        &[
+            "test",
+            "-p",
+            "desk",
+            "-p",
+            "search",
+            "--output-format",
+            "json",
+        ],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let names: Vec<&str> = report["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|test| test["package"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["desk", "search"]);
+}
+
+#[test]
+fn a_failure_in_one_package_fails_the_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "packages/search/index.baml",
+        "test \"same\" {\n    assert.equal(1, 2)\n}\n",
+    );
+    let (code, _, stderr) = run(dir, "", &["test"]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("FAIL search root::same"), "{stderr}");
+    assert!(stderr.contains("2 passed, 1 failed, 3 total"), "{stderr}");
+}
+
+#[test]
+fn a_changed_dependency_runs_the_tests_of_what_uses_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    git(dir, &["init", "--quiet", "--initial-branch=main"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "--quiet", "-m", "base"]);
+    let since = ["--since", "HEAD", "--incremental"];
+    assert!(listed(dir, "", &since).is_empty());
+
+    write(
+        dir,
+        "packages/auth/lib/oauth/greet.baml",
+        "function greet(name: string) -> string {\n    \"hello \" + name\n}\n",
+    );
+    assert_eq!(listed(dir, "", &since), ["desk root::same"]);
+}
+
+#[test]
+fn run_acts_on_one_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    for (from, args) in [
+        ("", &["run", "main", "-p", "desk"][..]),
+        ("packages/auth", &["run", "main", "-p", "desk"]),
+        ("apps/desk", &["run", "main"]),
+    ] {
+        let (code, stdout, stderr) = run(dir, from, args);
+        assert_eq!((code, stdout.trim()), (0, "\"hi ada\""), "{stderr}");
+    }
+    for args in [
+        &["run", "main"][..],
+        &["describe"],
+        &["pack", "main", "-o", "desk.out"],
+    ] {
+        let (code, _, stderr) = run(dir, "docs", args);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(
+            stderr.contains("Pass `-p <NAME>`") && stderr.contains("`desk`, `auth`, `search`"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn generate_skips_packages_without_a_generator() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "packages/search/baml.toml",
+        "[package]\nname = \"search\"\n\n[generator.client]\noutput_type = \"python/pydantic\"\n\
+         naming_convention = \"preserve-case\"\noutput_dir = \"client\"\n",
+    );
+    let (code, stdout, stderr) = run(dir, "", &["generate"]);
+    assert_eq!(code, 0, "{stdout}\n{stderr}");
+    assert!(dir.join("packages/search/client/baml_sdk").is_dir());
+    assert!(!dir.join("apps/desk/client").exists());
+}
+
+#[test]
+fn files_in_no_package_stop_every_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(dir, "main.baml", "");
+    for (from, args) in [
+        ("", &["check"][..]),
+        ("packages/auth", &["test"]),
+        ("", &["run", "main", "-p", "desk"]),
+    ] {
+        let (code, _, stderr) = run(dir, from, args);
+        assert_ne!(code, 0);
+        assert!(stderr.contains("main.baml"), "{stderr}");
+    }
+}

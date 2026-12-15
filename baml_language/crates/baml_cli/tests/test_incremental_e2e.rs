@@ -777,7 +777,11 @@ fn deleting_a_file_of_a_package_inside_the_project_runs_every_test() {
     create_project(tmp.path());
     let inner = tmp.path().join("baml_src/inner");
     std::fs::create_dir(&inner).unwrap();
-    std::fs::write(inner.join("baml.toml"), "[package]\nname = \"inner\"\nsrc = \"baml_src\"\n").unwrap();
+    std::fs::write(
+        inner.join("baml.toml"),
+        "[package]\nname = \"inner\"\nsrc = \"baml_src\"\n",
+    )
+    .unwrap();
     std::fs::write(inner.join("fixture.baml"), "// v1\n").unwrap();
     git(tmp.path(), &["add", "."]);
     git(tmp.path(), &["commit", "--quiet", "-m", "inner"]);
