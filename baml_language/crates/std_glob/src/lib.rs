@@ -473,14 +473,21 @@ fn is_windows_style_path(p: &str) -> bool {
     b.starts_with(b"\\\\") || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
 }
 
+/// True for Windows drive-absolute (`C:\...`, `C:/...`) or UNC (`\\...`) paths.
+/// Drive-relative paths like `C:logs` return `false`.
 #[cfg(target_family = "wasm")]
-fn is_abs_scan_path(p: &str) -> bool {
-    p.starts_with('/') || is_windows_style_path(p)
+fn is_windows_abs_path(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.starts_with(b"\\\\")
+        || (b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'/' | b'\\'))
 }
 
 #[cfg(target_family = "wasm")]
-fn trim_trailing_seps(p: &str) -> String {
-    if is_windows_style_path(p) {
+fn trim_trailing_seps(p: &str, windows_host: bool) -> String {
+    if windows_host && is_windows_style_path(p) {
         let trimmed = p.trim_end_matches(['/', '\\']);
         if trimmed.is_empty() {
             "\\".to_owned()
@@ -507,30 +514,38 @@ fn trim_trailing_seps(p: &str) -> String {
 async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<String>, ScanErr> {
     use baml_native_rt::host::fs_proto;
 
-    let root = if is_abs_scan_path(&cfg.cwd) {
-        trim_trailing_seps(&cfg.cwd)
+    // Follow the host's path rules so POSIX names like `C:logs` resolve
+    // relative to the host's working directory instead of being misclassified
+    // as Windows drive-absolute paths.
+    let (root, windows_root) = if cfg.cwd.starts_with('/') {
+        (trim_trailing_seps(&cfg.cwd, false), false)
     } else {
         let cwd_bytes = host_fs_call(fs_proto::CWD, &[]).await?;
         let base_raw = String::from_utf8_lossy(&cwd_bytes);
         let win = is_windows_style_path(&base_raw);
-        let base = if win {
-            base_raw.trim_end_matches(['/', '\\'])
+        if win && is_windows_abs_path(&cfg.cwd) {
+            (trim_trailing_seps(&cfg.cwd, true), true)
         } else {
-            base_raw.trim_end_matches('/')
-        };
-        if cfg.cwd == "." || cfg.cwd.is_empty() {
-            if base.is_empty() {
-                "/".to_owned()
+            let base = if win {
+                base_raw.trim_end_matches(['/', '\\'])
             } else {
-                base.to_owned()
-            }
-        } else {
-            let rel = if win {
-                cfg.cwd.trim_start_matches("./").trim_start_matches(".\\")
-            } else {
-                cfg.cwd.trim_start_matches("./")
+                base_raw.trim_end_matches('/')
             };
-            trim_trailing_seps(&format!("{base}/{rel}"))
+            let resolved = if cfg.cwd == "." || cfg.cwd.is_empty() {
+                if base.is_empty() {
+                    "/".to_owned()
+                } else {
+                    base.to_owned()
+                }
+            } else {
+                let rel = if win {
+                    cfg.cwd.trim_start_matches("./").trim_start_matches(".\\")
+                } else {
+                    cfg.cwd.trim_start_matches("./")
+                };
+                trim_trailing_seps(&format!("{base}/{rel}"), win)
+            };
+            (resolved, win)
         }
     };
 
@@ -574,7 +589,6 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
         root.clone()
     };
 
-    let windows_root = is_windows_style_path(&root);
     let mut results = Vec::new();
     // Stack of `(abs_dir, rel_prefix, ancestor_canonical_paths)` frames.
     // Tracking ancestors along each DFS path prevents exponential blowup on
@@ -650,11 +664,14 @@ async fn run_scan_host(pattern: &GlobPattern, cfg: &ScanConfig) -> Result<Vec<St
                         }
                         Err(e) => return Err(e),
                     };
-                    if !ancestors.iter().any(|a| a == &canon) {
-                        let mut next_ancestors = ancestors.clone();
-                        next_ancestors.push(canon);
-                        stack.push((entry_abs.clone(), entry_rel.clone(), next_ancestors));
+                    if ancestors.iter().any(|a| a == &canon) {
+                        return Err(ScanErr::Io(format!(
+                            "Symbolic link loop detected: {entry_abs}"
+                        )));
                     }
+                    let mut next_ancestors = ancestors.clone();
+                    next_ancestors.push(canon);
+                    stack.push((entry_abs.clone(), entry_rel.clone(), next_ancestors));
                 } else {
                     stack.push((entry_abs.clone(), entry_rel.clone(), Vec::new()));
                 }

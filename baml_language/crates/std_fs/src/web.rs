@@ -58,13 +58,13 @@ pub mod fs {
     pub(crate) enum FileState {
         Open(FsHandle),
         Closing(Arc<Mutex<CloseProgress>>),
-        Closed,
+        Closed(CloseResult),
     }
 
     pub(crate) enum CloseTransition {
         Perform(FsHandle, Arc<Mutex<CloseProgress>>),
         Wait(Arc<Mutex<CloseProgress>>),
-        AlreadyClosed,
+        AlreadyClosed(CloseResult),
     }
 
     /// Open file handle owned by the host filesystem provider.
@@ -85,7 +85,7 @@ pub mod fs {
             let guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             match *guard {
                 FileState::Open(h) => Some(h),
-                FileState::Closing(_) | FileState::Closed => None,
+                FileState::Closing(_) | FileState::Closed(_) => None,
             }
         }
 
@@ -102,14 +102,14 @@ pub mod fs {
                     CloseTransition::Perform(handle, progress)
                 }
                 FileState::Closing(progress) => CloseTransition::Wait(Arc::clone(progress)),
-                FileState::Closed => CloseTransition::AlreadyClosed,
+                FileState::Closed(outcome) => CloseTransition::AlreadyClosed(outcome.clone()),
             }
         }
 
         pub(crate) fn finish_close(&self, progress: &Mutex<CloseProgress>, outcome: CloseResult) {
             {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                *state = FileState::Closed;
+                *state = FileState::Closed(outcome.clone());
             }
             let waiters = {
                 let mut p = progress.lock().unwrap_or_else(PoisonError::into_inner);
@@ -126,7 +126,7 @@ pub mod fs {
         fn drop(&mut self) {
             let state = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
             if let FileState::Open(h) = *state {
-                *state = FileState::Closed;
+                *state = FileState::Closed(CloseResult::Ok);
                 host::fs_close_handle(h);
             }
         }
@@ -619,7 +619,7 @@ impl crate::bindings::fs::File::Rust for crate::fs::File {
         };
 
         match self.begin_close() {
-            CloseTransition::AlreadyClosed => Ok(()),
+            CloseTransition::AlreadyClosed(outcome) => to_throw(outcome),
             CloseTransition::Wait(progress) => {
                 let outcome = poll_fn(|cx| {
                     let mut p = progress.lock().unwrap_or_else(PoisonError::into_inner);

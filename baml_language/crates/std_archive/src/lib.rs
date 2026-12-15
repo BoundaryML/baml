@@ -496,7 +496,32 @@ fn normalize_extract_dest(dest: &str) -> Result<String, OwnedThrow<Io::Owned>> {
 /// `report.txt`) can overwrite an existing file or escape through a symlink.
 #[cfg(target_family = "wasm")]
 async fn host_write_extracted_file(path: &str, bytes: &[u8]) -> Result<(), OwnedThrow<Io::Owned>> {
-    use baml_native_rt::host::{self, FsHandle, fs_proto};
+    use std::task::{Context, Poll, Waker};
+
+    use baml_native_rt::host::{self, FsHandle, HostOp, Message, Status, fs_proto};
+
+    /// RAII guard for the pending `OPEN` host op: if extraction is cancelled
+    /// after the host queues `Status::End` (carrying the new handle) but before
+    /// the future polls and installs `HandleGuard`, `Drop` drains the queued
+    /// reply and closes the handle so it cannot leak.
+    struct PendingOpenGuard(Option<HostOp>);
+    impl Drop for PendingOpenGuard {
+        fn drop(&mut self) {
+            let Some(mut op) = self.0.take() else {
+                return;
+            };
+            if let Poll::Ready(Some(Message {
+                status: Status::End,
+                data,
+            })) = op.poll_message(&mut Context::from_waker(Waker::noop()))
+            {
+                let mut cur = data.as_slice();
+                if let Some(h) = fs_proto::read_u32(&mut cur).filter(|&h| h != 0) {
+                    host::fs_close_handle(h);
+                }
+            }
+        }
+    }
 
     struct HandleGuard(Option<FsHandle>);
     impl Drop for HandleGuard {
@@ -511,7 +536,49 @@ async fn host_write_extracted_file(path: &str, bytes: &[u8]) -> Result<(), Owned
     fs_proto::push_str(&mut open_req, path);
     let flags = fs_proto::OPEN_WRITE | fs_proto::OPEN_CREATE_NEW;
     open_req.extend_from_slice(&flags.to_le_bytes());
-    let open_data = host_fs_call(fs_proto::OPEN, &open_req).await?;
+    let Some(open_op) = host::fs_op(fs_proto::OPEN, &open_req) else {
+        return Err(OwnedThrow::Panic(
+            crate::bindings::OwnedPanic::HostUnavailable(
+                crate::bindings::panics::HostUnavailable::Owned {
+                    resource: "filesystem".to_string(),
+                    message:
+                        "baml.archive.extract is not available without a host filesystem provider"
+                            .to_string(),
+                },
+            ),
+        ));
+    };
+    let mut pending = PendingOpenGuard(Some(open_op));
+    let open_msg = std::future::poll_fn(|cx| {
+        let Some(op) = pending.0.as_mut() else {
+            return Poll::Ready(None);
+        };
+        op.poll_message(cx)
+    })
+    .await;
+    pending.0 = None;
+    let Some(open_msg) = open_msg else {
+        return Err(io_err(
+            "Archive extract: host closed OPEN operation".to_owned(),
+        ));
+    };
+    let open_data = match open_msg.status {
+        Status::End => open_msg.data,
+        Status::Error | Status::Timeout | Status::Data => {
+            let (code, detail) = fs_proto::decode_error(&open_msg.data);
+            if code == fs_proto::ERR_UNSUPPORTED {
+                return Err(OwnedThrow::Panic(
+                    crate::bindings::OwnedPanic::HostUnavailable(
+                        crate::bindings::panics::HostUnavailable::Owned {
+                            resource: "filesystem".to_string(),
+                            message: detail,
+                        },
+                    ),
+                ));
+            }
+            return Err(io_err(detail));
+        }
+    };
     let mut cur = open_data.as_slice();
     let handle = fs_proto::read_u32(&mut cur)
         .filter(|&h| h != 0)
@@ -666,6 +733,7 @@ async fn extract_archive_host(
     let mut plan: Vec<WasmExtracted> = Vec::new();
 
     if format == "zip" {
+        reject_duplicate_zip_cd_entries(data).map_err(io_err)?;
         let mut archive =
             zip::ZipArchive::new(Cursor::new(data)).map_err(|e| io_err(e.to_string()))?;
         let mut declared_total: u64 = 0;
@@ -793,12 +861,128 @@ async fn extract_archive_host(
     Ok(())
 }
 
+/// Scans the ZIP Central Directory directly to reject duplicate member names
+/// before `zip::ZipArchive` (which deduplicates entries by name) silently drops
+/// earlier colliding records.
+fn reject_duplicate_zip_cd_entries(data: &[u8]) -> Result<(), String> {
+    const EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x05, 0x06];
+    const ZIP64_LOCATOR_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x07];
+    const ZIP64_EOCD_SIG: [u8; 4] = [0x50, 0x4b, 0x06, 0x06];
+    const CD_HEADER_SIG: [u8; 4] = [0x50, 0x4b, 0x01, 0x02];
+
+    let read_u16 = |off: usize| -> Option<u16> {
+        let s: [u8; 2] = data.get(off..off + 2)?.try_into().ok()?;
+        Some(u16::from_le_bytes(s))
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        let s: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(s))
+    };
+    let read_u64 = |off: usize| -> Option<u64> {
+        let s: [u8; 8] = data.get(off..off + 8)?.try_into().ok()?;
+        Some(u64::from_le_bytes(s))
+    };
+
+    if data.len() < 22 {
+        return Ok(());
+    }
+    let min_eocd = data.len().saturating_sub(22 + 65_535);
+    let mut eocd_pos = None;
+    for pos in (min_eocd..=data.len() - 22).rev() {
+        if data[pos..pos + 4] == EOCD_SIG {
+            let comment_len = usize::from(read_u16(pos + 20).unwrap_or(0));
+            if pos + 22 + comment_len == data.len() {
+                eocd_pos = Some(pos);
+                break;
+            }
+        }
+    }
+    let Some(eocd_pos) = eocd_pos else {
+        return Ok(());
+    };
+
+    let entries16 = read_u16(eocd_pos + 10).unwrap_or(0);
+    let cd_size32 = read_u32(eocd_pos + 12).unwrap_or(0);
+    let cd_offset32 = read_u32(eocd_pos + 16).unwrap_or(0);
+
+    let (mut cd_offset, mut cd_size, mut total_entries) = (
+        u64::from(cd_offset32),
+        u64::from(cd_size32),
+        u64::from(entries16),
+    );
+    if (entries16 == u16::MAX || cd_size32 == u32::MAX || cd_offset32 == u32::MAX)
+        && eocd_pos >= 20
+        && data[eocd_pos - 20..eocd_pos - 16] == ZIP64_LOCATOR_SIG
+        && let Some(z64_off) = read_u64(eocd_pos - 12).and_then(|o| usize::try_from(o).ok())
+        && data.get(z64_off..z64_off + 4) == Some(&ZIP64_EOCD_SIG)
+    {
+        if let Some(n) = read_u64(z64_off + 32) {
+            total_entries = n;
+        }
+        if let Some(sz) = read_u64(z64_off + 40) {
+            cd_size = sz;
+        }
+        if let Some(off) = read_u64(z64_off + 48) {
+            cd_offset = off;
+        }
+    }
+
+    let Ok(mut cursor) = usize::try_from(cd_offset) else {
+        return Ok(());
+    };
+    let Ok(cd_size_usize) = usize::try_from(cd_size) else {
+        return Ok(());
+    };
+    let Some(cd_end) = cursor.checked_add(cd_size_usize) else {
+        return Ok(());
+    };
+    if cd_end > data.len() {
+        return Ok(());
+    }
+
+    let mut raw_seen: std::collections::HashSet<&[u8]> = std::collections::HashSet::new();
+    let mut norm_seen = ArchivePaths::default();
+    for _ in 0..total_entries {
+        if cursor + 46 > cd_end || data.get(cursor..cursor + 4) != Some(&CD_HEADER_SIG) {
+            break;
+        }
+        let name_len = usize::from(read_u16(cursor + 28).unwrap_or(0));
+        let extra_len = usize::from(read_u16(cursor + 30).unwrap_or(0));
+        let comment_len = usize::from(read_u16(cursor + 32).unwrap_or(0));
+        let name_start = cursor + 46;
+        let Some(name_end) = name_start.checked_add(name_len) else {
+            break;
+        };
+        if name_end > cd_end {
+            break;
+        }
+        let name_bytes = &data[name_start..name_end];
+        if !raw_seen.insert(name_bytes) {
+            let display = String::from_utf8_lossy(name_bytes);
+            return Err(format!("Archive contains duplicate entry `{display}`"));
+        }
+        if let Ok(name_str) = std::str::from_utf8(name_bytes) {
+            let is_dir = name_str.ends_with('/') || name_str.ends_with('\\');
+            let _ = unique_archive_path(Path::new(name_str), is_dir, &mut norm_seen)?;
+        }
+        let Some(next) = name_end
+            .checked_add(extra_len)
+            .and_then(|n| n.checked_add(comment_len))
+        else {
+            break;
+        };
+        cursor = next;
+    }
+    Ok(())
+}
+
 fn read_archive_file(data: &[u8], format: &str, name: &str) -> Result<Vec<u8>, String> {
     let wanted = archive_path(Path::new(name))?;
     let mut bytes = Vec::new();
     let mut seen = ArchivePaths::default();
     let mut found = false;
     if format == "zip" {
+        reject_duplicate_zip_cd_entries(data)?;
         let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
         for i in 0..archive.len() {
             let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
@@ -861,6 +1045,7 @@ fn archive_entries(data: &[u8], format: &str) -> Result<Vec<String>, String> {
     let mut seen = ArchivePaths::default();
     let mut paths = Vec::new();
     if format == "zip" {
+        reject_duplicate_zip_cd_entries(data)?;
         let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
         for i in 0..archive.len() {
             let entry = archive.by_index(i).map_err(|e| e.to_string())?;
