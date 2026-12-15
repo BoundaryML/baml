@@ -5527,7 +5527,7 @@ function main_test() -> CliResult {
 
 #[test]
 fn e2e_static_metadata_fidelity_from_real_baml() {
-    use std::{ffi::c_void, ptr};
+    use std::ffi::c_void;
 
     use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
