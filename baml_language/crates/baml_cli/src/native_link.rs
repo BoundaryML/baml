@@ -317,8 +317,9 @@ pub fn resolve_wasm_runtime_lib(explicit: Option<&Path>) -> Result<PathBuf> {
     }
     anyhow::bail!(
         "could not locate prebuilt wasm32 runtime archive `libbex2_wasm_runtime.a`.\n\
-         Build the wasm32 archives with `./scripts/build-wasm-libs.sh` \
-         (or set `{WASM_RUNTIME_LIB_ENV}`).\nSearched:\n{}",
+         Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
+         build them from a source checkout with `./scripts/build-wasm-libs.sh`, \
+         or point `{WASM_RUNTIME_LIB_ENV}` at the archive.\nSearched:\n{}",
         searched.join("\n")
     );
 }
@@ -350,8 +351,9 @@ pub fn resolve_wasm_std_libs<'a>(
         if !cand.is_file() {
             anyhow::bail!(
                 "missing prebuilt wasm32 stdlib archive `{}` in `{}`.\n\
-                 Build all wasm32 archives with `./scripts/build-wasm-libs.sh` \
-                 (or set `{WASM_STD_LIB_DIR_ENV}`).",
+                 Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
+                 build them from a source checkout with `./scripts/build-wasm-libs.sh`, \
+                 or set `{WASM_STD_LIB_DIR_ENV}`.",
                 fname,
                 search_dir.display()
             );

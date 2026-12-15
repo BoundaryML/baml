@@ -114,9 +114,27 @@ fn stage_temp_file(parent: &Path, contents: &[u8], executable: bool) -> Result<t
 }
 
 /// Publishes a group of staged files into their final destinations atomically
-/// with rollback: if any companion cannot be installed (e.g. a directory
-/// occupies its target path), previously published companions are restored.
-fn publish_staged_files(parent: &Path, items: Vec<(PathBuf, tempfile::TempPath)>) -> Result<()> {
+/// with rollback and cross-process serialization: an exclusive lock file in
+/// `parent` prevents overlapping `pack --wasm` writers targeting the same
+/// output stem from interleaving companions from different generations, and if
+/// any companion cannot be installed (e.g. a directory occupies its target
+/// path), previously published companions are restored.
+fn publish_staged_files(
+    parent: &Path,
+    lock_stem: &str,
+    items: Vec<(PathBuf, tempfile::TempPath)>,
+) -> Result<()> {
+    let lock_path = parent.join(format!(".baml-pack-{lock_stem}.lock"));
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("failed to open publish lock {}", lock_path.display()))?;
+    lock_file
+        .lock()
+        .with_context(|| format!("failed to acquire publish lock {}", lock_path.display()))?;
+
     // Reject directory collisions before mutating any final path.
     for (dst, _) in &items {
         if dst.is_dir() {
@@ -210,15 +228,7 @@ pub(crate) fn pack_wasm_artifacts(
         .map(|pm| convert_pack_mode(roots, pm))
         .transpose()?;
 
-    // Normalize output paths: if caller passed `foo.mjs`, strip `.mjs` to get base `foo`.
-    let base = if output_base.extension().is_some_and(|e| e == "mjs") {
-        output_base.with_extension("")
-    } else {
-        output_base.to_path_buf()
-    };
-    let mjs_path = base.with_extension("mjs");
-    let dts_path = base.with_extension("d.mts");
-    let wasm_path = base.with_extension("wasm");
+    let (mjs_path, dts_path, wasm_path) = derive_wasm_output_paths(output_base);
 
     let parent = mjs_path
         .parent()
@@ -285,7 +295,11 @@ pub(crate) fn pack_wasm_artifacts(
     }
     to_publish.push((mjs_path.clone(), staged_mjs));
     to_publish.push((dts_path.clone(), staged_dts));
-    publish_staged_files(parent, to_publish)?;
+    let lock_stem = mjs_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    publish_staged_files(parent, lock_stem, to_publish)?;
 
     let size_bytes = if embed {
         fs::metadata(&mjs_path).map(|m| m.len()).unwrap_or(0)
@@ -833,6 +847,23 @@ pub(crate) fn compile_temp_wasm_runner(
     }))
 }
 
+/// Derives `(<stem>.mjs, <stem>.d.mts, <stem>.wasm)` from `output_base`,
+/// stripping only a trailing `.mjs` suffix if present and preserving any
+/// earlier dots in the filename (e.g. `tool.v1.mjs` -> `tool.v1.{mjs,d.mts,wasm}`).
+fn derive_wasm_output_paths(output_base: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let base = if output_base.extension().is_some_and(|e| e == "mjs") {
+        output_base.with_extension("")
+    } else {
+        output_base.to_path_buf()
+    };
+    let append = |suffix: &str| {
+        let mut s = base.as_os_str().to_os_string();
+        s.push(suffix);
+        PathBuf::from(s)
+    };
+    (append(".mjs"), append(".d.mts"), append(".wasm"))
+}
+
 /// Spawns `node <entry_mjs> [child_args...]` with inherited stdio.
 pub(crate) fn spawn_node_inherited(
     entry_mjs: &Path,
@@ -851,4 +882,27 @@ pub(crate) fn spawn_node_inherited(
                 entry_mjs.display()
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derive_wasm_output_paths_preserves_dotted_stems() {
+        let (mjs, dts, wasm) = derive_wasm_output_paths(Path::new("tool.v1.mjs"));
+        assert_eq!(mjs, PathBuf::from("tool.v1.mjs"));
+        assert_eq!(dts, PathBuf::from("tool.v1.d.mts"));
+        assert_eq!(wasm, PathBuf::from("tool.v1.wasm"));
+
+        let (mjs, dts, wasm) = derive_wasm_output_paths(Path::new("dir.v1/tool.v1"));
+        assert_eq!(mjs, PathBuf::from("dir.v1/tool.v1.mjs"));
+        assert_eq!(dts, PathBuf::from("dir.v1/tool.v1.d.mts"));
+        assert_eq!(wasm, PathBuf::from("dir.v1/tool.v1.wasm"));
+
+        let (mjs, dts, wasm) = derive_wasm_output_paths(Path::new("tool.mjs"));
+        assert_eq!(mjs, PathBuf::from("tool.mjs"));
+        assert_eq!(dts, PathBuf::from("tool.d.mts"));
+        assert_eq!(wasm, PathBuf::from("tool.wasm"));
+    }
 }
