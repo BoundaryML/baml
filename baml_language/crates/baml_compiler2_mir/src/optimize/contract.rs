@@ -509,7 +509,7 @@ fn constant_is(constant: &Constant, literal: &Literal) -> bool {
 }
 
 /// The type of the value a constant is: the literal type of an int,
-/// string or bool, the variant's type of an enum variant, else the
+/// bigint, string or bool, the variant's type of an enum variant, else the
 /// constant's own type (`float`, `null`, a global's declared type).
 pub(super) fn constant_ty<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
@@ -517,6 +517,7 @@ pub(super) fn constant_ty<'db>(
 ) -> Option<DeclRuntimeTy> {
     let literal = match constant {
         Constant::Int(value) => Literal::Int(*value),
+        Constant::Bigint(value) => Literal::Bigint(value.clone()),
         Constant::String(value) => Literal::String(value.clone()),
         Constant::Bool(value) => Literal::Bool(*value),
         Constant::EnumVariant { enum_ref, index } => {
