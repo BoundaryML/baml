@@ -783,6 +783,25 @@ impl Embedding {
         self.calls.contains_key(&id.0)
     }
 
+    /// Cancels every active call (including any running stackless root tasks),
+    /// unpins their argument buffers, and drives the scheduler once so parked
+    /// native async operations (such as dynamic module `_finish` loads) run
+    /// their drop/cancellation hooks promptly.
+    pub fn cancel_all_calls(&mut self) {
+        let calls: Vec<Call> = self.calls.drain().map(|(_, c)| c).collect();
+        for call in calls {
+            self.scheduler.unpin_values(call.args_pin);
+            if let Phase::Running(root_id) = call.phase {
+                self.scheduler.cancel_root_task(root_id);
+            }
+        }
+        // Pump ready cancelled tasks (bounded by a small turn limit so a
+        // misbehaving shielded loop can never hang `close()`).
+        // SAFETY: `&mut self` grants exclusive access to the embedding's worker.
+        let worker = unsafe { &mut *self.worker };
+        let _ = self.scheduler.run_until_idle(worker, Some(10_000_000));
+    }
+
     /// The outcome of call `id`. A finished call's record is removed once its
     /// outcome has been returned.
     pub fn call_outcome(&mut self, id: CallId) -> CallOutcome {

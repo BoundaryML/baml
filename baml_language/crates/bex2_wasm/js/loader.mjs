@@ -1927,6 +1927,11 @@ export class BamlRuntime {
       for (const cancel of entry.timers ?? []) cancel();
     }
     this.#ops.clear();
+    try {
+      this.#exports?.baml_wasm_close?.();
+    } catch {
+      // Ignore traps when closing an already-trapped instance.
+    }
     const pending = [...this.#calls.values()];
     this.#calls.clear();
     for (const c of pending) {

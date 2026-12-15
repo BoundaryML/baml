@@ -443,6 +443,7 @@ pub fn link_wasm_artifact(
     }
     if export_runtime_for_dynamic {
         args.push(OsString::from("--export=baml_wasm_worker_addr"));
+        args.push(OsString::from("--export=baml_wasm_close"));
         for sym in baml_wasm::dynamic_host_runtime_exports() {
             args.push(OsString::from(format!("--export={sym}")));
         }

@@ -448,6 +448,22 @@ fn wasm_sidecar_compile(
             format!("invalid base64 wasm from sidecar compiler: {e}"),
         )]
     })?;
+    let surface_valid = parse_json(&emitted.surface).is_ok_and(|val| {
+        matches!(
+            val,
+            bex2_runtime::embed_json::JsonVal::Object(ref entries)
+                if json_u32(json_obj_get(entries, "id")) == Some(ids.package)
+        )
+    });
+    if !surface_valid {
+        return Err(vec![CompileDiagnostic::error(
+            "E_RUNTIME_COMPILER_HOST",
+            format!(
+                "sidecar compiler emit response missing valid package surface for package {}",
+                ids.package
+            ),
+        )]);
+    }
 
     Ok(CompiledModule {
         bytes,
@@ -1114,6 +1130,24 @@ fn outcome_json(outcome: &CallOutcome) -> String {
         }
     }
     out
+}
+
+/// Cancels all in-flight calls and runs cancellation cleanup hooks (such as
+/// dropping parked dynamic-load `_finish` operations so deferred reservations
+/// are released once any late host instantiation settles).
+/// Exported by `baml-lld` for hosts that enable runtime compilation.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn baml_wasm_close() {
+    with_state(|state| {
+        state.handles.clear();
+    });
+    EMBEDDING.with(|slot| {
+        if let Ok(mut borrow) = slot.try_borrow_mut()
+            && let Some(emb) = borrow.as_mut()
+        {
+            emb.cancel_all_calls();
+        }
+    });
 }
 
 /// `baml_wasm_poll(handle, out) -> i32`: returns `0` while running, `1` once

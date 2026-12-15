@@ -369,8 +369,13 @@ impl Registry {
                 let remove_addrs: HashSet<usize> = added_rules
                     .iter()
                     .filter(|r| {
-                        let pat = &unsafe { r.as_ref() }.for_ty_pattern;
-                        !ty_template_mentions_any_tag(pat, &rb_tags)
+                        let rule = unsafe { r.as_ref() };
+                        let mentions_rb =
+                            ty_template_mentions_any_tag(&rule.for_ty_pattern, &rb_tags)
+                                || unsafe { rule.interface_args.as_slice_unchecked() }
+                                    .iter()
+                                    .any(|arg| ty_template_mentions_any_tag(arg, &rb_tags));
+                        !mentions_rb
                     })
                     .map(|r| r.addr().as_ptr() as usize)
                     .collect();
