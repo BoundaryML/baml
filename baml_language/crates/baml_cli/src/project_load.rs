@@ -138,9 +138,14 @@ impl Scope {
     /// in no project. A project with anything to change is an error that says
     /// what.
     pub(crate) fn find(from: Option<&Path>) -> Result<Option<Self>> {
+        Self::look(from, false)
+    }
+
+    /// With `lenient`, a dependency that can't be used is no error.
+    fn look(from: Option<&Path>, lenient: bool) -> Result<Option<Self>> {
         let (start, location) = locate(from)?;
         let scope = match (&location.workspace, &location.package) {
-            (Some(top), here) => Self::workspace(top.clone(), here.clone())?,
+            (Some(top), here) => Self::workspace(top.clone(), here.clone(), lenient)?,
             (None, Some(root)) => Self {
                 workspace: None,
                 packages: vec![workspace::load_package(&NativeFiles, root)?],
@@ -154,12 +159,15 @@ impl Scope {
         Ok(Some(scope))
     }
 
-    fn workspace(top: PathBuf, here: Option<PathBuf>) -> Result<Self> {
+    fn workspace(top: PathBuf, here: Option<PathBuf>, lenient: bool) -> Result<Self> {
         let loaded = workspace::load_workspace(&NativeFiles, &top);
         for warning in manifest::unknown_workspace_field_warnings(&loaded.manifest) {
             crate::reporter::print_warning(format_args!("{warning}"));
         }
         let mut problems = loaded.problems;
+        if !lenient {
+            problems.extend(loaded.dependency_problems);
+        }
         // Finding packages skips ignored files; a command run in an ignored
         // package still has to hear that it is in the wrong place.
         if let Some(here) = &here
@@ -293,15 +301,26 @@ fn takes_package(command: &str) -> bool {
         })
 }
 
-/// The BAML files directly in `dir`, ignored ones too.
-fn baml_files_in(dir: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "baml"))
-        .collect()
+/// The BAML files that naming `path` stands for: that file, or those in that
+/// folder, ignored ones too, and below it.
+fn named_baml_files(path: &Path) -> Vec<PathBuf> {
+    let is_baml = |path: &PathBuf| path.extension().is_some_and(|ext| ext == "baml");
+    if path.is_file() {
+        return Some(path.to_path_buf())
+            .filter(is_baml)
+            .into_iter()
+            .collect();
+    }
+    let mut files = discover_baml_files(path);
+    files.extend(
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(is_baml),
+    );
+    files
 }
 
 /// The user named `start`. Refuse to act on the project around it when that
@@ -323,16 +342,14 @@ fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<(
         return Ok(());
     }
     // The folder of a package, or one above it, stands for the package.
-    if source_roots
-        .iter()
-        .any(|source| source.starts_with(&folder))
+    if !start.is_file()
+        && source_roots
+            .iter()
+            .any(|source| source.starts_with(&folder))
     {
         return Ok(());
     }
-    let mut files = discover_baml_files(&folder);
-    if files.is_empty() {
-        files = baml_files_in(&folder);
-    }
+    let files = named_baml_files(start);
     if files.is_empty() {
         return Ok(());
     }
@@ -350,20 +367,22 @@ fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<(
     match (&location.package, source_roots.as_slice()) {
         (Some(_), [source]) if !folder.starts_with(source) => {
             let own_package = match &location.workspace {
+                // A file next to the source folder.
+                _ if project_source_root(&folder) == *source => String::new(),
                 Some(_) => format!(
-                    "into a package of their own in `{}/` or `{}/`, which `baml new <NAME>` \
+                    ", or into a package of their own in `{}/` or `{}/`, which `baml new <NAME>` \
                      creates",
                     workspace::APPS_DIR,
                     workspace::PACKAGES_DIR
                 ),
                 None => format!(
-                    "into `{}/` to make `{folder_name}` a project of its own",
+                    ", or into `{}/` to make `{folder_name}` a project of its own",
                     project_source_root(&folder).display()
                 ),
             };
             anyhow::bail!(
                 "the `.baml` files in `{folder_name}` are not in a project: the one around it only \
-                 reads `{}/`.\nMove them there, or {own_package}.",
+                 reads `{}/`.\nMove them there{own_package}.",
                 source.display()
             )
         }
@@ -614,8 +633,9 @@ pub(crate) fn resolve_leniently(
             }
             load_package_leniently(root)?
         }
-        _ => match Scope::find(from)? {
+        _ => match Scope::look(from, true)? {
             Some(scope) => scope.one(name, command)?,
+            None if name.is_some() => return Err(not_in_a_project(from)?),
             None => return Ok(None),
         },
     };

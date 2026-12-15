@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome, Report, Style},
-    project_load::{PackagesArgs, Scope},
+    project_load::{PackagesArgs, Scope, not_in_a_project},
     reporter::Reporter,
 };
 
@@ -287,7 +287,7 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// The `.baml` files of the packages that `chosen` and `from` (or cwd when
 /// omitted) stand for.
 ///
-/// Returns `Ok(None)` when there is no project, so `baml fmt` doesn't rewrite
+/// Returns `Ok(None)` when there is no project and none was chosen, so `baml fmt` doesn't rewrite
 /// every `.baml` below an unrelated cwd. The caller turns `None` into a no-op
 /// success rather than a hard error.
 fn discover_project_files(
@@ -295,6 +295,9 @@ fn discover_project_files(
     chosen: &PackagesArgs,
 ) -> Result<Option<Vec<PathBuf>>> {
     let Some(scope) = Scope::find(from)? else {
+        if chosen.is_explicit() {
+            return Err(not_in_a_project(from)?);
+        }
         return Ok(None);
     };
     let files = scope

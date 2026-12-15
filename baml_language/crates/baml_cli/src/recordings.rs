@@ -31,7 +31,7 @@ use crate::{
         layout::{Align, Column, Table},
         run_command,
     },
-    project_load::one_project_root,
+    project_load::{find_project_root_from, one_project_root},
 };
 
 #[derive(Debug, Subcommand)]
@@ -226,8 +226,10 @@ impl Command for Query<'_> {
         } else {
             self.args.sql.clone()
         };
-        let root = project_root(cx.project_dir.as_deref())?;
-        let mut outcome = match self.cloud_session(&root)? {
+        let project_dir = cx.project_dir.as_deref();
+        // The cloud doesn't need to know which package it is.
+        let settings_root = folder_or(find_project_root_from(project_dir)?, project_dir)?;
+        let mut outcome = match self.cloud_session(&settings_root)? {
             Some(session) => {
                 if matches!(self.backend, Backend::Auto) {
                     crate::reporter::print_note(
@@ -242,7 +244,9 @@ impl Command for Query<'_> {
                         "note: querying local recordings; `baml cloud auth login` to query Boundary Cloud",
                     );
                 }
-                self.run_local(&root, sql)
+                // Recordings are kept in the folder of the package that made them.
+                let root = one_project_root(project_dir, "baml local recordings query")?;
+                self.run_local(&folder_or(root, project_dir)?, sql)
             }
         }?;
         outcome.value.failed = outcome.status != ExitCode::Success;
@@ -555,9 +559,9 @@ impl Command for SchemaArgs {
     }
 }
 
-fn project_root(project_dir: Option<&Path>) -> anyhow::Result<PathBuf> {
-    // Recordings are kept in the folder of the package that made them.
-    Ok(match one_project_root(project_dir, "baml query")? {
+/// `root`, or outside any project the folder the command runs for.
+fn folder_or(root: Option<PathBuf>, project_dir: Option<&Path>) -> anyhow::Result<PathBuf> {
+    Ok(match root {
         Some(root) => root,
         None => match project_dir {
             Some(dir) => dir.to_path_buf(),

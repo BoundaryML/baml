@@ -2,7 +2,7 @@
 //! tails, discovery and reload results.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -43,9 +43,15 @@ impl GlobalState {
             }
             OwnerEvent::RootsLoaded {
                 folder,
+                run,
                 roots,
                 problems,
-            } => self.on_roots_loaded(folder, roots, problems),
+                missing,
+            } => {
+                if self.finish_discovery(&folder, run) {
+                    self.on_roots_loaded(folder, roots, problems, missing);
+                }
+            }
             OwnerEvent::FilesReloaded { files } => self.on_files_reloaded(files),
             OwnerEvent::Call(f) => f(self),
         }
@@ -140,6 +146,7 @@ impl GlobalState {
         folder: PathBuf,
         roots: Vec<LoadedRoot>,
         problems: Vec<LayoutProblem>,
+        missing: BTreeSet<PathBuf>,
     ) {
         if !self.folder_is_live(&folder, None) {
             tracing::debug!(folder = %folder.display(), "withdrawn before discovery finished");
@@ -204,18 +211,10 @@ impl GlobalState {
             Found {
                 roots: discovered,
                 problems: problems.clone(),
+                missing,
             },
         );
-        let stale = self.unretained_roots(None);
-        let applied = self.apply(
-            stale
-                .into_iter()
-                .map(|path| SourceMutation::RemoveRoot { path })
-                .collect(),
-        );
-        log_rejections(&applied, "discovery");
-
-        diagnostics::publish_problems(self);
+        self.release_roots("discovery");
         let known = before.map(|found| found.problems).unwrap_or_default();
         messages.extend(
             problems

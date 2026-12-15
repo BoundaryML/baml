@@ -37,6 +37,8 @@ pub use check::{
     collect_package_level_diagnostics, prime_file_indexes_parallel, prime_inference_parallel,
 };
 pub use db::{EventCallback, ProjectDatabase, SourceRootError, SourceRootSpec, canonicalize_lossy};
+#[cfg(not(target_arch = "wasm32"))]
+pub use discovery::project_files_below;
 pub use discovery::{discover_baml_files, discover_baml_files_in_tree};
 pub use program::{
     CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache, ProgramPackage,

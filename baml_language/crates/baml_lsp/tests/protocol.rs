@@ -3,7 +3,7 @@
 //! `ProjectFs` that counts every read and every discovery walk.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, atomic::AtomicUsize},
     time::{Duration, Instant},
@@ -160,6 +160,7 @@ impl ProjectFs for MemFs {
         Discovery {
             roots,
             problems: Vec::new(),
+            missing: BTreeSet::new(),
         }
     }
 }
@@ -2767,9 +2768,16 @@ fn layout_problems_show_until_they_are_fixed() {
             .count()
     };
     assert_eq!(said(&h), 1);
-    assert!(
-        !last_has_error(&h, s, "apps/bot/baml_src/main.baml"),
+    assert_eq!(
+        served(&h),
+        ["apps/bot", "packages/identity"],
         "the package is served all the same"
+    );
+    h.open(s, &h.uri("apps/bot/baml_src/main.baml"), 1, BAD_SOURCE);
+    h.settle();
+    assert!(
+        last_has_error(&h, s, "apps/bot/baml_src/main.baml"),
+        "its files are checked"
     );
 
     h.fs.write(bot, &fine);
@@ -2819,4 +2827,133 @@ fn a_changed_file_outside_the_source_folder_is_not_read() {
     h.settle();
     assert!(h.state.file_text(&h.ws.join("other.baml")).is_none());
     assert!(!last_has_error(&h, s, "other.baml"));
+}
+
+fn watched(h: &mut Harness, s: SessionKey, file: &str, typ: i32) {
+    h.notify(
+        s,
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": h.uri(file), "type": typ }] }),
+    )
+    .unwrap();
+}
+
+/// A discovery that started before a manifest changed doesn't undo what the
+/// one started after it found, whichever finishes last.
+#[test]
+fn the_latest_discovery_counts_whichever_finishes_last() {
+    let manual = Arc::new(ManualExecutor::default());
+    let executors = Executors {
+        requests: Arc::new(Inline),
+        diagnostics: Arc::new(Inline),
+        io: Arc::clone(&manual) as Arc<dyn Executor>,
+    };
+    let mut h = Harness::with_executors(executors, None);
+    h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"my-app\"\n");
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    assert_eq!(manual.parked(), 1);
+    let before = manual.jobs.lock().unwrap().pop().unwrap();
+    // The first one has not reported yet, so nothing is known of the folder.
+    h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"my_app\"\n");
+    watched(&mut h, s, "baml.toml", 2);
+    assert_eq!(manual.parked(), 1, "the change starts another discovery");
+    manual.run_all();
+    h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"my-app\"\n");
+    before();
+    h.settle();
+    let shown = h.sender(s).publications_for(&h.uri("baml.toml"));
+    assert!(
+        shown.iter().all(|shown| shown.diagnostics.is_empty()),
+        "{shown:?}"
+    );
+    assert_eq!(served(&h), [""]);
+}
+
+/// A dependency outside the opened folder that was missing is found when its
+/// manifest appears.
+#[test]
+fn a_missing_dependency_is_found_when_it_appears() {
+    let mut h = desk();
+    let manifest = h.ws.join("packages/identity/baml.toml");
+    let text = h.fs.files.lock().unwrap()[&manifest].clone();
+    h.fs.remove(&manifest);
+    let s = SessionKey(1);
+    let bot = h.ws.join("apps/bot");
+    h.init_session_with_folders(s, &[], std::slice::from_ref(&bot));
+    h.settle();
+    assert_eq!(served(&h), ["apps/bot"]);
+
+    h.fs.write(manifest, &text);
+    watched(&mut h, s, "packages/identity/baml.toml", 1);
+    h.settle();
+    assert_eq!(served(&h), ["apps/bot", "packages/identity"]);
+    assert!(!last_has_error(&h, s, "apps/bot/baml_src/main.baml"));
+}
+
+/// An error about a missing source folder goes away when its first file is
+/// created, without touching the manifest.
+#[test]
+fn creating_the_first_source_file_clears_the_layout_error() {
+    let mut h = Harness::new();
+    h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"app\"\n");
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    h.settle();
+    let manifest = h.uri("baml.toml");
+    let shown = h.sender(s).publications_for(&manifest);
+    assert!(!shown.last().unwrap().diagnostics.is_empty());
+
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    watched(&mut h, s, "baml_src/main.baml", 1);
+    h.settle();
+    let shown = h.sender(s).publications_for(&manifest);
+    assert!(shown.last().unwrap().diagnostics.is_empty(), "{shown:?}");
+    assert!(
+        h.state
+            .file_text(&h.ws.join("baml_src/main.baml"))
+            .is_some()
+    );
+}
+
+/// Closing the last session releases what only its folders kept.
+#[test]
+fn closing_a_session_releases_its_roots() {
+    let mut h = desk();
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    h.settle();
+    assert_eq!(served(&h), ["apps/bot", "packages/identity"]);
+    h.state.close_session(s);
+    h.settle();
+    assert_eq!(served(&h), Vec::<String>::new());
+}
+
+/// An open file of a package inside another root stays in its own package when
+/// the outer root is loaded again.
+#[test]
+fn reloading_a_root_leaves_open_files_of_inner_roots_alone() {
+    let mut h = Harness::new();
+    h.fs.add_project(&h.ws);
+    h.fs.add_project(h.ws.join("inner"));
+    h.fs.write(h.ws.join("main.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("inner/b.baml"), "class B { x int }\n");
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    h.settle();
+    let inner = h.uri("inner/b.baml");
+    h.open(s, &inner, 1, "class A { y int }\n");
+    h.state.spawn_discovery(h.ws.clone());
+    h.settle();
+    let owner = h
+        .state
+        .roots()
+        .root_for_path(&h.ws.join("inner/b.baml"))
+        .unwrap()
+        .path
+        .clone();
+    assert_eq!(owner, h.ws.join("inner"));
+    assert!(!last_has_error(&h, s, "main.baml"));
+    assert!(!last_has_error(&h, s, "inner/b.baml"));
 }

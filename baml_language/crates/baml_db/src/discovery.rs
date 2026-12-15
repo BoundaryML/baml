@@ -28,14 +28,37 @@ pub fn discover_baml_files_in_tree(dir: &Path) -> Vec<PathBuf> {
     collect_baml_files(&walker(dir))
 }
 
-/// Every file below `dir` that the layout of a project depends on. Walks like
-/// [`discover_baml_files`], except that links to folders are not followed: what
-/// they lead to is checked where it is.
+/// Every file below `dir` that the layout of a project depends on, without
+/// looking in the folders that `skip` accepts. Walks like
+/// [`discover_baml_files`], except that links to folders are not followed (what
+/// they lead to is checked where it is) and that errors are returned.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn project_files_below(dir: &Path) -> Vec<PathBuf> {
+pub fn project_files_below(
+    dir: &Path,
+    skip: impl Fn(&Path) -> bool + Send + Sync + 'static,
+) -> crate::workspace::Walked {
     let mut builder = walker(dir);
-    builder.follow_links(false);
-    collect_files(&builder, crate::workspace::is_project_file)
+    builder
+        .follow_links(false)
+        .filter_entry(move |entry| entry.depth() == 0 || !skip(entry.path()));
+    let mut walked = crate::workspace::Walked::default();
+    for entry in builder.build() {
+        match entry {
+            Ok(entry) => {
+                if crate::workspace::is_project_file(entry.path()) && entry.path().is_file() {
+                    walked.files.push(entry.into_path());
+                }
+            }
+            // Deleted while the walk was running.
+            Err(error)
+                if error
+                    .io_error()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(error) => walked.unreadable.push(error.to_string()),
+        }
+    }
+    walked.files.sort();
+    walked
 }
 
 fn walker(root: &Path) -> WalkBuilder {

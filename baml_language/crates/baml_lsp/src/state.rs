@@ -299,8 +299,12 @@ pub enum OwnerEvent {
     /// contents of the roots. It replaces what the folder led to before.
     RootsLoaded {
         folder: PathBuf,
+        /// Which discovery this is (see [`GlobalState::start_discovery`]).
+        run: u64,
         roots: Vec<LoadedRoot>,
         problems: Vec<LayoutProblem>,
+        /// See [`crate::Discovery::missing`].
+        missing: BTreeSet<PathBuf>,
     },
     /// Disk reads finished for individual files; `None` = the file is gone.
     FilesReloaded {
@@ -350,6 +354,8 @@ pub(crate) struct Found {
     /// The paths of the roots.
     pub(crate) roots: HashSet<PathBuf>,
     pub(crate) problems: Vec<LayoutProblem>,
+    /// See [`crate::Discovery::missing`].
+    pub(crate) missing: BTreeSet<PathBuf>,
 }
 
 /// A host's callback for applied source mutations (see
@@ -382,6 +388,10 @@ pub struct GlobalState {
     /// or session folder, or has an open document directly in it (see
     /// [`GlobalState::folder_is_live`]), and keeps its roots served.
     pub(crate) found: BTreeMap<PathBuf, Found>,
+    /// The latest discovery of each folder that has one running. Results of
+    /// earlier ones are dropped.
+    discovering: BTreeMap<PathBuf, u64>,
+    discoveries: u64,
     /// The manifests that show a problem in the editors.
     pub(crate) problem_manifests: BTreeSet<PathBuf>,
     sessions: HashMap<SessionKey, SessionState>,
@@ -432,6 +442,8 @@ impl GlobalState {
             provisional_roots: HashSet::new(),
             host_folders: Vec::new(),
             found: BTreeMap::new(),
+            discovering: BTreeMap::new(),
+            discoveries: 0,
             problem_manifests: BTreeSet::new(),
             sessions: HashMap::new(),
             live_snapshots: Arc::new(AtomicUsize::new(0)),
@@ -628,6 +640,7 @@ impl GlobalState {
         for path in &paths {
             self.close_document(path);
         }
+        self.release_roots("session closed");
         paths
     }
 
@@ -743,9 +756,32 @@ impl GlobalState {
         self.spawn_discovery(folder);
     }
 
+    /// Number a new discovery of `folder`. It is the latest from now on.
+    pub(crate) fn start_discovery(&mut self, folder: &Path) -> u64 {
+        self.discoveries += 1;
+        self.discovering
+            .insert(folder.to_path_buf(), self.discoveries);
+        self.discoveries
+    }
+
+    /// Whether discovery `run` of `folder` is the latest, so that its result
+    /// counts.
+    pub(crate) fn finish_discovery(&mut self, folder: &Path, run: u64) -> bool {
+        let is_latest = self.discovering.get(folder) == Some(&run);
+        if is_latest {
+            self.discovering.remove(folder);
+        }
+        is_latest
+    }
+
+    pub(crate) fn running_discoveries(&self) -> impl Iterator<Item = &PathBuf> {
+        self.discovering.keys()
+    }
+
     /// Whether what `folder` led to is still wanted once `closing` (a document
     /// about to close, if any) is no longer open: it is a host folder, some
-    /// session's workspace folder, or the folder of an open document.
+    /// session's workspace folder, the folder of an open document, or a
+    /// provisional root that an open document is still in.
     pub(crate) fn folder_is_live(&self, folder: &Path, closing: Option<&Path>) -> bool {
         self.host_folders
             .iter()
@@ -758,7 +794,11 @@ impl GlobalState {
             || self
                 .open_documents
                 .keys()
-                .any(|open| Some(open.as_path()) != closing && open.parent() == Some(folder))
+                .filter(|open| Some(open.as_path()) != closing)
+                .any(|open| {
+                    open.parent() == Some(folder)
+                        || (self.is_provisional_root(folder) && open.starts_with(folder))
+                })
     }
 
     /// The `Workspace` roots that have no reason to be served once `closing`
@@ -983,7 +1023,8 @@ impl GlobalState {
                 // Open overlays are authoritative over the disk text. A
                 // BTreeMap keeps the root's file order deterministic (path
                 // order — the same order CLI discovery loads), so the emitted
-                // program layout cannot vary run to run.
+                // program layout cannot vary run to run. A document in a root
+                // further in belongs to that one.
                 let open_documents = Arc::clone(&self.open_documents);
                 let mut merged: BTreeMap<&Path, &str> = files
                     .iter()
@@ -991,7 +1032,7 @@ impl GlobalState {
                     .collect();
                 for (path, doc) in open_documents
                     .iter()
-                    .filter(|(path, _)| path.starts_with(&root_path))
+                    .filter(|(path, _)| self.db.source_root_for_path(path) == Some(root))
                 {
                     merged.insert(path.as_path(), &doc.text);
                 }

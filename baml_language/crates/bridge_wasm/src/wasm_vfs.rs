@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use baml_db::{
     project_resolution::BAML_TOML,
-    workspace::{ProjectFiles, is_project_file},
+    workspace::{ProjectFiles, Walked, is_project_file},
 };
 use baml_lsp::{Discovery, ProjectFs, discovery::discover};
 use js_sys::{Array, Uint8Array};
@@ -259,7 +259,7 @@ impl ProjectFiles for WasmProjectFs {
         (self.is_file(&real) || self.is_dir(&real)).then_some(real)
     }
 
-    fn folders_in(&self, dir: &Path) -> Vec<PathBuf> {
+    fn folders_in(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         let mut folders: Vec<PathBuf> = self
             .entries(dir)
             .into_iter()
@@ -267,13 +267,17 @@ impl ProjectFiles for WasmProjectFs {
             .map(|(folder, _)| folder)
             .collect();
         folders.sort();
-        folders
+        Ok(folders)
     }
 
-    fn project_files_below(&self, dir: &Path) -> Vec<PathBuf> {
-        self.walk(dir, is_project_file, |folder, depth| {
+    fn project_files_below(&self, dir: &Path) -> Walked {
+        let files = self.walk(dir, is_project_file, |folder, depth| {
             depth <= DISCOVERY_DEPTH && !is_hidden(folder) && !is_build_output(folder)
-        })
+        });
+        Walked {
+            files,
+            unreadable: Vec::new(),
+        }
     }
 
     fn package_files(&self, dir: &Path) -> Vec<PathBuf> {

@@ -309,20 +309,59 @@ impl GlobalState {
         diagnostics::publish_problems(self);
     }
 
-    /// The discovered folders that a change to the manifests in `changed` can
-    /// lead somewhere else.
-    fn folders_changed_by(&self, changed: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
-        self.found
+    /// Remove the roots that nothing retains any more, and what the editors
+    /// show about folders that are no longer live.
+    pub(crate) fn release_roots(&mut self, context: &str) {
+        let batch = self
+            .unretained_roots(None)
+            .into_iter()
+            .map(|path| SourceMutation::RemoveRoot { path })
+            .collect();
+        let applied = self.apply(batch);
+        log_rejections(&applied, context);
+        diagnostics::publish_problems(self);
+    }
+
+    /// The folders that a change to the manifests in `manifests`, or a BAML
+    /// file of `sources` that appeared or went, can lead somewhere else. One
+    /// whose discovery is still running may have missed the change.
+    fn folders_changed_by(
+        &self,
+        manifests: &BTreeSet<PathBuf>,
+        sources: &BTreeSet<PathBuf>,
+    ) -> Vec<PathBuf> {
+        if manifests.is_empty() && sources.is_empty() {
+            return Vec::new();
+        }
+        let is_served = |file: &Path| {
+            self.roots().root_for_path(file).is_some_and(|entry| {
+                file.starts_with(baml_db::project_source_root(&entry.path))
+                    || self.is_provisional_root(&entry.path)
+            })
+        };
+        let mut folders: BTreeSet<&PathBuf> = self
+            .found
             .iter()
-            .filter(|(folder, _)| self.folder_is_live(folder, None))
             .filter(|(folder, found)| {
-                changed.iter().any(|dir| {
+                let leads_to = |dir: &Path| {
                     dir.starts_with(folder)
                         || folder.starts_with(dir)
-                        || found.roots.iter().any(|root| root == dir)
-                })
+                        || found.roots.contains(dir)
+                        || found.missing.iter().any(|missing| dir.starts_with(missing))
+                };
+                manifests.iter().any(|dir| leads_to(dir))
+                    || sources.iter().any(|file| {
+                        (!found.problems.is_empty() || !is_served(file))
+                            && file.ancestors().skip(1).any(&leads_to)
+                    })
             })
-            .map(|(folder, _)| folder.clone())
+            .map(|(folder, _)| folder)
+            .collect();
+        folders.extend(self.running_discoveries());
+        folders
+            .into_iter()
+            .filter(|folder| self.folder_is_live(folder, None))
+            .cloned()
             .collect()
     }
 }
@@ -346,7 +385,8 @@ pub(super) fn did_change_configuration(
 
 /// Only the named URIs are touched: a deleted source leaves the database
 /// inline; created/changed sources are re-read on the executor; a project
-/// marker re-runs the discoveries it can change.
+/// marker, or a source that appears where it can matter for the layout, re-runs
+/// the discoveries it can change.
 #[expect(clippy::unnecessary_wraps, reason = "uniform dispatch-table signature")]
 pub(super) fn did_change_watched_files(
     state: &mut GlobalState,
@@ -354,6 +394,7 @@ pub(super) fn did_change_watched_files(
     params: DidChangeWatchedFilesParams,
 ) -> Result<(), LspError> {
     let mut manifests: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut sources: BTreeSet<PathBuf> = BTreeSet::new();
     let mut reload: Vec<PathBuf> = Vec::new();
     let mut batch: Vec<SourceMutation> = Vec::new();
     for change in params.changes {
@@ -378,6 +419,11 @@ pub(super) fn did_change_watched_files(
         {
             continue;
         }
+        if change.typ == FileChangeType::DELETED
+            || (change.typ == FileChangeType::CREATED && state.file_text(&path).is_none())
+        {
+            sources.insert(path.clone());
+        }
         match change.typ {
             FileChangeType::DELETED => batch.push(SourceMutation::RemoveFile { path }),
             FileChangeType::CREATED | FileChangeType::CHANGED => reload.push(path),
@@ -387,7 +433,7 @@ pub(super) fn did_change_watched_files(
     let applied = state.apply(batch);
     log_rejections(&applied, "didChangeWatchedFiles");
     state.spawn_reload(reload);
-    for folder in state.folders_changed_by(&manifests) {
+    for folder in state.folders_changed_by(&manifests, &sources) {
         state.spawn_discovery(folder);
     }
     Ok(())
@@ -428,19 +474,11 @@ pub(super) fn did_change_workspace_folders(
         }
     }
 
-    let orphaned = state.unretained_roots(None);
-    let applied = state.apply(
-        orphaned
-            .into_iter()
-            .map(|path| SourceMutation::RemoveRoot { path })
-            .collect(),
-    );
-    log_rejections(&applied, "didChangeWorkspaceFolders");
+    state.release_roots("didChangeWorkspaceFolders");
 
     for folder in added {
         state.spawn_discovery(folder);
     }
-    diagnostics::publish_problems(state);
     Ok(())
 }
 

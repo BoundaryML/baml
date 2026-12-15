@@ -16,7 +16,7 @@ use std::{
 use baml_base::{ClaimedIdentity, Name, SourceRootKind};
 use baml_db::{
     project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, project_source_root},
-    workspace::{self, ProjectFiles},
+    workspace::{self, ProjectFiles, Walked},
 };
 
 use crate::{
@@ -49,6 +49,9 @@ pub struct Discovery {
     /// In path order.
     pub roots: Vec<DiscoveredRoot>,
     pub problems: Vec<LayoutProblem>,
+    /// The folders of dependencies that can't be used. Something appearing
+    /// there can change that.
+    pub missing: BTreeSet<PathBuf>,
 }
 
 /// A discovered root with its file contents read.
@@ -96,7 +99,8 @@ pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
 /// exists to help fix.
 pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     let here = workspace::locate(files, folder);
-    let below = files.project_files_below(folder);
+    // Where this can't look matters only in a workspace, whose loader says so.
+    let below = files.project_files_below(folder).files;
     let folders_with = |name: &'static str| {
         below
             .iter()
@@ -144,15 +148,22 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
         .iter()
         .filter(|top| !top.ancestors().skip(1).any(|above| tops.contains(above)))
         .collect();
+    // The packages whose problems the loader of their workspace reports.
+    let mut checked: HashSet<PathBuf> = HashSet::new();
     for top in &tops {
-        pending.extend(workspace::package_folders(files, top));
-        workspace::load_workspace(files, top)
+        for package in workspace::package_folders(files, top) {
+            pending.insert(files.real_path(&package).unwrap_or_else(|| package.clone()));
+            checked.insert(package);
+        }
+        let loaded = workspace::load_workspace(files, top);
+        loaded
             .problems
             .into_iter()
+            .chain(loaded.dependency_problems)
             .for_each(&mut found);
     }
-    let checked = |root: &Path| tops.iter().any(|top| root.starts_with(top));
 
+    let mut missing: BTreeSet<PathBuf> = BTreeSet::new();
     let mut roots: BTreeMap<PathBuf, DiscoveredRoot> = BTreeMap::new();
     while let Some(root) = pending.pop_first() {
         if roots.contains_key(&root) {
@@ -161,7 +172,7 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
         let manifest = match workspace::load_package(files, &root) {
             Ok(package) => Some(package.manifest),
             Err(reported) => {
-                if !checked(&root) {
+                if !checked.contains(&root) {
                     reported.0.into_iter().for_each(&mut found);
                 }
                 workspace::manifest_as_written(files, &root)
@@ -177,8 +188,12 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
                         pending.insert(target.clone());
                         spec.dependencies.push((Name::new(key), target));
                     }
-                    Err(problem) if !checked(&root) => found(problem),
-                    Err(_) => {}
+                    Err(problem) => {
+                        missing.extend(workspace::dependency_target(files, &root, key, dependency));
+                        if !checked.contains(&root) {
+                            found(problem);
+                        }
+                    }
                 }
             }
         }
@@ -188,6 +203,7 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     Discovery {
         roots: roots.into_values().collect(),
         problems: problems.into_iter().collect(),
+        missing,
     }
 }
 
@@ -235,31 +251,20 @@ impl ProjectFiles for NativeFs {
         workspace::NativeFiles.real_path(path)
     }
 
-    fn folders_in(&self, dir: &Path) -> Vec<PathBuf> {
+    fn folders_in(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
         workspace::NativeFiles.folders_in(dir)
     }
 
     /// An editor may open any folder, so this never descends into folders
     /// that are large and never hold projects, even when no `.gitignore`
     /// names them.
-    fn project_files_below(&self, dir: &Path) -> Vec<PathBuf> {
-        let mut files: Vec<PathBuf> = ignore::WalkBuilder::new(dir)
-            .standard_filters(true)
-            .follow_links(false)
-            .filter_entry(|entry| {
-                let skipped = entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| matches!(name, "node_modules" | "target" | "dist"));
-                entry.depth() == 0 || !skipped || !entry.path().is_dir()
-            })
-            .build()
-            .filter_map(Result::ok)
-            .map(ignore::DirEntry::into_path)
-            .filter(|path| workspace::is_project_file(path) && path.is_file())
-            .collect();
-        files.sort();
-        files
+    fn project_files_below(&self, dir: &Path) -> Walked {
+        baml_db::project_files_below(dir, |path| {
+            path.file_name()
+                .and_then(OsStr::to_str)
+                .is_some_and(|name| matches!(name, "node_modules" | "target" | "dist"))
+                && path.is_dir()
+        })
     }
 
     fn package_files(&self, dir: &Path) -> Vec<PathBuf> {
@@ -306,21 +311,30 @@ fn load_root(fs: &dyn ProjectFs, root: DiscoveredRoot, open: &HashSet<PathBuf>) 
 impl GlobalState {
     /// Discover the projects relevant to `folder` on the executor and post
     /// [`OwnerEvent::RootsLoaded`] with their contents. Files that are open
-    /// right now are not read (see [`LoadedRoot::unread`]).
-    pub fn spawn_discovery(&self, folder: PathBuf) {
+    /// right now are not read (see [`LoadedRoot::unread`]). It replaces a
+    /// discovery of `folder` that is still running, whose result may be from
+    /// before what this one was started for.
+    pub fn spawn_discovery(&mut self, folder: PathBuf) {
+        let run = self.start_discovery(&folder);
         let fs = Arc::clone(self.fs());
         let handle = self.handle();
         let open: HashSet<PathBuf> = self.open_documents().keys().cloned().collect();
         self.io_executor().spawn_job(Box::new(move || {
-            let Discovery { roots, problems } = fs.discover_roots(&folder);
+            let Discovery {
+                roots,
+                problems,
+                missing,
+            } = fs.discover_roots(&folder);
             let roots = roots
                 .into_iter()
                 .map(|root| load_root(fs.as_ref(), root, &open))
                 .collect();
             handle.post(OwnerEvent::RootsLoaded {
                 folder,
+                run,
                 roots,
                 problems,
+                missing,
             });
         }));
     }
@@ -383,7 +397,9 @@ mod tests {
         /// The packages `folder` leads to, as `path: files`, and the messages
         /// of the problems.
         fn discover(&self, folder: &str) -> (Vec<String>, Vec<String>) {
-            let Discovery { roots, problems } = NativeFs.discover_roots(&self.at(folder));
+            let Discovery {
+                roots, problems, ..
+            } = NativeFs.discover_roots(&self.at(folder));
             let top = self.at("");
             let within = |path: &Path| {
                 path.strip_prefix(&top)
