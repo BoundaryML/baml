@@ -812,7 +812,7 @@ testset "toolchain management" {
         let fixture = root.harness.Fixture.start();
         defer { fixture.close(); }
         fixture.workspace(BASE_VERSION);
-        let manifest = "[package]\nname = \"auth\"\nsrc = \".\"\n\n[dependencies]\nio = { workspace = true }\n";
+        let manifest = "[package]\nname = \"auth\"\n\n[dependencies]\nio = { workspace = true }\n";
         fixture.write("project/desk/packages/auth/baml.toml", manifest);
         fixture.cwd = `${fixture.root}/project/desk/packages/auth`;
 
