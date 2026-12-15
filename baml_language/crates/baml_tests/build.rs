@@ -681,6 +681,12 @@ fn generate_hir_test(project: &TestProject, rationale: &str) -> TokenStream {
 }
 
 fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
+    // A project can keep its files in `baml_src/`, as `src` would say.
+    let source_folder = project
+        .files
+        .iter()
+        .all(|file| file.relative_path.starts_with("baml_src"))
+        .then(|| quote! { db.set_source_folder(_root, PathBuf::from("baml_src")); });
     let file_loaders: TokenStream = project
         .files
         .iter()
@@ -792,6 +798,7 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
 
             let mut db = ProjectDatabase::new();
             let _root = db.workspace(std::path::Path::new("."));
+            #source_folder
             // The stdlib is identical across every one of these projects, so its
             // interface is served from the build-time slice instead of being
             // re-derived per project. The stdlib *sources* stay in the database,
