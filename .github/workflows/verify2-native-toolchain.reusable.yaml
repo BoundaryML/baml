@@ -8,7 +8,7 @@ name: BAML Release - Verify native toolchain
 # Rust SDK or prebuilt runtime archives.
 #
 # Covered: macOS arm64/x86_64, Linux GNU arm64/x86_64 (required), Windows
-# x64 and macOS -> Linux GNU cross-packing (best-effort, see
+# x64 and macOS/Linux -> Linux musl cross-packing (best-effort, see
 # baml_language/docs/native-toolchain.md). Not covered: Linux musl hosts and
 # Windows arm64 (no native runner); their archives still pass the layout
 # check in build2-toolchain.
@@ -103,12 +103,13 @@ jobs:
           path: ${{ runner.temp }}/native-verify-${{ matrix.target }}.json
           if-no-files-found: ignore
 
-  # Cross-compiling to Linux GNU: pack from macOS (the CLI downloads
-  # `lib/x86_64-unknown-linux-gnu/`, including its glibc sysroot, from that
-  # target's candidate archive), then run the binaries on Linux. Best-effort
-  # until it has passed a few releases.
-  cross-pack-linux-gnu:
-    name: Cross-pack --native (aarch64-apple-darwin -> x86_64-unknown-linux-gnu)
+  # Cross-compiling to Linux musl: pack from macOS (the CLI downloads
+  # `lib/<target>-linux-musl/`, including its permissively licensed musl
+  # sysroot, from that target's candidate archive), then run the static
+  # binaries on Linux x86_64 and arm64. Best-effort until it has passed a few
+  # releases.
+  cross-pack-linux-musl:
+    name: Cross-pack --native (aarch64-apple-darwin -> linux-musl x86_64 & aarch64)
     runs-on: blacksmith-6vcpu-macos-latest
     continue-on-error: true
     timeout-minutes: 60
@@ -128,7 +129,11 @@ jobs:
           path: candidates
       - uses: actions/download-artifact@v8
         with:
-          name: toolchain-x86_64-unknown-linux-gnu
+          name: toolchain-x86_64-unknown-linux-musl
+          path: candidates
+      - uses: actions/download-artifact@v8
+        with:
+          name: toolchain-aarch64-unknown-linux-musl
           path: candidates
       - uses: actions/download-artifact@v8
         with:
@@ -141,7 +146,7 @@ jobs:
             curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
-      - name: Install, then cross-pack for Linux
+      - name: Install, then cross-pack for Linux musl
         env:
           VERSION: ${{ inputs.version }}
           WRAPPER_VERSION: ${{ inputs.wrapper_version }}
@@ -153,23 +158,24 @@ jobs:
             --wrapper-version "$WRAPPER_VERSION" \
             --artifacts candidates \
             --work "$RUNNER_TEMP/native-verify" \
-            --cross-target x86_64-unknown-linux-gnu \
+            --cross-target x86_64-unknown-linux-musl \
+            --cross-target aarch64-unknown-linux-musl \
             --cross-out "$RUNNER_TEMP/cross-packed" \
-            --log "$RUNNER_TEMP/native-cross-pack.json"
+            --log "$RUNNER_TEMP/native-cross-pack-macos-musl.json"
       - uses: actions/upload-artifact@v7
         with:
-          name: native-cross-packed-x86_64-unknown-linux-gnu
+          name: native-cross-packed-macos-musl
           path: ${{ runner.temp }}/cross-packed
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: native-cross-pack-log
-          path: ${{ runner.temp }}/native-cross-pack.json
+          name: native-cross-pack-macos-musl-log
+          path: ${{ runner.temp }}/native-cross-pack-macos-musl.json
           if-no-files-found: ignore
 
-  cross-run-linux-gnu:
-    name: Run cross-packed --native binaries (x86_64-unknown-linux-gnu)
-    needs: [cross-pack-linux-gnu]
+  cross-run-linux-musl-x64:
+    name: Run cross-packed --native binaries (x86_64-unknown-linux-musl)
+    needs: [cross-pack-linux-musl]
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 10
@@ -181,23 +187,49 @@ jobs:
           sparse-checkout: scripts
       - uses: actions/download-artifact@v8
         with:
-          name: native-cross-packed-x86_64-unknown-linux-gnu
+          name: native-cross-packed-macos-musl
           path: cross-packed
-      - name: Run the binaries packed on macOS
+      - name: Run the x86_64 musl binaries packed on macOS
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           python3 scripts/baml-verify-native-release \
-            --target x86_64-unknown-linux-gnu \
+            --target x86_64-unknown-linux-musl \
             --version "$VERSION" \
             --run-packed cross-packed
 
-  # Cross-compiling from Linux x86_64 to Linux aarch64 GNU and x86_64 musl:
-  # runs the static musl binaries immediately on this host and uploads the
-  # aarch64 GNU binaries to execute on `ubuntu-24.04-arm`.
+  cross-run-linux-musl-arm64:
+    name: Run cross-packed --native binaries (aarch64-unknown-linux-musl)
+    needs: [cross-pack-linux-musl]
+    runs-on: ubuntu-24.04-arm
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: native-cross-packed-macos-musl
+          path: cross-packed
+      - name: Run the aarch64 musl binaries packed on macOS
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/baml-verify-native-release \
+            --target aarch64-unknown-linux-musl \
+            --version "$VERSION" \
+            --run-packed cross-packed
+
+  # Cross-compiling from Linux x86_64 to Linux x86_64 & aarch64 musl:
+  # runs the x86_64 static musl binaries immediately on this host and uploads
+  # the aarch64 musl binaries to execute on `ubuntu-24.04-arm`.
   cross-pack-linux-x64:
-    name: Cross-pack --native (x86_64-linux-gnu -> aarch64-linux-gnu, x86_64-linux-musl)
+    name: Cross-pack --native (x86_64-linux-gnu -> linux-musl x86_64 & aarch64)
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 60
@@ -217,11 +249,11 @@ jobs:
           path: candidates
       - uses: actions/download-artifact@v8
         with:
-          name: toolchain-aarch64-unknown-linux-gnu
+          name: toolchain-x86_64-unknown-linux-musl
           path: candidates
       - uses: actions/download-artifact@v8
         with:
-          name: toolchain-x86_64-unknown-linux-musl
+          name: toolchain-aarch64-unknown-linux-musl
           path: candidates
       - uses: actions/download-artifact@v8
         with:
@@ -234,7 +266,7 @@ jobs:
             curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
-      - name: Install, cross-pack for aarch64 GNU and x86_64 musl, and run musl binaries
+      - name: Install, cross-pack for x86_64 and aarch64 musl, and run x86_64 musl binaries
         env:
           VERSION: ${{ inputs.version }}
           WRAPPER_VERSION: ${{ inputs.wrapper_version }}
@@ -246,8 +278,8 @@ jobs:
             --wrapper-version "$WRAPPER_VERSION" \
             --artifacts candidates \
             --work "$RUNNER_TEMP/native-verify" \
-            --cross-target aarch64-unknown-linux-gnu \
             --cross-target x86_64-unknown-linux-musl \
+            --cross-target aarch64-unknown-linux-musl \
             --cross-out "$RUNNER_TEMP/cross-packed" \
             --log "$RUNNER_TEMP/native-cross-pack-x64.json"
           python3 scripts/baml-verify-native-release \
@@ -256,7 +288,7 @@ jobs:
             --run-packed "$RUNNER_TEMP/cross-packed"
       - uses: actions/upload-artifact@v7
         with:
-          name: native-cross-packed-aarch64-unknown-linux-gnu
+          name: native-cross-packed-x64-musl
           path: ${{ runner.temp }}/cross-packed
       - uses: actions/upload-artifact@v7
         if: always()
@@ -265,8 +297,8 @@ jobs:
           path: ${{ runner.temp }}/native-cross-pack-x64.json
           if-no-files-found: ignore
 
-  cross-run-linux-arm64:
-    name: Run cross-packed --native binaries (aarch64-unknown-linux-gnu)
+  cross-run-linux-x64-to-arm64-musl:
+    name: Run cross-packed --native binaries (linux x64 -> aarch64-unknown-linux-musl)
     needs: [cross-pack-linux-x64]
     runs-on: ubuntu-24.04-arm
     continue-on-error: true
@@ -279,14 +311,14 @@ jobs:
           sparse-checkout: scripts
       - uses: actions/download-artifact@v8
         with:
-          name: native-cross-packed-aarch64-unknown-linux-gnu
+          name: native-cross-packed-x64-musl
           path: cross-packed
-      - name: Run the binaries packed on Linux x86_64
+      - name: Run the aarch64 musl binaries packed on Linux x86_64
         env:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           python3 scripts/baml-verify-native-release \
-            --target aarch64-unknown-linux-gnu \
+            --target aarch64-unknown-linux-musl \
             --version "$VERSION" \
             --run-packed cross-packed

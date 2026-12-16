@@ -367,6 +367,17 @@ fn install_target_lib_files(
         }
         fs::write(&path, bytes).with_context(|| format!("failed to write {}", path.display()))?;
     }
+    let lock_path = lib_root.join(format!(".{target_triple}.install.lock"));
+    let lock_file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .with_context(|| format!("failed to open lock file {}", lock_path.display()))?;
+    lock_file
+        .lock()
+        .with_context(|| format!("failed to lock {}", lock_path.display()))?;
+
     let destination = lib_root.join(target_triple);
     let runtime_name = runtime_lib_filename(target_triple);
     let mut backup: Option<PathBuf> = None;
@@ -412,6 +423,7 @@ fn install_target_lib_files(
             });
         }
     }
+    drop(lock_file);
     Ok(destination)
 }
 
@@ -870,12 +882,21 @@ fn resolve_sysroot_in(
     }
 
     let searched_list = format_searched(&searched);
+    let musl_hint = if target_triple.ends_with("-linux-gnu") {
+        let musl_target = target_triple.replace("-linux-gnu", "-linux-musl");
+        format!(
+            "\nFor zero-setup static Linux cross-builds, target `{musl_target}` instead, \
+             or set `{BAML_CC_ENV}` to a target cross-linker."
+        )
+    } else {
+        String::new()
+    };
     anyhow::bail!(
         "could not locate target sysroot for `{target_triple}`.\n\
          Searched:\n\
          {searched_list}\n\
          Place target CRT/libc files in `<toolchain>/lib/{target_triple}/sysroot/` \
-         or set `{BAML_SYSROOT_ENV}=<DIR>`."
+         or set `{BAML_SYSROOT_ENV}=<DIR>`.{musl_hint}"
     )
 }
 

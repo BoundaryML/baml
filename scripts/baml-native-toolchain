@@ -23,8 +23,6 @@ Subcommands:
 import argparse
 import json
 import os
-import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -258,8 +256,6 @@ def build_libs(
     target: str,
     cargo: str,
     target_dir: Optional[Path],
-    glibc_cc: Optional[str] = None,
-    glibc_image: Optional[str] = None,
 ) -> Path:
     packages = workspace_packages(cargo_metadata(cargo if cargo != "cross" else "cargo"))
     crates = [RUNTIME_CRATE, *native_std_crates(packages)]
@@ -286,14 +282,6 @@ def build_libs(
         strip_debug_info(dest / name, target)
     if target.endswith("-linux-musl"):
         stage_musl_sysroot(target, dest)
-        strip_sysroot_debug_info(dest / "sysroot", target)
-    elif target.endswith("-linux-gnu"):
-        env = DockerEnv(glibc_image) if glibc_image else LocalEnv()
-        try:
-            cc = glibc_cc or default_glibc_cc(env, target)
-            stage_glibc_sysroot(env, cc, dest / "sysroot")
-        finally:
-            env.close()
         strip_sysroot_debug_info(dest / "sysroot", target)
     (dest / "native-libs.json").write_text(
         json.dumps({"runtime": RUNTIME_CRATE, "std": crates[1:]}, indent=2) + "\n",
@@ -386,172 +374,6 @@ def strip_sysroot_debug_info(sysroot_dir: Path, target: str, stripper=strip_debu
             stripper(path, target)
 
 
-# glibc link sysroot (Linux GNU targets)
-#
-# `baml pack --native --target <arch>-unknown-linux-gnu` from another host
-# links with `rust-lld --sysroot=lib/<target>/sysroot` (see
-# `build_lld_linux_args` in baml_cli's native_link.rs). It needs the CRT
-# objects, gcc's crtbegin/crtend, and the libraries rustc links on Linux GNU
-# (`-lc -lm -lpthread -ldl -lrt -lutil -lgcc_s`). They come from the same
-# glibc the release is built against, so cross-built programs keep the
-# toolchain's glibc floor. Files are staged flat; glibc's linker scripts
-# (`libc.so`, ...) name absolute paths, which are rewritten to bare names
-# that lld finds through `-L <sysroot>`.
-
-GLIBC_SYSROOT_FILES = [
-    # CRT start/end objects: glibc, then gcc's.
-    ("Scrt1.o", True),
-    ("crt1.o", True),
-    ("crti.o", True),
-    ("crtn.o", True),
-    ("crtbeginS.o", True),
-    ("crtendS.o", True),
-    ("crtbegin.o", False),
-    ("crtend.o", False),
-    # Libraries (often linker scripts or symlinks to the versioned soname).
-    # glibc >= 2.34 folds pthread/dl/rt/util into libc and drops their
-    # link-time `.so`; the linker skips them when absent.
-    ("libc.so", True),
-    ("libm.so", True),
-    ("libpthread.so", False),
-    ("libdl.so", False),
-    ("librt.so", False),
-    ("libutil.so", False),
-    ("libgcc_s.so", True),
-    ("libgcc.a", True),
-]
-
-LINKER_SCRIPT_KEYWORDS = {"GROUP", "INPUT", "AS_NEEDED", "OUTPUT_FORMAT"}
-
-
-class LocalEnv:
-    """Query the compiler and read files on this machine."""
-
-    def run(self, command: List[str]) -> str:
-        return subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout.decode().strip()
-
-    def read(self, path: str) -> bytes:
-        return Path(path).resolve().read_bytes()
-
-    def exists(self, path: str) -> bool:
-        return Path(path).exists()
-
-    def close(self) -> None:
-        pass
-
-
-class DockerEnv:
-    """Query the compiler and read files inside a build image (the `cross` image)."""
-
-    def __init__(self, image: str) -> None:
-        self.container = subprocess.run(
-            ["docker", "run", "-d", "--rm", "--entrypoint", "sleep", image, "900"],
-            check=True,
-            stdout=subprocess.PIPE,
-        ).stdout.decode().strip()
-
-    def _exec(self, script: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["docker", "exec", self.container, "sh", "-c", script], stdout=subprocess.PIPE
-        )
-
-    def run(self, command: List[str]) -> str:
-        proc = self._exec(" ".join(shlex.quote(c) for c in command))
-        if proc.returncode != 0:
-            raise subprocess.CalledProcessError(proc.returncode, command)
-        return proc.stdout.decode().strip()
-
-    def read(self, path: str) -> bytes:
-        proc = self._exec(f"cat {shlex.quote(path)}")
-        if proc.returncode != 0:
-            raise FileNotFoundError(path)
-        return proc.stdout
-
-    def exists(self, path: str) -> bool:
-        return self._exec(f"test -e {shlex.quote(path)}").returncode == 0
-
-    def close(self) -> None:
-        subprocess.run(["docker", "rm", "-f", self.container], stdout=subprocess.DEVNULL, check=False)
-
-
-def default_glibc_cc(env, target: str) -> str:
-    """The target-prefixed gcc when the environment has one, else `gcc`."""
-    prefixed = f"{target}-gcc"
-    found = env.run(["sh", "-c", f"command -v {shlex.quote(prefixed)} || true"])
-    return prefixed if found else "gcc"
-
-
-def is_linker_script(data: bytes) -> bool:
-    """A GNU ld script (text naming other inputs), not an ELF object or archive."""
-    head = data[:512]
-    if head.startswith(b"\x7fELF") or head.startswith(b"!<arch>") or b"\0" in head:
-        return False
-    return b"GROUP" in data or b"INPUT" in data
-
-
-def linker_script_inputs(script: str) -> List[str]:
-    """File operands of GROUP/INPUT/AS_NEEDED, excluding `-l` flags."""
-    body = re.sub(r"/\*.*?\*/", " ", script, flags=re.S)
-    inputs = []
-    for match in re.finditer(r"\b(?:GROUP|INPUT)\s*\(", body):
-        depth, i = 1, match.end()
-        while depth and i < len(body):
-            depth += {"(": 1, ")": -1}.get(body[i], 0)
-            i += 1
-        for token in re.findall(r"[^\s()]+", body[match.end() : i - 1]):
-            if token in LINKER_SCRIPT_KEYWORDS or token.startswith("-"):
-                continue
-            inputs.append(token)
-    return inputs
-
-
-def stage_glibc_sysroot(env, cc: str, dest: Path) -> None:
-    sysroot = env.run([cc, "-print-sysroot"]) if cc else ""
-    dest.mkdir(parents=True, exist_ok=True)
-    staged = set()
-
-    def stage(name: str, source: str) -> None:
-        data = env.read(source)
-        if is_linker_script(data):
-            text = data.decode()
-            for operand in linker_script_inputs(text):
-                base = os.path.basename(operand)
-                if operand.startswith("/"):
-                    location = sysroot + operand if sysroot else operand
-                else:
-                    sibling = os.path.join(os.path.dirname(source), operand)
-                    if env.exists(sibling):
-                        location = sibling
-                    else:
-                        # Distros such as Debian/Ubuntu place `libgcc_s.so`
-                        # under `/usr/lib/gcc/<triple>/<ver>/` while
-                        # `libgcc_s.so.1` lives in `/lib/<multiarch>/`.
-                        resolved = env.run([cc, f"-print-file-name={operand}"]) if cc else operand
-                        if resolved == operand or not env.exists(resolved):
-                            raise SystemExit(
-                                f"linker script {source} references `{operand}`, "
-                                f"which was not found beside it or via `{cc} -print-file-name={operand}`"
-                            )
-                        location = resolved
-                if base not in staged:
-                    staged.add(base)
-                    stage(base, location)
-                text = re.sub(r"(?<![\w./-])" + re.escape(operand) + r"(?![\w./-])", base, text)
-            data = text.encode()
-        (dest / name).write_bytes(data)
-
-    for name, required in GLIBC_SYSROOT_FILES:
-        found = env.run([cc, f"-print-file-name={name}"])
-        if found == name or not env.exists(found):
-            if required:
-                raise SystemExit(f"`{cc} -print-file-name={name}` found nothing")
-            continue
-        if name not in staged:
-            staged.add(name)
-            stage(name, found)
-    print(f"staged glibc sysroot ({len(staged)} files) at {dest}")
-
-
 def stage_musl_sysroot(target: str, dest: Path) -> None:
     """Ship Rust's self-contained musl CRT and libc as `lib/<target>/sysroot`.
 
@@ -589,16 +411,6 @@ def check(root: Path, target: str) -> None:
             problems.append(f"missing {path.relative_to(root)}")
     if target.endswith("-linux-musl") and not (lib / "sysroot" / "libc.a").is_file():
         problems.append(f"missing lib/{target}/sysroot/libc.a")
-    if target.endswith("-linux-gnu"):
-        for name, required in GLIBC_SYSROOT_FILES:
-            if required and not (lib / "sysroot" / name).is_file():
-                problems.append(f"missing lib/{target}/sysroot/{name}")
-        for script in (lib / "sysroot").glob("*.so"):
-            data = script.read_bytes()
-            if is_linker_script(data) and any(
-                op.startswith("/") for op in linker_script_inputs(data.decode(errors="replace"))
-            ):
-                problems.append(f"lib/{target}/sysroot/{script.name} names absolute paths")
     sdk = root / "rust"
     for required in ["rust-toolchain.toml", f"{SDK_ROOT_CRATE}/Cargo.toml", f"{SDK_ROOT_CRATE}/src/lib.rs"]:
         if not (sdk / required).is_file():
@@ -629,8 +441,6 @@ def main() -> None:
     libs = sub.add_parser("build-libs")
     libs.add_argument("--out", required=True, type=Path)
     libs.add_argument("--target", required=True)
-    libs.add_argument("--glibc-cc", help="compiler whose glibc and CRT files to stage (GNU targets)")
-    libs.add_argument("--glibc-image", help="read --glibc-cc and its files inside this docker image")
 
     chk = sub.add_parser("check")
     chk.add_argument("root", type=Path)
@@ -647,8 +457,6 @@ def main() -> None:
             args.target,
             cargo,
             Path(target_dir) if target_dir else None,
-            args.glibc_cc,
-            args.glibc_image,
         )
     else:
         check(args.root, args.target)

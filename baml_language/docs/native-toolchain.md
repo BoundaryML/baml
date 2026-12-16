@@ -12,12 +12,12 @@ Each `baml-language-<version>-<target>` archive, installed at `$BAML_HOME/toolch
 | `lib/<target>/libbex2_runtime.a` (`bex2_runtime.lib` on Windows) | runtime linked into every native program |
 | `lib/<target>/libstd_<capability>.a` | one per native stdlib crate (`std_fs`, `std_http`, …), linked when a program uses it |
 | `lib/<target>/native-libs.json` | the list of archives above |
-| `lib/<target>/sysroot/` (Linux targets) | for cross-linking from other hosts. musl: CRT objects and `libc.a`. GNU: glibc CRT objects, gcc's `crtbegin`/`crtend`, and the shared libraries and linker scripts `rustc` links (`libc`, `libm`, `libpthread`, `libdl`, `librt`, `libutil`, `libgcc_s`), taken from the glibc the release is built against (2.17 on x86_64, 2.28 on aarch64) |
+| `lib/<target>/sysroot/` (Linux musl targets) | for zero-setup cross-linking from other hosts: musl CRT objects, `libc.a`, LLVM `compiler-rt` `crtbegin`/`crtend`, and LLVM `libunwind.a` (MIT + Apache-2.0 with LLVM-exception) |
 | `rust/` | standalone Rust SDK: `baml_native_rt` and the crates it depends on, plus `rust-toolchain.toml` |
 
 `baml-cli` finds these beside itself, so an installed toolchain needs no environment variables. Generated crates under `baml_native/generated/` depend on the SDK by its absolute path; `generated/` is rebuilt on every build and `Cargo.lock` records no paths, so nothing machine-specific is committed.
 
-The archives come from `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk`, `check`), run by `.github/workflows/build2-toolchain.reusable.yaml`. GNU sysroots are staged flat, with glibc's linker scripts rewritten from absolute paths to bare names that `rust-lld` finds through `-L`; the x86_64 one is read from the `cross` build image (`--glibc-image`).
+The archives come from `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk`, `check`), run by `.github/workflows/build2-toolchain.reusable.yaml`. Linux musl archives bundle Rust's self-contained musl CRT/`libc.a` sysroot so other hosts can cross-link static Linux binaries with no extra C toolchain.
 
 ## Prerequisites
 
@@ -34,7 +34,7 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 |---|---|---|
 | macOS → other macOS arch | Apple `cc -arch` | for `rust` items: rustup installs `<target>` automatically (or `rustup target add <target>` offline) |
 | any → `*-linux-musl` | `rust-lld` from rustup (or `ld.lld` on `PATH`) | rustup or `ld.lld`; for `rust` items: rustup installs `<target>` automatically |
-| any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`) | rustup or `ld.lld`; for `rust` items: rustup installs `<target>` automatically. Binaries need the target's glibc floor (2.17 x86_64, 2.28 aarch64) or newer |
+| any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`), or `BAML_CC` | supply a target glibc sysroot via `BAML_SYSROOT` (or an external cross-linker via `BAML_CC`); for zero-setup Linux cross-builds, target `*-unknown-linux-musl` |
 | any → `*-windows-msvc` | none bundled | set `BAML_CC` to an MSVC-compatible linker |
 
 `baml-lld` is not shipped: `rust-lld` needs LLVM's ~100 MB shared library, and rustup already provides it.
@@ -52,8 +52,8 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 |---|---|
 | `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | required |
 | `x86_64-pc-windows-msvc` | runs, best-effort (does not block a release yet) |
-| `aarch64-apple-darwin` → `x86_64-unknown-linux-gnu` cross-pack (`pure_baml`, `stdlib_cross` with `baml.fs`+`baml.http`, `pkg_regex`), run on Linux x86_64 | runs, best-effort |
-| `x86_64-unknown-linux-gnu` → `aarch64-unknown-linux-gnu` & `x86_64-unknown-linux-musl` cross-pack, run on Linux arm64 and x86_64 | runs, best-effort |
+| `aarch64-apple-darwin` → `x86_64-unknown-linux-musl` & `aarch64-unknown-linux-musl` cross-pack (`pure_baml`, `stdlib_cross` with `baml.fs`+`baml.http`, `pkg_regex`), run on Linux x86_64 and arm64 | runs, best-effort |
+| `x86_64-unknown-linux-gnu` → `x86_64-unknown-linux-musl` & `aarch64-unknown-linux-musl` cross-pack, run on Linux x86_64 and arm64 | runs, best-effort |
 | `aarch64-unknown-linux-musl`, `aarch64-pc-windows-msvc` | not run: no native runner; archives still pass the layout check |
 
 To verify a published release, install it from the public manifest instead of local archives:
