@@ -256,6 +256,18 @@ PURE_BAML_MAIN = """function main(name: string = "cross") -> string {
 }
 """
 
+# Links both `libstd_fs.a` and `libstd_http.a` (`aws-lc-sys`) so cross-pack
+# verifies native stdlib static archives, not just `libbex2_runtime.a`.
+STDLIB_CROSS_MAIN = """function main(fetch_url: string = "") -> string {
+    let exists = baml.fs.exists("/etc/hosts");
+    if (fetch_url != "") {
+        let resp = baml.http.fetch(fetch_url);
+        return `exists=${exists} status=${resp.status_code}`;
+    }
+    `exists=${exists}`
+}
+"""
+
 
 def sdk_channel(home: Path, version: str) -> str:
     text = (home / "toolchains" / version / "rust" / "rust-toolchain.toml").read_text(encoding="utf-8")
@@ -274,6 +286,10 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
     (pure / "baml_src").mkdir(parents=True)
     (pure / "baml.toml").write_text('[package]\nname = "pure_baml"\n', encoding="utf-8")
     (pure / "baml_src" / "main.baml").write_text(PURE_BAML_MAIN, encoding="utf-8")
+    stdlib_pkg = examples / "stdlib_cross"
+    (stdlib_pkg / "baml_src").mkdir(parents=True)
+    (stdlib_pkg / "baml.toml").write_text('[package]\nname = "stdlib_cross"\n', encoding="utf-8")
+    (stdlib_pkg / "baml_src" / "main.baml").write_text(STDLIB_CROSS_MAIN, encoding="utf-8")
     out.mkdir(parents=True, exist_ok=True)
     expected = {}
     for target in args.cross_target:
@@ -281,11 +297,12 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
         run(["rustup", "toolchain", "install", channel, "--profile", "minimal", "--target", target], examples, env, log)
         for package, main_args, wants in [
             ("pure_baml", [], ["hello-cross-native"]),
+            ("stdlib_cross", [], ["exists=true"]),
             ("pkg_regex", [], ["matched=true", "found=release-42"]),
         ]:
             binary = out / f"{package}-{target}"
             run([baml, "pack", "--native", "--target", target, "-o", binary], examples / package, env, log)
-            expected[binary.name] = {"args": main_args, "expect": wants}
+            expected[binary.name] = {"target": target, "args": main_args, "expect": wants}
     (out / "expected.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
     lib = home / "toolchains" / args.version / "lib"
     for target in args.cross_target:
@@ -293,14 +310,21 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
             raise SystemExit(f"cross build did not use a downloaded {target} sysroot")
 
 
-def run_packed(directory: Path, log: list) -> None:
-    """Run binaries `--cross-target` packed on another host, on this one."""
+def run_packed(directory: Path, target: str, log: list) -> None:
+    """Run binaries `--cross-target` packed on another host, matching `target`."""
     expected = json.loads((directory / "expected.json").read_text(encoding="utf-8"))
+    matched = 0
     for name, spec in expected.items():
+        spec_target = spec.get("target")
+        if spec_target and spec_target != target:
+            continue
+        matched += 1
         binary = directory / name
         binary.chmod(0o755)
         out = run([binary, *spec["args"]], directory, dict(os.environ), log)
         check_output(name, "cross-packed binary", out, spec["expect"])
+    if matched == 0:
+        raise SystemExit(f"no cross-packed binaries in {directory} match target {target}")
 
 
 def check_output(package: str, what: str, output: str, expected) -> None:
@@ -333,7 +357,7 @@ def main() -> None:
     if args.run_packed:
         log = []
         try:
-            run_packed(args.run_packed.resolve(), log)
+            run_packed(args.run_packed.resolve(), args.target, log)
         finally:
             if args.log:
                 args.log.write_text(json.dumps(log, indent=2) + "\n", encoding="utf-8")

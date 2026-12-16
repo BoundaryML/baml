@@ -320,6 +320,31 @@ class StripToolSelectionTests(unittest.TestCase):
         self.assertEqual(cmd[0], "strip")
         self.assertIsNone(env)
 
+    def test_strip_sysroot_debug_info_strips_only_elf_and_archives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sr = Path(tmp) / "sysroot"
+            sr.mkdir()
+            (sr / "libc.so").write_text("GROUP ( libc.so.6 libc_nonshared.a )\n", encoding="utf-8")
+            (sr / "libc.so.6").write_bytes(ELF)
+            (sr / "libc_nonshared.a").write_bytes(ARCHIVE)
+            seen = []
+            tool.strip_sysroot_debug_info(sr, "aarch64-unknown-linux-gnu", stripper=lambda p, t: seen.append((p.name, t)))
+            self.assertEqual(
+                seen,
+                [
+                    ("libc.so.6", "aarch64-unknown-linux-gnu"),
+                    ("libc_nonshared.a", "aarch64-unknown-linux-gnu"),
+                ],
+            )
+
+    def test_check_rejects_symlinks_in_staged_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            LayoutCheckTests().stage(root, "aarch64-apple-darwin")
+            (root / "lib/aarch64-apple-darwin/link.a").symlink_to("libstd_fs.a")
+            with self.assertRaises(SystemExit):
+                tool.check(root, "aarch64-apple-darwin")
+
 
 if __name__ == "__main__":
     unittest.main()

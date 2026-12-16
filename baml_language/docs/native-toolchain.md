@@ -52,8 +52,9 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 |---|---|
 | `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | required |
 | `x86_64-pc-windows-msvc` | runs, best-effort (does not block a release yet) |
-| `aarch64-apple-darwin` → `x86_64-unknown-linux-gnu` cross-pack (a pure-BAML program and `pkg_regex`), run on Linux | runs, best-effort |
-| `*-unknown-linux-musl`, `aarch64-pc-windows-msvc` | not run: no native runner; archives still pass the layout check |
+| `aarch64-apple-darwin` → `x86_64-unknown-linux-gnu` cross-pack (`pure_baml`, `stdlib_cross` with `baml.fs`+`baml.http`, `pkg_regex`), run on Linux x86_64 | runs, best-effort |
+| `x86_64-unknown-linux-gnu` → `aarch64-unknown-linux-gnu` & `x86_64-unknown-linux-musl` cross-pack, run on Linux arm64 and x86_64 | runs, best-effort |
+| `aarch64-unknown-linux-musl`, `aarch64-pc-windows-msvc` | not run: no native runner; archives still pass the layout check |
 
 To verify a published release, install it from the public manifest instead of local archives:
 

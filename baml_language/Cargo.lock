@@ -465,6 +465,7 @@ dependencies = [
  "clap",
  "console",
  "dunce",
+ "find-msvc-tools",
  "gix",
  "hex",
  "indicatif",

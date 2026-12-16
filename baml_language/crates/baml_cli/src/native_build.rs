@@ -1076,8 +1076,12 @@ fn build_umbrella_staticlib(
         if !stderr.trim().is_empty() {
             eprintln!("{}", stderr.trim_end());
         }
+        let hint = cross_target
+            .and_then(|triple| cross_c_compiler_hint(triple, &stderr))
+            .map(|msg| format!("\n{msg}"))
+            .unwrap_or_default();
         anyhow::bail!(
-            "failed to compile native Rust extension(s) (cargo exited with {})",
+            "failed to compile native Rust extension(s) (cargo exited with {}){hint}",
             run.status
                 .code()
                 .map_or_else(|| "signal".to_string(), |c| c.to_string())
@@ -1520,6 +1524,23 @@ fn run_cargo_umbrella(
     })
 }
 
+fn cross_c_compiler_hint(target_triple: &str, stderr: &str) -> Option<String> {
+    let missing_c_tool = stderr.contains("failed to find tool")
+        || stderr.contains("ToolNotFound")
+        || (stderr.contains("cc::Build") && stderr.contains("not found"));
+    if !missing_c_tool {
+        return None;
+    }
+    let cc_var = format!("CC_{}", target_triple.replace('-', "_"));
+    let zig_target = target_triple.replace("-unknown-", "-");
+    Some(format!(
+        "hint: a Rust dependency compiles C/C++ code for `{target_triple}` via `cc`, \
+         which requires a cross C compiler. Install the target cross-compiler (e.g. \
+         `{target_triple}-gcc`) or set `{cc_var}=\"zig cc -target {zig_target}\"` \
+         (target-scoped so host build scripts and proc-macros keep using the host compiler)."
+    ))
+}
+
 fn should_retry_online(stderr_bytes: &[u8]) -> bool {
     let stderr = String::from_utf8_lossy(stderr_bytes);
     // Never retry online if rustc emitted a real Rust compile error.
@@ -1560,6 +1581,24 @@ mod tests {
         assert_eq!(
             render_rust_toolchain_toml("1.98.0", Some("aarch64-unknown-linux-gnu")),
             "[toolchain]\nchannel = \"1.98.0\"\ntargets = [\"aarch64-unknown-linux-gnu\"]\n"
+        );
+    }
+
+    #[test]
+    fn cross_c_compiler_hint_triggers_only_for_missing_cc_tool() {
+        let hint = cross_c_compiler_hint(
+            "aarch64-unknown-linux-gnu",
+            "error occurred in cc-rs: failed to find tool \"aarch64-linux-gnu-gcc\": No such file",
+        )
+        .expect("should produce hint");
+        assert!(hint.contains("CC_aarch64_unknown_linux_gnu"), "{hint}");
+        assert!(hint.contains("zig cc -target aarch64-linux-gnu"), "{hint}");
+        assert_eq!(
+            cross_c_compiler_hint(
+                "aarch64-unknown-linux-gnu",
+                "error[E0308]: mismatched types"
+            ),
+            None
         );
     }
 

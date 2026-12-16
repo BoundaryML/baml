@@ -286,6 +286,7 @@ def build_libs(
         strip_debug_info(dest / name, target)
     if target.endswith("-linux-musl"):
         stage_musl_sysroot(target, dest)
+        strip_sysroot_debug_info(dest / "sysroot", target)
     elif target.endswith("-linux-gnu"):
         env = DockerEnv(glibc_image) if glibc_image else LocalEnv()
         try:
@@ -293,6 +294,7 @@ def build_libs(
             stage_glibc_sysroot(env, cc, dest / "sysroot")
         finally:
             env.close()
+        strip_sysroot_debug_info(dest / "sysroot", target)
     (dest / "native-libs.json").write_text(
         json.dumps({"runtime": RUNTIME_CRATE, "std": crates[1:]}, indent=2) + "\n",
         encoding="utf-8",
@@ -366,6 +368,22 @@ def strip_debug_info(archive: Path, target: str) -> None:
         return
     command, env = elf_strip_command(archive, target)
     subprocess.run(command, check=True, env=env)
+
+
+def strip_sysroot_debug_info(sysroot_dir: Path, target: str, stripper=strip_debug_info) -> None:
+    """Strip DWARF debug sections from staged ELF objects/archives in a sysroot.
+
+    Keeps `.dynsym`, version tables, and linker scripts intact while removing
+    15-20+ MB of unstripped glibc/musl debug info from release archives.
+    """
+    if not sysroot_dir.is_dir():
+        return
+    for path in sorted(sysroot_dir.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        head = path.read_bytes()[:8]
+        if head.startswith(b"\x7fELF") or head.startswith(b"!<arch>"):
+            stripper(path, target)
 
 
 # glibc link sysroot (Linux GNU targets)
@@ -588,6 +606,12 @@ def check(root: Path, target: str) -> None:
     for manifest_path in sdk.glob("*/Cargo.toml"):
         if "workspace = true" in manifest_path.read_text(encoding="utf-8"):
             problems.append(f"{manifest_path.relative_to(root)} inherits from a workspace")
+    # `baml-wrapper`'s `std_archive` rejects archives containing symlinks or hard links.
+    for tree in (lib, sdk):
+        if tree.is_dir():
+            for entry in sorted(tree.rglob("*")):
+                if entry.is_symlink():
+                    problems.append(f"{entry.relative_to(root)} is a symlink (forbidden in release archives)")
     if problems:
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)

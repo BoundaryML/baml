@@ -368,18 +368,42 @@ fn install_target_lib_files(
         fs::write(&path, bytes).with_context(|| format!("failed to write {}", path.display()))?;
     }
     let destination = lib_root.join(target_triple);
+    let runtime_name = runtime_lib_filename(target_triple);
+    let mut backup: Option<PathBuf> = None;
+    if destination.exists() {
+        if destination.join(runtime_name).is_file() {
+            return Ok(destination);
+        }
+        // Clean up an empty or partial directory left behind by an interrupted
+        // or older install by moving it aside before renaming `staging` in.
+        let backup_path = lib_root.join(format!(
+            ".{target_triple}.{}.{}.backup",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        if fs::rename(&destination, &backup_path).is_ok() {
+            backup = Some(backup_path);
+        }
+    }
     match fs::rename(staging.path(), &destination) {
         Ok(()) => {
             // The directory now lives at `destination`; keep `TempDir` from
             // deleting it.
             let _ = staging.keep();
+            if let Some(old) = backup {
+                let _ = fs::remove_dir_all(old);
+            }
         }
         // A concurrent build installed the same files first.
-        Err(_)
-            if destination
-                .join(runtime_lib_filename(target_triple))
-                .is_file() => {}
+        Err(_) if destination.join(runtime_name).is_file() => {
+            if let Some(old) = backup {
+                let _ = fs::remove_dir_all(old);
+            }
+        }
         Err(err) => {
+            if let Some(old) = backup {
+                let _ = fs::rename(&old, &destination);
+            }
             return Err(err).with_context(|| {
                 format!(
                     "failed to install native libraries at {}",
@@ -661,12 +685,34 @@ fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<Pa
 
     let searched_list = format_searched(&searched);
     anyhow::bail!(
-        "could not locate `baml-lld`, `ld.lld`, or rustup's `rust-lld` for native cross-linking.\n\
+        "could not locate `rust-lld` or `ld.lld` for native cross-linking.\n\
          Searched:\n\
          {searched_list}\n\
-         Install a BAML toolchain with `baml-lld`, ensure `rustc` (or `ld.lld`) is on PATH, \
-         or set `{BAML_LLD_ENV}=<PATH>`."
+         Install Rust via https://rustup.rs (which bundles `rust-lld`), install `lld` \
+         on PATH (e.g. `apt install lld` or `brew install lld`), or set `{BAML_LLD_ENV}=<PATH>`."
     )
+}
+
+/// If `lld_path` is rustup's `rust-lld` (`<sysroot>/lib/rustlib/<host>/bin/rust-lld[.exe]`),
+/// return `<sysroot>/bin` when it exists. On Windows, `rust-lld.exe` dynamically loads
+/// LLVM/rustc DLLs from `<sysroot>/bin`, which must be on `PATH` when invoked directly.
+#[cfg(any(windows, test))]
+fn rust_lld_dll_dir(lld_path: &Path) -> Option<PathBuf> {
+    let bin_dir = lld_path.parent()?;
+    if bin_dir.file_name() != Some(OsStr::new("bin")) {
+        return None;
+    }
+    let host_dir = bin_dir.parent()?;
+    let rustlib_dir = host_dir.parent()?;
+    if rustlib_dir.file_name() != Some(OsStr::new("rustlib")) {
+        return None;
+    }
+    let lib_dir = rustlib_dir.parent()?;
+    if lib_dir.file_name() != Some(OsStr::new("lib")) {
+        return None;
+    }
+    let sysroot_bin = lib_dir.parent()?.join("bin");
+    sysroot_bin.is_dir().then_some(sysroot_bin)
 }
 
 fn read_sdk_toolchain_channel(env: &ToolchainEnv) -> Option<String> {
@@ -1693,7 +1739,17 @@ fn invoke_linker(
                 release_mode,
             )?;
             let label = format!("{} -flavor gnu", lld_path.display());
-            let mut cmd = Command::new(lld_path);
+            let mut cmd = Command::new(&lld_path);
+            #[cfg(windows)]
+            if let Some(dll_dir) = rust_lld_dll_dir(&lld_path) {
+                let mut paths = vec![dll_dir];
+                if let Some(existing) = non_empty_os_var("PATH") {
+                    paths.extend(std::env::split_paths(&existing));
+                }
+                if let Ok(joined) = std::env::join_paths(paths) {
+                    cmd.env("PATH", joined);
+                }
+            }
             cmd.args(args);
             run_linker_cmd(cmd, label)
         }
@@ -1709,10 +1765,8 @@ fn invoke_linker(
                 flag
             })
             .collect();
-        let build_msvc_cmd = |program: &OsStr, extra_args: &[OsString]| {
-            let mut cmd = Command::new(program);
-            cmd.args(extra_args)
-                .arg(&safe_obj)
+        let append_msvc_args = |cmd: &mut Command| {
+            cmd.arg(&safe_obj)
                 .args(&safe_extra_archives)
                 .args(&safe_std_libs)
                 .arg(&safe_runtime)
@@ -1729,24 +1783,65 @@ fn invoke_linker(
                 cmd.args(MSVC_IO_SYSTEM_LIBS);
             }
             cmd.args(&extras.native_static_libs);
+        };
+        let build_msvc_cmd = |program: &OsStr, extra_args: &[OsString]| {
+            let mut cmd = Command::new(program);
+            cmd.args(extra_args);
+            append_msvc_args(&mut cmd);
             cmd
+        };
+
+        // On Windows outside a Visual Studio Developer Command Prompt, `link.exe`
+        // is not on PATH and `LIB` is unset (so even `lld-link` cannot find
+        // `kernel32.lib`/`ucrt.lib`/`msvcrt.lib`). Probe Visual Studio via
+        // `find-msvc-tools` to recover both `link.exe` and its `LIB` paths.
+        #[cfg(windows)]
+        let discovered_msvc = find_msvc_tools::find_tool(target_triple, "link.exe");
+        #[cfg(windows)]
+        let apply_discovered_lib_env = |cmd: &mut Command| {
+            if non_empty_os_var("LIB").is_none()
+                && let Some(tool) = &discovered_msvc
+            {
+                for (k, v) in tool.env() {
+                    if k.to_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("LIB"))
+                    {
+                        cmd.env(k, v);
+                    }
+                }
+            }
         };
 
         if let Some(raw_override) = linker_override {
             let (program, extra_args) = parse_linker_command(raw_override);
             let label = format_linker_label(&program, &extra_args);
-            return run_linker_cmd(build_msvc_cmd(&program, &extra_args), label);
+            #[cfg_attr(not(windows), allow(unused_mut))]
+            let mut cmd = build_msvc_cmd(&program, &extra_args);
+            #[cfg(windows)]
+            apply_discovered_lib_env(&mut cmd);
+            return run_linker_cmd(cmd, label);
         }
 
-        match build_msvc_cmd(OsStr::new("lld-link"), &[]).output() {
+        let mut lld_cmd = build_msvc_cmd(OsStr::new("lld-link"), &[]);
+        #[cfg(windows)]
+        apply_discovered_lib_env(&mut lld_cmd);
+        match lld_cmd.output() {
             Ok(output) => Ok(("lld-link".to_string(), output)),
             Err(err) if err.kind() == ErrorKind::NotFound => {
+                #[cfg(windows)]
+                if let Some(tool) = &discovered_msvc {
+                    let label = tool.path().display().to_string();
+                    let mut cmd = tool.to_command();
+                    append_msvc_args(&mut cmd);
+                    return run_linker_cmd(cmd, label);
+                }
                 let output = build_msvc_cmd(OsStr::new("link.exe"), &[])
                     .output()
                     .map_err(|fallback_err| {
                         anyhow!(
                             "failed to invoke `lld-link` ({err}) or fallback `link.exe` ({fallback_err}); \
-                             ensure LLVM `lld-link` or the MSVC build tools are on PATH, or set `{BAML_CC_ENV}`"
+                             install Visual Studio Build Tools (C++ workload), ensure `lld-link`/`link.exe` \
+                             is on PATH, or set `{BAML_CC_ENV}`"
                         )
                     })?;
                 Ok(("link.exe".to_string(), output))
@@ -2579,5 +2674,59 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(read_sdk_toolchain_channel(&env).as_deref(), Some("1.98.0"));
+    }
+
+    #[test]
+    fn rust_lld_dll_dir_finds_sysroot_bin_only_for_rustup_layout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path().join("rust-1.98.0");
+        let sysroot_bin = sysroot.join("bin");
+        let lld = sysroot
+            .join("lib/rustlib/x86_64-pc-windows-msvc/bin")
+            .join("rust-lld.exe");
+        fs::create_dir_all(&sysroot_bin).unwrap();
+        fs::create_dir_all(lld.parent().unwrap()).unwrap();
+        fs::write(&lld, b"lld").unwrap();
+
+        assert_eq!(rust_lld_dll_dir(&lld), Some(sysroot_bin));
+        assert_eq!(rust_lld_dll_dir(Path::new("/usr/bin/ld.lld")), None);
+    }
+
+    #[test]
+    fn install_target_lib_files_replaces_partial_dir_and_keeps_complete_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = "aarch64-unknown-linux-gnu";
+        let dest = tmp.path().join("lib").join(target);
+
+        // Pre-existing empty/partial directory (missing libbex2_runtime.a) is replaced cleanly.
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("stale.tmp"), b"stale").unwrap();
+        let installed = install_target_lib_files(
+            tmp.path(),
+            target,
+            &[
+                (PathBuf::from("libbex2_runtime.a"), b"runtime-v1".to_vec()),
+                (PathBuf::from("sysroot/libc.so"), b"libc".to_vec()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(installed, dest);
+        assert_eq!(
+            fs::read(dest.join("libbex2_runtime.a")).unwrap(),
+            b"runtime-v1"
+        );
+        assert!(!dest.join("stale.tmp").exists());
+
+        // An already-complete installation is left untouched (concurrent-install safety).
+        install_target_lib_files(
+            tmp.path(),
+            target,
+            &[(PathBuf::from("libbex2_runtime.a"), b"runtime-v2".to_vec())],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(dest.join("libbex2_runtime.a")).unwrap(),
+            b"runtime-v1"
+        );
     }
 }
