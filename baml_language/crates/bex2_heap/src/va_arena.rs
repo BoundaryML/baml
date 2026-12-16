@@ -1111,9 +1111,10 @@ mod platform {
             va: &HeapVaLayout,
             free_extents: &mut BTreeMap<usize, usize>,
         ) -> Option<HeapAddr> {
+            let rounded = mapped_len.checked_add(WASM_PAGE_SIZE - 1)? & !(WASM_PAGE_SIZE - 1);
             let res = va
                 .backing
-                .try_reserve_chunk(ChunkSpace::Los, mapped_len, WASM_PAGE_SIZE)?;
+                .try_reserve_chunk(ChunkSpace::Los, rounded, WASM_PAGE_SIZE)?;
             let start = HeapAddr::new(res.base);
             let extra = res.len.saturating_sub(mapped_len);
             if extra >= page {

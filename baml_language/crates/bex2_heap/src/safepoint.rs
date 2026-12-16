@@ -52,12 +52,6 @@ pub const SAFEPOINT_IDLE: u32 = 3;
 /// Hold bit OR'd into `IN_NATIVE` or `IDLE` by the STW coordinator.
 pub const SAFEPOINT_STW_HOLD: u32 = 1 << 3;
 
-/// Monotonic tick counter (nanoseconds, see [`crate::clock`]) for GC telemetry hooks.
-#[inline]
-fn monotonic_ticks() -> u64 {
-    crate::clock::monotonic_ns()
-}
-
 /// Statistics passed to [`OnGcCompleteHook`] and returned in [`CollectReport`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GcStats {
@@ -337,6 +331,23 @@ impl SafepointCoordinator {
             guard = self.stw_done_cv.wait(guard).unwrap();
         }
         guard.extra_visitors.clear();
+    }
+
+    /// Refreshes every registered mutator's cached `card_table_bias` after a
+    /// dynamic card-table resize (no-op on fixed-VA native targets).
+    #[inline]
+    pub(crate) fn sync_all_card_table_biases(&self, cards: &crate::card_table::CardTable) {
+        if !crate::card_table::CardTable::NEEDS_BIAS_SYNC {
+            return;
+        }
+        let guard = self.state_lock.lock().unwrap();
+        for m in &guard.mutators {
+            // SAFETY: registered mutator headers remain valid while `state_lock`
+            // is held (unregistration acquires `state_lock`).
+            unsafe {
+                cards.sync_bias(&mut (*m.header).card_table_bias);
+            }
+        }
     }
 
     /// Registers a [`Mutator<Ext>`] entry (waiting if an STW cycle is active)
@@ -619,7 +630,8 @@ impl SafepointCoordinator {
         }
 
         // We are the STW coordinator for this epoch.
-        let start_ticks = monotonic_ticks();
+        let hook_clock = crate::clock::capture_clock();
+        let start_ticks_opt = hook_clock.now();
         guard.active = true;
         self.stw_requested.store(true, Ordering::SeqCst);
 
@@ -749,7 +761,10 @@ impl SafepointCoordinator {
         } else {
             None
         };
-        let end_ticks = monotonic_ticks();
+        let (start_ticks, end_ticks) = match (start_ticks_opt, hook_clock.now()) {
+            (Some(s), Some(e)) => (s, e),
+            _ => (0, 0),
+        };
 
         // 5. Mark the STW epoch finished BEFORE releasing `STW_HOLD` on pinned
         // peers and BEFORE waking safepointed peers.
@@ -1322,14 +1337,14 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     self.heap
                         .try_alloc_large_object(aligned, is_noscan)
                         .unwrap_or_else(|| {
-                            crate::va_arena::heap_exhausted(
+                            self.heap.va.exhausted(
                                 "large object space",
                                 format_args!("requested {aligned} bytes after a major collection"),
                             )
                         })
                 }
             };
-            self.heap.cards.sync_bias(&mut self.header.card_table_bias);
+            self.safepoint.sync_all_card_table_biases(&self.heap.cards);
             return ptr;
         }
 
@@ -1875,10 +1890,13 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Allocates a [`StringSliceObject`] owning a fresh [`SharedStr`] copy of `s`
     /// and registers it in `droppable_objects`.
     pub fn alloc_string_slice(&mut self, s: &str) -> ThinPtr<StringSliceObject> {
+        self.check_external_bytes_cap(s.len(), "string");
         let shared = SharedStr::from(s);
         let byte_len = u32::try_from(shared.byte_len()).expect("StringSlice byte_len > u32");
         let char_len = u32::try_from(shared.char_len()).expect("StringSlice char_len > u32");
-        self.alloc_string_slice_parts(shared, 0, byte_len, char_len)
+        let obj = self.alloc_string_slice_parts(shared, 0, byte_len, char_len);
+        self.heap.record_external_bytes(byte_len as usize);
+        obj
     }
 
     /// Allocates a [`StringSliceObject`] referencing `[offset .. offset + byte_len]`

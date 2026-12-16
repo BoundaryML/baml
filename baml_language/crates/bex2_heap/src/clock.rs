@@ -21,24 +21,48 @@ pub fn set_monotonic_clock(clock: MonotonicClockFn) {
     CLOCK.store(clock as *mut (), Ordering::Release);
 }
 
-/// Returns the currently active monotonic clock (the registered clock, or the
+/// A snapshot of the active [`MonotonicClockFn`] whose readings are isolated
+/// from panics so STW collection telemetry can never abort or corrupt a pause
+/// and never mixes timestamps across a mid-pause clock replacement.
+#[derive(Clone, Copy)]
+pub(crate) struct CapturedClock(MonotonicClockFn);
+
+impl CapturedClock {
+    /// Reads the captured clock, returning `None` if the registered callback
+    /// panics.
+    #[inline]
+    pub(crate) fn now(self) -> Option<u64> {
+        std::panic::catch_unwind(self.0).ok()
+    }
+}
+
+/// Captures the currently active monotonic clock (the registered clock, or the
 /// target's default clock if none is registered).
 #[inline]
-pub(crate) fn active_clock() -> MonotonicClockFn {
+pub(crate) fn capture_clock() -> CapturedClock {
     let raw = CLOCK.load(Ordering::Acquire);
-    if raw.is_null() {
-        return platform::default_clock;
-    }
-    // SAFETY: the only non-null value ever stored is a `MonotonicClockFn`
-    // converted by `set_monotonic_clock`.
-    unsafe { std::mem::transmute::<*mut (), MonotonicClockFn>(raw) }
+    let clock = if raw.is_null() {
+        platform::default_clock
+    } else {
+        // SAFETY: the only non-null value ever stored is a `MonotonicClockFn`
+        // converted by `set_monotonic_clock`.
+        unsafe { std::mem::transmute::<*mut (), MonotonicClockFn>(raw) }
+    };
+    CapturedClock(clock)
 }
 
 /// Nanoseconds from the registered clock, or from the target's default clock
 /// if none is registered.
 #[inline]
 pub fn monotonic_ns() -> u64 {
-    active_clock()()
+    let raw = CLOCK.load(Ordering::Acquire);
+    if raw.is_null() {
+        return platform::default_clock();
+    }
+    // SAFETY: the only non-null value ever stored is a `MonotonicClockFn`
+    // converted by `set_monotonic_clock`.
+    let clock = unsafe { std::mem::transmute::<*mut (), MonotonicClockFn>(raw) };
+    clock()
 }
 
 /// Whether the environment variable `name` is `1` or `true` (any case).

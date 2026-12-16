@@ -355,8 +355,8 @@ pub fn collect_stop_the_world_with_mode(
     needed: usize,
     mode: GcMode,
 ) -> CollectOutcome {
-    let clock = crate::clock::active_clock();
-    let t0 = clock();
+    let clock = crate::clock::capture_clock();
+    let t0 = clock.now();
 
     let mut outcome = match mode {
         GcMode::Minor => {
@@ -388,7 +388,10 @@ pub fn collect_stop_the_world_with_mode(
         }
     };
 
-    let pause_ns = clock().saturating_sub(t0);
+    let pause_ns = match (t0, clock.now()) {
+        (Some(start), Some(end)) => end.saturating_sub(start),
+        _ => 0,
+    };
     outcome.pause_ns = pause_ns;
 
     if gc_stats_enabled() {
@@ -931,18 +934,32 @@ fn account_live_droppable(
     obj: ThinPtr<Object>,
     live_ext_bytes: &mut usize,
     live_owned: &mut usize,
+    seen_backings: &mut std::collections::HashSet<usize>,
 ) {
     let layout = unsafe { obj.as_ref() }.layout();
     match layout {
         ObjectLayout::String => {
-            #[allow(clippy::cast_possible_truncation)]
-            let len = unsafe { obj.cast::<StringObject>().as_ref() }.byte_len as usize;
-            *live_ext_bytes = live_ext_bytes.saturating_add(len);
+            if let Some(text) = unsafe { obj.cast::<StringObject>().as_ref() }.text.as_ref()
+                && seen_backings.insert(text.as_ptr() as usize)
+            {
+                *live_ext_bytes = live_ext_bytes.saturating_add(text.byte_len());
+            }
+        }
+        ObjectLayout::StringSlice => {
+            if let Some(text) = unsafe { obj.cast::<StringSliceObject>().as_ref() }
+                .text
+                .as_ref()
+                && seen_backings.insert(text.as_ptr() as usize)
+            {
+                *live_ext_bytes = live_ext_bytes.saturating_add(text.byte_len());
+            }
         }
         ObjectLayout::Bytes => {
-            #[allow(clippy::cast_possible_truncation)]
-            let len = unsafe { obj.cast::<BytesObject>().as_ref() }.len as usize;
-            *live_ext_bytes = live_ext_bytes.saturating_add(len);
+            let bytes = unsafe { obj.cast::<BytesObject>().as_ref() };
+            let slice = bytes.as_atomic_slice();
+            if !slice.is_empty() && seen_backings.insert(slice.as_ptr() as usize) {
+                *live_ext_bytes = live_ext_bytes.saturating_add(slice.len());
+            }
         }
         ObjectLayout::RustInstance => {
             *live_owned += 1;
@@ -1418,6 +1435,7 @@ fn collect_minor_stw(
     let mut deferred_drops = Vec::new();
     let mut promoted_ext_bytes = 0usize;
     let mut promoted_owned = 0usize;
+    let mut seen_promoted_backings = std::collections::HashSet::new();
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
@@ -1432,17 +1450,32 @@ fn collect_minor_stw(
                     if copier.in_to(fwd_addr) {
                         surviving_young.push(fwd);
                     } else {
-                        account_live_droppable(fwd, &mut promoted_ext_bytes, &mut promoted_owned);
+                        account_live_droppable(
+                            fwd,
+                            &mut promoted_ext_bytes,
+                            &mut promoted_owned,
+                            &mut seen_promoted_backings,
+                        );
                         old_drops.push(fwd);
                     }
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(old_ptr) } {
                     deferred_drops.push(deferred);
                 }
             } else if heap.in_large_object_space(addr) {
-                account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
+                account_live_droppable(
+                    old_ptr,
+                    &mut promoted_ext_bytes,
+                    &mut promoted_owned,
+                    &mut seen_promoted_backings,
+                );
                 large_object_drops.push(old_ptr);
             } else if heap.in_old(addr) {
-                account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
+                account_live_droppable(
+                    old_ptr,
+                    &mut promoted_ext_bytes,
+                    &mut promoted_owned,
+                    &mut seen_promoted_backings,
+                );
                 old_drops.push(old_ptr);
             } else {
                 surviving_young.push(old_ptr);
@@ -1874,6 +1907,7 @@ fn collect_major_stw(
     // so every Nursery slot, Immix block, and LOS extent can be classified and reclaimed immediately.
     let mut live_ext_bytes = 0usize;
     let mut live_owned = 0usize;
+    let mut seen_live_backings = std::collections::HashSet::new();
     let mut deferred_drops = Vec::new();
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
@@ -1886,7 +1920,12 @@ fn collect_major_stw(
             let addr = ptr.addr().as_ptr() as usize;
             if addr >= from_start && addr < from_end {
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
-                    account_live_droppable(fwd, &mut live_ext_bytes, &mut live_owned);
+                    account_live_droppable(
+                        fwd,
+                        &mut live_ext_bytes,
+                        &mut live_owned,
+                        &mut seen_live_backings,
+                    );
                     surviving_old.push(fwd);
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
                     deferred_drops.push(deferred);
@@ -1895,7 +1934,12 @@ fn collect_major_stw(
                 let spaces = unsafe { &*heap.spaces.get() };
                 let blk_idx = spaces.immix.block_index(addr);
                 if spaces.immix.block(blk_idx).is_marked(addr) {
-                    account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                    account_live_droppable(
+                        ptr,
+                        &mut live_ext_bytes,
+                        &mut live_owned,
+                        &mut seen_live_backings,
+                    );
                     surviving_old.push(ptr);
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
                     deferred_drops.push(deferred);
@@ -1907,7 +1951,12 @@ fn collect_major_stw(
                 };
                 match is_marked {
                     Some(true) => {
-                        account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                        account_live_droppable(
+                            ptr,
+                            &mut live_ext_bytes,
+                            &mut live_owned,
+                            &mut seen_live_backings,
+                        );
                         surviving_large_objects.push(ptr);
                     }
                     Some(false) => {
@@ -1918,7 +1967,12 @@ fn collect_major_stw(
                     None => {}
                 }
             } else {
-                account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                account_live_droppable(
+                    ptr,
+                    &mut live_ext_bytes,
+                    &mut live_owned,
+                    &mut seen_live_backings,
+                );
                 surviving_old.push(ptr);
             }
         };

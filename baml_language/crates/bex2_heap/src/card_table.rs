@@ -75,6 +75,8 @@ mod backend {
             self.bias
         }
 
+        pub(super) const NEEDS_BIAS_SYNC: bool = false;
+
         /// On native targets the VA card-table bias never moves after startup.
         #[inline]
         #[allow(clippy::unused_self)]
@@ -153,6 +155,8 @@ mod backend {
             self.bias.load(Ordering::Acquire)
         }
 
+        pub(super) const NEEDS_BIAS_SYNC: bool = true;
+
         /// Refreshes a mutator's cached `card_table_bias` after a chunk growth
         /// that may have reallocated the backing vector.
         #[inline]
@@ -195,6 +199,10 @@ mod backend {
 pub struct CardTable(backend::CardTableBackend);
 
 impl CardTable {
+    /// `true` on targets whose card-table backing can reallocate and move its
+    /// bias pointer (wasm32), `false` on fixed-VA native targets.
+    pub const NEEDS_BIAS_SYNC: bool = backend::CardTableBackend::NEEDS_BIAS_SYNC;
+
     /// Reserves or allocates a card table covering `[heap_base, heap_base + heap_va_len)`.
     pub fn new(heap_base: usize, heap_va_len: usize) -> Self {
         Self(backend::CardTableBackend::new(heap_base, heap_va_len))
