@@ -1,10 +1,10 @@
 //! MIR to WebAssembly lowering.
 //!
 //! Emits either:
-//! - a **relocatable `.o` object file** ([`compile_object`], `compile_object_with_image`)
+//! - a **relocatable `.o` object file** ([`compile_object`])
 //!   for Option A linking via `baml-lld -flavor wasm --gc-sections`, or
-//! - a **single-pass standalone dynamic `.wasm` module** (`compile_dynamic`,
-//!   [`compile`]) for Layer 8 `reflect.Package.compile` and unit tests.
+//! - a **single-pass standalone dynamic `.wasm` module** ([`compile`])
+//!   for dynamic loading and unit tests.
 
 mod calls;
 mod func;
@@ -119,7 +119,7 @@ pub struct ImportedFunction {
 /// Result of compiling MIR to WebAssembly (either relocatable `.o` or dynamic `.wasm`).
 #[derive(Debug, Clone)]
 pub struct WasmObject {
-    /// Encoded bytes (`.o` for [`compile_object`], `.wasm` for `compile_dynamic`/[`compile`]).
+    /// Encoded bytes (`.o` for [`compile_object`], `.wasm` for [`compile`]).
     pub bytes: Vec<u8>,
     /// Bytes of linear memory used from `data_base` (dynamic mode; 0 in `.o` mode).
     pub data_len: u32,
