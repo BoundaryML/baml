@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::Result;
-use baml_rust_workspace::RuntimeDepSpec;
 
 use crate::native_link::{self, ToolchainEnv};
 
@@ -19,7 +18,7 @@ const RUST_SDK_DIR_ENV: &str = "BAML_RUST_SDK_DIR";
 /// 2. `<toolchain_root>/rust/` across `$BAML_TOOLCHAIN_DIR`, `<exe_dir>/..`,
 ///    and `$BAML_HOME/toolchains/{<VER>,dev}`
 /// 3. Local BAML repo checkout (`baml_language/`)
-pub(super) fn resolve_rust_sdk() -> Result<RuntimeDepSpec> {
+pub(super) fn resolve_rust_sdk() -> Result<PathBuf> {
     let env_dir = native_link::non_empty_os_var(RUST_SDK_DIR_ENV).map(PathBuf::from);
     let env = ToolchainEnv::from_process();
     let manifest_dir = option_env!("CARGO_MANIFEST_DIR").map(Path::new);
@@ -30,7 +29,7 @@ fn resolve_rust_sdk_in(
     env: &ToolchainEnv,
     env_dir: Option<&Path>,
     manifest_dir: Option<&Path>,
-) -> Result<RuntimeDepSpec> {
+) -> Result<PathBuf> {
     let mut searched = Vec::new();
 
     if let Some(dir) = env_dir {
@@ -75,20 +74,20 @@ fn resolve_rust_sdk_in(
     )
 }
 
-fn inspect_sdk_dir(dir: &Path) -> Option<RuntimeDepSpec> {
+fn inspect_sdk_dir(dir: &Path) -> Option<PathBuf> {
     if dir.join("baml_native_rt/Cargo.toml").is_file() {
         let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         // Absolute, because Cargo allows only one path to a crate in a build.
-        return Some(RuntimeDepSpec::Path(canonical.join("baml_native_rt")));
+        return Some(canonical.join("baml_native_rt"));
     }
     inspect_repo_checkout(dir)
 }
 
-fn inspect_repo_checkout(dir: &Path) -> Option<RuntimeDepSpec> {
+fn inspect_repo_checkout(dir: &Path) -> Option<PathBuf> {
     let rt_dir = dir.join("crates/baml_native_rt");
     if rt_dir.join("Cargo.toml").is_file() {
         let canonical_rt = fs::canonicalize(&rt_dir).unwrap_or(rt_dir);
-        return Some(RuntimeDepSpec::Path(canonical_rt));
+        return Some(canonical_rt);
     }
     None
 }
@@ -112,11 +111,9 @@ mod tests {
         let sdk = resolve_rust_sdk_in(&empty_env, Some(&standalone), None).unwrap();
         assert_eq!(
             sdk,
-            RuntimeDepSpec::Path(
-                fs::canonicalize(&standalone)
-                    .unwrap()
-                    .join("baml_native_rt")
-            )
+            fs::canonicalize(&standalone)
+                .unwrap()
+                .join("baml_native_rt")
         );
 
         let repo = tmp.path().join("repo");
@@ -128,7 +125,10 @@ mod tests {
         .unwrap();
 
         let sdk = resolve_rust_sdk_in(&empty_env, Some(&repo), None).unwrap();
-        assert!(matches!(sdk, RuntimeDepSpec::Path(_)));
+        assert_eq!(
+            sdk,
+            fs::canonicalize(repo.join("crates/baml_native_rt")).unwrap()
+        );
     }
 
     #[test]
@@ -147,7 +147,10 @@ mod tests {
             ..Default::default()
         };
         let sdk = resolve_rust_sdk_in(&tc_env, None, None).unwrap();
-        assert!(matches!(sdk, RuntimeDepSpec::Path(_)));
+        assert_eq!(
+            sdk,
+            fs::canonicalize(tmp.path().join("tc/rust/baml_native_rt")).unwrap()
+        );
 
         let home = tmp.path().join("home");
         fs::create_dir_all(home.join("toolchains/dev/rust/baml_native_rt")).unwrap();
@@ -161,6 +164,9 @@ mod tests {
             ..Default::default()
         };
         let sdk = resolve_rust_sdk_in(&home_env, None, None).unwrap();
-        assert!(matches!(sdk, RuntimeDepSpec::Path(_)));
+        assert_eq!(
+            sdk,
+            fs::canonicalize(tmp.path().join("home/toolchains/dev/rust/baml_native_rt")).unwrap()
+        );
     }
 }

@@ -1047,10 +1047,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_base",
  "baml_bcu",
- "baml_native_rt",
  "baml_type",
- "indexmap",
- "insta",
  "prettyplease",
  "proc-macro2",
  "quote",

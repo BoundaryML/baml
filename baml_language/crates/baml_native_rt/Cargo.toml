@@ -18,7 +18,7 @@ default = [  ]
 # Opt-in TokioBridge capability for user BAML `rust function`s calling Tokio-coupled crates.
 # Never enabled by default and never enabled by first-party `std_*` crates.
 tokio = [ "dep:bex2_tokio_compat" ]
-# Opt-in serde derives on `Json`, `BigInt`, `StrLease`, `BytesLease`, and generated `Owned` types.
+# `Serialize` and `Deserialize` for `Json` and `BigInt`.
 serde = [ "dep:serde" ]
 
 [dependencies]

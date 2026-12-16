@@ -35,7 +35,6 @@ pub use bex2_blocking::{
 pub use bex2_tokio_compat::{
     Elapsed, TokioBridge, TokioTask, sleep, timeout, tokio_spawn, tokio_spawn_blocking,
 };
-use call::{CallOutcome, CallTask};
 #[cfg(feature = "serde")]
 pub use serde;
 
@@ -324,8 +323,6 @@ pub struct BamlStr(StrLeaseRepr);
 /// Names that the standard library crates use.
 #[doc(hidden)]
 pub type SmallStr = BamlStr;
-#[doc(hidden)]
-pub type StrLease = BamlStr;
 #[doc(hidden)]
 pub type BytesLease = BamlBytes;
 
@@ -1157,11 +1154,6 @@ impl<'s> Gc<'s> {
     }
 
     #[inline]
-    pub fn str_len(&self, root: &Root<'s, Str>) -> usize {
-        unsafe { __glue::str_char_len(self.get_root_raw(root)) }
-    }
-
-    #[inline]
     pub fn str_byte_len(&self, root: &Root<'s, Str>) -> usize {
         unsafe { __glue::str_byte_len(self.get_root_raw(root)) }
     }
@@ -1379,37 +1371,6 @@ impl<'s> Gc<'s> {
         Root::from_slot(out_slot)
     }
 
-    /// Fallible variant of [`Gc::scoped`]: preserves the returned `Ok` root in
-    /// the outer scope and reclaims all temporary roots on both `Ok` and `Err`.
-    #[inline]
-    pub fn try_scoped<M: ?Sized, E>(
-        &mut self,
-        f: impl for<'sub> FnOnce(&mut Gc<'sub>) -> Result<Root<'sub, M>, E>,
-    ) -> Result<Root<'s, M>, E> {
-        let null = __glue::RawVal::NULL;
-        let out_slot = unsafe { ffi::baml_native_rt_push_root(self.ctx, &raw const null) };
-        let sub_mark = unsafe { ffi::baml_native_rt_root_mark(self.ctx) };
-        let mut sub = Gc {
-            ctx: self.ctx,
-            mark: sub_mark,
-            _inv: PhantomData,
-        };
-        match f(&mut sub) {
-            Ok(root) => {
-                let mut val = __glue::RawVal::NULL;
-                unsafe { ffi::baml_native_rt_get_root(self.ctx, root.slot, &raw mut val) };
-                drop(sub);
-                unsafe { ffi::baml_native_rt_set_root(self.ctx, out_slot, &raw const val) };
-                Ok(Root::from_slot(out_slot))
-            }
-            Err(err) => {
-                drop(sub);
-                unsafe { ffi::baml_native_rt_pop_roots_to(self.ctx, out_slot) };
-                Err(err)
-            }
-        }
-    }
-
     /// Runs fallible work in a nested GC root scope and reclaims every
     /// temporary root on exit (`NB-92`). Ideal with [`ArrayBuilder`]/[`MapBuilder`].
     #[inline]
@@ -1564,20 +1525,6 @@ impl<'s> AsyncCx<'s> {
         is_cancelled()
     }
 
-    /// Invokes a 0-argument BAML callable rooted in `func`, returning a future that
-    /// resolves to its rooted return value (or [`Call0Error`] on throw/cancellation).
-    ///
-    /// Dropping the returned future cancels the spawned BAML task.
-    #[inline]
-    pub fn call0<R: ?Sized>(&mut self, func: &AsyncRoot<'s, Func<(), R>>) -> Call0Future<'s, R> {
-        Call0Future {
-            // SAFETY: `func` is a root of this operation that holds a function
-            // without parameters.
-            task: unsafe { CallTask::start(self.op_ptr, func.slot, |_| Vec::new()) },
-            _marker: PhantomData,
-        }
-    }
-
     /// Spawns a Tokio-coupled async future onto the opt-in [`TokioBridge`] runtime,
     /// returning a drop-cancellable [`TokioTask`].
     ///
@@ -1649,16 +1596,6 @@ impl<'s, 'gc> AsyncGc<'s, 'gc> {
         T::from_baml(&self.gc, self.borrow(root))
     }
 
-    /// Promotes an [`AsyncType`] into a GC-rooted [`Type<'gc>`] handle backed by
-    /// the active `'gc` root stack so it survives moving GC inside `with_gc`.
-    #[inline]
-    pub fn type_handle(&mut self, ty: &AsyncType<'s>) -> Type<'gc> {
-        let mut out = __glue::RawVal::NULL;
-        unsafe { ffi::baml_native_rt_async_root_get(self.op_ptr, ty.slot, &raw mut out) };
-        let slot = unsafe { ffi::baml_native_rt_push_root(self.gc.ctx, &raw const out) };
-        Type::from_slot(slot)
-    }
-
     /// Copies an [`AsyncRoot`] into a local `'gc` [`Root`] (for passing into
     /// sync `Class::alloc` builders inside `with_gc`).
     #[inline]
@@ -1681,18 +1618,6 @@ impl<'s, 'gc> AsyncGc<'s, 'gc> {
     #[inline]
     pub fn alloc_async<T: ToBaml>(&mut self, val: T) -> AsyncRoot<'s, T::Marker> {
         let local = self.gc.alloc_owned(val);
-        self.promote(local)
-    }
-
-    #[inline]
-    pub fn alloc_async_str(&mut self, s: &str) -> AsyncRoot<'s, Str> {
-        let local = self.gc.alloc_str(s);
-        self.promote(local)
-    }
-
-    #[inline]
-    pub fn alloc_async_bytes(&mut self, bytes: &[u8]) -> AsyncRoot<'s, Bytes> {
-        let local = self.gc.alloc_bytes(bytes);
         self.promote(local)
     }
 }
@@ -1812,33 +1737,6 @@ impl<'s> Type<'s> {
                 != 0
         };
         ok.then(|| (Type::from_slot(k_slot), Type::from_slot(v_slot)))
-    }
-}
-
-/// Error returned by [`AsyncCx::call0`].
-#[derive(Debug)]
-pub enum Call0Error<'s> {
-    Thrown(AsyncThrown<'s>),
-    Cancelled,
-}
-
-/// Future returned by [`AsyncCx::call0`]; cancels the spawned BAML task if dropped early.
-pub struct Call0Future<'s, R: ?Sized> {
-    task: CallTask,
-    _marker: PhantomData<(&'s (), MarkerFn<R>)>,
-}
-
-impl<'s, R: ?Sized> Future for Call0Future<'s, R> {
-    type Output = Result<AsyncRoot<'s, R>, Call0Error<'s>>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        self.task.poll(cx).map(|outcome| match outcome {
-            CallOutcome::Returned(slot) => Ok(AsyncRoot::from_slot(slot)),
-            CallOutcome::Thrown(slot) => {
-                Err(Call0Error::Thrown(AsyncThrown(AsyncRoot::from_slot(slot))))
-            }
-            CallOutcome::Cancelled(_) => Err(Call0Error::Cancelled),
-        })
     }
 }
 
@@ -2293,7 +2191,6 @@ pub mod __glue {
         unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self;
     }
 
-    pub const PRIM_UNKNOWN: u8 = 0;
     pub const PRIM_NULL: u8 = 1;
     pub const PRIM_BOOL: u8 = 2;
     pub const PRIM_INT: u8 = 3;
@@ -3024,16 +2921,6 @@ pub mod __glue {
     }
 
     #[inline]
-    pub unsafe fn try_borrow_str<'a>(raw: RawVal) -> Option<&'a str> {
-        match value_layout(raw) {
-            Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => {
-                Some(unsafe { borrow_str(raw) })
-            }
-            _ => None,
-        }
-    }
-
-    #[inline]
     pub unsafe fn borrow_str<'a>(raw: RawVal) -> &'a str {
         let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
@@ -3583,41 +3470,8 @@ pub mod __glue {
     }
 
     #[inline]
-    pub unsafe fn ref_raw<M: ?Sized>(r: Ref<'_, M>) -> RawVal {
-        r.raw
-    }
-
-    #[inline]
-    pub unsafe fn ref_from_raw<'a, M: ?Sized>(raw: RawVal) -> Ref<'a, M> {
-        Ref::from_raw(raw)
-    }
-
-    #[inline]
     pub unsafe fn root_slot<M: ?Sized>(root: &Root<'_, M>) -> usize {
         root.slot
-    }
-
-    #[inline]
-    pub unsafe fn set_instance_field_root<'s, M: ?Sized>(
-        gc: &mut super::Gc<'s>,
-        inst: &Root<'s, M>,
-        idx: usize,
-        val_raw: RawVal,
-    ) {
-        let inst_raw = gc.get_root_raw(inst);
-        unsafe { instance_set_field(gc.ctx, inst_raw, idx, val_raw) };
-    }
-
-    #[inline]
-    pub unsafe fn set_instance_field_slot(
-        gc: &mut super::Gc<'_>,
-        slot: usize,
-        idx: usize,
-        val_raw: RawVal,
-    ) {
-        let mut inst_raw = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_get_root(gc.ctx, slot, &raw mut inst_raw) };
-        unsafe { instance_set_field(gc.ctx, inst_raw, idx, val_raw) };
     }
 
     #[inline]
@@ -3922,48 +3776,6 @@ pub mod __glue {
     }
 
     #[inline]
-    pub unsafe fn alloc_rust_instance_unchecked<'s, M, T: Send + Sync + 'static>(
-        gc: &mut super::Gc<'s>,
-        class_ptr: *const u8,
-        value: T,
-    ) -> Root<'s, M> {
-        let raw = unsafe { box_rust_class_by_class(gc.ctx, class_ptr, value) };
-        gc.push_raw(raw)
-    }
-
-    #[inline]
-    pub unsafe fn borrow_rust_root<'a, 's, M, T: Send + Sync + 'static>(
-        gc: &'a super::Gc<'s>,
-        root: &Root<'s, M>,
-    ) -> &'a T {
-        unsafe { borrow_rust_class::<T>(gc.get_root_raw(root)) }
-    }
-
-    #[inline]
-    pub unsafe fn share_rust_root<'s, M, T: Send + Sync + 'static>(
-        gc: &super::Gc<'s>,
-        root: &Root<'s, M>,
-    ) -> Arc<T> {
-        unsafe { share_rust_class::<T>(gc.get_root_raw(root)) }
-    }
-
-    #[inline]
-    pub unsafe fn borrow_rust_async<'a, 's, M, T: Send + Sync + 'static>(
-        gc: &'a super::AsyncGc<'s, '_>,
-        root: &AsyncRoot<'s, M>,
-    ) -> &'a T {
-        unsafe { borrow_rust_class::<T>(gc.get_async_raw(root)) }
-    }
-
-    #[inline]
-    pub unsafe fn share_rust_async<'s, M, T: Send + Sync + 'static>(
-        gc: &super::AsyncGc<'s, '_>,
-        root: &AsyncRoot<'s, M>,
-    ) -> Arc<T> {
-        unsafe { share_rust_class::<T>(gc.get_async_raw(root)) }
-    }
-
-    #[inline]
     pub unsafe fn alloc_instance_rooted_by_class<'s, M>(
         gc: &mut super::Gc<'s>,
         class_ptr: *const u8,
@@ -4143,38 +3955,6 @@ pub mod __glue {
     ) {
         match res {
             Ok(val) => unsafe { write_out(out, to_raw(ctx, val)) },
-            Err(err) => {
-                let (err_raw, is_panic) = unsafe { err.into_thrown_raw(ctx) };
-                unsafe {
-                    ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
-                    write_out(out, RawVal::NULL);
-                }
-            }
-        }
-    }
-
-    #[inline]
-    pub unsafe fn write_rust_class_by_class<T: Send + Sync + 'static>(
-        ctx: *mut BamlCtx,
-        out: *mut RawVal,
-        class_ptr: *const u8,
-        val: T,
-    ) {
-        unsafe { write_out(out, box_rust_class_by_class(ctx, class_ptr, val)) };
-    }
-
-    #[inline]
-    pub unsafe fn write_rust_class_result_by_class<
-        T: Send + Sync + 'static,
-        E: __IntoThrownRawVal,
-    >(
-        ctx: *mut BamlCtx,
-        out: *mut RawVal,
-        class_ptr: *const u8,
-        res: Result<T, E>,
-    ) {
-        match res {
-            Ok(val) => unsafe { write_out(out, box_rust_class_by_class(ctx, class_ptr, val)) },
             Err(err) => {
                 let (err_raw, is_panic) = unsafe { err.into_thrown_raw(ctx) };
                 unsafe {
@@ -4520,31 +4300,6 @@ pub mod __glue {
         unsafe { spawn_boxed_async(ctx, fut, (), poll_fn::<F, T, E>) }
     }
 
-    pub unsafe fn spawn_rust_class_async_by_class<F, T>(
-        ctx: *mut BamlCtx,
-        class_ptr: *const u8,
-        fut: F,
-    ) -> *mut c_void
-    where
-        F: Future<Output = T> + Send + 'static,
-        T: Send + Sync + 'static,
-    {
-        unsafe extern "C" fn poll_fn<F: Future<Output = T>, T: Send + Sync + 'static>(
-            s: *mut c_void,
-            w: *const c_void,
-            c: *mut BamlCtx,
-            o: *mut RawVal,
-        ) -> u64 {
-            unsafe {
-                poll_boxed_async::<F, usize, T>(s, w, c, o, |cls, ctx, out, val| {
-                    write_out(out, box_rust_class_by_class(ctx, cls as *const u8, val));
-                    ASYNC_DONE
-                })
-            }
-        }
-        unsafe { spawn_boxed_async(ctx, fut, class_ptr as usize, poll_fn::<F, T>) }
-    }
-
     pub unsafe fn spawn_rust_class_async_result_by_class<F, T, E>(
         ctx: *mut BamlCtx,
         class_ptr: *const u8,
@@ -4574,37 +4329,6 @@ pub mod __glue {
             }
         }
         unsafe { spawn_boxed_async(ctx, fut, class_ptr as usize, poll_fn::<F, T, E>) }
-    }
-
-    pub unsafe fn spawn_owned_async_with<F, T>(
-        ctx: *mut BamlCtx,
-        fut: F,
-        to_raw: fn(*mut BamlCtx, T) -> RawVal,
-    ) -> *mut c_void
-    where
-        F: Future<Output = T> + Send + 'static,
-        T: 'static,
-    {
-        unsafe extern "C" fn poll_fn<F: Future<Output = T>, T: 'static>(
-            s: *mut c_void,
-            w: *const c_void,
-            c: *mut BamlCtx,
-            o: *mut RawVal,
-        ) -> u64 {
-            unsafe {
-                poll_boxed_async::<F, fn(*mut BamlCtx, T) -> RawVal, T>(
-                    s,
-                    w,
-                    c,
-                    o,
-                    |enc, ctx, out, val| {
-                        write_out(out, enc(ctx, val));
-                        ASYNC_DONE
-                    },
-                )
-            }
-        }
-        unsafe { spawn_boxed_async(ctx, fut, to_raw, poll_fn::<F, T>) }
     }
 
     pub unsafe fn spawn_owned_async_result_with<F, T, E>(

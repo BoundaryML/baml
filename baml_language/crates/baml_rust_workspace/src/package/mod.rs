@@ -28,10 +28,7 @@ use syntax::{Paths, Syntax};
 use types::{ItemPath, Types};
 pub use types::{PackageId, PackageInterface, TypeName, VisiblePackage};
 
-use crate::{
-    RuntimeDepSpec,
-    ident::{cargo_slug, format_rust, rust_ident},
-};
+use crate::ident::{cargo_slug, format_rust, rust_ident};
 
 /// The generated crate of package `auth` is `baml_auth`.
 const TYPES_PREFIX: &str = "baml_";
@@ -78,7 +75,8 @@ impl RustFunction<'_> {
 
 /// Where the crates are, for the paths in their `Cargo.toml` files.
 pub struct Locations {
-    pub runtime: RuntimeDepSpec,
+    /// The folder of `baml_native_rt`.
+    pub runtime: PathBuf,
     /// From the folder of the connectors to that of the package's own crate.
     pub user_crate: PathBuf,
     /// The name in the package's own `Cargo.toml`.
@@ -202,7 +200,7 @@ const DO_NOT_EDIT: &str = "// Written by baml. Your changes would be lost.\n\n";
 /// Stands in for the types crate `name` of a package that baml has not looked at
 /// yet, so that Cargo can load a workspace with it.
 #[must_use]
-pub fn placeholder_crate(name: &str, runtime: &RuntimeDepSpec) -> GeneratedCrate {
+pub fn placeholder_crate(name: &str, runtime: &Path) -> GeneratedCrate {
     let code = "compile_error!(\"run `baml check` in this project first\");\n";
     GeneratedCrate {
         name: name.to_owned(),
@@ -214,8 +212,8 @@ pub fn placeholder_crate(name: &str, runtime: &RuntimeDepSpec) -> GeneratedCrate
     }
 }
 
-fn types_manifest(name: &str, runtime: &RuntimeDepSpec) -> String {
-    let runtime = runtime.to_dependency(&["tokio"]);
+fn types_manifest(name: &str, runtime: &Path) -> String {
+    let runtime = slashes(runtime);
     format!(
         "# Written by baml. Your changes would be lost.\n\
          [package]\n\
@@ -235,12 +233,11 @@ fn types_manifest(name: &str, runtime: &RuntimeDepSpec) -> String {
          serde = [\"baml_native_rt/serde\"]\n\
          \n\
          [dependencies]\n\
-         baml_native_rt = {runtime}\n"
+         baml_native_rt = {{ path = \"{runtime}\", features = [\"tokio\"] }}\n"
     )
 }
 
 fn connectors_manifest(name: &str, types_name: &str, locations: &Locations) -> String {
-    let path = |path: &Path| path.display().to_string().replace('\\', "/");
     format!(
         "# Written by baml. Your changes would be lost.\n\
          [package]\n\
@@ -261,10 +258,15 @@ fn connectors_manifest(name: &str, types_name: &str, locations: &Locations) -> S
          [dependencies]\n\
          {types_name} = {{ path = \"{}\" }}\n\
          {USER_CRATE} = {{ package = \"{}\", path = \"{}\" }}\n",
-        path(&locations.types_crate),
+        slashes(&locations.types_crate),
         locations.user_crate_name,
-        path(&locations.user_crate),
+        slashes(&locations.user_crate),
     )
+}
+
+/// A path as TOML has it on every platform.
+fn slashes(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
 }
 
 /// What the connectors call the package's own crate, whatever its name is.
