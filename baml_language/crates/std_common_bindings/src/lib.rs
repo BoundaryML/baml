@@ -5743,15 +5743,15 @@ pub mod crypto {
 pub mod csv {
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Bom {
-        Keep,
         Strip,
+        Keep,
     }
     impl Bom {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::Keep => "keep",
                 Self::Strip => "strip",
+                Self::Keep => "keep",
             }
         }
     }
@@ -5767,8 +5767,8 @@ pub mod csv {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "keep" => Self::Keep,
                 "strip" => Self::Strip,
+                "keep" => Self::Keep,
                 other => panic!("invalid literal value {other:?} for {}", "csv.Bom"),
             }
         }
@@ -5781,11 +5781,11 @@ pub mod csv {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
-                Self::Keep => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("keep", ctx)
-                },
                 Self::Strip => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("strip", ctx)
+                },
+                Self::Keep => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("keep", ctx)
                 },
             }
         }
@@ -6230,15 +6230,15 @@ pub mod csv {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum OnError {
-        Skip,
         Throw,
+        Skip,
     }
     impl OnError {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::Skip => "skip",
                 Self::Throw => "throw",
+                Self::Skip => "skip",
             }
         }
     }
@@ -6254,8 +6254,8 @@ pub mod csv {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "skip" => Self::Skip,
                 "throw" => Self::Throw,
+                "skip" => Self::Skip,
                 other => panic!("invalid literal value {other:?} for {}", "csv.OnError"),
             }
         }
@@ -6268,11 +6268,11 @@ pub mod csv {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
-                Self::Skip => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("skip", ctx)
-                },
                 Self::Throw => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("throw", ctx)
+                },
+                Self::Skip => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("skip", ctx)
                 },
             }
         }
@@ -6465,16 +6465,16 @@ pub mod csv {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum QuoteStyle {
-        All,
         Minimal,
+        All,
         Never,
     }
     impl QuoteStyle {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::All => "all",
                 Self::Minimal => "minimal",
+                Self::All => "all",
                 Self::Never => "never",
             }
         }
@@ -6491,8 +6491,8 @@ pub mod csv {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "all" => Self::All,
                 "minimal" => Self::Minimal,
+                "all" => Self::All,
                 "never" => Self::Never,
                 other => {
                     panic!("invalid literal value {other:?} for {}", "csv.QuoteStyle")
@@ -6508,11 +6508,11 @@ pub mod csv {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
-                Self::All => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("all", ctx)
-                },
                 Self::Minimal => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("minimal", ctx)
+                },
+                Self::All => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("all", ctx)
                 },
                 Self::Never => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("never", ctx)
@@ -6557,16 +6557,16 @@ pub mod csv {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Ragged {
-        Pad,
         Strict,
+        Pad,
         Truncate,
     }
     impl Ragged {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::Pad => "pad",
                 Self::Strict => "strict",
+                Self::Pad => "pad",
                 Self::Truncate => "truncate",
             }
         }
@@ -6583,8 +6583,8 @@ pub mod csv {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "pad" => Self::Pad,
                 "strict" => Self::Strict,
+                "pad" => Self::Pad,
                 "truncate" => Self::Truncate,
                 other => panic!("invalid literal value {other:?} for {}", "csv.Ragged"),
             }
@@ -6598,11 +6598,11 @@ pub mod csv {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
-                Self::Pad => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("pad", ctx)
-                },
                 Self::Strict => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("strict", ctx)
+                },
+                Self::Pad => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("pad", ctx)
                 },
                 Self::Truncate => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("truncate", ctx)
@@ -6896,15 +6896,15 @@ pub mod csv {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Terminator {
-        Crlf,
         Lf,
+        Crlf,
     }
     impl Terminator {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::Crlf => "crlf",
                 Self::Lf => "lf",
+                Self::Crlf => "crlf",
             }
         }
     }
@@ -6920,8 +6920,8 @@ pub mod csv {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "crlf" => Self::Crlf,
                 "lf" => Self::Lf,
+                "crlf" => Self::Crlf,
                 other => {
                     panic!("invalid literal value {other:?} for {}", "csv.Terminator")
                 }
@@ -6936,11 +6936,11 @@ pub mod csv {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
-                Self::Crlf => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("crlf", ctx)
-                },
                 Self::Lf => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("lf", ctx)
+                },
+                Self::Crlf => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("crlf", ctx)
                 },
             }
         }
@@ -6982,19 +6982,19 @@ pub mod csv {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Trim {
-        All,
-        Fields,
-        Headers,
         None,
+        Headers,
+        Fields,
+        All,
     }
     impl Trim {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::All => "all",
-                Self::Fields => "fields",
-                Self::Headers => "headers",
                 Self::None => "none",
+                Self::Headers => "headers",
+                Self::Fields => "fields",
+                Self::All => "all",
             }
         }
     }
@@ -7010,10 +7010,10 @@ pub mod csv {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "all" => Self::All,
-                "fields" => Self::Fields,
-                "headers" => Self::Headers,
                 "none" => Self::None,
+                "headers" => Self::Headers,
+                "fields" => Self::Fields,
+                "all" => Self::All,
                 other => panic!("invalid literal value {other:?} for {}", "csv.Trim"),
             }
         }
@@ -7026,17 +7026,17 @@ pub mod csv {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
-                Self::All => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("all", ctx)
-                },
-                Self::Fields => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("fields", ctx)
+                Self::None => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("none", ctx)
                 },
                 Self::Headers => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("headers", ctx)
                 },
-                Self::None => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("none", ctx)
+                Self::Fields => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("fields", ctx)
+                },
+                Self::All => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("all", ctx)
                 },
             }
         }
@@ -10289,23 +10289,23 @@ pub mod fs {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Mode {
-        A,
-        APlus,
         R,
         RPlus,
         W,
         WPlus,
+        A,
+        APlus,
     }
     impl Mode {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::A => "a",
-                Self::APlus => "a+",
                 Self::R => "r",
                 Self::RPlus => "r+",
                 Self::W => "w",
                 Self::WPlus => "w+",
+                Self::A => "a",
+                Self::APlus => "a+",
             }
         }
     }
@@ -10321,12 +10321,12 @@ pub mod fs {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "a" => Self::A,
-                "a+" => Self::APlus,
                 "r" => Self::R,
                 "r+" => Self::RPlus,
                 "w" => Self::W,
                 "w+" => Self::WPlus,
+                "a" => Self::A,
+                "a+" => Self::APlus,
                 other => panic!("invalid literal value {other:?} for {}", "fs.Mode"),
             }
         }
@@ -10339,12 +10339,6 @@ pub mod fs {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
-                Self::A => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("a", ctx)
-                },
-                Self::APlus => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("a+", ctx)
-                },
                 Self::R => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("r", ctx)
                 },
@@ -10356,6 +10350,12 @@ pub mod fs {
                 },
                 Self::WPlus => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("w+", ctx)
+                },
+                Self::A => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("a", ctx)
+                },
+                Self::APlus => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("a+", ctx)
                 },
             }
         }
@@ -10397,17 +10397,17 @@ pub mod fs {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Whence {
+        Start,
         Current,
         End,
-        Start,
     }
     impl Whence {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
+                Self::Start => "start",
                 Self::Current => "current",
                 Self::End => "end",
-                Self::Start => "start",
             }
         }
     }
@@ -10423,9 +10423,9 @@ pub mod fs {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
+                "start" => Self::Start,
                 "current" => Self::Current,
                 "end" => Self::End,
-                "start" => Self::Start,
                 other => panic!("invalid literal value {other:?} for {}", "fs.Whence"),
             }
         }
@@ -10438,14 +10438,14 @@ pub mod fs {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
+                Self::Start => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("start", ctx)
+                },
                 Self::Current => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("current", ctx)
                 },
                 Self::End => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("end", ctx)
-                },
-                Self::Start => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("start", ctx)
                 },
             }
         }
@@ -22120,17 +22120,17 @@ pub mod sys {
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
     pub enum Stdin {
-        Ignore,
         Inherit,
         Pipe,
+        Ignore,
     }
     impl Stdin {
         #[inline]
         pub const fn as_str(self) -> &'static str {
             match self {
-                Self::Ignore => "ignore",
                 Self::Inherit => "inherit",
                 Self::Pipe => "pipe",
+                Self::Ignore => "ignore",
             }
         }
     }
@@ -22146,9 +22146,9 @@ pub mod sys {
             raw: ::baml_native_rt::__glue::RawVal,
         ) -> Self {
             match unsafe { ::baml_native_rt::__glue::borrow_str(raw) } {
-                "ignore" => Self::Ignore,
                 "inherit" => Self::Inherit,
                 "pipe" => Self::Pipe,
+                "ignore" => Self::Ignore,
                 other => panic!("invalid literal value {other:?} for {}", "sys.Stdin"),
             }
         }
@@ -22161,14 +22161,14 @@ pub mod sys {
             let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
             let _ = ctx;
             match self {
-                Self::Ignore => unsafe {
-                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("ignore", ctx)
-                },
                 Self::Inherit => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("inherit", ctx)
                 },
                 Self::Pipe => unsafe {
                     <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("pipe", ctx)
+                },
+                Self::Ignore => unsafe {
+                    <&str as ::baml_native_rt::__glue::__ToRawVal>::to_raw("ignore", ctx)
                 },
             }
         }

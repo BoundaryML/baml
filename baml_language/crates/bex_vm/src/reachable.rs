@@ -7,7 +7,11 @@
 //! alongside every `type` value is gone. A table is a second answer to the
 //! same question, and two answers can disagree; the graph cannot.
 
-use bex_vm_types::{HeapPtr, Object};
+use bex_vm_types::{
+    HeapPtr, Object,
+    types::{Edge, EdgeKind},
+};
+use indexmap::IndexMap;
 
 use crate::BexVm;
 
@@ -233,6 +237,53 @@ pub fn defined_in(vm: &BexVm, declarations: impl IntoIterator<Item = HeapPtr>) -
         }
     }
     reached
+}
+
+/// The edge table of an anonymous declaration standing as a package of its own.
+///
+/// The declaration keeps no table, so it is derived here: an edge `$0`, `$1`, …
+/// to wherever each declaration it or its witness rules name is defined, in
+/// first-visit order. Language packages are left out, since they are reached by
+/// identity. A compile mounts the declaration with these edges, and the link of
+/// what it compiled follows them, so both must get them from here.
+#[must_use]
+pub fn declaration_edges(vm: &BexVm, declaration: HeapPtr) -> IndexMap<baml_type::Name, Edge> {
+    let witnesses = match vm.get_object(declaration) {
+        Object::Class(class) => class.owner.witnesses(),
+        Object::Enum(enm) => enm.owner.witnesses(),
+        _ => unreachable!("an anonymous declaration is a class or an enum"),
+    };
+    let mut heads = Vec::new();
+    for ptr in std::iter::once(declaration).chain(witnesses.iter().copied()) {
+        bex_vm_types::head_walk::visit_object_heads(vm.get_object(ptr), &mut |head| {
+            if head.is_resolved() && head.ptr() != declaration {
+                heads.push(head.ptr());
+            }
+        });
+    }
+    for &rule in witnesses {
+        let Object::ImplRule(rule) = vm.get_object(rule) else {
+            unreachable!("an anonymous declaration's witnesses are impl rules")
+        };
+        heads.push(rule.interface_head);
+    }
+    defined_in(vm, heads)
+        .into_iter()
+        .map(|reached| match reached {
+            Reached::Package(target) | Reached::Anonymous(target) => target,
+        })
+        .filter(|&target| !vm.is_language_package(target))
+        .enumerate()
+        .map(|(index, target)| {
+            (
+                baml_type::Name::new(format!("${index}")),
+                Edge {
+                    target,
+                    kind: EdgeKind::Dependency,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Where the declarations `ty` names are defined: its own heads', and every

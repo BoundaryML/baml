@@ -56,6 +56,13 @@ function pick(a: Anything, mode: Mode) -> Anything throws never {
     }
 }
 
+// No `throws` clause: the set is inferred, and it names a package of each
+// dependency that this package has no edge to.
+function measure_and_label(c: shapes.Circle) -> string {
+    let size = shapes.measure(c);
+    labels.parse("label").text
+}
+
 test "area_of_unit_circle" {
     assert.equal(area(shapes.Circle { radius: 1 }), 3)
 }
@@ -76,6 +83,27 @@ class Rect {
 function square(n: int) -> int throws never {
     n * n
 }
+
+function measure(c: Circle) -> int throws geom.OutOfRange {
+    if (c.radius < 0) {
+        throw geom.OutOfRange { limit: 0 }
+    }
+    c.radius
+}
+"#;
+
+/// A dependency of `shapes` alone.
+const GEOM: &str = r#"
+class OutOfRange {
+    limit: int,
+}
+"#;
+
+/// A dependency of `labels` alone.
+const CODES: &str = r#"
+class Invalid {
+    reason: string,
+}
 "#;
 
 const LABELS: &str = r#"
@@ -85,6 +113,13 @@ class Label {
 
 function shout(s: string) -> string throws never {
     s + "!"
+}
+
+function parse(s: string) -> Label throws codes.Invalid {
+    if (s == "") {
+        throw codes.Invalid { reason: "empty" }
+    }
+    Label { text: s }
 }
 "#;
 
@@ -117,6 +152,9 @@ struct Artifacts {
     bmeta_text: String,
     bcu: Vec<u8>,
     bcu_text: String,
+    /// Every field of the two, for a difference the text does not show.
+    bmeta_fields: String,
+    bcu_fields: String,
 }
 
 fn dependency_root(db: &mut ProjectDatabase, path: &str, name: &str) -> baml_base::SourceRoot {
@@ -129,18 +167,34 @@ fn artifacts(load: Load, opt: OptLevel) -> Artifacts {
     let workspace = db.workspace(Path::new("/app"));
     let shapes_path = format!("{}/shapes", load.deps_at);
     let labels_path = format!("{}/labels", load.deps_at);
+    let geom_path = format!("{}/geom", load.deps_at);
+    let codes_path = format!("{}/codes", load.deps_at);
 
-    let (lib, shapes, labels) = if load.roots_reversed {
+    let (lib, shapes, labels, geom, codes) = if load.roots_reversed {
         let lib = dependency_root(&mut db, load.lib_root, "lib");
         let labels = dependency_root(&mut db, &labels_path, "labels");
         let shapes = dependency_root(&mut db, &shapes_path, "shapes");
-        (lib, shapes, labels)
+        let codes = dependency_root(&mut db, &codes_path, "codes");
+        let geom = dependency_root(&mut db, &geom_path, "geom");
+        (lib, shapes, labels, geom, codes)
     } else {
+        let geom = dependency_root(&mut db, &geom_path, "geom");
+        let codes = dependency_root(&mut db, &codes_path, "codes");
         let shapes = dependency_root(&mut db, &shapes_path, "shapes");
         let labels = dependency_root(&mut db, &labels_path, "labels");
         let lib = dependency_root(&mut db, load.lib_root, "lib");
-        (lib, shapes, labels)
+        (lib, shapes, labels, geom, codes)
     };
+    for (from, name, root) in [(shapes, "geom", geom), (labels, "codes", codes)] {
+        db.add_dependency(
+            from,
+            Dependency {
+                name: Name::new(name),
+                root,
+            },
+        )
+        .unwrap_or_else(|e| panic!("a dependency's own edge to {name}: {e:?}"));
+    }
 
     let mut edges = vec![("shapes", shapes), ("labels", labels)];
     if load.edges_reversed {
@@ -172,6 +226,8 @@ fn artifacts(load: Load, opt: OptLevel) -> Artifacts {
     let add_dependency_sources = |db: &mut ProjectDatabase| {
         db.add_or_update_file_in(shapes, &Path::new(&shapes_path).join("shapes.baml"), SHAPES);
         db.add_or_update_file_in(labels, &Path::new(&labels_path).join("labels.baml"), LABELS);
+        db.add_or_update_file_in(geom, &Path::new(&geom_path).join("geom.baml"), GEOM);
+        db.add_or_update_file_in(codes, &Path::new(&codes_path).join("codes.baml"), CODES);
     };
     // Reversed roots also hand the package its files before its dependencies'.
     if !load.roots_reversed {
@@ -193,25 +249,34 @@ fn artifacts(load: Load, opt: OptLevel) -> Artifacts {
         bmeta_text: meta.format_text(),
         bcu: module.encode_artifact().expect("encode the .bcu"),
         bcu_text: baml_bcu::module_text::format_bcu_module(module),
+        bmeta_fields: format!("{meta:#?}"),
+        bcu_fields: format!("{module:#?}"),
     }
 }
 
-/// The first line two renderings disagree on, for a failure a person can read.
-fn first_difference(expected: &str, found: &str) -> String {
+/// The first line two artifacts disagree on, for a failure a person can read:
+/// in their text when it shows the difference, and in their fields when it
+/// does not.
+fn first_difference(text: (&str, &str), fields: (&str, &str)) -> String {
+    first_differing_line(text.0, text.1)
+        .or_else(|| first_differing_line(fields.0, fields.1))
+        .unwrap_or_else(|| "the bytes differ and no rendering shows where".to_owned())
+}
+
+fn first_differing_line(expected: &str, found: &str) -> Option<String> {
     let mut found_lines = found.lines();
     for (number, expected_line) in expected.lines().enumerate() {
         let found_line = found_lines.next().unwrap_or("<no line>");
         if expected_line != found_line {
-            return format!(
+            return Some(format!(
                 "line {}:\n  baseline: {expected_line}\n  varied:   {found_line}",
                 number + 1
-            );
+            ));
         }
     }
-    match found_lines.next() {
-        Some(extra) => format!("the varied text goes on: {extra}"),
-        None => "the text renderings agree, so the bytes differ in what the text omits".to_owned(),
-    }
+    found_lines
+        .next()
+        .map(|extra| format!("the varied rendering goes on: {extra}"))
 }
 
 /// Asserts that `varied` builds the artifacts the baseline does, unoptimized
@@ -224,13 +289,19 @@ fn assert_same_artifacts(what: &str, varied: Load) {
         if baseline.bmeta != varied.bmeta {
             failures.push(format!(
                 "at {opt:?} the .bmeta depends on {what}; {}",
-                first_difference(&baseline.bmeta_text, &varied.bmeta_text)
+                first_difference(
+                    (&baseline.bmeta_text, &varied.bmeta_text),
+                    (&baseline.bmeta_fields, &varied.bmeta_fields)
+                )
             ));
         }
         if baseline.bcu != varied.bcu {
             failures.push(format!(
                 "at {opt:?} the .bcu depends on {what}; {}",
-                first_difference(&baseline.bcu_text, &varied.bcu_text)
+                first_difference(
+                    (&baseline.bcu_text, &varied.bcu_text),
+                    (&baseline.bcu_fields, &varied.bcu_fields)
+                )
             ));
         }
     }

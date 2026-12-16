@@ -156,12 +156,13 @@ impl std::fmt::Debug for SourceRoot {
 /// Session-local order: by salsa id, i.e. creation order.
 ///
 /// The type algebra requires `Ord` on a nominal head (`baml_type::Head`) to
-/// sort union members into canonical form and to pick a μ-binder's rendering
-/// representative, and a package IS a root, so the root must be orderable.
-/// This order is deterministic for every artifact-producing path (stdlib
-/// roots in manifest order, then the workspace root, then runtime mounts in
-/// alias order) and is never serialized or rendered: every artifact boundary
-/// spells a root by name and orders by that spelling.
+/// keep its working forms sorted, and a package IS a root, so the root must
+/// be orderable. This order is a fact about the session and nothing else: a
+/// loader may create the same roots in another order. Nothing written or
+/// rendered may follow it. A type the checker normalizes is written in the
+/// order of the package it is compiled for
+/// (`baml_compiler2_hir::package::written_package_order`), and every
+/// artifact boundary spells a root by how it is reached.
 #[cfg(feature = "salsa")]
 impl PartialOrd for SourceRoot {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {

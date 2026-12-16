@@ -1115,7 +1115,11 @@ pub fn validate_impl_signatures<'db>(
                     )
                 })
                 .collect();
-            let ctx = crate::facts::Facts::with_bounds(db, bounds.clone().into_iter().collect());
+            let ctx = crate::facts::Facts::with_bounds(
+                db,
+                impl_loc.file(db).source_root(db),
+                bounds.clone().into_iter().collect(),
+            );
             // E0125: mounted interface exports carry their transitive
             // `requires` closure in symbolic form. Realize that closure with
             // this impl's receiver and interface arguments, normalize any
@@ -1271,7 +1275,11 @@ pub fn validate_impl_signatures<'db>(
     let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
     let aliases = super::package_resolved_aliases(db, pkg_id);
     let bounds: TypeVarBoundsMap = data.generic_params.iter().cloned().collect();
-    let ctx = crate::facts::Facts::with_bounds(db, bounds.clone().into_iter().collect());
+    let ctx = crate::facts::Facts::with_bounds(
+        db,
+        impl_loc.file(db).source_root(db),
+        bounds.clone().into_iter().collect(),
+    );
 
     let iface_data = interface_data(db, data.interface);
     let iface_self_param = super::interface_self_param(db, data.interface);

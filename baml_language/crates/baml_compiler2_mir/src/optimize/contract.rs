@@ -659,9 +659,10 @@ pub(crate) fn facts_for<'db>(
     match super::enclosing_function(lookup, callee) {
         Some(function) => baml_compiler2_hir_ty::facts::Facts::with_bounds(
             db,
+            lookup.root(),
             baml_compiler2_hir_ty::lower::function_generic_bounds(db, function),
         ),
-        None => baml_compiler2_hir_ty::facts::Facts::new(db),
+        None => baml_compiler2_hir_ty::facts::Facts::new(db, lookup.root()),
     }
 }
 
@@ -702,7 +703,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         let db = lookup.db();
         Self {
             lookup,
-            facts: baml_compiler2_hir_ty::facts::Facts::new(db),
+            facts: baml_compiler2_hir_ty::facts::Facts::new(db, lookup.root()),
             viewpoint: Viewpoint::canonical(db),
             params: Vec::new(),
             scoped_params: Vec::new(),
@@ -2299,14 +2300,25 @@ pub(crate) mod tests {
     use super::*;
     use crate::{BasicBlock, LocalDecl, Statement};
 
-    /// A database for the bodies these tests build. Only `db_with` gives it
-    /// a root table; the default one serves bodies that name no package.
-    /// Shared with `intrinsic_tests`.
+    /// A database for the bodies these tests build. Its root table is empty
+    /// until `db_with` fills it; the default one serves bodies that name no
+    /// package. Shared with `intrinsic_tests`.
     #[salsa::db]
-    #[derive(Clone, Default)]
+    #[derive(Clone)]
     pub(crate) struct TestDb {
         storage: salsa::Storage<Self>,
         roots: Option<SourceRootTable>,
+    }
+
+    impl Default for TestDb {
+        fn default() -> Self {
+            let mut db = Self {
+                storage: salsa::Storage::default(),
+                roots: None,
+            };
+            db.roots = Some(SourceRootTable::new(&db, Vec::new()));
+            db
+        }
     }
 
     #[salsa::db]
@@ -2315,7 +2327,7 @@ pub(crate) mod tests {
     #[salsa::db]
     impl baml_compiler2_hir::Db for TestDb {
         fn source_roots(&self) -> SourceRootTable {
-            self.roots.expect("a root table, which only `db_with` sets")
+            self.roots.expect("table present from construction")
         }
     }
 

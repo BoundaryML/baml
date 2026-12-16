@@ -2697,7 +2697,12 @@ pub(crate) fn is_open_throws_contract(db: &dyn baml_compiler2_hir::Db, ty: &Ty) 
         }
     }
 
-    visit(&crate::facts::Facts::new(db), ty, &mut Vec::new(), 0)
+    visit(
+        &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
+        ty,
+        &mut Vec::new(),
+        0,
+    )
 }
 
 pub fn signature_lowering_diagnostics<'db>(
@@ -2905,7 +2910,7 @@ pub(crate) fn bound_binding_violations(
         return Vec::new();
     }
     let head = baml_type::Interface::new(qtn.clone(), generics.clone(), pins.clone());
-    let facts = crate::facts::Facts::new(db);
+    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     let mut out = Vec::new();
     for (name, value) in pins {
         if baml_type_runtime::contains_typevar(value) || baml_type::contains_error(value) {
@@ -3293,7 +3298,11 @@ pub fn interface_lowering_diagnostics<'db>(
     // default keeps `Self` symbolic and fails open through the
     // projection's carried bound.
     {
-        let facts = crate::facts::Facts::with_bounds(db, interface_scope_bounds(db, interface));
+        let facts = crate::facts::Facts::with_bounds(
+            db,
+            interface.file(db).source_root(db),
+            interface_scope_bounds(db, interface),
+        );
         let own_params: Vec<baml_type::Ty> = interface_declared_params(db, interface)
             .iter()
             .map(|param| baml_type::Ty::TypeVar(param.clone()))

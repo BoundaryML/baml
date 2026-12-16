@@ -2729,7 +2729,7 @@ mod tests {
             meta: BcuMeta {
                 claimed: ClaimedIdentity::default(),
                 compiler_version: String::new(),
-                dependencies: Vec::new(),
+                dependencies: baml_type::wire::Dependencies::default(),
                 rows: PackageInterface::default(),
             },
             file_range: 0..0,

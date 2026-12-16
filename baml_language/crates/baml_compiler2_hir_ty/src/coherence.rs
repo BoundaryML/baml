@@ -298,7 +298,7 @@ pub fn source_mounted_impl_conflict(
         mounted.for_ty_pattern.to_plain(),
         mounted.interface.to_plain(),
     );
-    let facts = crate::facts::Facts::new(db);
+    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     impls_overlap(
         &ImplSubject {
             generic_params: &source.generic_params,

@@ -8,10 +8,7 @@
 use std::{borrow::Cow, fmt};
 
 use baml_base::Name;
-use baml_type::{
-    CallLayout, ClassCrossing, StructuralInterface, Ty, TyRenderStrategy, WireName,
-    wire::{DepSlot, Locator},
-};
+use baml_type::{CallLayout, ClassCrossing, StructuralInterface, Ty, TyRenderStrategy, WireName};
 
 use crate::{
     ids::{FuncId, GlobalId, TableEntry, TypeDefId},
@@ -21,7 +18,7 @@ use crate::{
         text::{MirNames, MirPrinter, MirTextStyle},
     },
     module::{FuncKey, LocalClassDecl, LocalEnumDecl, LocalInterfaceDecl, LocalTypeDecl},
-    text::{hex_digest, slot_prefix},
+    text::{SlotNames, hex_digest},
 };
 
 /// Format a [`crate::BcuModule`] into a deterministic, sigil-free, human-readable text string.
@@ -43,23 +40,7 @@ pub fn fmt_bcu_module(module: &crate::BcuModuleTables, f: &mut impl fmt::Write) 
     )?;
 
     if !module.dependencies.is_empty() {
-        writeln!(f, "  deps {{")?;
-        for (index, locator) in module.dependencies.iter().enumerate() {
-            let slot = DepSlot::of_dependency_index(index);
-            let prefix = slot_prefix(&module.dependencies, slot);
-            match locator {
-                Locator::Direct { digest, .. } => {
-                    writeln!(f, "    {prefix} = direct {}", hex_digest(digest))?;
-                }
-                Locator::Prelude(_) => {
-                    writeln!(f, "    {prefix} = prelude")?;
-                }
-                Locator::Transitive { digest } => {
-                    writeln!(f, "    {prefix} = transitive {}", hex_digest(digest))?;
-                }
-            }
-        }
-        writeln!(f, "  }}")?;
+        crate::text::fmt_dependencies(&module.dependencies, &renderer.slots, f)?;
     }
 
     if !module.files.is_empty() {
@@ -150,15 +131,19 @@ pub fn fmt_bcu_module(module: &crate::BcuModuleTables, f: &mut impl fmt::Write) 
 
 struct ModuleRenderer<'a> {
     module: &'a crate::BcuModuleTables,
+    slots: SlotNames,
 }
 
 impl<'a> ModuleRenderer<'a> {
     fn new(module: &'a crate::BcuModuleTables) -> Self {
-        Self { module }
+        Self {
+            module,
+            slots: SlotNames::new(&module.dependencies),
+        }
     }
 
     fn wire_name(&self, wn: &WireName) -> String {
-        let mut out = slot_prefix(&self.module.dependencies, wn.slot());
+        let mut out = self.slots.name(wn.slot()).into_owned();
         for segment in wn.namespace() {
             out.push('.');
             out.push_str(segment.as_str());
@@ -205,7 +190,7 @@ impl<'a> ModuleRenderer<'a> {
                 impl_key,
                 name,
             } => {
-                let pkg = slot_prefix(&self.module.dependencies, *slot);
+                let pkg = self.slots.name(*slot);
                 format!(
                     "impl({pkg}, {} as {}).{}",
                     self.template(&impl_key.for_ty_pattern),
@@ -1490,14 +1475,13 @@ mod tests {
         crate::BcuModuleTables {
             meta_digest: [0xcd; 32],
             compiler_version: COMPILER_VERSION.to_owned(),
-            dependencies: vec![
-                Locator::Direct {
-                    edge: Name::new("http"),
-                    digest: [0xab; 32],
-                },
-                Locator::Prelude(LangPackage::Baml),
-                Locator::Transitive { digest: [0xef; 32] },
-            ],
+            dependencies: {
+                let mut table = baml_type::wire::Dependencies::default();
+                let http = table.add_direct(Name::new("http"), [0xab; 32]);
+                table.add_language(LangPackage::Baml);
+                table.add_via(http, Name::new("net"), [0xef; 32]);
+                table
+            },
             files: vec!["src/main.baml".to_owned()],
             file_line_starts: vec![vec![0]],
             foreign_file_owners: Vec::new(),
@@ -1516,7 +1500,7 @@ mod tests {
     fn borsh_and_artifact_round_trip() {
         let module = sample_module();
         module.validate(false).expect("sample module is valid");
-        let module = module.finish();
+        let module = module.finish().unwrap();
 
         let raw = borsh::to_vec(&module).expect("BcuModule serializes with borsh");
         let from_raw =
@@ -1539,28 +1523,36 @@ mod tests {
     #[test]
     fn payload_digest_is_deterministic_sensitive_and_canonicalizes_nan() {
         let module = sample_module();
-        let digest_a = module.clone().finish().payload_digest();
-        let digest_b = module.clone().finish().payload_digest();
+        let digest_a = module.clone().finish().unwrap().payload_digest();
+        let digest_b = module.clone().finish().unwrap().payload_digest();
         assert_eq!(digest_a, digest_b);
 
         let mut modified = module.clone();
         modified.meta_digest = [0xef; 32];
-        assert_ne!(digest_a, modified.finish().payload_digest());
+        assert_ne!(digest_a, modified.finish().unwrap().payload_digest());
 
         // Changing a transitive dependency's digest must change both payload and semantic digests.
         let mut modified_transitive = module.clone();
-        if let Locator::Transitive { digest, .. } = &mut modified_transitive.dependencies[2] {
+        if let Locator::Package { digest, .. } = &mut modified_transitive.dependencies.entries[2] {
             *digest = [0x42; 32];
         } else {
             panic!("expected transitive locator at index 2");
         }
         assert_ne!(
             digest_a,
-            modified_transitive.clone().finish().payload_digest()
+            modified_transitive
+                .clone()
+                .finish()
+                .unwrap()
+                .payload_digest()
         );
         assert_ne!(
-            module.clone().finish().semantic_digest(),
-            modified_transitive.clone().finish().semantic_digest()
+            module.clone().finish().unwrap().semantic_digest(),
+            modified_transitive
+                .clone()
+                .finish()
+                .unwrap()
+                .semantic_digest()
         );
 
         // Different NaN bit patterns must serialize and digest identically.
@@ -1578,12 +1570,13 @@ mod tests {
         set_float(&mut nan_a, f64::from_bits(0x7FF8_0000_0000_0001));
         set_float(&mut nan_b, f64::from_bits(0xFFF8_DEAD_BEEF_0002));
         assert_eq!(
-            nan_a.clone().finish().payload_digest(),
-            nan_b.finish().payload_digest()
+            nan_a.clone().finish().unwrap().payload_digest(),
+            nan_b.finish().unwrap().payload_digest()
         );
 
         let encoded = nan_a
             .finish()
+            .unwrap()
             .encode_artifact()
             .expect("NaN encodes cleanly");
         let decoded = BcuModule::decode_artifact(&encoded).expect("NaN decodes cleanly");
@@ -1825,9 +1818,9 @@ mod tests {
             "cd".repeat(32)
         )));
         assert!(rendered.contains("  deps {\n"));
-        assert!(rendered.contains("    http = direct "));
+        assert!(rendered.contains("    http = abab"));
         assert!(rendered.contains("    baml = prelude\n"));
-        assert!(rendered.contains(&format!("    dep_3 = transitive {}\n", "ef".repeat(32))));
+        assert!(rendered.contains(&format!("    http.net = {}\n", "ef".repeat(32))));
         assert!(rendered.contains("  files {\n    f0 = \"src/main.baml\"\n  }\n"));
         assert!(rendered.contains("    class root.User<T0> {\n"));
         assert!(rendered.contains("      cleanup = root.User.cleanup\n"));
@@ -1925,7 +1918,7 @@ mod tests {
         let mut module = crate::BcuModuleTables {
             meta_digest: [0xAB; 32],
             compiler_version: COMPILER_VERSION.to_owned(),
-            dependencies: Vec::new(),
+            dependencies: baml_type::wire::Dependencies::default(),
             files: Vec::new(),
             file_line_starts: Vec::new(),
             foreign_file_owners: Vec::new(),
@@ -2042,7 +2035,7 @@ mod tests {
             .funcs
             .push_local(make_builtin("type_of", BuiltinKind::Intrinsic, None, None));
 
-        let module = module.finish();
+        let module = module.finish().unwrap();
         let bytes = module.encode_artifact().expect("encode BcuModule");
         let decoded = BcuModule::decode_artifact(&bytes).expect("decode BcuModule");
         assert_eq!(module, decoded);

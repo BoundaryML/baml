@@ -6,7 +6,7 @@ use std::fmt;
 use baml_base::{Name, RustPayloadKind};
 use baml_type::{
     ClassCrossing, MediaKind, StructuralInterface, WireName,
-    wire::{DepSlot, Digest, Locator},
+    wire::{DepSlot, Dependencies, Digest},
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 use sha2::Digest as _;
@@ -65,23 +65,31 @@ impl BcuModule {
         self.0
     }
 
-    /// Wraps tables that are known to be in deterministic form.
-    pub(crate) fn from_arranged(tables: BcuModuleTables) -> Self {
-        debug_assert_eq!(tables.arrangement_fault(), None);
-        Self(tables)
+    /// The module of tables that are in deterministic form already: the one
+    /// way a module is made, from [`BcuModuleTables::finish`] and from bytes
+    /// alike.
+    pub(crate) fn from_arranged(tables: BcuModuleTables) -> Result<Self, NotDeterministic> {
+        match tables.arrangement_fault() {
+            None => Ok(Self(tables)),
+            Some(fault) => Err(NotDeterministic(fault)),
+        }
     }
 }
 
+/// Tables that are not a [`BcuModule`], with the rule of the
+/// [deterministic form](crate::deterministic) they break.
+///
+/// [`BcuModuleTables::finish`] answers it for tables that have no such
+/// form: their dependency table has an entry no edge leads to, or an edge
+/// that leads to no package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the module is not in deterministic form: {0}")]
+pub struct NotDeterministic(&'static str);
+
 impl BorshDeserialize for BcuModule {
     fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
-        let draft = BcuModuleTables::deserialize_reader(reader)?;
-        match draft.arrangement_fault() {
-            None => Ok(Self(draft)),
-            Some(fault) => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("the module is not in deterministic form: {fault}"),
-            )),
-        }
+        Self::from_arranged(BcuModuleTables::deserialize_reader(reader)?)
+            .map_err(|fault| std::io::Error::new(std::io::ErrorKind::InvalidData, fault))
     }
 }
 
@@ -109,8 +117,9 @@ pub struct BcuModuleTables {
     pub meta_digest: Digest,
     /// Compiler version that produced this `.bcu` (`COMPILER_VERSION`).
     pub compiler_version: String,
-    /// Dependency table: `DepSlot(0)` = SELF (implicit), `DepSlot(k)` = `dependencies[k - 1]`.
-    pub dependencies: Vec<Locator>,
+    /// Dependency table: `DepSlot(0)` = SELF, of which the table stores only
+    /// its edges; `DepSlot(k)` = `dependencies[k - 1]`.
+    pub dependencies: Dependencies,
 
     // ── Local-first flat u32 symbol tables ─────────────────────────────────
     /// Package-relative source file paths (indexed by [`BcuFileId`]).

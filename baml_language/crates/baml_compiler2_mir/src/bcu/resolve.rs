@@ -14,10 +14,7 @@ use baml_compiler2_hir::{
         interface_data, let_data, method_owner,
     },
     loc::{DeclRef, ImplLoc},
-    package::{
-        edge_table, is_served_from_interface, lang_roots, package_functions, package_items,
-        visible_packages,
-    },
+    package::{is_served_from_interface, package_functions, package_items, visible_packages},
 };
 use baml_compiler2_hir_ty::{
     extern_loc::{
@@ -27,10 +24,7 @@ use baml_compiler2_hir_ty::{
     lower::qualify_def,
     package_interface::{interface_digest, package_interface},
 };
-use baml_type::{
-    DeclName, WireName,
-    wire::{DepSlot, Digest, Locator},
-};
+use baml_type::{DeclName, WireName, wire::DepSlot};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::{
@@ -38,41 +32,8 @@ use super::{
     decl_impl_key_from_identity, relative_source_path,
 };
 
-/// Error returned when binding a [`BcuModule`]'s dependency table against a
-/// database fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BcuResolveError {
-    MissingPrelude(baml_base::LangPackage),
-    MissingEdge { from: String, edge: Name },
-    MissingTransitiveDependency { slot: u32, digest: Digest },
-    AmbiguousTransitiveDependency { slot: u32, digest: Digest },
-}
-
-impl std::fmt::Display for BcuResolveError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MissingPrelude(pkg) => {
-                write!(
-                    f,
-                    "prelude package `{pkg:?}` is not installed in this database"
-                )
-            }
-            Self::MissingEdge { from, edge } => {
-                write!(f, "dependency edge `{edge}` not found on package `{from}`")
-            }
-            Self::MissingTransitiveDependency { slot, digest } => write!(
-                f,
-                "transitive dependency slot {slot} with digest {digest:02x?} not found in dependency closure"
-            ),
-            Self::AmbiguousTransitiveDependency { slot, digest } => write!(
-                f,
-                "transitive dependency slot {slot} with digest {digest:02x?} is ambiguous across multiple reachable packages"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for BcuResolveError {}
+/// Why a [`BcuModule`]'s dependency table does not bind against a database.
+pub type BcuResolveError = baml_type::wire::BindError;
 
 #[salsa::tracked(returns(ref))]
 fn source_impl_index(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<DeclImplKey, ImplLoc<'_>> {
@@ -308,49 +269,11 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         root: SourceRoot,
         module: &'a BcuModule,
     ) -> Result<Self, BcuResolveError> {
-        let lang = lang_roots(db);
-        let mut slot_roots = Vec::with_capacity(module.dependencies.len() + 1);
-        slot_roots.push(root); // DepSlot::SELF
-        let mut transitive_by_digest: Option<FxHashMap<Digest, Option<SourceRoot>>> = None;
-
-        for (index, locator) in module.dependencies.iter().enumerate() {
-            let bound = match locator {
-                Locator::Prelude(lang_pkg) => lang
-                    .get(*lang_pkg)
-                    .ok_or(BcuResolveError::MissingPrelude(*lang_pkg))?,
-                Locator::Direct { edge, .. } => edge_table(db, root)
-                    .iter()
-                    .find_map(|(name, target)| (name == edge).then_some(*target))
-                    .ok_or_else(|| BcuResolveError::MissingEdge {
-                        from: root.path(db).display().to_string(),
-                        edge: edge.clone(),
-                    })?,
-                Locator::Transitive { digest } => {
-                    let index_map = transitive_by_digest.get_or_insert_with(|| {
-                        baml_compiler2_hir_ty::package_interface::reachable_ordinary_by_digest(
-                            db, root,
-                        )
-                    });
-                    let slot = DepSlot::of_dependency_index(index).0;
-                    match index_map.get(digest) {
-                        Some(Some(target)) => *target,
-                        Some(None) => {
-                            return Err(BcuResolveError::AmbiguousTransitiveDependency {
-                                slot,
-                                digest: *digest,
-                            });
-                        }
-                        None => {
-                            return Err(BcuResolveError::MissingTransitiveDependency {
-                                slot,
-                                digest: *digest,
-                            });
-                        }
-                    }
-                }
-            };
-            slot_roots.push(bound);
-        }
+        let slot_roots = baml_type::wire::bind(
+            &baml_compiler2_hir_ty::package_interface::Roots(db),
+            root,
+            &module.dependencies,
+        )?;
 
         Ok(Self {
             db,

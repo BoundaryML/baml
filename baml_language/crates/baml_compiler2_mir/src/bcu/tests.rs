@@ -17,7 +17,7 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::item_data::{file_functions, function_data, is_required_interface_method};
 use baml_compiler2_hir_ty::package_interface::interface_digest;
-use baml_type::wire::{DepSlot, Locator};
+use baml_type::wire::{DepSlot, Dependencies, Locator};
 use rustc_hash::FxHashMap;
 use salsa::Setter;
 
@@ -370,7 +370,7 @@ fn verify_bcu_module(
         let dep_root = resolver
             .resolve_slot(slot)
             .unwrap_or_else(|| panic!("[{pkg_label}] unresolved DepSlot({})", slot.0));
-        if let Locator::Direct { digest, .. } | Locator::Transitive { digest, .. } = dependency {
+        if let Locator::Package { digest, .. } = dependency {
             assert_eq!(
                 *digest,
                 interface_digest(db, dep_root),
@@ -799,10 +799,7 @@ test "smoke_test" {
 
                 // Verify transitive dependency (`core` via `lib`) is recorded.
                 assert!(
-                    module
-                        .dependencies
-                        .iter()
-                        .any(|loc| matches!(loc, Locator::Transitive { .. })),
+                    !transitive(&module.dependencies).is_empty(),
                     "expected transitive locator to core via lib at {opt:?}: {:?}",
                     module.dependencies
                 );
@@ -1304,8 +1301,8 @@ function local_helper(x: int) -> int {
         o0_before.funcs.local_len() >= 20,
         "fixture must exceed parallel threshold"
     );
-    assert!(o0_before.format_text().contains("111"));
-    assert!(o2_before.format_text().contains("111"));
+    assert!(code_mentions(&o0_before, "111"));
+    assert!(code_mentions(&o2_before, "111"));
 
     // 1. Body-only edit in `app/main.baml` (signatures and `interface_digest(app)` unchanged):
     //    both O0 and O2 `lower_package` must invalidate and reflect `222`.
@@ -1328,10 +1325,10 @@ function local_helper(x: int) -> int {
         o2_after_app_edit.payload_digest(),
         o2_before.payload_digest()
     );
-    assert!(o0_after_app_edit.format_text().contains("222"));
-    assert!(!o0_after_app_edit.format_text().contains("111"));
-    assert!(o2_after_app_edit.format_text().contains("222"));
-    assert!(!o2_after_app_edit.format_text().contains("111"));
+    assert!(code_mentions(&o0_after_app_edit, "222"));
+    assert!(!code_mentions(&o0_after_app_edit, "111"));
+    assert!(code_mentions(&o2_after_app_edit, "222"));
+    assert!(!code_mentions(&o2_after_app_edit, "111"));
 
     // 2. Body-only edit in `app/helper.baml` (signature unchanged, body inlined at O2):
     //    O2 `lower_package` must invalidate and inline `777` into callers.
@@ -1350,7 +1347,7 @@ function local_helper(x: int) -> int {
         o2_after_helper_edit.payload_digest(),
         o2_after_app_edit.payload_digest()
     );
-    assert!(o2_after_helper_edit.format_text().contains("777"));
+    assert!(code_mentions(&o2_after_helper_edit, "777"));
 
     // 3. `self_name` change on transitive dep `core` (read by `Viewpoint::display_package`
     //    when rendering the inferred `core.CoreItem` parameter of `target`'s lambda):
@@ -1585,8 +1582,17 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     assert!(resolved_files[1..].contains(&Some(lib2_file)));
 }
 
+/// Whether `module`'s text mentions `needle` after its header and dependency
+/// table, whose digests are hex and may spell any number.
+fn code_mentions(module: &BcuModule, needle: &str) -> bool {
+    let text = module.format_text();
+    let (head, code) = text.split_once("\n  }\n").expect("a dependency table");
+    assert!(head.contains("\n  deps {\n"), "{head}");
+    code.contains(needle)
+}
+
 #[test]
-fn o2_reports_two_packages_with_one_interface_instead_of_panicking() {
+fn o2_tells_two_packages_with_one_interface_apart_by_their_routes() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let token = "class Token { value: int }\n";
     let left = db.add_package("/left", SourceRootKind::Dependency, Some("leaf"), vec![]);
@@ -1618,10 +1624,27 @@ fn o2_reports_two_packages_with_one_interface_instead_of_panicking() {
     );
     assert_no_type_errors(&db, "", &[app_file]);
 
-    let error = lower_package(&db, app, OptLevel::Two)
+    // `left` and `right` have one interface digest. The route `mid.left`
+    // names `Token`'s package, so the twin does not make it ambiguous.
+    let module = lower_package(&db, app, OptLevel::Two)
         .as_ref()
-        .expect_err("`Token`'s package cannot be told apart from its twin");
-    assert!(error.message.contains("ambiguous"), "{}", error.message);
+        .expect("the route tells `Token`'s package from its twin");
+    let resolver = BcuResolver::new(&db, app, module).expect("the table binds");
+    let edges = || {
+        module
+            .dependencies
+            .slots()
+            .flat_map(|slot| module.dependencies.edges_of(slot))
+    };
+    let token_package = edges()
+        .find(|edge| edge.name.as_str() == "left")
+        .expect("the table names `Token`'s package by `mid`'s edge `left`")
+        .to;
+    assert_eq!(resolver.resolve_slot(token_package), Some(left));
+    assert!(
+        edges().all(|edge| edge.name.as_str() != "right"),
+        "nothing `app` uses reaches it through `right`"
+    );
 }
 
 #[test]
@@ -1684,7 +1707,8 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
     };
 
     // 1. Swapping diamond discovery order produces byte-identical app .bmeta digest
-    //    and a single `Locator::Transitive { digest }` for `d` in both `.bmeta` and `.bcu`.
+    //    and a single entry for `d` in both `.bmeta` and `.bcu`, holding both
+    //    routes it reached `app` through.
     let (mut db, d, d_file, _, b_file, c_file, app) = build_diamond(true, true);
     let (db_rev, _, _, _, _, _, app_rev) = build_diamond(true, false);
     let d_digest_v1 = interface_digest(&db, d);
@@ -1697,14 +1721,31 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         app_meta_v1.payload_digest(),
         export_interface(&db_rev, app_rev).payload_digest()
     );
-    let transitive_digests = |deps: &[Locator]| -> Vec<_> {
-        deps.iter()
-            .filter_map(|l| match l {
-                Locator::Transitive { digest } => Some(*digest),
-                _ => None,
+    let transitive_digests = |deps: &Dependencies| -> Vec<_> {
+        transitive(deps)
+            .into_iter()
+            .filter_map(|slot| deps.get(slot)?.digest())
+            .collect()
+    };
+    // The edges that reach the one entry `app` does not reach itself.
+    let routes_to_d = |deps: &Dependencies| -> Vec<String> {
+        let d = transitive(deps);
+        deps.slots()
+            .flat_map(|from| deps.edges_of(from).iter().map(move |edge| (from, edge)))
+            .filter(|(_, edge)| d.contains(&edge.to))
+            .map(|(from, edge)| {
+                let via = deps
+                    .direct_edge(from)
+                    .expect("reached through a direct dependency");
+                format!("{via}.{}", edge.name)
             })
             .collect()
     };
+    for deps in [&app_meta_v1.dependencies, &app_bcu_v1.dependencies] {
+        let mut routes = routes_to_d(deps);
+        routes.sort();
+        assert_eq!(routes, ["b.d_b", "c.d_c"]);
+    }
     assert_eq!(
         transitive_digests(&app_meta_v1.dependencies),
         vec![d_digest_v1]
@@ -1714,37 +1755,43 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         vec![d_digest_v1]
     );
 
-    // 2. When `b` drops its edge to `d` while `c` still reaches `d`, importing `app`'s
-    //    `.bmeta` and resolving `app`'s `.bcu` still bind `d` purely by digest.
-    let (db_dropped, d_dropped, _, b_dropped, _, _, app_dropped) = build_diamond(false, false);
+    // 2. `app` was compiled reading `b.d_b` and `c.d_c` as one package. Once
+    //    `b` drops its edge to `d`, `app`'s artifacts no longer bind: a route
+    //    they record leads nowhere. `b`'s interface digest is rebased by hand
+    //    so that the refusal is the route's and not the digest's.
+    let (db_dropped, _, _, b_dropped, _, _, app_dropped) = build_diamond(false, false);
     let mut app_meta_rebased = app_meta_v1;
-    for loc in &mut app_meta_rebased.dependencies {
-        if let Locator::Direct { edge, digest } = loc
-            && edge.as_str() == "b"
-        {
-            *digest = interface_digest(&db_dropped, b_dropped);
-        }
+    let b_slot = app_meta_rebased
+        .dependencies
+        .own
+        .iter()
+        .find(|edge| edge.name.as_str() == "b")
+        .expect("`app` reaches `b` by its own edge")
+        .to;
+    match &mut app_meta_rebased.dependencies.entries[b_slot.dependency_index().expect("a slot")] {
+        Locator::Package { digest, .. } => *digest = interface_digest(&db_dropped, b_dropped),
+        Locator::Prelude(_) => panic!("`b` is no language package"),
     }
-    let imported = import_interface(&db_dropped, app_dropped, &app_meta_rebased)
-        .expect("import_interface resolves transitive d by digest after b drops its edge");
-    let shared_row = imported
-        .lookup_value(&[], &Name::new("shared"))
-        .expect("exported shared value row");
-    assert!(
-        matches!(&shared_row.ty, baml_type::Ty::Class(head, _) if head.root() == d_dropped && head.name().as_str() == "Token"),
-        "expected imported shared value type to bind to d_dropped.Token, got {:?}",
-        shared_row.ty
-    );
-    let resolver = BcuResolver::new(&db_dropped, app_dropped, &app_bcu_v1)
-        .expect("BcuResolver resolves transitive d by digest after b drops its edge");
-    let d_slot = DepSlot::of_dependency_index(
-        app_bcu_v1
-            .dependencies
-            .iter()
-            .position(|l| matches!(l, Locator::Transitive { digest } if *digest == d_digest_v1))
-            .expect("d slot"),
-    );
-    assert_eq!(resolver.resolve_slot(d_slot), Some(d_dropped));
+    let unknown_edge = |error: &baml_type::wire::BindError| {
+        matches!(
+            error,
+            baml_type::wire::BindError::UnknownEdge { edge, .. } if edge.as_str() == "d_b"
+        )
+    };
+    match import_interface(&db_dropped, app_dropped, &app_meta_rebased) {
+        Err(baml_compiler2_hir_ty::package_interface::ImportError::Bind(error)) => {
+            assert!(unknown_edge(&error), "{error}");
+        }
+        other => panic!("expected the route through `b` to be refused, got {other:?}"),
+    }
+    match BcuResolver::new(&db_dropped, app_dropped, &app_bcu_v1) {
+        Err(error) => assert!(
+            unknown_edge(&error)
+                || matches!(error, baml_type::wire::BindError::DigestMismatch { .. }),
+            "{error}"
+        ),
+        Ok(_) => panic!("expected `app`'s unit not to bind once `b` dropped its edge"),
+    }
 
     // 3. Mutating leaf `d` deterministically propagates into `app`'s transitive digest.
     d_file
@@ -1763,7 +1810,109 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         .clone();
     assert_ne!(d_digest_v1, d_digest_v2);
     assert_ne!(app_bcu_v1.payload_digest(), app_bcu_v2.payload_digest());
-    assert!(app_bcu_v2.dependencies.contains(&Locator::Transitive {
-        digest: d_digest_v2
-    }));
+    assert_eq!(
+        transitive_digests(&app_bcu_v2.dependencies),
+        vec![d_digest_v2]
+    );
+}
+
+/// The slots of the packages a table's owner reaches only through others.
+fn transitive(table: &Dependencies) -> Vec<DepSlot> {
+    table
+        .slots()
+        .filter(|slot| {
+            matches!(table.get(*slot), Some(Locator::Package { .. }))
+                && table.direct_edge(*slot).is_none()
+        })
+        .collect()
+}
+
+/// `app → a → c → e`, all user dependencies, with the given sources. `e`
+/// declares `class V { n: int }`.
+fn transit_chain(c_src: &str, a_src: &str, app_src: &str) -> (BridgeTestDb, SourceRoot) {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let kind = SourceRootKind::Dependency;
+    let e = db.add_package("/e", kind, Some("e"), vec![]);
+    let e_file = db.add_file(e, "/e/e.baml", "class V { n: int }\n");
+    let c = db.add_package("/c", kind, Some("c"), vec![("e", e)]);
+    let c_file = db.add_file(c, "/c/c.baml", c_src);
+    let a = db.add_package("/a", kind, Some("a"), vec![("c", c)]);
+    let a_file = db.add_file(a, "/a/a.baml", a_src);
+    let app = db.add_package(
+        "/app",
+        SourceRootKind::Workspace,
+        Some("app"),
+        vec![("a", a)],
+    );
+    let app_file = db.add_file(app, "/app/app.baml", app_src);
+    assert_no_type_errors(&db, "", &[e_file, c_file, a_file, app_file]);
+    (db, app)
+}
+
+/// Every package entry of `table` is the target of a recorded edge.
+fn assert_every_entry_reached(label: &str, table: &Dependencies) {
+    let unreached: Vec<DepSlot> = table
+        .slots()
+        .filter(|slot| matches!(table.get(*slot), Some(Locator::Package { .. })))
+        .filter(|slot| {
+            !table
+                .slots()
+                .any(|from| table.edges_of(from).iter().any(|edge| edge.to == *slot))
+        })
+        .collect();
+    assert!(
+        unreached.is_empty(),
+        "{label}: unreached entries {unreached:?} in {table:?}"
+    );
+}
+
+/// `app` names `e.V` and `c.T`: the temporary that holds `a.f()` is typed
+/// `c.T`, so `c` is in `app`'s table and its edge `e` reaches `e`.
+#[test]
+fn transit_field_of_a_dependency_type_reaches_its_package() {
+    let (db, app) = transit_chain(
+        "class T { v: e.V }\nfunction get() -> T { T { v: e.V { n: 1 } } }\n",
+        "function f() -> c.T { c.get() }\n",
+        "function run() -> int { a.f().v.n }\n",
+    );
+    for opt in [OptLevel::Zero, OptLevel::Two] {
+        let unit = lower_package(&db, app, opt).as_ref().expect("app unit");
+        assert_every_entry_reached("app unit", &unit.dependencies);
+        BcuResolver::new(&db, app, unit).expect("app's unit binds");
+    }
+}
+
+/// `a.f` returns `c.A`, an alias of `e.V`; `a`'s interface names `c.A` and
+/// so holds `c` but not `c`'s edge `e`. `app`'s unit names `e.V`, the alias
+/// expanded, and never `c`: the edge to `e` is found in `c`'s own table,
+/// which is read because `a`'s edge leads to `c`.
+#[test]
+fn transit_alias_through_a_dependency_reaches_its_package() {
+    let (db, app) = transit_chain(
+        "type A = e.V\nfunction get() -> A { e.V { n: 1 } }\n",
+        "function f() -> c.A { c.get() }\n",
+        "function run() -> int { a.f().n }\n",
+    );
+    let unit = lower_package_local(&db, app, OptLevel::Zero)
+        .as_ref()
+        .expect("app unit");
+    assert_every_entry_reached("app unit", &unit.dependencies);
+    BcuResolver::new(&db, app, unit).expect("app's unit binds");
+}
+
+/// The inferred type of `app`'s global `g` is `e.V`, which `app`'s
+/// interface exports. `a`'s interface names `c.T` and so holds `c` but not
+/// `c`'s edge `e`, and nothing in `app`'s interface names `c`: the edge to
+/// `e` is found in `c`'s own table.
+#[test]
+fn transit_inferred_global_type_reaches_its_package() {
+    use baml_compiler2_hir_ty::package_interface::{export_interface, import_interface};
+    let (db, app) = transit_chain(
+        "class T { v: e.V }\nfunction get() -> T { T { v: e.V { n: 1 } } }\n",
+        "function f() -> c.T { c.get() }\n",
+        "let g = a.f().v\n",
+    );
+    let meta = export_interface(&db, app);
+    assert_every_entry_reached("app interface", &meta.dependencies);
+    import_interface(&db, app, &meta).expect("app's interface reimports");
 }

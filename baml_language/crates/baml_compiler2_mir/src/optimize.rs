@@ -290,7 +290,7 @@ pub(crate) fn optimize_function_body(
     {
         optimize_body(body, 0, opt, None);
     }
-    let facts = baml_compiler2_hir_ty::facts::Facts::new(interner.db());
+    let facts = baml_compiler2_hir_ty::facts::Facts::new(interner.db(), BcuLookup::root(interner));
     settle_type_changes(interner, &facts, body);
 }
 

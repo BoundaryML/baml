@@ -1406,6 +1406,33 @@ mod tests {
         SourceRootSpec::new(path, SourceRootKind::Dependency).named(Name::new(package))
     }
 
+    /// The compiler writes the language's heads in the order the linker
+    /// places the language's packages in.
+    #[test]
+    fn the_language_s_written_order_is_its_place_in_a_program() {
+        use baml_compiler2_hir::package::{program_order, written_package_order};
+        use baml_type::normalize::{PackageOrder, Relation};
+
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let app = db.add_source_root(workspace_spec("/app")).unwrap();
+        let language: Vec<SourceRoot> = program_order(&db, app, &db.source_roots())
+            .into_iter()
+            .filter(|root| root.kind(&db) == SourceRootKind::Stdlib)
+            .collect();
+        assert!(language.len() > 1, "the stdlib is installed");
+        let order = written_package_order(&db, app);
+        for pair in language.windows(2) {
+            assert_eq!(
+                order.relation(&pair[0], &pair[1]),
+                Relation::Known(std::cmp::Ordering::Less),
+                "{:?} is placed before {:?}",
+                pair[0].self_name(&db),
+                pair[1].self_name(&db)
+            );
+        }
+    }
+
     #[test]
     fn add_and_update_file_in_root() {
         let mut db = ProjectDatabase::new();
@@ -1777,7 +1804,7 @@ mod tests {
                 claimed: baml_base::ClaimedIdentity::default(),
                 compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION
                     .to_owned(),
-                dependencies: Vec::new(),
+                dependencies: baml_type::wire::Dependencies::default(),
                 rows: baml_compiler2_hir_ty::package_interface::PackageInterface::<
                     baml_type::WireName,
                 > {

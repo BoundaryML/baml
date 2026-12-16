@@ -370,7 +370,8 @@ fn build_package_local_inner(
     }
 
     let meta_digest = interface_digest(db, root);
-    let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
+    let dependencies =
+        baml_compiler2_hir_ty::package_interface::dependencies_of(db, &interner.deps);
     let well_known_types = if lang_roots(db).package_of(root) == Some(LangPackage::Baml)
         && !is_served_from_interface(db, root)
     {
@@ -379,7 +380,7 @@ fn build_package_local_inner(
         Vec::new()
     };
 
-    Ok(baml_bcu::BcuModuleTables {
+    baml_bcu::BcuModuleTables {
         meta_digest,
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies,
@@ -395,7 +396,24 @@ fn build_package_local_inner(
         test_init: None,
         well_known_types,
     }
-    .finish())
+    .finish()
+    .map_err(|fault| not_deterministic(db, root, fault))
+}
+
+/// The tables of `root` have no deterministic form: the compiler built a
+/// dependency table that no stored module may hold.
+fn not_deterministic(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    fault: baml_bcu::NotDeterministic,
+) -> MirInternalError {
+    MirInternalError {
+        message: format!(
+            "cannot store the unit of package `{}`: {fault}",
+            root.path(db).display()
+        ),
+        span: None,
+    }
 }
 
 /// Whether `count` functions are worked on across rayon workers: as
@@ -782,12 +800,7 @@ fn inline_package_serial<'db>(
         return Ok(Arc::clone(local_module));
     }
 
-    Ok(finalize_inlined_module(
-        db,
-        local_module,
-        interner,
-        local_funcs,
-    ))
+    finalize_inlined_module(db, root, local_module, interner, local_funcs, opt)
 }
 
 fn inline_package_parallel(
@@ -932,44 +945,54 @@ fn inline_package_parallel(
     }
     local_funcs.extend(orig_locals[declared_count..].iter().cloned());
 
-    Ok(finalize_inlined_module(
-        db,
-        local_module,
-        interner,
-        local_funcs,
-    ))
+    finalize_inlined_module(db, root, local_module, interner, local_funcs, opt)
 }
 
 fn finalize_inlined_module(
     db: &dyn crate::Db,
+    root: SourceRoot,
     local_module: &BcuModule,
     interner: ModuleInterner<'_>,
     local_funcs: Vec<LocalFunc>,
-) -> Arc<BcuModule> {
-    let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
-    Arc::new(
-        baml_bcu::BcuModuleTables {
-            meta_digest: local_module.meta_digest,
-            compiler_version: local_module.compiler_version.clone(),
-            dependencies,
-            files: interner.files,
-            file_line_starts: interner.file_line_starts,
-            foreign_file_owners: interner.foreign_file_owners,
-            type_defs: SymbolTable::from_parts(
-                local_module.type_defs.locals().to_vec(),
-                interner.type_imports,
-            ),
-            globals: SymbolTable::from_parts(
-                local_module.globals.locals().to_vec(),
-                interner.global_imports,
-            ),
-            funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
-            impl_rules: local_module.impl_rules.clone(),
-            global_init_order: local_module.global_init_order.clone(),
-            init_func: local_module.init_func,
-            test_init: local_module.test_init,
-            well_known_types: local_module.well_known_types.clone(),
-        }
-        .finish(),
-    )
+    opt: OptLevel,
+) -> Result<Arc<BcuModule>, MirInternalError> {
+    // An inlined body brings what its own package references, so a route
+    // can also come from the unit of the package the body was taken from.
+    let dependencies = interner.deps.locators(
+        db,
+        |r| interface_digest(db, r),
+        |r| {
+            use baml_compiler2_hir_ty::package_interface::{edges_of_table, passed_on};
+            let mut passed = passed_on(db, r).clone();
+            if let Ok(unit) = lower_package_local(db, r, opt).as_ref() {
+                passed.extend(edges_of_table(db, r, &unit.dependencies));
+            }
+            passed
+        },
+    );
+    baml_bcu::BcuModuleTables {
+        meta_digest: local_module.meta_digest,
+        compiler_version: local_module.compiler_version.clone(),
+        dependencies,
+        files: interner.files,
+        file_line_starts: interner.file_line_starts,
+        foreign_file_owners: interner.foreign_file_owners,
+        type_defs: SymbolTable::from_parts(
+            local_module.type_defs.locals().to_vec(),
+            interner.type_imports,
+        ),
+        globals: SymbolTable::from_parts(
+            local_module.globals.locals().to_vec(),
+            interner.global_imports,
+        ),
+        funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
+        impl_rules: local_module.impl_rules.clone(),
+        global_init_order: local_module.global_init_order.clone(),
+        init_func: local_module.init_func,
+        test_init: local_module.test_init,
+        well_known_types: local_module.well_known_types.clone(),
+    }
+    .finish()
+    .map(Arc::new)
+    .map_err(|fault| not_deterministic(db, root, fault))
 }

@@ -6,9 +6,7 @@
 //! the build's inputs, and anyone may be handed them in place of building.
 //! That is sound only if every build of the same inputs produces the same
 //! bytes. Lowering alone does not: it numbers a module's dependencies and
-//! imports as it first meets them, and writes a union's members in the
-//! compiler's own order for types, which follows the order the session
-//! created its source roots in. None of that is a property of the package.
+//! imports as it first meets them, which is not a property of the package.
 //!
 //! The deterministic form is the one arrangement a stored module is given. Two sets
 //! of [`BcuModuleTables`] that name the same things, however they were
@@ -23,20 +21,13 @@
 //!
 //! It is **not** the type system's normal form, and it carries no meaning:
 //!
-//! - **A union's member order here is arbitrary.** It is not the order of
-//!   heads a runtime assigns, and not an order any package may rely on
-//!   (builtins first, one package by local name, a dependency before its
-//!   dependent, otherwise unknown). It disagrees with that order: a package's
-//!   own types sort before its dependencies', and direct dependencies before
-//!   the language's packages. Nothing may read meaning into it, and a
-//!   consumer that needs normal order sorts in its own id space, as the
-//!   linker does after relocation.
-//! - **It decides nothing about which members a union has.** Flattening,
-//!   absorbing a subtype, removing duplicates and collapsing a complete enum
-//!   are the compiler's work, done by `baml_type`'s normalization before a
-//!   type is lowered. That work does not depend on the session. The order it
-//!   leaves the members in does, because it sorts by session-local ids, and
-//!   that order is the only thing this module replaces.
+//! - **It never touches a type.** A union's members stay in the order the
+//!   compiler wrote them: the order the program declared them in, or, for a
+//!   union the checker normalized, the order of the package being compiled
+//!   (`written_package_order` in `baml_compiler2_hir`). The declared order
+//!   has meaning: schema-aligned parsing reads it, and reflection and
+//!   telemetry show it. Renumbering changes the ids a type holds and
+//!   nothing else about it.
 //! - **Ids and slots are names, not ranks.** That one import's id is below
 //!   another's says nothing about the two.
 //!
@@ -47,17 +38,17 @@
 //!
 //! A module is in deterministic form when all of these hold:
 //!
-//! 1. **Dependencies** are in the order of their [`Locator`]s' Borsh
-//!    encoding: direct edges by edge name and then digest, then the
-//!    language's packages, then transitive dependencies by digest. A
-//!    [`DepSlot`] is a position in this table.
+//! 1. **Dependencies** are the breadth-first numbering of their own edge
+//!    lists ([`Dependencies::arrangement_fault`]): the language's packages,
+//!    then every other package in the order a walk from this one meets it,
+//!    following each slot's edges by name. Each slot's edges are sorted by
+//!    name. A [`DepSlot`] is a position in this table. The order uses only
+//!    how a package is reached, never its interface digest, so two packages
+//!    with one interface still have one order.
 //! 2. **Imported types** and **imported globals** are each in the order of
 //!    their wire names: dependency slot, then namespace, then name.
 //! 3. **Imported functions** are in the order of their [`FuncKey`]s' Borsh
 //!    encoding, taken once the types a key names hold their final ids.
-//! 4. **A union's members**, everywhere a type appears, are in the type
-//!    family's derived `Ord` over those final ids. This is a deterministic
-//!    order and no more; see above.
 //!
 //! Each rule depends on the ones before it, which is the order
 //! [`finish`](BcuModuleTables::finish) works in.
@@ -73,6 +64,7 @@
 //!   source order.
 //! - **The file table**, impl rules and the global initializer order keep the
 //!   order lowering gave them.
+//! - **Every type** keeps its shape, and a union its members' order.
 //!
 //! So the form is necessary for a module's bytes to be deterministic,
 //! and it is not the whole of it: the compiler's inputs have to be ordered
@@ -86,17 +78,15 @@
 //! [`DepSlot`], an id or a type has to be visited by `finish`, or it keeps
 //! its old numbering; `MirVisitorMut` reaches everything inside a definition.
 //!
-//! [`Locator`]: baml_type::wire::Locator
-
-use std::ops::ControlFlow;
+//! [`Dependencies::arrangement_fault`]: baml_type::wire::Dependencies::arrangement_fault
 
 use baml_type::wire::DepSlot;
 use borsh::BorshSerialize;
 
 use crate::{
-    BcuModule, BcuModuleTables, FuncId, FuncKey, GlobalId, TypeDefId,
+    BcuMeta, BcuModule, BcuModuleTables, FuncId, FuncKey, GlobalId, NotDeterministic, TypeDefId,
     ids::{Id, SymbolTable, WireRef},
-    mir::{FuncUse, GlobalUse, MirVisitor, MirVisitorMut, RealizedTy, RuntimeTy, TyTemplate},
+    mir::{FuncUse, GlobalUse, MirVisitorMut, RealizedTy, RuntimeTy, TyTemplate},
 };
 
 impl BcuModuleTables {
@@ -104,14 +94,20 @@ impl BcuModuleTables {
     /// in [deterministic form](crate::deterministic).
     ///
     /// Renumbers every dependency slot, type id, global id and function id
-    /// that an import's move changes, and re-sorts every union. It changes
-    /// what things are called, never what the module means.
+    /// that an import's move changes. It changes what things are called,
+    /// never what the module means, and no type's shape.
+    ///
+    /// # Errors
+    ///
+    /// When the tables have no deterministic form: the dependency table has
+    /// an entry no edge leads to, or an edge that leads to no package. A
+    /// module that its own decoder would refuse is never made.
     ///
     /// # Panics
     ///
     /// Panics if a slot or id is out of bounds. Tables from an untrusted
     /// source are checked with [`Self::validate`] first.
-    pub fn finish(mut self) -> BcuModule {
+    pub fn finish(mut self) -> Result<BcuModule, NotDeterministic> {
         self.arrange();
         BcuModule::from_arranged(self)
     }
@@ -119,7 +115,7 @@ impl BcuModuleTables {
     fn arrange(&mut self) {
         // Dependencies first: a wire name holds a slot, so the imports'
         // order depends on the slots'.
-        let slots = self.arrange_dependencies();
+        let slots = SlotMap(self.dependencies.arrange());
         let slot = |slot: &DepSlot| slots.remap(*slot);
         let types = reorder_imports(&mut self.type_defs, |import| {
             *import = WireRef::new(import.wire_name().map_key(slot));
@@ -145,7 +141,7 @@ impl BcuModuleTables {
         }
 
         // Functions last: an imported function's key holds type and global
-        // ids and unions, which are final only now.
+        // ids, which are final only now.
         let funcs = reorder_imports(&mut self.funcs, |import| encoded(import));
         self.visit_all(&mut RenumberFuncs(&funcs));
         for (func, _) in &mut self.global_init_order {
@@ -156,30 +152,11 @@ impl BcuModuleTables {
         }
     }
 
-    /// Orders the dependency table by locator and answers where each slot
-    /// went.
-    fn arrange_dependencies(&mut self) -> SlotMap {
-        let order = sorted_positions(&self.dependencies, encoded);
-        let mut new_index = vec![0; order.len()];
-        for (new, &old) in order.iter().enumerate() {
-            new_index[old] = new;
-        }
-        let mut old: Vec<_> = std::mem::take(&mut self.dependencies)
-            .into_iter()
-            .map(Some)
-            .collect();
-        self.dependencies = order
-            .iter()
-            .map(|&index| old[index].take().expect("an order names each index once"))
-            .collect();
-        SlotMap(new_index)
-    }
-
     /// Which rule of the [deterministic form](crate::deterministic) these tables
     /// break, or `None` when they are in that form.
     pub(crate) fn arrangement_fault(&self) -> Option<&'static str> {
-        if !self.dependencies.is_sorted_by_key(encoded) {
-            return Some("its dependencies are not in locator order");
+        if let Some(fault) = self.dependencies.arrangement_fault() {
+            return Some(fault);
         }
         if !self
             .type_defs
@@ -191,30 +168,8 @@ impl BcuModuleTables {
         if !self.globals.imports().is_sorted_by_key(WireRef::wire_name) {
             return Some("its imported globals are not in name order");
         }
-        if !self.funcs.imports().is_sorted_by_key(encoded) {
-            return Some("its imported functions are not in key order");
-        }
-        let mut unions = UnsortedUnion;
-        let walk = (|| {
-            for type_def in self.type_defs.locals() {
-                unions.visit_local_type_def(type_def)?;
-            }
-            for global in self.globals.locals() {
-                unions.visit_local_global(global)?;
-            }
-            for func in self.funcs.locals() {
-                unions.visit_local_func(func)?;
-            }
-            for key in self.funcs.imports() {
-                unions.visit_func_key(key)?;
-            }
-            for rule in &self.impl_rules {
-                unions.visit_impl_rule(rule)?;
-            }
-            ControlFlow::Continue(())
-        })();
-        walk.is_break()
-            .then_some("a union's members are not in order")
+        (!self.funcs.imports().is_sorted_by_key(encoded))
+            .then_some("its imported functions are not in key order")
     }
 
     /// Walks everything in the module that holds an id or a type.
@@ -237,6 +192,28 @@ impl BcuModuleTables {
     }
 }
 
+impl BcuMeta {
+    /// This interface with its dependency table in rule 1's order, and every
+    /// row's slots renumbered to match.
+    ///
+    /// An exporter issues a slot the first time a row names a package. That
+    /// follows the order the rows are walked in, and a set of types is walked
+    /// in the session's order. This is the same arrangement a module gets,
+    /// so the table is a function of what the rows name and how it is
+    /// reached.
+    #[must_use]
+    pub fn in_deterministic_form(mut self) -> BcuMeta {
+        let slots = SlotMap(self.dependencies.arrange());
+        self.rows = self
+            .rows
+            .try_map_heads::<_, std::convert::Infallible>(&mut |name| {
+                Ok(name.map_key(|slot| slots.remap(*slot)))
+            })
+            .unwrap_or_else(|never| match never {});
+        self
+    }
+}
+
 /// Where each dependency slot went. `SELF` stays where it is.
 struct SlotMap(Vec<usize>);
 
@@ -251,13 +228,6 @@ impl SlotMap {
 /// none, and one that depends on nothing but the value.
 fn encoded<T: BorshSerialize>(value: &T) -> Vec<u8> {
     borsh::to_vec(value).expect("writing to memory does not fail")
-}
-
-/// The positions of `items` in the order of their keys.
-fn sorted_positions<T, K: Ord>(items: &[T], key: impl Fn(&T) -> K) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..items.len()).collect();
-    order.sort_by_cached_key(|&index| key(&items[index]));
-    order
 }
 
 /// Rewrites each import of `table` with `rewrite`, orders the imports by the
@@ -285,60 +255,7 @@ fn reorder_imports<K, Local, Import, Key: Ord>(
     new_ids
 }
 
-/// For one member of the type family: a function that sorts every union in a
-/// type, innermost first, in the type's own order, and one that says whether
-/// they all are.
-macro_rules! unions {
-    ($sort:ident, $sorted:ident, $Ty:ident) => {
-        fn $sort(ty: &$Ty) -> $Ty {
-            let mut ty = ty.map_children(&mut $sort);
-            if let $Ty::Union(members) = &mut ty {
-                members.sort();
-            }
-            ty
-        }
-
-        fn $sorted(ty: &$Ty) -> bool {
-            let mut sorted = match ty {
-                $Ty::Union(members) => members.is_sorted(),
-                _ => true,
-            };
-            ty.visit_children(&mut |child| sorted = sorted && $sorted(child));
-            sorted
-        }
-    };
-}
-unions!(sort_runtime_unions, runtime_unions_sorted, RuntimeTy);
-unions!(sort_realized_unions, realized_unions_sorted, RealizedTy);
-unions!(sort_template_unions, template_unions_sorted, TyTemplate);
-
-/// Stops at the first type that holds a union out of order.
-struct UnsortedUnion;
-
-fn stop_unless(sorted: bool) -> ControlFlow<()> {
-    if sorted {
-        ControlFlow::Continue(())
-    } else {
-        ControlFlow::Break(())
-    }
-}
-
-impl MirVisitor<'_, ()> for UnsortedUnion {
-    fn visit_runtime_ty(&mut self, ty: &RuntimeTy) -> ControlFlow<()> {
-        stop_unless(runtime_unions_sorted(ty))
-    }
-
-    fn visit_realized_ty(&mut self, ty: &RealizedTy) -> ControlFlow<()> {
-        stop_unless(realized_unions_sorted(ty))
-    }
-
-    fn visit_template(&mut self, ty: &TyTemplate) -> ControlFlow<()> {
-        stop_unless(template_unions_sorted(ty))
-    }
-}
-
-/// Moves every slot, type id and global id to its final number, and
-/// sorts each union once its members hold theirs.
+/// Moves every slot, type id and global id to its final number.
 struct Renumber<'a> {
     slots: &'a SlotMap,
     types: &'a [TypeDefId],
@@ -356,17 +273,14 @@ impl MirVisitorMut for Renumber<'_> {
 
     fn visit_runtime_ty(&mut self, ty: &mut RuntimeTy) {
         ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-        *ty = sort_runtime_unions(ty);
     }
 
     fn visit_realized_ty(&mut self, ty: &mut RealizedTy) {
         ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-        *ty = sort_realized_unions(ty);
     }
 
     fn visit_template(&mut self, ty: &mut TyTemplate) {
         ty.visit_heads_mut(&mut |head| self.visit_type_def(head));
-        *ty = sort_template_unions(ty);
     }
 
     fn visit_func_key(&mut self, key: &mut FuncKey) {
@@ -397,10 +311,20 @@ mod tests {
     use baml_base::Name;
     use baml_type::{
         WireName,
-        wire::{DepSlot, Locator},
+        wire::{DepSlot, Dependencies},
     };
 
     use crate::{BcuModule, BcuModuleTables, FuncKey, TypeDefRef, ids::SymbolTable};
+
+    /// A table whose entries are each reached by one edge of the artifact's
+    /// own package, in the order given.
+    fn direct(edges: &[(&str, [u8; 32])]) -> Dependencies {
+        let mut table = Dependencies::default();
+        for (edge, digest) in edges {
+            table.add_direct(Name::new(*edge), *digest);
+        }
+        table
+    }
 
     fn import(dependency: usize, name: &str) -> WireName {
         WireName::qualified(
@@ -411,15 +335,13 @@ mod tests {
     }
 
     /// Two dependencies and what a lowering imported from them, in the order
-    /// it happened to meet them: the later locator first, and names unsorted.
+    /// it happened to meet them: the later edge first, and names unsorted.
+    /// The two have one interface digest, so only their edges tell them apart.
     fn tables() -> BcuModuleTables {
         BcuModuleTables {
             meta_digest: [7; 32],
             compiler_version: "test".to_owned(),
-            dependencies: vec![
-                Locator::Transitive { digest: [2; 32] },
-                Locator::Transitive { digest: [1; 32] },
-            ],
+            dependencies: direct(&[("zeta", [9; 32]), ("alpha", [9; 32])]),
             files: Vec::new(),
             file_line_starts: Vec::new(),
             foreign_file_owners: Vec::new(),
@@ -449,13 +371,10 @@ mod tests {
 
     #[test]
     fn finish_orders_every_table_by_what_it_names() {
-        let module = tables().finish();
+        let module = tables().finish().unwrap();
         assert_eq!(
             module.dependencies,
-            [
-                Locator::Transitive { digest: [1; 32] },
-                Locator::Transitive { digest: [2; 32] },
-            ]
+            direct(&[("alpha", [9; 32]), ("zeta", [9; 32])])
         );
         // The dependency that was slot 1 is slot 0 now, and each import moved
         // with it.
@@ -477,13 +396,13 @@ mod tests {
             ]
         );
         // A module's tables are in deterministic form already.
-        assert_eq!(module.clone().into_tables().finish(), module);
+        assert_eq!(module.clone().into_tables().finish().unwrap(), module);
     }
 
     #[test]
     fn the_same_tables_met_in_another_order_are_the_same_module() {
         let mut other = tables();
-        other.dependencies.reverse();
+        other.dependencies = direct(&[("alpha", [9; 32]), ("zeta", [9; 32])]);
         let slot = |name: &WireName| {
             name.map_key(|slot| match slot.dependency_index() {
                 Some(index) => DepSlot::of_dependency_index(1 - index),
@@ -506,7 +425,134 @@ mod tests {
             ],
         );
         assert_ne!(other, tables());
-        assert_eq!(other.finish(), tables().finish());
+        assert_eq!(other.finish().unwrap(), tables().finish().unwrap());
+    }
+
+    /// `app` reaches `net` through `http` and through `auth`, and `http`
+    /// through its own edge: a transitive entry listed before what it is
+    /// reached through, with a language package last.
+    fn diamond() -> BcuModuleTables {
+        let mut dependencies = Dependencies::default();
+        let net = dependencies.add_package([1; 32]);
+        let http = dependencies.add_direct(Name::new("http"), [2; 32]);
+        let auth = dependencies.add_direct(Name::new("auth"), [3; 32]);
+        dependencies.link(auth, Name::new("sockets"), net);
+        dependencies.link(http, Name::new("net"), net);
+        dependencies.add_language(baml_base::LangPackage::Baml);
+        BcuModuleTables {
+            dependencies,
+            type_defs: SymbolTable::from_parts(Vec::new(), Vec::new()),
+            funcs: SymbolTable::from_parts(Vec::new(), Vec::new()),
+            ..tables()
+        }
+    }
+
+    #[test]
+    fn finish_orders_dependencies_breadth_first_and_renumbers_their_edges() {
+        let module = diamond().finish().unwrap();
+        let mut expected = Dependencies::default();
+        expected.add_language(baml_base::LangPackage::Baml);
+        let auth = expected.add_direct(Name::new("auth"), [3; 32]);
+        let http = expected.add_direct(Name::new("http"), [2; 32]);
+        // Its least path is `auth.sockets`; both edges are kept, each on the
+        // slot its start moved to.
+        let net = expected.add_via(auth, Name::new("sockets"), [1; 32]);
+        expected.link(http, Name::new("net"), net);
+        assert_eq!(module.dependencies, expected);
+    }
+
+    #[test]
+    fn a_table_that_is_not_its_own_breadth_first_numbering_is_refused() {
+        let arranged = diamond().finish().unwrap().dependencies.clone();
+        assert_eq!(arranged.arrangement_fault(), None);
+        // The same packages and edges with two entries exchanged.
+        let mut exchanged = arranged.clone();
+        exchanged.entries.swap(1, 2);
+        for edge in &mut exchanged.own {
+            edge.to = DepSlot(5 - edge.to.0);
+        }
+        // An entry no edge leads to.
+        let mut unreached = arranged.clone();
+        unreached.add_package([8; 32]);
+        // A slot's edges out of name order.
+        let mut unsorted = arranged.clone();
+        unsorted.own.reverse();
+        // A language package after a package.
+        let mut late = arranged;
+        late.entries.rotate_left(1);
+        for table in [exchanged, unreached, unsorted, late] {
+            assert!(table.arrangement_fault().is_some(), "{table:?}");
+        }
+    }
+
+    /// An interface whose one throw set names a type of each of `diamond`'s
+    /// packages, by the slots `diamond` issued them.
+    fn interface() -> crate::BcuMeta {
+        let thrown = |slot: u32, name: &str| {
+            baml_type::Ty::Class(
+                WireName::qualified(DepSlot(slot), Vec::new(), Name::new(name)),
+                Box::new([]),
+            )
+        };
+        let mut rows = crate::PackageInterface::<WireName>::default();
+        rows.throw_sets.direct.insert(
+            Name::new("run"),
+            [thrown(1, "Refused"), thrown(3, "Denied")].into(),
+        );
+        crate::BcuMeta {
+            claimed: baml_base::ClaimedIdentity::default(),
+            compiler_version: "test".to_owned(),
+            dependencies: diamond().dependencies,
+            rows,
+        }
+    }
+
+    #[test]
+    fn an_interface_s_slots_follow_its_table_and_not_the_order_they_were_issued_in() {
+        let arranged = interface().in_deterministic_form();
+        assert_eq!(
+            arranged.dependencies,
+            diamond().finish().unwrap().dependencies
+        );
+        // `net` was slot 1 and is slot 4; `auth` was slot 3 and is slot 2.
+        let thrown: Vec<String> = arranged.rows.throw_sets.direct[&Name::new("run")]
+            .iter()
+            .map(|ty| match ty {
+                baml_type::Ty::Class(name, _) => format!("{}.{}", name.key().0, name.name()),
+                other => panic!("a class was thrown, not {other:?}"),
+            })
+            .collect();
+        assert_eq!(thrown, ["2.Denied", "4.Refused"]);
+        // Arranged already: nothing moves again.
+        assert_eq!(arranged.clone().in_deterministic_form(), arranged);
+    }
+
+    #[test]
+    fn bytes_that_are_not_in_deterministic_form_are_not_an_interface() {
+        let stored = borsh::to_vec(&interface()).unwrap();
+        let refused = borsh::from_slice::<crate::BcuMeta>(&stored).unwrap_err();
+        assert!(
+            refused.to_string().contains("not in deterministic form"),
+            "{refused}"
+        );
+
+        let arranged = interface().in_deterministic_form();
+        let stored = borsh::to_vec(&arranged).unwrap();
+        assert_eq!(
+            borsh::from_slice::<crate::BcuMeta>(&stored).unwrap(),
+            arranged
+        );
+    }
+
+    #[test]
+    fn tables_with_a_dependency_no_edge_leads_to_are_not_finished() {
+        let mut tables = diamond();
+        tables.dependencies.add_package([9; 32]);
+        let refused = tables.finish().unwrap_err();
+        assert!(
+            refused.to_string().contains("not in deterministic form"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -518,7 +564,7 @@ mod tests {
             "{refused}"
         );
 
-        let module = tables().finish();
+        let module = tables().finish().unwrap();
         let stored = borsh::to_vec(&module).unwrap();
         assert_eq!(borsh::from_slice::<BcuModule>(&stored).unwrap(), module);
     }

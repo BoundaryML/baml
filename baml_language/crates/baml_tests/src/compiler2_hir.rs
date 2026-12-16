@@ -2595,45 +2595,40 @@ mod item_layer {
             .collect()
     }
 
-    fn first_seen_namespace_order(files: &[&str]) -> Vec<Vec<String>> {
-        let mut expected = Vec::new();
-        for namespace in files {
-            let path = vec![namespace.to_string()];
-            if !expected.contains(&path) {
-                expected.push(path);
-            }
-        }
-        expected
+    /// The distinct namespaces of `files`, sorted: a root holds its files in
+    /// path order, and a namespace is first seen at its least file.
+    fn path_namespace_order(files: &[&str]) -> Vec<Vec<String>> {
+        let distinct: std::collections::BTreeSet<&str> = files.iter().copied().collect();
+        distinct
+            .into_iter()
+            .map(|namespace| vec![namespace.to_string()])
+            .collect()
     }
 
+    /// The order a loader discovers files in is the file system's, so a
+    /// package's namespaces must not follow it.
     #[test]
-    fn package_namespace_iteration_preserves_file_discovery_order() {
+    fn package_namespace_iteration_follows_path_order_whatever_the_discovery_order() {
         let namespaces = [
             "zulu", "alpha", "quebec", "bravo", "papa", "charlie", "oscar", "delta", "november",
             "echo", "mike", "foxtrot", "lima", "golf", "kilo", "hotel", "juliet", "india", "alpha",
             "zulu", "golf",
         ];
-        let expected = first_seen_namespace_order(&namespaces);
-        assert_eq!(namespace_iteration_order(&namespaces), expected);
+        let expected = path_namespace_order(&namespaces);
         assert_eq!(
             expected.len(),
             18,
             "duplicate namespace paths must be removed"
         );
+        assert_eq!(namespace_iteration_order(&namespaces), expected);
 
         let mut reversed = namespaces;
         reversed.reverse();
-        assert_eq!(
-            namespace_iteration_order(&reversed),
-            first_seen_namespace_order(&reversed)
-        );
+        assert_eq!(namespace_iteration_order(&reversed), expected);
 
         let mut rotated = namespaces;
         rotated.rotate_left(7);
-        assert_eq!(
-            namespace_iteration_order(&rotated),
-            first_seen_namespace_order(&rotated)
-        );
+        assert_eq!(namespace_iteration_order(&rotated), expected);
     }
 
     #[test]

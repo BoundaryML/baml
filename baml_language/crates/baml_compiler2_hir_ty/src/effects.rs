@@ -3356,7 +3356,7 @@ fn accepts_named_arguments<'a>(
     arguments: &ReflectiveArgs,
     params: impl IntoIterator<Item = (&'a Name, &'a baml_type::Ty, bool)>,
 ) -> bool {
-    let facts = crate::facts::Facts::new(db);
+    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     let mut remaining = arguments.len();
     for (name, expected, defaulted) in params {
         if let Some(ty) = arguments.get(name.as_str()) {
