@@ -85,6 +85,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use text_size::{TextRange, TextSize};
 use xxhash_rust::xxh3::Xxh3;
 
+use crate::select::USES_OTHER_PACKAGES;
 use crate::snapshot::{
     Fingerprint, ImpactSnapshot, RootKind, RootSnapshot, UNKNOWN_EFFECTS, io_of_effects,
 };
@@ -1517,10 +1518,7 @@ impl<'db> Builder<'db> {
             return;
         }
         if root.kind(self.db) != SourceRootKind::Stdlib {
-            self.incomplete.insert(format!(
-                "the package depends on `{}`, which is not analyzed",
-                root.path(self.db).display()
-            ));
+            self.incomplete.insert(USES_OTHER_PACKAGES.to_owned());
         }
     }
 

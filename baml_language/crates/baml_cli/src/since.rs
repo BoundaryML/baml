@@ -24,7 +24,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
-use baml_test_impact::{Assumptions, ImpactGraph, Selection};
+use baml_test_impact::{Assumptions, ImpactGraph, Selection, USES_OTHER_PACKAGES};
 
 use crate::project_load::{ResolvedProject, build_db_from_sources};
 
@@ -33,6 +33,8 @@ pub(crate) struct Impact {
     /// The revision as the user wrote it.
     pub(crate) rev: String,
     pub(crate) selection: Selection,
+    /// Whether every test runs only because the package uses others.
+    pub(crate) uses_others: bool,
     /// What the project vouched for, which the selection relied on.
     pub(crate) assumptions: Assumptions,
 }
@@ -57,11 +59,23 @@ pub(crate) fn spawn(
             })()
             .with_context(|| format!("could not select the tests changed since `{rev}`"))?;
             let (root, top, commit) = baseline;
-            let selection = analyze(&resolved, &rev, &assumptions, &root, &top, &commit)
-                .unwrap_or_else(|err| all(format!("could not compare with `{rev}`: {err:#}")));
+            let failed = |err: anyhow::Error| format!("could not compare with `{rev}`: {err:#}");
+            let changed = changed_dependency(&resolved, &root, &top, &commit);
+            let (uses_others, selection) = match changed.map_err(&failed) {
+                Ok(Some(reason)) => (true, all(reason)),
+                Ok(None) => {
+                    let selection = analyze(&resolved, &rev, &assumptions, &root, &top, &commit)
+                        .unwrap_or_else(|err| all(failed(err)));
+                    let uses_others = matches!(&selection, Selection::All { reasons }
+                        if reasons.iter().all(|reason| reason == USES_OTHER_PACKAGES));
+                    (uses_others, selection)
+                }
+                Err(reason) => (false, all(reason)),
+            };
             Ok(Impact {
                 rev,
                 selection,
+                uses_others,
                 assumptions,
             })
         })
@@ -157,9 +171,6 @@ fn analyze(
     top: &Path,
     commit: &str,
 ) -> Result<Selection> {
-    if let Some(reason) = changed_dependency(resolved, root, top, commit)? {
-        return Ok(all(reason));
-    }
     let pathspec = root.to_string_lossy().into_owned();
     let head: BTreeMap<PathBuf, &str> = resolved
         .files

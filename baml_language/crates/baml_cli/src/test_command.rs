@@ -10,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
+use baml_db::workspace::NativeFiles;
 use baml_exec::log_output::{LogFilter, LogOutput};
 use bex_engine::{
     BexEngine, BexExternalValue, CancellationToken, FunctionCallContext,
@@ -22,7 +23,7 @@ use sys_native::CallId;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome, Report, Style},
-    project_load::{PackagesArgs, Scope},
+    project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     project_session::ProjectSession,
     reporter::Reporter,
 };
@@ -289,6 +290,8 @@ struct TestInvocation {
     /// The revision to compare with: `--since`, else `HEAD` unless `--all`
     /// or there is none.
     since: Option<String>,
+    /// Whether `since` was chosen (on the command line or in the profile).
+    since_explicit: bool,
     /// Whether to run only the tests the changes since `since` can affect.
     narrow: bool,
     fail_fast: FailFast,
@@ -649,8 +652,14 @@ impl TestArgs {
         let mut listed = false;
         let mut empty = Vec::new();
         let mut unfinished = Vec::new();
+        // The packages tried so far, and whether any has compile errors.
+        let mut tried = Vec::new();
+        let mut refused = false;
         let mut runs = runs.into_iter();
         while let Some((package, invocation)) = runs.next() {
+            if several {
+                tried.push(package.root.clone());
+            }
             let immediate = invocation.fail_fast == FailFast::Immediate;
             listed |= invocation.list;
             let (name, label) = (package.name.clone(), invocation.package.clone());
@@ -660,8 +669,17 @@ impl TestArgs {
                     empty.push(session.root().display().to_string());
                     return Ok(None);
                 }
-                self.execute_package(session, invocation, &reporter, &mut part)
-                    .map(Some)
+                let mut errors = None;
+                let ran =
+                    self.execute_package(session, invocation, &reporter, &mut part, &mut errors);
+                match errors {
+                    // Packages share dependencies, so the errors of all are
+                    // printed at the end, each once.
+                    Some(_) if several => refused = true,
+                    Some(errors) => eprintln!("{errors}"),
+                    None => {}
+                }
+                ran.map(Some)
             });
             let ran = match ran {
                 Ok(Some(ran)) => ran,
@@ -710,7 +728,24 @@ impl TestArgs {
             return Ok(crate::ExitCode::Failure);
         }
 
-        // 2. One closing line for all of them.
+        // 2. The compile errors, and one closing line for all of them.
+        if refused {
+            // What can't be loaded has been reported.
+            let packages: Vec<_> = tried
+                .iter()
+                .filter_map(|root| baml_db::workspace::load_package(&NativeFiles, root).ok())
+                .filter_map(|package| resolve_package(package).ok())
+                .collect();
+            let (db, _) = build_db_from_packages(&packages);
+            let mut errors = baml_db::collect_diagnostics(&db);
+            errors.retain(|error| {
+                error.severity == baml_db::baml_compiler_diagnostics::Severity::Error
+            });
+            eprintln!(
+                "{}",
+                crate::check_command::render_project_diagnostics(&db, &errors)
+            );
+        }
         if let Some(summary) = &report.summary {
             if unfinished.is_empty() || !summary.nothing_selected() {
                 print_summary(summary, &reporter);
@@ -731,13 +766,14 @@ impl TestArgs {
     }
 
     /// Run or list one package's tests. A failure that leaves no summary has
-    /// been printed.
+    /// been printed, or is in `errors` if the package doesn't compile.
     fn execute_package(
         &self,
         session: ProjectSession,
         invocation: TestInvocation,
         reporter: &Reporter,
         report: &mut TestReport,
+        errors: &mut Option<String>,
     ) -> Result<ExitCode> {
         // Narrowing analyzes the change on its own thread while the
         // priorities are ranked and the engine compiles and starts.
@@ -767,9 +803,10 @@ impl TestArgs {
         let world = match baml_db::CheckedWorld::check(&diagnostics, package) {
             Ok(world) => world,
             Err(refused) => {
-                let rendered =
-                    crate::check_command::render_project_diagnostics(db, refused.errors());
-                eprintln!("{rendered}");
+                *errors = Some(crate::check_command::render_project_diagnostics(
+                    db,
+                    refused.errors(),
+                ));
                 return Ok(crate::ExitCode::Failure);
             }
         };
@@ -873,6 +910,7 @@ impl TestArgs {
             reporter,
             registry.is_some(),
             invocation.package.as_deref(),
+            invocation.since_explicit,
         ) {
             Ok(selected) => selected,
             Err(()) => {
@@ -1050,13 +1088,14 @@ impl TestArgs {
         // with, as with `--all`, run everything. Tests named on the command
         // line run whether or not they are affected.
         let all = self.all || profile_args.as_ref().is_some_and(|p| p.test.all);
-        let since = self
+        let chosen_since = self
             .since
             .clone()
-            .or_else(|| profile_args.as_ref().and_then(|p| p.test.since.clone()))
-            .or_else(|| {
-                (!all && crate::since::head_exists(project_root)).then(|| "HEAD".to_string())
-            });
+            .or_else(|| profile_args.as_ref().and_then(|p| p.test.since.clone()));
+        let since_explicit = chosen_since.is_some();
+        let since = chosen_since.or_else(|| {
+            (!all && crate::since::head_exists(project_root)).then(|| "HEAD".to_string())
+        });
         let narrow = !all && since.is_some() && self.include.is_empty();
         let explicit_fail_fast = self
             .fail_fast
@@ -1087,6 +1126,7 @@ impl TestArgs {
             // value overrides the profile value.
             list: self.list || profile_args.as_ref().is_some_and(|p| p.test.list),
             since,
+            since_explicit,
             narrow,
             fail_fast,
             fail_fast_explicit: explicit_fail_fast.is_some(),
@@ -1204,6 +1244,7 @@ impl TestArgs {
             reporter,
             true,
             invocation.package.as_deref(),
+            invocation.since_explicit,
         ) else {
             return Ok(ExitCode::Failure);
         };
@@ -1855,6 +1896,7 @@ fn resolve_impact_selection(
     reporter: &Reporter,
     emit_selection: bool,
     package: Option<&str>,
+    since_explicit: bool,
 ) -> std::result::Result<Option<baml_test_impact::SelectedTests>, ()> {
     let Some(thread) = impact else {
         return Ok(None);
@@ -1881,7 +1923,9 @@ fn resolve_impact_selection(
     let in_package = package.map_or_else(String::new, |name| format!(" of `{name}`"));
     match impact.selection {
         baml_test_impact::Selection::All { reasons } => {
-            for reason in reasons {
+            // Nothing to act on, unless the change to select by was chosen.
+            let is_news = since_explicit || !impact.uses_others;
+            for reason in reasons.into_iter().filter(|_| is_news) {
                 reporter.warning(format_args!(
                     "running every test{in_package}, since changes since `{}` cannot be narrowed: {reason}",
                     impact.rev
@@ -2819,6 +2863,7 @@ args = ["--color", "never", "--log", "warn"]
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             list: false,
             since: Some("HEAD".to_string()),
+            since_explicit: false,
             narrow: true,
             fail_fast: FailFast::Tiered,
             fail_fast_explicit: false,
