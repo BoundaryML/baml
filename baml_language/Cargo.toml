@@ -259,6 +259,7 @@ graphviz-rust = { version = "0.9" }
 # Read-only repository facts for build records: HEAD, branch, origin and
 # work-tree status. No network, no mutation.
 gix = { version = "0.90.0", default-features = false, features = [ "sha1", "sha256", "status" ] }
+glob = "0.3"
 hex = "0.4"
 hmac = "0.12"
 http = "1"
@@ -458,7 +459,7 @@ disallowed_methods = "allow"
 # Used by clippy-wasm task (CLIPPY_CONF_DIR=clippy-wasm); config in clippy-wasm/clippy.toml
 disallowed_types = "warn"
 # Allowed pedantic lints
-assert_is_empty = "allow"                # `assert_eq!(x, [] as [T; 0])` reads worse than `assert!(x.is_empty())`.
+assert_is_empty = "allow"              # `assert_eq!(x, [] as [T; 0])` reads worse than `assert!(x.is_empty())`.
 char_lit_as_u8 = "allow"
 collapsible_else_if = "allow"
 collapsible_if = "allow"

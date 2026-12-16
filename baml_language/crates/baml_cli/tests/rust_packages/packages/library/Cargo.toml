@@ -1,0 +1,15 @@
+[package]
+name = "library"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "baml_src/lib.rs"
+
+[dependencies]
+baml_library = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

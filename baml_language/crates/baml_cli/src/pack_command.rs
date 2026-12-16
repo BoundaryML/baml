@@ -46,6 +46,7 @@ use crate::{
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{Scope, validate_file_project_flags},
     reporter::Reporter,
+    rust::RustOptions,
 };
 
 /// Shared `--native` build/linking flags flattened into `pack`, `run`, and `test`.
@@ -54,9 +55,8 @@ use crate::{
 /// help wording and `Build options` ordering.
 #[derive(Args, Clone, Debug, Default)]
 pub struct NativeBuildFlags {
-    /// Fail if a Rust function is still a `baml_todo!` (requires `--native`).
-    #[arg(long, help_heading = "Build options")]
-    pub strict: bool,
+    #[command(flatten)]
+    pub rust: RustOptions,
 
     /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
     /// `--native` linking.
@@ -72,10 +72,8 @@ pub struct NativeBuildFlags {
 impl NativeBuildFlags {
     /// Reject native-only flags when `--native` is not enabled.
     pub(crate) fn validate(&self, native: bool) -> Result<()> {
+        self.rust.require("--native", native)?;
         if !native {
-            if self.strict {
-                crate::usage_bail!("`--strict` can only be used with `--native`.");
-            }
             if self.runtime_lib.is_some() {
                 crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
             }
@@ -97,7 +95,7 @@ impl NativeBuildFlags {
             profile,
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
-            strict: self.strict,
+            rust: self.rust,
             reporter,
         }
     }

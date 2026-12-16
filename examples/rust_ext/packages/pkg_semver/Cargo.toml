@@ -9,7 +9,7 @@ path = "baml_src/lib.rs"
 
 [dependencies]
 baml_pkg_semver = { workspace = true }
-semver = "1"
+semver = { workspace = true }
 
 [lints]
 workspace = true

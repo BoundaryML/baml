@@ -4,7 +4,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 
 use super::{
-    plan::{Function, Mode, NAMESPACE_TRAIT, Owner, Trait, Traits},
+    plan::{Function, Mode, Owner, Trait, Traits},
     syntax::{Form, Paths, Syntax},
     types::{ItemPath, RustTy},
 };
@@ -344,10 +344,4 @@ pub(super) fn starter_impl(
             #(#functions)*
         }
     }
-}
-
-/// Whether there is something to write in the `impl` block of a trait.
-pub(super) fn has_items(path: &ItemPath, item: &Trait) -> bool {
-    let is_root = path.name == NAMESPACE_TRAIT && path.modules.len() == 1;
-    is_root || !item.functions.is_empty() || !associated_types(path, item).is_empty()
 }

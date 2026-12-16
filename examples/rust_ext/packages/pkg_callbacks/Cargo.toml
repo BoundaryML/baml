@@ -9,7 +9,7 @@ path = "baml_src/lib.rs"
 
 [dependencies]
 baml_pkg_callbacks = { workspace = true }
-tokio = { version = "1", features = ["time"] }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

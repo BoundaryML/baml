@@ -9,7 +9,7 @@ path = "baml_src/lib.rs"
 
 [dependencies]
 baml_pkg_regex = { workspace = true }
-regex = "1"
+regex = { workspace = true }
 
 [lints]
 workspace = true

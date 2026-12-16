@@ -259,6 +259,26 @@ unsafe impl<T, R: ReadOwned<T>> ReadOwned<Option<T>> for Option<R> {
     }
 }
 
+// ── Boxes ────────────────────────────────────────────────────────────────────
+
+// A class that contains itself holds the inner one in a box.
+
+unsafe impl<T, R: IntoBaml<T>> IntoBaml<T> for Box<R> {
+    unsafe fn pin(&mut self, roots: Roots) {
+        unsafe { (**self).pin(roots) }
+    }
+
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
+        unsafe { (*self).encode(roots, expected) }
+    }
+}
+
+unsafe impl<T, R: ReadOwned<T>> ReadOwned<T> for Box<R> {
+    unsafe fn read(raw: RawVal, depth: Depth) -> Self {
+        Self::new(unsafe { R::read(raw, depth) })
+    }
+}
+
 // ── Tuples ───────────────────────────────────────────────────────────────────
 
 /// The parameters of a BAML function, as a tuple.

@@ -1102,10 +1102,11 @@ impl TestArgs {
 
         let native = self.native || profile_args.as_ref().is_some_and(|p| p.test.native);
         let native_flags = crate::pack_command::NativeBuildFlags {
-            strict: self.native_flags.strict
-                || profile_args
-                    .as_ref()
-                    .is_some_and(|p| p.test.native_flags.strict),
+            rust: profile_args
+                .as_ref()
+                .map_or(self.native_flags.rust, |profile| {
+                    self.native_flags.rust.or(profile.test.native_flags.rust)
+                }),
             runtime_lib: self.native_flags.runtime_lib.clone(),
             std_lib_dir: self.native_flags.std_lib_dir.clone(),
         };

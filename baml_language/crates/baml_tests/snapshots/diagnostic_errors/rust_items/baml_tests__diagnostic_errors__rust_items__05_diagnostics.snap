@@ -1,6 +1,6 @@
 ---
 source: crates/baml_tests/src/generated_tests.rs
-assertion_line: 25574
+assertion_line: 26507
 ---
 === COMPILER2 DIAGNOSTICS ===
   [hir] E0189
@@ -53,8 +53,8 @@ assertion_line: 25574
   × `//rust:allow_object_writes` applies only to a `rust function`
     ╭─[rust_items.baml:28:1]
  28 │ //rust:allow_object_writes
-    · ────┬────
-    ·     ╰── this function is not a `rust function`
+    · ─────────────┬────────────
+    ·              ╰── this function is not a `rust function`
     ╰────
 
   [hir] E0010

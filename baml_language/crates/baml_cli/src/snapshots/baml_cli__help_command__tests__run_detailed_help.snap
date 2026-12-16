@@ -109,8 +109,15 @@ Build options:
       --native
           Compile and run natively via Cranelift (AOT) instead of the VM
 
+Rust options:
       --strict
-          Fail if a Rust function is still a `baml_todo!` (requires `--native`)
+          Fail if a Rust function is still a `baml_todo!`
+
+      --locked
+          Fail if `Cargo.lock` would have to change
+
+      --offline
+          Compile without the network, with the Rust libraries that are already here
 
 Global options:
       --project-dir <PATH>

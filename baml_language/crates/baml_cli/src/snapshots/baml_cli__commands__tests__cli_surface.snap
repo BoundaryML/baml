@@ -22,7 +22,9 @@ baml init
   --workspace [default: false]
   <path> [default: .]
 baml check
+  --locked [default: false]
   --native [default: false]
+  --offline [default: false]
   --rust [default: false]
   --strict [default: false]
   --workspace [default: false]
@@ -40,11 +42,13 @@ baml test
   --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
   --incremental [default: false] (hidden)
   --list [default: false]
+  --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
   --native [default: false]
   --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
+  --offline [default: false]
   --profile <NAME>
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
@@ -63,8 +67,10 @@ baml run
   --hot [default: false]
   --include-generated [default: false]
   --list [default: false]
+  --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --native [default: false]
+  --offline [default: false]
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --std-lib-dir <DIR> (hidden)
@@ -79,7 +85,9 @@ baml pack
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>
+  --locked [default: false]
   --native [default: false]
+  --offline [default: false]
   --runtime-lib <PATH> (hidden)
   --shared [default: false]
   --std-lib-dir <DIR> (hidden)

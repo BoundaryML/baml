@@ -59,6 +59,9 @@ pub enum CompiledFuncKey {
     TopLevel(FuncId),
     /// A nested lambda inside `root` addressed by its index chain `path`.
     Lambda { root: FuncId, path: Vec<usize> },
+    /// The child that the linker gave a Rust function, so that the function can
+    /// be used as a value. It is called like a top-level function.
+    RustValue(FuncId),
 }
 
 impl CompiledFuncKey {
@@ -69,12 +72,13 @@ impl CompiledFuncKey {
             Self::Lambda { root, path } => path
                 .iter()
                 .fold(&program.func(*root).1.body, |f, &idx| &f.lambdas[idx]),
+            Self::RustValue(fid) => &program.func(*fid).1.body.lambdas[0],
         }
     }
 
     pub fn root(&self) -> FuncId {
         match self {
-            Self::TopLevel(fid) | Self::Lambda { root: fid, .. } => *fid,
+            Self::TopLevel(fid) | Self::Lambda { root: fid, .. } | Self::RustValue(fid) => *fid,
         }
     }
 }
@@ -721,8 +725,11 @@ impl ReachableSet {
             .map(CompiledFuncId::new)
     }
 
+    /// What a value that refers to `fid` points to. For anything but a Rust
+    /// function, direct calls go there too.
     pub fn compiled_func_id(&self, fid: FuncId) -> Option<CompiledFuncId> {
         self.func_id(&CompiledFuncKey::TopLevel(fid))
+            .or_else(|| self.func_id(&CompiledFuncKey::RustValue(fid)))
     }
 
     pub fn lambda_func_id(&self, root: FuncId, path: &[usize]) -> Option<CompiledFuncId> {
@@ -1364,7 +1371,16 @@ impl<'a> ReachState<'a> {
     /// trampoline and a static `RawFunctionObject`.
     fn func_value(&mut self, fid: FuncId) {
         self.enqueue_func(fid);
-        self.mark_needs_trampoline_top(fid);
+        if let MirFunctionKind::Builtin { rust, .. } = &self.program.func(fid).1.body.kind {
+            if rust.is_none() {
+                return;
+            }
+            let key = CompiledFuncKey::RustValue(fid);
+            self.funcs.push(key.clone());
+            self.needs_trampoline(key);
+        } else {
+            self.mark_needs_trampoline_top(fid);
+        }
         self.raw_func_values.insert(fid);
     }
 
@@ -1826,7 +1842,7 @@ impl<'a> ReachState<'a> {
             self.register_template(&elem);
         }
         let path = match key {
-            CompiledFuncKey::TopLevel(_) => &[][..],
+            CompiledFuncKey::TopLevel(_) | CompiledFuncKey::RustValue(_) => &[][..],
             CompiledFuncKey::Lambda { path, .. } => path,
         };
         let mut refs = Refs {
@@ -1959,11 +1975,7 @@ impl<'a> ReachState<'a> {
             .iter()
             .filter_map(|k| keys.binary_search(k).ok().map(CompiledFuncId::new))
             .collect();
-        let raw_func_values = self
-            .raw_func_values
-            .into_iter()
-            .filter(|&fid| top_level_id(&keys, fid).is_some())
-            .collect();
+        let raw_func_values = self.raw_func_values.into_iter().collect();
         let class_hooks = self
             .class_hooks
             .into_iter()
@@ -1996,6 +2008,9 @@ impl<'a> ReachState<'a> {
                     let (symbol_name, display_name) = match &key {
                         CompiledFuncKey::TopLevel(fid) => {
                             (format!("__baml_fn_{}", fid.raw()), display(*fid))
+                        }
+                        CompiledFuncKey::RustValue(fid) => {
+                            (format!("__baml_fn_{}_value", fid.raw()), display(*fid))
                         }
                         CompiledFuncKey::Lambda { root, path } => {
                             let suffix = path.iter().fold(String::new(), |mut s, p| {

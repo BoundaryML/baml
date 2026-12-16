@@ -16,7 +16,7 @@ use crate::{
     output::{Command, CommandContext, Outcome},
     project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
-    rust_build, rust_project,
+    rust::{self, RustOptions},
 };
 
 /// Check BAML source files for compiler errors.
@@ -50,15 +50,15 @@ pub struct CheckArgs {
     #[arg(long, help_heading = "Build options")]
     pub rust: bool,
 
-    /// Fail if a Rust function is still a `baml_todo!` (requires `--rust`).
-    #[arg(long, requires = "rust", help_heading = "Build options")]
-    pub strict: bool,
+    #[command(flatten)]
+    pub rust_options: RustOptions,
 }
 
 impl Command for CheckArgs {
     type Output = ();
 
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+        self.rust_options.require("--rust", self.rust)?;
         let reporter = Reporter::new();
         let packages = Scope::open(cx.project_dir.as_deref())?
             .many(&self.packages)?
@@ -114,16 +114,16 @@ impl Command for CheckArgs {
             return Ok(Outcome::new((), ExitCode::Failure));
         };
 
-        let rust = rust_project::sync_all(&db, &roots)?;
-        for package in &rust {
+        let packages = rust::sync_all(&db, &roots)?;
+        for package in &packages {
             for path in &package.created {
                 reporter.status("Created", path.display().to_string());
             }
         }
         if self.rust {
             reporter.spin("Checking", format!("{what} and their Rust"));
-            rust_build::check(&rust, self.strict)?;
-        } else if !rust.is_empty() {
+            rust::check(&packages, self.rust_options)?;
+        } else if !packages.is_empty() {
             crate::reporter::print_note("run `baml check --rust` to check the Rust code too");
         }
 

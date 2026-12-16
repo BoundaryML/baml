@@ -1,0 +1,144 @@
+//! BAML packages with functions written in Rust.
+//!
+//! The *home* of a package is the top of its workspace, or the package itself
+//! if it is in none. It has the Cargo workspace:
+//!
+//! ```text
+//! Cargo.toml                      created once
+//! rust-toolchain.toml             created once
+//! packages/auth/Cargo.toml        created once
+//! packages/auth/baml_src/lib.rs   created once
+//! .baml/rust/generated/           baml_auth and connectors_auth, always up to date
+//! .baml/rust/program/             what is compiled for one program
+//! .baml/rust/target/              what Cargo compiled
+//! ```
+
+mod build;
+mod cargo;
+mod files;
+mod output;
+mod package;
+mod project;
+mod sdk;
+
+use std::path::{Component, Path, PathBuf};
+
+use anyhow::{Context as _, Result};
+use baml_rust_workspace::write_file_if_changed_atomic;
+
+pub(crate) use build::{build, check};
+pub(crate) use project::{RustPackage, home_of, sync, sync_all};
+
+/// The Rust that baml's prebuilt runtime was compiled with. Code from another
+/// version may not link with it.
+const RUST_VERSION: &str = "1.100.1";
+
+/// The folder in a home for everything that baml writes about Rust.
+const RUST_DIR: &str = ".baml/rust";
+const GENERATED_DIR: &str = ".baml/rust/generated";
+const CARGO_TOML: &str = "Cargo.toml";
+const CARGO_LOCK: &str = "Cargo.lock";
+const LIB_RS: &str = "lib.rs";
+
+/// How to treat the Rust code of a project.
+#[derive(clap::Args, Clone, Copy, Debug, Default)]
+pub struct RustOptions {
+    /// Fail if a Rust function is still a `baml_todo!`.
+    #[arg(long, help_heading = "Rust options")]
+    pub strict: bool,
+
+    /// Fail if `Cargo.lock` would have to change.
+    #[arg(long, help_heading = "Rust options")]
+    pub locked: bool,
+
+    /// Compile without the network, with the Rust libraries that are already here.
+    #[arg(long, help_heading = "Rust options")]
+    pub offline: bool,
+}
+
+impl RustOptions {
+    /// What is turned on here or in `other`.
+    pub(crate) fn or(self, other: Self) -> Self {
+        Self {
+            strict: self.strict || other.strict,
+            locked: self.locked || other.locked,
+            offline: self.offline || other.offline,
+        }
+    }
+
+    /// Rejects these flags on a command that does nothing with Rust code unless
+    /// it has the flag `needed`.
+    pub(crate) fn require(self, needed: &str, has_needed: bool) -> Result<()> {
+        let given = [
+            ("--strict", self.strict),
+            ("--locked", self.locked),
+            ("--offline", self.offline),
+        ];
+        match given.iter().find(|(_, is_given)| *is_given) {
+            Some((flag, _)) if !has_needed => {
+                crate::usage_bail!("`{flag}` can only be used with `{needed}`.")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+fn read(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
+}
+
+fn read_toml(path: &Path) -> Result<toml::Table> {
+    read(path)?
+        .parse()
+        .with_context(|| format!("cannot read {}", path.display()))
+}
+
+/// Writes `text` unless it is already there, so that Cargo does not compile
+/// the file again.
+fn write(path: &Path, text: &str) -> Result<()> {
+    let folder = path.parent().expect("a file is in a folder");
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("cannot create the folder {}", folder.display()))?;
+    write_file_if_changed_atomic(path, text)
+        .with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// The path from the folder `from` to `to`, which are both absolute.
+fn relative(from: &Path, to: &Path) -> PathBuf {
+    let shared = from
+        .components()
+        .zip(to.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if shared == 0 {
+        // Another drive on Windows.
+        return to.to_path_buf();
+    }
+    let up = from.components().skip(shared).map(|_| Component::ParentDir);
+    up.chain(to.components().skip(shared)).collect()
+}
+
+/// A path for a TOML file, which has `/` on Windows too.
+fn slashes(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relative_path_goes_up_and_down() {
+        let path = |from, to| slashes(&relative(Path::new(from), Path::new(to)));
+        assert_eq!(path("/a/.baml/rust/x", "/a"), "../../..");
+        assert_eq!(path("/a", "/a/packages/auth"), "packages/auth");
+        assert_eq!(path("/a/b", "/a/c/d"), "../c/d");
+    }
+
+    #[test]
+    fn baml_builds_with_the_rust_of_its_repository() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rust-toolchain.toml");
+        let toolchain = read(&path).unwrap();
+        assert!(toolchain.contains(&format!("\"{RUST_VERSION}\"")));
+    }
+}

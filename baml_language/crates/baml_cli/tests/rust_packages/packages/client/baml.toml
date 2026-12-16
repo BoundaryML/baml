@@ -1,0 +1,5 @@
+[package]
+name = "client"
+
+[dependencies]
+library = { path = "../library" }

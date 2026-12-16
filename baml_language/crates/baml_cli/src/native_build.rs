@@ -2,7 +2,7 @@
 //!
 //! `LinkedMirProgram` goes through `baml_cranelift::compile`, and is linked with
 //! the prebuilt runtime and standard library. If the program can reach a Rust
-//! function of a package, [`rust_build`] compiles that package's Rust at the same
+//! function of a package, [`rust`] compiles that package's Rust at the same
 //! time. Otherwise no Rust tool runs.
 
 use std::path::{Path, PathBuf};
@@ -18,8 +18,7 @@ use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
     reporter::Reporter,
-    rust_build, rust_project,
-    rust_project::RustPackage,
+    rust::{self, RustOptions, RustPackage},
 };
 
 /// How much to optimize the user's Rust.
@@ -37,8 +36,7 @@ pub(crate) struct NativeBuildConfig<'a> {
     pub profile: NativeBuildProfile,
     pub runtime_lib: Option<&'a Path>,
     pub std_lib_dir: Option<&'a Path>,
-    /// Refuse to compile a Rust function that is not written yet.
-    pub strict: bool,
+    pub rust: RustOptions,
     pub reporter: &'a Reporter,
 }
 
@@ -84,22 +82,25 @@ pub(crate) fn build_native_artifact(
     };
 
     let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
-    let rust = reachable_rust(db, root, linked, roots)?;
-    let (object, extras) = if rust.is_empty() {
+    let packages = reachable_rust(db, root, linked, roots)?;
+    let (object, extras) = if packages.is_empty() {
         config
             .reporter
             .spin("Compiling", format!("BAML ({})", config.target_triple));
         (compile()?, ExtraLinkInputs::default())
     } else {
-        let names: Vec<&str> = rust.iter().map(|package| package.name.as_str()).collect();
+        let names: Vec<&str> = packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect();
         config.reporter.spin(
             "Compiling",
             format!("BAML and the Rust of {}", names.join(", ")),
         );
-        let home = rust_project::home_of(&absolute(root.path(db))?);
+        let home = rust::home_of(&absolute(root.path(db))?);
         let (object, extras) = std::thread::scope(|scope| {
             let baml = scope.spawn(compile);
-            let rust = rust_build::build(&rust, &home, output_kind, config);
+            let rust = rust::build(&packages, &home, output_kind, config);
             let baml = baml
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -170,7 +171,7 @@ fn reachable_rust(
                 .iter()
                 .any(|name| *name == package.display_name.as_str())
         {
-            match rust_project::sync(db, source)? {
+            match rust::sync(db, source)? {
                 Some(package) => packages.push(package),
                 None => bail!("package `{}` has no Rust files", package.display_name),
             }

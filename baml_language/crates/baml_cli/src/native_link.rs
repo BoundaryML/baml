@@ -32,23 +32,19 @@ pub enum NativeOutputKind {
     SharedLibrary,
 }
 
-/// Additional linker inputs produced by a BEP-092 Option A Cargo umbrella build.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+/// What the Rust code of a program adds to the link.
+#[derive(Debug, Clone, Default)]
 pub struct ExtraLinkInputs {
-    /// Additional static archives (e.g. `libbaml_native_umbrella.a`).
-    #[serde(default)]
+    /// Additional static archives (e.g. `libprogram_<id>.a`).
     pub archives: Vec<PathBuf>,
     /// Native library search directories (`-L <dir>` / `/LIBPATH:<dir>`), from
     /// Cargo JSON `build-script-executed` `linked_paths`.
-    #[serde(default)]
     pub lib_dirs: Vec<PathBuf>,
     /// macOS framework search directories (`-F <dir>`), from `framework=<dir>`
     /// entries in Cargo JSON `linked_paths`.
-    #[serde(default)]
     pub framework_dirs: Vec<PathBuf>,
     /// Extra native link arguments parsed (quote-aware) from
     /// `rustc --print=native-static-libs`.
-    #[serde(default)]
     pub native_static_libs: Vec<String>,
 }
 

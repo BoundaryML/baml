@@ -9,10 +9,10 @@ path = "baml_src/lib.rs"
 
 [dependencies]
 baml_pkg_io = { workspace = true }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tempfile = "3"
-tokio = { version = "1", features = ["fs", "io-util", "net"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

@@ -9,8 +9,8 @@ path = "baml_src/lib.rs"
 
 [dependencies]
 baml_pkg_hash = { workspace = true }
-hex = "0.4"
-sha2 = "0.10"
+hex = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true

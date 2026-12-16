@@ -102,10 +102,6 @@ pub(super) fn traits(
             }
         }
     }
-    // A package that is linked but has no functions in `root` still has a
-    // `Package` to implement something for.
-    namespace_trait(&mut traits, types, &[]);
-
     for function in &input.functions {
         let plan = plan_function(function, types)?;
         let owner = match &function.class {

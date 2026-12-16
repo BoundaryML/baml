@@ -2922,11 +2922,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 )
             }
             Rvalue::CurrentPackage => {
-                let root_fid = match &self.spec.key {
-                    CompiledFuncKey::TopLevel(fid) => *fid,
-                    CompiledFuncKey::Lambda { root, .. } => *root,
-                };
-                let (pkg_idx, _) = self.program.func(root_fid);
+                let (pkg_idx, _) = self.program.func(self.spec.key.root());
                 let idx_val = self
                     .builder
                     .ins()
@@ -2976,8 +2972,8 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<GcVal, UnsupportedMir> {
         const CONSTRUCT: &str = "Rvalue::MakeClosure";
         let (root_fid, mut child_path) = match &self.spec.key {
-            CompiledFuncKey::TopLevel(fid) => (*fid, Vec::new()),
             CompiledFuncKey::Lambda { root, path } => (*root, path.clone()),
+            key => (key.root(), Vec::new()),
         };
         child_path.push(lambda_idx);
         let lam_cfid = self

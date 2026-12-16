@@ -58,7 +58,7 @@ fn emit_class(syntax: &Syntax<'_>, path: &ItemPath, class: &ClassItem) -> TokenS
         .collect();
 
     let definition = if class.is_ownable {
-        owned_class(syntax, &name, &doc, &fields)
+        owned_class(syntax, path, &name, &doc, &fields)
     } else {
         let note = " Rust cannot hold all of its fields in a struct, so it has no value here.";
         quote! {
@@ -142,9 +142,15 @@ struct Field<'t> {
     ty: &'t RustTy,
 }
 
-fn owned_class(syntax: &Syntax<'_>, name: &Ident, doc: &str, fields: &[Field<'_>]) -> TokenStream {
+fn owned_class(
+    syntax: &Syntax<'_>,
+    path: &ItemPath,
+    name: &Ident,
+    doc: &str,
+    fields: &[Field<'_>],
+) -> TokenStream {
     let declared = fields.iter().map(|Field { rust_name, ty, .. }| {
-        let ty = syntax.ty(ty, Form::Owned);
+        let ty = syntax.owned_field(path, ty);
         quote!(pub #rust_name: #ty)
     });
     let described = fields.iter().map(

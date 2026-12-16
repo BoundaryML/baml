@@ -134,6 +134,13 @@ pub fn connectors_crate_name(package: &str) -> String {
     format!("{CONNECTORS_PREFIX}{}", cargo_slug(package))
 }
 
+/// [`connectors_crate_name`] of the package that has the types crate `types`.
+#[must_use]
+pub fn connectors_of_types_crate(types: &str) -> String {
+    let package = types.strip_prefix(TYPES_PREFIX).unwrap_or(types);
+    format!("{CONNECTORS_PREFIX}{package}")
+}
+
 /// Generates the crates of a package.
 ///
 /// # Errors
@@ -160,7 +167,10 @@ pub fn generate_package(
     Ok(GeneratedPackage {
         types: GeneratedCrate {
             files: BTreeMap::from([
-                ("Cargo.toml".into(), types_manifest(&types_name, locations)),
+                (
+                    "Cargo.toml".into(),
+                    types_manifest(&types_name, &locations.runtime),
+                ),
                 ("src/lib.rs".into(), types_crate(input, &types, &traits)?),
             ]),
             name: types_name.clone(),
@@ -189,8 +199,23 @@ const DO_NOT_EDIT: &str = "// Written by baml. Your changes would be lost.\n\n";
 
 // ── Crates ───────────────────────────────────────────────────────────────────
 
-fn types_manifest(name: &str, locations: &Locations) -> String {
-    let runtime = locations.runtime.to_dependency(&["tokio"]);
+/// Stands in for the types crate `name` of a package that baml has not looked at
+/// yet, so that Cargo can load a workspace with it.
+#[must_use]
+pub fn placeholder_crate(name: &str, runtime: &RuntimeDepSpec) -> GeneratedCrate {
+    let code = "compile_error!(\"run `baml check` in this project first\");\n";
+    GeneratedCrate {
+        name: name.to_owned(),
+        files: [
+            ("src/lib.rs".into(), format!("{DO_NOT_EDIT}{code}")),
+            ("Cargo.toml".into(), types_manifest(name, runtime)),
+        ]
+        .into(),
+    }
+}
+
+fn types_manifest(name: &str, runtime: &RuntimeDepSpec) -> String {
+    let runtime = runtime.to_dependency(&["tokio"]);
     format!(
         "# Written by baml. Your changes would be lost.\n\
          [package]\n\
@@ -517,7 +542,6 @@ fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
     let package = format_ident!("Package");
     let impls: Vec<TokenStream> = traits
         .iter()
-        .filter(|(path, item)| emit_traits::has_items(path, item))
         .map(|(path, item)| emit_traits::starter_impl(&syntax, path, item, &package))
         .collect();
     let structs: Vec<TokenStream> = traits

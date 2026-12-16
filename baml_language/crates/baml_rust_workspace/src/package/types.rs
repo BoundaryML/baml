@@ -623,14 +623,13 @@ impl<'a> Types<'a> {
     }
 
     /// The classes and unions that a plain Rust value can hold: nothing inside
-    /// is opaque, and none contains itself without a list or map between.
+    /// is opaque.
     fn ownable_items(&self) -> BTreeSet<ItemPath> {
         let mut ownable: BTreeSet<ItemPath> = self
             .items
             .iter()
             .filter(|(_, item)| !matches!(item, Item::Class(class) if class.is_generic))
             .map(|(path, _)| path.clone())
-            .filter(|path| !self.contains_itself(path))
             .collect();
         loop {
             let opaque: Vec<ItemPath> = ownable
@@ -677,10 +676,15 @@ impl<'a> Types<'a> {
         }
     }
 
-    fn contains_itself(&self, start: &ItemPath) -> bool {
-        let mut seen = HashSet::new();
-        let mut open = vec![start];
+    /// Whether a Rust value of `outer` would store one of `inner` in place, so
+    /// with no list or map between.
+    pub(super) fn stores(&self, outer: &ItemPath, inner: &ItemPath) -> bool {
+        let mut seen = HashSet::from([outer]);
+        let mut open = vec![outer];
         while let Some(path) = open.pop() {
+            if path == inner {
+                return true;
+            }
             let Some(item) = self.items.get(path) else {
                 continue;
             };
@@ -688,14 +692,7 @@ impl<'a> Types<'a> {
             for ty in item.parts() {
                 ty.direct_items(&mut direct);
             }
-            for next in direct {
-                if next == start {
-                    return true;
-                }
-                if seen.insert(next) {
-                    open.push(next);
-                }
-            }
+            open.extend(direct.into_iter().filter(|next| seen.insert(next)));
         }
         false
     }

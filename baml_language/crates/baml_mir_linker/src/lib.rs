@@ -22,6 +22,7 @@ mod bind;
 mod optimize;
 mod order;
 mod relocate;
+mod rust_values;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod types;
@@ -49,8 +50,9 @@ pub fn link(
 ) -> Result<LinkedMirProgram, MirLinkError> {
     let (meta_digests, bound_deps) = bind::validate_and_bind(inputs, root_package)?;
     let init_order = order::compute_init_order(inputs)?;
-    let program =
+    let mut program =
         relocate::link_and_relocate(inputs, root_package, &meta_digests, &bound_deps, init_order)?;
+    rust_values::add_rust_values(&mut program);
 
     if cfg!(debug_assertions)
         && let Err(err) = program.validate()

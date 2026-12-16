@@ -2381,7 +2381,10 @@ class PlainClass {
         assert_eq!(top_get.rust_crate.as_deref(), Some("http"));
         assert_eq!(
             top_get.directives,
-            RustDirectives::NONE.with(RustDirective::Async)
+            RustDirectives::NONE
+                .with(RustDirective::Async)
+                .with(RustDirective::ObjectWrites),
+            "an async function may also write objects"
         );
 
         let top_bare = function_data(&db, find_function_loc(&db, file, "top_bare"));

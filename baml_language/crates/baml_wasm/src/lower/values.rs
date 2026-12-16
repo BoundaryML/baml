@@ -643,11 +643,7 @@ impl FnCx<'_, '_> {
                 )?)
             }
             Rvalue::CurrentPackage => {
-                let root = match &self.spec.key {
-                    CompiledFuncKey::TopLevel(fid) => *fid,
-                    CompiledFuncKey::Lambda { root, .. } => *root,
-                };
-                let (pkg, _) = self.m.program.func(root);
+                let (pkg, _) = self.m.program.func(self.spec.key.root());
                 let idx = self.m.reloc.package(*pkg);
                 Val::Boxed(self.rt_out_check(
                     RtImport::CurrentPackage,
@@ -1489,8 +1485,8 @@ impl FnCx<'_, '_> {
         templates: &[TyTemplate],
     ) -> R<ValueLocal> {
         let (root, mut path) = match &self.spec.key {
-            CompiledFuncKey::TopLevel(fid) => (*fid, Vec::new()),
             CompiledFuncKey::Lambda { root, path } => (*root, path.clone()),
+            key => (key.root(), Vec::new()),
         };
         path.push(lambda_idx);
         let reach = self.m.reach;

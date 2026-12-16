@@ -224,6 +224,28 @@ impl<'a> Syntax<'a> {
         }
     }
 
+    /// The type of a field in the struct of `class`. A value that can contain
+    /// the class again is boxed, because the struct would have no finite size.
+    pub(super) fn owned_field(&self, class: &ItemPath, ty: &RustTy) -> TokenStream {
+        match ty {
+            RustTy::Class(path) | RustTy::Union(path) if self.types.stores(path, class) => {
+                let boxed = self.std("boxed", "Box");
+                let inner = self.ty(ty, Form::Owned);
+                quote!(#boxed<#inner>)
+            }
+            RustTy::Option(inner) => {
+                let option = self.std("option", "Option");
+                let inner = self.owned_field(class, inner);
+                quote!(#option<#inner>)
+            }
+            RustTy::Tuple(items) => {
+                let items = items.iter().map(|item| self.owned_field(class, item));
+                quote!((#(#items,)*))
+            }
+            _ => self.ty(ty, Form::Owned),
+        }
+    }
+
     /// The type of an error, inside `Throws` or `Func`.
     pub(super) fn error(&self, ty: &RustTy) -> TokenStream {
         if self.types.is_throwable(ty) {
