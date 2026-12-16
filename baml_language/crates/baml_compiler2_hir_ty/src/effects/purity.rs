@@ -285,7 +285,7 @@ fn source_body_dispatches_are_pure<'db>(
             Expr::Index { base, index, .. } | Expr::OptionalIndex { base, index, .. } => {
                 let index_ty = inference.type_of_expr.get(index);
                 let key_ty = inference.type_of_expr.get(base).map(|ty| {
-                    match facts.unfold_alias(ty.clone(), 64) {
+                    match facts.unfold_alias(ty.clone()) {
                         Ty::Map { key, .. } => (*key).clone(),
                         other => other,
                     }
@@ -322,7 +322,7 @@ fn source_body_dispatches_are_pure<'db>(
             }
             Expr::Map { .. } => {
                 let key_ty = inference.type_of_expr.get(&expr_id).and_then(|ty| {
-                    match facts.unfold_alias(ty.clone(), 64) {
+                    match facts.unfold_alias(ty.clone()) {
                         Ty::Map { key, .. } => Some((*key).clone()),
                         _ => None,
                     }
@@ -376,7 +376,7 @@ fn source_body_dispatches_are_pure<'db>(
             let coll_ty = inference
                 .type_of_expr
                 .get(&expr_id)
-                .map(|ty| facts.unfold_alias(ty.clone(), 64));
+                .map(|ty| facts.unfold_alias(ty.clone()));
             // Built-in list, map, and string iterators live in stdlib and are pure.
             if matches!(coll_ty, Some(Ty::List(_) | Ty::Map { .. } | Ty::String)) {
                 continue;
@@ -481,7 +481,7 @@ fn collect_structural_receiver_tys(
         if depth == 0 {
             return false;
         }
-        match facts.unfold_alias(ty.clone(), 64) {
+        match facts.unfold_alias(ty.clone()) {
             Ty::Int
             | Ty::Float
             | Ty::String
@@ -601,7 +601,7 @@ fn resolve_for_iterator_tys(
             }
             let for_plain = impl_facts.for_ty_pattern.to_plain();
             if matches!(
-                type_facts.unfold_alias(for_plain.clone(), 64),
+                type_facts.unfold_alias(for_plain.clone()),
                 Ty::TypeVar(_) | Ty::Unknown | Ty::Error
             ) {
                 // Blanket impl could match `coll_ty`; fall back conservatively.
@@ -691,7 +691,7 @@ fn extract_source_iter_tys(
         });
     if let Some(tail) = tail_expr {
         let tail_ty = apply_bindings(inf.type_of_expr.get(&tail)?);
-        if !matches!(type_facts.unfold_alias(tail_ty.clone(), 64), Ty::Never) {
+        if !matches!(type_facts.unfold_alias(tail_ty.clone()), Ty::Never) {
             let ty = concrete_receiver_ty(type_facts, &tail_ty)?;
             if !iter_tys.contains(&ty) {
                 iter_tys.push(ty);
@@ -703,7 +703,7 @@ fn extract_source_iter_tys(
 }
 
 fn concrete_receiver_ty(facts: &Facts<'_>, ty: &Ty) -> Option<Ty> {
-    match facts.unfold_alias(ty.clone(), 64) {
+    match facts.unfold_alias(ty.clone()) {
         Ty::Class(qtn, args) => Some(Ty::Class(qtn, args)),
         Ty::Enum(qtn) | Ty::EnumVariant(qtn, _) => Some(Ty::Enum(qtn)),
         _ => None,
@@ -729,8 +729,8 @@ fn impl_pattern_may_match(facts: &Facts<'_>, pattern: &Ty, concrete: &Ty) -> boo
         if !visited.insert((pattern.clone(), concrete.clone())) {
             return true;
         }
-        let p = facts.unfold_alias(pattern.clone(), 64);
-        let c = facts.unfold_alias(concrete.clone(), 64);
+        let p = facts.unfold_alias(pattern.clone());
+        let c = facts.unfold_alias(concrete.clone());
         match (&p, &c) {
             (Ty::TypeVar(_) | Ty::Unknown | Ty::Error, _)
             | (_, Ty::TypeVar(_) | Ty::Unknown | Ty::Error) => true,
@@ -852,7 +852,7 @@ fn resolve_dispatch_method_is_pure<'db>(
 
     // Exact bound-aware resolution when we know the receiver and concrete interface args.
     if let (Some(recv), Some(expected_iface)) = (receiver_ty, target_iface.as_ref()) {
-        let unfolded_arg = iface_arg_ty.map(|arg| type_facts.unfold_alias(arg.clone(), 64));
+        let unfolded_arg = iface_arg_ty.map(|arg| type_facts.unfold_alias(arg.clone()));
         let iface_generics: Option<Box<[baml_type::interned::Ty]>> =
             if !dispatch_iface_takes_arg(method.as_str()) {
                 Some(Box::default())

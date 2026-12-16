@@ -476,6 +476,9 @@ pub enum DiagnosticId {
     /// A folder holding BAML files has a name that cannot be a namespace
     /// (E0197).
     InvalidFolderName,
+    /// Replacing a use of a type alias by the alias's body would build a type
+    /// past the size limit (E0198).
+    TypeAliasUseTooLarge,
 }
 
 impl DiagnosticId {
@@ -691,6 +694,7 @@ impl DiagnosticId {
             DiagnosticId::ExplicitCleanupCall => "E0195",
             DiagnosticId::RustClassImplementsCleanup => "E0196",
             DiagnosticId::InvalidFolderName => "E0197",
+            DiagnosticId::TypeAliasUseTooLarge => "E0198",
         }
     }
 }

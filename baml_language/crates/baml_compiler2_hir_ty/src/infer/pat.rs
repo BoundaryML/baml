@@ -1134,8 +1134,8 @@ impl<'db> InferenceContext<'db> {
     /// match - `Dog` matches an `Animal` scrutinee, and vice-versa).
     fn pattern_matchable(&self, pat: &baml_type::Ty, scrut: &baml_type::Ty) -> bool {
         use baml_type::Ty as P;
-        let pat = self.facts.unfold_alias(pat.clone(), 64);
-        let scrut = self.facts.unfold_alias(scrut.clone(), 64);
+        let pat = self.facts.unfold_alias(pat.clone());
+        let scrut = self.facts.unfold_alias(scrut.clone());
         match (&pat, &scrut) {
             (P::Never, _) => true,
             (P::List(a), P::List(b)) => self.pattern_matchable(a, b),
@@ -1187,7 +1187,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn flatten_union_members(&self, ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        match self.facts.unfold_alias(ty.clone(), 64) {
+        match self.facts.unfold_alias(ty.clone()) {
             baml_type::Ty::Union(members) => members
                 .iter()
                 .flat_map(|member| self.flatten_union_members(member))
@@ -1871,10 +1871,7 @@ impl<'db> InferenceContext<'db> {
         unfolding: &mut Vec<Ty>,
         holders: &mut Vec<(Ty, ListHolding)>,
     ) -> bool {
-        if matches!(
-            ty.kind(),
-            InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
-        ) {
+        if let InferTy::TypeAlias(_) = ty.kind() {
             if unfolding.contains(ty) {
                 return true;
             }
@@ -2206,7 +2203,6 @@ fn tuple_pattern_is_open(ty: &Ty) -> bool {
             | InferTy::AssociatedTypeProjection { .. }
             | InferTy::InferVar { .. }
             | InferTy::TypeAlias(_)
-            | InferTy::GenericTypeAlias(..)
             | InferTy::Error
     )
 }
@@ -2236,7 +2232,7 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::InferVar { .. }
         | InferTy::Error => Some(ListHolding::AnyElements),
         // An alias that did not unfold: its shape is not known here.
-        InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => Some(ListHolding::AnyElements),
+        InferTy::TypeAlias(_) => Some(ListHolding::AnyElements),
         // A union an alias unfolded to: a caller that needs its members
         // unfolds it first; one that does not cannot tell.
         InferTy::Union(_) => Some(ListHolding::AnyElements),
@@ -2343,7 +2339,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
 
     fn enumerate_ctors(&self, ty: &baml_type::Ty) -> Vec<Ctor> {
         use baml_type::Ty as P;
-        let ty = self.infer.facts.unfold_alias(ty.clone(), 8);
+        let ty = self.infer.facts.unfold_alias(ty.clone());
         match &ty {
             P::Bool => vec![
                 Ctor::Type(P::Literal(
@@ -2359,7 +2355,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
             P::Never => vec![],
             P::Union(members) => members
                 .iter()
-                .map(|member| Ctor::UnionMember(self.infer.facts.unfold_alias(member.clone(), 8)))
+                .map(|member| Ctor::UnionMember(self.infer.facts.unfold_alias(member.clone())))
                 .collect(),
             P::Enum(qtn) => self
                 .infer
@@ -2478,7 +2474,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
     }
 
     fn list_element_type(&self, ty: &baml_type::Ty) -> baml_type::Ty {
-        match self.infer.facts.unfold_alias(ty.clone(), 8) {
+        match self.infer.facts.unfold_alias(ty.clone()) {
             baml_type::Ty::List(element) => *element,
             other => other,
         }

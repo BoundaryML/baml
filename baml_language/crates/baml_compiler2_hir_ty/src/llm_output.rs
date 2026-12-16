@@ -139,8 +139,7 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
                     name: name.to_string(),
                     alias: st.alias,
                     skip: st.skip,
-                    ty: RuntimeTy::try_from(&crate::facts::expand_generic_aliases(self.db, &ty))
-                        .map_err(|_| ())?,
+                    ty: RuntimeTy::try_from(&ty).map_err(|_| ())?,
                 })
             })
             .collect::<Result<_, ()>>()?;
@@ -172,11 +171,7 @@ impl JsonDefs<DeclName> for CompilerDefs<'_> {
 
     fn alias_target(&self, head: &DeclName) -> Result<RuntimeTy<DeclName>, ()> {
         let alias = crate::layout::alias_ref_of(self.db, head).ok_or(())?;
-        let value = crate::facts::expand_generic_aliases(
-            self.db,
-            &crate::layout::alias_value(self.db, alias),
-        );
-        RuntimeTy::try_from(&value).map_err(|_| ())
+        RuntimeTy::try_from(&crate::layout::alias_value(self.db, alias)).map_err(|_| ())
     }
 
     /// A `baml.media` class is media, whose JSON form is its own.

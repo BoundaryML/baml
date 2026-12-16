@@ -104,13 +104,6 @@ pub(crate) fn external_class_for_type(
             let expanded = facts.alias_def(qtn)?;
             external_class_for_type(facts, &Ty::from_plain(&expanded), fuel.checked_sub(1)?)
         }
-        InferTy::GenericTypeAlias(qtn, args) => {
-            let (params, body) = facts.generic_alias_template(qtn)?;
-            let bindings: rustc_hash::FxHashMap<ParamTy, Ty> =
-                params.into_iter().zip(args.iter().cloned()).collect();
-            let expanded = Ty::from_plain(&body).substitute_bindings(&bindings);
-            external_class_for_type(facts, &expanded, fuel.checked_sub(1)?)
-        }
         // The language root is looked up here, for a BUILTIN receiver, and
         // not once up front: only a builtin needs it to name its carrier,
         // while a class receiver already carries its own head. Demanding it
