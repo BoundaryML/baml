@@ -106,9 +106,47 @@ impl crate::bindings::path::Rust for Natives {
     }
 
     async fn is_absolute(path: String) -> bool {
-        Path::new(&path).is_absolute()
+        path_is_absolute(&path)
     }
 
+    #[cfg(target_family = "wasm")]
+    async fn _absolute(
+        path: String,
+        base: Option<String>,
+    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
+        use baml_native_rt::host::{self, Status, fs_proto};
+
+        let env = |key| {
+            host::env_get(key).map_err(|e| {
+                crate::bindings::OwnedThrow::Error(crate::bindings::errors::Io::Owned {
+                    message: e.to_string(),
+                })
+            })
+        };
+        let home = match env("HOME")? {
+            Some(bytes) => Some(bytes),
+            None => env("USERPROFILE")?,
+        }
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+
+        let cwd = match host::fs_op(fs_proto::CWD, &[]) {
+            Some(mut op) => match op.next_message().await {
+                Some(msg) if msg.status == Status::End => {
+                    String::from_utf8(msg.data).unwrap_or_else(|_| "/".to_owned())
+                }
+                _ => "/".to_owned(),
+            },
+            None => "/".to_owned(),
+        };
+        Ok(web_path::absolute(
+            &path,
+            base.as_deref(),
+            &cwd,
+            home.as_deref(),
+        ))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     async fn _absolute(
         path: String,
         base: Option<String>,
@@ -138,6 +176,62 @@ impl crate::bindings::path::Rust for Natives {
             }
             .into()
         })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn path_is_absolute(path: &str) -> bool {
+    Path::new(path).is_absolute()
+}
+
+/// `std::path` on wasm32-unknown-unknown does not treat `/` as a root, so
+/// paths on wasm are handled as strings with POSIX rules.
+#[cfg(target_family = "wasm")]
+fn path_is_absolute(path: &str) -> bool {
+    path.starts_with('/')
+}
+
+/// String-based `baml.path` helpers with the POSIX semantics of the native
+/// build, for the wasm runtime where the working directory comes from the host.
+#[cfg(target_family = "wasm")]
+mod web_path {
+    /// Matches `std::path::absolute(base.join(path))` on POSIX: `~` expands
+    /// to `home`, `.` components and repeated slashes are removed, `..`
+    /// components and a trailing slash are kept. A relative `base` is taken
+    /// relative to `cwd`.
+    pub(crate) fn absolute(
+        path: &str,
+        base: Option<&str>,
+        cwd: &str,
+        home: Option<&str>,
+    ) -> String {
+        let expanded = match (home, path.strip_prefix('~')) {
+            (Some(home), Some(rest)) if rest.is_empty() || rest.starts_with('/') => {
+                format!("{home}/{}", rest.trim_matches('/'))
+            }
+            _ => path.to_string(),
+        };
+        let mut full = String::new();
+        if !expanded.starts_with('/') {
+            let base = base.unwrap_or(cwd);
+            if !base.starts_with('/') {
+                full.push_str(cwd);
+                full.push('/');
+            }
+            full.push_str(base);
+            full.push('/');
+        }
+        full.push_str(&expanded);
+
+        let mut out = String::new();
+        for component in full.split('/').filter(|c| !c.is_empty() && *c != ".") {
+            out.push('/');
+            out.push_str(component);
+        }
+        if out.is_empty() || full.ends_with('/') {
+            out.push('/');
+        }
+        out
     }
 }
 

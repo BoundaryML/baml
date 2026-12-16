@@ -37,7 +37,7 @@ impl baml_bindings::Functions for Functions {
                 Err(Call0Error::Thrown(_)) if attempt < limit => {
                     if !delay.is_zero() {
                         cx.tokio_spawn(async move {
-                            tokio::time::sleep(delay).await;
+                            baml_bindings::sleep(delay).await;
                         })
                         .await;
                     }

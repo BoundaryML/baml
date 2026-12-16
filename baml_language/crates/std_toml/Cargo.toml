@@ -25,4 +25,4 @@ toml = { workspace = true }
 toml_edit = { workspace = true }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

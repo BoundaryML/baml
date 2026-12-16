@@ -10,17 +10,44 @@ pub struct Natives;
 
 impl crate::bindings::env::Rust for Natives {
     async fn get(key: String) -> Result<Option<String>, crate::bindings::env::GetError> {
-        match std::env::var(&key) {
-            Ok(v) => Ok(Some(v)),
-            Err(std::env::VarError::NotPresent) => Ok(None),
-            Err(std::env::VarError::NotUnicode(_)) => {
-                Err(crate::bindings::errors::ParseError::Owned {
-                    message: format!("environment variable '{key}' is not valid UTF-8"),
-                }
-                .into())
-            }
-        }
+        lookup(&key)
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn lookup(key: &str) -> Result<Option<String>, crate::bindings::env::GetError> {
+    match std::env::var(key) {
+        Ok(v) => Ok(Some(v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(not_unicode(key)),
+    }
+}
+
+/// On wasm the environment is whatever the host exposes (`env_get`).
+#[cfg(target_family = "wasm")]
+fn lookup(key: &str) -> Result<Option<String>, crate::bindings::env::GetError> {
+    let value =
+        baml_native_rt::host::env_get(key).map_err(|e| crate::bindings::errors::Io::Owned {
+            message: e.to_string(),
+        })?;
+    decode_host_value(key, value)
+}
+
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+fn decode_host_value(
+    key: &str,
+    value: Option<Vec<u8>>,
+) -> Result<Option<String>, crate::bindings::env::GetError> {
+    value
+        .map(|bytes| String::from_utf8(bytes).map_err(|_| not_unicode(key)))
+        .transpose()
+}
+
+fn not_unicode(key: &str) -> crate::bindings::env::GetError {
+    crate::bindings::errors::ParseError::Owned {
+        message: format!("environment variable '{key}' is not valid UTF-8"),
+    }
+    .into()
 }
 
 #[cfg(test)]
@@ -54,5 +81,17 @@ mod tests {
         ))
         .expect("missing var should return Ok(None)");
         assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn host_values_decode_like_os_values() {
+        use crate::decode_host_value;
+
+        assert_eq!(decode_host_value("K", None).unwrap(), None);
+        assert_eq!(
+            decode_host_value("K", Some(b"v".to_vec())).unwrap(),
+            Some("v".to_string())
+        );
+        assert!(decode_host_value("K", Some(vec![0xff])).is_err());
     }
 }

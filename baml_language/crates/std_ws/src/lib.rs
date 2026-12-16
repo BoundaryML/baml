@@ -21,6 +21,12 @@ mod test_backing {
 // build exports.
 #[cfg(not(target_family = "wasm"))]
 mod os;
+#[cfg(not(target_family = "wasm"))]
+pub use os::{Natives, ws};
+
+#[cfg(any(test, target_family = "wasm"))]
+#[cfg_attr(not(target_family = "wasm"), allow(unreachable_pub, dead_code))]
+mod web;
 use std::time::Duration;
 
 use baml_native_rt::BigInt;
@@ -28,8 +34,8 @@ use http::{
     HeaderName, HeaderValue,
     header::{AUTHORIZATION, PROXY_AUTHORIZATION},
 };
-#[cfg(not(target_family = "wasm"))]
-pub use os::{Natives, ws};
+#[cfg(target_family = "wasm")]
+pub use web::{Natives, ws};
 
 use crate::bindings::{time::Duration as BamlDuration, ws::CloseEvent};
 

@@ -18,6 +18,10 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 #[cfg(test)]
 mod test_backing {
     impl ::baml_native_rt::RustClassBacking for crate::random::Xoshiro256PlusPlus {
@@ -143,11 +147,40 @@ impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn fill_entropy(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+    getrandom::getrandom(buf)
+}
+
+/// On wasm, entropy comes from the host's `random_fill` import
+/// (`crypto.getRandomValues`), which cannot fail.
+#[cfg(target_family = "wasm")]
+#[allow(clippy::unnecessary_wraps)]
+fn fill_entropy(buf: &mut [u8]) -> Result<(), std::convert::Infallible> {
+    baml_native_rt::host::random_fill(buf);
+    Ok(())
+}
+
 impl crate::bindings::random::SystemRandom::Rust for Natives {
     async fn _random(_this: crate::bindings::random::SystemRandom::Owned, bytes: i64) -> Vec<u8> {
-        let n = byte_count(bytes).unwrap_or_else(|msg| panic!("{msg}"));
-        let mut buf = try_alloc_zeroed(n).unwrap_or_else(|msg| panic!("{msg}"));
-        if let Err(e) = getrandom::getrandom(&mut buf) {
+        // The binding has no error channel; `defer_panic` / `defer_alloc_failure`
+        // raise the same panic classes as `ChaCha20` and `Xoshiro256PlusPlus`,
+        // without unwinding across wasm32.
+        let n = match byte_count(bytes) {
+            Ok(n) => n,
+            Err(msg) => {
+                baml_native_rt::defer_panic(msg);
+                return Vec::new();
+            }
+        };
+        let mut buf = match try_alloc_zeroed(n) {
+            Ok(buf) => buf,
+            Err(msg) => {
+                baml_native_rt::defer_alloc_failure(msg);
+                return Vec::new();
+            }
+        };
+        if let Err(e) = fill_entropy(&mut buf) {
             panic!("SystemRandom.random: system entropy unavailable: {e}");
         }
         buf
@@ -155,7 +188,7 @@ impl crate::bindings::random::SystemRandom::Rust for Natives {
 
     async fn _random_int(_this: crate::bindings::random::SystemRandom::Owned) -> i64 {
         let mut buf = [0u8; 8];
-        if let Err(e) = getrandom::getrandom(&mut buf) {
+        if let Err(e) = fill_entropy(&mut buf) {
             panic!("SystemRandom.random_int: system entropy unavailable: {e}");
         }
         i64::from_le_bytes(buf)
@@ -249,5 +282,31 @@ mod tests {
         let _ = block_on_ready(Natives::_random_int(Owned {}));
         assert!(seed_array(&[0u8; 31]).is_err());
         assert!(seed_array(&[1u8; 32]).is_ok());
+    }
+
+    #[test]
+    fn system_random_rejects_invalid_and_oversized_counts_consistently() {
+        assert_eq!(baml_native_rt::take_deferred_panic(), None);
+        let bytes = block_on_ready(Natives::_random(Owned {}, -1));
+        assert!(bytes.is_empty());
+        assert_eq!(
+            baml_native_rt::take_deferred_panic(),
+            Some((
+                false,
+                "Rng.random: byte count must be non-negative, got -1".to_string()
+            ))
+        );
+        // Oversized allocation raises `AllocFailure` (consistent with ChaCha20/Xoshiro).
+        let _ = block_on_ready(Natives::_random(Owned {}, i64::MAX));
+        assert_eq!(
+            baml_native_rt::take_deferred_panic(),
+            Some((
+                true,
+                format!("Rng.random: allocation of {} bytes failed", i64::MAX)
+            ))
+        );
+        let bytes = block_on_ready(Natives::_random(Owned {}, 4));
+        assert_eq!(bytes.len(), 4);
+        assert_eq!(baml_native_rt::take_deferred_panic(), None);
     }
 }

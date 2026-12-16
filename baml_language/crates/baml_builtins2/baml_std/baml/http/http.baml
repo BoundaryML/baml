@@ -343,8 +343,9 @@ rust "std_http" function _send(
 /// The limits are the ones `send` applies: `request.timeout` (overridden by the
 /// `timeout` argument) covers opening the stream and reading all of it, and
 /// `request.connect_timeout` covers connecting. `SseStream.next()` throws
-/// `Timeout` once the end-to-end limit elapses. Browser/Wasm does not enforce
-/// these limits.
+/// `Timeout` once the end-to-end limit elapses. On Wasm, the standard JS loader
+/// enforces the total `timeout` (including stream reads) while `connect_timeout`
+/// is not enforced separately; custom browser transports may enforce neither limit.
 ///
 /// # Throws
 ///
