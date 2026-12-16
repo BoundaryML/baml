@@ -212,7 +212,8 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// the transitive dependency's `.bmeta` payload digest (dropping route `via`
 /// and `edge`) so `.bmeta` and `.bcu` bind and unify diamond dependencies by
 /// content hash.
-pub const FORMAT_VERSION: u32 = 49;
+/// Version 50: `baml.panics.Todo` renumbers the `WellKnownType`s after it.
+pub const FORMAT_VERSION: u32 = 50;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

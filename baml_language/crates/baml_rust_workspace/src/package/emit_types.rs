@@ -242,7 +242,7 @@ fn sibling(syntax: &Syntax<'_>, path: &ItemPath, suffix: &str) -> Ident {
         modules: path.modules.clone(),
         name: format!("{}{suffix}", path.name),
     };
-    while syntax.types.items.contains_key(&sibling) {
+    while syntax.types.is_taken(&sibling) {
         sibling.name.push('_');
     }
     rust_ident(&sibling.name)

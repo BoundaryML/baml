@@ -140,7 +140,8 @@ impl<'s> AsyncBaml<'s> {
     }
 
     /// Reads entry `slot` and releases it, so a loop of calls needs no more
-    /// entries than one call.
+    /// entries than one call. A [`Panic`] keeps its entry until the operation
+    /// ends, because it can be dropped on any thread.
     unsafe fn take(roots: Roots, slot: u32) -> RawVal {
         unsafe {
             let raw = roots.get(slot);

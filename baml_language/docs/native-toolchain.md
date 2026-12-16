@@ -24,7 +24,7 @@ The archives come from `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk
 | Building | Needs |
 |---|---|
 | Pure-BAML programs for the host | a system C linker driver: Xcode Command Line Tools on macOS, `cc` (gcc or clang) on Linux, Visual Studio Build Tools (MSVC) on Windows |
-| Projects with `rust` items | the above, plus Rust via [rustup](https://rustup.rs). `baml-cli` pins the Rust version that built the release (currently 1.100.1) and rustup installs it on first use. Without rustup, set `BAML_RUSTC` to a `rustc` of at least that version. Cargo downloads crates.io dependencies on the first build. Homebrew's `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`, which must be on `PATH`. |
+| Projects with `rust` items | the above, plus Rust via [rustup](https://rustup.rs). `baml-cli` pins the Rust version that built the release (currently 1.100.1) and rustup installs it on first use. Without rustup, set `BAML_RUSTC` to a `rustc` of exactly that version. Cargo downloads crates.io dependencies on the first build. With `--offline`, neither Cargo nor rustup downloads anything, so Rust and, for a cross build, its standard library for the target have to be installed already. Homebrew's `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`, which must be on `PATH`. |
 
 ## Cross-compiling (`--target <triple>`)
 
@@ -32,7 +32,7 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 
 | From → to | Linker | Extra requirements |
 |---|---|---|
-| macOS → other macOS arch | Apple `cc -arch` | for `rust` items: rustup installs `<target>` automatically (or `rustup target add <target>` offline) |
+| macOS → other macOS arch | Apple `cc -arch` | for `rust` items: rustup installs `<target>` automatically (with `--offline`, run `rustup target add <target> --toolchain <version>` before) |
 | any → `*-linux-musl` | `rust-lld` from rustup (or `ld.lld` on `PATH`) | rustup or `ld.lld`; for `rust` items: rustup installs `<target>` automatically |
 | any → `*-linux-gnu` | `rust-lld` from rustup (or `ld.lld` on `PATH`), or `BAML_CC` | supply a target glibc sysroot via `BAML_SYSROOT` (or an external cross-linker via `BAML_CC`); for zero-setup Linux cross-builds, target `*-unknown-linux-musl` |
 | any → `*-windows-msvc` | none bundled | set `BAML_CC` to an MSVC-compatible linker |

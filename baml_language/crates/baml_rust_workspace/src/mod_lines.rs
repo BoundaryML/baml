@@ -62,18 +62,27 @@ pub fn update_mod_lines(source_dir: &Path, files: &[PathBuf]) -> Result<ModLines
     if let Some(marked) = marked {
         let outside = [&lib_rs[..marked.start], &lib_rs[marked.end..]].concat();
         // Rust reports what is wrong with a file that does not parse.
-        let Ok(outside) = syn::parse_file(&outside) else {
-            return Ok(ModLines {
+        let unchanged = |lib_rs| {
+            Ok(ModLines {
                 lib_rs,
                 unlisted: Vec::new(),
-            });
+            })
+        };
+        let Ok(outside) = syn::parse_file(&outside) else {
+            return unchanged(lib_rs);
         };
         let by_user: HashSet<String> = modules(&outside.items)
             .map(|module| module.ident.unraw().to_string())
             .collect();
+        // A `#[path]` can lead to files that the name of the module does not tell.
+        let mut reached = Listed::new(source_dir);
+        if !reached.add(&outside.items, Path::new(""), Path::new("")) {
+            return unchanged(lib_rs);
+        }
         let ours = files.iter().filter(|file| {
             let first = file.iter().next().map(Path::new).and_then(Path::file_stem);
-            !first.is_some_and(|name| by_user.contains(&*name.to_string_lossy()))
+            !reached.files.contains(*file)
+                && !first.is_some_and(|name| by_user.contains(&*name.to_string_lossy()))
         });
         let mut lines = lines(ours)?;
         // Only a real difference counts, because the user may format the file.
@@ -85,10 +94,7 @@ pub fn update_mod_lines(source_dir: &Path, files: &[PathBuf]) -> Result<ModLines
         }
     }
 
-    let mut listed = Listed {
-        source_dir,
-        files: HashSet::new(),
-    };
+    let mut listed = Listed::new(source_dir);
     let is_complete = listed.add_file_contents(&lib_rs, Path::new(""), Path::new(""));
     let unlisted = if is_complete {
         let unlisted = files.iter().filter(|file| !listed.files.contains(*file));
@@ -217,7 +223,14 @@ struct Listed<'a> {
     files: HashSet<PathBuf>,
 }
 
-impl Listed<'_> {
+impl<'a> Listed<'a> {
+    fn new(source_dir: &'a Path) -> Self {
+        Self {
+            source_dir,
+            files: HashSet::new(),
+        }
+    }
+
     /// Adds the files that `text` leads to. Its modules are in the folder
     /// `inside`, and the file itself in `folder`. False if some file does not
     /// parse.
@@ -369,6 +382,31 @@ mod tests {
             "{updated}"
         );
         assert_eq!(unlisted, ["b/two.rs"]);
+    }
+
+    #[test]
+    fn files_that_the_user_includes_by_path_are_not_listed_again() {
+        let files = [
+            ("helpers.rs", "mod inner;"),
+            ("inner.rs", ""),
+            ("not-a-name.rs", ""),
+            ("oauth/github.rs", ""),
+            ("oauth/google.rs", ""),
+        ];
+        let mine = "#[path = \"helpers.rs\"]\nmod util;\n\
+                    #[path = \"not-a-name.rs\"]\nmod custom;\n\
+                    #[path = \"oauth/github.rs\"]\nmod github;\n";
+        let (updated, unlisted) = update(&format!("{mine}{EMPTY}"), &files).unwrap();
+        assert!(
+            updated.contains("replaced.\npub mod oauth {\n    pub mod google;\n}\n// </baml>"),
+            "{updated}"
+        );
+        assert!(unlisted.is_empty(), "{unlisted:?}");
+
+        // What an unfinished file leads to is not known.
+        let unfinished = format!("mod a;\n{EMPTY}");
+        let files = [("a.rs", "#[path = \"b.rs\"] mod c; fn f( {"), ("b.rs", "")];
+        assert_eq!(update(&unfinished, &files).unwrap(), (unfinished, vec![]));
     }
 
     #[test]

@@ -41,8 +41,7 @@ pub struct CheckArgs {
     #[command(flatten)]
     pub packages: PackagesArgs,
 
-    /// Also verify native (Cranelift AOT) lowerability without writing any files
-    /// or invoking Cargo.
+    /// Also check that the BAML compiles to machine code. Does not run Cargo.
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
 

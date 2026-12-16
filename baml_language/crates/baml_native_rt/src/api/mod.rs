@@ -225,26 +225,6 @@ impl Roots {
         raw
     }
 
-    /// Begins a scope, which [`end_scope`](Self::end_scope) ends when it is
-    /// given the number that this returns.
-    unsafe fn begin_scope(self) -> usize {
-        if self.op.is_null() {
-            unsafe { ffi::baml_native_rt_root_mark(self.ctx) }
-        } else {
-            unsafe { ffi::baml_native_rt_async_scope_begin(self.op) as usize }
-        }
-    }
-
-    /// Releases every entry that was added in the scope.
-    unsafe fn end_scope(self, scope: usize) {
-        if self.op.is_null() {
-            unsafe { ffi::baml_native_rt_pop_roots_to(self.ctx, scope) };
-        } else {
-            let outer = u32::try_from(scope).expect("it came from `begin_scope`");
-            unsafe { ffi::baml_native_rt_async_scope_end(self.op, outer) };
-        }
-    }
-
     /// Runs `f` with the index of `slot` on the worker's root stack, which is
     /// what the runtime's functions take. Releases what `f` leaves there.
     unsafe fn with_worker_slot<R>(self, slot: u32, f: impl FnOnce(usize) -> R) -> R {

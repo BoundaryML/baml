@@ -173,19 +173,22 @@ pub unsafe extern "C" fn baml_native_rt_alloc_bytes(
     }
 }
 
+/// Returns 0 if there is not enough memory.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_bytes_alloc_zeroed(
     worker: *mut OSWorker,
     len: usize,
     out: *mut Value,
-) {
+) -> u8 {
     let w = unsafe { &mut *worker };
-    let buf = vec![0u8; len];
-    let arc = ThinArc::<[u8]>::from(buf.as_slice());
-    let val = w.alloc_bytes_arc_val(arc);
-    if !out.is_null() {
-        unsafe { *out = val };
+    let mut buf = Vec::new();
+    if buf.try_reserve_exact(len).is_err() {
+        return 0;
     }
+    buf.resize(len, 0);
+    let arc = ThinArc::<[u8]>::from(buf.as_slice());
+    unsafe { *out = w.alloc_bytes_arc_val(arc) };
+    1
 }
 
 #[inline]
@@ -1891,8 +1894,9 @@ pub unsafe extern "C" fn baml_native_rt_type_of(
 /// keys (1) or values (2) of a map, item `index` of a tuple (3), parameter
 /// `index` of a function (4) or field `index` of a class (5).
 ///
-/// Looks inside a union for the member that has such a part. Returns 0 if
-/// there is none.
+/// Looks inside a union for the member that has such a part. There is only one:
+/// Rust gets a union with two lists, maps or tuples as `Any`, and can only give
+/// back an object that exists. Returns 0 if there is none.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_part(
     worker: *mut OSWorker,

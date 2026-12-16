@@ -130,6 +130,19 @@ mod serialize {
 
     use super::{BamlStr, Json};
 
+    /// The key of the map that `serde_json` gives instead of a number when its
+    /// feature `arbitrary_precision` is on.
+    const SERDE_JSON_NUMBER: &str = "$serde_json::private::Number";
+
+    fn parse_number<E: serde::de::Error>(text: &str) -> Result<Json, E> {
+        if let Ok(number) = text.parse::<i128>() {
+            return Ok(
+                i64::try_from(number).map_or_else(|_| Json::BigInt(number.into()), Json::Int)
+            );
+        }
+        text.parse().map(Json::Float).map_err(E::custom)
+    }
+
     impl Serialize for Json {
         fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             match self {
@@ -223,7 +236,31 @@ mod serialize {
             while let Some(entry) = map.next_entry::<BamlStr, Json>()? {
                 entries.push(entry);
             }
-            Ok(Json::Map(entries))
+            match &*entries {
+                [(key, Json::String(number))] if key == SERDE_JSON_NUMBER => parse_number(number),
+                _ => Ok(Json::Map(entries)),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use serde::de::value::{Error, MapDeserializer};
+
+        use super::{Deserialize, Json, SERDE_JSON_NUMBER};
+
+        #[test]
+        fn numbers_of_serde_json_with_arbitrary_precision() {
+            let read = |text: &str| {
+                let map = MapDeserializer::<_, Error>::new([(SERDE_JSON_NUMBER, text)].into_iter());
+                Json::deserialize(map).unwrap()
+            };
+            assert_eq!(read("7"), Json::Int(7));
+            assert_eq!(read("12.50"), Json::Float(12.5));
+            assert_eq!(
+                read("9223372036854775808"),
+                Json::BigInt((1_i128 << 63).into())
+            );
         }
     }
 }

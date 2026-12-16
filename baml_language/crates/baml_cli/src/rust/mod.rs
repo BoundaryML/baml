@@ -23,7 +23,8 @@ mod sdk;
 
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
+use baml_db::canonicalize_lossy;
 use baml_rust_workspace::{slashes, write_file_if_changed_atomic};
 pub(crate) use build::{build, check};
 pub(crate) use cargo::Rustfmt;
@@ -39,6 +40,9 @@ const GENERATED_DIR: &str = ".baml/rust/generated";
 const CARGO_TOML: &str = "Cargo.toml";
 const CARGO_LOCK: &str = "Cargo.lock";
 const LIB_RS: &str = "lib.rs";
+
+/// How every `Cargo.toml` that baml keeps up to date starts, after the `# `.
+const DO_NOT_EDIT: &str = "Written by baml. Your changes would be lost.";
 
 /// How to treat the Rust code of a project.
 #[derive(clap::Args, Clone, Copy, Debug, Default)]
@@ -101,6 +105,27 @@ fn write(path: &Path, text: &str) -> Result<()> {
         .with_context(|| format!("cannot create the folder {}", folder.display()))?;
     write_file_if_changed_atomic(path, text)
         .with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// [`write`] for a file of the project at `home`. If a link leads there, the
+/// link stays.
+fn write_inside(home: &Path, path: &Path, text: &str) -> Result<()> {
+    write(&resolve_inside(home, path)?, text)
+}
+
+/// Where `path` really is. An error if that is not in the project at `home`,
+/// because baml never changes anything outside it.
+fn resolve_inside(home: &Path, path: &Path) -> Result<PathBuf> {
+    let target = canonicalize_lossy(path);
+    if !target.starts_with(home) {
+        bail!(
+            "baml has to write to {}, but a link leads from there to {}, outside this project. \
+             Replace the link with a file or folder of its own",
+            path.display(),
+            target.display()
+        );
+    }
+    Ok(target)
 }
 
 /// The path from the folder `from` to `to`, which are both absolute.

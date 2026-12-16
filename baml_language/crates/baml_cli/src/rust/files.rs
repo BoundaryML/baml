@@ -13,7 +13,7 @@ use baml_rust_workspace::{mod_lines::update_mod_lines, package::types_crate_name
 use super::{
     CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_VERSION,
     project::{RustPackage, Written},
-    read, read_toml, relative, slashes, write,
+    read, read_toml, relative, slashes, write_inside,
 };
 use crate::reporter::print_warning_once;
 
@@ -29,7 +29,7 @@ pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result
     let types = types_crate_name(&package.name);
     let mut create = |path: PathBuf, text: &str| -> Result<()> {
         if !path.exists() {
-            write(&path, text)?;
+            write_inside(&package.home, &path, text)?;
             package.written.push((Written::Created, path));
         }
         Ok(())
@@ -43,7 +43,7 @@ pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result
         let listed = list_in_workspace(&text, &slashes(&member), &types, is_new)
             .with_context(|| format!("cannot add `{}` to {}", package.name, root.display()))?;
         if listed != text {
-            write(&root, &listed)?;
+            write_inside(&package.home, &root, &listed)?;
         }
     }
     create(package.home.join(TOOLCHAIN_TOML), &toolchain_toml())?;
@@ -59,10 +59,9 @@ pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result
 pub(super) fn list_modules(package: &mut RustPackage, files: &[PathBuf]) -> Result<()> {
     let source_dir = project_source_root(&package.dir);
     let lines = update_mod_lines(&source_dir, files)?;
-    // Where a link leads to, so that the link stays.
-    let lib_rs = canonicalize_lossy(&source_dir.join(LIB_RS));
+    let lib_rs = source_dir.join(LIB_RS);
     if lines.lib_rs != read(&lib_rs)? {
-        write(&lib_rs, &lines.lib_rs)?;
+        write_inside(&package.home, &lib_rs, &lines.lib_rs)?;
         package.written.push((Written::Updated, lib_rs));
     }
     for file in lines.unlisted {
@@ -184,12 +183,12 @@ pub(super) struct HomeManifest {
 impl HomeManifest {
     pub(super) fn read(home: &Path) -> Result<Self> {
         let table = read_toml(&home.join(CARGO_TOML))?;
-        let generated = [table.get("workspace"), Some(&table.clone().into())]
-            .into_iter()
-            .flatten()
-            .filter_map(|parent| parent.get("dependencies")?.as_table())
-            .flat_map(toml::Table::values)
-            .filter_map(|dependency| dependency.get("path")?.as_str())
+        let shared = table
+            .get("workspace")
+            .and_then(|workspace| workspace.get("dependencies")?.as_table());
+        let generated = dependencies(&table)
+            .chain(shared.into_iter().flatten())
+            .filter_map(|(_, dependency)| dependency.get("path")?.as_str())
             .filter_map(|path| plain(path).strip_prefix(GENERATED_DIR).ok().map(slashes))
             .collect();
         Ok(Self { table, generated })
@@ -218,21 +217,23 @@ impl PackageManifest {
         };
         Ok(Some(Self { name, table }))
     }
+}
 
-    fn dependencies(&self) -> impl Iterator<Item = (&String, &toml::Value)> {
-        let for_targets = self.table.get("target").and_then(toml::Value::as_table);
-        for_targets
-            .into_iter()
-            .flat_map(toml::Table::values)
-            .filter_map(toml::Value::as_table)
-            .chain([&self.table])
-            .flat_map(|parent| {
-                ["dependencies", "dev-dependencies", "build-dependencies"]
-                    .into_iter()
-                    .filter_map(|section| parent.get(section)?.as_table())
-            })
-            .flatten()
-    }
+/// Every library that the package of a `Cargo.toml` uses, also those for tests,
+/// build scripts and single platforms.
+fn dependencies(manifest: &toml::Table) -> impl Iterator<Item = (&String, &toml::Value)> {
+    let for_targets = manifest.get("target").and_then(toml::Value::as_table);
+    for_targets
+        .into_iter()
+        .flat_map(toml::Table::values)
+        .filter_map(toml::Value::as_table)
+        .chain([manifest])
+        .flat_map(|parent| {
+            ["dependencies", "dev-dependencies", "build-dependencies"]
+                .into_iter()
+                .filter_map(|section| parent.get(section)?.as_table())
+        })
+        .flatten()
 }
 
 /// Without the `.` in `./baml_src/lib.rs`.
@@ -278,7 +279,7 @@ pub(super) fn check_dependencies(
     let path = package.dir.join(CARGO_TOML);
     let types = types_crate_name(&package.name);
     let is_in_workspace = package.home != package.dir;
-    if !manifest.dependencies().any(|(name, _)| *name == types) {
+    if !dependencies(&manifest.table).any(|(name, _)| *name == types) {
         let source = if is_in_workspace {
             "workspace = true".to_owned()
         } else {
@@ -326,7 +327,7 @@ pub(super) fn check_dependencies(
             root.display()
         );
     }
-    for (name, dependency) in manifest.dependencies() {
+    for (name, dependency) in dependencies(&manifest.table) {
         let is_shared = dependency.get("workspace") == Some(&true.into());
         if *name == types && !is_shared {
             bail!(
@@ -339,7 +340,7 @@ pub(super) fn check_dependencies(
         if !is_shared || dependency.get("features").is_some() {
             bail!(
                 "{} sets its own {} of `{name}`\n\nIn {} add:\n  [workspace.dependencies]\n  \
-                 {name} = {}\n\nIn {} use:\n  {name} = {{ workspace = true }}",
+                 {name} = {}\n\nIn {} use:\n  {name} = {{ workspace = true{} }}",
                 package.name,
                 if is_shared { "features" } else { "version" },
                 root.display(),
@@ -349,6 +350,11 @@ pub(super) fn check_dependencies(
                     package
                 ),
                 path.display(),
+                if dependency.get("optional") == Some(&true.into()) {
+                    ", optional = true"
+                } else {
+                    ""
+                },
             );
         }
         let Some(other) = shared
@@ -380,13 +386,31 @@ fn for_root(
         toml::Value::Table(table) => table.clone(),
         version => toml::Table::from_iter([("version".to_owned(), version.clone())]),
     };
-    let mut table = shared.map(as_table).unwrap_or_default();
-    table.extend(as_table(dependency));
-    table.remove("workspace");
-    table.remove("optional");
-    if let Some(toml::Value::String(path)) = table.get_mut("path") {
+    let mut own = as_table(dependency);
+    own.remove("workspace");
+    own.remove("optional");
+    if let Some(toml::Value::String(path)) = own.get_mut("path") {
         let target = canonicalize_lossy(&package.dir.join(&*path));
         *path = slashes(&relative(&package.home, &target));
+    }
+    let mut table = shared.map(as_table).unwrap_or_default();
+    // Other packages may need the features that are in the root already.
+    let mut features: Vec<toml::Value> = Vec::new();
+    for from in [&table, &own] {
+        for feature in from
+            .get("features")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if !features.contains(feature) {
+                features.push(feature.clone());
+            }
+        }
+    }
+    table.extend(own);
+    if !features.is_empty() {
+        table.insert("features".to_owned(), features.into());
     }
     match table.get("version") {
         Some(version) if table.len() == 1 => version.clone(),

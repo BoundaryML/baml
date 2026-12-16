@@ -31,6 +31,10 @@ rust function double_all(numbers: int[]) -> int[]
 
 rust function count_words(words: string[]) -> map<string, int>
 
+rust function words(text: string) -> string[]
+
+rust function split_bytes(data: uint8array) -> uint8array[]
+
 rust function describe(value: int | string | null) -> string
 
 rust function parse(text: string) -> int | float | string | null
@@ -75,6 +79,14 @@ testset "values" {
         assert.equal(double_all([1, 2, 3]), [2, 4, 6]);
         assert.equal(double_all([]), []);
         assert.equal(count_words(["a", "b", "a"]), { "a": 2, "b": 1 })
+    }
+    test "lists and maps have the types that were declared" {
+        let counts: unknown = count_words(["a"]);
+        assert.is_true(counts is map<string, int>);
+        let words: unknown = words("a b");
+        assert.is_true(words is string[]);
+        let parts: unknown = split_bytes("ab".to_utf8());
+        assert.is_true(parts is uint8array[])
     }
     test "one of several types" {
         assert.equal(describe(7), "int 7");

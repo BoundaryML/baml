@@ -13,7 +13,7 @@ use baml_db::{
     ProjectDatabase, SourceRoot,
     baml_compiler2_hir::package::{program_order, world_roots},
 };
-use baml_mir_linker::{LinkedMirProgram, PackageKind};
+use baml_mir_linker::LinkedMirProgram;
 
 use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
@@ -145,9 +145,9 @@ fn reachable_rust(
     linked: &LinkedMirProgram,
     roots: &CompileRoots,
 ) -> Result<Vec<RustPackage>> {
-    let needed: Vec<String> = baml_cranelift::reachable_user_rust_crates(linked, roots)
+    let needed: Vec<_> = baml_cranelift::reachable_user_rust_crates(linked, roots)
         .into_iter()
-        .map(|needed| needed.package_name)
+        .map(|needed| needed.package)
         .collect();
     if needed.is_empty() {
         return Ok(Vec::new());
@@ -163,11 +163,7 @@ fn reachable_rust(
         .into_iter()
         .zip(&linked.packages)
     {
-        if matches!(package.kind, PackageKind::Ordinary)
-            && needed
-                .iter()
-                .any(|name| *name == package.display_name.as_str())
-        {
+        if needed.contains(&package.idx) {
             match rust::sync(db, source, home)? {
                 Some(package) => packages.push(package),
                 None => bail!("package `{}` has no Rust files", package.display_name),

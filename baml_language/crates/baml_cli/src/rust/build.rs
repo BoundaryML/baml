@@ -16,19 +16,17 @@ use baml_rust_workspace::package::{STRICT_FEATURE, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    CARGO_LOCK, CARGO_TOML, LIB_RS, RUST_DIR, RustOptions,
+    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, RUST_DIR, RustOptions,
     cargo::Cargo,
     files::HomeManifest,
     output::{self, Compiled},
     project::{RustPackage, complete},
-    read, relative, slashes, write,
+    read, relative, slashes, write, write_inside,
 };
 use crate::{
     native_build::{NativeBuildConfig, NativeBuildProfile},
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
 };
-
-const DO_NOT_EDIT: &str = "Written by baml. Your changes would be lost.";
 
 /// Compiles `packages` for a program whose root package has its home at `home`.
 pub(crate) fn build(
@@ -61,6 +59,9 @@ pub(crate) fn build(
             // The runtime catches Rust panics, and is linked with the result.
             .args(["--config", &format!("profile.{profile}.panic=\"unwind\"")])
             .args(["--config", &format!("profile.{profile}.lto=false")]);
+        if config.rust.locked {
+            command.arg("--locked");
+        }
         if is_cross {
             set_linker(&mut command, triple);
         }
@@ -208,8 +209,8 @@ impl Program {
             file.insert("patch".into(), with_absolute_paths(patch, home));
         }
         let file = format!("# {DO_NOT_EDIT}\n{}", toml::to_string(&file)?);
-        write(&program.dir.join(CARGO_TOML), &file)?;
-        write(&program.dir.join("src").join(LIB_RS), &code)?;
+        write_inside(home, &program.dir.join(CARGO_TOML), &file)?;
+        write_inside(home, &program.dir.join("src").join(LIB_RS), &code)?;
         Ok(program)
     }
 }
@@ -275,11 +276,31 @@ fn with_absolute_paths(patch: &toml::Value, home: &Path) -> toml::Value {
 }
 
 /// Makes the program use the library versions of the project's `Cargo.lock`.
-///
-/// Cargo first adds what is missing to that file, as it would in a build.
 fn lock(cargo: &Cargo, home: &Path, program: &Path, locked: bool) -> Result<()> {
+    complete_lockfile(cargo, home, locked)?;
+    let versions = read(&home.join(CARGO_LOCK))?;
+    copy_lockfile(&versions, program)?;
+    if locked {
+        // The copy never has the program's own crates at first, so `--locked`
+        // works only after Cargo has added them. Nothing else may be new.
+        complete_lockfile(cargo, program, false)?;
+        let added = added_libraries(&versions, &read(&program.join(CARGO_LOCK))?)?;
+        if !added.is_empty() {
+            bail!(
+                "`--locked` is set, and the program needs Rust libraries that are not in {}: {}",
+                home.join(CARGO_LOCK).display(),
+                added.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Adds what is missing to the `Cargo.lock` in `dir`, as Cargo would in a build.
+/// With `locked`, stops if anything is.
+fn complete_lockfile(cargo: &Cargo, dir: &Path, locked: bool) -> Result<()> {
     let command = || {
-        let mut command = cargo.command(home);
+        let mut command = cargo.command(dir);
         command.args(["update", "--workspace", "--quiet"]);
         if locked {
             command.arg("--locked");
@@ -290,19 +311,48 @@ fn lock(cargo: &Cargo, home: &Path, program: &Path, locked: bool) -> Result<()> 
     if !output.status.success() {
         bail!(
             "cannot find versions for the Rust libraries of {}\n\n{}",
-            home.display(),
+            dir.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    // Cargo adds the program's own crates to its copy, so what was copied is
-    // remembered next to it.
-    let versions = read(&home.join(CARGO_LOCK))?;
+    Ok(())
+}
+
+/// Starts the program's `Cargo.lock` with `versions`, the project's. Cargo adds
+/// the program's own crates to it, so what was copied is remembered next to it.
+fn copy_lockfile(versions: &str, program: &Path) -> Result<()> {
+    let lockfile = program.join(CARGO_LOCK);
     let copied = program.join("copied.lock");
-    if std::fs::read_to_string(&copied).ok().as_ref() != Some(&versions) {
-        write(&program.join(CARGO_LOCK), &versions)?;
-        write(&copied, &versions)?;
+    if !lockfile.is_file() || std::fs::read_to_string(&copied).ok().as_deref() != Some(versions) {
+        write(&lockfile, versions)?;
+        write(&copied, versions)?;
     }
     Ok(())
+}
+
+/// The downloaded libraries in the lockfile `program` that are not the same in
+/// the lockfile `project`.
+fn added_libraries(project: &str, program: &str) -> Result<Vec<String>> {
+    let libraries = |lockfile: &str| -> Result<Vec<[String; 4]>> {
+        let lockfile: toml::Table = lockfile.parse().context("cannot read a `Cargo.lock`")?;
+        let packages = lockfile.get("package").and_then(toml::Value::as_array);
+        let text = |package: &toml::Value, key| {
+            let value = package.get(key).and_then(toml::Value::as_str);
+            value.unwrap_or_default().to_owned()
+        };
+        Ok(packages
+            .into_iter()
+            .flatten()
+            .filter(|package| package.get("source").is_some())
+            .map(|package| ["name", "version", "source", "checksum"].map(|key| text(package, key)))
+            .collect())
+    };
+    let known = libraries(project)?;
+    Ok(libraries(program)?
+        .into_iter()
+        .filter(|library| !known.contains(library))
+        .map(|[name, version, ..]| format!("{name} {version}"))
+        .collect())
 }
 
 // ── Other platforms ──────────────────────────────────────────────────────────
@@ -365,6 +415,43 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn a_program_starts_with_the_lockfile_of_the_project() {
+        let program = tempfile::tempdir().unwrap();
+        let lockfile = program.path().join(CARGO_LOCK);
+        copy_lockfile("one", program.path()).unwrap();
+        assert_eq!(read(&lockfile).unwrap(), "one");
+
+        write(&lockfile, "one and the program").unwrap();
+        copy_lockfile("one", program.path()).unwrap();
+        assert_eq!(read(&lockfile).unwrap(), "one and the program");
+
+        std::fs::remove_file(&lockfile).unwrap();
+        copy_lockfile("one", program.path()).unwrap();
+        assert_eq!(read(&lockfile).unwrap(), "one");
+
+        copy_lockfile("two", program.path()).unwrap();
+        assert_eq!(read(&lockfile).unwrap(), "two");
+    }
+
+    #[test]
+    fn only_downloaded_libraries_count_as_added() {
+        let library = |name: &str, version: &str| {
+            format!(
+                "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\n\
+                 source = \"registry+https://example.com\"\nchecksum = \"{version}\"\n"
+            )
+        };
+        let project = library("serde", "1.0.0") + &library("itoa", "1.0.0");
+        let own = "[[package]]\nname = \"program_1\"\nversion = \"0.0.0\"\n";
+        let same = library("serde", "1.0.0") + own;
+        assert!(added_libraries(&project, &same).unwrap().is_empty());
+
+        let other = library("serde", "1.0.1") + own + &library("ryu", "1.0.0");
+        let added = added_libraries(&project, &other).unwrap();
+        assert_eq!(added, ["serde 1.0.1", "ryu 1.0.0"]);
     }
 
     #[test]

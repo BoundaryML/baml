@@ -179,7 +179,9 @@ impl Signatures<'_> {
     fn written(&self, function: &Function) -> TokenStream {
         let form = match function.mode {
             _ if function.ret.is_held_by_rust(self.syntax.types) => Form::Owned,
-            Mode::Plain => Form::Read("a"),
+            Mode::Plain if function.takes_objects() => Form::Read("a"),
+            // There is no argument that the result could point into.
+            Mode::Plain => Form::Read("static"),
             Mode::Writes | Mode::Async => Form::Held("s"),
         };
         let returns_ref =

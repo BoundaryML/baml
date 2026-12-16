@@ -213,8 +213,13 @@ pub fn placeholder_crate(name: &str, runtime: &Path) -> GeneratedCrate {
     }
 }
 
+/// A path as a string in a TOML file, with its quotes.
+fn toml_path(path: &Path) -> toml::Value {
+    slashes(path).into()
+}
+
 fn types_manifest(name: &str, runtime: &Path) -> String {
-    let runtime = slashes(runtime);
+    let runtime = toml_path(runtime);
     format!(
         "# Written by baml. Your changes would be lost.\n\
          [package]\n\
@@ -234,7 +239,7 @@ fn types_manifest(name: &str, runtime: &Path) -> String {
          serde = [\"baml_native_rt/serde\"]\n\
          \n\
          [dependencies]\n\
-         baml_native_rt = {{ path = \"{runtime}\", features = [\"tokio\"] }}\n"
+         baml_native_rt = {{ path = {runtime}, features = [\"tokio\"] }}\n"
     )
 }
 
@@ -257,11 +262,11 @@ fn connectors_manifest(name: &str, types_name: &str, locations: &Locations) -> S
          {STRICT_FEATURE} = [\"{types_name}/{STRICT_FEATURE}\"]\n\
          \n\
          [dependencies]\n\
-         {types_name} = {{ path = \"{}\" }}\n\
-         {USER_CRATE} = {{ package = \"{}\", path = \"{}\" }}\n",
-        slashes(&locations.types_crate),
+         {types_name} = {{ path = {} }}\n\
+         {USER_CRATE} = {{ package = \"{}\", path = {} }}\n",
+        toml_path(&locations.types_crate),
         locations.user_crate_name,
-        slashes(&locations.user_crate),
+        toml_path(&locations.user_crate),
     )
 }
 
@@ -280,7 +285,7 @@ fn types_crate(types: &Types<'_>, traits: &Traits) -> Result<String, PackageErro
         return Err(PackageError::NamespaceNamedLikeType(path.dotted()));
     }
     let is_primitive = |path: &&ItemPath| ["bool", "f64", "i64"].contains(&&*path.name);
-    if let Some(path) = types.items.keys().find(is_primitive) {
+    if let Some(path) = types.items.keys().chain(traits.keys()).find(is_primitive) {
         return Err(PackageError::NamedLikePrimitive(path.dotted()));
     }
     let mut implemented = Module::default();
@@ -544,4 +549,263 @@ fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use baml_base::{RustDirectives, RustPayloadKind};
+    use baml_bcu::{
+        ExportedClassBody, ExportedFieldAttrs, ExternalCallTarget, ExternalLinkability,
+        mir::{RuntimeSignature, TyTemplate},
+    };
+
+    use super::{
+        types::{ExportedFunction, ExportedType},
+        *,
+    };
+
+    type Ty = baml_type::Ty<TypeName>;
+
+    const OWN: PackageId = PackageId(0);
+
+    /// `a.b.C` in the package itself, without the `root`.
+    fn head(path: &str) -> TypeName {
+        let mut names: Vec<Name> = path.split('.').map(Name::new).collect();
+        let name = names.pop().unwrap();
+        TypeName::qualified(OWN, names, name)
+    }
+
+    fn class(body: ExportedClassBody<TypeName>) -> ExportedType {
+        ExportedType::Class {
+            qtn: head("Class"),
+            body,
+            methods: Vec::new(),
+            generic_params: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            is_panic: false,
+        }
+    }
+
+    fn rust_class() -> ExportedType {
+        class(ExportedClassBody::RustType(RustPayloadKind::Foreign))
+    }
+
+    fn class_with_field(ty: Ty) -> ExportedType {
+        let field = (Name::new("value"), ty, ExportedFieldAttrs::default());
+        class(ExportedClassBody::Fields(vec![field]))
+    }
+
+    fn alias(resolved: Ty) -> ExportedType {
+        ExportedType::TypeAlias {
+            qtn: head("Alias"),
+            generic_params: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            resolved,
+        }
+    }
+
+    /// A Rust function without parameters.
+    fn function(name: &str, return_type: Ty) -> ExportedFunction {
+        ExportedFunction {
+            name: Name::new(name),
+            params: Vec::new(),
+            return_type,
+            callable_throws: Ty::Never,
+            generic_params: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            builtin_kind: None,
+            target: ExternalCallTarget::Free {
+                function: head(name),
+            },
+            linkability: ExternalLinkability::Linkable,
+        }
+    }
+
+    fn package<const N: usize>(types: [(&str, ExportedType); N]) -> PackageInterface {
+        let mut interface = PackageInterface::default();
+        for (path, ty) in types {
+            let head = head(path);
+            let namespace = interface.types.entry(head.namespace().clone());
+            namespace.or_default().insert(head.name().clone(), ty);
+        }
+        interface
+    }
+
+    fn add_functions<const N: usize>(
+        interface: &mut PackageInterface,
+        functions: [ExportedFunction; N],
+    ) {
+        let functions = functions.map(|function| (function.name.clone(), function));
+        interface.functions.insert(Vec::new(), functions.into());
+    }
+
+    /// Every function in `interface` is a Rust function.
+    fn generate(
+        interface: &PackageInterface,
+        runtime: &str,
+    ) -> Result<GeneratedPackage, PackageError> {
+        let meta = RustFnMeta {
+            crate_name: None,
+            directives: RustDirectives::NONE,
+        };
+        let signature = RuntimeSignature {
+            param_names: Vec::new(),
+            param_types: Vec::new(),
+            param_has_default: Vec::new(),
+            return_type: TyTemplate::Unknown,
+            throws_type: TyTemplate::Never,
+            docstring: None,
+            display_type_params: Vec::new(),
+            type_param_names: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            display_param_types: Vec::new(),
+            display_return_type: String::new(),
+        };
+        let function = |namespace: &Vec<Name>, class: Option<&Name>, name: &Name| RustFunction {
+            namespace: namespace.clone(),
+            class: class.cloned(),
+            name: name.clone(),
+            meta: &meta,
+            signature: &signature,
+        };
+        let mut functions = Vec::new();
+        for (namespace, declared) in &interface.functions {
+            functions.extend(declared.keys().map(|name| function(namespace, None, name)));
+        }
+        for (namespace, declared) in &interface.types {
+            for (class, ty) in declared {
+                if let ExportedType::Class { methods, .. } = ty {
+                    let methods = methods.iter();
+                    functions.extend(methods.map(|m| function(namespace, Some(class), &m.name)));
+                }
+            }
+        }
+        let own = VisiblePackage {
+            module: Some("root".into()),
+            symbol_id: "test".into(),
+            interface,
+            is_baml: false,
+        };
+        let input = PackageInput {
+            name: "test",
+            own: OWN,
+            packages: [(OWN, own)].into(),
+            functions,
+        };
+        let locations = Locations {
+            runtime: runtime.into(),
+            user_crate: runtime.into(),
+            user_crate_name: "test".into(),
+            types_crate: runtime.into(),
+        };
+        generate_package(&input, &locations)
+    }
+
+    #[test]
+    fn starter_structs_have_names_of_their_own() {
+        let mut interface = package([
+            ("Session", rust_class()),
+            ("i64", rust_class()),
+            ("a_b.C", rust_class()),
+            ("a.b.C", rust_class()),
+        ]);
+        add_functions(&mut interface, [function("count", Ty::Int)]);
+        let starter = generate(&interface, "").unwrap().starter;
+        let (_, code) = starter.split_once(mod_lines::EMPTY).unwrap();
+        let expected = r#"
+pub struct Session;
+
+pub struct RootI64;
+
+pub struct RootABC;
+
+pub struct RootABC_;
+
+impl impls::root::Namespace for Package {
+    type Session = Session;
+    type i64 = RootI64;
+
+    fn count() -> i64 {
+        baml_todo!("root.count")
+    }
+}
+
+impl impls::root::a::b::Namespace for Package {
+    type C = RootABC;
+}
+
+impl impls::root::a_b::Namespace for Package {
+    type C = RootABC_;
+}
+"#;
+        assert_eq!(code, expected);
+    }
+
+    #[test]
+    fn a_result_without_arguments_to_refer_to() {
+        let mut interface = package([("Hook", class_with_field(Ty::Unknown))]);
+        let hook = Ty::Class(head("Hook"), [].into());
+        add_functions(&mut interface, [function("hook", hook)]);
+        let starter = generate(&interface, "").unwrap().starter;
+        assert!(
+            starter.contains("fn hook() -> Ref<'static, Hook> {"),
+            "{starter}"
+        );
+    }
+
+    #[test]
+    fn a_trait_cannot_be_named_like_a_primitive() {
+        let mut ty = rust_class();
+        if let ExportedType::Class { methods, .. } = &mut ty {
+            methods.push(function("id", Ty::Int));
+        }
+        assert_eq!(
+            generate(&package([("i64", ty)]), "").unwrap_err(),
+            PackageError::NamedLikePrimitive("root.i64".into())
+        );
+    }
+
+    #[test]
+    fn field_accessors_avoid_the_names_of_namespaces() {
+        let interface = package([
+            ("A", class_with_field(Ty::Int)),
+            ("AFields.inner.B", class_with_field(Ty::Int)),
+        ]);
+        let types = generate(&interface, "").unwrap().types;
+        let code = &types.files[Path::new("src/lib.rs")];
+        for name in ["struct AFields_<", "struct AFieldsMut<", "mod AFields {"] {
+            assert!(code.contains(name), "{name} in\n{code}");
+        }
+    }
+
+    #[test]
+    fn aliases_that_share_others_are_looked_at_once() {
+        let mut interface = package([("A0", alias(Ty::Int)), ("A1", alias(Ty::String))]);
+        let alias_of = |number: u32| Ty::TypeAlias(head(&format!("A{number}")));
+        for number in 2..80 {
+            let union = Ty::Union([alias_of(number - 1), alias_of(number - 2)].into());
+            let name = Name::new(format!("A{number}"));
+            interface.types[0].insert(name, alias(union));
+        }
+        let types = generate(&interface, "").unwrap().types;
+        let code = &types.files[Path::new("src/lib.rs")];
+        let last = "pub enum A79 {\n        String(crate::BamlStr),\n        Int(i64),\n    }";
+        assert!(code.contains(last), "{code}");
+    }
+
+    #[test]
+    fn paths_are_escaped_in_cargo_files() {
+        let path = r#"/a "quoted" folder/with\backslash"#;
+        let package = generate(&package([]), path).unwrap();
+        let dependencies = [
+            (&package.types, "baml_native_rt"),
+            (&package.connectors, "baml_test"),
+            (&package.connectors, USER_CRATE),
+        ];
+        for (generated, name) in dependencies {
+            let manifest: toml::Table = generated.files[Path::new("Cargo.toml")].parse().unwrap();
+            let written = manifest["dependencies"][name]["path"].as_str();
+            assert_eq!(written, Some(&*slashes(Path::new(path))));
+        }
+    }
 }

@@ -1343,7 +1343,7 @@ impl<'a> ReachState<'a> {
             self.needed_rust_crate_targets
                 .insert(crate::NeededRustCrate {
                     is_stdlib,
-                    package_name: pkg.display_name.as_str().to_owned(),
+                    package: *pkg_idx,
                     crate_name: crate_name.to_owned(),
                 });
             // Linker completeness guard: whenever any `rust function` in
@@ -2968,7 +2968,7 @@ mod tests {
             reach.needed_rust_crate_targets,
             vec![crate::NeededRustCrate {
                 is_stdlib: false,
-                package_name: "my_app".to_string(),
+                package: PackageIdx(0),
                 crate_name: "std_fs".to_string(),
             }]
         );

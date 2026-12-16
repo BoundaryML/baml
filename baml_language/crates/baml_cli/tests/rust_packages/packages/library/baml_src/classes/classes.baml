@@ -89,11 +89,11 @@ testset "Rust classes" {
         assert.equal(counter.next(), 20)
     }
     test "are dropped when nothing refers to them" {
-        for (let i in [1, 2, 3, 4, 5]) {
+        for (let i = 0; i < 1000; i += 1) {
             Counter.start(i);
         }
         baml.sys.collect_garbage();
         // The other tests keep a few for as long as they run.
-        assert.is_true(live_counters() < 40)
+        assert.is_true(live_counters() < 100)
     }
 }

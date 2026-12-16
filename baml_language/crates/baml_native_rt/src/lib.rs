@@ -1232,11 +1232,8 @@ impl<'s> Gc<'s> {
 
     #[inline]
     pub fn alloc_bytes_zeroed(&mut self, len: usize) -> Root<'s, Bytes> {
-        let mut out = __glue::RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_bytes_alloc_zeroed(self.ctx, len, &raw mut out);
-        }
-        self.push_raw(out)
+        let raw = unsafe { __glue::alloc_bytes_zeroed_raw(self.ctx, len) };
+        self.push_raw(raw)
     }
 
     #[inline]
@@ -1827,7 +1824,7 @@ mod ffi {
             ctx: *mut BamlCtx,
             len: usize,
             out: *mut RawVal,
-        );
+        ) -> u8;
         pub(crate) fn baml_native_rt_bytes_get(
             ctx: *mut BamlCtx,
             bytes_slot: usize,
@@ -2563,6 +2560,10 @@ pub mod __glue {
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
             unsafe { self.as_str().to_raw(ctx) }
         }
+        #[inline]
+        unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_STRING) }
+        }
     }
 
     unsafe impl __FromRawVal for BamlBytes {
@@ -2575,6 +2576,10 @@ pub mod __glue {
         #[inline]
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
             unsafe { self.as_slice().to_raw(ctx) }
+        }
+        #[inline]
+        unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
+            unsafe { type_prim(ctx, PRIM_BYTES) }
         }
     }
 
@@ -4143,6 +4148,14 @@ pub mod __glue {
     pub unsafe fn alloc_bytes_raw(ctx: *mut BamlCtx, bytes: &[u8]) -> RawVal {
         let mut out = RawVal::NULL;
         unsafe { ffi::baml_native_rt_alloc_bytes(ctx, bytes.as_ptr(), bytes.len(), &raw mut out) };
+        out
+    }
+
+    /// Allocates a `uint8array` of zeros. Panics if there is not enough memory.
+    pub unsafe fn alloc_bytes_zeroed_raw(ctx: *mut BamlCtx, len: usize) -> RawVal {
+        let mut out = RawVal::NULL;
+        let is_done = unsafe { ffi::baml_native_rt_bytes_alloc_zeroed(ctx, len, &raw mut out) };
+        assert!(is_done != 0, "cannot allocate {len} bytes");
         out
     }
 

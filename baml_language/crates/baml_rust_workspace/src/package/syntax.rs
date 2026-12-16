@@ -1,11 +1,17 @@
 //! Writes a [`RustTy`] as Rust code.
 
-use std::{cell::RefCell, collections::BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 
-use super::types::{Item, ItemPath, RustTy, Types};
+use super::{
+    plan::unique,
+    types::{Item, ItemPath, RustTy, Types},
+};
 use crate::ident::{rust_ident, to_pascal_case};
 
 /// Names that code for a package is likely to use for something else.
@@ -56,6 +62,9 @@ const COMMON_NAMES: &[&str] = &[
     "ToString",
     "Type",
     "Vec",
+    "bool",
+    "f64",
+    "i64",
     "impls",
 ];
 
@@ -89,6 +98,9 @@ pub(super) enum Paths {
 pub(super) struct Syntax<'a> {
     pub(super) types: &'a Types<'a>,
     pub(super) paths: Paths,
+    /// What the starter code calls the struct of each Rust class. Empty for
+    /// complete paths.
+    structs: BTreeMap<&'a ItemPath, Ident>,
 }
 
 impl<'a> Syntax<'a> {
@@ -96,6 +108,7 @@ impl<'a> Syntax<'a> {
         Self {
             types,
             paths: Paths::Full(krate),
+            structs: BTreeMap::new(),
         }
     }
 
@@ -103,6 +116,7 @@ impl<'a> Syntax<'a> {
         Self {
             types,
             paths: Paths::Short(RefCell::default()),
+            structs: struct_names(types),
         }
     }
 
@@ -150,18 +164,7 @@ impl<'a> Syntax<'a> {
 
     /// What the starter code calls the struct of a Rust class.
     pub(super) fn struct_name(&self, class: &ItemPath) -> Ident {
-        let name = &class.name;
-        if !COMMON_NAMES.contains(&name.as_str()) && self.types.rust_classes_named(name) <= 1 {
-            return rust_ident(name);
-        }
-        let parts = class.modules.iter().chain([name]);
-        let mut longer: String = parts.map(|part| to_pascal_case(part)).collect();
-        while self.types.items.keys().any(|item| item.name == longer)
-            || self.types.rust_classes_named(&longer) > 0
-        {
-            longer.push('_');
-        }
-        rust_ident(&longer)
+        self.structs[class].clone()
     }
 
     /// Whether the last part of the path could also mean something else.
@@ -322,6 +325,25 @@ impl<'a> Syntax<'a> {
         let objects = union.objects().map(|(_, ty)| self.ty(ty, form));
         quote!(#name<#(#objects),*>)
     }
+}
+
+/// The name of each Rust class, or a longer one if it could also mean something
+/// else.
+fn struct_names<'t>(types: &'t Types<'_>) -> BTreeMap<&'t ItemPath, Ident> {
+    let paths = types.items.keys().chain(types.rust_classes());
+    let mut used: BTreeSet<String> = paths.map(|path| path.name.clone()).collect();
+    types
+        .rust_classes()
+        .map(|class| {
+            let name = &class.name;
+            if !COMMON_NAMES.contains(&name.as_str()) && types.rust_classes_named(name) == 1 {
+                return (class, rust_ident(name));
+            }
+            let parts = class.modules.iter().chain([name]);
+            let longer = parts.map(|part| to_pascal_case(part)).collect();
+            (class, rust_ident(&unique(longer, &mut used)))
+        })
+        .collect()
 }
 
 fn lifetime_token(name: &str) -> TokenStream {

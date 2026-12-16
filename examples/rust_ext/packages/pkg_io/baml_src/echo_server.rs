@@ -22,7 +22,7 @@ impl Drop for EchoServer {
 async fn read_line(stream: &mut TcpStream) -> io::Result<String> {
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).await?;
-    Ok(line.trim_end().to_owned())
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 async fn answer(mut stream: TcpStream, prefix: BamlStr) -> io::Result<()> {

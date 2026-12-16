@@ -44,6 +44,19 @@ function below(levels: int) -> int {
     below(levels - 1)
 }
 
+//rust:allow_object_writes
+rust function make_zeros(count: int) -> int
+
+testset "memory" {
+    test "that cannot be had is a panic" {
+        assert.equal(make_zeros(3), 3);
+        let length = { make_zeros(1152921504606846976) } catch_all_panics (e) {
+            _ => -1,
+        };
+        assert.equal(length, -1)
+    }
+}
+
 testset "the stack" {
     test "has room for much more than a BAML task" {
         assert.equal(use_stack(1000), 1000);
@@ -74,8 +87,16 @@ testset "a map" {
     }
     test "can be read while other tasks change it" {
         let numbers: map<int, string> = {};
-        let writers = [1, 2].map((_) -> { spawn { change(numbers, 3000) } });
-        let readers = [1, 2].map((_) -> { spawn { wrong_entries(numbers, 300000) } });
+        let writers = [1, 2].map((_) -> {
+            spawn {
+                change(numbers, 3000)
+            }
+        });
+        let readers = [1, 2].map((_) -> {
+            spawn {
+                wrong_entries(numbers, 300000)
+            }
+        });
         for (let writer in writers) {
             await writer;
         }

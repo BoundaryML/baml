@@ -210,6 +210,28 @@ impl<'a> Types<'a> {
         &self.rust_classes[path]
     }
 
+    /// Every Rust class that was mentioned.
+    pub(super) fn rust_classes(&self) -> impl Iterator<Item = &ItemPath> {
+        self.rust_classes.keys()
+    }
+
+    /// Whether the generated crate has an item or a module with this path. Rust
+    /// does not allow both.
+    pub(super) fn is_taken(&self, path: &ItemPath) -> bool {
+        let mut module = path.modules.clone();
+        module.push(path.name.clone());
+        // What is in the module is sorted right after this.
+        let start = ItemPath {
+            modules: module,
+            name: String::new(),
+        };
+        let mut inside = self.items.range(&start..);
+        self.items.contains_key(path)
+            || inside
+                .next()
+                .is_some_and(|(item, _)| item.modules.starts_with(&start.modules))
+    }
+
     pub(super) fn rust_classes_named(&self, name: &str) -> usize {
         let names = self.rust_classes.keys().map(|path| &path.name);
         names.filter(|other| *other == name).count()
@@ -460,7 +482,7 @@ impl<'a> Types<'a> {
             };
         }
         let mut members = Vec::new();
-        if !self.flatten(ty, &mut members) {
+        if !self.flatten(ty, &mut HashSet::new(), &mut members) {
             return RustTy::Any;
         }
         let nullable = members.contains(&Ty::Null);
@@ -488,22 +510,26 @@ impl<'a> Types<'a> {
 
     /// Lists the members of a union, through aliases. Returns `false` if one
     /// contains itself.
-    fn flatten(&mut self, ty: &Ty, out: &mut Vec<Ty>) -> bool {
+    ///
+    /// `seen` has what is listed already. Looking at it again would take
+    /// exponential time for aliases that share others.
+    fn flatten(&mut self, ty: &Ty, seen: &mut HashSet<Ty>, out: &mut Vec<Ty>) -> bool {
+        if !seen.insert(ty.clone()) {
+            return true;
+        }
         match ty {
-            Ty::Union(members) => members.iter().all(|member| self.flatten(member, out)),
+            Ty::Union(members) => members.iter().all(|member| self.flatten(member, seen, out)),
             Ty::TypeAlias(head) if !self.is_json(head) => match self.alias_body(head, &[]) {
-                Some(body) => self.flatten(&body, out),
+                Some(body) => self.flatten(&body, seen, out),
                 None => false,
             },
             Ty::GenericTypeAlias(head, args) => match self.alias_body(head, args) {
-                Some(body) => self.flatten(&body, out),
+                Some(body) => self.flatten(&body, seen, out),
                 None => false,
             },
             Ty::Never => true,
             _ => {
-                if !out.contains(ty) {
-                    out.push(ty.clone());
-                }
+                out.push(ty.clone());
                 true
             }
         }

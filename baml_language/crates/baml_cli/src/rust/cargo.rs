@@ -18,7 +18,7 @@ const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
 /// Cargo with the Rust version that this baml needs.
 pub(super) struct Cargo {
     rust: Rust,
-    /// Never use the network.
+    /// Never use the network, also not to install parts of Rust.
     offline: bool,
 }
 
@@ -45,17 +45,41 @@ impl Cargo {
                  `{BAML_RUSTC_ENV}` to its `rustc`"
             );
         };
-        Ok(Self {
+        let cargo = Self {
             rust,
             offline: options.offline,
-        })
+        };
+        if let (Rust::Rustup(rustup), true) = (&cargo.rust, cargo.offline) {
+            let rustc = cargo
+                .with_rustup(rustup)
+                .args(["rustc", "--version"])
+                .output();
+            if !rustc.context("cannot run `rustup`")?.status.success() {
+                bail!(
+                    "Rust {RUST_VERSION} is not installed, and with `--offline` baml does not \
+                     download it. Run `rustup toolchain install {RUST_VERSION}` first"
+                );
+            }
+        }
+        Ok(cargo)
+    }
+
+    /// `rustup run` ignores `rust-toolchain.toml` and which `cargo` is in PATH.
+    fn with_rustup(&self, rustup: &Path) -> Command {
+        let mut command = Command::new(rustup);
+        command.arg("run");
+        if !self.offline {
+            command.arg("--install");
+        }
+        command.arg(RUST_VERSION);
+        command
     }
 
     /// Cargo in the folder `dir`, without the Rust settings of this machine.
     pub(super) fn command(&self, dir: &Path) -> Command {
         let mut command = match &self.rust {
             Rust::Rustup(rustup) => {
-                let mut command = with_rustup(rustup);
+                let mut command = self.with_rustup(rustup);
                 command.arg("cargo");
                 command
             }
@@ -71,8 +95,10 @@ impl Cargo {
                 command.env_remove(name);
             }
         }
-        // Set but empty, these also override the user's `config.toml`.
+        // Set but empty, these also override the user's `config.toml`. Baml reads
+        // what Cargo prints, so it must not have color codes.
         command
+            .env("CARGO_TERM_COLOR", "never")
             .env("CARGO_ENCODED_RUSTFLAGS", "")
             .env("RUSTC_WRAPPER", "")
             .env("RUSTC_WORKSPACE_WRAPPER", "");
@@ -87,7 +113,24 @@ impl Cargo {
         let Rust::Rustup(rustup) = &self.rust else {
             return Ok(());
         };
-        let output = with_rustup(rustup)
+        if self.offline {
+            let output = self
+                .with_rustup(rustup)
+                .args(["rustup", "target", "list", "--installed"])
+                .output()
+                .context("cannot run `rustup`")?;
+            let installed = String::from_utf8_lossy(&output.stdout);
+            if output.status.success() && !installed.lines().any(|line| line == triple) {
+                bail!(
+                    "the Rust standard library for `{triple}` is not installed, and with \
+                     `--offline` baml does not download it. Run `rustup target add {triple} \
+                     --toolchain {RUST_VERSION}` first"
+                );
+            }
+            return Ok(());
+        }
+        let output = self
+            .with_rustup(rustup)
             .args(["rustup", "target", "add", triple])
             .output()
             .context("cannot run `rustup`")?;
@@ -130,7 +173,7 @@ impl Rustfmt {
     pub(crate) fn format(&self, path: &Path, source: &str) -> Result<String> {
         let mut command = match &self.0.rust {
             Rust::Rustup(rustup) => {
-                let mut command = with_rustup(rustup);
+                let mut command = self.0.with_rustup(rustup);
                 command.arg("rustfmt");
                 command
             }
@@ -162,13 +205,6 @@ impl Rustfmt {
         }
         String::from_utf8(output.stdout).context("`rustfmt` printed text that is not UTF-8")
     }
-}
-
-/// `rustup run` ignores `rust-toolchain.toml` and which `cargo` is in PATH.
-fn with_rustup(rustup: &Path) -> Command {
-    let mut command = Command::new(rustup);
-    command.args(["run", "--install", RUST_VERSION]);
-    command
 }
 
 fn check_version(rustc: &Path) -> Result<()> {
@@ -230,4 +266,23 @@ fn absolute_if_path(program: PathBuf) -> Result<PathBuf> {
         return Ok(program);
     }
     std::path::absolute(&program).with_context(|| format!("cannot find `{}`", program.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_never_installs_a_target() {
+        let rustup = native_link::find_executable_in_path("rustup").expect("rustup is in PATH");
+        let cargo = Cargo {
+            rust: Rust::Rustup(rustup),
+            offline: true,
+        };
+        let error = cargo.add_target("no-such-target").unwrap_err().to_string();
+        assert!(
+            error.contains("rustup target add no-such-target"),
+            "{error}"
+        );
+    }
 }

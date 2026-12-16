@@ -22,12 +22,12 @@ use baml_rust_workspace::package::{
 };
 
 use super::{
-    CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_DIR,
+    CARGO_TOML, DO_NOT_EDIT, GENERATED_DIR, LIB_RS, RUST_DIR,
     files::{self, HomeManifest, PackageManifest},
     package::generate,
-    relative,
+    relative, resolve_inside,
     sdk::resolve_rust_sdk,
-    write,
+    write_inside,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -195,6 +195,8 @@ pub(crate) fn sync(
 /// result is dropped. They would undo each other's changes to the root
 /// `Cargo.toml`.
 fn lock(home: &Path) -> Result<fs::File> {
+    // Covers every folder that baml writes to or deletes from.
+    resolve_inside(home, &home.join(GENERATED_DIR))?;
     let folder = home.join(RUST_DIR);
     fs::create_dir_all(&folder)
         .with_context(|| format!("cannot create the folder {}", folder.display()))?;
@@ -217,29 +219,36 @@ fn lock(home: &Path) -> Result<fs::File> {
 /// not look at. After a fresh clone their generated crates are missing.
 pub(super) fn complete(home: &Path) -> Result<HomeManifest> {
     let _lock = lock(home)?;
-    write(&home.join(".baml/.gitignore"), "*\n")?;
+    write_inside(home, &home.join(".baml/.gitignore"), "*\n")?;
     // `cargo fmt` also goes through the generated crates.
     let no_format = "disable_all_formatting = true\n";
-    write(&home.join(".baml/rustfmt.toml"), no_format)?;
+    write_inside(home, &home.join(".baml/rustfmt.toml"), no_format)?;
     let folder = home.join(GENERATED_DIR);
     let manifest = HomeManifest::read(home)?;
     for name in &manifest.generated {
-        if folder.join(name).join(CARGO_TOML).is_file() {
+        let krate = resolve_inside(home, &folder.join(name))?;
+        if krate.join(CARGO_TOML).is_file() && krate.join("src").join(LIB_RS).is_file() {
             continue;
         }
         let placeholder = placeholder_crate(name, &resolve_rust_sdk()?);
         for (path, text) in &placeholder.files {
-            write_if_missing(&folder.join(name).join(path), text)?;
+            write_if_missing(&krate.join(path), text)?;
         }
     }
-    // A package that was renamed or removed leaves its crates behind.
-    for path in folders_in(&folder)? {
+    // A package that was renamed or removed leaves its crates behind. Anything
+    // that baml did not write stays.
+    let start = format!("# {DO_NOT_EDIT}");
+    for path in entries_in(&folder)? {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let is_used = manifest
             .generated
             .iter()
             .any(|types| *types == name || connectors_of_types_crate(types) == name);
-        if !is_used {
+        let is_ours = || {
+            let manifest = fs::read_to_string(path.join(CARGO_TOML));
+            manifest.is_ok_and(|text| text.starts_with(&start))
+        };
+        if !is_used && is_ours() {
             fs::remove_dir_all(&path)
                 .with_context(|| format!("cannot delete {}", path.display()))?;
         }
@@ -250,7 +259,7 @@ pub(super) fn complete(home: &Path) -> Result<HomeManifest> {
 fn write_crate(home: &Path, krate: &GeneratedCrate) -> Result<()> {
     let dir = home.join(GENERATED_DIR).join(&krate.name);
     for (path, text) in &krate.files {
-        write(&dir.join(path), text)?;
+        write_inside(home, &dir.join(path), text)?;
     }
     Ok(())
 }
@@ -272,7 +281,7 @@ fn write_if_missing(path: &Path, text: &str) -> Result<()> {
     attempt().with_context(|| format!("cannot write {}", path.display()))
 }
 
-fn folders_in(folder: &Path) -> Result<Vec<PathBuf>> {
+fn entries_in(folder: &Path) -> Result<Vec<PathBuf>> {
     if !folder.is_dir() {
         return Ok(Vec::new());
     }

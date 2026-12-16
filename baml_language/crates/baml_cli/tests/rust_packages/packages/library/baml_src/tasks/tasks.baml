@@ -133,15 +133,15 @@ testset "async work" {
         assert.equal(sum, 204)
     }
     test "other tasks run while one waits" {
-        let order: string[] = [];
+        let done = false;
         let slow = spawn {
-            sleep_ms(30);
-            order.push("slow");
+            while (!done) {
+                sleep_ms(1);
+            }
         };
         sleep_ms(1);
-        order.push("fast");
-        await slow;
-        assert.equal(order, ["fast", "slow"])
+        done = true;
+        await slow
     }
     test "a time limit" {
         assert.equal(done_in_10_ms(0), true);

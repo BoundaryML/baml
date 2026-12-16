@@ -73,6 +73,14 @@ impl impls::root::values::Namespace for Package {
         counts
     }
 
+    fn words(text: BamlStr) -> Vec<BamlStr> {
+        text.split(' ').map(BamlStr::from).collect()
+    }
+
+    fn split_bytes(data: BamlBytes) -> Vec<BamlBytes> {
+        data.iter().map(|byte| vec![*byte].into()).collect()
+    }
+
     fn describe(value: Option<DescribeValue>) -> BamlStr {
         match value {
             Some(DescribeValue::Int(number)) => format!("int {number}").into(),

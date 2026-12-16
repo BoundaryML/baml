@@ -3,14 +3,13 @@
 
 use std::{
     collections::hash_map::DefaultHasher,
-    fs::{self, OpenOptions},
+    fs::{self, File, TryLockError},
     hash::{Hash, Hasher},
-    io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
     process::Command,
     sync::OnceLock,
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 const STD_CRATES: &[&str] = &[
@@ -60,60 +59,29 @@ fn std_lib_filename(crate_name: &str) -> String {
     }
 }
 
-/// Cross-process lockfile guard so parallel nextest processes running the
-/// fallback `cargo build` never race while writing `libbex2_runtime.a`.
-struct BuildLock {
-    path: PathBuf,
-}
-
-impl BuildLock {
-    fn acquire(lock_path: PathBuf) -> Self {
-        if let Some(parent) = lock_path.parent() {
-            fs::create_dir_all(parent).expect("create lock directory");
-        }
-        let deadline = Instant::now() + Duration::from_secs(300);
-        let stale_after = Duration::from_secs(600);
-        loop {
-            match OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&lock_path)
-            {
-                Ok(mut file) => {
-                    let _ = writeln!(file, "pid={}", std::process::id());
-                    return Self { path: lock_path };
-                }
-                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                    if let Ok(meta) = fs::metadata(&lock_path)
-                        && let Ok(modified) = meta.modified()
-                        && SystemTime::now()
-                            .duration_since(modified)
-                            .is_ok_and(|age| age > stale_after)
-                    {
-                        let _ = fs::remove_file(&lock_path);
-                        continue;
-                    }
-                    assert!(
-                        Instant::now() < deadline,
-                        "timed out waiting for bex2_runtime build lock at {}",
-                        lock_path.display()
-                    );
-                    thread::sleep(Duration::from_millis(100));
-                }
-                Err(err) => {
-                    panic!(
-                        "failed to acquire build lock at {}: {err}",
-                        lock_path.display()
-                    );
-                }
+/// Keeps parallel nextest processes from running the fallback `cargo build` at
+/// the same time, until the result is dropped or the process ends in any way.
+fn lock_build(path: &Path) -> File {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create lock directory");
+    }
+    let file = File::create(path).expect("open the build lock");
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return file,
+            Err(TryLockError::WouldBlock) => {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for bex2_runtime build lock at {}",
+                    path.display()
+                );
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(TryLockError::Error(err)) => {
+                panic!("failed to acquire build lock at {}: {err}", path.display());
             }
         }
-    }
-}
-
-impl Drop for BuildLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -176,7 +144,7 @@ pub(crate) fn ensure_native_built() -> &'static NativeBuiltPaths {
             let mut hasher = DefaultHasher::new();
             bin_dir.hash(&mut hasher);
             let lock_path = tmpdir.join(format!("baml-runtime-lib-{:016x}.lock", hasher.finish()));
-            let _lock = BuildLock::acquire(lock_path);
+            let _lock = lock_build(&lock_path);
 
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
             let mut build = Command::new(&cargo);

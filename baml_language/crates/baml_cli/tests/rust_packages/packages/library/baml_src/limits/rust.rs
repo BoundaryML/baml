@@ -55,6 +55,11 @@ impl impls::root::limits::Namespace for Package {
             .count() as i64
     }
 
+    fn make_zeros(baml: &mut Baml<'_>, count: i64) -> i64 {
+        let zeros = baml.alloc_bytes_zeroed(count as usize);
+        baml.get(&zeros).keep().len() as i64
+    }
+
     fn keys(numbers: Ref<'_, Map<i64, Str>>) -> Vec<i64> {
         numbers.iter().map(|(key, _)| key).collect()
     }

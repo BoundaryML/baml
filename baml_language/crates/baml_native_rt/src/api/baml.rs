@@ -111,10 +111,11 @@ impl<'s> Baml<'s> {
         // SAFETY: `'sub` ends with the call, so only the result is left of the
         // entries that are released, and nothing runs before it is held again.
         unsafe {
-            let scope = self.roots.begin_scope();
-            let result = f(&mut Baml::new(self.roots));
-            let raw = self.roots.get(result.slot);
-            self.roots.end_scope(scope);
+            let raw = {
+                let _scope = Scope::begin(self.roots);
+                let result = f(&mut Baml::new(self.roots));
+                self.roots.get(result.slot)
+            };
             Handle::new(self.roots.hold(raw))
         }
     }
@@ -141,17 +142,10 @@ impl<'s> Baml<'s> {
     }
 
     /// # Panics
-    /// If `len` is more than any allocation can have, like `vec![0; len]`.
+    /// If there is not enough memory.
     pub fn alloc_bytes_zeroed(&mut self, len: usize) -> Handle<'s, Bytes> {
-        assert!(isize::try_from(len).is_ok(), "capacity overflow");
         // SAFETY: As for `alloc_owned`.
-        unsafe {
-            self.hold_new(|roots| {
-                let mut raw = RawVal::NULL;
-                ffi::baml_native_rt_bytes_alloc_zeroed(roots.ctx, len, &raw mut raw);
-                raw
-            })
-        }
+        unsafe { self.hold_new(|roots| __glue::alloc_bytes_zeroed_raw(roots.ctx, len)) }
     }
 
     pub fn alloc_bigint(&mut self, value: BigInt) -> Handle<'s, BigInt> {
@@ -166,6 +160,35 @@ impl<'s> Baml<'s> {
     ) -> Handle<'s, T> {
         let raw = create(self.roots);
         Handle::new(unsafe { self.roots.hold(raw) })
+    }
+}
+
+/// Releases the entries that were added since it began, also on a panic.
+struct Scope {
+    roots: Roots,
+    /// What was there before, as the runtime describes it.
+    outer: usize,
+}
+
+impl Scope {
+    unsafe fn begin(roots: Roots) -> Self {
+        let outer = if roots.op.is_null() {
+            unsafe { ffi::baml_native_rt_root_mark(roots.ctx) }
+        } else {
+            unsafe { ffi::baml_native_rt_async_scope_begin(roots.op) as usize }
+        };
+        Self { roots, outer }
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        if self.roots.op.is_null() {
+            unsafe { ffi::baml_native_rt_pop_roots_to(self.roots.ctx, self.outer) };
+        } else {
+            let outer = u32::try_from(self.outer).expect("it came from `begin`");
+            unsafe { ffi::baml_native_rt_async_scope_end(self.roots.op, outer) };
+        }
     }
 }
 

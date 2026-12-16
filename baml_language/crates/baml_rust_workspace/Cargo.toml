@@ -27,6 +27,7 @@ quote = { workspace = true }
 syn = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
+toml = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = false
