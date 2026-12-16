@@ -118,7 +118,9 @@ fn the_error_about_an_outdated_skill_names_the_folder_it_is_in() {
     let check = || command("require", &dry_run, &web).output().unwrap();
 
     let stderr = stderr_of(&check());
-    let install = ["agent", "install", "--project-dir", web.to_str().unwrap()];
+    // Windows canonicalizes to a `\\?\` path, which messages don't show.
+    let shown = web.to_str().unwrap().trim_start_matches(r"\\?\");
+    let install = ["agent", "install", "--project-dir", shown];
     assert!(
         stderr.contains(&format!("`baml {}`", install.join(" "))),
         "{stderr}"
