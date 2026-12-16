@@ -1154,7 +1154,7 @@ export class BamlRuntime {
             const cFree = cExp.baml_compiler_free;
             let cPtr = 0;
             let cOut = 0;
-            let dispose = true;
+            let keepInstance = false;
             try {
               cPtr = cAlloc(reqBytes.length) >>> 0;
               if (reqBytes.length > 0 && cPtr === 0) return -2;
@@ -1163,11 +1163,9 @@ export class BamlRuntime {
               new Uint8Array(cExp.memory.buffer, cPtr, reqBytes.length).set(reqBytes);
               const rc = cExp.baml_compiler_compile(cPtr, reqBytes.length, cOut);
               if (rc !== 0) {
-                // Normal ABI error (e.g. response allocation failure): free our
-                // input buffers and keep the instance usable for future calls.
-                cFree(cPtr, reqBytes.length);
-                cFree(cOut, 8);
-                dispose = false;
+                // Normal ABI error (e.g. response allocation failure): let `finally`
+                // free our input buffers once and keep the instance usable.
+                keepInstance = true;
                 return -2;
               }
               const dv = new DataView(cExp.memory.buffer, cOut, 8);
@@ -1178,15 +1176,22 @@ export class BamlRuntime {
               } finally {
                 if (rPtr !== 0) cFree(rPtr, rLen);
               }
-              dispose = false;
+              keepInstance = true;
             } finally {
-              // Only a Wasm trap or cleanup failure leaves the sidecar's shadow
-              // stack / linear memory uncertain; discard it so it is never reused.
-              if (dispose) {
+              // Single cleanup path for both normal and error returns; discard the
+              // sidecar instance on any Wasm trap or cleanup failure.
+              let cleanedUp = false;
+              if (keepInstance) {
+                try {
+                  if (cPtr !== 0) cFree(cPtr, reqBytes.length);
+                  if (cOut !== 0) cFree(cOut, 8);
+                  cleanedUp = true;
+                } catch {
+                  cleanedUp = false;
+                }
+              }
+              if (!cleanedUp) {
                 self.#compiler = null;
-              } else {
-                if (cPtr !== 0) cFree(cPtr, reqBytes.length);
-                if (cOut !== 0) cFree(cOut, 8);
               }
             }
           } else {

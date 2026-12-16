@@ -396,12 +396,18 @@ export function createNodeFs() {
  */
 export async function runNodeCli(
   wasmBytes,
-  { progName, argv, guestArgv, callName, cliMode = "packed", outputFormat = "text" },
+  { progName, argv, guestArgv, callName, cliMode = "packed", outputFormat = "text", compiler },
 ) {
+  const compilerBytes =
+    compiler ??
+    (process.env.BAML_WASM_COMPILER
+      ? await fs.readFile(process.env.BAML_WASM_COMPILER)
+      : undefined);
   const rt = await BamlRuntime.instantiate(wasmBytes, {
     env: process.env,
     args: guestArgv ?? [progName, ...argv],
     fs: createNodeFs(),
+    compiler: compilerBytes,
     gcStress: process.env.BAML_GC_STRESS === "1",
     maxHeapBytes: process.env.BAML_WASM_MAX_HEAP
       ? Number(process.env.BAML_WASM_MAX_HEAP)

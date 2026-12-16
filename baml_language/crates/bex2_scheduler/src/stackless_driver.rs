@@ -398,6 +398,13 @@ impl BexScheduler {
     }
 
     #[inline]
+    pub(super) fn is_root_abandoned(&self, task: *mut BexTask) -> bool {
+        // SAFETY: `task` is exclusively owned by the scheduler step.
+        let is_root = unsafe { (*task).is_root };
+        is_root && self.is_root_cancelled(task)
+    }
+
+    #[inline]
     pub(super) unsafe fn execute_task_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
         // SAFETY: `task` is running on `worker`, with its state installed in `worker`.
         unsafe {

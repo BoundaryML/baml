@@ -703,10 +703,14 @@ if (typeof process !== "undefined" && process.versions?.node !== undefined && pr
       },
     };
     const argv = process.argv.slice(2);
+    const compiler = process.env.BAML_WASM_COMPILER
+      ? await fs.readFile(process.env.BAML_WASM_COMPILER)
+      : undefined;
     const rt = await instantiate({
       env: process.env,
       args: [BAML_PROG_NAME, ...argv],
       fs: nodeFs,
+      compiler,
       gcStress: process.env.BAML_GC_STRESS === "1",
     });
     try {

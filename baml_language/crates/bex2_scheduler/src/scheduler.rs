@@ -2360,6 +2360,9 @@ impl BexScheduler {
     ) -> WaitResolution {
         // SAFETY: Exclusive runnable ownership of `task`.
         let t = unsafe { &mut *task };
+        // Explicitly abandoned roots (e.g. `close()` / `cancel_root_task`) must
+        // retire even shielded waits instead of re-parking with a live stack.
+        let abandoned = self.is_root_abandoned(task);
         let wait = std::mem::replace(&mut t.active_wait, ActiveWait::None);
         match wait {
             ActiveWait::None => WaitResolution::Resume,
@@ -2401,6 +2404,7 @@ impl BexScheduler {
                 }
             }
             ActiveWait::SingleFuture { node, shielded } => {
+                let shielded = shielded && !abandoned;
                 // SAFETY: Releases task's own reference on `node`.
                 unsafe { self.release_waiter_fast(Some(slot), node) };
                 if let Some(fut) = value_as_future(t.park_val0) {
@@ -2429,6 +2433,7 @@ impl BexScheduler {
                 nodes,
                 shielded,
             } => {
+                let shielded = shielded && !abandoned;
                 // SAFETY: `group` is alive via our task reference.
                 let winner = unsafe { (*group).winner() };
                 if let Some(idx) = winner {
@@ -2475,6 +2480,7 @@ impl BexScheduler {
                 timer,
                 shielded,
             } => {
+                let shielded = shielded && !abandoned;
                 if !shielded && t.is_cancelled() {
                     if let Some(h) = timer {
                         let _ = self.cancel_timer(h);
@@ -2516,6 +2522,7 @@ impl BexScheduler {
                 }
             }
             ActiveWait::IoWait { shielded } => {
+                let shielded = shielded && !abandoned;
                 if !shielded && t.is_cancelled() {
                     Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
@@ -2538,6 +2545,7 @@ impl BexScheduler {
                 }
             }
             ActiveWait::AsyncOp { op_ptr, shielded } => {
+                let shielded = shielded && !abandoned;
                 // Re-poll directly on `OSWorker.scheduler_sp` (8 MiB OS stack!) without
                 // returning to `BexTaskStack` until `DONE`, `THREW`, or `Cancelled`!
                 match self.poll_async_op_on_scheduler_sp(worker, task, op_ptr, shielded) {
@@ -2552,6 +2560,7 @@ impl BexScheduler {
                 timer,
                 shielded,
             } => {
+                let shielded = shielded && !abandoned;
                 if let Some(h) = timer {
                     let _ = self.cancel_timer(h);
                 }
@@ -2587,6 +2596,7 @@ impl BexScheduler {
                 WaitResolution::Resume
             }
             ActiveWait::AtomicLock { ticket, shielded } => {
+                let shielded = shielded && !abandoned;
                 if self.atomic_locks.is_granted(&ticket) {
                     t.park_val0 = Value::NULL;
                     // SAFETY: `task` has a valid `SwitchFrame`.
@@ -2618,6 +2628,7 @@ impl BexScheduler {
                 }
             }
             ActiveWait::SemaphorePermit { hold, shielded } => {
+                let shielded = shielded && !abandoned;
                 if hold.is_admitted() {
                     t.park_val0 = Value::NULL;
                     // SAFETY: `task` has a valid `SwitchFrame`.
@@ -2661,6 +2672,7 @@ impl BexScheduler {
                 target_epoch,
                 shielded,
             } => {
+                let shielded = shielded && !abandoned;
                 let fq = self.runtime.heap.finalizer_queue();
                 if fq.completed_epoch() >= target_epoch {
                     let task_gen = t.generation(Ordering::Acquire);
@@ -2696,6 +2708,7 @@ impl BexScheduler {
                 timer,
                 shielded,
             } => {
+                let shielded = shielded && !abandoned;
                 let cancelled = !shielded && t.is_cancelled();
                 let timed_out = deadline_ns != 0
                     && deadline_ns != u64::MAX
