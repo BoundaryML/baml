@@ -1252,6 +1252,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_wasm_compiler"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_bcu",
+ "baml_db",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "baml_wasm",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

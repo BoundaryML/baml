@@ -371,6 +371,15 @@ test "wasm recipe smoke" {
 }
 """
 
+WASM_REFLECT_VERIFY_MAIN = """function main() -> string throws unknown {
+    let pkg = reflect.Package.compile({
+        "dyn.baml": "function answer() -> int { return 42; }",
+    });
+    let f = pkg.get_function<() -> int>("root.answer");
+    `reflect:${f()}`
+}
+"""
+
 
 def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> None:
     """Verify on-demand wasm32 target-libs download and wasm/Workers builds."""
@@ -418,6 +427,8 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
     for expected_file in ("app.wasm", "app.mjs", "app.d.mts"):
         if not (wasm_dir / expected_file).is_file():
             raise SystemExit(f"baml build --wasm did not create {wasm_dir / expected_file}")
+    if (wasm_dir / "app.compiler.wasm").exists():
+        raise SystemExit("plain wasm build should not emit app.compiler.wasm when reflect.Package.compile is unused")
 
     node = shutil.which("node", path=env.get("PATH"))
     if node:
@@ -450,6 +461,24 @@ def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> N
         check_output("wasm_verify", "run --recipe cloudflare-workers", out, ["hello-cf-wasm"])
         run([baml, "test", "--recipe", "node-wasm", "--all"], project, env, log)
         run([baml, "test", "--recipe", "cloudflare-workers", "--all"], project, env, log)
+
+    # 5. Dynamic `reflect.Package.compile` using the lazily downloaded compiler sidecar.
+    reflect_project = work / "wasm_reflect_verify"
+    (reflect_project / "baml_src").mkdir(parents=True)
+    (reflect_project / "baml.toml").write_text('[package]\nname = "wasm_reflect_verify"\n', encoding="utf-8")
+    (reflect_project / "baml_src" / "main.baml").write_text(WASM_REFLECT_VERIFY_MAIN, encoding="utf-8")
+    reflect_dir = reflect_project / "out"
+    run([baml, "build", "--wasm", "-o", reflect_dir / "app"], reflect_project, env, log)
+    for expected_file in ("app.wasm", "app.compiler.wasm", "app.mjs", "app.d.mts"):
+        if not (reflect_dir / expected_file).is_file():
+            raise SystemExit(
+                f"baml build --wasm (reflect.Package.compile) did not create {reflect_dir / expected_file}"
+            )
+    if node:
+        out = run([node, reflect_dir / "app.mjs"], reflect_project, env, log)
+        check_output("wasm_reflect_verify", "build --wasm (node)", out, ["reflect:42"])
+        out = run([baml, "run", "--recipe", "node-wasm", "main"], reflect_project, env, log)
+        check_output("wasm_reflect_verify", "run --recipe node-wasm", out, ["reflect:42"])
 
 
 def check_output(package: str, what: str, output: str, expected) -> None:

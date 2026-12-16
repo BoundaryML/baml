@@ -19,10 +19,13 @@ const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
 const STD_LIB_DIR_ENV: &str = "BAML_NATIVE_STD_LIB_DIR";
 const WASM_RUNTIME_LIB_ENV: &str = "BAML_WASM_RUNTIME_LIB";
 const WASM_STD_LIB_DIR_ENV: &str = "BAML_WASM_STD_LIB_DIR";
+const WASM_COMPILER_ENV: &str = "BAML_WASM_COMPILER";
 const BAML_TOOLCHAIN_DIR_ENV: &str = "BAML_TOOLCHAIN_DIR";
 
 /// Target triple for the WebAssembly backend.
 pub const WASM_TARGET_TRIPLE: &str = "wasm32-unknown-unknown";
+/// Filename of the lazy-loaded standalone `reflect.Package.compile` sidecar module.
+pub const WASM_COMPILER_FILENAME: &str = "baml_wasm_compiler.wasm";
 
 /// Exports pulled from `libbex2_wasm_runtime.a` when linking with `baml-lld -flavor wasm`.
 pub const WASM_REQUIRED_EXPORTS: &[&str] = &[
@@ -370,8 +373,69 @@ fn resolve_wasm_runtime_lib_in(env: &ToolchainEnv) -> Result<PathBuf> {
     anyhow::bail!(
         "could not locate prebuilt wasm32 runtime archive `libbex2_wasm_runtime.a`.\n\
          Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
-         build them from a source checkout with `./scripts/build-wasm-libs.sh`, \
+         build them from a source checkout with `python3 scripts/baml-native-toolchain build-libs --out <dir> --target {WASM_TARGET_TRIPLE}`, \
          or point `{WASM_RUNTIME_LIB_ENV}` at the archive.\nSearched:\n{}",
+        searched.join("\n")
+    );
+}
+
+/// Resolve the standalone wasm32 `reflect.Package.compile` sidecar module
+/// (`baml_wasm_compiler.wasm`), bundled inside `lib/wasm32-unknown-unknown/`.
+///
+/// Only called when a Wasm build/run reaches `reflect.Package.compile`; normal
+/// programs filter it out completely. When missing on an installed toolchain,
+/// lazily fetches the `wasm32-unknown-unknown` target archive once.
+pub fn resolve_wasm_compiler() -> Result<PathBuf> {
+    if let Some(raw) = non_empty_os_var(WASM_COMPILER_ENV) {
+        let p = PathBuf::from(raw);
+        if p.is_file() {
+            return Ok(p);
+        }
+        anyhow::bail!(
+            "wasm compiler sidecar `{}` (from `{WASM_COMPILER_ENV}`) does not exist",
+            p.display()
+        );
+    }
+    let env = ToolchainEnv::from_process();
+    let not_found = match resolve_wasm_compiler_in(&env) {
+        Ok(path) => return Ok(path),
+        Err(err) => err,
+    };
+    let Some(toolchain_root) = installed_toolchain_root(&env) else {
+        return Err(not_found);
+    };
+    fetch_release_target_libs(&toolchain_root, WASM_TARGET_TRIPLE).map_err(|fetch_err| {
+        not_found.context(format!(
+            "could not download WebAssembly libraries for `{WASM_TARGET_TRIPLE}` from the \
+             {} release: {fetch_err:#}",
+            baml_version::CANONICAL_VERSION
+        ))
+    })?;
+    resolve_wasm_compiler_in(&env)
+}
+
+fn resolve_wasm_compiler_in(env: &ToolchainEnv) -> Result<PathBuf> {
+    let mut searched = Vec::new();
+    if let Some(explicit_dir) = non_empty_os_var(WASM_STD_LIB_DIR_ENV) {
+        let cand = PathBuf::from(explicit_dir).join(WASM_COMPILER_FILENAME);
+        if cand.is_file() {
+            return Ok(cand);
+        }
+        searched.push(format!("  - {WASM_STD_LIB_DIR_ENV}: {}", cand.display()));
+    }
+    for (label, dir) in env.wasm_lib_dirs() {
+        let cand = dir.join(WASM_COMPILER_FILENAME);
+        if cand.is_file() {
+            return Ok(cand);
+        }
+        searched.push(format!("  - {label}: {}", cand.display()));
+    }
+    anyhow::bail!(
+        "could not locate prebuilt wasm32 compiler sidecar `{WASM_COMPILER_FILENAME}` \
+         (required because this program uses `reflect.Package.compile`).\n\
+         Install the wasm32 target libraries under `<toolchain>/lib/{WASM_TARGET_TRIPLE}`, \
+         build them from a source checkout with `python3 scripts/baml-native-toolchain build-libs --out <dir> --target {WASM_TARGET_TRIPLE}`, \
+         or point `{WASM_COMPILER_ENV}` at `{WASM_COMPILER_FILENAME}`.\nSearched:\n{}",
         searched.join("\n")
     );
 }
@@ -427,6 +491,8 @@ pub fn link_wasm_artifact(
     output_wasm: &Path,
     strip: bool,
     run_wasm_opt: bool,
+    export_runtime_for_dynamic: bool,
+    dynamic_std_exports: &[String],
 ) -> Result<()> {
     let lld = resolve_baml_lld()?;
     let tmp = tempfile::Builder::new()
@@ -467,6 +533,16 @@ pub fn link_wasm_artifact(
     }
     for exp in WASM_REQUIRED_EXPORTS {
         args.push(OsString::from(format!("--export={exp}")));
+    }
+    if export_runtime_for_dynamic {
+        args.push(OsString::from("--export=baml_wasm_worker_addr"));
+        args.push(OsString::from("--export=baml_wasm_close"));
+        for sym in baml_wasm::dynamic_host_runtime_exports() {
+            args.push(OsString::from(format!("--export={sym}")));
+        }
+        for sym in dynamic_std_exports {
+            args.push(OsString::from(format!("--export={sym}")));
+        }
     }
     args.push(safe_linker_path(&obj_path, false).into_os_string());
     args.push(safe_linker_path(runtime_lib, false).into_os_string());

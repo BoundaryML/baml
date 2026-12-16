@@ -283,6 +283,12 @@ impl BexScheduler {
 
     #[inline]
     #[allow(clippy::unused_self)]
+    pub(super) const fn is_root_abandoned(&self, _task: *mut BexTask) -> bool {
+        false
+    }
+
+    #[inline]
+    #[allow(clippy::unused_self)]
     pub(super) unsafe fn execute_task_frames(&self, worker: &mut OSWorker, task: *mut BexTask) {
         // SAFETY: `task.sp` points to a valid `SwitchFrame` on `task.stack`.
         unsafe {
