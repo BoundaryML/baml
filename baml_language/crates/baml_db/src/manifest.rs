@@ -41,13 +41,8 @@ pub struct BamlToml {
     pub scripts: IndexMap<String, Script>,
 
     /// `[bridge.<name>]` subtables. The table key is the bridge name.
-    ///
-    /// `[bridge]` also hosts publisher telemetry keys (`build`, `env_var_names`,
-    /// `on_initial_telemetry_failure`, `initial_telemetry_warning_message`,
-    /// `http_bodies`), which [`BridgeTable`] skips so `btel_settings` owns
-    /// their validation.
     #[serde(default)]
-    pub bridge: BridgeTable,
+    pub bridge: IndexMap<String, Spanned<BridgeManifest>>,
 
     /// `[test]` — saved `baml test` invocations.
     #[serde(default)]
@@ -110,8 +105,9 @@ pub struct TestIncrementalManifest {
 /// Top-level keys owned outside the compiler's manifest model, preserved in
 /// [`BamlToml::unknown`].
 /// The wrapper reads `toolchain` to choose the executable; the CLI's cloud
-/// configuration reads `boundary`; `btel_settings` / `baml_exec` read `pack`.
-const KNOWN_UNHANDLED_TOP_LEVEL_KEYS: &[&str] = &["toolchain", "boundary", "pack"];
+/// configuration reads `boundary`; `baml_exec` reads `build`; `btel_settings`
+/// reads `telemetry`.
+const KNOWN_UNHANDLED_TOP_LEVEL_KEYS: &[&str] = &["toolchain", "boundary", "build", "telemetry"];
 
 #[derive(Debug, Deserialize)]
 pub struct Package {
@@ -172,145 +168,6 @@ pub struct DependencySpec {
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
-}
-
-/// Reserved keys directly under `[bridge]` owned by `btel_settings` rather
-/// than named `[bridge.<name>]` bridge definitions.
-pub const RESERVED_BRIDGE_KEYS: &[&str] = &[
-    "on_initial_telemetry_failure",
-    "initial_telemetry_warning_message",
-    "http_bodies",
-    "build",
-    "env_var_names",
-    "gc",
-];
-
-/// Parsed `[bridge]` section, separating named `[bridge.<name>]` bridge
-/// definitions from publisher telemetry keys (`build`, `env_var_names`, and
-/// scalar telemetry settings) owned by `btel_settings`.
-#[derive(Debug, Default)]
-pub struct BridgeTable {
-    pub entries: IndexMap<String, Spanned<BridgeManifest>>,
-}
-
-impl std::ops::Deref for BridgeTable {
-    type Target = IndexMap<String, Spanned<BridgeManifest>>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.entries
-    }
-}
-
-impl<'a> IntoIterator for &'a BridgeTable {
-    type Item = (&'a String, &'a Spanned<BridgeManifest>);
-    type IntoIter = indexmap::map::Iter<'a, String, Spanned<BridgeManifest>>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.entries.iter()
-    }
-}
-
-enum BridgeTableValue {
-    Table(Box<BridgeManifest>),
-    NonTable,
-}
-
-impl<'de> Deserialize<'de> for BridgeTableValue {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct ValueVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for ValueVisitor {
-            type Value = BridgeTableValue;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a bridge subtable or telemetry setting value")
-            }
-
-            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                let manifest =
-                    BridgeManifest::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                Ok(BridgeTableValue::Table(Box::new(manifest)))
-            }
-
-            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
-                Ok(BridgeTableValue::NonTable)
-            }
-
-            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
-                Ok(BridgeTableValue::NonTable)
-            }
-
-            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
-                Ok(BridgeTableValue::NonTable)
-            }
-
-            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
-                Ok(BridgeTableValue::NonTable)
-            }
-
-            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
-                Ok(BridgeTableValue::NonTable)
-            }
-
-            fn visit_string<E>(self, _: String) -> Result<Self::Value, E> {
-                Ok(BridgeTableValue::NonTable)
-            }
-
-            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::SeqAccess<'de>,
-            {
-                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
-                Ok(BridgeTableValue::NonTable)
-            }
-        }
-
-        deserializer.deserialize_any(ValueVisitor)
-    }
-}
-
-impl<'de> Deserialize<'de> for BridgeTable {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct TableVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for TableVisitor {
-            type Value = BridgeTable;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a [bridge] table")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                let mut entries = IndexMap::new();
-                while let Some(key) = map.next_key::<String>()? {
-                    if RESERVED_BRIDGE_KEYS.contains(&key.as_str()) {
-                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                        continue;
-                    }
-                    let spanned = map.next_value::<Spanned<BridgeTableValue>>()?;
-                    let span = spanned.span();
-                    if let BridgeTableValue::Table(manifest) = spanned.into_inner() {
-                        entries.insert(key, Spanned::new(span, *manifest));
-                    }
-                }
-                Ok(BridgeTable { entries })
-            }
-        }
-
-        deserializer.deserialize_map(TableVisitor)
-    }
 }
 
 /// `[bridge.<name>]` — bridge or deployment recipe configuration. Values are
@@ -639,12 +496,13 @@ mod tests {
     fn parses_bridge_section_with_spans_and_coexists_with_telemetry() {
         let m = parse(
             "[package]\nname = \"a\"\n\
-             [bridge]\n\
+             [telemetry.bridge]\n\
              on_initial_telemetry_failure = \"warn\"\n\
-             [bridge.build]\n\
              embed_telemetry_env = \"staging\"\n\
-             [bridge.env_var_names]\n\
+             [telemetry.bridge.env_var_names]\n\
              BAML_TELEMETRY = \"MY_TELEMETRY\"\n\
+             [build.gc]\n\
+             growth = 2\n\
              [bridge.lang_python]\n\
              language = \"python/pydantic\"\n\
              naming_convention = \"preserve-case\"\n\

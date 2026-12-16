@@ -184,10 +184,19 @@ pub enum ArtifactKind {
 }
 
 impl ArtifactKind {
-    fn table(self) -> &'static str {
+    /// Subtable name under `[telemetry]`: `build` or `bridge`.
+    fn subtable(self) -> &'static str {
         match self {
-            Self::Pack => "pack",
+            Self::Pack => "build",
             Self::Bridge => "bridge",
+        }
+    }
+
+    /// Full dotted manifest namespace: `telemetry.build` or `telemetry.bridge`.
+    pub fn table(self) -> &'static str {
+        match self {
+            Self::Pack => "telemetry.build",
+            Self::Bridge => "telemetry.bridge",
         }
     }
 }
@@ -196,14 +205,12 @@ impl ArtifactKind {
 #[error("{0}")]
 pub struct PolicyError(pub String);
 
+const TELEMETRY_FIELDS: &[&str] = &["build", "bridge"];
 const PRODUCER_FIELDS: &[&str] = &[
     "on_initial_telemetry_failure",
     "initial_telemetry_warning_message",
     "http_bodies",
     "env_var_names",
-    "build",
-];
-const BUILD_FIELDS: &[&str] = &[
     "embed_telemetry_api_key_from_env_var",
     "embed_telemetry_env",
 ];
@@ -215,25 +222,33 @@ pub struct BuildTelemetry {
     pub expected_environment: Option<String>,
 }
 
+fn telemetry_producer_table(
+    manifest: &toml::Value,
+    kind: ArtifactKind,
+) -> Result<Option<&toml::Table>, PolicyError> {
+    let Some(telemetry) = manifest.get("telemetry") else {
+        return Ok(None);
+    };
+    let telemetry = telemetry
+        .as_table()
+        .ok_or_else(|| PolicyError("[telemetry] must be a table.".into()))?;
+    let Some(producer) = telemetry.get(kind.subtable()) else {
+        return Ok(None);
+    };
+    let producer = producer
+        .as_table()
+        .ok_or_else(|| PolicyError(format!("[{}] must be a table.", kind.table())))?;
+    Ok(Some(producer))
+}
+
 impl BuildTelemetry {
     pub fn from_manifest(manifest: &toml::Value, kind: ArtifactKind) -> Result<Self, PolicyError> {
-        let table = kind.table();
-        let namespace = format!("{table}.build");
-        let Some(producer) = manifest.get(table) else {
+        let namespace = kind.table();
+        let Some(producer) = telemetry_producer_table(manifest, kind)? else {
             return Ok(Self::default());
         };
-        let producer = producer
-            .as_table()
-            .ok_or_else(|| PolicyError(format!("[{table}] must be a table.")))?;
-        let Some(build) = producer.get("build") else {
-            return Ok(Self::default());
-        };
-        let build = build
-            .as_table()
-            .ok_or_else(|| PolicyError(format!("[{namespace}] must be a table.")))?;
-        validate_fields(build, &namespace, BUILD_FIELDS)?;
         let key_setting = "embed_telemetry_api_key_from_env_var";
-        let api_key_from_env_var = build
+        let api_key_from_env_var = producer
             .get(key_setting)
             .map(|value| {
                 value
@@ -249,7 +264,7 @@ impl BuildTelemetry {
             .transpose()?;
         Ok(Self {
             api_key_from_env_var,
-            expected_environment: build
+            expected_environment: producer
                 .get("embed_telemetry_env")
                 .map(|value| {
                     value
@@ -267,21 +282,15 @@ impl BuildTelemetry {
     }
 }
 
-/// `[pack]` also takes `[pack.gc]`, the heap's collection policy, which
-/// `baml_exec::PackGc` parses; generated SDKs read it from the environment.
-const PACK_FIELDS: &[&str] = &[
-    "on_initial_telemetry_failure",
-    "initial_telemetry_warning_message",
-    "http_bodies",
-    "env_var_names",
-    "build",
-    "gc",
-];
+/// `[build]` holds non-telemetry runtime settings (`[build.gc]` and
+/// `[build.env_var_names]`) for built programs.
+const BUILD_SECTION_FIELDS: &[&str] = &["gc", "env_var_names"];
 const ENVVAR_FIELDS: &[&str] = &["BAML_TELEMETRY", "BOUNDARY_PROJECT", "BOUNDARY_API_KEY"];
-/// Every variable a packed program reads that `[pack.env_var_names]` may
-/// rename, by its standard name. Packed programs may also rename the GC
-/// variables (see `baml_exec::PackGc`) and the `log.*` filter's (see
-/// `baml_exec::PackLog`).
+/// Non-telemetry environment variables a built program reads that
+/// `[build.env_var_names]` may rename.
+const BUILD_RUNTIME_ENVVAR_FIELDS: &[&str] = &["BAML_GC_GROWTH", "BAML_GC_MIN_GROWTH", "BAML_LOG"];
+/// Every variable a built program reads across `[build.env_var_names]` and
+/// `[telemetry.build.env_var_names]`, by its standard name.
 pub const PACK_ENVVAR_FIELDS: &[&str] = &[
     "BAML_TELEMETRY",
     "BOUNDARY_PROJECT",
@@ -292,47 +301,57 @@ pub const PACK_ENVVAR_FIELDS: &[&str] = &[
 ];
 
 /// Validate publisher-owned namespaces before building artifacts.
-/// Other manifest tables (package, generators, etc.) have their own parsers.
+/// Other manifest tables (package, bridge, scripts, test) have their own parsers.
 fn validate_manifest_settings(manifest: &toml::Value) -> Result<(), PolicyError> {
-    if manifest
-        .get("bridge")
-        .and_then(toml::Value::as_table)
-        .is_some_and(|bridge| bridge.contains_key("gc"))
-    {
-        return Err(PolicyError(
-            "[bridge.gc] is not supported: generated SDKs take their GC settings from the BAML_GC_GROWTH and BAML_GC_MIN_GROWTH environment variables. [pack.gc] sets them for packed programs.".into(),
-        ));
-    }
-    for (name, fields, envvar_fields) in [
-        (
-            "boundary",
-            &["project", "api_url", "upload_source"][..],
-            ENVVAR_FIELDS,
-        ),
-        ("pack", PACK_FIELDS, PACK_ENVVAR_FIELDS),
-        ("bridge", PRODUCER_FIELDS, ENVVAR_FIELDS),
-    ] {
-        let Some(value) = manifest.get(name) else {
-            continue;
-        };
-        let table = value
+    if let Some(boundary) = manifest.get("boundary") {
+        let table = boundary
             .as_table()
-            .ok_or_else(|| PolicyError(format!("[{name}] must be a table.")))?;
-        if name != "boundary" && table.contains_key("telemetry_environment") {
-            return Err(PolicyError(format!(
-                "`{name}.telemetry_environment` has moved to `{name}.build.embed_telemetry_env`. Set `embed_telemetry_env` in the [{name}.build] table in baml.toml."
-            )));
+            .ok_or_else(|| PolicyError("[boundary] must be a table.".into()))?;
+        validate_fields(table, "boundary", &["project", "api_url", "upload_source"])?;
+    }
+    if let Some(build) = manifest.get("build") {
+        let table = build
+            .as_table()
+            .ok_or_else(|| PolicyError("[build] must be a table.".into()))?;
+        validate_fields(table, "build", BUILD_SECTION_FIELDS)?;
+        if let Some(names) = table.get("env_var_names") {
+            let names_table = names
+                .as_table()
+                .ok_or_else(|| PolicyError("[build.env_var_names] must be a table.".into()))?;
+            validate_fields(
+                names_table,
+                "build.env_var_names",
+                BUILD_RUNTIME_ENVVAR_FIELDS,
+            )?;
         }
-        validate_fields(table, name, fields)?;
-        if name != "boundary" {
+    }
+    if let Some(telemetry) = manifest.get("telemetry") {
+        let telemetry_table = telemetry
+            .as_table()
+            .ok_or_else(|| PolicyError("[telemetry] must be a table.".into()))?;
+        validate_fields(telemetry_table, "telemetry", TELEMETRY_FIELDS)?;
+        for kind in [ArtifactKind::Pack, ArtifactKind::Bridge] {
+            let Some(value) = telemetry_table.get(kind.subtable()) else {
+                continue;
+            };
+            let namespace = kind.table();
+            let table = value
+                .as_table()
+                .ok_or_else(|| PolicyError(format!("[{namespace}] must be a table.")))?;
+            if matches!(kind, ArtifactKind::Bridge) && table.contains_key("gc") {
+                return Err(PolicyError(
+                    "[telemetry.bridge.gc] is not supported: generated SDKs take their GC settings from the BAML_GC_GROWTH and BAML_GC_MIN_GROWTH environment variables. [build.gc] sets them for built programs.".into(),
+                ));
+            }
+            validate_fields(table, namespace, PRODUCER_FIELDS)?;
             if let Some(names) = table.get("env_var_names") {
-                let name = format!("{name}.env_var_names");
-                let table = names
+                let env_ns = format!("{namespace}.env_var_names");
+                let env_table = names
                     .as_table()
-                    .ok_or_else(|| PolicyError(format!("[{name}] must be a table.")))?;
-                validate_fields(table, &name, envvar_fields)?;
-                if name == "bridge.env_var_names" {
-                    reject_bridge_gc_collisions(table)?;
+                    .ok_or_else(|| PolicyError(format!("[{env_ns}] must be a table.")))?;
+                validate_fields(env_table, &env_ns, ENVVAR_FIELDS)?;
+                if matches!(kind, ArtifactKind::Bridge) {
+                    reject_bridge_gc_collisions(env_table)?;
                 }
             }
         }
@@ -344,7 +363,7 @@ fn validate_manifest_settings(manifest: &toml::Value) -> Result<(), PolicyError>
 }
 
 /// Generated SDKs always read the standard GC variables (`baml_exec::PackGc`
-/// renames them for packed programs only), so a bridge binding renamed to one
+/// renames them for built programs only), so a bridge binding renamed to one
 /// would read the same variable as two settings. Compared ignoring case: a
 /// bridge generated on a case-sensitive host may be loaded on Windows.
 fn reject_bridge_gc_collisions(names: &toml::Table) -> Result<(), PolicyError> {
@@ -357,7 +376,7 @@ fn reject_bridge_gc_collisions(names: &toml::Table) -> Result<(), PolicyError> {
             .find(|gc| gc.eq_ignore_ascii_case(value))
         {
             return Err(PolicyError(format!(
-                "bridge.env_var_names.{key}: `{value}` is the {gc} variable, which generated SDKs read for the heap's collection policy; use another name."
+                "telemetry.bridge.env_var_names.{key}: `{value}` is the {gc} variable, which generated SDKs read for the heap's collection policy; use another name."
             )));
         }
     }
@@ -365,15 +384,8 @@ fn reject_bridge_gc_collisions(names: &toml::Table) -> Result<(), PolicyError> {
 }
 
 fn validate_fields(table: &toml::Table, name: &str, fields: &[&str]) -> Result<(), PolicyError> {
-    for (field, value) in table {
+    for field in table.keys() {
         if fields.contains(&field.as_str()) {
-            continue;
-        }
-        // `[bridge.<name>]` subtables configure generated SDK/recipe bridges
-        // and are validated by the CLI's bridge loader, while `[bridge.gc]`
-        // was already rejected above and scalar keys under `[bridge]` belong
-        // to publisher telemetry settings.
-        if name == "bridge" && value.is_table() {
             continue;
         }
         let mut message = format!("Unknown setting `{name}.{field}` in baml.toml.\n");
@@ -430,12 +442,9 @@ impl ArtifactTelemetry {
                 })?;
             }
         }
-        let Some(value) = manifest.get(name) else {
+        let Some(table) = telemetry_producer_table(manifest, kind)? else {
             return Ok(policy);
         };
-        let table = value
-            .as_table()
-            .ok_or_else(|| PolicyError(format!("[{name}] must be a table.")))?;
         if let Some(value) = table.get("on_initial_telemetry_failure") {
             policy.initial_failure.action = match value.as_str() {
                 Some("abort") => InitialFailureAction::Abort,
@@ -664,16 +673,14 @@ mod tests {
         for kind in [ArtifactKind::Pack, ArtifactKind::Bridge] {
             let setting = "embed_telemetry_api_key_from_env_var";
             for value in ["false", "\"\"", "\"1KEY\"", "\"KEY=value\""] {
-                let manifest: toml::Value =
-                    format!("[{}.build]\n{setting} = {value}", kind.table())
-                        .parse()
-                        .unwrap();
-                assert!(ArtifactTelemetry::from_manifest(&manifest, kind).is_err());
-            }
-            let manifest: toml::Value =
-                format!("[{}.build]\n{setting} = \"BUILD_KEY\"", kind.table())
+                let manifest: toml::Value = format!("[{}]\n{setting} = {value}", kind.table())
                     .parse()
                     .unwrap();
+                assert!(ArtifactTelemetry::from_manifest(&manifest, kind).is_err());
+            }
+            let manifest: toml::Value = format!("[{}]\n{setting} = \"BUILD_KEY\"", kind.table())
+                .parse()
+                .unwrap();
             assert_eq!(
                 BuildTelemetry::from_manifest(&manifest, kind)
                     .unwrap()
@@ -689,7 +696,7 @@ mod tests {
                 }
             );
         }
-        let manifest: toml::Value = "[pack.build]\nembed_telemetry_api_key_from_env_var = \"PACK_KEY\"\n[bridge.build]\nembed_telemetry_api_key_from_env_var = \"BRIDGE_KEY\"".parse().unwrap();
+        let manifest: toml::Value = "[telemetry.build]\nembed_telemetry_api_key_from_env_var = \"PACK_KEY\"\n[telemetry.bridge]\nembed_telemetry_api_key_from_env_var = \"BRIDGE_KEY\"".parse().unwrap();
         assert_eq!(
             BuildTelemetry::from_manifest(&manifest, ArtifactKind::Pack)
                 .unwrap()
@@ -709,10 +716,10 @@ mod tests {
     #[test]
     fn build_settings_share_one_contract_and_keep_producers_independent() {
         let manifest: toml::Value = r#"
-[pack.build]
+[telemetry.build]
 embed_telemetry_api_key_from_env_var = "PACK_KEY"
 embed_telemetry_env = "Pack environment"
-[bridge.build]
+[telemetry.bridge]
 embed_telemetry_api_key_from_env_var = "BRIDGE_KEY"
 embed_telemetry_env = "Bridge environment"
 "#
@@ -735,7 +742,7 @@ embed_telemetry_env = "Bridge environment"
 
             for value in ["false", "123", "\"\"", "\"  \""] {
                 let invalid: toml::Value =
-                    format!("[{}.build]\nembed_telemetry_env = {value}", kind.table())
+                    format!("[{}]\nembed_telemetry_env = {value}", kind.table())
                         .parse()
                         .unwrap();
                 assert_eq!(
@@ -743,7 +750,7 @@ embed_telemetry_env = "Bridge environment"
                         .unwrap_err()
                         .to_string(),
                     format!(
-                        "{}.build.embed_telemetry_env must be a non-empty string.",
+                        "{}.embed_telemetry_env must be a non-empty string.",
                         kind.table()
                     )
                 );
@@ -755,67 +762,69 @@ embed_telemetry_env = "Bridge environment"
     fn unknown_publisher_settings_fail_with_exact_actionable_messages() {
         for (input, expected) in [
             (
-                "[pack]\ntelemetry_environment = \"staging\"",
-                "`pack.telemetry_environment` has moved to `pack.build.embed_telemetry_env`. Set `embed_telemetry_env` in the [pack.build] table in baml.toml.",
+                "[telemetry.bridge.gc]\ngrowth = 2",
+                "[telemetry.bridge.gc] is not supported: generated SDKs take their GC settings from the BAML_GC_GROWTH and BAML_GC_MIN_GROWTH environment variables. [build.gc] sets them for built programs.",
             ),
             (
-                "[bridge.gc]\ngrowth = 2",
-                "[bridge.gc] is not supported: generated SDKs take their GC settings from the BAML_GC_GROWTH and BAML_GC_MIN_GROWTH environment variables. [pack.gc] sets them for packed programs.",
+                "[telemetry.bridge.env_var_names]\nBAML_TELEMETRY = \"BAML_GC_GROWTH\"",
+                "telemetry.bridge.env_var_names.BAML_TELEMETRY: `BAML_GC_GROWTH` is the BAML_GC_GROWTH variable, which generated SDKs read for the heap's collection policy; use another name.",
             ),
             (
-                "[bridge.env_var_names]\nBAML_TELEMETRY = \"BAML_GC_GROWTH\"",
-                "bridge.env_var_names.BAML_TELEMETRY: `BAML_GC_GROWTH` is the BAML_GC_GROWTH variable, which generated SDKs read for the heap's collection policy; use another name.",
+                "[telemetry.bridge.env_var_names]\nBOUNDARY_PROJECT = \"baml_gc_min_growth\"\nBOUNDARY_API_KEY = \"ACME_KEY\"",
+                "telemetry.bridge.env_var_names.BOUNDARY_PROJECT: `baml_gc_min_growth` is the BAML_GC_MIN_GROWTH variable, which generated SDKs read for the heap's collection policy; use another name.",
             ),
             (
-                "[bridge.env_var_names]\nBOUNDARY_PROJECT = \"baml_gc_min_growth\"\nBOUNDARY_API_KEY = \"ACME_KEY\"",
-                "bridge.env_var_names.BOUNDARY_PROJECT: `baml_gc_min_growth` is the BAML_GC_MIN_GROWTH variable, which generated SDKs read for the heap's collection policy; use another name.",
+                "[telemetry.bridge.env_var_names]\nBAML_GC_GROWTH = \"ACME\"",
+                "Unknown setting `telemetry.bridge.env_var_names.BAML_GC_GROWTH` in baml.toml.\n\n  Valid [telemetry.bridge.env_var_names] settings:\n    BAML_TELEMETRY\n    BOUNDARY_PROJECT\n    BOUNDARY_API_KEY",
             ),
             (
-                "[bridge.env_var_names]\nBAML_GC_GROWTH = \"ACME\"",
-                "Unknown setting `bridge.env_var_names.BAML_GC_GROWTH` in baml.toml.\n\n  Valid [bridge.env_var_names] settings:\n    BAML_TELEMETRY\n    BOUNDARY_PROJECT\n    BOUNDARY_API_KEY",
-            ),
-            (
-                "[bridge]\ntelemetry_environment = \"staging\"",
-                "`bridge.telemetry_environment` has moved to `bridge.build.embed_telemetry_env`. Set `embed_telemetry_env` in the [bridge.build] table in baml.toml.",
-            ),
-            (
-                r#"[pack]
+                r#"[telemetry.build]
 on_inital_telemetry_failure = "ignore""#,
-                r#"Unknown setting `pack.on_inital_telemetry_failure` in baml.toml.
+                r#"Unknown setting `telemetry.build.on_inital_telemetry_failure` in baml.toml.
 
-  Did you mean `pack.on_initial_telemetry_failure`?
+  Did you mean `telemetry.build.on_initial_telemetry_failure`?
 
-  Valid [pack] settings:
+  Valid [telemetry.build] settings:
     on_initial_telemetry_failure
     initial_telemetry_warning_message
     http_bodies
     env_var_names
-    build
-    gc"#,
+    embed_telemetry_api_key_from_env_var
+    embed_telemetry_env"#,
             ),
             (
-                r#"[bridge]
+                r#"[telemetry.bridge]
 extra = true"#,
-                r#"Unknown setting `bridge.extra` in baml.toml.
+                r#"Unknown setting `telemetry.bridge.extra` in baml.toml.
 
-  Valid [bridge] settings:
+  Valid [telemetry.bridge] settings:
     on_initial_telemetry_failure
     initial_telemetry_warning_message
     http_bodies
     env_var_names
-    build"#,
+    embed_telemetry_api_key_from_env_var
+    embed_telemetry_env"#,
             ),
             (
-                r#"[pack.env_var_names]
+                r#"[telemetry.build.env_var_names]
 BOUNDARY_API_KE = "CUSTOM_KEY""#,
-                r#"Unknown setting `pack.env_var_names.BOUNDARY_API_KE` in baml.toml.
+                r#"Unknown setting `telemetry.build.env_var_names.BOUNDARY_API_KE` in baml.toml.
 
-  Did you mean `pack.env_var_names.BOUNDARY_API_KEY`?
+  Did you mean `telemetry.build.env_var_names.BOUNDARY_API_KEY`?
 
-  Valid [pack.env_var_names] settings:
+  Valid [telemetry.build.env_var_names] settings:
     BAML_TELEMETRY
     BOUNDARY_PROJECT
-    BOUNDARY_API_KEY
+    BOUNDARY_API_KEY"#,
+            ),
+            (
+                r#"[build.env_var_names]
+BAML_LO = "CUSTOM_LOG""#,
+                r#"Unknown setting `build.env_var_names.BAML_LO` in baml.toml.
+
+  Did you mean `build.env_var_names.BAML_LOG`?
+
+  Valid [build.env_var_names] settings:
     BAML_GC_GROWTH
     BAML_GC_MIN_GROWTH
     BAML_LOG"#,
@@ -1044,7 +1053,7 @@ action = "warn"
     fn recording_names_respect_the_effective_destination_not_unused_defaults() {
         for name in ["BOUNDARY_PROJECT", "BOUNDARY_API_KEY"] {
             let manifest: toml::Value =
-                format!("[bridge.env_var_names]\nBAML_TELEMETRY = {name:?}")
+                format!("[telemetry.bridge.env_var_names]\nBAML_TELEMETRY = {name:?}")
                     .parse()
                     .unwrap();
             let mut policy =
@@ -1109,12 +1118,12 @@ action = "warn"
         }
         let manifest: toml::Value = toml::from_str(
             r#"
-[pack]
+[telemetry.build]
 on_initial_telemetry_failure = "warn"
 initial_telemetry_warning_message = "Telemetry unavailable; continuing."
-[pack.env_var_names]
+[telemetry.build.env_var_names]
 BAML_TELEMETRY = "ACME_TELEMETRY"
-[bridge]
+[telemetry.bridge]
 on_initial_telemetry_failure = "ignore"
 "#,
         )
@@ -1159,7 +1168,7 @@ on_initial_telemetry_failure = "ignore"
             }
         }
         let manifest: toml::Value = toml::from_str(
-            r#"[bridge]
+            r#"[telemetry.bridge]
 on_initial_telemetry_failure = "required""#,
         )
         .unwrap();
@@ -1167,7 +1176,7 @@ on_initial_telemetry_failure = "required""#,
             ArtifactTelemetry::from_manifest(&manifest, ArtifactKind::Bridge)
                 .unwrap_err()
                 .to_string(),
-            r#"bridge.on_initial_telemetry_failure must be abort, warn, or ignore."#
+            r#"telemetry.bridge.on_initial_telemetry_failure must be abort, warn, or ignore."#
         );
     }
 
@@ -1196,7 +1205,8 @@ on_initial_telemetry_failure = "required""#,
             }
         }
         // Each producer reads only its own table.
-        let manifest: toml::Value = toml::from_str("[pack]\nhttp_bodies = false").unwrap();
+        let manifest: toml::Value =
+            toml::from_str("[telemetry.build]\nhttp_bodies = false").unwrap();
         let bridge = ArtifactTelemetry::from_manifest(&manifest, ArtifactKind::Bridge).unwrap();
         assert!(!bridge.omit_http_bodies);
         // A policy baked before the setting existed still loads, recording bodies.
@@ -1303,12 +1313,8 @@ mod ingestion_tests {
     }
     #[test]
     fn destination_bindings_are_a_pair_and_errors_are_actionable() {
-        for table in ["pack", "bridge"] {
-            let kind = if table == "pack" {
-                ArtifactKind::Pack
-            } else {
-                ArtifactKind::Bridge
-            };
+        for kind in [ArtifactKind::Pack, ArtifactKind::Bridge] {
+            let table = kind.table();
             for bindings in [
                 "BOUNDARY_PROJECT = \"CUSTOM_PROJECT\"",
                 "BOUNDARY_PROJECT = false\nBOUNDARY_API_KEY = false",

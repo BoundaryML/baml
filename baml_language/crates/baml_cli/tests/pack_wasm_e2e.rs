@@ -1953,8 +1953,8 @@ function try_fs() -> string {
         String::from_utf8_lossy(&add_cf.stderr)
     );
 
-    // 2. Also add a Python bridge using `-p edge_app` to verify coexistence and
-    //    `--wasm` dud behavior for language bridges alongside a working recipe.
+    // 2. Also add a Python bridge using `-p edge_app` to verify coexistence of
+    //    recipe bridges and language bridges in the same `baml.toml`.
     let add_py = Command::new(baml_cli_bin())
         .args([
             "--agent-skill-check",
@@ -1966,7 +1966,7 @@ function try_fs() -> string {
             "--language",
             "python",
             "--destination",
-            "../py_out",
+            "./py_out",
         ])
         .current_dir(tmp.path())
         .output()
@@ -1988,21 +1988,25 @@ function try_fs() -> string {
     assert!(
         toml_text.contains("[bridge.client1]")
             && toml_text.contains("language = \"python/pydantic\"")
-            && toml_text.contains("destination = \"../py_out\""),
+            && toml_text.contains("destination = \"./py_out\""),
         "unexpected baml.toml after python bridge add:\n{toml_text}"
     );
 
-    // 3. Build configured bridges under `--wasm`: recipe builds, Python bridge is a dud.
+    // 3. `baml bridge build` builds both the Cloudflare Workers recipe and the Python bridge.
     let build = Command::new(baml_cli_bin())
-        .args(["--agent-skill-check", "off", "bridge", "build", "--wasm"])
+        .args(["--agent-skill-check", "off", "bridge", "build"])
         .current_dir(tmp.path())
         .output()
-        .expect("baml bridge build --wasm");
+        .expect("baml bridge build");
     assert!(
         build.status.success(),
-        "baml bridge build --wasm failed:\nstdout: {}\nstderr: {}",
+        "baml bridge build failed:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&build.stdout),
         String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(
+        tmp.path().join("py_out/baml_sdk/__init__.py").is_file(),
+        "expected generated Python bridge in py_out/baml_sdk"
     );
 
     let worker_dir = tmp.path().join("worker");
@@ -2238,7 +2242,7 @@ console.log("CF_RECIPE_BUNDLE_OK");
     let custom_marker = "// USER_CUSTOM_WORKER_MARKER\n";
     std::fs::write(&worker_mjs, format!("{custom_marker}{worker_src}")).expect("customize worker");
     let rebuild = Command::new(baml_cli_bin())
-        .args(["--agent-skill-check", "off", "bridge", "build", "--wasm"])
+        .args(["--agent-skill-check", "off", "bridge", "build"])
         .current_dir(tmp.path())
         .output()
         .expect("rebuild bridge");
@@ -2412,16 +2416,17 @@ function try_fs() -> string {
 }
 
 #[test]
-fn bridge_add_and_build_native_language_duds_e2e() {
+fn bridge_add_and_build_package_selector_e2e() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("baml_src")).expect("mkdir baml_src");
+    let pkg_dir = tmp.path().join("app");
+    std::fs::create_dir_all(pkg_dir.join("baml_src")).expect("mkdir baml_src");
     std::fs::write(
-        tmp.path().join("baml.toml"),
+        pkg_dir.join("baml.toml"),
         "[package]\nname = \"demo_pkg\"\n",
     )
     .expect("write baml.toml");
     std::fs::write(
-        tmp.path().join("baml_src/main.baml"),
+        pkg_dir.join("baml_src/main.baml"),
         "function main() -> int { return 42; }\n",
     )
     .expect("write main.baml");
@@ -2436,9 +2441,9 @@ fn bridge_add_and_build_native_language_duds_e2e() {
             "--language",
             "python",
             "--destination",
-            "../",
+            "../py_cfg",
         ])
-        .current_dir(tmp.path())
+        .current_dir(&pkg_dir)
         .output()
         .expect("baml bridge add --language python");
     assert!(
@@ -2447,19 +2452,20 @@ fn bridge_add_and_build_native_language_duds_e2e() {
         String::from_utf8_lossy(&add.stderr)
     );
 
-    // 2. `baml bridge build --native` treats native language bridges as no-op duds.
+    // 2. `baml bridge build` builds configured bridges.
     let build_cfg = Command::new(baml_cli_bin())
-        .args(["--agent-skill-check", "off", "bridge", "build", "--native"])
-        .current_dir(tmp.path())
+        .args(["--agent-skill-check", "off", "bridge", "build"])
+        .current_dir(&pkg_dir)
         .output()
-        .expect("baml bridge build --native");
+        .expect("baml bridge build");
     assert!(
         build_cfg.status.success(),
-        "bridge build --native failed:\nstderr: {}",
+        "bridge build failed:\nstderr: {}",
         String::from_utf8_lossy(&build_cfg.stderr)
     );
+    assert!(tmp.path().join("py_cfg/baml_sdk/__init__.py").is_file());
 
-    // 3. Ad-hoc `baml bridge build -p demo_pkg --language python --destination ../ --native`.
+    // 3. Ad-hoc `baml bridge build -p demo_pkg --language python --destination ../py_adhoc`.
     let build_adhoc = Command::new(baml_cli_bin())
         .args([
             "--agent-skill-check",
@@ -2471,17 +2477,17 @@ fn bridge_add_and_build_native_language_duds_e2e() {
             "--language",
             "python",
             "--destination",
-            "../",
-            "--native",
+            "../py_adhoc",
         ])
-        .current_dir(tmp.path())
+        .current_dir(&pkg_dir)
         .output()
-        .expect("baml bridge build ad-hoc --native");
+        .expect("baml bridge build ad-hoc");
     assert!(
         build_adhoc.status.success(),
-        "bridge build ad-hoc --native failed:\nstderr: {}",
+        "bridge build ad-hoc failed:\nstderr: {}",
         String::from_utf8_lossy(&build_adhoc.stderr)
     );
+    assert!(tmp.path().join("py_adhoc/baml_sdk/__init__.py").is_file());
 
     // 4. Mismatched `-p` fails with usage error (exit code 2).
     let wrong_pkg = Command::new(baml_cli_bin())
@@ -2495,10 +2501,9 @@ fn bridge_add_and_build_native_language_duds_e2e() {
             "--language",
             "python",
             "--destination",
-            "../",
-            "--native",
+            "../py_wrong",
         ])
-        .current_dir(tmp.path())
+        .current_dir(&pkg_dir)
         .output()
         .expect("baml bridge build -p other_pkg");
     assert_eq!(wrong_pkg.status.code(), Some(2));

@@ -80,6 +80,7 @@ baml build
   --shared [default: false]
   --std-lib-dir <DIR> (hidden)
   --target <TRIPLE>
+  --vm [default: false]
   --wasm [default: false]
   --wasm-embed [default: false]
   --wasm-opt [default: false]
@@ -94,13 +95,11 @@ baml bridge build
   --destination <PATH>
   --embed-telemetry [default: false]
   --language <LANGUAGE>
-  --native [default: false]
   --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --sdk-import-path <IMPORT_PATH>
   --show-all-skips [default: false]
   --std-lib-dir <DIR> (hidden)
-  --wasm [default: false]
   --wasm-opt [default: false]
   -F, --features <FEATURES>
   -f, --function <NAME>

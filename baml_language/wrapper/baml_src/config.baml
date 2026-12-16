@@ -308,10 +308,10 @@ class ProjectShape {
     package: PackageShape?,
     dependencies: map<string, DependencyShape>?,
     scripts: map<string, string | string[]>?,
-    generators: map<string, GeneratorShape>? @alias("generator"),
+    bridges: map<string, BridgeShape>? @alias("bridge"),
     test_settings: TestShape? @alias("test"),
-    pack: PackShape?,
-    bridge: PackShape?,
+    build: BuildShape?,
+    telemetry: TelemetryShape?,
     boundary: BoundaryShape?,
 }
 
@@ -325,10 +325,11 @@ class DependencyShape {
     path: string,
 }
 
-class GeneratorShape {
-    output_type: string?,
+class BridgeShape {
+    language: string?,
+    recipe: string?,
     naming_convention: string?,
-    output_dir: string?,
+    destination: string?,
     sdk_import_path: string?,
     package_name: string?,
     max_typed_union_arity: int?,
@@ -343,11 +344,17 @@ class TestProfileShape {
     args: string[]?,
 }
 
-class PackShape {
-    build: ArtifactBuildShape?,
+class BuildShape {
+    gc: map<string, baml.json.json>?,
+    env_var_names: map<string, string>?,
 }
 
-class ArtifactBuildShape {
+class TelemetryShape {
+    build: ArtifactTelemetryShape?,
+    bridge: ArtifactTelemetryShape?,
+}
+
+class ArtifactTelemetryShape {
     embed_telemetry_api_key_from_env_var: string?,
     embed_telemetry_env: string?,
 }

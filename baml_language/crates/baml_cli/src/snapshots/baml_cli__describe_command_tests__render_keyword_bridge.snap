@@ -1,0 +1,39 @@
+---
+source: crates/baml_cli/src/describe_command_tests.rs
+expression: output
+---
+bridge — Configures a client SDK bridge or deployment recipe in baml.toml.
+
+Syntax:
+  # baml.toml
+  [bridge.python_client]
+  language = "python/pydantic"
+  destination = "."
+  naming_convention = "language"
+  
+  [bridge.cloudflare_workers]
+  recipe = "cloudflare-workers"
+  destination = "./worker"
+
+Bridges are declared in `baml.toml` as `[bridge.<name>]` tables, where `<name>` is an arbitrary identifier. Set either `language` (for a host-language SDK bridge) or `recipe` (for a deployment recipe such as `"cloudflare-workers"`). `destination` is optional and defaults to `.` for language bridges (`./cloudflare-worker` for the `cloudflare-workers` recipe); for language bridges, the generated SDK is placed in a directory inside `destination`, `baml_sdk` unless `package_name` says otherwise.
+
+Accepted `language` values (short aliases `"python"` and `"typescript"` are also accepted):
+
+- `"python/pydantic"` — Python with Pydantic v2 models
+- `"python/pydantic/v1"` — Python with Pydantic v1 models
+- `"typescript/node"` — TypeScript for Node.js
+- `"typescript/web"` — TypeScript for web/WASM
+- `"swift"` — Swift
+- `"go"` — Go
+- `"rust"` — Rust
+- `"java"` — Java
+- `"cpp"` — C++17
+- `"csharp"` — C#
+
+Accepted `recipe` values:
+
+- `"cloudflare-workers"` — WebAssembly module, pure Workers ESM `index.mjs` + `index.d.mts`, starter `worker.mjs` (`fetch` handler), and starter `wrangler.jsonc`
+
+`naming_convention` is required for language bridges and accepts `"preserve-case"`, which spells generated functions, modules, fields, parameters and types exactly as in BAML, or `"language"`, which respells them in the target language's casing (`nextCursor` becomes `next_cursor` in Python and Rust). Names that already follow that casing keep their spelling, and the runtime always sees the BAML names. Python and Rust accept either; `baml bridge add` writes `"language"`. Go and C# require `"language"`; Go also requires `sdk_import_path`. All other targets require `"preserve-case"`.
+
+`package_name` is optional and names the generated SDK; it defaults to `baml_sdk`. For Python it is a dotted import path such as `"my_app._generated"`: the SDK is written to `<destination>/my_app/_generated` and imported as `my_app._generated`, so `destination` is the import root. BAML creates missing parent directories but never writes or edits their `__init__.py`. For Go it is the root package's name (`[a-z][a-z0-9_]*`), and the last segment of `sdk_import_path` must be `<package_name>` (a bare `<package_name>` is the root of a module with that name). For Rust it is the crate name, used for both the Cargo package and the library you `use`. For TypeScript it is only the directory name. Swift, Java, C++ and C# do not accept `package_name` yet. With `package_name` set, `baml bridge build` refuses to write into an existing, non-empty directory that it did not create. `baml bridge build --destination <PATH>` writes the SDK to exactly `<PATH>`, overriding both `destination` and the directory `package_name` selects; the check against writing into a directory BAML did not create still applies.

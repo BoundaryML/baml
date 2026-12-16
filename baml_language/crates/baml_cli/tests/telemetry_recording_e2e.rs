@@ -262,7 +262,7 @@ fn packed_modes_write_to_user_home_even_when_launched_in_another_project() {
         .unwrap()
         .write_all(
             br#"
-[pack.env_var_names]
+[telemetry.build.env_var_names]
 BAML_TELEMETRY = "BAML_TELEMETRY"
 "#,
         )
@@ -272,7 +272,7 @@ BAML_TELEMETRY = "BAML_TELEMETRY"
         let binary = temp.path().join(format!("packed-{index}"));
         run(
             cli(temp.path(), &home)
-                .args(["build", "--project-dir"])
+                .args(["build", "--vm", "--project-dir"])
                 .arg(&source)
                 .arg("-o")
                 .arg(&binary)
@@ -368,7 +368,7 @@ fn packed_http_bodies_false_keeps_bodies_out_of_network_spans() {
             .unwrap()
             .write_all(
                 format!(
-                    "[pack]\n{}\n[pack.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n",
+                    "[telemetry.build]\n{}\n[telemetry.build.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n",
                     if record_bodies {
                         ""
                     } else {
@@ -382,7 +382,7 @@ fn packed_http_bodies_false_keeps_bodies_out_of_network_spans() {
         let binary = temp.path().join("packed");
         run(
             cli(temp.path(), &home)
-                .args(["build", "--project-dir"])
+                .args(["build", "--vm", "--project-dir"])
                 .arg(&source)
                 .arg("-o")
                 .arg(&binary)

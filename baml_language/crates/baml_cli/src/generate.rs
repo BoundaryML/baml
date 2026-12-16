@@ -10,7 +10,6 @@ use anyhow::{Context, Result, anyhow};
 use baml_db::{
     FileId, ProjectDiagnostics, Span,
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
-    manifest::RESERVED_BRIDGE_KEYS,
 };
 use baml_sdkgen_types::{
     GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType, SkipWarning,
@@ -159,14 +158,6 @@ pub struct BridgeBuildArgs {
         help_heading = "Bridge options"
     )]
     pub functions: Vec<String>,
-
-    /// Target the native runtime (language bridges are currently no-op placeholders).
-    #[arg(long, conflicts_with = "wasm", help_heading = "Build options")]
-    pub native: bool,
-
-    /// Target the WebAssembly runtime (language bridges are currently no-op placeholders).
-    #[arg(long, conflicts_with = "native", help_heading = "Build options")]
-    pub wasm: bool,
 
     /// Optimize linked `.wasm` output with `wasm-opt -Os` for WebAssembly recipes.
     #[arg(long, help_heading = "Build options")]
@@ -352,11 +343,6 @@ fn path_to_toml_string(path: &Path) -> String {
 fn validate_bridge_name(name: &str) -> Result<()> {
     if name.trim().is_empty() {
         crate::usage_bail!("bridge name cannot be empty");
-    }
-    if RESERVED_BRIDGE_KEYS.contains(&name) {
-        crate::usage_bail!(
-            "bridge name `{name}` is reserved for `[bridge]` telemetry settings; choose another name"
-        );
     }
     Ok(())
 }
@@ -603,24 +589,16 @@ impl BridgeBuildArgs {
             }
         }
 
-        let wasm_enabled = self.wasm || !recipe_bridges.is_empty();
-        self.native_flags.validate(self.native || wasm_enabled)?;
-        if self.wasm_opt && !wasm_enabled {
-            crate::usage_bail!(
-                "`--wasm-opt` can only be used with `--wasm` or a WebAssembly recipe."
-            );
-        }
-        if self.native && !recipe_bridges.is_empty() {
-            crate::usage_bail!(
-                "`--native` cannot be used with WebAssembly recipes such as `cloudflare-workers`."
-            );
+        let has_recipes = !recipe_bridges.is_empty();
+        self.native_flags.validate(has_recipes)?;
+        if self.wasm_opt && !has_recipes {
+            crate::usage_bail!("`--wasm-opt` can only be used with a WebAssembly recipe bridge.");
         }
         if self.telemetry.embed_telemetry && language_bridges.is_empty() {
             crate::usage_bail!("`--embed-telemetry` is not supported for WebAssembly recipes yet.");
         }
 
         let mut total_files = 0usize;
-        let mut skipped_duds = 0usize;
 
         // 1. Build recipe bridges (e.g. `cloudflare-workers`).
         if !recipe_bridges.is_empty() {
@@ -697,45 +675,22 @@ impl BridgeBuildArgs {
 
         // 2. Build language bridges.
         if !language_bridges.is_empty() {
-            if self.native || self.wasm {
-                let target_label = if self.native { "native" } else { "wasm" };
-                for bridge in &language_bridges {
-                    reporter.status(
-                        "Skipped",
-                        format!(
-                            "{} ({} bridge for {target_label} target is not implemented yet)",
-                            bridge.name, bridge.output_type
-                        ),
-                    );
-                    skipped_duds += 1;
-                }
-            } else {
-                total_files += self.build_vm_language_bridges(
-                    &mut db,
-                    package,
-                    &from,
-                    &source_files,
-                    &language_bridges,
-                    &reporter,
-                )?;
-            }
+            total_files += self.build_vm_language_bridges(
+                &mut db,
+                package,
+                &from,
+                &source_files,
+                &language_bridges,
+                &reporter,
+            )?;
         }
 
-        if total_files == 0 && skipped_duds == 0 {
+        if total_files == 0 {
             crate::reporter::print_error("no files generated (no supported bridges found)");
             return failed();
         }
 
-        if total_files > 0 {
-            reporter.finish("Finished", format!("generated {total_files} file(s)"));
-        } else {
-            reporter.finish(
-                "Finished",
-                format!(
-                    "{skipped_duds} language bridge(s) skipped (not yet implemented for target)"
-                ),
-            );
-        }
+        reporter.finish("Finished", format!("generated {total_files} file(s)"));
         Ok(Outcome::ok(()))
     }
 
@@ -2277,15 +2232,15 @@ naming_convention = "preserve-case"
             r#"
 [package]
 name = "test"
-[pack]
+[telemetry.build]
 on_initial_telemetry_failure = "abort"
-[pack.env_var_names]
+[telemetry.build.env_var_names]
 BAML_TELEMETRY = "PACK_TELEMETRY"
-[bridge]
+[telemetry.bridge]
 on_initial_telemetry_failure = "warn"
 initial_telemetry_warning_message = "Telemetry unavailable; continuing."
 http_bodies = false
-[bridge.env_var_names]
+[telemetry.bridge.env_var_names]
 BAML_TELEMETRY = "ACME_TELEMETRY"
 [bridge.py]
 language = "python/pydantic"

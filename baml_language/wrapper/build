@@ -50,7 +50,7 @@ with tempfile.TemporaryDirectory(prefix="baml-wrapper-build-") as temporary:
 
     for table, name, value in (
         ("boundary", "project", args.telemetry_project),
-        ("pack.build", "embed_telemetry_env", args.telemetry_environment),
+        ("telemetry.build", "embed_telemetry_env", args.telemetry_environment),
     ):
         if value is not None:
             content = set_manifest_value(content, table, name, value)
@@ -69,6 +69,7 @@ with tempfile.TemporaryDirectory(prefix="baml-wrapper-build-") as temporary:
     command = [
         str(args.cli.resolve()),
         "build",
+        "--vm",
         "--project-dir",
         str(project),
         "main",

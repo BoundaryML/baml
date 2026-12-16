@@ -633,10 +633,16 @@ fn pack_native_flag_validation_errors() {
     assert!(stderr1.contains("--native"), "stderr: {stderr1}");
     assert!(stderr1.contains("--host-binary"), "stderr: {stderr1}");
 
-    // `--runtime-lib` without `--native` rejected with usage exit code (2).
+    // `--runtime-lib` with `--vm` rejected with usage exit code (2).
     let out2 = baml_cli_cmd(
         &baml_cli,
-        &["build", "main", "--runtime-lib", "/tmp/libbex2_runtime.a"],
+        &[
+            "build",
+            "--vm",
+            "main",
+            "--runtime-lib",
+            "/tmp/libbex2_runtime.a",
+        ],
     )
     .output()
     .expect("spawn baml-cli");
@@ -669,10 +675,13 @@ fn pack_native_flag_validation_errors() {
     assert!(stderr3.contains("--embed-telemetry"), "stderr: {stderr3}");
     assert!(stderr3.contains("--native"), "stderr: {stderr3}");
 
-    // `--std-lib-dir` without `--native` rejected with usage exit code (2).
-    let out4 = baml_cli_cmd(&baml_cli, &["build", "main", "--std-lib-dir", "/tmp"])
-        .output()
-        .expect("spawn baml-cli");
+    // `--std-lib-dir` with `--vm` rejected with usage exit code (2).
+    let out4 = baml_cli_cmd(
+        &baml_cli,
+        &["build", "--vm", "main", "--std-lib-dir", "/tmp"],
+    )
+    .output()
+    .expect("spawn baml-cli");
     assert_eq!(
         out4.status.code(),
         Some(2),

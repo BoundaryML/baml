@@ -5,19 +5,20 @@ expression: output
 baml_sdk — Call your BAML functions from another language via a generated SDK.
 
 Syntax:
-  # 1. declare a generator in baml.toml
-  [generator.app]
-  output_type = "python/pydantic"   # python/pydantic | python/pydantic/v1 | typescript/node
-  output_dir  = "../app"
+  # 1. declare a bridge in baml.toml
+  [bridge.app]
+  language = "python/pydantic"     # python/pydantic | python/pydantic/v1 | typescript/node
+  destination = "../app"
   naming_convention = "language"   # language | preserve-case
   
-  # 2. generate the typed client
-  baml generate
+  # 2. build the typed client
+  baml bridge build
 
-`baml generate` reads every [generator.<name>] section in baml.toml and emits
-a typed `baml_sdk` package into each output_dir. Install the runtime for your
-language, import the generated package, and call your functions with native
-types. Per-language install + usage:
+`baml bridge build` reads every [bridge.<name>] section in baml.toml and emits
+a typed `baml_sdk` package into each destination (or builds recipe bundles such
+as `cloudflare-workers`). Install the runtime for your language, import the
+generated package, and call your functions with native types. Per-language
+install + usage:
 
   baml describe python
   baml describe typescript

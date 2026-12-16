@@ -269,10 +269,14 @@ pub struct PackArgs {
     #[arg(long, value_name = "PATH", help_heading = "Build options")]
     pub host_binary: Option<PathBuf>,
 
-    /// Compile directly to a standalone native executable via Cranelift (AOT)
-    /// instead of embedding the VM host.
+    /// Compile directly to a standalone native executable via Cranelift (AOT).
+    /// This is the default backend when neither `--vm`, `--wasm`, nor `--recipe` is passed.
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
+
+    /// Embed the BAML VM pack host instead of compiling natively via Cranelift.
+    #[arg(long, help_heading = "Build options")]
+    pub vm: bool,
 
     /// Compile directly to WebAssembly (`.wasm` + `.mjs` + `.d.mts`) via
     /// `baml_wasm` and `baml-lld`.
@@ -384,17 +388,50 @@ impl Command for PackArgs {
     }
 }
 
+/// Resolved compilation backend for `baml build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuildBackend {
+    Native,
+    Vm,
+    Wasm,
+    Recipe(crate::recipe::Recipe),
+}
+
 impl PackArgs {
-    fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        self.validate_flags()?;
+    fn resolve_backend(&self) -> Result<BuildBackend> {
+        if self.native && self.vm {
+            crate::usage_bail!("`--native` and `--vm` are mutually exclusive.");
+        }
+        if self.native && self.wasm {
+            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
+        }
+        if self.native && self.recipe.is_some() {
+            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
+        }
+        if self.vm && self.wasm {
+            crate::usage_bail!("`--vm` and `--wasm` are mutually exclusive.");
+        }
+        if self.vm && self.recipe.is_some() {
+            crate::usage_bail!("`--vm` and `--recipe` are mutually exclusive.");
+        }
         if let Some(recipe) = self.recipe {
-            return self.run_recipe(recipe, reporter);
+            Ok(BuildBackend::Recipe(recipe))
+        } else if self.wasm {
+            Ok(BuildBackend::Wasm)
+        } else if self.vm {
+            Ok(BuildBackend::Vm)
+        } else {
+            Ok(BuildBackend::Native)
         }
-        if self.native {
-            return self.run_native(reporter);
-        }
-        if self.wasm {
-            return self.run_wasm(reporter);
+    }
+
+    fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
+        let backend = self.validate_flags()?;
+        match backend {
+            BuildBackend::Recipe(recipe) => return self.run_recipe(recipe, reporter),
+            BuildBackend::Native => return self.run_native(reporter),
+            BuildBackend::Wasm => return self.run_wasm(reporter),
+            BuildBackend::Vm => {}
         }
         let manifest = self.artifact_manifest()?;
         let mut telemetry = btel_settings::artifact::ArtifactTelemetry::from_manifest(
@@ -798,45 +835,41 @@ impl PackArgs {
     }
 
     /// Validate flag combinations the clap-side `Args` derive can't catch.
-    fn validate_flags(&self) -> Result<()> {
+    fn validate_flags(&self) -> Result<BuildBackend> {
         if self.expression.is_some() {
             crate::usage_bail!(
                 "expression mode (`-e` / `--expression`) is not buildable; \
                  pass a positional `<TARGET>` or `-f <NAME>` instead."
             );
         }
-        let wasm_enabled = self.wasm || self.recipe.is_some();
-        if self.native && self.wasm {
-            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
-        }
-        if self.native && self.recipe.is_some() {
-            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
-        }
-        if self.wasm_embed && !self.wasm {
+        let backend = self.resolve_backend()?;
+        let is_native = matches!(backend, BuildBackend::Native);
+        let is_vm = matches!(backend, BuildBackend::Vm);
+        let is_wasm = matches!(backend, BuildBackend::Wasm);
+        let wasm_enabled = matches!(backend, BuildBackend::Wasm | BuildBackend::Recipe(_));
+
+        if self.wasm_embed && !is_wasm {
             crate::usage_bail!("`--wasm-embed` can only be used with `--wasm`.");
-        }
-        if self.wasm_embed && self.recipe.is_some() {
-            crate::usage_bail!("`--wasm-embed` cannot be combined with `--recipe`.");
         }
         if self.wasm_opt && !wasm_enabled {
             crate::usage_bail!("`--wasm-opt` can only be used with `--wasm` or `--recipe`.");
         }
-        if (self.native || wasm_enabled) && self.host_binary.is_some() {
+        if !is_vm && self.host_binary.is_some() {
             crate::usage_bail!(
-                "`--native`/`--wasm`/`--recipe` and `--host-binary` are mutually exclusive — \
-                 they compile and link directly without embedding a pack host binary."
+                "`--host-binary` can only be used with `--vm` — `--native`, `--wasm`, and \
+                 `--recipe` compile and link directly without embedding a pack host binary."
             );
         }
-        if self.shared && !self.native {
-            crate::usage_bail!("`--shared` can only be used with `--native`.");
+        if self.shared && !is_native {
+            crate::usage_bail!("`--shared` can only be used with `--native` (default).");
         }
-        if self.codegen_only && !self.native {
-            crate::usage_bail!("`--codegen-only` can only be used with `--native`.");
+        if self.codegen_only && !is_native {
+            crate::usage_bail!("`--codegen-only` can only be used with `--native` (default).");
         }
-        self.native_flags.validate(self.native || wasm_enabled)?;
-        if (self.native || wasm_enabled) && self.telemetry.embed_telemetry {
+        self.native_flags.validate(!is_vm)?;
+        if !is_vm && self.telemetry.embed_telemetry {
             crate::usage_bail!(
-                "`--embed-telemetry` is not supported with `--native`, `--wasm`, or `--recipe` yet."
+                "`--embed-telemetry` is only supported with `--vm` (not `--native`, `--wasm`, or `--recipe`) yet."
             );
         }
         // `--file` and `--project-dir` both name a source location. Reject the
@@ -860,7 +893,7 @@ impl PackArgs {
                 );
             }
         }
-        Ok(())
+        Ok(backend)
     }
 
     fn resolved_target_triple(&self) -> Result<&str> {
@@ -1454,6 +1487,7 @@ mod tests {
             target_triple: None,
             host_binary: None,
             native: false,
+            vm: false,
             wasm: false,
             wasm_embed: false,
             recipe: None,
@@ -1504,8 +1538,8 @@ mod tests {
         let err = args.run_with_reporter(&Reporter::new()).unwrap_err();
         let msg = format!("{err}");
         assert!(
-            msg.contains("not packageable"),
-            "error should mention non-packageable; got: {msg}"
+            msg.contains("not buildable"),
+            "error should mention non-buildable; got: {msg}"
         );
         assert!(
             msg.contains("-e") || msg.contains("--expression"),
@@ -1946,13 +1980,13 @@ mod tests {
             }],
             telemetry: Default::default(),
             gc: baml_exec::PackGc::from_manifest(
-                &"[pack.gc]\ngrowth = 1.5\nmin_growth = \"8MiB\"\n[pack.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\""
+                &"[build.gc]\ngrowth = 1.5\nmin_growth = \"8MiB\"\n[build.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\""
                     .parse()
                     .unwrap(),
             )
             .unwrap(),
             log: baml_exec::PackLog::from_manifest(
-                &"[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"".parse().unwrap(),
+                &"[build.env_var_names]\nBAML_LOG = \"ACME_LOG\"".parse().unwrap(),
             )
             .unwrap(),
         };
@@ -2111,20 +2145,25 @@ mod tests {
     // ── `--native` flag validation & LinkedMirProgram target resolution ──
 
     #[test]
-    fn test_pack_native_rejects_host_binary() {
+    fn test_pack_defaults_to_native_and_rejects_host_binary() {
         let mut args = pack_args();
-        args.native = true;
+        assert_eq!(args.validate_flags().unwrap(), BuildBackend::Native);
         args.host_binary = Some(PathBuf::from("/tmp/baml-pack-host"));
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
         let msg = format!("{err}");
         assert!(msg.contains("--native"), "got: {msg}");
         assert!(msg.contains("--host-binary"), "got: {msg}");
+
+        // `--vm` accepts `--host-binary`.
+        args.vm = true;
+        assert_eq!(args.validate_flags().unwrap(), BuildBackend::Vm);
     }
 
     #[test]
-    fn test_pack_runtime_lib_requires_native() {
+    fn test_pack_runtime_lib_rejected_with_vm() {
         let mut args = pack_args();
+        args.vm = true;
         args.native_flags.runtime_lib = Some(PathBuf::from("/tmp/libbex2_runtime.a"));
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
@@ -2136,7 +2175,6 @@ mod tests {
     #[test]
     fn test_pack_native_rejects_embed_telemetry() {
         let mut args = pack_args();
-        args.native = true;
         args.telemetry.embed_telemetry = true;
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
@@ -2244,12 +2282,21 @@ function main() -> int { add(1, 2) }
         }
 
         let mut args = pack_args();
+        args.vm = true;
         args.shared = true;
         let err = args.validate_flags().unwrap_err();
         assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
         let msg = format!("{err}");
         assert!(msg.contains("--shared"), "got: {msg}");
         assert!(msg.contains("--native"), "got: {msg}");
+
+        // Bare `baml build --shared` works because native is the default.
+        let mut default_shared = pack_args();
+        default_shared.shared = true;
+        assert_eq!(
+            default_shared.validate_flags().unwrap(),
+            BuildBackend::Native
+        );
 
         let parsed = Wrapper::try_parse_from([
             "baml-pack",
