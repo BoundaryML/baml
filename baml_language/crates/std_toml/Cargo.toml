@@ -24,5 +24,8 @@ time = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = true
