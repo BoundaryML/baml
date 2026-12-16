@@ -734,9 +734,12 @@ impl RunArgs {
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
         let status = if self.wasm {
+            let (output_override, forwarded_args) =
+                prepare_wasm_cli_args(linked, pack_mode, child_args)?;
+            let effective_format = output_override.unwrap_or(self.output_format);
             let run_opts = crate::wasm_build::TempWasmRunOptions {
                 guest_argv: Some(self.build_argv(entry_token)),
-                output_format_json: matches!(self.output_format, OutputFormat::Json),
+                output_format_json: matches!(effective_format, OutputFormat::Json),
             };
             let Some(runner) = crate::wasm_build::compile_temp_wasm_runner(
                 "baml-run-wasm-",
@@ -753,7 +756,7 @@ impl RunArgs {
             else {
                 return Ok(crate::ExitCode::Usage);
             };
-            let st = crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, child_args)?;
+            let st = crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, &forwarded_args)?;
             drop(runner);
             st
         } else {
@@ -2159,6 +2162,142 @@ impl Report for TargetList {
     }
 }
 
+fn is_bool_or_optional_bool_template(ty: &baml_bcu::mir::TyTemplate) -> bool {
+    match ty {
+        baml_bcu::mir::TyTemplate::Bool => true,
+        baml_bcu::mir::TyTemplate::Union(members) => {
+            let mut non_null = members
+                .iter()
+                .filter(|m| !matches!(m, baml_bcu::mir::TyTemplate::Null));
+            matches!(
+                (non_null.next(), non_null.next()),
+                (Some(only), None) if is_bool_or_optional_bool_template(only)
+            )
+        }
+        _ => false,
+    }
+}
+
+fn parse_output_format_value(val: &str) -> Result<OutputFormat> {
+    match val {
+        "text" => Ok(OutputFormat::Text),
+        "json" => Ok(OutputFormat::Json),
+        other => crate::usage_bail!(
+            "invalid value `{other}` for `--output-format` (expected `text` or `json`)"
+        ),
+    }
+}
+
+/// Strips `--output-format <text|json>` / `--output-format=<text|json>` from
+/// typed Wasm CLI target arguments (respecting `--` and value-taking flags) so
+/// the guest parameter parser does not reject it as an unknown flag.
+fn extract_wasm_output_format(
+    args: &[String],
+    bool_flags: &[&str],
+) -> Result<(Option<OutputFormat>, Vec<String>)> {
+    let mut output_override = None;
+    let mut forwarded = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            forwarded.extend(args[i..].iter().cloned());
+            break;
+        }
+        if arg == "--output-format" {
+            let Some(val) = args.get(i + 1) else {
+                crate::usage_bail!("`--output-format` requires a value (`text` or `json`)");
+            };
+            output_override = Some(parse_output_format_value(val)?);
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--output-format=") {
+            output_override = Some(parse_output_format_value(val)?);
+            i += 1;
+            continue;
+        }
+        forwarded.push(arg.clone());
+        // If this is a value-taking `--<param>` flag, forward its value token
+        // verbatim so e.g. `--name --output-format` is treated as the value of `--name`.
+        if let Some(flag_name) = arg.strip_prefix("--")
+            && !flag_name.is_empty()
+            && !flag_name.contains('=')
+            && flag_name != "help"
+            && !bool_flags.contains(&flag_name)
+            && let Some(next_val) = args.get(i + 1)
+        {
+            forwarded.push(next_val.clone());
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    Ok((output_override, forwarded))
+}
+
+/// Prepares CLI arguments for `baml run --wasm`:
+/// - For parameterless targets, bypasses typed CLI argument parsing (leaving raw
+///   tokens in `guest_argv` for `baml.sys.argv()`).
+/// - For typed targets, extracts target-level `--output-format` overrides and
+///   forwards the remaining parameter flags to the guest.
+fn prepare_wasm_cli_args(
+    linked: &baml_mir_linker::LinkedMirProgram,
+    pack_mode: &baml_cranelift::PackMode,
+    child_args: &[String],
+) -> Result<(Option<OutputFormat>, Vec<String>)> {
+    let (target_func, sub_prefix, target_args) = match pack_mode {
+        baml_cranelift::PackMode::Single { func, .. } => (Some(*func), None, child_args),
+        baml_cranelift::PackMode::Subcommands(targets) => {
+            if let Some(sub) = child_args.first()
+                && let Some(matched) = targets.iter().find(|t| t.subcommand_name == *sub)
+            {
+                (Some(matched.func), Some(sub.clone()), &child_args[1..])
+            } else {
+                (None, None, child_args)
+            }
+        }
+    };
+
+    if let Some(fid) = target_func {
+        let (_, lf) = linked.func(fid);
+        let is_parameterless = lf
+            .body
+            .signature
+            .as_ref()
+            .map_or(lf.body.arity == 0, |s| s.param_names.is_empty());
+        if is_parameterless {
+            // Parameterless targets read raw tokens via `baml.sys.argv()` (`guest_argv`);
+            // forward only the subcommand name (if any) so typed CLI parsing sees 0 args.
+            let forwarded = sub_prefix.into_iter().collect();
+            return Ok((None, forwarded));
+        }
+        let bool_flags: Vec<&str> = lf
+            .body
+            .signature
+            .as_ref()
+            .map(|sig| {
+                sig.param_names
+                    .iter()
+                    .zip(sig.param_types.iter())
+                    .filter_map(|(name, ty)| {
+                        is_bool_or_optional_bool_template(ty).then_some(name.as_str())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (output_override, rest) = extract_wasm_output_format(target_args, &bool_flags)?;
+        let mut forwarded = Vec::with_capacity(usize::from(sub_prefix.is_some()) + rest.len());
+        if let Some(sub) = sub_prefix {
+            forwarded.push(sub);
+        }
+        forwarded.extend(rest);
+        return Ok((output_override, forwarded));
+    }
+
+    Ok((None, child_args.to_vec()))
+}
+
 #[cfg(test)]
 mod tests {
     use bex_engine::RuntimeTy;
@@ -2852,5 +2991,31 @@ mod tests {
         args.functions = vec!["DoesNotExist".into()];
         let err = args.resolve_subcommand_targets(&engine).unwrap_err();
         assert!(format!("{err}").contains("not found"));
+    }
+
+    #[test]
+    fn test_extract_wasm_output_format_handles_overrides_and_values() {
+        let (fmt, rest) = extract_wasm_output_format(
+            &[s("--name"), s("Ada"), s("--output-format"), s("json")],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(fmt, Some(OutputFormat::Json)));
+        assert_eq!(rest, vec!["--name", "Ada"]);
+
+        let (fmt, rest) = extract_wasm_output_format(
+            &[
+                s("--verbose"),
+                s("--output-format=text"),
+                s("--name"),
+                s("--output-format"),
+            ],
+            &["verbose"],
+        )
+        .unwrap();
+        assert!(matches!(fmt, Some(OutputFormat::Text)));
+        assert_eq!(rest, vec!["--verbose", "--name", "--output-format"]);
+
+        assert!(extract_wasm_output_format(&[s("--output-format"), s("yaml")], &[]).is_err());
     }
 }

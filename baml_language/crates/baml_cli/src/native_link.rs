@@ -459,7 +459,9 @@ pub fn link_wasm_artifact(
     args.push(OsString::from("-o"));
     args.push(safe_linker_path(&pre_opt_path, false).into_os_string());
 
-    let out = Command::new(&lld)
+    let mut cmd = Command::new(&lld);
+    prepend_rust_lld_dll_dir(&mut cmd, &lld);
+    let out = cmd
         .args(&args)
         .output()
         .with_context(|| format!("failed to invoke `{}` for wasm linking", lld.display()))?;
@@ -1026,6 +1028,23 @@ fn rust_lld_dll_dir(lld_path: &Path) -> Option<PathBuf> {
     }
     let sysroot_bin = lib_dir.parent()?.join("bin");
     sysroot_bin.is_dir().then_some(sysroot_bin)
+}
+
+/// On Windows, prepends `<sysroot>/bin` to `PATH` on `cmd` when invoking
+/// rustup's `rust-lld.exe` so its LLVM/rustc DLLs resolve. No-op on non-Windows.
+fn prepend_rust_lld_dll_dir(cmd: &mut Command, lld_path: &Path) {
+    #[cfg(windows)]
+    if let Some(dll_dir) = rust_lld_dll_dir(lld_path) {
+        let mut paths = vec![dll_dir];
+        if let Some(existing) = non_empty_os_var("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("PATH", joined);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (cmd, lld_path);
 }
 
 fn read_sdk_toolchain_channel(env: &ToolchainEnv) -> Option<String> {
@@ -2131,16 +2150,7 @@ fn invoke_linker(
             )?;
             let label = format!("{} -flavor gnu", lld_path.display());
             let mut cmd = Command::new(&lld_path);
-            #[cfg(windows)]
-            if let Some(dll_dir) = rust_lld_dll_dir(&lld_path) {
-                let mut paths = vec![dll_dir];
-                if let Some(existing) = non_empty_os_var("PATH") {
-                    paths.extend(std::env::split_paths(&existing));
-                }
-                if let Ok(joined) = std::env::join_paths(paths) {
-                    cmd.env("PATH", joined);
-                }
-            }
+            prepend_rust_lld_dll_dir(&mut cmd, &lld_path);
             cmd.args(args);
             run_linker_cmd(cmd, label)
         }
