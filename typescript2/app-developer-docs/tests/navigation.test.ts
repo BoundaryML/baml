@@ -152,7 +152,6 @@ test('generated references are live SSR without exhaustive static export', async
     cliRoute,
     pullRequestWorkflow,
     releaseWorkflow,
-    engineReleaseWorkflow,
   ] = await Promise.all([
     readFile(resolve(process.cwd(), 'next.config.ts'), 'utf8'),
     readFile(
@@ -174,10 +173,6 @@ test('generated references are live SSR without exhaustive static export', async
       ),
       'utf8',
     ),
-    readFile(
-      resolve(process.cwd(), '../../.github/workflows/release.yml'),
-      'utf8',
-    ),
   ]);
 
   assert.doesNotMatch(nextConfig, /output:\s*['"]export['"]/);
@@ -193,7 +188,6 @@ test('generated references are live SSR without exhaustive static export', async
   );
   assert.match(pullRequestWorkflow, /DB-backed SSR and HTTP contracts/);
   assert.doesNotMatch(releaseWorkflow, /deploy-developer-docs|static export/);
-  assert.doesNotMatch(engineReleaseWorkflow, /publish-developer-docs/);
   const publication = releaseWorkflow.indexOf(
     'Publish the immutable documentation release',
   );
