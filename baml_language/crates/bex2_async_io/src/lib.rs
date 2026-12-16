@@ -19,6 +19,10 @@
     clippy::cast_sign_loss
 )]
 
+// The tests need the functions that a BAML program gets from the runtime.
+#[cfg(test)]
+extern crate bex2_runtime;
+
 pub mod hyper_rt;
 pub mod net;
 #[cfg(feature = "proxy")]

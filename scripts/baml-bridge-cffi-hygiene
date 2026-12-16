@@ -40,7 +40,7 @@ PATH_PATTERNS = (
     # Rust's prebuilt standard library names its own dependencies
     # `/cargo/registry/<hash>/...`. A path from our build has `registry/src/`.
     re.compile(
-        r"(?<![^\s=\"'])/cargo/(?!registry/[0-9a-f]{16}/)[^\x00\r\n\t \"']*",
+        r"(?<![^\s=\"'])/cargo/(?!registry/[0-9a-f]{16}[/\\])[^\x00\r\n\t \"']*",
         re.IGNORECASE,
     ),
     re.compile(

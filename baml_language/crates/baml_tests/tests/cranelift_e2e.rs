@@ -79,13 +79,14 @@ fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
 /// Locates archive `filename` (`libbex2_runtime.a`, `libstd_<crate>.a`) built by
 /// `cargo build --profile fasttest -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks`.
 fn archive_path(filename: &str) -> PathBuf {
+    // Cargo puts test binaries in a folder somewhere below the one for the profile.
     if let Ok(exe) = std::env::current_exe()
-        && let Some(profile_dir) = exe.parent().and_then(Path::parent)
+        && let Some(archive) = exe
+            .ancestors()
+            .map(|dir| dir.join(filename))
+            .find(|archive| archive.exists())
     {
-        let candidate = profile_dir.join(filename);
-        if candidate.exists() {
-            return candidate;
-        }
+        return archive;
     }
     let fallback =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/fasttest/{filename}"));
