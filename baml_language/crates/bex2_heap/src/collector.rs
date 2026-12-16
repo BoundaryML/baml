@@ -934,41 +934,73 @@ unsafe fn validate_value_slot(
 }
 
 #[inline]
+fn deferred_drop_external_backing(deferred: &DeferredDrop) -> Option<usize> {
+    match deferred {
+        DeferredDrop::String(s) => s.text.as_ref().map(|t| t.as_ptr() as usize),
+        DeferredDrop::StringSlice(s) => s.text.as_ref().map(|t| t.as_ptr() as usize),
+        DeferredDrop::Bytes(b) => {
+            let sl = b.as_atomic_slice();
+            (!sl.is_empty()).then_some(sl.as_ptr() as usize)
+        }
+        DeferredDrop::BytesArc(a) => (!a.is_empty()).then_some(a.as_ptr() as usize),
+        DeferredDrop::Type(_)
+        | DeferredDrop::RustInstance(_)
+        | DeferredDrop::HostClosureHandle(_) => None,
+    }
+}
+
+#[inline]
+fn droppable_external_backing(obj: ThinPtr<Object>) -> Option<(usize, usize)> {
+    let layout = unsafe { obj.as_ref() }.layout();
+    match layout {
+        ObjectLayout::String => unsafe { obj.cast::<StringObject>().as_ref() }
+            .text
+            .as_ref()
+            .map(|text| (text.as_ptr() as usize, text.byte_len())),
+        ObjectLayout::StringSlice => unsafe { obj.cast::<StringSliceObject>().as_ref() }
+            .text
+            .as_ref()
+            .map(|text| (text.as_ptr() as usize, text.byte_len())),
+        ObjectLayout::Bytes => {
+            let bytes = unsafe { obj.cast::<BytesObject>().as_ref() };
+            let slice = bytes.as_atomic_slice();
+            (!slice.is_empty()).then_some((slice.as_ptr() as usize, slice.len()))
+        }
+        _ => None,
+    }
+}
+
+#[inline]
 fn account_live_droppable(
     obj: ThinPtr<Object>,
     live_ext_bytes: &mut usize,
     live_owned: &mut usize,
     seen_backings: &mut std::collections::HashSet<usize>,
 ) {
-    let layout = unsafe { obj.as_ref() }.layout();
-    match layout {
-        ObjectLayout::String => {
-            if let Some(text) = unsafe { obj.cast::<StringObject>().as_ref() }.text.as_ref()
-                && seen_backings.insert(text.as_ptr() as usize)
-            {
-                *live_ext_bytes = live_ext_bytes.saturating_add(text.byte_len());
-            }
+    if let Some((ptr, byte_len)) = droppable_external_backing(obj) {
+        if seen_backings.insert(ptr) {
+            *live_ext_bytes = live_ext_bytes.saturating_add(byte_len);
         }
-        ObjectLayout::StringSlice => {
-            if let Some(text) = unsafe { obj.cast::<StringSliceObject>().as_ref() }
-                .text
-                .as_ref()
-                && seen_backings.insert(text.as_ptr() as usize)
-            {
-                *live_ext_bytes = live_ext_bytes.saturating_add(text.byte_len());
-            }
+    } else if unsafe { obj.as_ref() }.layout() == ObjectLayout::RustInstance {
+        *live_owned += 1;
+    }
+}
+
+#[inline]
+fn account_live_droppable_counted(
+    obj: ThinPtr<Object>,
+    live_ext_bytes: &mut usize,
+    live_owned: &mut usize,
+    seen_backings: &mut std::collections::HashMap<usize, usize>,
+) {
+    if let Some((ptr, byte_len)) = droppable_external_backing(obj) {
+        let count = seen_backings.entry(ptr).or_insert(0);
+        if *count == 0 {
+            *live_ext_bytes = live_ext_bytes.saturating_add(byte_len);
         }
-        ObjectLayout::Bytes => {
-            let bytes = unsafe { obj.cast::<BytesObject>().as_ref() };
-            let slice = bytes.as_atomic_slice();
-            if !slice.is_empty() && seen_backings.insert(slice.as_ptr() as usize) {
-                *live_ext_bytes = live_ext_bytes.saturating_add(slice.len());
-            }
-        }
-        ObjectLayout::RustInstance => {
-            *live_owned += 1;
-        }
-        _ => {}
+        *count += 1;
+    } else if unsafe { obj.as_ref() }.layout() == ObjectLayout::RustInstance {
+        *live_owned += 1;
     }
 }
 
@@ -1493,6 +1525,9 @@ fn collect_minor_stw(
                         old_drops.push(fwd);
                     }
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(old_ptr) } {
+                    if let Some(ptr) = deferred_drop_external_backing(&deferred) {
+                        heap.untrack_external_backing(ptr);
+                    }
                     deferred_drops.push(deferred);
                 }
             } else if heap.in_large_object_space(addr) {
@@ -1563,11 +1598,12 @@ fn collect_minor_stw(
     let _ = from_slot;
     #[cfg(feature = "gc_verifier")]
     heap.poison_nursery_slot(stw, from_slot);
-    deferred_drops.extend(
-        std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap())
-            .into_iter()
-            .map(DeferredDrop::BytesArc),
-    );
+    for arc in std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap()) {
+        if !arc.is_empty() {
+            heap.untrack_external_backing(arc.as_ptr() as usize);
+        }
+        deferred_drops.push(DeferredDrop::BytesArc(arc));
+    }
     if !deferred_drops.is_empty() {
         outcome.pending_entombs.push(PendingEntombs {
             drops: deferred_drops,
@@ -1955,7 +1991,7 @@ fn collect_major_stw(
     // so every Nursery slot, Immix block, and LOS extent can be classified and reclaimed immediately.
     let mut live_ext_bytes = 0usize;
     let mut live_owned = 0usize;
-    let mut seen_live_backings = std::collections::HashSet::new();
+    let mut seen_live_backings = std::collections::HashMap::new();
     let mut deferred_drops = Vec::new();
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
@@ -1968,7 +2004,7 @@ fn collect_major_stw(
             let addr = ptr.addr().as_ptr() as usize;
             if addr >= from_start && addr < from_end {
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
-                    account_live_droppable(
+                    account_live_droppable_counted(
                         fwd,
                         &mut live_ext_bytes,
                         &mut live_owned,
@@ -1982,7 +2018,7 @@ fn collect_major_stw(
                 let spaces = unsafe { &*heap.spaces.get() };
                 let blk_idx = spaces.immix.block_index(addr);
                 if spaces.immix.block(blk_idx).is_marked(addr) {
-                    account_live_droppable(
+                    account_live_droppable_counted(
                         ptr,
                         &mut live_ext_bytes,
                         &mut live_owned,
@@ -1999,7 +2035,7 @@ fn collect_major_stw(
                 };
                 match is_marked {
                     Some(true) => {
-                        account_live_droppable(
+                        account_live_droppable_counted(
                             ptr,
                             &mut live_ext_bytes,
                             &mut live_owned,
@@ -2015,7 +2051,7 @@ fn collect_major_stw(
                     None => {}
                 }
             } else {
-                account_live_droppable(
+                account_live_droppable_counted(
                     ptr,
                     &mut live_ext_bytes,
                     &mut live_owned,
@@ -2245,6 +2281,8 @@ fn collect_major_stw(
 
     // 8. Immediately retire & poison `from_slot` and queue extracted drops + STW-deferred
     // CoW `BytesObject` backing arcs for post-STW `in_native`.
+    // (`replace_tracked_external_backings` in step 4 already computed exact live counts
+    // excluding retired CoW arcs, so do not untrack them again here.)
     let _ = from_slot;
     #[cfg(feature = "gc_verifier")]
     heap.poison_nursery_slot(stw, from_slot);

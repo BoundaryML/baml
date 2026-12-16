@@ -388,9 +388,16 @@ pub struct Heap {
     pub(crate) old_external_bytes_since_major: AtomicUsize,
     /// Off-heap bytes that survived the last Major GC.
     pub(crate) external_bytes_live: AtomicUsize,
-    /// Backing-buffer pointers currently counted against `external_bytes_hard_limit`
-    /// (populated only when `va.external_bytes_hard_limit().is_some()`, empty on native).
-    tracked_external_backings: Mutex<std::collections::HashSet<usize>>,
+    /// Live GC wrapper refcounts for off-heap backing-buffer pointers currently
+    /// counted against `external_bytes_hard_limit` (populated only when
+    /// `external_bytes_hard_limit().is_some()`, empty on native production builds).
+    ///
+    /// Entries are decremented and removed during STW when dead wrappers are
+    /// extracted into `DeferredDrop` (strictly before `PendingEntombs` drops
+    /// and frees the backing), preventing address-reuse ABA across Minor GC.
+    tracked_external_backings: Mutex<std::collections::HashMap<usize, usize>>,
+    #[cfg(test)]
+    test_external_bytes_hard_limit: AtomicUsize,
     /// Immortal interned [`TypeObject`] arena (deduplicated, never moved or collected).
     type_interner: Mutex<TypeInterner>,
     /// Registered `PackageArena`s (for GC root tracing and teardown release).
@@ -485,7 +492,9 @@ impl Heap {
             young_external_bytes_live: AtomicUsize::new(0),
             old_external_bytes_since_major: AtomicUsize::new(0),
             external_bytes_live: AtomicUsize::new(0),
-            tracked_external_backings: Mutex::new(std::collections::HashSet::new()),
+            tracked_external_backings: Mutex::new(std::collections::HashMap::new()),
+            #[cfg(test)]
+            test_external_bytes_hard_limit: AtomicUsize::new(0),
             type_interner: Mutex::new(TypeInterner::new()),
             arenas: Mutex::new(Vec::new()),
             dirty_traced_payloads: Mutex::new(Vec::new()),
@@ -1134,35 +1143,89 @@ impl Heap {
             .saturating_add(self.external_bytes_since_gc.load(Ordering::Relaxed))
     }
 
-    /// Returns `true` if `backing_ptr` is already counted against this heap's
-    /// external-byte cap (always `false` on native where no hard cap exists).
+    /// Hard cap on live external bytes (`Some(max_bytes)` on wasm32, `None` on
+    /// native production builds; overridable in unit tests).
+    #[inline]
+    pub(crate) fn external_bytes_hard_limit(&self) -> Option<usize> {
+        #[cfg(test)]
+        {
+            let override_limit = self.test_external_bytes_hard_limit.load(Ordering::Relaxed);
+            if override_limit != 0 {
+                return Some(override_limit);
+            }
+        }
+        self.va.external_bytes_hard_limit()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_external_bytes_hard_limit(&self, max_bytes: usize) {
+        self.test_external_bytes_hard_limit
+            .store(max_bytes, Ordering::Relaxed);
+    }
+
+    /// Returns `true` if `backing_ptr` is currently held by at least one live
+    /// GC wrapper counted against this heap's external-byte cap (always `false`
+    /// on native production builds where no hard cap exists).
     #[inline]
     pub(crate) fn is_external_backing_tracked(&self, backing_ptr: usize) -> bool {
-        if self.va.external_bytes_hard_limit().is_none() {
+        if self.external_bytes_hard_limit().is_none() {
             return false;
         }
         self.tracked_external_backings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(&backing_ptr)
+            .contains_key(&backing_ptr)
     }
 
-    /// Records `backing_ptr` as counted against the external-byte cap (no-op on native).
+    /// Increments the live-wrapper refcount for `backing_ptr` and returns
+    /// `true` if another live GC wrapper already held this backing (no-op
+    /// returning `false` on native production builds).
     #[inline]
-    pub(crate) fn track_external_backing(&self, backing_ptr: usize) {
-        if self.va.external_bytes_hard_limit().is_some() {
-            self.tracked_external_backings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(backing_ptr);
+    pub(crate) fn track_external_backing(&self, backing_ptr: usize) -> bool {
+        if self.external_bytes_hard_limit().is_none() {
+            return false;
+        }
+        let mut map = self
+            .tracked_external_backings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = map.entry(backing_ptr).or_insert(0);
+        let was_tracked = *count > 0;
+        *count += 1;
+        was_tracked
+    }
+
+    /// Decrements the live-wrapper refcount for `backing_ptr` during STW
+    /// extraction, removing the entry when it reaches `0` strictly before
+    /// post-STW `Drop` can free and reuse the backing address (no-op on native
+    /// production builds).
+    #[inline]
+    pub(crate) fn untrack_external_backing(&self, backing_ptr: usize) {
+        if self.external_bytes_hard_limit().is_none() {
+            return;
+        }
+        let mut map = self
+            .tracked_external_backings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(backing_ptr) {
+            let count = entry.get_mut();
+            if *count <= 1 {
+                entry.remove();
+            } else {
+                *count -= 1;
+            }
         }
     }
 
-    /// Replaces the tracked external-backing set with the exact live set observed
-    /// during Major GC (no-op on native).
+    /// Replaces the tracked external-backing refcounts with the exact live
+    /// wrapper counts observed during Major GC (no-op on native production builds).
     #[inline]
-    pub(crate) fn replace_tracked_external_backings(&self, live: std::collections::HashSet<usize>) {
-        if self.va.external_bytes_hard_limit().is_some() {
+    pub(crate) fn replace_tracked_external_backings(
+        &self,
+        live: std::collections::HashMap<usize, usize>,
+    ) {
+        if self.external_bytes_hard_limit().is_some() {
             *self
                 .tracked_external_backings
                 .lock()

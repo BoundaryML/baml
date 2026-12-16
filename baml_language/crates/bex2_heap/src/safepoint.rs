@@ -1842,7 +1842,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         kind: &str,
         shared_backing: Option<usize>,
     ) -> bool {
-        let Some(max_bytes) = self.heap.va.external_bytes_hard_limit() else {
+        let Some(max_bytes) = self.heap.external_bytes_hard_limit() else {
             return true;
         };
         if let Some(ptr) = shared_backing
@@ -1904,8 +1904,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             ));
             thin_from_raw::<StringObject>(raw)
         };
-        if should_charge || !self.heap.is_external_backing_tracked(backing_ptr) {
-            self.heap.track_external_backing(backing_ptr);
+        let was_tracked = self.heap.track_external_backing(backing_ptr);
+        if should_charge || !was_tracked {
             self.heap.record_external_bytes(byte_len);
         }
         obj
@@ -1916,11 +1916,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_string_slice(&mut self, s: &str) -> ThinPtr<StringSliceObject> {
         let _ = self.check_external_bytes_cap(s.len(), "string", None);
         let shared = SharedStr::from(s);
-        let backing_ptr = shared.as_ptr() as usize;
         let byte_len = u32::try_from(shared.byte_len()).expect("StringSlice byte_len > u32");
         let char_len = u32::try_from(shared.char_len()).expect("StringSlice char_len > u32");
         let obj = self.alloc_string_slice_parts(shared, 0, byte_len, char_len);
-        self.heap.track_external_backing(backing_ptr);
         self.heap.record_external_bytes(byte_len as usize);
         obj
     }
@@ -1934,9 +1932,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         byte_len: u32,
         char_len: u32,
     ) -> ThinPtr<StringSliceObject> {
+        let backing_ptr = text.as_ptr() as usize;
         let raw =
             self.alloc_raw_for_layout(size_of::<StringSliceObject>(), ObjectLayout::StringSlice);
-        unsafe {
+        let obj = unsafe {
             raw.cast::<StringSliceObject>()
                 .write(StringSliceObject::new(
                     StringHash::zero(),
@@ -1946,7 +1945,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     offset,
                 ));
             thin_from_raw::<StringSliceObject>(raw)
-        }
+        };
+        let _ = self.heap.track_external_backing(backing_ptr);
+        obj
     }
 
     /// Allocates a fixed-length [`BytesObject`] copying `bytes` into an off-heap
@@ -1994,8 +1995,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             raw.cast::<BytesObject>().write(BytesObject::from_arc(arc));
             thin_from_raw::<BytesObject>(raw)
         };
-        if should_charge || !self.heap.is_external_backing_tracked(backing_ptr) {
-            self.heap.track_external_backing(backing_ptr);
+        let was_tracked = self.heap.track_external_backing(backing_ptr);
+        if should_charge || !was_tracked {
             self.heap.record_external_bytes(len);
         }
         obj
@@ -2464,6 +2465,162 @@ impl<Ext: MutatorExt> Drop for Mutator<Ext> {
             &self.safepoint_state,
             &self.heap,
             &mut self.local_droppables,
+        );
+    }
+}
+
+#[cfg(test)]
+mod external_bytes_cap_tests {
+    use super::*;
+
+    fn obj_value<T>(ptr: ThinPtr<T>) -> Value {
+        unsafe {
+            Value::object(
+                bex2_heap_types::TruncatedTypeTag::from_raw(100),
+                ptr.cast::<Object>(),
+            )
+        }
+    }
+
+    #[test]
+    fn surviving_young_external_bytes_enforces_cap_after_minor_gc() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+
+        let b1 = mutator.alloc_bytes(&vec![0xAA; 10 * 1024]);
+        let _r1 = mutator.push_root(obj_value(b1));
+
+        // Minor GC keeps `b1` in Nursery and carries its 10 KiB into `young_external_bytes_live`.
+        mutator.collect_minor(0);
+        assert_eq!(
+            mutator
+                .heap()
+                .young_external_bytes_live
+                .load(Ordering::Relaxed),
+            10 * 1024
+        );
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _b2 = mutator.alloc_bytes(&vec![0xBB; 10 * 1024]);
+        }));
+        assert!(
+            res.is_err(),
+            "second 10 KiB allocation must trip 16 KiB external-byte cap after Minor GC"
+        );
+    }
+
+    #[test]
+    fn live_shared_backings_are_not_double_charged() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+
+        // Wrapping clones of a live tracked ThinArc<[u8]> must not double-charge.
+        let arc = ThinArc::<[u8]>::from(vec![0x11u8; 10 * 1024].as_slice());
+        let b1 = mutator.alloc_bytes_from_arc(arc.clone());
+        let _r1 = mutator.push_root(obj_value(b1));
+        for _ in 0..4 {
+            let b_clone = mutator.alloc_bytes_from_arc(arc.clone());
+            let _ = mutator.push_root(obj_value(b_clone));
+        }
+
+        // Same for SharedStr + StringSliceObject: even if the original StringObject dies
+        // in Minor GC, a surviving StringSliceObject keeps the backing refcount > 0.
+        mutator.pop_roots_to(0);
+        mutator.collect_major(0);
+
+        let text = SharedStr::from("a".repeat(10 * 1024).as_str());
+        let ptr = text.as_ptr() as usize;
+        let _dead_str = mutator.alloc_string_from_shared(text.clone());
+        let slice = mutator.alloc_string_slice_parts(text.clone(), 0, 1024, 1024);
+        let _r_slice = mutator.push_root(obj_value(slice));
+
+        mutator.collect_minor(0);
+        assert!(
+            mutator.heap().is_external_backing_tracked(ptr),
+            "surviving StringSliceObject must keep shared backing tracked across Minor GC"
+        );
+        // Re-wrapping another clone of the still-live backing must not double-charge.
+        let s2 = mutator.alloc_string_from_shared(text.clone());
+        let _r_s2 = mutator.push_root(obj_value(s2));
+        drop(text);
+    }
+
+    #[test]
+    fn minor_gc_untracks_dead_backings_preventing_aba_reuse_bytes() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+
+        // 1. Allocate an unrooted 10 KiB BytesObject and record its backing address.
+        let arc_a = ThinArc::<[u8]>::from(vec![0xAAu8; 10 * 1024].as_slice());
+        let addr_a = arc_a.as_ptr() as usize;
+        let _dead = mutator.alloc_bytes_from_arc(arc_a);
+        assert!(mutator.heap().is_external_backing_tracked(addr_a));
+
+        // 2. Run Minor GC ONLY (no Major GC). The dead wrapper is extracted and its
+        //    backing is untracked during STW strictly before post-STW Drop frees it.
+        mutator.collect_minor(0);
+        assert!(
+            !mutator.heap().is_external_backing_tracked(addr_a),
+            "dead backing must be removed from tracked map during Minor GC before reuse"
+        );
+
+        // 3. Allocate a new cloned backing (likely reusing `addr_a` from the allocator
+        //    with `!is_unique()`), root it, and verify a second distinct cloned 10 KiB
+        //    backing IS charged and trips the 16 KiB cap.
+        let arc_b = ThinArc::<[u8]>::from(vec![0xBBu8; 10 * 1024].as_slice());
+        let _hold_b = arc_b.clone();
+        assert!(!arc_b.is_unique());
+        let b1 = mutator.alloc_bytes_from_arc(arc_b);
+        let _r1 = mutator.push_root(obj_value(b1));
+
+        let arc_c = ThinArc::<[u8]>::from(vec![0xCCu8; 10 * 1024].as_slice());
+        let _hold_c = arc_c.clone();
+        assert!(!arc_c.is_unique());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _b2 = mutator.alloc_bytes_from_arc(arc_c);
+        }));
+        assert!(
+            res.is_err(),
+            "second distinct cloned 10 KiB backing must be charged and trip the 16 KiB cap"
+        );
+    }
+
+    #[test]
+    fn minor_gc_untracks_dead_backings_preventing_aba_reuse_string() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+
+        // 1. Allocate an unrooted 10 KiB StringObject while holding an external clone.
+        let s_a = SharedStr::from("x".repeat(10 * 1024).as_str());
+        let addr_a = s_a.as_ptr() as usize;
+        let _dead = mutator.alloc_string_from_shared(s_a.clone());
+        assert!(mutator.heap().is_external_backing_tracked(addr_a));
+
+        // 2. Minor GC sweeps the dead StringObject and untracks `addr_a` even though
+        //    our external clone `s_a` keeps `!s_a.is_unique()` once cloned again.
+        mutator.collect_minor(0);
+        assert!(
+            !mutator.heap().is_external_backing_tracked(addr_a),
+            "dead StringObject backing must be untracked on Minor GC"
+        );
+
+        // 3. Re-importing `s_a` (with `!is_unique()`) MUST charge its 10 KiB again so
+        //    a second distinct 10 KiB SharedStr trips the 16 KiB cap.
+        let s_a_dup = s_a.clone();
+        assert!(!s_a_dup.is_unique());
+        let live_a = mutator.alloc_string_from_shared(s_a_dup);
+        let _r1 = mutator.push_root(obj_value(live_a));
+        drop(s_a);
+
+        let s_b = SharedStr::from("y".repeat(10 * 1024).as_str());
+        let _hold_b = s_b.clone();
+        assert!(!s_b.is_unique());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _s2 = mutator.alloc_string_from_shared(s_b);
+        }));
+        assert!(
+            res.is_err(),
+            "second distinct cloned 10 KiB SharedStr must be charged and trip the 16 KiB cap"
         );
     }
 }
