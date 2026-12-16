@@ -14,14 +14,18 @@ use baml_native_plan::{
 };
 use baml_type::typetag;
 use bex2_abi::{
-    BigintOp, ENUM_VARIANT_INDEX_OFFSET, INSTANCE_TYPE_TAG_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
-    PANIC_BIT, RtTrap, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, VALUE_SIZE, WORD_SIZE,
+    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_SIZE, ARRAY_STORAGE_CAPACITY_OFFSET,
+    ARRAY_STORAGE_DATA_OFFSET, ARRAY_TY_OFFSET, BigintOp, ENUM_VARIANT_INDEX_OFFSET,
+    INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET, PANIC_BIT, RtTrap,
+    TAG_OBJ_ARRAY, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, VALUE_SIZE, WORD_SIZE,
     truncate_enum_tag,
 };
 use bex2_heap_types::{ObjectLayout, TruncatedTypeTag, TypeTag};
 use wasm_encoder::Instruction as I;
 
 use super::{
+    RuntimeProfile,
     func::{FnCx, R, Val, mem},
     rt::A,
     u32_of,
@@ -427,9 +431,20 @@ impl FnCx<'_, '_> {
                         A::P(Operand::Local(vp)),
                     ],
                 )?;
+                let prim_keys =
+                    matches!(kt, TyTemplate::String | TyTemplate::Int | TyTemplate::Bool);
                 for (kv, vv) in es {
-                    let _ = self
-                        .resumable_op(RtImport::MapSet, &[A::W, A::V(map), A::V(kv), A::V(vv)])?;
+                    if prim_keys {
+                        let _ = self.rt_out_check(
+                            RtImport::MapSetPrim,
+                            &[A::W, A::V(map), A::V(kv), A::V(vv)],
+                        )?;
+                    } else {
+                        let _ = self.resumable_op(
+                            RtImport::MapSet,
+                            &[A::W, A::V(map), A::V(kv), A::V(vv)],
+                        )?;
+                    }
                 }
                 Val::Boxed(map)
             }
@@ -655,17 +670,125 @@ impl FnCx<'_, '_> {
                 for a in args {
                     vals.push(self.lower_operand(a)?);
                 }
-                Val::Boxed(self.lower_inline_heap_op(*op, &vals, dest)?)
+                Val::Boxed(self.lower_inline_heap_op(*op, args, &vals, dest)?)
             }
         })
     }
 
-    /// `alloc_array(len, elem_ty)` followed by `array_push` of each value.
+    /// Allocates an array initialized with `vals`.
+    ///
+    /// For non-empty literals fitting in the nursery TLAB (and not in
+    /// `RuntimeProfile::Checked`), bump-allocates both `ArrayObject` and
+    /// `ArrayStorageObject` inline with zero runtime calls or write barriers.
     pub(crate) fn alloc_array_with(
         &mut self,
         elem_ty: ValueLocal,
         vals: &[ValueLocal],
     ) -> R<ValueLocal> {
+        let storage_size =
+            ARRAY_STORAGE_DATA_OFFSET.saturating_add(vals.len().saturating_mul(VALUE_SIZE));
+        let total_size = ARRAY_SIZE.saturating_add(storage_size);
+        if !vals.is_empty()
+            && self.m.options.profile != RuntimeProfile::Checked
+            && total_size <= LARGE_OBJECT_THRESHOLD
+        {
+            let res = self.new_val();
+            let cur = self.new_i32();
+            self.worker();
+            self.i(I::I32Load(mem(
+                u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
+                2,
+            )));
+            self.set(cur);
+            self.worker();
+            self.i(I::I32Load(mem(
+                u32_of(OS_WORKER_ALLOCATION_LIMIT_OFFSET),
+                2,
+            )));
+            self.get(cur);
+            self.i(I::I32Sub);
+            self.i32c(len32(total_size));
+            self.i(I::I32GeU);
+            let fast = self.block();
+            let slow = self.block();
+            let merge = self.block();
+            self.br_stack(fast, slow);
+
+            self.switch_to(fast);
+            self.worker();
+            self.get(cur);
+            self.i32c(len32(total_size));
+            self.i(I::I32Add);
+            self.i(I::I32Store(mem(
+                u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
+                2,
+            )));
+            let arr_raw = self.new_derived();
+            self.get(cur);
+            self.set(arr_raw);
+            let st_raw = self.new_derived();
+            self.get(cur);
+            self.i32c(len32(ARRAY_SIZE));
+            self.i(I::I32Add);
+            self.set(st_raw);
+
+            // Initialize ArrayStorageObject at st_raw: header, capacity, inline elements.
+            self.get(st_raw);
+            self.i64c(i64::from(ObjectLayout::ArrayStorage as u8));
+            self.i(I::I64Store(mem(0, 3)));
+            self.get(st_raw);
+            self.i64c(i64::try_from(vals.len()).expect("array literal len fits i64"));
+            self.i(I::I64Store(mem(u32_of(ARRAY_STORAGE_CAPACITY_OFFSET), 3)));
+            for (i, &v) in vals.iter().enumerate() {
+                self.store_val_plain(
+                    st_raw,
+                    u32_of(ARRAY_STORAGE_DATA_OFFSET + i * VALUE_SIZE),
+                    v,
+                );
+            }
+
+            // Initialize ArrayObject at arr_raw: header, elem_ty, len, storage ptr.
+            let ep = self.derived_ptr(elem_ty);
+            self.get(arr_raw);
+            self.i64c(i64::from(ObjectLayout::Array as u8));
+            self.i(I::I64Store(mem(0, 3)));
+            self.get(arr_raw);
+            self.get(ep);
+            self.i(I::I64ExtendI32U);
+            self.i(I::I64Store(mem(u32_of(ARRAY_TY_OFFSET), 3)));
+            self.get(arr_raw);
+            self.i64c(i64::try_from(vals.len()).expect("array literal len fits i64"));
+            self.i(I::I64Store(mem(u32_of(ARRAY_LEN_OFFSET), 3)));
+            self.get(arr_raw);
+            self.get(st_raw);
+            self.i(I::I64ExtendI32U);
+            self.i(I::I64Store(mem(u32_of(ARRAY_PTR_OFFSET), 3)));
+
+            self.get(arr_raw);
+            let fast_arr = self.ptr_val(TAG_OBJ_ARRAY.raw());
+            self.assign_val(res, fast_arr);
+            self.goto(merge);
+
+            self.switch_to(slow);
+            let slow_ep = self.derived_ptr(elem_ty);
+            let slow_arr = self.rt_out(
+                RtImport::AllocArray,
+                &[
+                    A::W,
+                    A::P(Operand::I32(len32(vals.len()))),
+                    A::P(Operand::Local(slow_ep)),
+                ],
+            )?;
+            for &v in vals {
+                let _ = self.rt_nocheck(RtImport::ArrayPush, &[A::W, A::V(slow_arr), A::V(v)]);
+            }
+            self.assign_val(res, slow_arr);
+            self.goto(merge);
+
+            self.switch_to(merge);
+            return Ok(res);
+        }
+
         let ep = self.derived_ptr(elem_ty);
         let arr = self.rt_out(
             RtImport::AllocArray,
@@ -1416,7 +1539,7 @@ impl FnCx<'_, '_> {
     }
 
     /// `len` of an array, map, tuple, bytes, or string.
-    fn len_i64(&mut self, v: ValueLocal) -> LocalId {
+    pub(crate) fn len_i64(&mut self, v: ValueLocal) -> LocalId {
         let res = self.new_i64();
         let layout = self.new_i32();
         self.push_ptr(v);

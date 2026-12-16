@@ -1422,6 +1422,7 @@ dependencies = [
  "borsh",
  "libc",
  "num-bigint",
+ "serde",
  "serde_json",
  "thiserror 2.0.18",
 ]
@@ -8141,6 +8142,7 @@ dependencies = [
  "baml_native_rt",
  "bex2_runtime",
  "num-bigint",
+ "serde",
  "serde_json",
  "std_common_bindings",
 ]
