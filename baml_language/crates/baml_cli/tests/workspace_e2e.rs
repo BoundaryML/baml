@@ -533,7 +533,175 @@ fn a_package_that_is_not_declared_says_what_to_add() {
 
     // Nothing can depend on an app, and other names stay as they are.
     uses("desk");
-    assert!(!check().2.contains("[dependencies]"));
+    let stderr = check().2;
+    assert!(stderr.contains("nothing can depend on an app"), "{stderr}");
+    assert!(!stderr.contains("[dependencies]"), "{stderr}");
     uses("nope");
     assert!(!check().2.contains("[dependencies]"));
+
+    // A type says it too, next to a name.
+    write(
+        dir,
+        "packages/search/baml_src/index.baml",
+        "function find(user: auth.User) -> string {\n    auth.oauth.greet(\"a\")\n}\n",
+    );
+    let stderr = check().2;
+    assert!(stderr.contains("E0002"), "{stderr}");
+    assert_eq!(
+        stderr.matches("auth = { workspace = true }").count(),
+        2,
+        "{stderr}"
+    );
+}
+
+/// The standard library is the same for every package, so only other names
+/// need one.
+#[test]
+fn describe_finds_the_standard_library_from_the_top() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    for name in ["baml.json", "Array", "python", "string", "String.split"] {
+        let (code, stdout, stderr) = run(dir, "", &["describe", name]);
+        assert_eq!(code, 0, "{name}: {stderr}");
+        assert!(!stdout.is_empty(), "{name}");
+    }
+    // `message` is a parameter in the standard library.
+    for args in [
+        &["describe", "find"][..],
+        &["describe", "message"],
+        &["describe", "root"],
+        &["describe"],
+    ] {
+        let (code, _, stderr) = run(dir, "", args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert!(stderr.contains("`baml describe -p desk`"), "{stderr}");
+    }
+    assert_eq!(run(dir, "", &["describe", "find", "-p", "search"]).0, 0);
+}
+
+#[test]
+fn codequality_and_generate_add_take_a_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    for command in [&["codequality"][..], &["generate", "add", "rust"]] {
+        let (code, _, stderr) = run(dir, "", command);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stderr.contains(" -p desk`"), "{stderr}");
+        assert!(!stderr.contains("--project-dir"), "{stderr}");
+    }
+    let (code, stdout, stderr) = run(dir, "", &["codequality", "--files", "-p", "search"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("index.baml"), "{stdout}");
+
+    // A second generator gets a folder of its own.
+    let add = |args: &[&str]| {
+        let (code, _, stderr) = run(dir, "", args);
+        assert_eq!(code, 0, "{stderr}");
+    };
+    add(&["generate", "add", "-p", "search", "python/pydantic2"]);
+    add(&["generate", "-p", "search", "add", "typescript/node"]);
+    let manifest = std::fs::read_to_string(dir.join("packages/search/baml.toml")).unwrap();
+    assert_eq!(manifest.matches("output_dir").count(), 1, "{manifest}");
+    let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(dir.join("packages/search/baml_sdk").is_dir());
+    assert!(dir.join("packages/search/client2/baml_sdk").is_dir());
+
+    // Without it, one would replace the other's client.
+    let shared = manifest.replace("output_dir = \"client2\"\n", "");
+    write(dir, "packages/search/baml.toml", &shared);
+    let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
+    assert_ne!(code, 0);
+    assert!(stderr.contains("one would replace the other"), "{stderr}");
+}
+
+/// Several packages can have the same mistake, so each one says where.
+#[test]
+fn generate_names_the_manifest_with_the_mistake() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "packages/search/baml.toml",
+        "[package]\nname = \"search\"\n\n[generator.a]\noutput_type = \"pythn\"\n",
+    );
+    let (code, _, stderr) = run(dir, "", &["generate"]);
+    assert_ne!(code, 0);
+    assert!(
+        stderr.contains("nothing was generated for `search`"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_package_inside_a_package_is_created_next_to_it_instead() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    std::fs::create_dir_all(dir.join("packages/auth/inner")).unwrap();
+    for from in ["packages/auth/inner", "packages/auth/baml_src/oauth"] {
+        let (code, _, stderr) = run(dir, from, &["init"]);
+        assert_ne!(code, 0);
+        assert!(stderr.contains("Run `baml new "), "{stderr}");
+        assert!(!stderr.contains("--workspace"), "{stderr}");
+    }
+    let (code, _, stderr) = run(dir, "packages/auth/inner", &["new", "inner"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(dir.join("packages/inner/baml.toml").is_file());
+}
+
+#[test]
+fn files_that_are_not_read_are_warned_about_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    let code = "function broken() -> int {\n    \"\"\n}\n";
+    write(dir, "packages/auth/baml_src/env/a.baml", code);
+    write(dir, "packages/auth/baml_src/.env/b.baml", code);
+    write(dir, "packages/auth/extra.baml", code);
+    write(dir, ".ignore", "env/\n");
+    for command in ["check", "test"] {
+        let (code, _, stderr) = run(dir, "", &[command]);
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stderr.matches("doesn't read").count(), 2, "{stderr}");
+        assert!(stderr.contains("env/a.baml` in"), "{stderr}");
+        assert!(stderr.contains("`packages/auth/extra.baml`"), "{stderr}");
+        assert!(!stderr.contains("b.baml"), "{stderr}");
+    }
+}
+
+/// What every test run of a workspace would say is left out, and an error in a
+/// package that others use is printed once.
+#[test]
+fn test_output_has_no_repetition() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    git(dir, &["init", "-q"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "base"]);
+    let (code, _, stderr) = run(dir, "", &["test"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stderr.contains("cannot be narrowed"), "{stderr}");
+    let (_, _, stderr) = run(dir, "", &["test", "--since", "HEAD"]);
+    assert_eq!(stderr.matches("cannot be narrowed").count(), 1, "{stderr}");
+
+    // `search` has a `greet.baml` too, so both need their folders.
+    write(dir, "packages/search/baml_src/oauth/greet.baml", "");
+    write(
+        dir,
+        "packages/auth/baml_src/oauth/greet.baml",
+        "function greet(name: string) -> string {\n    1\n}\n",
+    );
+    let (code, _, stderr) = run(dir, "", &["test"]);
+    assert_ne!(code, 0);
+    assert_eq!(stderr.matches("E0001").count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("auth/baml_src/oauth/greet.baml:"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("`desk`, `auth`"), "{stderr}");
 }

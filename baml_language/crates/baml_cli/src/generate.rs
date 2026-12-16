@@ -28,7 +28,7 @@ use crate::{
     ExitCode,
     commands::release_version,
     output::{Command, CommandContext, Outcome},
-    project_load::{PackagesArgs, Scope},
+    project_load::{PackageArg, PackagesArgs, Scope},
     reporter::Reporter,
 };
 
@@ -96,6 +96,9 @@ Examples:
   Add a Python client:
     baml generate add python/pydantic2
 
+  Add it to one package of a workspace:
+    baml generate add -p auth python/pydantic2
+
   Add a Go client:
     baml generate add go --sdk-import-path example.com/app/baml_sdk")]
     Add(AddGeneratorArgs),
@@ -109,6 +112,9 @@ pub struct AddGeneratorArgs {
     /// Go module import path for the generated baml_sdk package.
     #[arg(long, value_name = "IMPORT_PATH")]
     pub sdk_import_path: Option<String>,
+
+    #[command(flatten)]
+    pub package: PackageArg,
 }
 
 /// A validated generator, resolved from a `[generator.<name>]` section of
@@ -135,6 +141,10 @@ struct GeneratorDef {
 impl AddGeneratorArgs {
     fn run(&self, cx: &CommandContext, packages: &PackagesArgs) -> Result<Outcome<()>> {
         let name = match packages.packages.as_slice() {
+            [] if self.package.package.is_some() => self.package.package.as_deref(),
+            _ if self.package.package.is_some() => {
+                crate::usage_bail!("`baml generate add` adds to one package; pass `-p` once.")
+            }
             [] if packages.workspace => {
                 crate::usage_bail!("`baml generate add` adds to one package; pass `-p <NAME>`.")
             }
@@ -142,7 +152,9 @@ impl AddGeneratorArgs {
             [name] => Some(name.as_str()),
             _ => crate::usage_bail!("`baml generate add` adds to one package; pass `-p` once."),
         };
-        let package = Scope::open(cx.project_dir.as_deref())?.one(name, "baml generate add")?;
+        let scope = Scope::open(cx.project_dir.as_deref())?;
+        let taken = outputs_of(&scope.packages);
+        let package = scope.one(name, "baml generate add")?;
         let toml_path = package.root.join("baml.toml");
         let Some(content) = package.text else {
             anyhow::bail!(
@@ -170,6 +182,19 @@ impl AddGeneratorArgs {
             (_, None) => {}
         }
 
+        let default = package
+            .root
+            .join(package_name::relative_directory(self.output_type, None));
+        let default = baml_db::canonicalize_lossy(&default);
+        if taken.iter().any(|output| output.dir == default) {
+            let folder = free_generator_name(&baml_db::manifest::parse(&content)?);
+            crate::reporter::print_note(format_args!(
+                "another generator already writes to `{}`, so this one gets `output_dir = \
+                 \"{folder}\"`",
+                default.display()
+            ));
+            generator.output_dir = Some(folder);
+        }
         let (updated, name) = add_generator_to_manifest(&content, &generator)
             .with_context(|| format!("failed to update {}", toml_path.display()))?;
         std::fs::write(&toml_path, updated)
@@ -217,12 +242,16 @@ fn add_output_type_parser() -> impl TypedValueParser<Value = OutputType> {
     )
 }
 
-fn add_generator_to_manifest(content: &str, generator: &Generator) -> Result<(String, String)> {
-    let manifest = baml_db::manifest::parse(content).context("invalid baml.toml")?;
-    let name = (1..)
+fn free_generator_name(manifest: &baml_db::manifest::BamlToml) -> String {
+    (1..)
         .map(|index| format!("client{index}"))
         .find(|name| !manifest.generator.contains_key(name))
-        .expect("generator index space is unbounded");
+        .expect("generator index space is unbounded")
+}
+
+fn add_generator_to_manifest(content: &str, generator: &Generator) -> Result<(String, String)> {
+    let manifest = baml_db::manifest::parse(content).context("invalid baml.toml")?;
+    let name = free_generator_name(&manifest);
 
     let mut document = content
         .parse::<DocumentMut>()
@@ -340,6 +369,7 @@ impl GenerateArgs {
             return Ok(false);
         }
         session.prime();
+        let name = session.resolved.name.clone();
         let (mut db, package, from) = (session.db, session.package, session.resolved.root);
         // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize
         // the root too so Windows short paths and `\\?\` paths can be relativized.
@@ -397,6 +427,10 @@ impl GenerateArgs {
                 &crate::output::diagnostic_render_config(),
             );
             eprintln!("{rendered}");
+            crate::reporter::print_error(format_args!(
+                "nothing was generated for `{name}`: fix the generators in `{}`",
+                from.join("baml.toml").display()
+            ));
             return Ok(false);
         }
 
@@ -736,15 +770,15 @@ fn outputs_of(packages: &[Package]) -> Vec<Output> {
 }
 
 /// Refuse to generate for `packages` when one of them writes to the same folder
-/// as another package of the workspace: the last one would replace the other's
-/// client.
+/// as another generator, of its own or of another package: the last one would
+/// replace the other's client.
 fn refuse_shared_outputs(packages: &[Package], outputs: &[Output]) -> Result<()> {
     for (index, one) in outputs.iter().enumerate() {
         for other in &outputs[index + 1..] {
             let selected = packages
                 .iter()
                 .any(|package| package.root == one.package || package.root == other.package);
-            if selected && one.package != other.package && one.dir == other.dir {
+            if selected && one.dir == other.dir {
                 anyhow::bail!(
                     "{} and {} both write to `{}`, so one would replace the other. Nothing was \
                      generated. Give one of them another `output_dir` or `package_name`.",
@@ -1978,6 +2012,7 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
         let result = AddGeneratorArgs {
             output_type: OutputType::TypescriptNode,
             sdk_import_path: None,
+            package: crate::project_load::PackageArg::default(),
         }
         .run(
             &CommandContext::for_test(Some(directory.path())),

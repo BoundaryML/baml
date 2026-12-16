@@ -61,9 +61,15 @@ impl ProjectSession {
     ) -> Result<Self> {
         let resolved = match resolve_leniently(from, name, command)? {
             Some(resolved) => resolved,
-            None => ResolvedProject::projectless(project_search_dir(&resolve_search_start(from)?)),
+            None => return Self::projectless(from),
         };
         Ok(Self::from_resolved(resolved))
+    }
+
+    /// A session with the standard library and no package's code.
+    pub(crate) fn projectless(from: Option<&Path>) -> Result<Self> {
+        let folder = project_search_dir(&resolve_search_start(from)?);
+        Ok(Self::from_resolved(ResolvedProject::projectless(folder)))
     }
 
     fn from_resolved(resolved: ResolvedProject) -> Self {

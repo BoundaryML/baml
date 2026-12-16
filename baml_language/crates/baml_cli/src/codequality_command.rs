@@ -23,6 +23,7 @@ use crate::{
         layout::{self, Align, Column, Table},
     },
     paint::Painter,
+    project_load::PackageArg,
     project_session::ProjectSession,
     reporter::Reporter,
 };
@@ -43,12 +44,18 @@ Examples:
   Every function under one directory, by nesting depth:
     baml codequality --functions --all --metrics nesting,cognitive agents
 
+  One package of a workspace:
+    baml codequality -p auth
+
   Every metric as JSON, for other tools:
     baml codequality --output-format json")]
 pub(crate) struct CodeQualityArgs {
     /// Only report functions and files under these paths. Calls from the rest
     /// of the project still count toward fan-in.
     pub(crate) paths: Vec<PathBuf>,
+
+    #[command(flatten)]
+    pub(crate) package: PackageArg,
 
     /// One row per file.
     #[arg(long, conflicts_with = "functions", help_heading = "Output options")]
@@ -218,7 +225,11 @@ impl Command for CodeQualityArgs {
     fn run(&self, cx: &CommandContext) -> Result<Outcome<CodeQualityReport>> {
         let metrics = self.selected()?;
         let reporter = Reporter::new();
-        let session = ProjectSession::open(cx.project_dir.as_deref(), None, "baml codequality")?;
+        let session = ProjectSession::open(
+            cx.project_dir.as_deref(),
+            self.package.package.as_deref(),
+            "baml codequality",
+        )?;
         if session.is_empty() {
             bail!("no .baml files found in {}", session.root().display());
         }

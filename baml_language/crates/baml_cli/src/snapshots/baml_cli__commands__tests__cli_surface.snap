@@ -99,6 +99,7 @@ baml generate
   -p, --package <NAME>
 baml generate add
   --sdk-import-path <IMPORT_PATH>
+  -p, --package <NAME>
   <output_type>
 baml describe
   --limit <N>
@@ -111,6 +112,7 @@ baml codequality
   --files [default: false]
   --functions [default: false]
   --metrics <LIST>
+  -p, --package <NAME>
   <paths>
 baml playground
   --file <PATH>
