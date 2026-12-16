@@ -472,7 +472,7 @@ const WORKSPACE_TOML: &str = r#"# The top of a BAML workspace. Its packages are 
 "#;
 
 const STARTER_MAIN_BAML: &str = r#"function main() -> string {
-  "hello from baml"
+    "hello from baml"
 }
 "#;
 
@@ -481,6 +481,13 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    /// So that `baml run` doesn't ask to format a new project.
+    #[test]
+    fn the_starter_file_is_formatted() {
+        let formatted = baml_fmt::format(STARTER_MAIN_BAML, &baml_fmt::FormatOptions::default());
+        assert_eq!(formatted.unwrap(), STARTER_MAIN_BAML);
+    }
 
     struct Folder(tempfile::TempDir);
 

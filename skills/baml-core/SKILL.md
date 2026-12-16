@@ -28,7 +28,7 @@ baml describe Array --limit 120  #   (Array, String, Map, assert, match, pattern
 baml check                       # compile-check the project
 baml run -e 'expr'               # eval an expression; fast feedback + syntax check
 baml test --list && baml test    # run every test/testset block
-baml fmt                         # canonicalize the project's formatting
+baml fmt baml_src/main.baml      # canonicalize the project's formatting
 baml codequality --functions     # complexity per function, worst first
 baml <command> --output-format json  # one JSON document on stdout, status on stderr
                                  #   (`baml run` also passes the program's own output through)

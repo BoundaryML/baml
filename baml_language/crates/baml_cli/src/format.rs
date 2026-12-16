@@ -30,7 +30,7 @@ Examples:
     baml fmt
 
   Format a specific file:
-    baml fmt main.baml
+    baml fmt baml_src/main.baml
 
   Format one package of a workspace:
     baml fmt -p auth
@@ -287,8 +287,8 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// The `.baml` files of the packages that `chosen` and `from` (or cwd when
 /// omitted) stand for.
 ///
-/// Returns `Ok(None)` when there is no project and none was chosen, so `baml fmt` doesn't rewrite
-/// every `.baml` below an unrelated cwd. The caller turns `None` into a no-op
+/// Returns `Ok(None)` when there is no project and none was chosen, so
+/// `baml fmt` doesn't rewrite every `.baml` below an unrelated cwd. The caller turns `None` into a no-op
 /// success rather than a hard error.
 fn discover_project_files(
     from: Option<&Path>,

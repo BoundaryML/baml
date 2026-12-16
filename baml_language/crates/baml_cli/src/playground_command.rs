@@ -111,8 +111,8 @@ fn workspace_roots(from: Option<&Path>, file: Option<&Path>) -> Result<Vec<PathB
         return Ok(vec![resolve_standalone_file(file)?]);
     }
     find_project_root_from(from)?;
-    // The playground's LSP discovers projects itself, and there a `baml.toml`
-    // owns every `baml_src/` below it. Check the project it will find.
+    // The playground's LSP discovers projects itself. Check the one it will
+    // find.
     let location = workspace::locate(&NativeFiles, &resolve_search_start(from)?);
     let Some(root) = location.workspace.or(location.package) else {
         return Err(not_in_a_project(from)?);
