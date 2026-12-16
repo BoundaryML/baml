@@ -29,14 +29,19 @@ pub fn write_file_if_changed_atomic(path: &Path, content: &str) -> Result<(), io
     if fs::read_to_string(path).is_ok_and(|current| current == content) {
         return Ok(());
     }
+    let replaced = fs::metadata(path).ok();
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut builder = tempfile::Builder::new();
-    // Temporary files are private by default, but this becomes a normal file.
+    // Temporary files are private. That is right until this has the permissions
+    // of the file it replaces, but a new file is a normal one.
     #[cfg(unix)]
-    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    if replaced.is_none() {
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    }
     let mut file = builder.tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
     file.write_all(content.as_bytes())?;
     #[cfg(unix)]
-    if let Ok(replaced) = fs::metadata(path) {
+    if let Some(replaced) = replaced {
         file.as_file().set_permissions(replaced.permissions())?;
     }
     file.persist(path)?;

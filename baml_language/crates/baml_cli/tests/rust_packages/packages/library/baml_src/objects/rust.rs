@@ -1,6 +1,6 @@
 use baml_library::{
     Any, Array, Baml, BamlStr, Handle, Json, JsonRef, Map, Ref, Str, Type, impls, root,
-    root::objects::{Odd, Team, User},
+    root::objects::{Key, Odd, Team, User},
 };
 
 use crate::Package;
@@ -106,6 +106,10 @@ impl impls::root::objects::Namespace for Package {
         item
     }
 
+    fn same_function<'a>(f: Ref<'a, Any>) -> Ref<'a, Any> {
+        f
+    }
+
     fn json_size(data: Ref<'_, Json>) -> i64 {
         match data.kind() {
             JsonRef::Map(map) => map.get("errors").map_or(0, |errors| errors.len() as i64),
@@ -145,6 +149,14 @@ impl impls::root::objects::Namespace for Package {
         let mut counts = baml.get_mut(&counts);
         counts.insert("new".into(), 3);
         counts.remove("a".into())
+    }
+
+    fn remove_key<'s>(
+        baml: &mut Baml<'s>,
+        counts: Handle<'s, Map<Key, i64>>,
+        key: Handle<'s, Key>,
+    ) -> Option<i64> {
+        baml.get_mut(&counts).remove(&key)
     }
 
     fn make_users<'s>(baml: &mut Baml<'s>, count: i64) -> Handle<'s, Array<User>> {

@@ -1,6 +1,6 @@
 use baml_library::{
     Array, AsyncBaml, Baml, BamlStr, DivisionByZero, Handle, Throws, baml_todo, impls,
-    root::errors::{EitherError, Failure, NotFound, OrTextError, ParseError},
+    root::errors::{EitherError, Failure, NotFound, OrListError, OrTextError, ParseError},
 };
 
 use crate::Package;
@@ -41,6 +41,13 @@ impl impls::root::errors::Namespace for Package {
         match which {
             1 => Err(Throws::Error(OrTextError::String("one".into()))),
             2 => Err(ParseError::new("2").into()),
+            _ => Ok(which),
+        }
+    }
+
+    fn or_list(which: i64) -> Result<i64, Throws<OrListError>> {
+        match which {
+            1 => Err(Throws::Error(OrListError::Int(7))),
             _ => Ok(which),
         }
     }

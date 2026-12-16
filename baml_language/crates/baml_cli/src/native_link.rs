@@ -1398,9 +1398,9 @@ fn unwrap_wl_tokens(raw_args: &[String]) -> Vec<String> {
     out
 }
 
-/// Filter `native-static-libs` tokens for static musl `baml-lld` links:
-/// strips standard system/unwind libs already satisfied by `<sysroot>/libc.a`
-/// (and optional `<sysroot>/libunwind.a`), while keeping any custom user C
+/// Filter `native-static-libs` tokens for musl links: strips standard
+/// system/unwind libs, which `cc` or `<sysroot>/libc.a` (and optional
+/// `<sysroot>/libunwind.a`) already provides, while keeping any custom user C
 /// libraries (e.g. `-lz`, `/path/to/libfoo.a`).
 fn filter_musl_static_libs(raw_args: &[String]) -> Vec<String> {
     unwrap_wl_tokens(raw_args)
@@ -1728,9 +1728,14 @@ fn invoke_linker(
             for dir in &extras.lib_dirs {
                 cmd.arg("-L").arg(dir);
             }
-            cmd.args(&extras.native_static_libs)
-                .arg("-o")
-                .arg(&safe_out);
+            // Rust has its own `libunwind.a` for musl, which `cc` does not find.
+            // What is in it also comes with `cc`.
+            let system_libs = if is_linux_musl(target_triple) {
+                filter_musl_static_libs(&extras.native_static_libs)
+            } else {
+                extras.native_static_libs.clone()
+            };
+            cmd.args(system_libs).arg("-o").arg(&safe_out);
             match symbols {
                 LinkSymbols::Strip => cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]),
                 LinkSymbols::Export => cmd.arg("-rdynamic"),

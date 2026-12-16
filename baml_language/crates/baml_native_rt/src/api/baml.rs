@@ -231,7 +231,10 @@ impl<'s, T> RefMut<'_, 's, T> {
 /// error would stay behind and show up in other BAML code.
 pub(super) unsafe fn check_key(ctx: *mut BamlCtx) {
     let refused = unsafe { ffi::baml_native_rt_drop_exception(ctx) } != 0;
-    assert!(!refused, "this value cannot be a key of a BAML map");
+    assert!(
+        !refused,
+        "Rust cannot use this value as a key of a BAML map"
+    );
 }
 
 /// The type that the list or map at `slot` has for a `T` inside it.

@@ -140,6 +140,9 @@ mod serialize {
                 i64::try_from(number).map_or_else(|_| Json::BigInt(number.into()), Json::Int)
             );
         }
+        if !text.contains(['.', 'e', 'E']) {
+            return Err(E::custom("the number does not fit in 128 bits"));
+        }
         text.parse().map(Json::Float).map_err(E::custom)
     }
 
@@ -237,7 +240,14 @@ mod serialize {
                 entries.push(entry);
             }
             match &*entries {
-                [(key, Json::String(number))] if key == SERDE_JSON_NUMBER => parse_number(number),
+                // `serde_json` also takes any object like this for a number.
+                [(key, Json::String(number))]
+                    if key == SERDE_JSON_NUMBER
+                        && number
+                            .starts_with(|first: char| first == '-' || first.is_ascii_digit()) =>
+                {
+                    parse_number(number)
+                }
                 _ => Ok(Json::Map(entries)),
             }
         }
@@ -253,14 +263,17 @@ mod serialize {
         fn numbers_of_serde_json_with_arbitrary_precision() {
             let read = |text: &str| {
                 let map = MapDeserializer::<_, Error>::new([(SERDE_JSON_NUMBER, text)].into_iter());
-                Json::deserialize(map).unwrap()
+                Json::deserialize(map)
             };
-            assert_eq!(read("7"), Json::Int(7));
-            assert_eq!(read("12.50"), Json::Float(12.5));
+            assert_eq!(read("7").unwrap(), Json::Int(7));
+            assert_eq!(read("12.50").unwrap(), Json::Float(12.5));
+            assert_eq!(read("1e3").unwrap(), Json::Float(1000.0));
             assert_eq!(
-                read("9223372036854775808"),
+                read("9223372036854775808").unwrap(),
                 Json::BigInt((1_i128 << 63).into())
             );
+            assert!(read("170141183460469231731687303715884105729").is_err());
+            assert!(matches!(read("hello").unwrap(), Json::Map(_)));
         }
     }
 }

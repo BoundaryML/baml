@@ -436,6 +436,8 @@ struct ErrorSet<'t> {
     members: Vec<(&'t str, &'t RustTy)>,
     /// Whether the enum has variants without a value.
     has_literals: bool,
+    /// Whether Rust has a value for it. If not, `ty` is `AnyError`.
+    is_throwable: bool,
 }
 
 impl<'t> ErrorSet<'t> {
@@ -454,6 +456,7 @@ impl<'t> ErrorSet<'t> {
             ty: syntax.error(ty),
             members: union.map_or_else(Vec::new, |union| union.values().collect()),
             has_literals: union.is_some_and(|union| union.variants.len() > union.values().count()),
+            is_throwable: syntax.types.is_throwable(ty),
         }
     }
 
@@ -462,6 +465,9 @@ impl<'t> ErrorSet<'t> {
         let same = self.ty.to_string() == to.ty.to_string();
         if same {
             return Some(quote!(error));
+        }
+        if !self.is_throwable {
+            return None;
         }
         let target = &to.ty;
         if self.members.is_empty() {

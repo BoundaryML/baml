@@ -4,16 +4,13 @@
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use baml_db::{
-    canonicalize_lossy,
-    project_resolution::{BAML_TOML, project_source_root},
-};
+use baml_db::project_resolution::{BAML_TOML, project_source_root};
 use baml_rust_workspace::{mod_lines::update_mod_lines, package::types_crate_name};
 
 use super::{
     CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_VERSION,
     project::{RustPackage, Written},
-    read, read_toml, relative, slashes, write_inside,
+    read, read_toml, real_path, relative, slashes, write_inside,
 };
 use crate::reporter::print_warning_once;
 
@@ -186,10 +183,13 @@ impl HomeManifest {
         let shared = table
             .get("workspace")
             .and_then(|workspace| workspace.get("dependencies")?.as_table());
+        let folder = home.join(GENERATED_DIR);
         let generated = dependencies(&table)
             .chain(shared.into_iter().flatten())
             .filter_map(|(_, dependency)| dependency.get("path")?.as_str())
-            .filter_map(|path| plain(path).strip_prefix(GENERATED_DIR).ok().map(slashes))
+            // An absolute path replaces `home`.
+            .map(|path| home.join(plain(path)))
+            .filter_map(|path| path.strip_prefix(&folder).ok().map(slashes))
             .collect();
         Ok(Self { table, generated })
     }
@@ -359,7 +359,7 @@ pub(super) fn check_dependencies(
         }
         let Some(other) = shared
             .and_then(|shared| shared.get(name)?.get("path")?.as_str())
-            .map(|path| canonicalize_lossy(&package.home.join(path)))
+            .map(|path| real_path(&package.home.join(path)))
         else {
             continue;
         };
@@ -390,7 +390,7 @@ fn for_root(
     own.remove("workspace");
     own.remove("optional");
     if let Some(toml::Value::String(path)) = own.get_mut("path") {
-        let target = canonicalize_lossy(&package.dir.join(&*path));
+        let target = real_path(&package.dir.join(&*path));
         *path = slashes(&relative(&package.home, &target));
     }
     let mut table = shared.map(as_table).unwrap_or_default();

@@ -13,7 +13,7 @@ use baml_db::{
     baml_compiler2_emit::OptLevel,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
     baml_compiler2_mir::lower_package_local,
-    canonicalize_lossy, is_rust_file,
+    is_rust_file,
     project_resolution::{BAML_TOML, BAML_WORKSPACE_TOML, project_source_root},
 };
 use baml_rust_workspace::package::{
@@ -25,7 +25,7 @@ use super::{
     CARGO_TOML, DO_NOT_EDIT, GENERATED_DIR, LIB_RS, RUST_DIR,
     files::{self, HomeManifest, PackageManifest},
     package::generate,
-    relative, resolve_inside,
+    real_path, relative, resolve_inside,
     sdk::resolve_rust_sdk,
     write_inside,
 };
@@ -70,7 +70,15 @@ pub(crate) fn home_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf>
 }
 
 fn dir_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf> {
-    Ok(canonicalize_lossy(&std::path::absolute(root.path(db))?))
+    Ok(real_path(&std::path::absolute(root.path(db))?))
+}
+
+/// What to do about Rust in a package that is not a part of the project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Outside {
+    Skip,
+    /// An error, because its files are not ours to change.
+    Refuse,
 }
 
 /// [`sync`] for the packages at `roots`, which all have the home `home`, and
@@ -79,20 +87,23 @@ pub(crate) fn sync_all(
     db: &ProjectDatabase,
     roots: &[SourceRoot],
     home: &Path,
+    outside: Outside,
 ) -> Result<Vec<RustPackage>> {
     let lang = lang_roots(db);
-    let mut all: Vec<SourceRoot> = Vec::new();
-    for root in roots {
-        for package in visible_packages(db, *root) {
+    let mut all: Vec<SourceRoot> = roots.to_vec();
+    let mut packages = Vec::new();
+    let mut next = 0;
+    while let Some(&root) = all.get(next) {
+        next += 1;
+        for package in visible_packages(db, root) {
             if lang.package_of(*package).is_none() && !all.contains(package) {
                 all.push(*package);
             }
         }
+        if outside == Outside::Refuse || home_of(db, root)? == home {
+            packages.extend(sync(db, root, home)?);
+        }
     }
-    let packages: Vec<RustPackage> = all
-        .into_iter()
-        .filter_map(|package| sync(db, package, home).transpose())
-        .collect::<Result<_>>()?;
     if !packages.is_empty() {
         complete(home)?;
     }
@@ -113,12 +124,9 @@ pub(crate) fn sync(
         .iter()
         .any(|file| file.text(db).contains("rust"));
     let dir = dir_of(db, root)?;
-    let manifest = match PackageManifest::read(&dir) {
-        Ok(manifest) => manifest,
-        Err(error) if may_have_rust => return Err(error),
-        Err(_) => None,
-    };
-    if !may_have_rust && manifest.is_none() {
+    let manifest = PackageManifest::read(&dir);
+    let has_manifest = matches!(manifest, Ok(Some(_)));
+    if !may_have_rust && !has_manifest {
         return Ok(None);
     }
     let bcu: Arc<BcuModule> = lower_package_local(db, root, OptLevel::Zero)
@@ -128,9 +136,10 @@ pub(crate) fn sync(
     // The user's `Cargo.toml` refers to the generated crate, so that has to
     // stay after the last Rust function is gone.
     let is_ours = home_of(db, root)? == home;
-    if !bcu.has_rust() && (manifest.is_none() || !is_ours) {
+    if !bcu.has_rust() && !(has_manifest && is_ours) {
         return Ok(None);
     }
+    let manifest = manifest?;
 
     let Some(name) = root.claim(db).name.clone() else {
         bail!(
@@ -164,7 +173,7 @@ pub(crate) fn sync(
         let uses: Vec<PathBuf> = root
             .dependencies(db)
             .iter()
-            .map(|edge| canonicalize_lossy(edge.root.path(db)))
+            .map(|edge| real_path(edge.root.path(db)))
             .collect();
         files::check_dependencies(&package, manifest, &uses)?;
     } else if package.dir.join(CARGO_TOML).exists() {
@@ -200,9 +209,13 @@ fn lock(home: &Path) -> Result<fs::File> {
     let folder = home.join(RUST_DIR);
     fs::create_dir_all(&folder)
         .with_context(|| format!("cannot create the folder {}", folder.display()))?;
-    let path = folder.join("lock");
-    let file =
-        fs::File::create(&path).with_context(|| format!("cannot open {}", path.display()))?;
+    let path = resolve_inside(home, &folder.join("lock"))?;
+    let file = fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
     match file.lock() {
         // Some network drives have no locks.
         Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
@@ -232,7 +245,7 @@ pub(super) fn complete(home: &Path) -> Result<HomeManifest> {
         }
         let placeholder = placeholder_crate(name, &resolve_rust_sdk()?);
         for (path, text) in &placeholder.files {
-            write_if_missing(&krate.join(path), text)?;
+            write_if_missing(&resolve_inside(home, &krate.join(path))?, text)?;
         }
     }
     // A package that was renamed or removed leaves its crates behind. Anything

@@ -28,7 +28,7 @@ use baml_db::canonicalize_lossy;
 use baml_rust_workspace::{slashes, write_file_if_changed_atomic};
 pub(crate) use build::{build, check};
 pub(crate) use cargo::Rustfmt;
-pub(crate) use project::{RustPackage, Written, home_of, sync, sync_all};
+pub(crate) use project::{Outside, RustPackage, Written, home_of, sync, sync_all};
 
 /// The Rust that baml's prebuilt runtime was compiled with. Code from another
 /// version may not link with it.
@@ -117,15 +117,21 @@ fn write_inside(home: &Path, path: &Path, text: &str) -> Result<()> {
 /// because baml never changes anything outside it.
 fn resolve_inside(home: &Path, path: &Path) -> Result<PathBuf> {
     let target = canonicalize_lossy(path);
-    if !target.starts_with(home) {
+    let Ok(inside) = target.strip_prefix(canonicalize_lossy(home)) else {
         bail!(
             "baml has to write to {}, but a link leads from there to {}, outside this project. \
              Replace the link with a file or folder of its own",
             path.display(),
             target.display()
         );
-    }
-    Ok(target)
+    };
+    Ok(home.join(inside))
+}
+
+/// `path` without links. Windows adds `\\?\` to such a path, which Cargo does
+/// not accept in a `Cargo.toml`.
+fn real_path(path: &Path) -> PathBuf {
+    dunce::simplified(&canonicalize_lossy(path)).to_path_buf()
 }
 
 /// The path from the folder `from` to `to`, which are both absolute.

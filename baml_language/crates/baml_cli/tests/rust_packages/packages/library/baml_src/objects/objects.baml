@@ -26,6 +26,22 @@ class Box<T> {
 
 type Tree = int | Tree[];
 
+class Key {
+    id: int,
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool throws never {
+            self.id == other.id
+        }
+        function hash(self, state: baml.hash.Hasher) -> void throws never {
+            self.id.hash(state);
+        }
+    }
+}
+
+// Rust cannot call this, because an optional parameter is passed by its name.
+type WithOptional = (x: int, more?: int) -> int throws never;
+
 // Without directives: reads objects in place.
 rust function name_length(user: User) -> int
 
@@ -51,6 +67,8 @@ rust function first<T>(items: T[]) -> T?
 
 rust function replace<T>(items: T[], item: unknown) -> T
 
+rust function same_function(f: WithOptional) -> WithOptional
+
 rust function json_size(data: json) -> int
 
 rust function json_wrap(data: json) -> json
@@ -69,6 +87,9 @@ rust function edit_list(numbers: int[]) -> int?
 rust function edit_map(counts: map<string, int>) -> int?
 
 //rust:allow_object_writes
+rust function remove_key(counts: map<Key, int>, key: Key) -> int?
+
+//rust:allow_object_writes
 rust function make_users(count: int) -> User[]
 
 //rust:allow_object_writes
@@ -81,6 +102,10 @@ function user(name: string, age: int? = null, friend: User? = null) -> User {
         tags: [],
         friend: friend,
     }
+}
+
+function add(x: int, more: int = 10) -> int {
+    x + more
 }
 
 testset "reading objects" {
@@ -140,6 +165,11 @@ testset "reading objects" {
         assert.equal(type_of("x"), "the text x");
         assert.equal(type_of(null), "null");
         assert.equal(type_of(1.5), "something else")
+    }
+    test "a function with an optional parameter" {
+        let same = same_function(add);
+        assert.equal(same(1), 11);
+        assert.equal(same(1, more = 2), 3)
     }
     test "json" {
         assert.equal(json_size({ "errors": [1, 2, 3] }), 3);
@@ -204,6 +234,16 @@ testset "writing objects" {
 }
 
 testset "panics" {
+    test "for a map key that Rust cannot compare" {
+        let counts: map<Key, int> = {};
+        counts.set(Key { id: 1 }, 1);
+        let message = { remove_key(counts, Key { id: 1 }).to_string() } catch_all_panics (e) {
+            let p: baml.panics.UserPanic => p.message,
+            _ => "another error",
+        };
+        assert.is_true(message.includes("as a key of a BAML map"));
+        assert.equal(counts.length(), 1)
+    }
     test "for a value of another type" {
         let message = { replace([1, 2], "text").to_string() } catch_all_panics (e) {
             let p: baml.panics.UserPanic => p.message,

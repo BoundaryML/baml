@@ -151,7 +151,8 @@ impl<'a> Syntax<'a> {
             Paths::Short(uses) => {
                 let modules = path.modules.iter().map(|module| rust_ident(module));
                 if self.is_ambiguous(path) {
-                    uses.borrow_mut().insert(path.modules[0].clone());
+                    uses.borrow_mut()
+                        .insert(rust_ident(&path.modules[0]).to_string());
                     quote!(#(#modules::)*#name)
                 } else {
                     let import = quote!(#(#modules::)*#name).to_string().replace(' ', "");

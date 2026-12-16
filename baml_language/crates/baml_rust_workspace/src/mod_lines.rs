@@ -9,7 +9,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use syn::{Item, ItemMod, ext::IdentExt as _};
+use proc_macro2::TokenStream;
+use syn::{Item, ItemMod, Meta, Token, ext::IdentExt as _, punctuated::Punctuated};
 
 use crate::ident::rust_ident;
 
@@ -107,25 +108,85 @@ pub fn update_mod_lines(source_dir: &Path, files: &[PathBuf]) -> Result<ModLines
 
 struct Broken;
 
-/// What is between the markers. `None` without any.
+/// What is between the markers. `None` without any, or if this is not Rust.
 fn marked(text: &str) -> Result<Option<Range<usize>>, Broken> {
     let mut begin = Vec::new();
     let mut end = Vec::new();
-    let mut start = 0;
-    for line in text.split_inclusive('\n') {
-        let after = start + line.len();
-        if line.trim_start().starts_with(BEGIN) {
-            begin.push(after);
-        } else if line.trim_start().starts_with(END) {
+    for comment in top_level_comments(text).unwrap_or_default() {
+        let start = text[..comment].rfind('\n').map_or(0, |newline| newline + 1);
+        if !text[start..comment].trim().is_empty() {
+            continue;
+        }
+        let comment = &text[comment..];
+        if comment.starts_with(BEGIN) {
+            let line = comment
+                .find('\n')
+                .map_or(comment.len(), |newline| newline + 1);
+            begin.push(text.len() - comment.len() + line);
+        } else if comment.starts_with(END) {
             end.push(start);
         }
-        start = after;
     }
     match (&*begin, &*end) {
         ([], []) => Ok(None),
         (&[begin], &[end]) if begin <= end => Ok(Some(begin..end)),
         _ => Err(Broken),
     }
+}
+
+/// Where each `//` comment starts that is not inside an item or a string.
+/// `None` if this is not Rust.
+fn top_level_comments(text: &str) -> Option<Vec<usize>> {
+    // The parser skips this mark and does not count it.
+    let skipped = text.len() - text.trim_start_matches('\u{feff}').len();
+    let tokens: TokenStream = text[skipped..].parse().ok()?;
+    let mut comments = Vec::new();
+    let mut start = skipped;
+    let ends = tokens.into_iter().map(|token| {
+        let token = token.span().byte_range();
+        token.start + skipped..token.end + skipped
+    });
+    for token in ends.chain(std::iter::once(text.len()..text.len())) {
+        // Only spaces and comments are between tokens. The tokens of a doc
+        // comment are all in the same place.
+        let mut rest = text.get(start..token.start.max(start))?;
+        while !rest.is_empty() {
+            let length = if rest.starts_with("//") {
+                comments.push(token.start - rest.len());
+                rest.find('\n').unwrap_or(rest.len())
+            } else if rest.starts_with("/*") {
+                block_comment_length(rest)
+            } else {
+                rest.chars().next().map_or(0, char::len_utf8)
+            };
+            rest = &rest[length..];
+        }
+        start = token.end.max(start);
+    }
+    Some(comments)
+}
+
+/// The length of the `/* */` that `text` starts with. It can have others inside.
+fn block_comment_length(text: &str) -> usize {
+    let mut depth = 0;
+    let mut position = 0;
+    while let Some(found) = text[position..].find(['/', '*']) {
+        position += found;
+        let rest = &text[position..];
+        if rest.starts_with("/*") {
+            depth += 1;
+            position += 2;
+        } else if rest.starts_with("*/") {
+            depth -= 1;
+            position += 2;
+            if depth == 0 {
+                return position;
+            }
+        } else {
+            position += 1;
+        }
+    }
+    text.len()
 }
 
 /// The `mod` lines for `files`. A file `oauth.rs` or `oauth/mod.rs` declares
@@ -241,20 +302,23 @@ impl<'a> Listed<'a> {
     fn add(&mut self, items: &[Item], inside: &Path, folder: &Path) -> bool {
         modules(items).all(|module| {
             let name = module.ident.unraw().to_string();
-            let path = path_attribute(module);
+            let path = module
+                .attrs
+                .iter()
+                .find_map(|attribute| path_in(&attribute.meta));
             let own_folder = inside.join(&name);
             if let Some((_, items)) = &module.content {
                 let inside = path.map_or(own_folder, |path| inside.join(path));
                 return self.add(items, &inside, &inside);
             }
-            let (candidates, is_by_path) = match path {
-                Some(path) => (vec![without_dots(&folder.join(path))], true),
-                None => (
-                    vec![inside.join(format!("{name}.rs")), own_folder.join("mod.rs")],
-                    false,
-                ),
-            };
-            candidates.into_iter().all(|file| {
+            let mut candidates = Vec::new();
+            let by_path = path.clone().into_iter().chain(conditional_paths(module));
+            candidates.extend(by_path.map(|path| (without_dots(&folder.join(path)), true)));
+            if path.is_none() {
+                candidates.push((inside.join(format!("{name}.rs")), false));
+                candidates.push((own_folder.join("mod.rs"), false));
+            }
+            candidates.into_iter().all(|(file, is_by_path)| {
                 let Ok(text) = fs::read_to_string(self.source_dir.join(&file)) else {
                     return true;
                 };
@@ -267,20 +331,35 @@ impl<'a> Listed<'a> {
     }
 }
 
-/// The `x.rs` of `#[path = "x.rs"]`.
-fn path_attribute(module: &ItemMod) -> Option<String> {
-    module.attrs.iter().find_map(|attribute| {
-        let syn::Meta::NameValue(meta) = &attribute.meta else {
+/// The `x.rs` of `path = "x.rs"`.
+fn path_in(meta: &Meta) -> Option<String> {
+    let Meta::NameValue(meta) = meta else {
+        return None;
+    };
+    match &meta.value {
+        syn::Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(path),
+            ..
+        }) if meta.path.is_ident("path") => Some(path.value()),
+        _ => None,
+    }
+}
+
+/// The `x.rs` of each `#[cfg_attr(unix, path = "x.rs")]`. Only Cargo knows which
+/// of them applies, so all of them count.
+fn conditional_paths(module: &ItemMod) -> Vec<String> {
+    let conditional = module.attrs.iter().filter_map(|attribute| {
+        let Meta::List(list) = &attribute.meta else {
             return None;
         };
-        match &meta.value {
-            syn::Expr::Lit(syn::ExprLit {
-                lit: syn::Lit::Str(path),
-                ..
-            }) if meta.path.is_ident("path") => Some(path.value()),
-            _ => None,
-        }
-    })
+        let is_conditional = list.path.is_ident("cfg_attr");
+        let parse = Punctuated::<Meta, Token![,]>::parse_terminated;
+        is_conditional.then(|| list.parse_args_with(parse).ok())?
+    });
+    conditional
+        .flat_map(|parts| parts.into_iter().skip(1))
+        .filter_map(|meta| path_in(&meta))
+        .collect()
 }
 
 fn without_dots(path: &Path) -> PathBuf {
@@ -407,6 +486,41 @@ mod tests {
         let unfinished = format!("mod a;\n{EMPTY}");
         let files = [("a.rs", "#[path = \"b.rs\"] mod c; fn f( {"), ("b.rs", "")];
         assert_eq!(update(&unfinished, &files).unwrap(), (unfinished, vec![]));
+    }
+
+    #[test]
+    fn only_comments_of_the_file_itself_are_markers() {
+        let files = [("a.rs", "")];
+        let quoted = "//! Docs, with an é.\n/// More.\nconst A: &str = r#\"\n// <baml>\n\"#;\n\
+                      /* /* */\n// </baml>\n*/\nfn f() {\n    // <baml>\n}\n";
+        let (same, unlisted) = update(quoted, &files).unwrap();
+        assert_eq!(same, quoted);
+        assert_eq!(unlisted, ["a.rs"]);
+
+        let (updated, unlisted) = update(&format!("{quoted}{EMPTY}"), &files).unwrap();
+        let start = updated.strip_prefix(quoted).unwrap();
+        assert!(
+            start.ends_with("replaced.\npub mod a;\n// </baml>\n"),
+            "{updated}"
+        );
+        assert!(unlisted.is_empty(), "{unlisted:?}");
+    }
+
+    #[test]
+    fn files_that_only_some_systems_include() {
+        let files = [
+            ("mac.rs", ""),
+            ("other.rs", ""),
+            ("sys.rs", ""),
+            ("c.rs", ""),
+        ];
+        let mine = "#[cfg_attr(target_os = \"macos\", path = \"mac.rs\")]\n\
+                    #[cfg_attr(windows, allow(unused), path = \"other.rs\")]\nmod sys;\n";
+        let (updated, _) = update(&format!("{mine}{EMPTY}"), &files).unwrap();
+        assert!(
+            updated.ends_with("replaced.\npub mod c;\n// </baml>\n"),
+            "{updated}"
+        );
     }
 
     #[test]

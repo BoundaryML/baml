@@ -18,7 +18,7 @@ use baml_mir_linker::LinkedMirProgram;
 use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
     reporter::Reporter,
-    rust::{self, RustOptions, RustPackage},
+    rust::{self, Outside, RustOptions, RustPackage},
 };
 
 /// How much to optimize the user's Rust.
@@ -159,16 +159,20 @@ fn reachable_rust(
         .filter(|package| *package == root || !package.files(db).is_empty())
         .collect();
     let mut packages = Vec::new();
+    let mut sources = Vec::new();
     for (source, package) in program_order(db, root, &in_program)
         .into_iter()
         .zip(&linked.packages)
     {
         if needed.contains(&package.idx) {
+            sources.push(source);
             match rust::sync(db, source, home)? {
                 Some(package) => packages.push(package),
                 None => bail!("package `{}` has no Rust files", package.display_name),
             }
         }
     }
+    // Their Rust can use the Rust of a package that BAML does not call.
+    rust::sync_all(db, &sources, home, Outside::Skip)?;
     Ok(packages)
 }

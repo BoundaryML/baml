@@ -181,12 +181,9 @@ pub unsafe extern "C" fn baml_native_rt_bytes_alloc_zeroed(
     out: *mut Value,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let mut buf = Vec::new();
-    if buf.try_reserve_exact(len).is_err() {
+    let Some(arc) = ThinArc::try_zeroed(len) else {
         return 0;
-    }
-    buf.resize(len, 0);
-    let arc = ThinArc::<[u8]>::from(buf.as_slice());
+    };
     unsafe { *out = w.alloc_bytes_arc_val(arc) };
     1
 }
@@ -812,9 +809,13 @@ pub unsafe extern "C" fn baml_native_rt_map_remove(
     };
     let mark = w.root_mark();
     let r_key = w.push_root(k);
-    let Ok(hash) = (unsafe { crate::ops::hash_value_fast(w, w.get_root(r_key)) }) else {
-        w.pop_roots_to(mark);
-        return 0;
+    let hash = match unsafe { crate::ops::hash_value(w, w.get_root(r_key)) } {
+        Ok(hash) => hash,
+        Err(message) => {
+            w.pop_roots_to(mark);
+            crate::reflect::throw_user_panic(w, &message);
+            return 0;
+        }
     };
     let obj = unsafe { crate::ops::lock_container_rooted::<MapObject>(w, map_slot) };
     if unsafe { (*obj).len } == 0 {
@@ -826,6 +827,10 @@ pub unsafe extern "C" fn baml_native_rt_map_remove(
     else {
         unsafe { crate::ops::unlock_container(obj) };
         w.pop_roots_to(mark);
+        crate::reflect::throw_user_panic(
+            w,
+            "this map key has its own `equals`, which Rust cannot call",
+        );
         return 0;
     };
     let was_present = probe_res.is_ok();

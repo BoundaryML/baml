@@ -794,6 +794,31 @@ impl impls::root::a_b::Namespace for Package {
     }
 
     #[test]
+    fn a_type_of_exponential_size_is_opaque() {
+        let mut interface = package([("A0", alias(Ty::Int))]);
+        let alias_of = |number: u32| Ty::TypeAlias(head(&format!("A{number}")));
+        for number in 1..60 {
+            let tuple = Ty::Tuple([alias_of(number - 1), alias_of(number - 1)].into());
+            let name = Name::new(format!("A{number}"));
+            interface.types[0].insert(name, alias(tuple));
+        }
+        let functions = [
+            function("big", alias_of(59)),
+            function("small", alias_of(2)),
+        ];
+        add_functions(&mut interface, functions);
+        let starter = generate(&interface, "").unwrap().starter;
+        assert!(
+            starter.contains("fn big() -> Ref<'static, Any> {"),
+            "{starter}"
+        );
+        assert!(
+            starter.contains("fn small() -> ((i64, i64), (i64, i64)) {"),
+            "{starter}"
+        );
+    }
+
+    #[test]
     fn paths_are_escaped_in_cargo_files() {
         let path = r#"/a "quoted" folder/with\backslash"#;
         let package = generate(&package([]), path).unwrap();

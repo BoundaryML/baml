@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use baml_bcu::{mangle_class_symbol, mangle_enum_symbol};
-use baml_type::{Literal, Name, QualifiedTypeName, is_synthetic_effect_param, substitute_params};
+use baml_type::{
+    FunctionParamMode, Literal, Name, QualifiedTypeName, is_synthetic_effect_param,
+    substitute_params,
+};
 
 use crate::ident::to_pascal_case;
 
@@ -161,7 +164,13 @@ pub(super) struct Types<'a> {
     rust_classes: BTreeMap<ItemPath, String>,
     /// Every type that a function or callback throws.
     pub(super) thrown: Vec<RustTy>,
+    /// How many parts of the current type were looked at.
+    parts: usize,
 }
+
+/// A type with more parts than this is `Any`. Aliases that share others can
+/// stand for a type of exponential size.
+const MAX_PARTS: usize = 1000;
 
 impl<'a> Types<'a> {
     pub(super) fn new(
@@ -176,6 +185,7 @@ impl<'a> Types<'a> {
             recursive_aliases: HashMap::new(),
             rust_classes: BTreeMap::new(),
             thrown: Vec::new(),
+            parts: 0,
         }
     }
 
@@ -332,6 +342,20 @@ impl<'a> Types<'a> {
     // ── Types ────────────────────────────────────────────────────────────────
 
     pub(super) fn lower(&mut self, ty: &Ty, place: &Place) -> RustTy {
+        let is_whole = self.parts == 0;
+        self.parts += 1;
+        let lowered = if self.parts > MAX_PARTS {
+            RustTy::Any
+        } else {
+            self.lower_part(ty, place)
+        };
+        if is_whole && std::mem::take(&mut self.parts) > MAX_PARTS {
+            return RustTy::Any;
+        }
+        lowered
+    }
+
+    fn lower_part(&mut self, ty: &Ty, place: &Place) -> RustTy {
         match ty {
             Ty::Int => RustTy::Int,
             Ty::Float => RustTy::Float,
@@ -379,7 +403,10 @@ impl<'a> Types<'a> {
                 params,
                 ret,
                 throws,
-            } if params.len() <= MAX_TUPLE => {
+            } if params.len() <= MAX_TUPLE
+                // Rust has no way to pass an optional parameter, which needs its name.
+                && params.iter().all(|param| param.mode == FunctionParamMode::Required) =>
+            {
                 let place = place.inner();
                 RustTy::Func {
                     params: params

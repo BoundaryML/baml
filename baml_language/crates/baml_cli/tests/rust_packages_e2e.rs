@@ -89,7 +89,13 @@ fn run(project: &Path, args: &[&str]) -> Output {
 
 fn text(output: &Output) -> String {
     let (stdout, stderr) = (&output.stdout, &output.stderr);
-    String::from_utf8_lossy(stdout).into_owned() + &String::from_utf8_lossy(stderr)
+    let text = String::from_utf8_lossy(stdout).into_owned() + &String::from_utf8_lossy(stderr);
+    if cfg!(windows) {
+        // The tests look for paths with `/`.
+        text.replace('\\', "/")
+    } else {
+        text
+    }
 }
 
 /// A folder with a package `auth` that has one Rust function.
@@ -245,6 +251,46 @@ fn files_that_baml_cannot_use() {
 }
 
 #[test]
+fn a_cargo_file_that_has_nothing_to_do_with_baml() {
+    let project = Project::empty();
+    project.write("baml.toml", "[package]\nname = \"app\"\n");
+    project.write(
+        "baml_src/main.baml",
+        "// Not in rust.\nfunction main() -> int { 1 }\n",
+    );
+    project.write("Cargo.toml", "[package\n");
+    project.works("", &["check"]);
+
+    project.write("baml_src/rust.baml", "rust function f() -> int\n");
+    project.fails("", &["check"], &["Cargo.toml"]);
+}
+
+#[test]
+fn rust_that_uses_the_rust_of_another_package() {
+    let project = Project::workspace();
+    project.replace(
+        "packages/auth/baml.toml",
+        "name = \"auth\"\n",
+        "name = \"auth\"\n\n[dependencies]\nsearch = { path = \"../search\" }\n",
+    );
+    project.works("", &["check"]);
+    project.replace(
+        "packages/auth/Cargo.toml",
+        "[dependencies]\n",
+        "[dependencies]\nbaml_search = { workspace = true }\n",
+    );
+    project.replace(
+        "packages/auth/baml_src/lib.rs",
+        "pub struct Package);\n",
+        "pub struct Package);\nuse baml_search::impls as _;\n",
+    );
+    // BAML's own code does not call `search`, and nothing is generated yet.
+    fs::remove_dir_all(project.path(".baml")).unwrap();
+    let printed = project.works("packages/auth", &["run", "main", "--native"]);
+    assert!(printed.contains("auth hi"), "{printed}");
+}
+
+#[test]
 fn only_one_package_after_a_fresh_clone() {
     let project = Project::workspace();
     project.works("", &["check"]);
@@ -292,7 +338,8 @@ fn a_package_outside_the_project_is_never_changed() {
         "function main() -> string { auth.hash(\"app\") }\n",
     );
     let expected = ["`auth`", "outside this project"];
-    project.fails("apps/app", &["check"], &expected);
+    project.works("apps/app", &["check"]);
+    project.fails("apps/app", &["check", "--rust"], &expected);
     project.fails("apps/app", &["run", "main", "--native"], &expected);
     let everything = format!("{}/**/*.*", project.path("").display());
     let files = glob::glob(&everything).unwrap().map(Result::unwrap);
@@ -358,6 +405,15 @@ fn a_linked_output_folder_outside_the_project_stays_as_it_is() {
         assert_eq!(files(), before);
         fs::remove_file(link).unwrap();
     }
+
+    project.write("other/precious", "text");
+    project.works("auth", &["check"]);
+    let lock = project.path("auth/.baml/rust/lock");
+    fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink(project.path("other/precious"), &lock).unwrap();
+    project.fails("auth", &["check"], &["outside this project"]);
+    let precious = fs::read_to_string(project.path("other/precious")).unwrap();
+    assert_eq!(precious, "text");
 }
 
 #[test]
@@ -614,6 +670,7 @@ fn offline_never_installs_rust() {
     let args = ["check", "--rust", "--offline"];
     let output = baml_cli_cmd(&ensure_native_built().baml_cli, &args)
         .current_dir(project.path(""))
+        .env_remove("BAML_RUSTC")
         .env("RUSTUP_HOME", no_rust.path())
         // Stops a download that should not happen.
         .env("RUSTUP_DIST_SERVER", "http://127.0.0.1:9")

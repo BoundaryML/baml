@@ -18,6 +18,8 @@ rust function either_by_name(which: int) -> int throws Failure
 
 rust function or_text(which: int) -> int throws ParseError | string
 
+rust function or_list(which: int) -> int throws int[] | int
+
 rust function divide(a: int, b: int) -> int throws ParseError
 
 rust function crash() -> int
@@ -85,6 +87,22 @@ testset "errors" {
             let err: string => "text " + err,
         };
         assert.equal(text, "text one")
+    }
+}
+
+testset "errors that Rust has no type for" {
+    test "next to one that it has" {
+        let result = { or_list(1) } catch (e) {
+            let err: int => err,
+            let err: int[] => err.length(),
+        };
+        assert.equal(result, 7);
+        assert.equal(
+            or_list(0) catch (e) {
+                _ => -1,
+            },
+            0,
+        )
     }
 }
 

@@ -1,12 +1,10 @@
 //! Finds the Rust support code that ships with baml.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use super::real_path;
 use crate::native_link::{self, ToolchainEnv};
 
 const RUST_SDK_DIR_ENV: &str = "BAML_RUST_SDK_DIR";
@@ -76,9 +74,8 @@ fn resolve_rust_sdk_in(
 
 fn inspect_sdk_dir(dir: &Path) -> Option<PathBuf> {
     if dir.join("baml_native_rt/Cargo.toml").is_file() {
-        let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         // Absolute, because Cargo allows only one path to a crate in a build.
-        return Some(canonical.join("baml_native_rt"));
+        return Some(real_path(dir).join("baml_native_rt"));
     }
     inspect_repo_checkout(dir)
 }
@@ -86,14 +83,15 @@ fn inspect_sdk_dir(dir: &Path) -> Option<PathBuf> {
 fn inspect_repo_checkout(dir: &Path) -> Option<PathBuf> {
     let rt_dir = dir.join("crates/baml_native_rt");
     if rt_dir.join("Cargo.toml").is_file() {
-        let canonical_rt = fs::canonicalize(&rt_dir).unwrap_or(rt_dir);
-        return Some(canonical_rt);
+        return Some(real_path(&rt_dir));
     }
     None
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -109,12 +107,7 @@ mod tests {
 
         let empty_env = ToolchainEnv::default();
         let sdk = resolve_rust_sdk_in(&empty_env, Some(&standalone), None).unwrap();
-        assert_eq!(
-            sdk,
-            fs::canonicalize(&standalone)
-                .unwrap()
-                .join("baml_native_rt")
-        );
+        assert_eq!(sdk, real_path(&standalone).join("baml_native_rt"));
 
         let repo = tmp.path().join("repo");
         fs::create_dir_all(repo.join("crates/baml_native_rt")).unwrap();
@@ -125,10 +118,7 @@ mod tests {
         .unwrap();
 
         let sdk = resolve_rust_sdk_in(&empty_env, Some(&repo), None).unwrap();
-        assert_eq!(
-            sdk,
-            fs::canonicalize(repo.join("crates/baml_native_rt")).unwrap()
-        );
+        assert_eq!(sdk, real_path(&repo.join("crates/baml_native_rt")));
     }
 
     #[test]
@@ -147,10 +137,7 @@ mod tests {
             ..Default::default()
         };
         let sdk = resolve_rust_sdk_in(&tc_env, None, None).unwrap();
-        assert_eq!(
-            sdk,
-            fs::canonicalize(tmp.path().join("tc/rust/baml_native_rt")).unwrap()
-        );
+        assert_eq!(sdk, real_path(&tmp.path().join("tc/rust/baml_native_rt")));
 
         let home = tmp.path().join("home");
         fs::create_dir_all(home.join("toolchains/dev/rust/baml_native_rt")).unwrap();
@@ -166,7 +153,7 @@ mod tests {
         let sdk = resolve_rust_sdk_in(&home_env, None, None).unwrap();
         assert_eq!(
             sdk,
-            fs::canonicalize(tmp.path().join("home/toolchains/dev/rust/baml_native_rt")).unwrap()
+            real_path(&tmp.path().join("home/toolchains/dev/rust/baml_native_rt"))
         );
     }
 }
