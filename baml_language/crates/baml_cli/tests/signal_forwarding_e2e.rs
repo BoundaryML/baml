@@ -131,7 +131,7 @@ fn fixture(operation: &str, after: &str, packed: bool) -> (tempfile::TempDir, Pa
         let built = common::ensure_built();
         let binary = tmp.path().join("parent");
         let output = command(&built.baml_cli, tmp.path())
-            .args(["pack", "main", "-o"])
+            .args(["build", "main", "-o"])
             .arg(&binary)
             .output()
             .unwrap();
@@ -414,7 +414,7 @@ fn build_wrapper(directory: &Path) -> PathBuf {
     let wrapper = directory.join("wrapper");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let output = command(&built.baml_cli, directory)
-        .args(["pack", "--project-dir"])
+        .args(["build", "--project-dir"])
         .arg(repo.join("baml_language/wrapper"))
         .args(["main", "--host-binary"])
         .arg(&built.baml_pack_host)

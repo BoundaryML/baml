@@ -16,6 +16,6 @@ args = ["-i", "::live::"]
 # a web SDK. This section says what to generate; the app that consumes it says
 # where to put it, by passing `--output`, so this package holds no path
 # into the front end.
-[generator.web]
-output_type = "typescript/web"
+[bridge.web]
+language = "typescript/web"
 naming_convention = "preserve-case"

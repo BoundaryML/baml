@@ -1,5 +1,6 @@
 ---
 source: crates/baml_cli/src/commands.rs
+assertion_line: 593
 expression: surface
 ---
 baml
@@ -57,6 +58,7 @@ baml run
   --list [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --native [default: false]
+  --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --std-lib-dir <DIR> (hidden)
@@ -66,13 +68,14 @@ baml run
   -f, --function <NAME>
   <target>
   <target_args>
-baml pack
+baml build
   --allow-todo [default: false]
   --codegen-only [default: false]
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>
   --native [default: false]
+  --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --shared [default: false]
   --std-lib-dir <DIR> (hidden)
@@ -85,14 +88,30 @@ baml pack
   -f, --function <NAME>
   -o, --output <OUTPUT>
   <target>
-baml generate
+baml bridge
+baml bridge build
+  --allow-todo [default: false]
+  --destination <PATH>
   --embed-telemetry [default: false]
-  --show-all-skips [default: false]
-  -F, --features <FEATURES>
-  -o, --output <PATH>
-baml generate add
+  --language <LANGUAGE>
+  --native [default: false]
+  --recipe <RECIPE>
+  --runtime-lib <PATH> (hidden)
   --sdk-import-path <IMPORT_PATH>
-  <output_type>
+  --show-all-skips [default: false]
+  --std-lib-dir <DIR> (hidden)
+  --wasm [default: false]
+  --wasm-opt [default: false]
+  -F, --features <FEATURES>
+  -f, --function <NAME>
+  -p, --package <PACKAGE>
+baml bridge add
+  --destination <PATH>
+  --language <LANGUAGE>
+  --name <NAME>
+  --recipe <RECIPE>
+  --sdk-import-path <IMPORT_PATH>
+  -p, --package <PACKAGE>
 baml describe
   --limit <N>
   --search [default: false]

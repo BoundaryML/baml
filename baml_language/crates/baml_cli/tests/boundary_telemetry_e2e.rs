@@ -955,7 +955,7 @@ async fn standalone_binary_reports_initial_refusal_after_a_fast_main() {
         temp.path(),
         "http://127.0.0.1:1",
         KEY,
-        &["pack", "main", "-o", binary.to_str().unwrap()],
+        &["build", "main", "-o", binary.to_str().unwrap()],
     );
     assert!(packed.status.success(), "{packed:?}");
     let server = MockServer::start().await;

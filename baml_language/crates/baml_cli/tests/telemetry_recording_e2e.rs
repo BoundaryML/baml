@@ -272,7 +272,7 @@ BAML_TELEMETRY = "BAML_TELEMETRY"
         let binary = temp.path().join(format!("packed-{index}"));
         run(
             cli(temp.path(), &home)
-                .args(["pack", "--project-dir"])
+                .args(["build", "--project-dir"])
                 .arg(&source)
                 .arg("-o")
                 .arg(&binary)
@@ -382,7 +382,7 @@ fn packed_http_bodies_false_keeps_bodies_out_of_network_spans() {
         let binary = temp.path().join("packed");
         run(
             cli(temp.path(), &home)
-                .args(["pack", "--project-dir"])
+                .args(["build", "--project-dir"])
                 .arg(&source)
                 .arg("-o")
                 .arg(&binary)

@@ -275,7 +275,7 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -338,7 +338,7 @@ fn pack_native_parameterless_main_owns_argv() {
 }"#,
     );
     let bin = project.path().join("args");
-    let pack = baml_cli_cmd(&built.baml_cli, &["pack", "main", "--native"])
+    let pack = baml_cli_cmd(&built.baml_cli, &["build", "main", "--native"])
         .current_dir(project.path())
         .arg("-o")
         .arg(&bin)
@@ -389,7 +389,7 @@ function greet(who: string = "world") -> string throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "--file",
             script.to_str().unwrap(),
             "--native",
@@ -463,7 +463,7 @@ function echo() -> string {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
@@ -565,7 +565,7 @@ function summarize(t: Temp, label: string = "sensor") -> Report throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "summarize",
             "--native",
             "--project-dir",
@@ -613,7 +613,7 @@ fn pack_native_flag_validation_errors() {
     let out1 = baml_cli_cmd(
         &baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--host-binary",
@@ -636,7 +636,7 @@ fn pack_native_flag_validation_errors() {
     // `--runtime-lib` without `--native` rejected with usage exit code (2).
     let out2 = baml_cli_cmd(
         &baml_cli,
-        &["pack", "main", "--runtime-lib", "/tmp/libbex2_runtime.a"],
+        &["build", "main", "--runtime-lib", "/tmp/libbex2_runtime.a"],
     )
     .output()
     .expect("spawn baml-cli");
@@ -654,7 +654,7 @@ fn pack_native_flag_validation_errors() {
     // `--native` + `--embed-telemetry` rejected with usage exit code (2).
     let out3 = baml_cli_cmd(
         &baml_cli,
-        &["pack", "main", "--native", "--embed-telemetry"],
+        &["build", "main", "--native", "--embed-telemetry"],
     )
     .output()
     .expect("spawn baml-cli");
@@ -670,7 +670,7 @@ fn pack_native_flag_validation_errors() {
     assert!(stderr3.contains("--native"), "stderr: {stderr3}");
 
     // `--std-lib-dir` without `--native` rejected with usage exit code (2).
-    let out4 = baml_cli_cmd(&baml_cli, &["pack", "main", "--std-lib-dir", "/tmp"])
+    let out4 = baml_cli_cmd(&baml_cli, &["build", "main", "--std-lib-dir", "/tmp"])
         .output()
         .expect("spawn baml-cli");
     assert_eq!(
@@ -724,7 +724,7 @@ function main(n: int = 1000) -> int throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -790,7 +790,7 @@ function main() -> int throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -1042,7 +1042,7 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -1145,7 +1145,7 @@ function main(path: string) -> bool throws baml.errors.Io {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -1277,7 +1277,7 @@ function echo_bigint(n: bigint) -> bigint throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "--native",
             "--project-dir",
             project.path().to_str().unwrap(),
@@ -1384,7 +1384,7 @@ test "unreachable test using unimplemented builtin" {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",
@@ -1482,7 +1482,7 @@ function main() -> string throws never {
     let pack_out = baml_cli_cmd(
         &built.baml_cli,
         &[
-            "pack",
+            "build",
             "main",
             "--native",
             "--project-dir",

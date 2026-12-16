@@ -365,8 +365,15 @@ fn reject_bridge_gc_collisions(names: &toml::Table) -> Result<(), PolicyError> {
 }
 
 fn validate_fields(table: &toml::Table, name: &str, fields: &[&str]) -> Result<(), PolicyError> {
-    for field in table.keys() {
+    for (field, value) in table {
         if fields.contains(&field.as_str()) {
+            continue;
+        }
+        // `[bridge.<name>]` subtables configure generated SDK/recipe bridges
+        // and are validated by the CLI's bridge loader, while `[bridge.gc]`
+        // was already rejected above and scalar keys under `[bridge]` belong
+        // to publisher telemetry settings.
+        if name == "bridge" && value.is_table() {
             continue;
         }
         let mut message = format!("Unknown setting `{name}.{field}` in baml.toml.\n");

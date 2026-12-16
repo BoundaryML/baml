@@ -179,9 +179,9 @@ embed_telemetry_api_key_from_env_var = "BAML_WRAPPER_BOUNDARY_API_KEY"
 [bridge.build]
 embed_telemetry_env = "staging"
 embed_telemetry_api_key_from_env_var = "BAML_WRAPPER_BOUNDARY_API_KEY"
-[generator.rust]
-output_type = "rust"
-output_dir = "generated"
+[bridge.rust]
+language = "rust"
+destination = "generated"
 naming_convention = "preserve-case"
 {overrides}
 "#
@@ -191,7 +191,10 @@ naming_convention = "preserve-case"
 #[tokio::test]
 async fn boolean_env_var_mappings_are_rejected_before_pack_or_generate_output() {
     let server = MockServer::start().await;
-    for (command, table) in [("pack", "pack"), ("generate", "bridge")] {
+    for (command, table) in [
+        (&["build", "main", "-o", "out"][..], "pack"),
+        (&["bridge", "build"][..], "bridge"),
+    ] {
         for embed in [false, true] {
             for (bindings, field, message) in [
                 (
@@ -222,19 +225,16 @@ async fn boolean_env_var_mappings_are_rejected_before_pack_or_generate_output() 
                     manifest(&format!("[{table}.env_var_names]\n{bindings}")),
                 )
                 .unwrap();
-                let mut args = vec![command];
-                if command == "pack" {
-                    args.extend(["main", "-o", "out"]);
-                }
+                let mut args = command.to_vec();
                 if embed {
                     args.push("--embed-telemetry");
                 }
                 let output = cli(temp.path(), &server.uri(), &args);
-                assert!(!output.status.success(), "{command}/{embed}: {output:?}");
+                assert!(!output.status.success(), "{command:?}/{embed}: {output:?}");
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert!(
                     stderr.contains(&format!("{table}.env_var_names.{field} {message}")),
-                    "{command}/{embed}: {stderr}"
+                    "{command:?}/{embed}: {stderr}"
                 );
                 assert!(!temp.path().join("out").exists());
                 assert!(!temp.path().join("generated").exists());
@@ -250,15 +250,15 @@ async fn embedding_rejects_cli_variable_names_before_contacting_bcs() {
     common::write_project(temp.path(), "function main() -> int { 7 }\n");
     std::fs::write(temp.path().join("baml.toml"), manifest("")).unwrap();
     let server = MockServer::start().await;
-    for command in ["pack", "generate"] {
+    for command in [
+        &["build", "main", "-o", "out"][..],
+        &["bridge", "build"][..],
+    ] {
         for extra in [
             vec!["--embed-telemetry", "BAML_WRAPPER_BOUNDARY_API_KEY"],
             vec!["--embed-telemetry=BAML_WRAPPER_BOUNDARY_API_KEY"],
         ] {
-            let mut args = vec![command];
-            if command == "pack" {
-                args.extend(["main", "-o", "out"]);
-            }
+            let mut args = command.to_vec();
             args.extend(extra);
             let output = cli(temp.path(), &server.uri(), &args);
             assert!(!output.status.success(), "{output:?}");
@@ -280,11 +280,11 @@ async fn embedding_rejects_unverified_keys_and_legacy_or_malformed_responses() {
     common::write_project(temp.path(), "function main() -> int { 7 }\n");
     std::fs::write(temp.path().join("baml.toml"), manifest("")).unwrap();
     let server = MockServer::start().await;
-    for command in ["pack", "generate"] {
-        let args = if command == "pack" {
-            vec!["pack", "main", "--embed-telemetry", "-o", "out"]
+    for command in ["build", "bridge"] {
+        let args = if command == "build" {
+            vec!["build", "main", "--embed-telemetry", "-o", "out"]
         } else {
-            vec!["generate", "--embed-telemetry"]
+            vec!["bridge", "build", "--embed-telemetry"]
         };
         for (status, body) in [
             (
@@ -393,7 +393,7 @@ async fn embedding_rejects_ownership_permissions_and_inconsistent_environment_me
     let mut body = verification_response();
     body.as_object_mut().unwrap().remove("ingestEnvironments");
     cases.push(body);
-    for command in ["pack", "generate"] {
+    for command in ["build", "bridge"] {
         for body in &cases {
             server.reset().await;
             Mock::given(path("/v1/auth/verify"))
@@ -402,10 +402,10 @@ async fn embedding_rejects_ownership_permissions_and_inconsistent_environment_me
                 .expect(1)
                 .mount(&server)
                 .await;
-            let args = if command == "pack" {
-                vec!["pack", "main", "--embed-telemetry", "-o", "out"]
+            let args = if command == "build" {
+                vec!["build", "main", "--embed-telemetry", "-o", "out"]
             } else {
-                vec!["generate", "--embed-telemetry"]
+                vec!["bridge", "build", "--embed-telemetry"]
             };
             let output = cli(temp.path(), &server.uri(), &args);
             assert!(!output.status.success(), "{command}: {body}");
@@ -421,7 +421,7 @@ async fn embedding_requires_project_and_expected_environment_before_any_http() {
     let temp = tempfile::tempdir().unwrap();
     common::write_project(temp.path(), "function main() -> int { 7 }\n");
     let server = MockServer::start().await;
-    for command in ["pack", "generate"] {
+    for command in ["build", "bridge"] {
         let baseline: toml::Value = manifest("").parse().unwrap();
         let mut cases = Vec::new();
         for project in [
@@ -443,7 +443,7 @@ async fn embedding_requires_project_and_expected_environment_before_any_http() {
         }
         for environment in [None, Some(""), Some("  ")] {
             let mut config = baseline.clone();
-            let producer = if command == "pack" { "pack" } else { "bridge" };
+            let producer = if command == "build" { "pack" } else { "bridge" };
             let table = &mut config[producer]["build"];
             let setting = "embed_telemetry_env";
             if let Some(value) = environment {
@@ -459,10 +459,10 @@ async fn embedding_requires_project_and_expected_environment_before_any_http() {
                 toml::to_string(&config).unwrap(),
             )
             .unwrap();
-            let args = if command == "pack" {
-                vec!["pack", "main", "--embed-telemetry", "-o", "out"]
+            let args = if command == "build" {
+                vec!["build", "main", "--embed-telemetry", "-o", "out"]
             } else {
-                vec!["generate", "--embed-telemetry"]
+                vec!["bridge", "build", "--embed-telemetry"]
             };
             let output = cli(temp.path(), &server.uri(), &args);
             assert!(!output.status.success(), "{command}: {config}");
@@ -485,7 +485,7 @@ async fn packed_api_key_is_verified_and_fixed_with_endpoint_override() {
     succeeded(&cli(
         temp.path(),
         &build_server.uri(),
-        &["pack", "main", "--embed-telemetry", "-o", "out"],
+        &["build", "main", "--embed-telemetry", "-o", "out"],
     ));
     assert_eq!(cli_requests(&build_server).await.len(), 2);
     let requests = cli_requests(&build_server).await;
@@ -586,7 +586,7 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
     succeeded(&cli(
         temp.path(),
         &server.uri(),
-        &["pack", "main", "--embed-telemetry", "-o", "out"],
+        &["build", "main", "--embed-telemetry", "-o", "out"],
     ));
     let output = Command::new(temp.path().join("out"))
         .env("BOUNDARY_API_URL", server.uri())
@@ -641,7 +641,7 @@ async fn generate_embeds_named_api_key_and_plain_generate_omits_it() {
     succeeded(&cli(
         temp.path(),
         &server.uri(),
-        &["generate", "--embed-telemetry"],
+        &["bridge", "build", "--embed-telemetry"],
     ));
     let inlined =
         std::fs::read_to_string(temp.path().join("generated/baml_sdk/src/_inlinedbaml.rs"))
@@ -672,7 +672,7 @@ async fn generate_embeds_named_api_key_and_plain_generate_omits_it() {
     // The client carries the whole build, which its runtime names in every
     // recording.
     assert_embeds_registered_build(&embedded_build(temp.path()).unwrap(), &build);
-    succeeded(&cli(temp.path(), &server.uri(), &["generate"]));
+    succeeded(&cli(temp.path(), &server.uri(), &["bridge", "build"]));
     let inlined =
         std::fs::read_to_string(temp.path().join("generated/baml_sdk/src/_inlinedbaml.rs"))
             .unwrap();
@@ -703,7 +703,7 @@ async fn malformed_publisher_settings_fail_before_writing_an_artifact() {
             "error: `bridge.telemetry_environment` has moved to `bridge.build.embed_telemetry_env`. Set `embed_telemetry_env` in the [bridge.build] table in baml.toml.",
         ),
         (
-            "pack",
+            "build",
             "on_inital_telemetry_failure",
             "\"ignore\"",
             r#"error: Unknown setting `pack.on_inital_telemetry_failure` in baml.toml.
@@ -777,8 +777,8 @@ async fn malformed_publisher_settings_fail_before_writing_an_artifact() {
         )
         .unwrap();
         for args in [
-            &["pack", "main", "--embed-telemetry", "-o", "out"][..],
-            &["generate", "--embed-telemetry"][..],
+            &["build", "main", "--embed-telemetry", "-o", "out"][..],
+            &["bridge", "build", "--embed-telemetry"][..],
         ] {
             let output = cli(temp.path(), &server.uri(), args);
             assert!(!output.status.success(), "{output:?}");
@@ -799,7 +799,7 @@ fn embedding_requires_a_named_nonempty_variable_without_falling_back_to_other_cr
     let temp = tempfile::tempdir().unwrap();
     common::write_project(temp.path(), "function main() -> int { 7 }\n");
     std::fs::write(temp.path().join("baml.toml"), manifest("")).unwrap();
-    for command in ["pack", "generate"] {
+    for command in ["build", "bridge"] {
         std::fs::write(
             temp.path().join("baml.toml"),
             manifest("").replace(
@@ -810,9 +810,11 @@ fn embedding_requires_a_named_nonempty_variable_without_falling_back_to_other_cr
         .unwrap();
         for value in [None, Some(""), Some("  "), Some("local")] {
             let mut cli = Command::new(common::baml_cli());
-            cli.args(["--agent-skill-check", "off", command]);
-            if command == "pack" {
-                cli.args(["main", "-o", "out"]);
+            cli.args(["--agent-skill-check", "off"]);
+            if command == "build" {
+                cli.args(["build", "main", "-o", "out"]);
+            } else {
+                cli.args(["bridge", "build"]);
             }
             cli.arg("--embed-telemetry")
                 .current_dir(temp.path())
@@ -842,7 +844,7 @@ fn embedding_requires_a_named_nonempty_variable_without_falling_back_to_other_cr
             assert!(!temp.path().join("generated").exists());
         }
         let mut config: toml::Value = manifest("").parse().unwrap();
-        let table = if command == "pack" { "pack" } else { "bridge" };
+        let table = if command == "build" { "pack" } else { "bridge" };
         config[table]["build"]
             .as_table_mut()
             .unwrap()
@@ -853,9 +855,11 @@ fn embedding_requires_a_named_nonempty_variable_without_falling_back_to_other_cr
         )
         .unwrap();
         let mut cli = Command::new(common::baml_cli());
-        cli.args(["--agent-skill-check", "off", command]);
-        if command == "pack" {
-            cli.args(["main", "-o", "out"]);
+        cli.args(["--agent-skill-check", "off"]);
+        if command == "build" {
+            cli.args(["build", "main", "-o", "out"]);
+        } else {
+            cli.args(["bridge", "build"]);
         }
         let output = cli
             .arg("--embed-telemetry")
@@ -866,7 +870,7 @@ fn embedding_requires_a_named_nonempty_variable_without_falling_back_to_other_cr
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
-            stderr.contains(if command == "pack" {
+            stderr.contains(if command == "build" {
                 "pack.build.embed_telemetry_api_key_from_env_var"
             } else {
                 "bridge.build.embed_telemetry_api_key_from_env_var"
@@ -1038,7 +1042,7 @@ function main() -> void {
     });
     succeeded(
         &local(&built.baml_cli)
-            .args(["pack", "main", "--project-dir"])
+            .args(["build", "main", "--project-dir"])
             .arg(&child_project)
             .arg("--output")
             .arg(&child)
@@ -1636,7 +1640,7 @@ BOUNDARY_API_KEY = "BOUNDARY_API_KEY"
         .args([
             "--agent-skill-check",
             "off",
-            "pack",
+            "build",
             "main",
             "--embed-telemetry",
             "-o",
@@ -1728,8 +1732,8 @@ async fn non_unicode_embedding_credentials_prevent_pack_and_sdk_output() {
     std::fs::write(temp.path().join("baml.toml"), manifest("")).unwrap();
     let server = MockServer::start().await;
     for args in [
-        vec!["pack", "main", "--embed-telemetry", "-o", "out"],
-        vec!["generate", "--embed-telemetry"],
+        vec!["build", "main", "--embed-telemetry", "-o", "out"],
+        vec!["bridge", "build", "--embed-telemetry"],
     ] {
         let output = Command::new(common::baml_cli())
             .args(["--agent-skill-check", "off"])
@@ -1763,8 +1767,8 @@ async fn compilation_failure_prevents_embedded_artifact_and_sdk_output() {
     let server = MockServer::start().await;
     embedding_api(&server).await;
     for args in [
-        vec!["pack", "main", "--embed-telemetry", "-o", "out"],
-        vec!["generate", "--embed-telemetry"],
+        vec!["build", "main", "--embed-telemetry", "-o", "out"],
+        vec!["bridge", "build", "--embed-telemetry"],
     ] {
         let output = cli(temp.path(), &server.uri(), &args);
         assert!(!output.status.success());
@@ -1803,12 +1807,12 @@ async fn embedding_matches_project_names_with_internal_spaces_exactly() {
     succeeded(&cli(
         temp.path(),
         &server.uri(),
-        &["pack", "main", "--embed-telemetry", "-o", "out"],
+        &["build", "main", "--embed-telemetry", "-o", "out"],
     ));
     succeeded(&cli(
         temp.path(),
         &server.uri(),
-        &["generate", "--embed-telemetry"],
+        &["bridge", "build", "--embed-telemetry"],
     ));
 }
 
@@ -1871,9 +1875,9 @@ function main() -> int {{
             }
         }
         std::fs::write(project.path().join("baml.toml"), manifest(&binding)).unwrap();
-        let mut args = vec!["pack", "main", "-o", "out"];
+        let mut args = vec!["build", "main", "-o", "out"];
         if policy_name == "subcommand" {
-            args = vec!["pack", "-f", "main", "-o", "out"];
+            args = vec!["build", "-f", "main", "-o", "out"];
         }
         if policy_name.starts_with("embedded") {
             args.push("--embed-telemetry");

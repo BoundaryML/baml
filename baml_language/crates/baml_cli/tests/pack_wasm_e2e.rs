@@ -80,7 +80,7 @@ function write_and_read(path: string, content: string) -> string {
     let out_base = tmp.path().join("my app"); // intentionally includes a space to test URL encoding!
     let status = Command::new(baml_cli_bin())
         .args([
-            "pack",
+            "build",
             "--wasm",
             "--file",
             src.to_str().unwrap(),
@@ -207,7 +207,7 @@ console.log("ESM_OK");
     let embed_base = tmp.path().join("embedded_app");
     let embed_status = Command::new(baml_cli_bin())
         .args([
-            "pack",
+            "build",
             "--wasm",
             "--wasm-embed",
             "--file",
@@ -351,7 +351,7 @@ function try_fs() -> bool {
     let out_base = tmp.path().join("worker_app");
     let pack = Command::new(baml_cli_bin())
         .args([
-            "pack",
+            "build",
             "--wasm",
             "--file",
             src.to_str().unwrap(),
@@ -893,7 +893,7 @@ function healthy_sem() -> int {
     let out_base = tmp.path().join("deadlock");
     let pack = Command::new(baml_cli_bin())
         .args([
-            "pack",
+            "build",
             "--wasm",
             "--file",
             src.to_str().unwrap(),
@@ -1105,7 +1105,7 @@ function ping(x: int) -> int {
     let out_base = tmp.path().join("adv_worker");
     let pack = Command::new(baml_cli_bin())
         .args([
-            "pack",
+            "build",
             "--wasm",
             "--file",
             src.to_str().unwrap(),
@@ -1504,7 +1504,7 @@ function echo_val(v: int) -> int {
     let out_base = tmp.path().join("regressions");
     let pack = Command::new(baml_cli_bin())
         .args([
-            "pack",
+            "build",
             "--wasm",
             "--file",
             src.to_str().unwrap(),
@@ -1562,7 +1562,7 @@ function echo_val(v: int) -> int {
     std::fs::create_dir(&rb_dts).unwrap();
     let rb_pack = Command::new(baml_cli_bin())
         .args([
-            "pack",
+            "build",
             "--wasm",
             "--file",
             src.to_str().unwrap(),
@@ -1892,4 +1892,614 @@ function entry_token() -> string {
         String::from_utf8_lossy(&expr_out.stdout).trim(),
         "baml.sys.argv()[1]"
     );
+}
+
+#[test]
+fn bridge_add_and_build_cloudflare_workers_recipe_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("baml_src")).expect("mkdir baml_src");
+    std::fs::write(
+        tmp.path().join("baml.toml"),
+        "[package]\nname = \"edge_app\"\n",
+    )
+    .expect("write baml.toml");
+    std::fs::write(
+        tmp.path().join("baml_src/main.baml"),
+        r#"
+function main() -> string {
+  let secret = baml.env.get("WORKER_SECRET") ?? "none";
+  return `edge:${secret}`;
+}
+
+function greet(name: string, count: int) -> string {
+  return `hello ${name} x${count}`;
+}
+
+function fetch_edge(url: string) -> string {
+  let resp = baml.http.fetch(url);
+  return resp.text();
+}
+
+function try_fs() -> string {
+  return baml.fs.read("/etc/hosts");
+}
+"#,
+    )
+    .expect("write main.baml");
+
+    // 1. Add a Cloudflare Workers recipe bridge via `baml bridge add`.
+    let add_cf = Command::new(baml_cli_bin())
+        .args([
+            "--agent-skill-check",
+            "off",
+            "bridge",
+            "add",
+            "--recipe",
+            "cloudflare-workers",
+            "--destination",
+            "./worker",
+        ])
+        .current_dir(tmp.path())
+        .output()
+        .expect("baml bridge add --recipe cloudflare-workers");
+    assert!(
+        add_cf.status.success(),
+        "baml bridge add --recipe failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&add_cf.stdout),
+        String::from_utf8_lossy(&add_cf.stderr)
+    );
+
+    // 2. Also add a Python bridge using `-p edge_app` to verify coexistence and
+    //    `--wasm` dud behavior for language bridges alongside a working recipe.
+    let add_py = Command::new(baml_cli_bin())
+        .args([
+            "--agent-skill-check",
+            "off",
+            "bridge",
+            "add",
+            "-p",
+            "edge_app",
+            "--language",
+            "python",
+            "--destination",
+            "../py_out",
+        ])
+        .current_dir(tmp.path())
+        .output()
+        .expect("baml bridge add --language python");
+    assert!(
+        add_py.status.success(),
+        "baml bridge add --language python failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&add_py.stdout),
+        String::from_utf8_lossy(&add_py.stderr)
+    );
+
+    let toml_text = std::fs::read_to_string(tmp.path().join("baml.toml")).expect("read baml.toml");
+    assert!(
+        toml_text.contains("[bridge.cloudflare_workers]")
+            && toml_text.contains("recipe = \"cloudflare-workers\"")
+            && toml_text.contains("destination = \"./worker\""),
+        "unexpected baml.toml after bridge add:\n{toml_text}"
+    );
+    assert!(
+        toml_text.contains("[bridge.client1]")
+            && toml_text.contains("language = \"python/pydantic\"")
+            && toml_text.contains("destination = \"../py_out\""),
+        "unexpected baml.toml after python bridge add:\n{toml_text}"
+    );
+
+    // 3. Build configured bridges under `--wasm`: recipe builds, Python bridge is a dud.
+    let build = Command::new(baml_cli_bin())
+        .args(["--agent-skill-check", "off", "bridge", "build", "--wasm"])
+        .current_dir(tmp.path())
+        .output()
+        .expect("baml bridge build --wasm");
+    assert!(
+        build.status.success(),
+        "baml bridge build --wasm failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let worker_dir = tmp.path().join("worker");
+    let wasm_path = worker_dir.join("edge_app.wasm");
+    let index_mjs = worker_dir.join("index.mjs");
+    let index_dts = worker_dir.join("index.d.mts");
+    let worker_mjs = worker_dir.join("worker.mjs");
+    let wrangler_jsonc = worker_dir.join("wrangler.jsonc");
+    for p in [
+        &wasm_path,
+        &index_mjs,
+        &index_dts,
+        &worker_mjs,
+        &wrangler_jsonc,
+    ] {
+        assert!(p.is_file(), "expected generated file {}", p.display());
+    }
+
+    let index_src = std::fs::read_to_string(&index_mjs).expect("read index.mjs");
+    assert!(
+        index_src.contains("import wasmModule from \"./edge_app.wasm\";"),
+        "index.mjs missing static wasm import"
+    );
+    assert!(
+        !index_src.contains("from \"node:")
+            && !index_src.contains("from 'node:")
+            && !index_src.contains("import(\"node:")
+            && !index_src.contains("import('node:"),
+        "Workers index.mjs must not import any `node:*` modules"
+    );
+    let worker_src = std::fs::read_to_string(&worker_mjs).expect("read worker.mjs");
+    assert!(
+        worker_src.contains("export default") && worker_src.contains("async fetch("),
+        "worker.mjs missing Workers fetch entrypoint:\n{worker_src}"
+    );
+
+    // 4. Execute the emitted `worker.mjs` + `index.mjs` + `edge_app.wasm` inside
+    //    a strict Cloudflare Workers isolate (blocking dynamic Wasm compilation
+    //    and global-scope I/O).
+    let harness = tmp.path().join("verify_worker_bundle.mjs");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as vm from "node:vm";
+
+const indexSrc = fs.readFileSync({index_json}, "utf8");
+const workerSrc = fs.readFileSync({worker_json}, "utf8");
+const wasmBytes = fs.readFileSync({wasm_json});
+
+let inGlobalScope = true;
+function forbidGlobalScope(api) {{
+  if (inGlobalScope) throw new Error(`global-scope I/O forbidden: ${{api}}`);
+}}
+
+let fetchCalls = 0;
+const sandbox = {{
+  console,
+  TextEncoder,
+  TextDecoder,
+  URL,
+  URLSearchParams,
+  Headers,
+  Request,
+  Response,
+  ReadableStream,
+  WritableStream,
+  TransformStream,
+  CompressionStream,
+  DecompressionStream,
+  AbortController,
+  AbortSignal,
+  Intl,
+  atob,
+  btoa,
+  structuredClone,
+  queueMicrotask,
+  performance: {{ now: () => performance.now() }},
+  crypto: {{
+    getRandomValues(arr) {{
+      forbidGlobalScope("crypto.getRandomValues");
+      return globalThis.crypto.getRandomValues(arr);
+    }},
+  }},
+  setTimeout(fn, ms, ...args) {{
+    forbidGlobalScope("setTimeout");
+    return globalThis.setTimeout(fn, ms, ...args);
+  }},
+  clearTimeout: (id) => globalThis.clearTimeout(id),
+  fetch: async (url) => {{
+    forbidGlobalScope("fetch");
+    fetchCalls++;
+    assert.equal(String(url), "https://edge.example/data");
+    return new Response("edge-payload", {{ status: 200 }});
+  }},
+}};
+sandbox.globalThis = sandbox;
+sandbox.self = sandbox;
+
+const ctx = vm.createContext(sandbox);
+const wasmModule = vm.runInContext("(b) => new WebAssembly.Module(b)", ctx)(new Uint8Array(wasmBytes));
+vm.runInContext(`
+  const _Orig = WebAssembly;
+  const _Inst = _Orig.instantiate.bind(_Orig);
+  globalThis.WebAssembly = {{
+    Module: _Orig.Module,
+    Instance: _Orig.Instance,
+    Memory: _Orig.Memory,
+    Table: _Orig.Table,
+    Global: _Orig.Global,
+    CompileError: _Orig.CompileError,
+    LinkError: _Orig.LinkError,
+    RuntimeError: _Orig.RuntimeError,
+    compile() {{ throw new _Orig.CompileError("blocked"); }},
+    compileStreaming() {{ throw new _Orig.CompileError("blocked"); }},
+    instantiateStreaming() {{ throw new _Orig.CompileError("blocked"); }},
+    instantiate(src, imp) {{
+      if (!(src instanceof _Orig.Module)) return Promise.reject(new _Orig.CompileError("blocked"));
+      return _Inst(src, imp);
+    }},
+  }};
+`, ctx);
+
+const wasmSynth = new vm.SyntheticModule(
+  ["default"],
+  function () {{ this.setExport("default", wasmModule); }},
+  {{ context: ctx, identifier: "./edge_app.wasm" }},
+);
+const indexMod = new vm.SourceTextModule(indexSrc, {{
+  context: ctx,
+  identifier: "./index.mjs",
+  initializeImportMeta(m) {{ m.url = "https://worker.local/index.mjs"; }},
+}});
+await indexMod.link(async (spec) => {{
+  if (spec === "./edge_app.wasm") return wasmSynth;
+  throw new Error(`unexpected import from index.mjs: ${{spec}}`);
+}});
+await indexMod.evaluate();
+
+const workerMod = new vm.SourceTextModule(workerSrc, {{
+  context: ctx,
+  identifier: "./worker.mjs",
+  initializeImportMeta(m) {{ m.url = "https://worker.local/worker.mjs"; }},
+}});
+await workerMod.link(async (spec) => {{
+  if (spec === "./index.mjs") return indexMod;
+  throw new Error(`unexpected import from worker.mjs: ${{spec}}`);
+}});
+await workerMod.evaluate();
+
+inGlobalScope = false;
+const worker = workerMod.namespace.default;
+const fakeKv = {{ async get() {{ return "kv"; }} }};
+
+// GET / -> default `main` with string env binding (non-string KV binding ignored)
+const rMain = await worker.fetch(
+  new Request("https://worker.example/"),
+  {{ WORKER_SECRET: "top-secret", MY_KV: fakeKv }},
+  {{}},
+);
+assert.equal(rMain.status, 200);
+assert.equal(await rMain.json(), "edge:top-secret");
+
+// POST /greet -> JSON body dispatch
+const rGreet = await worker.fetch(
+  new Request("https://worker.example/greet", {{
+    method: "POST",
+    headers: {{ "content-type": "application/json" }},
+    body: JSON.stringify({{ name: "Ada", count: 3 }}),
+  }}),
+  {{}},
+  {{}},
+);
+assert.equal(rGreet.status, 200);
+assert.equal(await rGreet.json(), "hello Ada x3");
+
+// POST /fetch_edge -> exercises Web `fetch` inside the Workers isolate
+const rFetch = await worker.fetch(
+  new Request("https://worker.example/fetch_edge", {{
+    method: "POST",
+    headers: {{ "content-type": "application/json" }},
+    body: JSON.stringify({{ url: "https://edge.example/data" }}),
+  }}),
+  {{}},
+  {{}},
+);
+assert.equal(rFetch.status, 200);
+assert.equal(await rFetch.json(), "edge-payload");
+assert.equal(fetchCalls, 1);
+
+// POST /try_fs -> cleanly fails with HostUnavailable
+const rFs = await worker.fetch(
+  new Request("https://worker.example/try_fs", {{ method: "POST" }}),
+  {{}},
+  {{}},
+);
+assert.equal(rFs.status, 500);
+const fsErr = await rFs.json();
+assert.match(fsErr.error, /filesystem|not available/i);
+
+// Unknown route -> 404
+const r404 = await worker.fetch(new Request("https://worker.example/nope"), {{}}, {{}});
+assert.equal(r404.status, 404);
+
+console.log("CF_RECIPE_BUNDLE_OK");
+"#,
+            index_json = serde_json::to_string(index_mjs.to_str().unwrap()).unwrap(),
+            worker_json = serde_json::to_string(worker_mjs.to_str().unwrap()).unwrap(),
+            wasm_json = serde_json::to_string(wasm_path.to_str().unwrap()).unwrap(),
+        ),
+    )
+    .expect("write verify_worker_bundle.mjs");
+
+    let sim = Command::new("node")
+        .args(["--experimental-vm-modules", "--no-warnings"])
+        .arg(&harness)
+        .output()
+        .expect("run verify_worker_bundle.mjs");
+    assert!(
+        sim.status.success(),
+        "Cloudflare Workers recipe bundle verification failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&sim.stdout),
+        String::from_utf8_lossy(&sim.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&sim.stdout).trim(),
+        "CF_RECIPE_BUNDLE_OK"
+    );
+
+    // 5. Rebuilding preserves user edits to `worker.mjs` and `wrangler.jsonc`.
+    let custom_marker = "// USER_CUSTOM_WORKER_MARKER\n";
+    std::fs::write(&worker_mjs, format!("{custom_marker}{worker_src}")).expect("customize worker");
+    let rebuild = Command::new(baml_cli_bin())
+        .args(["--agent-skill-check", "off", "bridge", "build", "--wasm"])
+        .current_dir(tmp.path())
+        .output()
+        .expect("rebuild bridge");
+    assert!(rebuild.status.success());
+    assert!(
+        std::fs::read_to_string(&worker_mjs)
+            .expect("read worker.mjs after rebuild")
+            .starts_with(custom_marker),
+        "rebuild must not clobber user edits to worker.mjs"
+    );
+}
+
+#[test]
+fn build_and_run_cloudflare_workers_recipe_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("cf_app.baml");
+    std::fs::write(
+        &src,
+        r#"
+function greet(name: string, count: int) -> string {
+  let tag = baml.env.get("CF_TAG") ?? "default";
+  return `${tag}:${name}:${count}`;
+}
+
+function try_fs() -> string {
+  return baml.fs.read("/etc/hosts");
+}
+"#,
+    )
+    .expect("write cf_app.baml");
+
+    // 1. `baml build --recipe cloudflare-workers` emits a full Workers bundle.
+    let out_dir = tmp.path().join("dist_worker");
+    let build = Command::new(baml_cli_bin())
+        .args([
+            "--agent-skill-check",
+            "off",
+            "build",
+            "--recipe",
+            "cloudflare-workers",
+            "--file",
+            src.to_str().unwrap(),
+            "-o",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("baml build --recipe cloudflare-workers");
+    assert!(
+        build.status.success(),
+        "baml build --recipe cloudflare-workers failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    assert!(out_dir.join("cf_app.wasm").is_file());
+    assert!(out_dir.join("index.mjs").is_file());
+    assert!(out_dir.join("index.d.mts").is_file());
+    assert!(out_dir.join("worker.mjs").is_file());
+    assert!(out_dir.join("wrangler.jsonc").is_file());
+
+    // 2. `baml run --recipe cloudflare-workers` runs in the Workers isolate.
+    let run_ok = Command::new(baml_cli_bin())
+        .env("CF_TAG", "edge")
+        .args([
+            "--agent-skill-check",
+            "off",
+            "run",
+            "--recipe",
+            "cloudflare-workers",
+            "--file",
+            src.to_str().unwrap(),
+            "greet",
+            "--",
+            "--name",
+            "Ada",
+            "--count",
+            "2",
+        ])
+        .output()
+        .expect("baml run --recipe cloudflare-workers");
+    assert!(
+        run_ok.status.success(),
+        "baml run --recipe cloudflare-workers failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run_ok.stdout),
+        String::from_utf8_lossy(&run_ok.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "edge:Ada:2");
+
+    // 3. `--output-format json` emits JSON.
+    let run_json = Command::new(baml_cli_bin())
+        .env("CF_TAG", "edge")
+        .args([
+            "--agent-skill-check",
+            "off",
+            "run",
+            "--recipe",
+            "cloudflare-workers",
+            "--output-format",
+            "json",
+            "--file",
+            src.to_str().unwrap(),
+            "greet",
+            "--",
+            "--name",
+            "Ada",
+            "--count",
+            "2",
+        ])
+        .output()
+        .expect("baml run --recipe cloudflare-workers --output-format json");
+    assert!(run_json.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_json.stdout).trim(),
+        "\"edge:Ada:2\""
+    );
+
+    // 4. Filesystem is blocked inside `baml run --recipe cloudflare-workers`.
+    let run_fs = Command::new(baml_cli_bin())
+        .args([
+            "--agent-skill-check",
+            "off",
+            "run",
+            "--recipe",
+            "cloudflare-workers",
+            "--file",
+            src.to_str().unwrap(),
+            "try_fs",
+        ])
+        .output()
+        .expect("baml run --recipe cloudflare-workers try_fs");
+    assert!(
+        !run_fs.status.success(),
+        "expected try_fs to fail inside Cloudflare Workers isolate"
+    );
+    let fs_stderr = String::from_utf8_lossy(&run_fs.stderr);
+    assert!(
+        fs_stderr.contains("filesystem") || fs_stderr.contains("not available"),
+        "expected filesystem unavailable error, got:\n{fs_stderr}"
+    );
+
+    // 5. Default `baml run` (without `--recipe` or `--wasm`) still runs normally.
+    let run_default = Command::new(baml_cli_bin())
+        .env("CF_TAG", "local")
+        .args([
+            "--agent-skill-check",
+            "off",
+            "run",
+            "--file",
+            src.to_str().unwrap(),
+            "greet",
+            "--",
+            "--name",
+            "Ada",
+            "--count",
+            "2",
+        ])
+        .output()
+        .expect("default baml run");
+    assert!(
+        run_default.status.success(),
+        "default baml run failed:\nstderr: {}",
+        String::from_utf8_lossy(&run_default.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run_default.stdout).trim(),
+        "\"local:Ada:2\""
+    );
+}
+
+#[test]
+fn bridge_add_and_build_native_language_duds_e2e() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("baml_src")).expect("mkdir baml_src");
+    std::fs::write(
+        tmp.path().join("baml.toml"),
+        "[package]\nname = \"demo_pkg\"\n",
+    )
+    .expect("write baml.toml");
+    std::fs::write(
+        tmp.path().join("baml_src/main.baml"),
+        "function main() -> int { return 42; }\n",
+    )
+    .expect("write main.baml");
+
+    // 1. Add a Python bridge with implicit current package.
+    let add = Command::new(baml_cli_bin())
+        .args([
+            "--agent-skill-check",
+            "off",
+            "bridge",
+            "add",
+            "--language",
+            "python",
+            "--destination",
+            "../",
+        ])
+        .current_dir(tmp.path())
+        .output()
+        .expect("baml bridge add --language python");
+    assert!(
+        add.status.success(),
+        "bridge add failed:\nstderr: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+
+    // 2. `baml bridge build --native` treats native language bridges as no-op duds.
+    let build_cfg = Command::new(baml_cli_bin())
+        .args(["--agent-skill-check", "off", "bridge", "build", "--native"])
+        .current_dir(tmp.path())
+        .output()
+        .expect("baml bridge build --native");
+    assert!(
+        build_cfg.status.success(),
+        "bridge build --native failed:\nstderr: {}",
+        String::from_utf8_lossy(&build_cfg.stderr)
+    );
+
+    // 3. Ad-hoc `baml bridge build -p demo_pkg --language python --destination ../ --native`.
+    let build_adhoc = Command::new(baml_cli_bin())
+        .args([
+            "--agent-skill-check",
+            "off",
+            "bridge",
+            "build",
+            "-p",
+            "demo_pkg",
+            "--language",
+            "python",
+            "--destination",
+            "../",
+            "--native",
+        ])
+        .current_dir(tmp.path())
+        .output()
+        .expect("baml bridge build ad-hoc --native");
+    assert!(
+        build_adhoc.status.success(),
+        "bridge build ad-hoc --native failed:\nstderr: {}",
+        String::from_utf8_lossy(&build_adhoc.stderr)
+    );
+
+    // 4. Mismatched `-p` fails with usage error (exit code 2).
+    let wrong_pkg = Command::new(baml_cli_bin())
+        .args([
+            "--agent-skill-check",
+            "off",
+            "bridge",
+            "build",
+            "-p",
+            "other_pkg",
+            "--language",
+            "python",
+            "--destination",
+            "../",
+            "--native",
+        ])
+        .current_dir(tmp.path())
+        .output()
+        .expect("baml bridge build -p other_pkg");
+    assert_eq!(wrong_pkg.status.code(), Some(2));
 }

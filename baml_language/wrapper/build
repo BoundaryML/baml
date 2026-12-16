@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory(prefix="baml-wrapper-build-") as temporary:
     )
     command = [
         str(args.cli.resolve()),
-        "pack",
+        "build",
         "--project-dir",
         str(project),
         "main",

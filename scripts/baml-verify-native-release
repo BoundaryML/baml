@@ -246,7 +246,7 @@ def verify_examples(baml: Path, examples: Path, env: dict, log: list) -> None:
         out = run([baml, "run", "--native", "main", *(["--", *main_args] if main_args else [])], project, env, log)
         check_output(package, "run", out, expected)
         binary = project / f"{package}_bin{exe}"
-        run([baml, "pack", "--native", "-o", binary], project, env, log)
+        run([baml, "build", "--native", "-o", binary], project, env, log)
         out = run([binary, *main_args], project, env, log)
         check_output(package, "packed binary", out, expected)
 
@@ -301,7 +301,7 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
             ("pkg_regex", [], ["matched=true", "found=release-42"]),
         ]:
             binary = out / f"{package}-{target}"
-            run([baml, "pack", "--native", "--target", target, "-o", binary], examples / package, env, log)
+            run([baml, "build", "--native", "--target", target, "-o", binary], examples / package, env, log)
             expected[binary.name] = {"target": target, "args": main_args, "expect": wants}
     (out / "expected.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
     lib = home / "toolchains" / args.version / "lib"

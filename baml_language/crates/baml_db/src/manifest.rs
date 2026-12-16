@@ -1,7 +1,7 @@
 //! Typed deserialization of the project manifest, `baml.toml`.
 //!
 //! One set of serde structs for every consumer — the CLI (`[scripts]`,
-//! `[generator.*]`, `[test]`), the project loaders (`[package]`,
+//! `[bridge.*]`, `[test]`), the project loaders (`[package]`,
 //! `[dependencies]`), and the stdlib installer, which reads the embedded
 //! stdlib packages' own manifests to build their dependency graph. Parsing
 //! the same way everywhere is what keeps "what a package is" single-sourced.
@@ -14,8 +14,8 @@
 //!   manifests) and the default would silently swallow typos — the
 //!   catch-all is the middle ground. (`flatten` and `deny_unknown_fields`
 //!   are mutually exclusive anyway.)
-//! - **`toml::Spanned` for diagnostics.** Generator field values are wrapped
-//!   in `Spanned<String>` so codegen validation can point a diagnostic at
+//! - **`toml::Spanned` for diagnostics.** Bridge field values are wrapped
+//!   in `Spanned<String>` so bridge validation can point a diagnostic at
 //!   the exact byte range of an offending value.
 
 use indexmap::IndexMap;
@@ -40,9 +40,14 @@ pub struct BamlToml {
     #[serde(default)]
     pub scripts: IndexMap<String, Script>,
 
-    /// `[generator.<name>]` subtables. The table key is the generator name.
+    /// `[bridge.<name>]` subtables. The table key is the bridge name.
+    ///
+    /// `[bridge]` also hosts publisher telemetry keys (`build`, `env_var_names`,
+    /// `on_initial_telemetry_failure`, `initial_telemetry_warning_message`,
+    /// `http_bodies`), which [`BridgeTable`] skips so `btel_settings` owns
+    /// their validation.
     #[serde(default)]
-    pub generator: IndexMap<String, Spanned<GeneratorManifest>>,
+    pub bridge: BridgeTable,
 
     /// `[test]` — saved `baml test` invocations.
     #[serde(default)]
@@ -105,8 +110,8 @@ pub struct TestIncrementalManifest {
 /// Top-level keys owned outside the compiler's manifest model, preserved in
 /// [`BamlToml::unknown`].
 /// The wrapper reads `toolchain` to choose the executable; the CLI's cloud
-/// configuration reads `boundary`. Matching is by top-level key name.
-const KNOWN_UNHANDLED_TOP_LEVEL_KEYS: &[&str] = &["toolchain", "boundary", "pack", "bridge"];
+/// configuration reads `boundary`; `btel_settings` / `baml_exec` read `pack`.
+const KNOWN_UNHANDLED_TOP_LEVEL_KEYS: &[&str] = &["toolchain", "boundary", "pack"];
 
 #[derive(Debug, Deserialize)]
 pub struct Package {
@@ -169,24 +174,171 @@ pub struct DependencySpec {
     pub unknown: IndexMap<String, toml::Value>,
 }
 
-/// `[generator.<name>]` — code-generation configuration. Values are kept as
-/// spanned values here; validation (and the spans for any diagnostics) is
-/// performed by `generate.rs`, so non-codegen tooling never needs to know
-/// codegen rules.
+/// Reserved keys directly under `[bridge]` owned by `btel_settings` rather
+/// than named `[bridge.<name>]` bridge definitions.
+pub const RESERVED_BRIDGE_KEYS: &[&str] = &[
+    "on_initial_telemetry_failure",
+    "initial_telemetry_warning_message",
+    "http_bodies",
+    "build",
+    "env_var_names",
+    "gc",
+];
+
+/// Parsed `[bridge]` section, separating named `[bridge.<name>]` bridge
+/// definitions from publisher telemetry keys (`build`, `env_var_names`, and
+/// scalar telemetry settings) owned by `btel_settings`.
+#[derive(Debug, Default)]
+pub struct BridgeTable {
+    pub entries: IndexMap<String, Spanned<BridgeManifest>>,
+}
+
+impl std::ops::Deref for BridgeTable {
+    type Target = IndexMap<String, Spanned<BridgeManifest>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl<'a> IntoIterator for &'a BridgeTable {
+    type Item = (&'a String, &'a Spanned<BridgeManifest>);
+    type IntoIter = indexmap::map::Iter<'a, String, Spanned<BridgeManifest>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter()
+    }
+}
+
+enum BridgeTableValue {
+    Table(Box<BridgeManifest>),
+    NonTable,
+}
+
+impl<'de> Deserialize<'de> for BridgeTableValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ValueVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ValueVisitor {
+            type Value = BridgeTableValue;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a bridge subtable or telemetry setting value")
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let manifest =
+                    BridgeManifest::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(BridgeTableValue::Table(Box::new(manifest)))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(BridgeTableValue::NonTable)
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(BridgeTableValue::NonTable)
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(BridgeTableValue::NonTable)
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(BridgeTableValue::NonTable)
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(BridgeTableValue::NonTable)
+            }
+
+            fn visit_string<E>(self, _: String) -> Result<Self::Value, E> {
+                Ok(BridgeTableValue::NonTable)
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(BridgeTableValue::NonTable)
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for BridgeTable {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct TableVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for TableVisitor {
+            type Value = BridgeTable;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a [bridge] table")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = IndexMap::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if RESERVED_BRIDGE_KEYS.contains(&key.as_str()) {
+                        let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        continue;
+                    }
+                    let spanned = map.next_value::<Spanned<BridgeTableValue>>()?;
+                    let span = spanned.span();
+                    if let BridgeTableValue::Table(manifest) = spanned.into_inner() {
+                        entries.insert(key, Spanned::new(span, *manifest));
+                    }
+                }
+                Ok(BridgeTable { entries })
+            }
+        }
+
+        deserializer.deserialize_map(TableVisitor)
+    }
+}
+
+/// `[bridge.<name>]` — bridge or deployment recipe configuration. Values are
+/// kept as spanned values here; validation (and the spans for any diagnostics)
+/// is performed by `generate.rs`, so non-bridge tooling never needs to know
+/// bridge rules.
 #[derive(Debug, Deserialize)]
-pub struct GeneratorManifest {
-    /// e.g. `"python/pydantic"`, `"typescript/node"`, `"go"`. Required for codegen;
-    /// `Option` so a missing value yields a precise diagnostic rather than
-    /// aborting the whole parse.
-    pub output_type: Option<Spanned<String>>,
+pub struct BridgeManifest {
+    /// Target SDK language (e.g. `"python"`, `"python/pydantic"`,
+    /// `"typescript/node"`, `"go"`, `"rust"`). Mutually exclusive with `recipe`.
+    pub language: Option<Spanned<String>>,
 
-    /// e.g. `"preserve-case"`, `"language"`. Required for codegen.
-    pub naming_convention: Option<Spanned<String>>,
+    /// Deployment/runtime recipe (e.g. `"cloudflare-workers"`). Mutually
+    /// exclusive with `language`.
+    pub recipe: Option<Spanned<String>>,
 
-    /// Directory the generated SDK is placed under, resolved relative to the
-    /// project. Defaults to the project root when omitted.
+    /// Destination directory the bridge writes into, resolved relative to the
+    /// project root. Defaults to the project root for language bridges.
     #[serde(default)]
-    pub output_dir: Option<String>,
+    pub destination: Option<String>,
+
+    /// Optional subset of functions to expose (used by recipes). When omitted,
+    /// recipes export all root-package functions.
+    #[serde(default)]
+    pub functions: Vec<Spanned<String>>,
+
+    /// e.g. `"preserve-case"`, `"language"`. Required for language bridges.
+    pub naming_convention: Option<Spanned<String>>,
 
     /// Import path of the generated SDK root. Required only by Go because
     /// generated subpackages must import one another by module path.
@@ -194,7 +346,7 @@ pub struct GeneratorManifest {
 
     /// Name of the generated SDK in the target language's terms (a dotted
     /// Python import path, a Go package, a Rust crate, a TypeScript
-    /// directory). Also names the directory under `output_dir`. Defaults to
+    /// directory). Also names the directory under `destination`. Defaults to
     /// `baml_sdk`.
     pub package_name: Option<Spanned<String>>,
 
@@ -328,10 +480,10 @@ pub fn unknown_field_warnings(manifest: &BamlToml) -> Vec<String> {
             ));
         }
     }
-    for (name, generator) in &manifest.generator {
-        for key in generator.get_ref().unknown.keys() {
+    for (name, bridge) in &manifest.bridge {
+        for key in bridge.get_ref().unknown.keys() {
             warnings.push(format!(
-                "ignoring unrecognized key `{key}` in [generator.{name}]"
+                "ignoring unrecognized key `{key}` in [bridge.{name}]"
             ));
         }
     }
@@ -484,32 +636,53 @@ mod tests {
     }
 
     #[test]
-    fn parses_generator_section_with_spans() {
+    fn parses_bridge_section_with_spans_and_coexists_with_telemetry() {
         let m = parse(
             "[package]\nname = \"a\"\n\
-             [generator.lang_python]\n\
-             output_type = \"python/pydantic\"\n\
+             [bridge]\n\
+             on_initial_telemetry_failure = \"warn\"\n\
+             [bridge.build]\n\
+             embed_telemetry_env = \"staging\"\n\
+             [bridge.env_var_names]\n\
+             BAML_TELEMETRY = \"MY_TELEMETRY\"\n\
+             [bridge.lang_python]\n\
+             language = \"python/pydantic\"\n\
              naming_convention = \"preserve-case\"\n\
-             output_dir = \"../python\"\n\
+             destination = \"../python\"\n\
              sdk_import_path = \"example.com/project/baml_sdk\"\n\
-             package_name = \"my_app._generated\"\n",
+             package_name = \"my_app._generated\"\n\
+             [bridge.worker]\n\
+             recipe = \"cloudflare-workers\"\n\
+             destination = \"./worker\"\n",
         )
         .unwrap();
-        let g = &m.generator["lang_python"];
+        assert_eq!(m.bridge.len(), 2);
+        assert!(unknown_field_warnings(&m).is_empty());
+        let g = &m.bridge["lang_python"];
         assert_eq!(
             g.get_ref().package_name.as_ref().unwrap().get_ref(),
             "my_app._generated"
         );
         assert!(g.get_ref().unknown.is_empty());
         assert_eq!(
-            g.get_ref().output_type.as_ref().unwrap().get_ref(),
+            g.get_ref().language.as_ref().unwrap().get_ref(),
             "python/pydantic"
         );
-        assert_eq!(g.get_ref().output_dir.as_deref(), Some("../python"));
+        assert!(
+            g.get_ref().language.as_ref().unwrap().span().end
+                > g.get_ref().language.as_ref().unwrap().span().start
+        );
+        assert_eq!(g.get_ref().destination.as_deref(), Some("../python"));
         assert_eq!(
             g.get_ref().sdk_import_path.as_ref().unwrap().get_ref(),
             "example.com/project/baml_sdk"
         );
+        let w = &m.bridge["worker"];
+        assert_eq!(
+            w.get_ref().recipe.as_ref().unwrap().get_ref(),
+            "cloudflare-workers"
+        );
+        assert_eq!(w.get_ref().destination.as_deref(), Some("./worker"));
     }
 
     #[test]
@@ -556,10 +729,10 @@ mod tests {
     #[test]
     fn parses_zero_go_union_threshold_with_a_value_span() {
         let manifest = parse(
-            "[generator.go]\noutput_type = \"go\"\nnaming_convention = \"language\"\nmax_typed_union_arity = 0\n",
+            "[bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nmax_typed_union_arity = 0\n",
         )
         .unwrap();
-        let threshold = manifest.generator["go"]
+        let threshold = manifest.bridge["go"]
             .get_ref()
             .max_typed_union_arity
             .as_ref()

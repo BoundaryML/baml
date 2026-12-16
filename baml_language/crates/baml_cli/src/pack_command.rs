@@ -194,25 +194,31 @@ pub(crate) fn compile_temp_native_exe(
     }
 }
 
-/// Package one or more BAML targets as a standalone executable.
+/// Build one or more BAML targets as a standalone executable, WebAssembly
+/// module, or deployment recipe bundle.
 ///
-/// A positional target produces a single-entry executable. One or more
-/// `--function` flags produce an executable whose generated CLI has one
-/// subcommand per function. Function parameters are derived from BAML types.
+/// A positional target produces a single-entry artifact. One or more
+/// `--function` flags produce an artifact whose generated CLI has one
+/// subcommand per function. Pass `--recipe cloudflare-workers` to emit a
+/// Cloudflare Workers bundle (`<stem>.wasm`, `index.mjs`, `worker.mjs`,
+/// `wrangler.jsonc`).
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
-  Package one function:
-    baml pack main
+  Build one function:
+    baml build main
 
-  Choose the executable path:
-    baml pack main --output ./my-tool
+  Choose the output path:
+    baml build main --output ./my-tool
 
-  Package multiple functions as subcommands:
-    baml pack --function Extract --function Classify --output ./baml-tools
+  Build multiple functions as subcommands:
+    baml build --function Extract --function Classify --output ./baml-tools
 
-  Package a function from a standalone file:
-    baml pack --file script.baml main")]
+  Build a function from a standalone file:
+    baml build --file script.baml main
+
+  Build a Cloudflare Workers bundle:
+    baml build --recipe cloudflare-workers --output ./worker")]
 pub struct PackArgs {
     #[command(flatten)]
     pub telemetry: crate::embed_telemetry::EmbedTelemetryArgs,
@@ -278,7 +284,20 @@ pub struct PackArgs {
     #[arg(long, help_heading = "Build options")]
     pub wasm_embed: bool,
 
-    /// Optimize the linked `.wasm` binary with `wasm-opt -Os` (requires `--wasm`).
+    /// Build using a named deployment recipe (implies `--wasm` for WebAssembly
+    /// recipes such as `cloudflare-workers`).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "RECIPE",
+        hide_possible_values = true,
+        help = "Build using a named deployment recipe [possible values: cloudflare-workers]",
+        help_heading = "Build options"
+    )]
+    pub recipe: Option<crate::recipe::Recipe>,
+
+    /// Optimize the linked `.wasm` binary with `wasm-opt -Os` (requires `--wasm`
+    /// or a WebAssembly `--recipe`).
     #[arg(long, help_heading = "Build options")]
     pub wasm_opt: bool,
 
@@ -368,6 +387,9 @@ impl Command for PackArgs {
 impl PackArgs {
     fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         self.validate_flags()?;
+        if let Some(recipe) = self.recipe {
+            return self.run_recipe(recipe, reporter);
+        }
         if self.native {
             return self.run_native(reporter);
         }
@@ -705,26 +727,103 @@ impl PackArgs {
         }
     }
 
+    /// Recipe build pipeline (e.g. `baml build --recipe cloudflare-workers`).
+    fn run_recipe(
+        &self,
+        recipe: crate::recipe::Recipe,
+        reporter: &Reporter,
+    ) -> Result<Outcome<PackReport>> {
+        let (db, package, linked, needs_format_hint) = load_linked_mir(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot build: compilation errors found",
+        )?;
+        if needs_format_hint {
+            reporter.warning(crate::run_command::FORMAT_HINT);
+        }
+
+        let basename = self.resolve_output_basename()?;
+        let roots =
+            crate::recipe::collect_recipe_roots(&linked, self.target.as_deref(), &self.functions)?;
+        let dest_dir = self
+            .output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(recipe.default_destination()));
+
+        match recipe {
+            crate::recipe::Recipe::CloudflareWorkers => {
+                reporter.spin("Building", format!("{basename} ({recipe})"));
+                match crate::recipe::build_cloudflare_workers_recipe(
+                    &db,
+                    package,
+                    &linked,
+                    &roots,
+                    &dest_dir,
+                    &basename,
+                    self.target.as_deref(),
+                    NativeBuildProfile::Release,
+                    self.wasm_opt,
+                    &self.native_flags,
+                    reporter,
+                )? {
+                    crate::recipe::RecipeBuildOutcome::Built {
+                        dest_dir,
+                        entrypoint,
+                        wasm_path,
+                        size_bytes,
+                        ..
+                    } => {
+                        reporter.finish(
+                            "Finished",
+                            format!(
+                                "{} (+ {}) [{recipe}, wasm32]",
+                                dest_dir.display(),
+                                wasm_path.file_name().unwrap_or_default().to_string_lossy(),
+                            ),
+                        );
+                        Ok(Outcome::ok(PackReport::Artifact {
+                            artifact_path: entrypoint,
+                            kind: "cloudflare-workers",
+                            target: crate::native_link::WASM_TARGET_TRIPLE.to_string(),
+                            backend: "wasm",
+                            size_bytes,
+                        }))
+                    }
+                    crate::recipe::RecipeBuildOutcome::Scaffolded => {
+                        Ok(Outcome::new(PackReport::Silent, ExitCode::Usage))
+                    }
+                }
+            }
+        }
+    }
+
     /// Validate flag combinations the clap-side `Args` derive can't catch.
     fn validate_flags(&self) -> Result<()> {
         if self.expression.is_some() {
             crate::usage_bail!(
-                "expression mode (`-e` / `--expression`) is not packageable; \
+                "expression mode (`-e` / `--expression`) is not buildable; \
                  pass a positional `<TARGET>` or `-f <NAME>` instead."
             );
         }
+        let wasm_enabled = self.wasm || self.recipe.is_some();
         if self.native && self.wasm {
             crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
+        }
+        if self.native && self.recipe.is_some() {
+            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
         }
         if self.wasm_embed && !self.wasm {
             crate::usage_bail!("`--wasm-embed` can only be used with `--wasm`.");
         }
-        if self.wasm_opt && !self.wasm {
-            crate::usage_bail!("`--wasm-opt` can only be used with `--wasm`.");
+        if self.wasm_embed && self.recipe.is_some() {
+            crate::usage_bail!("`--wasm-embed` cannot be combined with `--recipe`.");
         }
-        if (self.native || self.wasm) && self.host_binary.is_some() {
+        if self.wasm_opt && !wasm_enabled {
+            crate::usage_bail!("`--wasm-opt` can only be used with `--wasm` or `--recipe`.");
+        }
+        if (self.native || wasm_enabled) && self.host_binary.is_some() {
             crate::usage_bail!(
-                "`--native`/`--wasm` and `--host-binary` are mutually exclusive — \
+                "`--native`/`--wasm`/`--recipe` and `--host-binary` are mutually exclusive — \
                  they compile and link directly without embedding a pack host binary."
             );
         }
@@ -734,10 +833,10 @@ impl PackArgs {
         if self.codegen_only && !self.native {
             crate::usage_bail!("`--codegen-only` can only be used with `--native`.");
         }
-        self.native_flags.validate(self.native || self.wasm)?;
-        if (self.native || self.wasm) && self.telemetry.embed_telemetry {
+        self.native_flags.validate(self.native || wasm_enabled)?;
+        if (self.native || wasm_enabled) && self.telemetry.embed_telemetry {
             crate::usage_bail!(
-                "`--embed-telemetry` is not supported with `--native` or `--wasm` yet."
+                "`--embed-telemetry` is not supported with `--native`, `--wasm`, or `--recipe` yet."
             );
         }
         // `--file` and `--project-dir` both name a source location. Reject the
@@ -750,13 +849,13 @@ impl PackArgs {
                     "positional `<TARGET>` is a function name, not a file path. \
                      For a single-file source, use `--file {target}` and pass the \
                      function via `-f <NAME>`. For example:\n\
-                     \n    `baml pack --file {target} -f <NAME>`\n",
+                     \n    `baml build --file {target} -f <NAME>`\n",
                 );
             }
             if !self.functions.is_empty() {
                 crate::usage_bail!(
                     "positional `<TARGET>` and `-f/--function` are mutually exclusive — \
-                     use one or the other (positional packs a single-entry binary; \
+                     use one or the other (positional builds a single-entry binary; \
                      `-f` produces a subcommand binary)."
                 );
             }
@@ -1357,6 +1456,7 @@ mod tests {
             native: false,
             wasm: false,
             wasm_embed: false,
+            recipe: None,
             wasm_opt: false,
             shared: false,
             codegen_only: false,

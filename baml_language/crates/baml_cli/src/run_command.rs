@@ -302,6 +302,17 @@ pub struct RunArgs {
     #[arg(long, help_heading = "Build options")]
     pub wasm: bool,
 
+    /// Compile and run inside a named recipe environment (e.g. Cloudflare Workers).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "RECIPE",
+        hide_possible_values = true,
+        help = "Compile and run inside a recipe environment [possible values: cloudflare-workers]",
+        help_heading = "Build options"
+    )]
+    pub recipe: Option<crate::recipe::Recipe>,
+
     #[command(flatten)]
     pub native_flags: crate::pack_command::NativeBuildFlags,
 
@@ -469,10 +480,19 @@ impl RunArgs {
         if self.native && self.wasm {
             crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
         }
-        if (self.native || self.wasm) && self.hot {
-            crate::usage_bail!("`--native`/`--wasm` and `--hot` are mutually exclusive.");
+        if self.native && self.recipe.is_some() {
+            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
         }
-        self.native_flags.validate(self.native || self.wasm)?;
+        if (self.native || self.wasm || self.recipe.is_some()) && self.hot {
+            crate::usage_bail!(
+                "`--native`/`--wasm`/`--recipe` and `--hot` are mutually exclusive."
+            );
+        }
+        self.native_flags
+            .validate(self.native || self.wasm || self.recipe.is_some())?;
+        if self.recipe.is_some() && self.expression.is_some() {
+            crate::usage_bail!("`--recipe` cannot be combined with `-e`/`--expression`.");
+        }
 
         if self.expression.is_some() && self.list {
             crate::usage_bail!(
@@ -541,6 +561,10 @@ impl RunArgs {
             );
         }
 
+        if let Some(recipe) = self.recipe {
+            return self.run_recipe(recipe, reporter);
+        }
+
         if self.native || self.wasm {
             return self.run_native(reporter);
         }
@@ -553,6 +577,106 @@ impl RunArgs {
             return self.run_single_target(target, reporter);
         }
         self.run_subcommand_targets(reporter)
+    }
+
+    // ========================================================================
+    // Recipe execution (`baml run --recipe cloudflare-workers`)
+    // ========================================================================
+
+    fn run_recipe(
+        &self,
+        recipe: crate::recipe::Recipe,
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        if self.context.is_some() {
+            crate::usage_bail!("`--context` is not supported with `--recipe` yet.");
+        }
+        let is_default = self.target.is_none() && self.functions.is_empty();
+        let print_help = || {
+            Self::print_run_help_to_stderr();
+            Ok(crate::ExitCode::Failure)
+        };
+        if is_default
+            && self.file.is_none()
+            && find_project_root_from(self.project_dir.as_deref())?.is_none()
+        {
+            return print_help();
+        }
+
+        let (db, package, linked, needs_format_hint) = crate::pack_command::load_linked_mir(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot run: compilation errors found",
+        )?;
+        Self::emit_format_hint_if_needed(reporter, needs_format_hint);
+
+        let (resolved, effective_args) = if !self.functions.is_empty() {
+            let (_, targets) =
+                crate::pack_command::resolve_native_targets(&linked, None, &self.functions)?;
+            let (chosen, rest) = if let Some(first) = self.target_args.first()
+                && let Some(found) = targets
+                    .iter()
+                    .find(|t| t.subcommand_name == *first || t.display_name == *first)
+            {
+                (found.clone(), self.target_args[1..].to_vec())
+            } else if targets.len() == 1 {
+                (targets[0].clone(), self.target_args.clone())
+            } else {
+                crate::usage_bail!(
+                    "pass the target function name after `--` when multiple `-f` targets are given"
+                );
+            };
+            (chosen, rest)
+        } else {
+            let target = self.target.as_deref().unwrap_or(ENTRY_POINT);
+            let callables = crate::pack_command::collect_native_callables(&linked);
+            if is_default
+                && self.file.is_none()
+                && crate::pack_command::find_native_callable(&callables, ENTRY_POINT)?.is_none()
+            {
+                return print_help();
+            }
+            let found = if let Some(found) =
+                crate::pack_command::find_native_callable(&callables, target)?
+            {
+                found
+            } else if !target.ends_with(&format!(".{ENTRY_POINT}"))
+                && let Some(found) = crate::pack_command::find_native_callable(
+                    &callables,
+                    &format!("{target}.{ENTRY_POINT}"),
+                )?
+            {
+                found
+            } else {
+                return Err(
+                    crate::pack_command::resolve_one_native(&callables, target).unwrap_err()
+                );
+            };
+            (found, self.target_args.clone())
+        };
+
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![resolved.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+
+        match recipe {
+            crate::recipe::Recipe::CloudflareWorkers => {
+                crate::recipe::run_cloudflare_workers_recipe(
+                    &db,
+                    package,
+                    &linked,
+                    &roots,
+                    &resolved.display_name,
+                    resolved.func_id,
+                    &effective_args,
+                    matches!(self.output_format, OutputFormat::Json),
+                    &self.native_flags,
+                    reporter,
+                )
+            }
+        }
     }
 
     // ========================================================================
@@ -2626,6 +2750,7 @@ mod tests {
             include_generated: false,
             native: false,
             wasm: false,
+            recipe: None,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             project_dir: None,
             target_args: Vec::new(),

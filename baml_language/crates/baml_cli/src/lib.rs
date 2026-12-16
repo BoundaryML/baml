@@ -39,6 +39,7 @@ pub(crate) mod paint;
 pub(crate) mod playground_command;
 pub(crate) mod project_load;
 pub(crate) mod project_session;
+pub(crate) mod recipe;
 pub(crate) mod recordings;
 pub mod reporter;
 pub(crate) mod run_command;

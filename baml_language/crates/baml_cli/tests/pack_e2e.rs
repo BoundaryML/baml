@@ -59,7 +59,7 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 fn pack(built: &BuiltPaths, dir: &Path, pack_args: &[&str]) -> PathBuf {
     let out_bin = dir.join("out");
     let mut cmd = command(&built.baml_cli);
-    cmd.arg("pack")
+    cmd.arg("build")
         .arg("--project-dir")
         .arg(dir)
         .arg("-o")
@@ -169,9 +169,9 @@ name = "version-context"
 {setting}
 [pack.env_var_names]
 BAML_TELEMETRY = "BAML_TELEMETRY"
-[generator.rust]
-output_type = "rust"
-output_dir = "generated"
+[bridge.rust]
+language = "rust"
+destination = "generated"
 naming_convention = "preserve-case"
 "#
             ),
@@ -193,7 +193,7 @@ naming_convention = "preserve-case"
                 expected
             );
         }
-        let packed = cli(&["pack", "main", "--output", "app"]);
+        let packed = cli(&["build", "main", "--output", "app"]);
         assert!(
             packed.status.success(),
             "{}",
@@ -224,7 +224,7 @@ naming_convention = "preserve-case"
             expected
         );
 
-        let generated = cli(&["generate"]);
+        let generated = cli(&["bridge", "build"]);
         assert!(
             generated.status.success(),
             "{}",
@@ -480,7 +480,7 @@ fn pack_e2e_omits_compile_file_status() {
         // `--output-preset auto` to `agent` and hide progress lines.
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", common::shared_baml_home())
-        .arg("pack")
+        .arg("build")
         .arg("--project-dir")
         .arg(tmp.path())
         .arg("-o")
@@ -533,7 +533,7 @@ fn pack_e2e_hermetic_baml_file() {
     let status = command(&built.baml_cli)
         .env("BAML_HOME", common::shared_baml_home())
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
-        .arg("pack")
+        .arg("build")
         .arg("--file")
         .arg(&src)
         .arg("main")
@@ -942,7 +942,7 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     ] {
         manifest(bad);
         let output = command(&built.baml_cli)
-            .args(["pack", "--project-dir"])
+            .args(["build", "--project-dir"])
             .arg(temp.path())
             .arg("-o")
             .arg(temp.path().join("bad"))
@@ -961,7 +961,7 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     manifest("");
     let packed = temp.path().join("packed_with_env");
     let output = command(&built.baml_cli)
-        .args(["pack", "--project-dir"])
+        .args(["build", "--project-dir"])
         .arg(temp.path())
         .arg("-o")
         .arg(&packed)
@@ -1557,7 +1557,7 @@ fn pack_e2e_elf_pt_load_segments_do_not_overlap_at_max_page_size() {
         let output = command(&built.baml_cli)
             .env("BAML_HOME", common::shared_baml_home())
             .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
-            .args(["pack", "--project-dir"])
+            .args(["build", "--project-dir"])
             .arg(tmp.path())
             .args(["--target", target, "--host-binary"])
             .arg(&host_path)

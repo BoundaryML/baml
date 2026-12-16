@@ -238,8 +238,8 @@ jobs:
           assert len(ids) == len(set(ids)), 'Member and section IDs must be unique'
           PY_CHECK
           curl --fail --silent --show-error --output "$RUNNER_TEMP/cli.html" \
-            "http://127.0.0.1:4173/cli/$VERSION/commands/generate/add"
-          grep -q "baml generate add" "$RUNNER_TEMP/cli.html"
+            "http://127.0.0.1:4173/cli/$VERSION/commands/bridge/add"
+          grep -q "baml bridge add" "$RUNNER_TEMP/cli.html"
           grep -q "noindex" "$RUNNER_TEMP/cli.html"
           curl --silent --head --output "$RUNNER_TEMP/changelog.headers" \
             "http://127.0.0.1:4173/changelog"
