@@ -8030,6 +8030,7 @@ name = "std_core"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "num-bigint",
  "std_common_bindings",
 ]
@@ -8040,6 +8041,7 @@ version = "0.0.0-beta"
 dependencies = [
  "aes-gcm-siv",
  "baml_native_rt",
+ "bex2_runtime",
  "chacha20poly1305",
  "sha2 0.10.9",
  "std_common_bindings",
@@ -8051,6 +8053,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_heap_types",
+ "bex2_runtime",
  "num-bigint",
  "parking_lot",
  "serde_json",
@@ -8063,6 +8066,7 @@ name = "std_env"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "std_common_bindings",
 ]
 
@@ -8129,6 +8133,7 @@ name = "std_json"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "num-bigint",
  "serde_json",
  "std_common_bindings",
@@ -8184,6 +8189,7 @@ name = "std_regex"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "fancy-regex",
  "indexmap",
  "regex",
@@ -8196,6 +8202,7 @@ name = "std_sap"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "std_common_bindings",
 ]
 
@@ -8215,6 +8222,7 @@ name = "std_time"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "jiff",
  "num-bigint",
  "std_common_bindings",
@@ -8226,6 +8234,7 @@ name = "std_toml"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "indexmap",
  "num-bigint",
  "std_common_bindings",
@@ -8274,6 +8283,7 @@ name = "std_yaml"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "serde",
  "std_common_bindings",
  "yaml_serde",

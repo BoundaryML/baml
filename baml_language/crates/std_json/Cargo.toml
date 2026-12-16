@@ -21,5 +21,8 @@ std_common_bindings = { workspace = true }
 num-bigint = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = true

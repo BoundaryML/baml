@@ -24,5 +24,8 @@ parking_lot = { workspace = true }
 serde_json = { workspace = true }
 time = { workspace = true }
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = true
