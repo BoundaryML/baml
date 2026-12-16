@@ -66,8 +66,8 @@ use crate::{
     RuntimeProfile, UnsupportedMir,
     heap_ops::{HeapLowering, Lowering, Opnd},
     reach::{
-        BINARY_OPS, Bep092CallAbi, Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncKey,
-        CompiledFuncSpec, NamedType, ReachableSet, ScalarAbi, TypeKey, template_to_type_key,
+        BINARY_OPS, Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncKey, CompiledFuncSpec,
+        NamedType, ReachableSet, RustCallAbi, ScalarAbi, TypeKey, scalar_tag, template_to_type_key,
     },
     rodata::{RuntimeTable, instance_value_header, nominal_type_tag},
     symbols::{
@@ -1346,7 +1346,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
     fn scalar_val(&mut self, s: ScalarAbi, v: ir::Value) -> GcVal {
         let pay = s.box_payload(self.builder, v);
-        self.ptr_val(s.tag().raw(), pay)
+        self.ptr_val(scalar_tag(s).raw(), pay)
     }
 
     fn ptr_val(&mut self, type_tag: u32, ptr: ir::Value) -> GcVal {
@@ -3804,27 +3804,44 @@ impl<'a> FuncLowerer<'a, '_> {
             };
             return Ok(self.use_gc_var(var));
         }
+        let frame_tas: Vec<GcVal> = if tmpl.is_fully_concrete() {
+            Vec::new()
+        } else {
+            (0..self.type_arg_vars.len())
+                .map(|i| self.use_gc_var(self.type_arg_vars[i]))
+                .collect()
+        };
+        Ok(self.eval_compound_ty_template(tmpl, &frame_tas))
+    }
+
+    /// The type that `tmpl`, from the signature of a callee, stands for in a
+    /// call with `type_args`.
+    fn eval_callee_ty_template(&mut self, tmpl: &TyTemplate, type_args: &[GcVal]) -> GcVal {
+        if let TyTemplate::TypeArgRef(slot) = tmpl {
+            return type_args[*slot as usize];
+        }
+        self.eval_compound_ty_template(tmpl, type_args)
+    }
+
+    fn eval_compound_ty_template(&mut self, tmpl: &TyTemplate, frame_tas: &[GcVal]) -> GcVal {
         let key = template_to_type_key(tmpl);
         if !tmpl.is_fully_concrete() {
             let ty_idx = self.reach.static_types.index(&key);
-            let frame_tas: Vec<GcVal> = (0..self.type_arg_vars.len())
-                .map(|i| self.use_gc_var(self.type_arg_vars[i]))
-                .collect();
             let idx_v = self
                 .builder
                 .ins()
                 .iconst(types::I64, i64::try_from(ty_idx).expect("ty_idx fits i64"));
-            return Ok(self.call_rt(
+            return self.call_rt(
                 |r| &r.eval_type_template,
                 &[
                     RtArg::Mutator,
                     RtArg::Raw(idx_v),
-                    RtArg::ValSliceWithLen(&frame_tas),
+                    RtArg::ValSliceWithLen(frame_tas),
                 ],
-            ));
+            );
         }
         let ptr = self.load_type_ptr(&key);
-        Ok(self.ptr_val(TAG_OBJ_TYPE.raw(), ptr))
+        self.ptr_val(TAG_OBJ_TYPE.raw(), ptr)
     }
 
     fn emit_type_test_bool(
@@ -5573,8 +5590,8 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
         let rt = &self.symbols.bep092_rust_funcs[&spec.fid];
-        let type_arity = match &spec.abi {
-            Bep092CallAbi::BareScalar {
+        let (type_arity, return_type) = match &spec.abi {
+            RustCallAbi::BareScalar {
                 params,
                 catch_unwind,
                 ..
@@ -5603,11 +5620,17 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
                 return Ok(res);
             }
-            Bep092CallAbi::MarshaledSync { type_arity } | Bep092CallAbi::Async { type_arity } => {
-                *type_arity
+            RustCallAbi::MarshaledSync {
+                type_arity,
+                return_type,
             }
+            | RustCallAbi::Async {
+                type_arity,
+                return_type,
+            } => (*type_arity, return_type.as_ref()),
         };
-        // `argv` is `[args..., type_args...]`, spilled right before the call.
+        // `argv` is `[args..., type_args..., return_type?]`, spilled right
+        // before the call.
         let targs = self.padded_type_args(
             "Bep092TypeArgs",
             &spec.symbol_name,
@@ -5615,9 +5638,10 @@ impl<'a> FuncLowerer<'a, '_> {
             type_arity,
             type_arg_vals,
         )?;
-        let argv = [eval_args, &targs].concat();
+        let return_type = return_type.map(|ty| self.eval_callee_ty_template(ty, &targs));
+        let argv = [eval_args, &targs, return_type.as_slice()].concat();
         let args = [RtArg::Mutator, RtArg::ValSlice(&argv)];
-        if let Bep092CallAbi::MarshaledSync { .. } = spec.abi {
+        if let RustCallAbi::MarshaledSync { .. } = spec.abi {
             let called = self.call_rt_spec(rt, &args);
             let res = self.box_called(called);
             self.emit_exception_check(unwind);

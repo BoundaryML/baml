@@ -6,7 +6,7 @@ use std::{
     ffi::c_void,
     ptr::{self, NonNull},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicPtr, AtomicU64, Ordering},
     },
 };
@@ -326,7 +326,7 @@ pub unsafe extern "C" fn baml_native_rt_argv_visit(
 // Runtime TypeObject Constructors (BEP-092 container element/key/value types)
 // ============================================================================
 
-/// `kind`: `0=unknown, 1=null, 2=bool, 3=int, 4=float, 5=string, 6=uint8array, 7=bigint, 8=type, 9=never`.
+/// `kind`: `0=unknown, 1=null, 2=bool, 3=int, 4=float, 5=string, 6=uint8array, 7=bigint, 8=type, 9=never, 10=json`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_prim(
     worker: *mut OSWorker,
@@ -347,6 +347,9 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
             6 => s.uint8array_type,
             7 => s.bigint_type,
             8 => s.type_type,
+            10 => crate::reflect::program_of(w)
+                .and_then(|program| program.well_known().json_alias_type)
+                .unwrap_or(s.unknown_type),
             _ => s.unknown_type,
         };
         unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) }
@@ -924,6 +927,55 @@ pub unsafe extern "C" fn baml_native_rt_alloc_rust_class_by_class(
     }
 }
 
+/// Allocates an object of Rust class `class` that owns `data`. The type in
+/// `ty_slot`, unless that is `usize::MAX`, gives a generic class its arguments.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_alloc_rust_object(
+    worker: *mut OSWorker,
+    class: *const u8,
+    ty_slot: usize,
+    data: *mut c_void,
+    vtable: *const RustPayloadVTable,
+    out: *mut Value,
+) {
+    fn args_of(ty: &RealizedTy<TypeHead>, class: *const u8) -> Option<&[RealizedTy<TypeHead>]> {
+        match ty {
+            RealizedTy::Class(head, args) => {
+                let is_same = head.declaration().addr().as_ptr().cast::<u8>().cast_const() == class;
+                is_same.then_some(args)
+            }
+            RealizedTy::Union(members) => members.iter().find_map(|ty| args_of(ty, class)),
+            _ => None,
+        }
+    }
+
+    let w = unsafe { &mut *worker };
+    let mark = w.root_mark();
+    let args = (ty_slot != usize::MAX)
+        .then(|| crate::reflect::read_type_ty(w.get_root(ty_slot)))
+        .flatten()
+        .and_then(|ty| args_of(&ty, class).map(<[_]>::to_vec))
+        .unwrap_or_default();
+    let slots: Vec<usize> = args
+        .into_iter()
+        .map(|arg| {
+            let arg = crate::reflect::alloc_type_val(w, arg);
+            w.push_root(arg)
+        })
+        .collect();
+    let args: Vec<ThinPtr<TypeObject>> = slots
+        .into_iter()
+        .filter_map(|slot| crate::reflect::type_val_to_ptr(w.get_root(slot)))
+        .collect();
+    let class = NonNull::new(class.cast_mut().cast::<()>()).expect("a Rust class");
+    unsafe {
+        let payload = RustInstanceData::new(data, Some(&*vtable));
+        let object = w.alloc_rust_instance(ThinPtr::from_addr(class), payload, &args);
+        *out = rust_instance_to_value(object);
+    }
+    w.pop_roots_to(mark);
+}
+
 // ============================================================================
 // GC Rooting & Exceptions
 // ============================================================================
@@ -1157,6 +1209,12 @@ struct NativeAsyncOp {
     roots: Vec<Value>,
     /// Slots of `roots` that may be used again.
     free_roots: Vec<u32>,
+    /// Where the innermost `Baml::scoped` began. Slots before it are not reused,
+    /// because the scope only releases what comes after.
+    scope_start: u32,
+    /// Slots of cancelled calls. Any thread may cancel, so these wait here until
+    /// the next call moves them to `free_roots`.
+    cancelled_calls: Mutex<Vec<u32>>,
     /// Owning active-op head (`&mut (*task).active_async_op` or `&mut (*worker).ext.active_async_op`).
     owner: Option<AsyncOpOwner>,
     /// Older active `NativeAsyncOp` in the same owner's intrusive chain.
@@ -1176,7 +1234,7 @@ unsafe fn visit_async_op_roots(head: *mut c_void, visitor: &mut dyn RootVisitor)
 
 impl NativeAsyncOp {
     fn push_root(&mut self, val: Value) -> u32 {
-        if let Some(slot) = self.free_roots.pop() {
+        if let Some(slot) = self.free_roots.pop_if(|slot| *slot >= self.scope_start) {
             self.roots[slot as usize] = val;
             return slot;
         }
@@ -1184,6 +1242,24 @@ impl NativeAsyncOp {
             u32::try_from(self.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)");
         self.roots.push(val);
         slot
+    }
+
+    fn free_root(&mut self, slot: u32) {
+        self.roots[slot as usize] = Value::NULL;
+        self.free_roots.push(slot);
+    }
+
+    fn free_cancelled_calls(&mut self) {
+        let slots = std::mem::take(&mut *self.lock_cancelled_calls());
+        for slot in slots {
+            self.free_root(slot);
+        }
+    }
+
+    fn lock_cancelled_calls(&self) -> MutexGuard<'_, Vec<u32>> {
+        self.cancelled_calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Unlinks `self` from its owner's intrusive `active_async_op` chain and clears
@@ -1215,13 +1291,16 @@ impl NativeAsyncOp {
     }
 }
 
-impl Drop for NativeAsyncOp {
-    fn drop(&mut self) {
-        self.unlink_from_owner();
-        if !self.fut_ptr.is_null() {
-            let p = std::mem::replace(&mut self.fut_ptr, ptr::null_mut());
-            unsafe { (self.drop_fn)(p) };
+/// Drops the Rust future of an operation that has no owner any more, then the
+/// operation. Goes through the pointer because the future may still use the
+/// operation, to cancel a call.
+unsafe fn destroy_async_op(op: *mut NativeAsyncOp) {
+    unsafe {
+        let (fut_ptr, drop_fn) = ((*op).fut_ptr, (*op).drop_fn);
+        if !fut_ptr.is_null() {
+            drop_fn(fut_ptr);
         }
+        drop(Box::from_raw(op));
     }
 }
 
@@ -1235,11 +1314,11 @@ unsafe extern "C" fn baml_native_rt_async_drop_on_worker(
     // Unlink from `task.active_async_op` while in `RUNNING` so STW GC can never
     // race with unlinking or freeing `AsyncRootTable`, then drop the Rust future
     // inside `SAFEPOINT_IN_NATIVE` so a slow `Future::drop` cannot stall GC.
-    let mut op = unsafe { Box::from_raw(op_ptr.cast::<NativeAsyncOp>()) };
-    op.unlink_from_owner();
+    let op = op_ptr.cast::<NativeAsyncOp>();
+    unsafe { (*op).unlink_from_owner() };
     if !worker_header.is_null() {
         let worker = unsafe { &mut *worker_header };
-        worker.in_native(move || drop(op));
+        worker.in_native(|| unsafe { destroy_async_op(op) });
         // Scope any deferred panic recorded inside `Future::drop` to this call
         // rather than letting it leak to an unrelated later native call.
         if let Some((kind, msg)) = NATIVE_RT_DEFERRED_PANIC.with(Cell::take)
@@ -1252,7 +1331,7 @@ unsafe extern "C" fn baml_native_rt_async_drop_on_worker(
             worker.throw_panic(panic);
         }
     } else {
-        drop(op);
+        unsafe { destroy_async_op(op) };
         let _ = NATIVE_RT_DEFERRED_PANIC.with(Cell::take);
     }
 }
@@ -1301,6 +1380,8 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
         drop_fn,
         roots: Vec::new(),
         free_roots: Vec::new(),
+        scope_start: 0,
+        cancelled_calls: Mutex::default(),
         owner: Some(owner),
         prev_op,
     });
@@ -1346,21 +1427,24 @@ pub unsafe extern "C" fn baml_native_rt_async_root_get(
     }
 }
 
-/// Returns how many root slots `op_ptr` has.
+/// Begins a scope of root slots and returns where the one around it began.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_async_root_mark(op_ptr: *mut c_void) -> u32 {
-    assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_root_mark");
-    let op = unsafe { &*op_ptr.cast::<NativeAsyncOp>() };
-    u32::try_from(op.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)")
+pub unsafe extern "C" fn baml_native_rt_async_scope_begin(op_ptr: *mut c_void) -> u32 {
+    assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_scope_begin");
+    let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
+    let start = u32::try_from(op.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)");
+    std::mem::replace(&mut op.scope_start, start)
 }
 
-/// Releases every root slot of `op_ptr` from `mark` on.
+/// Ends the innermost scope and releases its root slots. `outer` is what
+/// `baml_native_rt_async_scope_begin` returned.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_async_root_pop_to(op_ptr: *mut c_void, mark: u32) {
-    assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_root_pop_to");
+pub unsafe extern "C" fn baml_native_rt_async_scope_end(op_ptr: *mut c_void, outer: u32) {
+    assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_scope_end");
     let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
-    op.roots.truncate(mark as usize);
-    op.free_roots.retain(|&slot| slot < mark);
+    let start = std::mem::replace(&mut op.scope_start, outer);
+    op.roots.truncate(start as usize);
+    op.free_roots.retain(|&slot| slot < start);
 }
 
 /// Releases one root slot of `op_ptr`.
@@ -1368,8 +1452,7 @@ pub unsafe extern "C" fn baml_native_rt_async_root_pop_to(op_ptr: *mut c_void, m
 pub unsafe extern "C" fn baml_native_rt_async_root_free(op_ptr: *mut c_void, slot: u32) {
     assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_root_free");
     let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
-    op.roots[slot as usize] = Value::NULL;
-    op.free_roots.push(slot);
+    op.free_root(slot);
 }
 
 /// Returns a number that no other operation has, or had.
@@ -1589,6 +1672,13 @@ pub unsafe extern "C" fn baml_native_rt_take_deferred_panic(
     1
 }
 
+/// Drops the exception that the last runtime call raised. Returns 0 if there
+/// is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_drop_exception(worker: *mut OSWorker) -> u8 {
+    u8::from(unsafe { (*worker).take_exception() }.is_some())
+}
+
 /// Takes any pending deferred panic message and throws it on `worker`.
 /// Returns `1` if a deferred panic was pending and thrown, `0` otherwise.
 #[unsafe(no_mangle)]
@@ -1660,7 +1750,11 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_async_drop(op_ptr: *mut c_void) {
     if !op_ptr.is_null() {
-        unsafe { drop(Box::from_raw(op_ptr.cast::<NativeAsyncOp>())) };
+        let op = op_ptr.cast::<NativeAsyncOp>();
+        unsafe {
+            (*op).unlink_from_owner();
+            destroy_async_op(op);
+        }
     }
 }
 
@@ -1734,6 +1828,67 @@ pub unsafe extern "C" fn baml_native_rt_value_is_type(
     };
     let ok = unsafe { crate::ops::is_type(w, val, ty_ptr.addr().as_ptr().cast::<TypeObject>()) };
     u8::from(ok)
+}
+
+/// Writes the type of the value in `val_slot`, as `reflect.Type.of_value` gives it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_of(
+    worker: *mut OSWorker,
+    val_slot: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let ty = crate::reflect::value_concrete_ty(w, w.get_root(val_slot));
+    let ty = crate::reflect::alloc_type_val(w, ty.unwrap_or(RealizedTy::Unknown));
+    unsafe { *out = ty };
+}
+
+/// Writes a part of the type in `ty_slot`: the items of a list (`part` 0), the
+/// keys (1) or values (2) of a map, item `index` of a tuple (3), parameter
+/// `index` of a function (4) or field `index` of a class (5).
+///
+/// Looks inside a union for the member that has such a part. Returns 0 if
+/// there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_part(
+    worker: *mut OSWorker,
+    ty_slot: usize,
+    part: u8,
+    index: usize,
+    out: *mut Value,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let ty = crate::reflect::read_type_ty(w.get_root(ty_slot));
+    let Some(found) = ty.and_then(|ty| type_part(w, &ty, part, index)) else {
+        return 0;
+    };
+    let found = crate::reflect::alloc_type_val(w, found);
+    unsafe { *out = found };
+    1
+}
+
+fn type_part(
+    w: &OSWorker,
+    ty: &RealizedTy<TypeHead>,
+    part: u8,
+    index: usize,
+) -> Option<RealizedTy<TypeHead>> {
+    match (ty, part) {
+        (RealizedTy::Union(members), _) => {
+            members.iter().find_map(|ty| type_part(w, ty, part, index))
+        }
+        (RealizedTy::List(item), 0) => Some((**item).clone()),
+        (RealizedTy::Map { key, .. }, 1) => Some((**key).clone()),
+        (RealizedTy::Map { value, .. }, 2) => Some((**value).clone()),
+        (RealizedTy::Tuple(items), 3) => items.get(index).cloned(),
+        (RealizedTy::Function { params, .. }, 4) => params.get(index).map(|param| param.ty.clone()),
+        (RealizedTy::Class(class, args), 5) => {
+            let class = crate::reflect::type_context::as_class_ptr(*class)?;
+            let field = unsafe { class.as_ref() }.fields().get(index)?;
+            Some(crate::ops::substitute_template_ty(w, &field.ty, args))
+        }
+        _ => None,
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1852,6 +2007,7 @@ pub unsafe extern "C" fn baml_native_rt_call_start(
     };
     let w = unsafe { &mut *worker };
     let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
+    op.free_cancelled_calls();
     let func = op.roots[func_slot as usize];
     let args = if arg_count == 0 {
         &[]
@@ -1929,11 +2085,15 @@ pub unsafe extern "C" fn baml_native_rt_call_try_poll(
 /// Cancels a call started with [`baml_native_rt_call_start`]. Never touches the
 /// heap, so a Rust future can call it when it is dropped, in any worker state.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_call_cancel(call: *const StartedCall) {
+pub unsafe extern "C" fn baml_native_rt_call_cancel(op_ptr: *mut c_void, call: *const StartedCall) {
     // SAFETY: `call` came from `call_start`, and the scheduler outlives its operations.
     let call = unsafe { &*call };
     let sched = unsafe { &*call.scheduler.get().cast::<Scheduler>() };
     sched.cancel_task(call.task);
+    // SAFETY: The future that made the call belongs to the operation, which
+    // outlives it.
+    let op = unsafe { &*op_ptr.cast::<NativeAsyncOp>() };
+    op.lock_cancelled_calls().push(call.slot);
 }
 
 /// Raises a typed `baml.panics.UserPanic` (`"UNIMPLEMENTED_NATIVE_STDLIB: <name>"`)

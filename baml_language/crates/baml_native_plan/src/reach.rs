@@ -18,10 +18,11 @@ use baml_bcu::{
     mir::{
         AggregateKind, AllocHeapOp, BinOp, CellId, Constant, FuncUse, GlobalUse, InlineHeapOp,
         IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind, MirVisitor,
-        Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, RustFnMeta,
-        Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue,
+        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
+pub use baml_bcu::{RustCallAbi, ScalarAbi};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 use baml_type::{Literal, StructuralInterface};
 use bex2_abi::WellKnownClass;
@@ -110,22 +111,12 @@ impl CallValAbi {
     }
 }
 
-/// An unboxed scalar at a call boundary: `i64`, `f64` or an `i8` bool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScalarAbi {
-    Int,
-    Float,
-    Bool,
-}
-
-impl ScalarAbi {
-    /// The runtime `Value` header tag of a boxed scalar.
-    pub const fn tag(self) -> bex2_heap_types::TruncatedTypeTag {
-        match self {
-            Self::Int => bex2_heap_types::TruncatedTypeTag::INT,
-            Self::Float => bex2_heap_types::TruncatedTypeTag::FLOAT,
-            Self::Bool => bex2_heap_types::TruncatedTypeTag::BOOL,
-        }
+/// The runtime `Value` header tag of a boxed scalar.
+pub const fn scalar_tag(scalar: ScalarAbi) -> bex2_heap_types::TruncatedTypeTag {
+    match scalar {
+        ScalarAbi::Int => bex2_heap_types::TruncatedTypeTag::INT,
+        ScalarAbi::Float => bex2_heap_types::TruncatedTypeTag::FLOAT,
+        ScalarAbi::Bool => bex2_heap_types::TruncatedTypeTag::BOOL,
     }
 }
 
@@ -613,35 +604,12 @@ fn classify_builtin(
     }
 }
 
-/// Resolved BEP-092 C-ABI calling convention for a reachable `rust function`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Bep092CallAbi {
-    /// Direct unboxed C call (`extern "C" fn(arg_0: i64/f64/bool, ...) -> i64/f64/bool/()`)
-    /// with no `argv`/`out`. A `null` return is `ret: None`.
-    /// - `catch_unwind == false` (stdlib): no `BamlCtx`, no anchor stub, and no exception check.
-    /// - `catch_unwind == true` (non-stdlib): `ctx: *mut OSWorker` comes first; anchored so
-    ///   `catch_bare_scalar` can raise `UserPanic`, with caller checking `pending_exception`.
-    BareScalar {
-        params: Vec<ScalarAbi>,
-        ret: Option<ScalarAbi>,
-        catch_unwind: bool,
-    },
-    /// Marshaled owned sync or `//rust:gc` sync:
-    /// `extern "C" fn(ctx: *mut OSWorker, argv: *const Value, out: *mut Value)`.
-    /// `argv` layout is strictly `[args..., type_args...]`.
-    MarshaledSync { type_arity: usize },
-    /// `//rust:async` or `//rust:gc + //rust:async`:
-    /// `extern "C" fn(ctx: *mut OSWorker, argv: *const Value) -> *mut c_void`.
-    /// Returns a `NativeAsyncOp` pointer driven by `baml_native_rt_async_poll` + `baml_rt_io_wait`.
-    Async { type_arity: usize },
-}
-
 /// Resolved metadata for a reachable BEP-092 `rust function`.
 #[derive(Debug, Clone)]
 pub struct Bep092RustFnSpec {
     pub fid: FuncId,
     pub symbol_name: String,
-    pub abi: Bep092CallAbi,
+    pub abi: RustCallAbi,
 }
 
 /// How a call to a reachable builtin function lowers.
@@ -2442,7 +2410,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
                 } else if !matches!(
                     self.builtins.get(&fid),
                     Some(BuiltinCallee::Rust(Bep092RustFnSpec {
-                        abi: Bep092CallAbi::BareScalar {
+                        abi: RustCallAbi::BareScalar {
                             catch_unwind: false,
                             ..
                         },
@@ -2531,33 +2499,6 @@ pub fn format_func_display_name(
     }
 }
 
-fn tmpl_bep092_scalar(tmpl: &TyTemplate) -> Option<ScalarAbi> {
-    match tmpl {
-        TyTemplate::Int => Some(ScalarAbi::Int),
-        TyTemplate::Float | TyTemplate::Literal(Literal::Float(_), _) => Some(ScalarAbi::Float),
-        TyTemplate::Bool => Some(ScalarAbi::Bool),
-        _ => None,
-    }
-}
-
-fn tmpl_is_null(tmpl: &TyTemplate) -> bool {
-    match tmpl {
-        TyTemplate::Null => true,
-        TyTemplate::Union(members) => {
-            !members.is_empty() && members.iter().all(|m| matches!(m, TyTemplate::Null))
-        }
-        _ => false,
-    }
-}
-
-fn tmpl_throws_is_never(tmpl: &TyTemplate) -> bool {
-    match tmpl {
-        TyTemplate::Never => true,
-        TyTemplate::Union(members) => members.iter().all(tmpl_throws_is_never),
-        _ => false,
-    }
-}
-
 /// Resolves the BEP-092 C symbol name and calling convention of a `rust
 /// function` with a C symbol; `None` when its key has no C symbol.
 fn resolve_bep092_rust_fn_spec(
@@ -2605,7 +2546,7 @@ fn resolve_bep092_rust_fn_spec(
     Some(Bep092RustFnSpec {
         fid,
         symbol_name,
-        abi: resolve_bep092_abi(
+        abi: RustCallAbi::of(
             rust_meta,
             lf.body.signature.as_ref(),
             is_rust_class_method,
@@ -2614,58 +2555,19 @@ fn resolve_bep092_rust_fn_spec(
     })
 }
 
-/// The C-ABI calling convention of a `rust function` with `rust_meta` and
-/// `sig`. Scalar sync functions call directly; a non-stdlib one also passes
-/// the worker so `catch_bare_scalar` can turn a Rust panic into a BAML
-/// `UserPanic` instead of aborting.
-fn resolve_bep092_abi(
-    rust_meta: &RustFnMeta,
-    sig: Option<&RuntimeSignature>,
-    is_rust_class_method: bool,
-    is_stdlib: bool,
-) -> Bep092CallAbi {
-    let type_arity = sig.map_or(0, |s| s.type_param_names.len());
-    let bare_scalar = || {
-        let sig = sig?;
-        if rust_meta.directives.has(RustDirective::Gc)
-            || type_arity != 0
-            || !tmpl_throws_is_never(&sig.throws_type)
-            || (is_rust_class_method && sig.param_names.first().is_some_and(|p| p == "self"))
-        {
-            return None;
-        }
-        let ret = tmpl_bep092_scalar(&sig.return_type);
-        if ret.is_none() && !tmpl_is_null(&sig.return_type) {
-            return None;
-        }
-        let params = sig
-            .param_types
-            .iter()
-            .map(tmpl_bep092_scalar)
-            .collect::<Option<_>>()?;
-        Some(Bep092CallAbi::BareScalar {
-            params,
-            ret,
-            catch_unwind: !is_stdlib,
-        })
-    };
-    if rust_meta.directives.has(RustDirective::Async) {
-        Bep092CallAbi::Async { type_arity }
-    } else {
-        bare_scalar().unwrap_or(Bep092CallAbi::MarshaledSync { type_arity })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use baml_base::{ClaimedIdentity, LangPackage, Name, RustDirectives};
     use baml_bcu::{
         BcuMeta, LocalClassDecl, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalTypeDef,
         PackageInterface,
-        mir::{BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, RuntimeSignature},
+        mir::{
+            BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, RuntimeSignature,
+            RustFnMeta,
+        },
     };
     use baml_mir_linker::{LinkedPackage, PackageIdx};
-    use baml_type::{CallLayout, ClassCrossing, Freshness, WireName, wire::Digest};
+    use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
 
     use super::*;
 
@@ -2981,58 +2883,6 @@ mod tests {
     }
 
     #[test]
-    fn bep092_scalar_and_abi_enforce_literal_unit_and_non_stdlib_unwind_safety() {
-        // `Literal::Int` and `Literal::Bool` lower to `LiteralUnit` in `baml_rust_workspace`
-        // and must NOT use `BareScalar`.
-        assert_eq!(tmpl_bep092_scalar(&TyTemplate::Int), Some(ScalarAbi::Int));
-        assert_eq!(tmpl_bep092_scalar(&TyTemplate::Bool), Some(ScalarAbi::Bool));
-        assert_eq!(
-            tmpl_bep092_scalar(&TyTemplate::Literal(Literal::Int(42), Freshness::Regular)),
-            None
-        );
-        assert_eq!(
-            tmpl_bep092_scalar(&TyTemplate::Literal(
-                Literal::Bool(true),
-                Freshness::Regular
-            )),
-            None
-        );
-        assert_eq!(
-            tmpl_bep092_scalar(&TyTemplate::Literal(
-                Literal::Float("1.5".to_string()),
-                Freshness::Regular
-            )),
-            Some(ScalarAbi::Float)
-        );
-
-        let rust_meta = RustFnMeta {
-            crate_name: None,
-            directives: RustDirectives::NONE,
-        };
-        let scalar_sig = test_int_sig(&["x"]);
-
-        // Stdlib sync scalar fn keeps direct `BareScalar { catch_unwind: false }`.
-        assert_eq!(
-            resolve_bep092_abi(&rust_meta, Some(&scalar_sig), false, true),
-            Bep092CallAbi::BareScalar {
-                params: vec![ScalarAbi::Int],
-                ret: Some(ScalarAbi::Int),
-                catch_unwind: false,
-            }
-        );
-
-        // Non-stdlib sync scalar fn uses lightweight `BareScalar { catch_unwind: true }`.
-        assert_eq!(
-            resolve_bep092_abi(&rust_meta, Some(&scalar_sig), false, false),
-            Bep092CallAbi::BareScalar {
-                params: vec![ScalarAbi::Int],
-                ret: Some(ScalarAbi::Int),
-                catch_unwind: true,
-            }
-        );
-    }
-
-    #[test]
     fn user_rust_crate_targets_guard_io_runtime_and_seed_local_types() {
         // User package declaring a `rust "std_fs"` function (same name as a stdlib IO
         // crate!) plus an unreferenced local Class and Enum.
@@ -3117,7 +2967,7 @@ mod tests {
         );
         assert_eq!(
             rust_fns[0].abi,
-            Bep092CallAbi::BareScalar {
+            RustCallAbi::BareScalar {
                 params: Vec::new(),
                 ret: Some(ScalarAbi::Int),
                 catch_unwind: true,

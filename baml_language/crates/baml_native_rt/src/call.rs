@@ -8,7 +8,7 @@ use std::{
 
 use bex2_heap_types::StartedCall;
 
-use crate::{__glue::RawVal, BamlCtx, ExitNativeGuard, current_poll_ctx, ffi};
+use crate::{__glue::RawVal, BamlCtx, ExitNativeGuard, api::polling_worker, ffi};
 
 /// Root slot of what a [`CallTask`] finished with.
 pub(crate) enum CallOutcome {
@@ -78,11 +78,7 @@ impl CallTask {
         func_slot: u32,
         args: impl FnOnce(*mut BamlCtx) -> Vec<RawVal>,
     ) -> Self {
-        let ctx = current_poll_ctx();
-        assert!(
-            !ctx.is_null(),
-            "a BAML function can only be called while BAML polls the Rust function"
-        );
+        let ctx = polling_worker();
         let waker = Arc::new(CallWaker::default());
         let mut started = StartedCall::default();
         let _running = ExitNativeGuard::enter(ctx);
@@ -128,11 +124,7 @@ impl CallTask {
         };
         // Set the waker before looking, so a call that finishes in between wakes it.
         self.waker.set(cx.waker());
-        let ctx = current_poll_ctx();
-        assert!(
-            !ctx.is_null(),
-            "a BAML call can only be awaited in the Rust function that started it"
-        );
+        let ctx = polling_worker();
         let status = {
             let _running = ExitNativeGuard::enter(ctx);
             // SAFETY: `slot` is the root slot that `call_start` returned.
@@ -154,7 +146,7 @@ impl Drop for CallTask {
         if let CallState::Running(call) = &self.state {
             drop(self.waker.take());
             // SAFETY: `call` came from `call_start`. This never touches the heap.
-            unsafe { ffi::baml_native_rt_call_cancel(call) };
+            unsafe { ffi::baml_native_rt_call_cancel(self.op_ptr as *mut c_void, call) };
         }
     }
 }

@@ -2,19 +2,20 @@
 
 use std::{ffi::c_void, future::Future, marker::PhantomData};
 
-use super::{AsyncBaml, Baml, BamlType, CallError, Names};
+use super::{AsyncBaml, Baml, BamlType, CallError, Names, Part};
 pub use super::{
-    Cast, Class, Decode, Depth, Holding, IntoBaml, ReadOwned, Reading, Roots, RustClass,
+    Cast, Class, Decode, Depth, Expected, Holding, IntoBaml, ReadOwned, Reading, Roots, RustClass,
     errors::Thrown, values::Params,
 };
 pub use crate::__glue::{
-    RawVal, catch_async_start, catch_bare_scalar, catch_sync, instance_get_field, is_enum_of,
-    is_instance_of_class, verify_abi_link, write_out,
+    RawVal, RootMarkGuard, alloc_enum_by_ptr, catch_async_start, catch_bare_scalar, catch_sync,
+    enum_discriminant, get_root_raw, instance_get_field, is_enum_of, is_instance_of_class,
+    push_root_raw, type_class, type_compound, type_enum, verify_abi_link, write_out,
 };
 use crate::{
     __glue::{
-        __AsyncIntoThrownRawVal, __AsyncToRawVal, __IntoThrownRawVal, RootMarkGuard, get_root_raw,
-        push_root_raw, spawn_gc_async, write_raw_result,
+        __AsyncIntoThrownRawVal, __AsyncToRawVal, __IntoThrownRawVal, spawn_gc_async,
+        write_raw_result,
     },
     BamlCtx,
 };
@@ -58,23 +59,67 @@ const fn worker_roots(ctx: *mut BamlCtx) -> Roots {
     }
 }
 
+/// The type that a function returns in this call, which the compiled caller
+/// passes as the last argument.
+#[derive(Clone, Copy)]
+pub struct ReturnType(Place);
+
+#[derive(Clone, Copy)]
+enum Place {
+    Read(RawVal),
+    Held(u32),
+}
+
+impl ReturnType {
+    /// For a function without `baml`.
+    ///
+    /// # Safety
+    /// `argv[index]` must be a type, and the collector must not run until it
+    /// is used.
+    #[must_use]
+    pub unsafe fn read(argv: *const RawVal, index: usize) -> Self {
+        Self(Place::Read(unsafe { crate::__glue::arg(argv, index) }))
+    }
+
+    /// For a function with `baml`.
+    ///
+    /// # Safety
+    /// `argv[index]` must be a type, and nothing may have run the collector yet.
+    #[must_use]
+    pub unsafe fn hold(cx: Holding<'_>, argv: *const RawVal, index: usize) -> Self {
+        Self(Place::Held(unsafe {
+            cx.roots.hold(crate::__glue::arg(argv, index))
+        }))
+    }
+}
+
 /// Encodes what a Rust function returned. Runs the collector only after every
 /// `Ref` in `value` is rooted.
-unsafe fn finish<T>(roots: Roots, mut value: impl IntoBaml<T>) -> RawVal {
+unsafe fn finish<T>(roots: Roots, ty: ReturnType, mut value: impl IntoBaml<T>) -> RawVal {
     unsafe {
         let _guard = RootMarkGuard::enter(roots.ctx);
         value.pin(roots);
-        value.encode(roots)
+        let ty = match ty.0 {
+            Place::Read(ty) => ty,
+            Place::Held(slot) => roots.get(slot),
+        };
+        value.encode(roots, Expected::new(roots, ty))
     }
 }
 
 /// Writes the result of a function that does not throw.
 ///
 /// # Safety
-/// `ctx` must be the running worker, and `out` valid for a write.
-pub unsafe fn write<T>(ctx: *mut BamlCtx, out: *mut RawVal, value: impl IntoBaml<T>) {
+/// `ctx` must be the running worker, `ty` the type that this call returns, and
+/// `out` valid for a write.
+pub unsafe fn write<T>(
+    ctx: *mut BamlCtx,
+    out: *mut RawVal,
+    ty: ReturnType,
+    value: impl IntoBaml<T>,
+) {
     unsafe {
-        write_out(out, finish(worker_roots(ctx), value));
+        write_out(out, finish(worker_roots(ctx), ty, value));
     }
 }
 
@@ -85,23 +130,26 @@ pub unsafe fn write<T>(ctx: *mut BamlCtx, out: *mut RawVal, value: impl IntoBaml
 pub unsafe fn write_result<T, E: Thrown>(
     ctx: *mut BamlCtx,
     out: *mut RawVal,
+    ty: ReturnType,
     result: Result<impl IntoBaml<T>, impl Into<CallError<E>>>,
 ) {
     let result = result.map_err(|error| Raise(error.into()));
     unsafe {
         write_raw_result(ctx, out, result, |ctx, value| {
-            finish(worker_roots(ctx), value)
-        })
-    };
+            finish(worker_roots(ctx), ty, value)
+        });
+    }
 }
 
 /// Starts an async function. `build` gets its `baml`, decodes the arguments
-/// and returns the future.
+/// and returns the future. Argument `return_type` is as for [`ReturnType`].
 ///
 /// # Safety
 /// `ctx` must be the running worker, and `build` must not run the collector.
 pub unsafe fn start_async<T, R, E, X, F>(
     ctx: *mut BamlCtx,
+    argv: *const RawVal,
+    return_type: usize,
     build: impl FnOnce(AsyncBaml<'static>, Holding<'static>) -> F,
 ) -> *mut c_void
 where
@@ -117,10 +165,12 @@ where
                 ctx,
                 op: cx.op_ptr as *mut c_void,
             };
+            // Only the number, because `RawVal` is not `Send`.
+            let ty = roots.hold(crate::__glue::arg(argv, return_type));
             let future = build(AsyncBaml::new(cx.op_ptr), roots.holding());
             async move {
                 match future.await {
-                    Ok(value) => Ok(Return::<R, T>(value, PhantomData)),
+                    Ok(value) => Ok(Return::<R, T>(value, ty, PhantomData)),
                     Err(error) => Err(Raise(error.into())),
                 }
             }
@@ -128,12 +178,13 @@ where
     }
 }
 
-/// What an async function returned, as a value for `T`.
-struct Return<R, T>(R, Names<T>);
+/// What an async function returned, as a value for `T`, and the entry that
+/// holds the exact type.
+struct Return<R, T>(R, u32, Names<T>);
 
 unsafe impl<T, R: IntoBaml<T>> __AsyncToRawVal for Return<R, T> {
     unsafe fn async_to_raw(self, ctx: *mut BamlCtx, op: *mut c_void) -> RawVal {
-        unsafe { finish(Roots { ctx, op }, self.0) }
+        unsafe { finish(Roots { ctx, op }, ReturnType(Place::Held(self.1)), self.0) }
     }
 }
 
@@ -166,6 +217,7 @@ unsafe impl<E: Thrown> __AsyncIntoThrownRawVal for Raise<E> {
 /// is created.
 pub struct Fields<const N: usize> {
     roots: Roots,
+    class: *const u8,
     slots: [usize; N],
     len: usize,
     _guard: RootMarkGuard,
@@ -173,36 +225,48 @@ pub struct Fields<const N: usize> {
 
 impl<const N: usize> Fields<N> {
     /// # Safety
-    /// `roots.ctx` must be the running worker, and no `Ref` may be alive.
+    /// `roots.ctx` must be the running worker, no `Ref` may be alive, and
+    /// `class` must be a class that is not generic.
     #[must_use]
-    pub unsafe fn new(roots: Roots) -> Self {
+    pub unsafe fn new(roots: Roots, class: *const u8) -> Self {
         Self {
             roots,
+            class,
             slots: [0; N],
             len: 0,
             _guard: unsafe { RootMarkGuard::enter(roots.ctx) },
         }
     }
 
-    /// Adds the next field, whose type is `T`.
+    /// Adds the next field.
+    ///
+    /// # Safety
+    /// The type of the field must be `T`.
     #[must_use]
-    pub fn field<T>(mut self, value: impl IntoBaml<T>) -> Self {
-        // SAFETY: By the contract of `new`.
-        self.slots[self.len] = unsafe { push_root_raw(self.roots.ctx, value.encode(self.roots)) };
+    pub unsafe fn field<T: BamlType>(mut self, value: impl IntoBaml<T>) -> Self {
+        let roots = self.roots;
+        unsafe {
+            let expected = if T::EXACT {
+                Expected::UNKNOWN
+            } else {
+                let class = crate::__glue::type_class(roots.ctx, self.class);
+                Expected::new(roots, class).part::<T>(roots, Part::Field, self.len)
+            };
+            let value = value.encode(roots, expected);
+            self.slots[self.len] = push_root_raw(roots.ctx, value);
+        }
         self.len += 1;
         self
     }
 
-    /// Creates the object.
-    ///
-    /// # Safety
-    /// The fields must be those of `class`, in order.
-    pub unsafe fn finish(self, class: *const u8) -> RawVal {
+    #[must_use]
+    pub fn finish(self) -> RawVal {
         assert_eq!(self.len, N, "a BAML object needs a value for each field");
         let ctx = self.roots.ctx;
+        // SAFETY: By the contracts of `new` and `field`.
         unsafe {
             let fields = self.slots.map(|slot| get_root_raw(ctx, slot));
-            crate::__glue::alloc_instance_by_class(ctx, class, &fields)
+            crate::__glue::alloc_instance_by_class(ctx, self.class, &fields)
         }
     }
 }

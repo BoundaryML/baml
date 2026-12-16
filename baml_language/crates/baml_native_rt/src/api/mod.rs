@@ -8,13 +8,14 @@
 //! The rules that keep this safe:
 //!
 //! - The collector moves objects, but only runs while an object is created or
-//!   in `allow_gc`. Both need `&mut Baml`, so no [`Ref`] can be alive then.
+//!   changed, or in `allow_gc`. All need `&mut Baml`, so no [`Ref`] is alive then.
 //! - A [`Handle`] is an index into a table of roots, which the collector
 //!   updates. Its lifetime ends with the scope that owns the table entry.
 
 mod asynch;
 mod baml;
 mod errors;
+mod expected;
 #[doc(hidden)]
 pub mod glue;
 mod json;
@@ -23,6 +24,7 @@ mod values;
 
 use std::{ffi::c_void, marker::PhantomData};
 
+pub(crate) use asynch::polling_worker;
 pub use asynch::{Access, AsyncBaml};
 pub use baml::{Baml, Handle, RefMut, Type};
 pub use errors::{
@@ -30,6 +32,9 @@ pub use errors::{
     HostContractViolation, HostUnavailable, IndexOutOfBounds, Integer, InvalidFieldAccess,
     MapKeyNotFound, NegativeBitShift, Panic, SdkPanic, StackOverflow, Unreachable, UserPanic,
 };
+#[doc(hidden)]
+pub use expected::Expected;
+use expected::Part;
 pub use json::{Json, JsonRef};
 pub use refs::{Iter, MapIter, Ref};
 pub use values::RustObject;
@@ -59,7 +64,11 @@ pub unsafe trait BamlType: Sized + 'static {
     /// What is written into a list, map or field, such as `&Handle<'h, User>`.
     type Arg<'h>: IntoBaml<Self>;
 
-    /// The runtime's object for this type, or null for `unknown`.
+    /// Whether this says all there is to know about the BAML type. If not, a
+    /// value is checked when it goes back to BAML.
+    const EXACT: bool;
+
+    /// The runtime's object for this type, or null if it is not `EXACT`.
     ///
     /// # Safety
     /// `ctx` must be the running worker. This may run the collector.
@@ -99,11 +108,13 @@ pub unsafe trait IntoBaml<T>: Sized {
     /// The caller must release the roots, and only after `encode`.
     unsafe fn pin(&mut self, _roots: Roots) {}
 
-    /// Makes the BAML value. This may run the collector.
+    /// Makes the BAML value. This may run the collector, and may leave roots on
+    /// the worker's stack.
     ///
     /// # Safety
-    /// `roots` must be the table that the handles inside belong to.
-    unsafe fn encode(self, roots: Roots) -> RawVal;
+    /// `roots` must be the table that the handles inside belong to, and
+    /// `expected` must come from a type that `T` stands for.
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal;
 }
 
 /// An owned Rust value that can be copied out of a BAML value of type `T`.
@@ -195,20 +206,23 @@ impl Roots {
         raw
     }
 
-    unsafe fn mark(self) -> u32 {
+    /// Begins a scope, which [`end_scope`](Self::end_scope) ends when it is
+    /// given the number that this returns.
+    unsafe fn begin_scope(self) -> usize {
         if self.op.is_null() {
-            let mark = unsafe { ffi::baml_native_rt_root_mark(self.ctx) };
-            u32::try_from(mark).expect("too many BAML handles")
+            unsafe { ffi::baml_native_rt_root_mark(self.ctx) }
         } else {
-            unsafe { ffi::baml_native_rt_async_root_mark(self.op) }
+            unsafe { ffi::baml_native_rt_async_scope_begin(self.op) as usize }
         }
     }
 
-    unsafe fn release_to(self, mark: u32) {
+    /// Releases every entry that was added in the scope.
+    unsafe fn end_scope(self, scope: usize) {
         if self.op.is_null() {
-            unsafe { ffi::baml_native_rt_pop_roots_to(self.ctx, mark as usize) };
+            unsafe { ffi::baml_native_rt_pop_roots_to(self.ctx, scope) };
         } else {
-            unsafe { ffi::baml_native_rt_async_root_pop_to(self.op, mark) };
+            let outer = u32::try_from(scope).expect("it came from `begin_scope`");
+            unsafe { ffi::baml_native_rt_async_scope_end(self.op, outer) };
         }
     }
 

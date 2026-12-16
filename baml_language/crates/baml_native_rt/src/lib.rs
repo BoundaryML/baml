@@ -2055,6 +2055,22 @@ mod ffi {
             user_data: *mut c_void,
             write_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
         );
+        pub(crate) fn baml_native_rt_alloc_rust_object(
+            ctx: *mut BamlCtx,
+            class: *const u8,
+            ty_slot: usize,
+            data: *mut c_void,
+            vtable: *const bex2_heap_types::RustPayloadVTable,
+            out: *mut RawVal,
+        );
+        pub(crate) fn baml_native_rt_type_of(ctx: *mut BamlCtx, val_slot: usize, out: *mut RawVal);
+        pub(crate) fn baml_native_rt_type_part(
+            ctx: *mut BamlCtx,
+            ty_slot: usize,
+            part: u8,
+            index: usize,
+            out: *mut RawVal,
+        ) -> u8;
         pub(crate) fn baml_native_rt_value_is_type(
             ctx: *mut BamlCtx,
             val_slot: usize,
@@ -2087,7 +2103,7 @@ mod ffi {
             op_ptr: *mut c_void,
             slot: u32,
         ) -> u8;
-        pub(crate) fn baml_native_rt_call_cancel(call: *const StartedCall);
+        pub(crate) fn baml_native_rt_call_cancel(op_ptr: *mut c_void, call: *const StartedCall);
         pub(crate) fn baml_native_rt_swap_poll_ctx(new_ctx: *mut c_void) -> *mut c_void;
         pub(crate) fn baml_native_rt_get_poll_ctx() -> *mut c_void;
         pub(crate) fn baml_native_rt_set_deferred_panic(kind: u8, ptr: *const u8, len: usize);
@@ -2156,8 +2172,9 @@ mod ffi {
             slot: u32,
             out: *mut RawVal,
         );
-        pub(crate) fn baml_native_rt_async_root_mark(op_ptr: *mut c_void) -> u32;
-        pub(crate) fn baml_native_rt_async_root_pop_to(op_ptr: *mut c_void, mark: u32);
+        pub(crate) fn baml_native_rt_async_scope_begin(op_ptr: *mut c_void) -> u32;
+        pub(crate) fn baml_native_rt_async_scope_end(op_ptr: *mut c_void, outer: u32);
+        pub(crate) fn baml_native_rt_drop_exception(ctx: *mut BamlCtx) -> u8;
         pub(crate) fn baml_native_rt_async_root_free(op_ptr: *mut c_void, slot: u32);
         pub(crate) fn baml_native_rt_async_id(op_ptr: *mut c_void) -> u64;
         pub(crate) fn baml_native_rt_waker_clone(data: *const c_void) -> *const c_void;
@@ -2280,6 +2297,7 @@ pub mod __glue {
     pub const PRIM_BIGINT: u8 = 7;
     pub const PRIM_TYPE: u8 = 8;
     pub const PRIM_NEVER: u8 = 9;
+    pub const PRIM_JSON: u8 = 10;
 
     #[inline]
     pub unsafe fn type_prim(ctx: *mut BamlCtx, kind: u8) -> RawVal {
@@ -3235,6 +3253,12 @@ pub mod __glue {
     pub unsafe fn map_len(raw: RawVal) -> usize {
         let map = unsafe { map_object(raw) };
         unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) as usize }
+    }
+
+    /// Whether the map was declared with `string` keys.
+    pub unsafe fn map_has_string_keys(raw: RawVal) -> bool {
+        let key_type = unsafe { (*map_object(raw)).key_ty.as_ref() };
+        matches!(key_type.ty, baml_type::RealizedTy::String)
     }
 
     /// Every entry the map had at one moment during the call, in insertion

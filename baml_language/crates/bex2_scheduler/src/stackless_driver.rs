@@ -54,7 +54,8 @@ use crate::{
 /// [`bex2_heap::set_monotonic_clock`] (the host clock on wasm).
 #[inline]
 pub fn monotonic_now_ns() -> u64 {
-    bex2_heap::monotonic_ns()
+    // As for the stackful scheduler, 0 is kept for "idle".
+    bex2_heap::monotonic_ns().max(1)
 }
 
 /// Cooperative pump callback status returned by [`ExternalPumpFn`]:

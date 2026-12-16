@@ -11,7 +11,7 @@ use baml_bcu::{
 use baml_native_plan::{
     patterns::{TailCallFrame, is_tail_position_call},
     reach::{
-        Bep092CallAbi, Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncSpec, ScalarAbi,
+        Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncSpec, RustCallAbi, ScalarAbi,
         template_to_type_key,
     },
     runtime_imports::RtImport,
@@ -1092,9 +1092,10 @@ impl<'a> FnCx<'_, 'a> {
         let Some(&import) = self.m.named_imports.get(&spec.symbol_name) else {
             return Err(self.unsupported("Bep092RustCall", "BEP-092 import not declared"));
         };
-        let argv_of = |s: &mut Self, type_arity: usize| -> R<Operand> {
-            if type_args.len() < type_arity {
-                return Err(s.unsupported(
+        let argv_of =
+            |s: &mut Self, type_arity: usize, return_type: Option<&TyTemplate>| -> R<Operand> {
+                if type_args.len() < type_arity {
+                    return Err(s.unsupported(
                     "Bep092TypeArgs",
                     format!(
                         "call to `{}` passed {} type argument(s), expected at least {type_arity}",
@@ -1102,13 +1103,16 @@ impl<'a> FnCx<'_, 'a> {
                         type_args.len()
                     ),
                 ));
-            }
-            let mut argv = args.to_vec();
-            argv.extend_from_slice(&type_args[..type_arity]);
-            Ok(s.val_slice(&argv))
-        };
+                }
+                let mut argv = args.to_vec();
+                argv.extend_from_slice(&type_args[..type_arity]);
+                if let Some(ty) = return_type {
+                    argv.push(s.eval_callee_ty_template(ty, &type_args[..type_arity])?);
+                }
+                Ok(s.val_slice(&argv))
+            };
         match &spec.abi {
-            Bep092CallAbi::BareScalar {
+            RustCallAbi::BareScalar {
                 params,
                 ret,
                 catch_unwind,
@@ -1163,8 +1167,11 @@ impl<'a> FnCx<'_, 'a> {
                     None => self.null_val(),
                 })
             }
-            Bep092CallAbi::MarshaledSync { type_arity } => {
-                let argv = argv_of(self, *type_arity)?;
+            RustCallAbi::MarshaledSync {
+                type_arity,
+                return_type,
+            } => {
+                let argv = argv_of(self, *type_arity, return_type.as_ref())?;
                 let out = self.scratch(16);
                 self.zero_frame(out, 16);
                 self.emit_call(
@@ -1180,8 +1187,11 @@ impl<'a> FnCx<'_, 'a> {
                 )?;
                 Ok(self.load_frame_val(out))
             }
-            Bep092CallAbi::Async { type_arity } => {
-                let argv = argv_of(self, *type_arity)?;
+            RustCallAbi::Async {
+                type_arity,
+                return_type,
+            } => {
+                let argv = argv_of(self, *type_arity, return_type.as_ref())?;
                 let op = self.emit_call(
                     Callee::Direct(import),
                     vec![Operand::Worker, argv],

@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use super::{BamlStr, BigInt, Depth, IntoBaml, Json, Roots};
+use super::{BamlStr, BigInt, Depth, Expected, IntoBaml, Json, Roots};
 use crate::{
     __glue::{self, RawVal},
     ffi,
@@ -95,7 +95,7 @@ impl Panic {
             let _guard = __glue::RootMarkGuard::enter(ctx);
             let slots: Vec<usize> = fields
                 .into_iter()
-                .map(|field| __glue::push_root_raw(ctx, field.encode(roots)))
+                .map(|field| __glue::push_root_raw(ctx, field.encode(roots, Expected::UNKNOWN)))
                 .collect();
             let fields: Vec<RawVal> = slots
                 .into_iter()

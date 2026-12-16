@@ -65,14 +65,15 @@ fn finalizer_shutdown_timeout() -> Duration {
     Duration::from_millis(ms)
 }
 
-/// Monotonic nanoseconds since process timer epoch (never called when no timers are armed).
+/// Monotonic nanoseconds since the first call, plus one: the preemption monitor
+/// takes a start time of 0 to mean that a worker is idle.
 #[inline]
 pub fn monotonic_now_ns() -> u64 {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
     let origin = ORIGIN.get_or_init(Instant::now);
     #[allow(clippy::cast_possible_truncation)]
     {
-        origin.elapsed().as_nanos() as u64
+        origin.elapsed().as_nanos() as u64 + 1
     }
 }
 

@@ -5,8 +5,8 @@ use std::{ffi::c_void, fmt, sync::Arc};
 use bex2_heap_types::RustPayloadVTable;
 
 use super::{
-    Any, Array, BamlBytes, BamlStr, BamlType, BigInt, Bytes, Cast, Decode, Depth, Func, Handle,
-    Holding, IntoBaml, Json, Map, ReadOwned, Reading, Ref, Roots, RustClass, Str,
+    Any, Array, BamlBytes, BamlStr, BamlType, BigInt, Bytes, Cast, Decode, Depth, Expected, Func,
+    Handle, Holding, IntoBaml, Json, Map, Part, ReadOwned, Reading, Ref, Roots, RustClass, Str,
 };
 use crate::{
     __glue::{self, __FromRawVal, __ToRawVal, ObjectLayout, RawVal},
@@ -23,6 +23,8 @@ macro_rules! plain_values {
             type Ref<'a> = $read;
             type Held<'s> = $value;
             type Arg<'h> = $value;
+
+            const EXACT: bool = true;
 
             unsafe fn type_object(ctx: *mut BamlCtx) -> RawVal {
                 unsafe { <$value as __ToRawVal>::baml_type(ctx) }
@@ -44,7 +46,7 @@ macro_rules! plain_values {
         }
 
         unsafe impl IntoBaml<$ty> for $value {
-            unsafe fn encode(self, roots: Roots) -> RawVal {
+            unsafe fn encode(self, roots: Roots, _expected: Expected) -> RawVal {
                 unsafe { __ToRawVal::to_raw(self, roots.ctx) }
             }
         }
@@ -82,11 +84,13 @@ pub(super) fn is_string(raw: RawVal) -> bool {
 
 /// Types that are read through a [`Ref`] and kept as a [`Handle`].
 macro_rules! object_types {
-    ($([$($g:tt)*] $ty:ty, $type_object:expr;)*) => {$(
+    ($([$($g:tt)*] $ty:ty, exact: $exact:expr, $type_object:expr;)*) => {$(
         unsafe impl<$($g)*> BamlType for $ty {
             type Ref<'a> = Ref<'a, Self>;
             type Held<'s> = Handle<'s, Self>;
             type Arg<'h> = &'h Handle<'h, Self>;
+
+            const EXACT: bool = $exact;
 
             unsafe fn type_object(ctx: *mut BamlCtx) -> RawVal {
                 let type_object: unsafe fn(*mut BamlCtx) -> RawVal = $type_object;
@@ -97,11 +101,11 @@ macro_rules! object_types {
 }
 
 object_types! {
-    [] Any, |_| RawVal::NULL;
-    [] Json, |_| RawVal::NULL;
-    [A: 'static, B: 'static, E: 'static] Func<A, B, E>, |_| RawVal::NULL;
-    [T: BamlType] Array<T>, |ctx| unsafe { __glue::type_list(ctx, T::type_object(ctx)) };
-    [K: BamlType, V: BamlType] Map<K, V>, |ctx| unsafe {
+    [] Any, exact: false, |_| RawVal::NULL;
+    [] Json, exact: true, |ctx| unsafe { __glue::type_prim(ctx, __glue::PRIM_JSON) };
+    [A: 'static, B: 'static, E: 'static] Func<A, B, E>, exact: false, |_| RawVal::NULL;
+    [T: BamlType] Array<T>, exact: T::EXACT, |ctx| unsafe { __glue::type_list(ctx, T::type_object(ctx)) };
+    [K: BamlType, V: BamlType] Map<K, V>, exact: K::EXACT && V::EXACT, |ctx| unsafe {
         let _guard = __glue::RootMarkGuard::enter(ctx);
         let key = __glue::push_root_raw(ctx, K::type_object(ctx));
         let value = V::type_object(ctx);
@@ -123,42 +127,45 @@ unsafe impl Cast for Map<Any, Any> {
 
 unsafe impl Cast for Map<Str, Any> {
     unsafe fn matches(raw: RawVal) -> bool {
-        // Another task can add a key of another type later. Reading it as a
-        // string then panics, it does not misread memory.
-        unsafe {
-            <Map<Any, Any> as Cast>::matches(raw)
-                && __glue::map_entries(raw)
-                    .iter()
-                    .all(|&(key, ..)| is_string(key))
-        }
+        // The type and not the keys it has, because this allows adding one.
+        unsafe { <Map<Any, Any> as Cast>::matches(raw) && __glue::map_has_string_keys(raw) }
     }
 }
 
-unsafe impl<T> IntoBaml<T> for Ref<'_, T> {
+unsafe impl<T: BamlType> IntoBaml<T> for Ref<'_, T> {
     unsafe fn pin(&mut self, roots: Roots) {
         let slot = unsafe { __glue::push_root_raw(roots.ctx, self.raw) };
         self.raw = RawVal::int(i64::try_from(slot).expect("a slot fits"));
     }
 
-    unsafe fn encode(self, roots: Roots) -> RawVal {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
         // `pin` replaced the object by its place on the root stack.
         let slot = self
             .raw
             .as_int()
-            .and_then(|slot| usize::try_from(slot).ok());
-        unsafe { __glue::get_root_raw(roots.ctx, slot.expect("a `Ref` is pinned first")) }
+            .and_then(|slot| usize::try_from(slot).ok())
+            .expect("a `Ref` is pinned first");
+        unsafe {
+            expected.check::<T>(roots, slot);
+            __glue::get_root_raw(roots.ctx, slot)
+        }
     }
 }
 
-unsafe impl<T> IntoBaml<T> for Handle<'_, T> {
-    unsafe fn encode(self, roots: Roots) -> RawVal {
-        unsafe { roots.get(self.slot) }
+unsafe impl<T: BamlType> IntoBaml<T> for Handle<'_, T> {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
+        unsafe {
+            if !T::EXACT {
+                roots.with_worker_slot(self.slot, |slot| expected.check::<T>(roots, slot));
+            }
+            roots.get(self.slot)
+        }
     }
 }
 
-unsafe impl<T> IntoBaml<T> for &Handle<'_, T> {
-    unsafe fn encode(self, roots: Roots) -> RawVal {
-        unsafe { roots.get(self.slot) }
+unsafe impl<T: BamlType> IntoBaml<T> for &Handle<'_, T> {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
+        unsafe { (*self).encode(roots, expected) }
     }
 }
 
@@ -168,6 +175,8 @@ unsafe impl<T: BamlType> BamlType for Option<T> {
     type Ref<'a> = Option<T::Ref<'a>>;
     type Held<'s> = Option<T::Held<'s>>;
     type Arg<'h> = Option<T::Arg<'h>>;
+
+    const EXACT: bool = T::EXACT;
 
     unsafe fn type_object(ctx: *mut BamlCtx) -> RawVal {
         unsafe { __glue::type_optional(ctx, T::type_object(ctx)) }
@@ -187,8 +196,10 @@ unsafe impl<T, R: IntoBaml<T>> IntoBaml<Option<T>> for Option<R> {
         }
     }
 
-    unsafe fn encode(self, roots: Roots) -> RawVal {
-        self.map_or(RawVal::NULL, |value| unsafe { value.encode(roots) })
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
+        self.map_or(RawVal::NULL, |value| unsafe {
+            value.encode(roots, expected)
+        })
     }
 }
 
@@ -209,14 +220,15 @@ pub unsafe trait Params: 'static {
     type Args<'s>: Send;
 
     /// # Safety
-    /// As for [`IntoBaml::encode`].
-    unsafe fn encode_each(args: Self::Args<'_>, roots: Roots) -> Vec<RawVal>;
+    /// As for [`IntoBaml::encode`]. Entry `function` of `roots` must be a
+    /// function with these parameters.
+    unsafe fn encode_each(args: Self::Args<'_>, roots: Roots, function: u32) -> Vec<RawVal>;
 }
 
 unsafe impl Params for () {
     type Args<'s> = ();
 
-    unsafe fn encode_each((): (), _roots: Roots) -> Vec<RawVal> {
+    unsafe fn encode_each((): (), _roots: Roots, _function: u32) -> Vec<RawVal> {
         Vec::new()
     }
 }
@@ -232,6 +244,8 @@ macro_rules! tuples {
             type Ref<'a> = ($($T::Ref<'a>,)+);
             type Held<'s> = ($($T::Held<'s>,)+);
             type Arg<'h> = ($($T::Arg<'h>,)+);
+
+            const EXACT: bool = $($T::EXACT)&&+;
 
             unsafe fn type_object(ctx: *mut BamlCtx) -> RawVal {
                 unsafe {
@@ -253,13 +267,18 @@ macro_rules! tuples {
                 unsafe { $(self.$i.pin(roots);)+ }
             }
 
-            unsafe fn encode(self, roots: Roots) -> RawVal {
+            unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
                 const N: usize = count!($($T)+);
                 let ctx = roots.ctx;
                 unsafe {
                     let _guard = __glue::RootMarkGuard::enter(ctx);
-                    let types = [$(__glue::push_root_raw(ctx, $T::type_object(ctx))),+];
-                    let items = [$(__glue::push_root_raw(ctx, self.$i.encode(roots))),+];
+                    let parts = [$(expected.part::<$T>(roots, Part::TupleItem, $i)),+];
+                    let types = [$(
+                        __glue::push_root_raw(ctx, parts[$i].type_object::<$T>(roots))
+                    ),+];
+                    let items = [$(
+                        __glue::push_root_raw(ctx, self.$i.encode(roots, parts[$i]))
+                    ),+];
                     let get = |slot| __glue::get_root_raw(ctx, slot);
                     __glue::alloc_tuple_typed(
                         ctx,
@@ -280,11 +299,24 @@ macro_rules! tuples {
         unsafe impl<$($T: BamlType),+> Params for ($($T,)+) {
             type Args<'s> = ($($T::Held<'s>,)+);
 
-            unsafe fn encode_each(args: Self::Args<'_>, roots: Roots) -> Vec<RawVal> {
+            unsafe fn encode_each(
+                args: Self::Args<'_>,
+                roots: Roots,
+                function: u32,
+            ) -> Vec<RawVal> {
                 let ctx = roots.ctx;
                 unsafe {
                     let _guard = __glue::RootMarkGuard::enter(ctx);
-                    let slots = [$(__glue::push_root_raw(ctx, args.$i.encode(roots))),+];
+                    let ty = if $($T::EXACT)&&+ {
+                        Expected::UNKNOWN
+                    } else {
+                        let function = __glue::push_root_raw(ctx, roots.get(function));
+                        Expected::of_object(roots, function)
+                    };
+                    let slots = [$({
+                        let param = ty.part::<$T>(roots, Part::Param, $i);
+                        __glue::push_root_raw(ctx, args.$i.encode(roots, param))
+                    }),+];
                     slots.map(|slot| __glue::get_root_raw(ctx, slot)).to_vec()
                 }
             }
@@ -310,10 +342,14 @@ unsafe impl<T: BamlType, R: IntoBaml<T>> IntoBaml<Array<T>> for Vec<R> {
         }
     }
 
-    unsafe fn encode(self, roots: Roots) -> RawVal {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
         unsafe {
-            let item_type = T::type_object(roots.ctx);
-            __glue::alloc_list_typed_with(roots.ctx, item_type, self, |_, item| item.encode(roots))
+            let _guard = __glue::RootMarkGuard::enter(roots.ctx);
+            let item = expected.part::<T>(roots, Part::Item, 0);
+            let item_type = item.type_object::<T>(roots);
+            __glue::alloc_list_typed_with(roots.ctx, item_type, self, |_, value| {
+                value.encode(roots, item)
+            })
         }
     }
 }
@@ -341,20 +377,24 @@ where
         }
     }
 
-    unsafe fn encode(self, roots: Roots) -> RawVal {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
         let ctx = roots.ctx;
         unsafe {
             let _guard = __glue::RootMarkGuard::enter(ctx);
-            let key_type = __glue::push_root_raw(ctx, K::type_object(ctx));
-            let value_type = V::type_object(ctx);
-            __glue::alloc_map_typed_with(
+            let key_expected = expected.part::<K>(roots, Part::Key, 0);
+            let value_expected = expected.part::<V>(roots, Part::Value, 0);
+            let key_type = __glue::push_root_raw(ctx, key_expected.type_object::<K>(roots));
+            let value_type = value_expected.type_object::<V>(roots);
+            let map = __glue::alloc_map_typed_with(
                 ctx,
                 __glue::get_root_raw(ctx, key_type),
                 value_type,
                 self,
-                |_, key| key.encode(roots),
-                |_, value| value.encode(roots),
-            )
+                |_, key| key.encode(roots, key_expected),
+                |_, value| value.encode(roots, value_expected),
+            );
+            super::baml::check_key(ctx);
+            map
         }
     }
 }
@@ -455,6 +495,8 @@ unsafe impl BamlType for RustObject {
     type Held<'s> = Self;
     type Arg<'h> = Self;
 
+    const EXACT: bool = false;
+
     unsafe fn type_object(_ctx: *mut BamlCtx) -> RawVal {
         RawVal::NULL
     }
@@ -487,26 +529,30 @@ unsafe impl ReadOwned<Self> for RustObject {
 }
 
 unsafe impl IntoBaml<Self> for RustObject {
-    unsafe fn encode(self, roots: Roots) -> RawVal {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
         let object = std::mem::ManuallyDrop::new(self);
         let mut raw = RawVal::NULL;
         // SAFETY: The new object takes over this owner of `data`.
         unsafe {
-            ffi::baml_native_rt_alloc_rust_class_by_class(
+            ffi::baml_native_rt_alloc_rust_object(
                 roots.ctx,
                 object.class,
+                expected.slot_or_none(),
                 object.data.cast_mut(),
                 object.vtable,
                 &raw mut raw,
             );
+            let _guard = __glue::RootMarkGuard::enter(roots.ctx);
+            let slot = __glue::push_root_raw(roots.ctx, raw);
+            expected.check::<Self>(roots, slot);
+            __glue::get_root_raw(roots.ctx, slot)
         }
-        raw
     }
 }
 
 unsafe impl<T: RustClass> IntoBaml<RustObject> for Arc<T> {
-    unsafe fn encode(self, roots: Roots) -> RawVal {
-        unsafe { RustObject::from(self).encode(roots) }
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
+        unsafe { RustObject::from(self).encode(roots, expected) }
     }
 }
 

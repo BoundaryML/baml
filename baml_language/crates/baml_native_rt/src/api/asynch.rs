@@ -1,6 +1,7 @@
 //! Async Rust functions.
 
 use std::{
+    cell::Cell,
     future::Future,
     marker::PhantomData,
     pin::Pin,
@@ -29,14 +30,42 @@ pub struct AsyncBaml<'s> {
     _scope: PhantomData<fn(&'s ()) -> &'s ()>,
 }
 
+thread_local! {
+    /// Whether a closure of [`AsyncBaml::access`] runs on this thread.
+    static IN_ACCESS: Cell<bool> = const { Cell::new(false) };
+}
+
 /// The worker that polls the current async function.
-fn polling_worker() -> *mut BamlCtx {
+///
+/// Refuses to be used in an `access` closure, which can only happen if the
+/// closure runs another function's future. The closure may hold a `Ref`, and
+/// the collector would be allowed to run when that future is done.
+pub(crate) fn polling_worker() -> *mut BamlCtx {
     let ctx = current_poll_ctx();
     assert!(
         !ctx.is_null(),
         "`baml` was used outside the Rust function it belongs to"
     );
+    assert!(
+        !IN_ACCESS.get(),
+        "an async BAML operation cannot run inside `baml.access`"
+    );
     ctx
+}
+
+struct InAccess;
+
+impl InAccess {
+    fn enter() -> Self {
+        IN_ACCESS.set(true);
+        Self
+    }
+}
+
+impl Drop for InAccess {
+    fn drop(&mut self) {
+        IN_ACCESS.set(false);
+    }
 }
 
 impl<'s> AsyncBaml<'s> {
@@ -84,7 +113,7 @@ impl<'s> AsyncBaml<'s> {
         // a function with parameters `A`.
         let mut call = unsafe {
             CallTask::start(self.op, function.slot, |ctx| {
-                A::encode_each(args, self.roots(ctx))
+                A::encode_each(args, self.roots(ctx), function.slot)
             })
         };
         let outcome = std::future::poll_fn(|cx| call.poll(cx)).await;
@@ -184,6 +213,7 @@ where
         // cannot contain a `Ref`, because `f` accepts any lifetime of `baml`.
         unsafe {
             let _guard = __glue::RootMarkGuard::enter(ctx);
+            let _in_access = InAccess::enter();
             Poll::Ready(f(&mut Baml::new(self.baml.roots(ctx))))
         }
     }

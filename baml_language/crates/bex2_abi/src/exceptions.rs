@@ -144,10 +144,12 @@ impl OSWorker {
         inst
     }
 
-    /// Allocates a [`WellKnownClass`] instance and writes `fields` into its slots
-    /// with full GC rooting and write barriers.
     /// Allocates an instance of `kind` with one value per field.
-    pub fn alloc_well_known_with_fields(&mut self, kind: WellKnownClass, fields: &[Value]) -> Value {
+    pub fn alloc_well_known_with_fields(
+        &mut self,
+        kind: WellKnownClass,
+        fields: &[Value],
+    ) -> Value {
         let cls = self.runtime().resolve_or_synth_well_known(kind);
         self.alloc_instance_with_fields(cls, fields)
     }

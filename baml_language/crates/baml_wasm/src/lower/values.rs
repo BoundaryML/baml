@@ -1269,12 +1269,33 @@ impl FnCx<'_, '_> {
             };
             return Ok(v);
         }
+        let type_args = self.type_args.clone();
+        self.eval_compound_ty_template(tmpl, &type_args)
+    }
+
+    /// The type that `tmpl`, from the signature of a callee, stands for in a
+    /// call with `type_args`.
+    pub(crate) fn eval_callee_ty_template(
+        &mut self,
+        tmpl: &TyTemplate,
+        type_args: &[ValueLocal],
+    ) -> R<ValueLocal> {
+        if let TyTemplate::TypeArgRef(slot) = tmpl {
+            return Ok(type_args[*slot as usize]);
+        }
+        self.eval_compound_ty_template(tmpl, type_args)
+    }
+
+    fn eval_compound_ty_template(
+        &mut self,
+        tmpl: &TyTemplate,
+        tas: &[ValueLocal],
+    ) -> R<ValueLocal> {
         let key = template_to_type_key(tmpl);
         if !tmpl.is_fully_concrete() {
             let ty_idx =
                 self.m.reach.static_types.index(&key) + self.m.reloc.type_index_base as usize;
-            let tas = self.type_args.clone();
-            let s = self.val_slice(&tas);
+            let s = self.val_slice(tas);
             return self.rt_out(
                 RtImport::EvalTypeTemplate,
                 &[

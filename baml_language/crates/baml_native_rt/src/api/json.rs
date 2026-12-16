@@ -1,7 +1,7 @@
 //! `json` values.
 
 use super::{
-    Array, BamlStr, BigInt, Decode, Depth, IntoBaml, Map, ReadOwned, Ref, Roots, Str,
+    Array, BamlStr, BigInt, Decode, Depth, Expected, IntoBaml, Map, ReadOwned, Ref, Roots, Str,
     refs::map_get, values::is_string,
 };
 use crate::__glue::{self, ObjectLayout, RawVal};
@@ -85,17 +85,17 @@ impl<'a> Ref<'a, Json> {
 }
 
 unsafe impl IntoBaml<Self> for Json {
-    unsafe fn encode(self, roots: Roots) -> RawVal {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
         unsafe {
             match self {
                 Self::Null => RawVal::NULL,
                 Self::Bool(value) => RawVal::boolean(value),
                 Self::Int(value) => RawVal::int(value),
                 Self::Float(value) => RawVal::float(value),
-                Self::BigInt(value) => value.encode(roots),
-                Self::String(value) => value.encode(roots),
-                Self::List(items) => IntoBaml::<Array<Self>>::encode(items, roots),
-                Self::Map(entries) => IntoBaml::<Map<Str, Self>>::encode(entries, roots),
+                Self::BigInt(value) => value.encode(roots, expected),
+                Self::String(value) => value.encode(roots, expected),
+                Self::List(items) => IntoBaml::<Array<Self>>::encode(items, roots, expected),
+                Self::Map(entries) => IntoBaml::<Map<Str, Self>>::encode(entries, roots, expected),
             }
         }
     }

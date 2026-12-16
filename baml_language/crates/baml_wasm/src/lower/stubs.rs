@@ -12,7 +12,7 @@
 
 use baml_bcu::{FuncId as MirFuncId, LocalTypeDecl, TypeDefId};
 use baml_native_plan::{
-    reach::{Bep092CallAbi, CallValAbi, CompiledFuncId, HookKind, ScalarAbi, TypeKey},
+    reach::{CallValAbi, CompiledFuncId, HookKind, RustCallAbi, ScalarAbi, TypeKey},
     static_meta::instance_value_header,
     symbol_names::{class_hook_symbol, trampoline_symbol},
 };
@@ -78,9 +78,9 @@ fn bep092_type(k: ScalarAbi) -> ValType {
 }
 
 /// The wasm signature of a BEP-092 Rust function import.
-pub(crate) fn bep092_signature(abi: &Bep092CallAbi) -> (Vec<ValType>, Vec<ValType>) {
+pub(crate) fn bep092_signature(abi: &RustCallAbi) -> (Vec<ValType>, Vec<ValType>) {
     match abi {
-        Bep092CallAbi::BareScalar {
+        RustCallAbi::BareScalar {
             params,
             ret,
             catch_unwind,
@@ -93,8 +93,8 @@ pub(crate) fn bep092_signature(abi: &Bep092CallAbi) -> (Vec<ValType>, Vec<ValTyp
             let r = ret.map_or_else(Vec::new, |k| vec![bep092_type(k)]);
             (p, r)
         }
-        Bep092CallAbi::MarshaledSync { .. } => (vec![ValType::I32; 3], vec![]),
-        Bep092CallAbi::Async { .. } => (vec![ValType::I32; 2], vec![ValType::I32]),
+        RustCallAbi::MarshaledSync { .. } => (vec![ValType::I32; 3], vec![]),
+        RustCallAbi::Async { .. } => (vec![ValType::I32; 2], vec![ValType::I32]),
     }
 }
 

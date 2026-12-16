@@ -24,7 +24,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     CompileError,
     reach::{
-        Bep092CallAbi, CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind, Hooks, ReachableSet,
+        CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind, Hooks, ReachableSet, RustCallAbi,
         ScalarAbi,
     },
     rodata::{self, RuntimeTable, StaticMetadataPlan},
@@ -574,7 +574,7 @@ impl CompiledSymbols {
         for spec in reach.rust_fns() {
             let (params, ret, kind) = match &spec.abi {
                 // `([ctx,] scalars...)`; anchored when it catches a Rust panic.
-                Bep092CallAbi::BareScalar {
+                RustCallAbi::BareScalar {
                     params,
                     ret,
                     catch_unwind,
@@ -597,9 +597,9 @@ impl CompiledSymbols {
                     },
                 ),
                 // `(ctx, argv, out)`
-                Bep092CallAbi::MarshaledSync { .. } => (vec![P; 2], RtRet::Out, RtKind::Anchored),
+                RustCallAbi::MarshaledSync { .. } => (vec![P; 2], RtRet::Out, RtKind::Anchored),
                 // `(ctx, argv) -> *mut NativeAsyncOp`
-                Bep092CallAbi::Async { .. } => (vec![P; 2], RtRet::Int, RtKind::Anchored),
+                RustCallAbi::Async { .. } => (vec![P; 2], RtRet::Int, RtKind::Anchored),
             };
             let call = declare_bep092_fn(module, c_conv, &spec.symbol_name, &params, ret, kind)?;
             bep092_rust_funcs.insert(spec.fid, call);

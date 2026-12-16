@@ -7,12 +7,12 @@ use std::{
 };
 
 use super::{
-    Any, Array, BamlType, BigInt, Bytes, Class, Decode, Holding, IntoBaml, Map, Names, Reading,
-    Ref, Roots, Str, TypeKind,
+    Any, Array, BamlType, BigInt, Bytes, Class, Decode, Expected, Holding, IntoBaml, Map, Names,
+    Part, Reading, Ref, Roots, Str, TypeKind,
 };
 use crate::{
     __glue::{self, RawVal},
-    ffi,
+    BamlCtx, ffi,
 };
 
 /// Access to BAML's objects. Objects can be created and changed, and the
@@ -111,10 +111,10 @@ impl<'s> Baml<'s> {
         // SAFETY: `'sub` ends with the call, so only the result is left of the
         // entries that are released, and nothing runs before it is held again.
         unsafe {
-            let mark = self.roots.mark();
+            let scope = self.roots.begin_scope();
             let result = f(&mut Baml::new(self.roots));
             let raw = self.roots.get(result.slot);
-            self.roots.release_to(mark);
+            self.roots.end_scope(scope);
             Handle::new(self.roots.hold(raw))
         }
     }
@@ -122,7 +122,12 @@ impl<'s> Baml<'s> {
     /// Creates the BAML object for a Rust value.
     pub fn alloc_owned<T: BamlType>(&mut self, value: impl IntoBaml<T>) -> Handle<'s, T> {
         // SAFETY: `&mut self` means that no `Ref` is alive, so `value` has none.
-        unsafe { self.hold_new(|roots| value.encode(roots)) }
+        unsafe {
+            self.hold_new(|roots| {
+                let _guard = __glue::RootMarkGuard::enter(roots.ctx);
+                value.encode(roots, Expected::UNKNOWN)
+            })
+        }
     }
 
     pub fn alloc_str(&mut self, text: &str) -> Handle<'s, Str> {
@@ -196,11 +201,26 @@ impl<'s, T> RefMut<'_, 's, T> {
     }
 }
 
+/// Panics if the runtime refused the key it was just given. Otherwise the
+/// error would stay behind and show up in other BAML code.
+pub(super) unsafe fn check_key(ctx: *mut BamlCtx) {
+    let refused = unsafe { ffi::baml_native_rt_drop_exception(ctx) } != 0;
+    assert!(!refused, "this value cannot be a key of a BAML map");
+}
+
+/// The type that the list or map at `slot` has for a `T` inside it.
+unsafe fn inside<T: BamlType>(roots: Roots, slot: usize, part: Part) -> Expected {
+    if T::EXACT {
+        return Expected::UNKNOWN;
+    }
+    unsafe { Expected::of_object(roots, slot).part::<T>(roots, part, 0) }
+}
+
 impl<T: BamlType> RefMut<'_, '_, Array<T>> {
     pub fn push(&mut self, item: T::Arg<'_>) {
         // SAFETY: The object is a list of `T`.
         self.with_slot(|roots, list| unsafe {
-            let item = item.encode(roots);
+            let item = item.encode(roots, inside::<T>(roots, list, Part::Item));
             ffi::baml_native_rt_array_push(roots.ctx, list, &raw const item);
         });
     }
@@ -210,7 +230,7 @@ impl<T: BamlType> RefMut<'_, '_, Array<T>> {
     pub fn insert(&mut self, index: usize, item: T::Arg<'_>) -> bool {
         // SAFETY: The object is a list of `T`.
         self.with_slot(|roots, list| unsafe {
-            let item = item.encode(roots);
+            let item = item.encode(roots, inside::<T>(roots, list, Part::Item));
             ffi::baml_native_rt_array_insert(roots.ctx, list, index, &raw const item) != 0
         })
     }
@@ -220,7 +240,7 @@ impl<T: BamlType> RefMut<'_, '_, Array<T>> {
     pub fn set(&mut self, index: usize, item: T::Arg<'_>) -> bool {
         // SAFETY: The object is a list of `T`.
         self.with_slot(|roots, list| unsafe {
-            let item = item.encode(roots);
+            let item = item.encode(roots, inside::<T>(roots, list, Part::Item));
             ffi::baml_native_rt_array_set(roots.ctx, list, index, &raw const item) != 0
         })
     }
@@ -256,10 +276,12 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
     pub fn insert(&mut self, key: K::Arg<'_>, value: V::Arg<'_>) {
         // SAFETY: The object is a map of `K` to `V`.
         self.with_slot(|roots, map| unsafe {
-            let key = __glue::push_root_raw(roots.ctx, key.encode(roots));
-            let value = value.encode(roots);
+            let key = key.encode(roots, inside::<K>(roots, map, Part::Key));
+            let key = __glue::push_root_raw(roots.ctx, key);
+            let value = value.encode(roots, inside::<V>(roots, map, Part::Value));
             let key = __glue::get_root_raw(roots.ctx, key);
             ffi::baml_native_rt_map_set(roots.ctx, map, &raw const key, &raw const value);
+            check_key(roots.ctx);
         });
     }
 
@@ -268,8 +290,10 @@ impl<'s, K: BamlType, V: BamlType> RefMut<'_, 's, Map<K, V>> {
         // SAFETY: The object is a map of `K` to `V`.
         unsafe {
             self.take::<V>(|roots, map, out| {
-                let key = key.encode(roots);
-                ffi::baml_native_rt_map_remove(roots.ctx, map, &raw const key, out)
+                let key = key.encode(roots, Expected::UNKNOWN);
+                let found = ffi::baml_native_rt_map_remove(roots.ctx, map, &raw const key, out);
+                check_key(roots.ctx);
+                found
             })
         }
     }
@@ -326,7 +350,14 @@ impl<T: Class> RefMut<'_, '_, T> {
         let roots = self.baml.roots;
         // SAFETY: The object is read after `encode`, which may move it.
         unsafe {
-            let value = value.encode(roots);
+            let value = roots.with_worker_slot(self.slot, |object| {
+                let expected = if F::EXACT {
+                    Expected::UNKNOWN
+                } else {
+                    Expected::of_object(roots, object).part::<F>(roots, Part::Field, index)
+                };
+                value.encode(roots, expected)
+            });
             __glue::instance_set_field(roots.ctx, roots.get(self.slot), index, value);
         }
     }
