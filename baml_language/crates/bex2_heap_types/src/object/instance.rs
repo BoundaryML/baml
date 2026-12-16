@@ -113,6 +113,9 @@ pub struct RustPayloadVTable {
     pub type_id: fn() -> TypeId,
     pub drop_fn: unsafe extern "C" fn(*mut c_void),
     pub clone_fn: Option<unsafe extern "C" fn(*const c_void) -> *mut c_void>,
+    /// Adds an owner to the payload, which then needs one more `drop_fn`.
+    /// `None` if only the BAML object may own it.
+    pub share_fn: Option<unsafe extern "C" fn(*const c_void)>,
     pub traced: Option<&'static TracedPayloadOps>,
 }
 
@@ -140,6 +143,9 @@ impl RustInstanceData {
     /// - If `vtable` has `clone_fn: Some(clone_fn)`, calling `clone_fn(data)`
     ///   while this object is live must return a fresh owned pointer compatible
     ///   with the same `vtable`.
+    /// - If `vtable` has `share_fn: Some(share_fn)`, each call of
+    ///   `share_fn(data)` must keep the payload alive until one more
+    ///   `(vt.drop_fn)(data)`.
     /// - The payload referenced by `data` must be safe to send and share across
     ///   worker threads.
     #[expect(unsafe_code)]
@@ -172,10 +178,17 @@ impl<T: Send + Sync + 'static> ArcPayloadVTableStorage<T> {
         }
     }
 
+    #[expect(unsafe_code)]
+    unsafe extern "C" fn share_arc(ptr: *const c_void) {
+        // SAFETY: `ptr` points to a live `T` produced by `Arc::<T>::into_raw`.
+        unsafe { Arc::increment_strong_count(ptr.cast::<T>()) };
+    }
+
     const VTABLE: RustPayloadVTable = RustPayloadVTable {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_arc,
         clone_fn: None,
+        share_fn: Some(Self::share_arc),
         traced: None,
     };
 }
@@ -197,6 +210,7 @@ impl<T: Clone + Send + Sync + 'static> ArcPayloadCloneableVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
         clone_fn: Some(Self::clone_arc),
+        share_fn: Some(ArcPayloadVTableStorage::<T>::share_arc),
         traced: None,
     };
 }
@@ -274,6 +288,8 @@ impl<T: TraceRustPayload> ArcPayloadTracedVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
         clone_fn: None,
+        // An owner outside the BAML heap could not keep its values alive.
+        share_fn: None,
         traced: Some(&Self::TRACED_OPS),
     };
 }

@@ -94,6 +94,7 @@ impl<T: Send + 'static> BoxPayloadVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_box,
         clone_fn: None,
+        share_fn: None,
         traced: None,
     };
 }

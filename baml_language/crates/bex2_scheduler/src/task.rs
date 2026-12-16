@@ -1174,7 +1174,11 @@ pub struct BexTask {
     /// `FutureObject` settled when this task completes (`Value::NULL` for root task).
     pub future: Value,
     /// Entry callable `Value` (`ClosureObject`, `RawFunctionObject`, `BoundMethodObject`).
+    /// Null for a task started by [`crate::BexScheduler::spawn_call`].
     pub entry: Value,
+    /// Arguments, then type arguments, of a task started by
+    /// [`crate::BexScheduler::spawn_call`] (GC-traced).
+    pub boot_args: Box<[Value]>,
     /// Saved exception value while suspended (or final uncaught exception for root task).
     pub thrown_value: Value,
     /// Saved exception context while suspended.
@@ -1294,6 +1298,7 @@ impl BexTask {
             stack: None,
             future: Value::NULL,
             entry: Value::NULL,
+            boot_args: Box::default(),
             thrown_value: Value::NULL,
             thrown_context: Value::NULL,
             has_exception: 0,
@@ -1473,6 +1478,7 @@ impl BexTask {
         self.stack_limit = ptr::null_mut();
         self.future = Value::NULL;
         self.entry = Value::NULL;
+        self.boot_args = Box::default();
         self.thrown_value = Value::NULL;
         self.thrown_context = Value::NULL;
         self.has_exception = 0;
@@ -1855,6 +1861,9 @@ unsafe fn visit_single_task_roots(
         // while actively running on an `OSWorker`).
         visitor.visit_value(&raw mut (*task).future, false);
         visitor.visit_value(&raw mut (*task).entry, false);
+        for arg in &mut (*task).boot_args {
+            visitor.visit_value(ptr::from_mut(arg), false);
+        }
         visitor.visit_value(&raw mut (*task).park_val0, false);
         visitor.visit_value(&raw mut (*task).boot_out, false);
         visitor.visit_value(&raw mut (*task).boot_receiver, false);

@@ -60,15 +60,6 @@ impl baml_bindings::Functions for Functions {
                     });
                     return Err(AsyncGcThrow::Error(err));
                 }
-                Err(Call0Error::Failed) => {
-                    let err = cx.with_gc(|agc| {
-                        agc.alloc_async(RetryError::Owned {
-                            message: "failed to invoke BAML callback".to_owned(),
-                            attempts: attempt,
-                        })
-                    });
-                    return Err(AsyncGcThrow::Error(err));
-                }
             }
         }
 

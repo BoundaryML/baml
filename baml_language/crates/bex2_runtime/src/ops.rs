@@ -2415,10 +2415,9 @@ enum MapProbeOutcome {
 /// writer may be mutating the map; the caller validates `(flags & LOCKED) == 0`
 /// and `epoch1 == epoch2` after a fence before trusting the result.
 unsafe fn map_probe_seqlock_attempt(
-    w: &OSWorker,
     map: *const MapObject,
-    key: Value,
     hash: u32,
+    is_key: impl Fn(Value) -> Result<bool, NeedsResumable>,
 ) -> MapProbeOutcome {
     let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
     let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
@@ -2454,7 +2453,7 @@ unsafe fn map_probe_seqlock_attempt(
             if entry_hash == hash {
                 let rec = unsafe { &*records.add(i) };
                 let entry_key = rec.key.get_relaxed();
-                match unsafe { value_eq_no_gc(w, entry_key, key) } {
+                match is_key(entry_key) {
                     Ok(true) => return MapProbeOutcome::Found(rec.value.get_relaxed()),
                     Ok(false) => {}
                     Err(NeedsResumable) => return MapProbeOutcome::NeedsResumable,
@@ -2498,7 +2497,7 @@ unsafe fn map_probe_seqlock_attempt(
                 if entry_hash == hash {
                     let rec = unsafe { &*records.add(entry_idx) };
                     let entry_key = rec.key.get_relaxed();
-                    match unsafe { value_eq_no_gc(w, entry_key, key) } {
+                    match is_key(entry_key) {
                         Ok(true) => return MapProbeOutcome::Found(rec.value.get_relaxed()),
                         Ok(false) => {}
                         Err(NeedsResumable) => return MapProbeOutcome::NeedsResumable,
@@ -2510,6 +2509,44 @@ unsafe fn map_probe_seqlock_attempt(
     }
 
     MapProbeOutcome::Retry
+}
+
+/// Looks up a string key without the worker: no rooting, no allocation, and it
+/// never lets the collector run, not even while it waits for a writer.
+pub(crate) unsafe fn map_get_str(map: *mut MapObject, key: &str) -> Option<Value> {
+    // Enough for a writer that is already active to finish.
+    const LOCK_FREE_TRIES: usize = 16;
+
+    let hash = fnv1a_32(key.as_bytes());
+    let is_key = |entry: Value| Ok(unsafe { bex2_heap::read_string_str(entry) } == Some(key));
+    let flags = unsafe { AtomicU8::from_ptr(map.cast::<u8>().add(1)) };
+    let is_locked = || flags.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits() != 0;
+    for _ in 0..LOCK_FREE_TRIES {
+        let before = unsafe { (*map).epoch.load(Ordering::Acquire) };
+        if !is_locked() {
+            let outcome = unsafe { map_probe_seqlock_attempt(map, hash, is_key) };
+            fence(Ordering::SeqCst);
+            let unchanged =
+                !is_locked() && unsafe { (*map).epoch.load(Ordering::Relaxed) } == before;
+            match outcome {
+                MapProbeOutcome::Found(val) if unchanged => return Some(val),
+                MapProbeOutcome::NotFound if unchanged => return None,
+                _ => {}
+            }
+        }
+        std::hint::spin_loop();
+    }
+    // Waiting is safe: the holder of the lock never allocates or collects.
+    while !unsafe { try_lock_object(map.cast()) } {
+        std::thread::yield_now();
+    }
+    let outcome = unsafe { map_probe_seqlock_attempt(map, hash, is_key) };
+    unsafe { unlock_container(map) };
+    match outcome {
+        MapProbeOutcome::Found(val) => Some(val),
+        MapProbeOutcome::NotFound => None,
+        _ => unreachable!("a locked map is consistent, and string keys compare in place"),
+    }
 }
 
 /// Collects hash-matching `(entry_idx, bucket_opt, key_val)` candidates and the
@@ -2754,7 +2791,8 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
         }
 
         let key = worker.get_root(r_key);
-        let attempt = unsafe { map_probe_seqlock_attempt(worker, map_ptr, key, hash) };
+        let is_key = |entry| unsafe { value_eq_no_gc(worker, entry, key) };
+        let attempt = unsafe { map_probe_seqlock_attempt(map_ptr, hash, is_key) };
         // Full fence ensures speculative reads complete before checking LOCKED and epoch.
         fence(Ordering::SeqCst);
         let f2 = flags_atom.load(Ordering::Acquire);
@@ -6739,8 +6777,17 @@ pub unsafe fn array_filled(
 /// Lock-serialized removal of the element at `index` (negative counts from end),
 /// shifting later elements left by 1. Returns `Value::NULL` if out of bounds.
 pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value {
+    unsafe { array_try_remove_at(w, arr, index) }.unwrap_or(Value::NULL)
+}
+
+/// [`array_remove_at`] that returns `None` if `index` is out of bounds.
+pub(crate) unsafe fn array_try_remove_at(
+    w: &mut OSWorker,
+    arr: Value,
+    index: i64,
+) -> Option<Value> {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        return Value::NULL;
+        return None;
     }
     let mark = w.root_mark();
     let r_arr = w.push_root(arr);
@@ -6752,7 +6799,7 @@ pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value
     let Some(idx) = resolve_array_index(len, index) else {
         unsafe { unlock_container(obj) };
         w.pop_roots_to(mark);
-        return Value::NULL;
+        return None;
     };
 
     let no_gc = w.no_gc();
@@ -6769,7 +6816,7 @@ pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value
         elem
     };
     w.pop_roots_to(mark);
-    removed
+    Some(removed)
 }
 
 /// Lock-serialized insertion of `item` at `index` in `[-len, len]`, returning
@@ -6779,6 +6826,26 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
         w.throw_error(RtError::InvalidArgument("Array.insert: expected array"));
         return 0;
     }
+    match unsafe { array_try_insert(w, arr, item, index) } {
+        #[allow(clippy::cast_possible_wrap)]
+        Ok(new_len) => new_len as i64,
+        Err(len) => {
+            w.throw_error(RtError::InvalidArgument(&format!(
+                "Array.insert: index {index} out of range for length {len}"
+            )));
+            0
+        }
+    }
+}
+
+/// [`array_insert`] for an `arr` that is known to be an array. Returns the new
+/// length, or the current one as an error if `index` is out of range.
+pub(crate) unsafe fn array_try_insert(
+    w: &mut OSWorker,
+    arr: Value,
+    item: Value,
+    index: i64,
+) -> Result<usize, usize> {
     let mark = w.root_mark();
     let r_arr = w.push_root(arr);
     let r_item = w.push_root(item);
@@ -6794,10 +6861,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
         let Some(pos) = resolve_insert_index(len, index) else {
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
-            w.throw_error(RtError::InvalidArgument(&format!(
-                "Array.insert: index {index} out of range for length {len}"
-            )));
-            return 0;
+            return Err(len);
         };
 
         if len < cap {
@@ -6814,8 +6878,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
                 unlock_container(obj);
             }
             w.pop_roots_to(mark);
-            #[allow(clippy::cast_possible_wrap)]
-            return (len + 1) as i64;
+            return Ok(len + 1);
         }
 
         let desired_cap = if cap == 0 { 4 } else { cap.saturating_mul(2) };
@@ -6835,10 +6898,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
         let Some(cur_pos) = resolve_insert_index(cur_len, index) else {
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
-            w.throw_error(RtError::InvalidArgument(&format!(
-                "Array.insert: index {index} out of range for length {cur_len}"
-            )));
-            return 0;
+            return Err(cur_len);
         };
 
         if cur_len < cur_cap {
@@ -6855,8 +6915,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
                 unlock_container(obj);
             }
             w.pop_roots_to(mark);
-            #[allow(clippy::cast_possible_wrap)]
-            return (cur_len + 1) as i64;
+            return Ok(cur_len + 1);
         }
 
         if cur_len < desired_cap {
@@ -6886,8 +6945,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
                 unlock_container(obj);
             }
             w.pop_roots_to(mark);
-            #[allow(clippy::cast_possible_wrap)]
-            return (cur_len + 1) as i64;
+            return Ok(cur_len + 1);
         }
 
         unsafe { unlock_container(obj) };

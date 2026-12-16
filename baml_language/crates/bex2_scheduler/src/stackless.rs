@@ -36,7 +36,7 @@ use bex2_abi::{OSWorker, RtPanic, ValueParts, value_from_parts};
 use bex2_heap_types::Value;
 
 use crate::{
-    scheduler::{BexScheduler, monotonic_now_ns},
+    scheduler::BexScheduler,
     task::{
         BexTask, PARK_OP_ASYNC_AWAIT, PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW,
         PARK_OP_CHANNEL_WAIT, PARK_OP_COLLECT_GARBAGE, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT,
@@ -433,11 +433,11 @@ pub fn safepoint_poll(worker: &mut OSWorker) -> u8 {
         worker.poll_safepoint();
     }
     worker.set_fuel(fuel_refill());
-    if worker.ext.current_task.is_null() || worker.ext.rust_depth != 0 {
+    if worker.ext.rust_depth != 0 {
         return 0;
     }
     let Some(sched) = BexScheduler::from_worker(worker) else {
         return 0;
     };
-    u8::from(sched.stackless_should_yield(monotonic_now_ns()))
+    u8::from(sched.worker_should_yield(worker))
 }

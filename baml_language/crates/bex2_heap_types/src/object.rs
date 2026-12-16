@@ -1192,6 +1192,7 @@ mod tests {
             type_id: TypeId::of::<AtomicUsize>,
             drop_fn: drop_counter,
             clone_fn: None,
+            share_fn: None,
             traced: None,
         };
 

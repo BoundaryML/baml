@@ -512,6 +512,13 @@ impl BexScheduler {
         ws.extra.preempt_guard.fetch_sub(1, Ordering::Release);
     }
 
+    /// Returns `true` if the watchdog asked the task running on `slot` to
+    /// let other work run.
+    #[inline]
+    pub(super) fn should_yield(&self, slot: usize) -> bool {
+        self.workers[slot].preempt_requested.load(Ordering::Acquire)
+    }
+
     /// Requests preemption on a specific worker slot (exposed for tests).
     pub fn force_preempt_slot(&self, slot: usize) {
         if slot < self.max_workers {

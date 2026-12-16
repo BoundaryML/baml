@@ -23,7 +23,7 @@ use std::{
     mem::ManuallyDrop,
     ops::{Deref, DerefMut},
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
@@ -35,9 +35,11 @@ pub use bex2_blocking::{
 pub use bex2_tokio_compat::{
     Elapsed, TokioBridge, TokioTask, sleep, timeout, tokio_spawn, tokio_spawn_blocking,
 };
+use call::{CallOutcome, CallTask};
 #[cfg(feature = "serde")]
 pub use serde;
 
+mod call;
 pub mod host;
 
 /// Makes the native function that is running raise a BAML `UserPanic` with
@@ -1563,39 +1565,10 @@ impl<'s> AsyncCx<'s> {
     /// Dropping the returned future cancels the spawned BAML task.
     #[inline]
     pub fn call0<R: ?Sized>(&mut self, func: &AsyncRoot<'s, Func<(), R>>) -> Call0Future<'s, R> {
-        let notify = Arc::new(Call0Notify {
-            state: Mutex::new(Call0NotifyState {
-                settled: false,
-                waker: None,
-            }),
-        });
-        let ctx = current_poll_ctx();
-        let fut_slot = if ctx.is_null() {
-            None
-        } else {
-            let _reenter = ExitNativeGuard::enter(ctx);
-            let mut slot = 0u32;
-            let wake_ctx = Arc::into_raw(Arc::clone(&notify))
-                .cast_mut()
-                .cast::<c_void>();
-            let ok = unsafe {
-                ffi::baml_native_rt_call0_start(
-                    ctx,
-                    self.op_ptr as *mut c_void,
-                    func.slot,
-                    &raw mut slot,
-                    Some(call0_notify_wake),
-                    Some(call0_notify_drop),
-                    wake_ctx,
-                ) != 0
-            };
-            ok.then_some(slot)
-        };
         Call0Future {
-            op_ptr: self.op_ptr,
-            fut_slot,
-            settled: fut_slot.is_none(),
-            notify,
+            // SAFETY: `func` is a root of this operation that holds a function
+            // without parameters.
+            task: unsafe { CallTask::start(self.op_ptr, func.slot, || []) },
             _marker: PhantomData,
         }
     }
@@ -1853,53 +1826,16 @@ impl<'s> Type<'s> {
     }
 }
 
-struct Call0NotifyState {
-    settled: bool,
-    waker: Option<Waker>,
-}
-
-struct Call0Notify {
-    state: Mutex<Call0NotifyState>,
-}
-
-unsafe extern "C" fn call0_notify_wake(ctx: *mut c_void) {
-    if ctx.is_null() {
-        return;
-    }
-    let notify = unsafe { &*ctx.cast::<Call0Notify>() };
-    let waker = {
-        let mut st = notify
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        st.settled = true;
-        st.waker.take()
-    };
-    if let Some(w) = waker {
-        w.wake();
-    }
-}
-
-unsafe extern "C" fn call0_notify_drop(ctx: *mut c_void) {
-    if !ctx.is_null() {
-        unsafe { drop(Arc::from_raw(ctx.cast::<Call0Notify>())) };
-    }
-}
-
 /// Error returned by [`AsyncCx::call0`].
 #[derive(Debug)]
 pub enum Call0Error<'s> {
     Thrown(AsyncThrown<'s>),
     Cancelled,
-    Failed,
 }
 
 /// Future returned by [`AsyncCx::call0`]; cancels the spawned BAML task if dropped early.
 pub struct Call0Future<'s, R: ?Sized> {
-    op_ptr: usize,
-    fut_slot: Option<u32>,
-    settled: bool,
-    notify: Arc<Call0Notify>,
+    task: CallTask,
     _marker: PhantomData<(&'s (), MarkerFn<R>)>,
 }
 
@@ -1907,92 +1843,13 @@ impl<'s, R: ?Sized> Future for Call0Future<'s, R> {
     type Output = Result<AsyncRoot<'s, R>, Call0Error<'s>>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let Some(fut_slot) = self.fut_slot else {
-            self.settled = true;
-            return Poll::Ready(Err(Call0Error::Failed));
-        };
-        let ctx = current_poll_ctx();
-        let op_ptr = self.op_ptr as *mut c_void;
-        let try_poll = || {
-            let _reenter = (!ctx.is_null()).then(|| ExitNativeGuard::enter(ctx));
-            let mut out_slot = 0u32;
-            let status =
-                unsafe { ffi::baml_native_rt_call_try_poll(op_ptr, fut_slot, &raw mut out_slot) };
-            (status, out_slot)
-        };
-        let finish = |this: &mut Self, status: u8, out_slot: u32| -> Option<Self::Output> {
-            match status {
-                0 => None,
-                1 => {
-                    this.settled = true;
-                    Some(Ok(AsyncRoot::from_slot(out_slot)))
-                }
-                2 => {
-                    this.settled = true;
-                    Some(Err(Call0Error::Thrown(AsyncThrown(AsyncRoot::from_slot(
-                        out_slot,
-                    )))))
-                }
-                _ => {
-                    this.settled = true;
-                    Some(Err(Call0Error::Cancelled))
-                }
+        self.task.poll(cx).map(|outcome| match outcome {
+            CallOutcome::Returned(slot) => Ok(AsyncRoot::from_slot(slot)),
+            CallOutcome::Thrown(slot) => {
+                Err(Call0Error::Thrown(AsyncThrown(AsyncRoot::from_slot(slot))))
             }
-        };
-
-        let (status, out_slot) = try_poll();
-        if let Some(res) = finish(&mut self, status, out_slot) {
-            return Poll::Ready(res);
-        }
-
-        let already_settled = {
-            let mut st = self
-                .notify
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if st.settled {
-                true
-            } else {
-                match &mut st.waker {
-                    Some(existing) => existing.clone_from(cx.waker()),
-                    None => st.waker = Some(cx.waker().clone()),
-                }
-                false
-            }
-        };
-        if already_settled {
-            let (status, out_slot) = try_poll();
-            if let Some(res) = finish(&mut self, status, out_slot) {
-                return Poll::Ready(res);
-            }
-            // Fallback only on targets where `task_await_future` is unimplemented.
-            cx.waker().wake_by_ref();
-        }
-        Poll::Pending
-    }
-}
-
-impl<R: ?Sized> Drop for Call0Future<'_, R> {
-    fn drop(&mut self) {
-        {
-            let mut st = self
-                .notify
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            st.waker = None;
-        }
-        if !self.settled
-            && let Some(fut_slot) = self.fut_slot
-        {
-            let ctx = current_poll_ctx();
-            if !ctx.is_null() {
-                unsafe {
-                    ffi::baml_native_rt_call_cancel(ctx, self.op_ptr as *mut c_void, fut_slot);
-                }
-            }
-        }
+            CallOutcome::Cancelled(_) => Err(Call0Error::Cancelled),
+        })
     }
 }
 
@@ -2052,6 +1909,8 @@ const _: fn() = || {
 mod ffi {
     use std::ffi::c_void;
 
+    use bex2_heap_types::StartedCall;
+
     use super::{__glue::RawVal, BamlCtx};
 
     pub(crate) type NativeAsyncPollFn = unsafe extern "C" fn(
@@ -2065,7 +1924,7 @@ mod ffi {
 
     unsafe extern "C" {
         /// Link-time BEP-092 ABI fingerprint symbol (`NB-76`).
-        pub(crate) static baml_abi_v6_4a2e8c1b: u8;
+        pub(crate) static baml_abi_v7_91d3f05e: u8;
 
         pub(crate) fn baml_native_rt_alloc_string(
             ctx: *mut BamlCtx,
@@ -2152,6 +2011,18 @@ mod ffi {
             arr_slot: usize,
             out: *mut RawVal,
         ) -> u8;
+        pub(crate) fn baml_native_rt_array_insert(
+            ctx: *mut BamlCtx,
+            arr_slot: usize,
+            idx: usize,
+            elem: *const RawVal,
+        ) -> u8;
+        pub(crate) fn baml_native_rt_array_remove(
+            ctx: *mut BamlCtx,
+            arr_slot: usize,
+            idx: usize,
+            out: *mut RawVal,
+        ) -> u8;
         pub(crate) fn baml_native_rt_array_clear(ctx: *mut BamlCtx, arr_slot: usize);
         pub(crate) fn baml_native_rt_alloc_typed_map(
             ctx: *mut BamlCtx,
@@ -2169,6 +2040,12 @@ mod ffi {
             key: *const RawVal,
             val: *const RawVal,
         );
+        pub(crate) fn baml_native_rt_map_get_str(
+            map: *const RawVal,
+            key: *const u8,
+            key_len: usize,
+            out: *mut RawVal,
+        ) -> u8;
         pub(crate) fn baml_native_rt_map_get(
             ctx: *mut BamlCtx,
             map_slot: usize,
@@ -2205,25 +2082,23 @@ mod ffi {
             out_k_slot: *mut usize,
             out_v_slot: *mut usize,
         ) -> u8;
-        pub(crate) fn baml_native_rt_call0_start(
+        pub(crate) fn baml_native_rt_call_start(
             ctx: *mut BamlCtx,
             op_ptr: *mut c_void,
             func_slot: u32,
-            out_fut_slot: *mut u32,
-            wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
-            drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+            args: *const RawVal,
+            arg_count: usize,
+            out: *mut StartedCall,
+            wake_fn: unsafe extern "C" fn(*mut c_void),
+            drop_fn: unsafe extern "C" fn(*mut c_void),
             wake_ctx: *mut c_void,
         ) -> u8;
         pub(crate) fn baml_native_rt_call_try_poll(
-            op_ptr: *mut c_void,
-            fut_slot: u32,
-            out_result_slot: *mut u32,
-        ) -> u8;
-        pub(crate) fn baml_native_rt_call_cancel(
             ctx: *mut BamlCtx,
             op_ptr: *mut c_void,
-            fut_slot: u32,
+            slot: u32,
         ) -> u8;
+        pub(crate) fn baml_native_rt_call_cancel(call: *const StartedCall);
         pub(crate) fn baml_native_rt_swap_poll_ctx(new_ctx: *mut c_void) -> *mut c_void;
         pub(crate) fn baml_native_rt_get_poll_ctx() -> *mut c_void;
         pub(crate) fn baml_native_rt_set_deferred_panic(kind: u8, ptr: *const u8, len: usize);
@@ -2266,6 +2141,8 @@ mod ffi {
         pub(crate) fn baml_native_rt_throw_panic(ctx: *mut BamlCtx, ptr: *const u8, len: usize);
         pub(crate) fn baml_native_rt_enter_native(ctx: *mut BamlCtx);
         pub(crate) fn baml_native_rt_exit_native(ctx: *mut BamlCtx);
+        pub(crate) fn baml_native_rt_allow_gc(ctx: *mut BamlCtx);
+        pub(crate) fn baml_native_rt_should_yield(ctx: *mut BamlCtx) -> u8;
         pub(crate) fn baml_native_rt_async_start(
             ctx: *mut BamlCtx,
             fut_ptr: *mut c_void,
@@ -2283,6 +2160,9 @@ mod ffi {
             slot: u32,
             out: *mut RawVal,
         );
+        pub(crate) fn baml_native_rt_async_root_mark(op_ptr: *mut c_void) -> u32;
+        pub(crate) fn baml_native_rt_async_root_pop_to(op_ptr: *mut c_void, mark: u32);
+        pub(crate) fn baml_native_rt_async_root_free(op_ptr: *mut c_void, slot: u32);
         pub(crate) fn baml_native_rt_waker_clone(data: *const c_void) -> *const c_void;
         pub(crate) fn baml_native_rt_waker_wake(data: *const c_void);
         pub(crate) fn baml_native_rt_waker_wake_by_ref(data: *const c_void);
@@ -2360,10 +2240,10 @@ pub mod __glue {
     const ASYNC_WAIT: u64 = 1;
     const ASYNC_THREW: u64 = 2;
 
-    /// Forces a link-time reference to `baml_abi_v6_4a2e8c1b` (`NB-76`).
+    /// Forces a link-time reference to `baml_abi_v7_91d3f05e` (`NB-76`).
     #[inline]
     pub fn verify_abi_link() {
-        let _ = std::hint::black_box(&raw const ffi::baml_abi_v6_4a2e8c1b);
+        let _ = std::hint::black_box(&raw const ffi::baml_abi_v7_91d3f05e);
     }
 
     // ── Internal Unsafe Marshaling Traits ────────────────────────────────────

@@ -5,7 +5,7 @@
 use core::{
     ffi::c_void,
     mem::{offset_of, size_of},
-    ptr,
+    ptr, slice,
 };
 
 pub use bex2_heap::{
@@ -17,7 +17,7 @@ pub use bex2_heap::{
 use bex2_heap_types::{
     AbiFn, AbiPtr, AbiUsize, ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout,
     Ref, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinPtr,
-    TruncatedTypeTag, TypeObject, Value, ValueHeaderFlags,
+    TruncatedTypeTag, TypeObject, Value, ValueHeaderFlags, usize_from_u64,
 };
 
 // ============================================================================
@@ -261,6 +261,23 @@ pub struct PreparedCallArgs {
     pub arg_count: u64,
     pub type_args: AbiPtr<Value>,
     pub type_arg_count: u64,
+}
+
+impl PreparedCallArgs {
+    /// # Safety
+    /// The worker that filled `self` must not have prepared another indirect
+    /// call or collected since.
+    pub unsafe fn args<'a>(&self) -> &'a [Value] {
+        // SAFETY: By the caller's contract the slice is still in place.
+        unsafe { slice::from_raw_parts(self.args.get(), usize_from_u64(self.arg_count)) }
+    }
+
+    /// # Safety
+    /// As for [`Self::args`].
+    pub unsafe fn type_args<'a>(&self) -> &'a [Value] {
+        // SAFETY: By the caller's contract the slice is still in place.
+        unsafe { slice::from_raw_parts(self.type_args.get(), usize_from_u64(self.type_arg_count)) }
+    }
 }
 
 const _: () = {

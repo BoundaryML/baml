@@ -47,7 +47,7 @@ use bex2_runtime::{
     cli_entry::run_packed_cli,
     json::{parse_json_value, stringify_json_value},
     native_abi::{
-        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v6_4a2e8c1b,
+        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v7_91d3f05e,
         baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
         baml_native_rt_array_new, baml_native_rt_array_push, baml_native_rt_async_drop,
         baml_native_rt_async_poll, baml_native_rt_async_root_get, baml_native_rt_async_root_push,
@@ -628,6 +628,7 @@ static COUNT_OWNED_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
     type_id: std::any::TypeId::of::<()>,
     drop_fn: count_owned_drop,
     clone_fn: None,
+    share_fn: None,
     traced: None,
 };
 
@@ -2565,6 +2566,7 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
         type_id: std::any::TypeId::of::<()>,
         drop_fn: drop_elem,
         clone_fn: None,
+        share_fn: None,
         traced: None,
     };
 
@@ -2754,6 +2756,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         type_id: std::any::TypeId::of::<u64>,
         drop_fn: drop_u64,
         clone_fn: None,
+        share_fn: None,
         traced: None,
     };
 
@@ -2980,7 +2983,7 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         !abi_exported.is_empty() && abi_exported == abi_imported,
         "NB-76 baml_abi_* link symbol mismatch: exported={abi_exported:?}, imported={abi_imported:?}"
     );
-    assert_eq!(baml_abi_v6_4a2e8c1b, 0);
+    assert_eq!(baml_abi_v7_91d3f05e, 0);
 }
 
 #[test]

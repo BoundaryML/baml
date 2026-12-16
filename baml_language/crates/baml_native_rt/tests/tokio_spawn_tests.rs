@@ -268,3 +268,51 @@ fn nb75_panicking_tokio_task_becomes_baml_user_panic() {
     assert!(!main_worker.has_exception());
     assert_eq!(res.as_int(), Some(77));
 }
+
+/// A Rust future that is always ready to be polled again must let other tasks
+/// run on its worker.
+#[test]
+fn self_waking_future_lets_other_tasks_run() {
+    static OTHER_RAN: AtomicBool = AtomicBool::new(false);
+
+    unsafe extern "C" fn other_task(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        OTHER_RAN.store(true, Ordering::SeqCst);
+        worker
+    }
+
+    unsafe extern "C" fn root_driver(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let closure = unsafe { alloc_rust_task_closure(&mut *worker, other_task, &[]) };
+        let (hdr, pay) = value_to_parts(closure);
+        let mut fut = Value::NULL;
+        unsafe { baml_rt_spawn_closure(worker, hdr, pay, &raw mut fut) };
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let busy = std::future::poll_fn(move |cx| {
+            if OTHER_RAN.load(Ordering::SeqCst) || Instant::now() > deadline {
+                return std::task::Poll::Ready(i64::from(OTHER_RAN.load(Ordering::SeqCst)));
+            }
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        });
+        let op = unsafe { __glue::spawn_owned_async(worker.cast::<BamlCtx>(), busy) };
+        let (worker, val) = unsafe { call_async_await_on_worker(worker, op, false) };
+        unsafe { *out = val };
+        worker
+    }
+
+    let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+    let sched = BexScheduler::with_worker_count(Arc::clone(&rt), 1);
+    let mut main_worker = OSWorker::new(Arc::clone(&rt));
+    let res = unsafe { sched.run_rust_root_task(&mut main_worker, root_driver, ptr::null(), 0) };
+    assert_eq!(res.as_int(), Some(1), "the other task never ran");
+}
