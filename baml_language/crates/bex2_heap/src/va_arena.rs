@@ -686,6 +686,27 @@ mod platform {
         pub(super) const fn external_bytes_hard_limit(&self) -> Option<usize> {
             None
         }
+
+        #[inline]
+        #[allow(clippy::unused_self)]
+        pub(super) const fn has_old_gen_budget(&self) -> bool {
+            true
+        }
+
+        #[inline]
+        #[allow(clippy::unused_self)]
+        pub(super) const fn begin_major_gc_budget(&self) -> MajorGcBudgetGuard<'_> {
+            MajorGcBudgetGuard(std::marker::PhantomData)
+        }
+    }
+
+    pub struct MajorGcBudgetGuard<'a>(std::marker::PhantomData<&'a ()>);
+
+    impl MajorGcBudgetGuard<'_> {
+        /// Ends the Major GC temporary budget window and enforces the strict
+        /// heap cap (zero-cost no-op on native targets).
+        #[inline]
+        pub const fn finish(self, _cur_blocks: usize) {}
     }
 
     /// Zero-cost native Old-Gen Immix backing: one contiguous `[base, end)` VA slice.
@@ -827,7 +848,7 @@ mod platform {
         collections::BTreeMap,
         sync::{
             Mutex,
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
     };
 
@@ -860,8 +881,35 @@ mod platform {
     pub(super) struct HeapBacking {
         max_bytes: usize,
         used_bytes: AtomicUsize,
+        los_bytes: AtomicUsize,
+        major_gc_active: AtomicBool,
         old_ranges: Mutex<Vec<AddrRange>>,
         los_ranges: Mutex<Vec<AddrRange>>,
+    }
+
+    pub struct MajorGcBudgetGuard<'a>(&'a HeapBacking);
+
+    impl MajorGcBudgetGuard<'_> {
+        /// Ends the Major GC temporary budget window and enforces the strict
+        /// `max_bytes` heap cap after dead LOS chunks have been swept.
+        #[inline]
+        pub fn finish(self, cur_blocks: usize) {
+            let backing = self.0;
+            drop(self);
+            if backing.used_bytes.load(Ordering::Relaxed) > backing.max_bytes {
+                heap_exhausted_with_limit(
+                    "old generation",
+                    format_args!("{cur_blocks} blocks in use"),
+                    Some(backing.max_bytes),
+                );
+            }
+        }
+    }
+
+    impl Drop for MajorGcBudgetGuard<'_> {
+        fn drop(&mut self) {
+            self.0.major_gc_active.store(false, Ordering::Relaxed);
+        }
     }
 
     impl HeapBacking {
@@ -882,6 +930,8 @@ mod platform {
                 Self {
                     max_bytes,
                     used_bytes: AtomicUsize::new(nursery_va),
+                    los_bytes: AtomicUsize::new(0),
+                    major_gc_active: AtomicBool::new(false),
                     old_ranges: Mutex::new(Vec::new()),
                     los_ranges: Mutex::new(Vec::new()),
                 },
@@ -905,6 +955,32 @@ mod platform {
                 .saturating_sub(self.used_bytes.load(Ordering::Relaxed))
         }
 
+        /// Budget available to Old-Gen chunk growth. During Major GC marking,
+        /// promotion runs before dead LOS chunks are swept, so Old-Gen may
+        /// temporarily borrow up to currently reserved `los_bytes`; the strict
+        /// `max_bytes` cap is enforced immediately after `sweep_unmarked`.
+        #[inline]
+        pub(super) fn old_gen_remaining_bytes(&self) -> usize {
+            let limit = if self.major_gc_active.load(Ordering::Relaxed) {
+                self.max_bytes
+                    .saturating_add(self.los_bytes.load(Ordering::Relaxed))
+            } else {
+                self.max_bytes
+            };
+            limit.saturating_sub(self.used_bytes.load(Ordering::Relaxed))
+        }
+
+        #[inline]
+        pub(super) fn has_old_gen_budget(&self) -> bool {
+            self.old_gen_remaining_bytes() >= WASM_PAGE_SIZE
+        }
+
+        #[inline]
+        pub(super) fn begin_major_gc_budget(&self) -> MajorGcBudgetGuard<'_> {
+            self.major_gc_active.store(true, Ordering::Relaxed);
+            MajorGcBudgetGuard(self)
+        }
+
         fn try_reserve_chunk(
             &self,
             space: ChunkSpace,
@@ -913,15 +989,26 @@ mod platform {
         ) -> Option<VaReservation> {
             let rounded = bytes.checked_add(WASM_PAGE_SIZE - 1)? & !(WASM_PAGE_SIZE - 1);
             let used = self.used_bytes.load(Ordering::Relaxed);
-            if used.checked_add(rounded)? > self.max_bytes {
+            let limit = if matches!(space, ChunkSpace::OldGen)
+                && self.major_gc_active.load(Ordering::Relaxed)
+            {
+                self.max_bytes
+                    .saturating_add(self.los_bytes.load(Ordering::Relaxed))
+            } else {
+                self.max_bytes
+            };
+            if used.checked_add(rounded)? > limit {
                 return None;
             }
             let res = VaReservation::try_reserve(bytes, align)?;
-            if used.checked_add(res.len)? > self.max_bytes {
+            if used.checked_add(res.len)? > limit {
                 drop(res);
                 return None;
             }
             self.used_bytes.fetch_add(res.len, Ordering::Relaxed);
+            if matches!(space, ChunkSpace::Los) {
+                self.los_bytes.fetch_add(res.len, Ordering::Relaxed);
+            }
             let ranges = match space {
                 ChunkSpace::OldGen => &self.old_ranges,
                 ChunkSpace::Los => &self.los_ranges,
@@ -948,6 +1035,9 @@ mod platform {
             }
             drop(guard);
             self.used_bytes.fetch_sub(len, Ordering::Relaxed);
+            if matches!(space, ChunkSpace::Los) {
+                self.los_bytes.fetch_sub(len, Ordering::Relaxed);
+            }
             drop(res);
         }
 
@@ -1040,7 +1130,7 @@ mod platform {
             va: &HeapVaLayout,
             _committed_blocks: usize,
         ) -> usize {
-            let avail_pages = va.backing.remaining_bytes() & !(WASM_PAGE_SIZE - 1);
+            let avail_pages = va.backing.old_gen_remaining_bytes() & !(WASM_PAGE_SIZE - 1);
             avail_pages >> IMMIX_BLOCK_SHIFT
         }
 
@@ -1061,9 +1151,23 @@ mod platform {
             cur_blocks: usize,
             chunk_blocks: usize,
         ) -> (HeapAddr, usize) {
-            let avail_pages = va.backing.remaining_bytes() & !(WASM_PAGE_SIZE - 1);
+            let avail_pages = va.backing.old_gen_remaining_bytes() & !(WASM_PAGE_SIZE - 1);
             let avail_blocks = avail_pages >> IMMIX_BLOCK_SHIFT;
-            let add = chunk_blocks.min(avail_blocks);
+            let desired = if va.backing.major_gc_active.load(Ordering::Relaxed) {
+                let normal_blocks =
+                    (va.backing.remaining_bytes() & !(WASM_PAGE_SIZE - 1)) >> IMMIX_BLOCK_SHIFT;
+                if normal_blocks > 0 {
+                    chunk_blocks.min(normal_blocks)
+                } else {
+                    // Borrowing against unswept LOS during Major GC: commit one
+                    // 64 KiB wasm page (2 Immix blocks) at a time so we never
+                    // over-commit past what LOS sweeping will actually reclaim.
+                    WASM_PAGE_SIZE >> IMMIX_BLOCK_SHIFT
+                }
+            } else {
+                chunk_blocks
+            };
+            let add = desired.min(avail_blocks);
             if add == 0 {
                 va.exhausted("old generation", format_args!("{cur_blocks} blocks in use"));
             }
@@ -1167,7 +1271,7 @@ mod platform {
     }
 }
 
-pub use platform::{LosBacking, OldGenBacking};
+pub use platform::{LosBacking, MajorGcBudgetGuard, OldGenBacking};
 
 // ============================================================================
 // HeapVaLayout (unified zero-cfg API over `platform::HeapBacking`)
@@ -1276,6 +1380,20 @@ impl HeapVaLayout {
     #[inline(never)]
     pub fn exhausted(&self, space: &str, detail: core::fmt::Arguments<'_>) -> ! {
         heap_exhausted_with_limit(space, detail, self.external_bytes_hard_limit())
+    }
+
+    /// Returns `true` if Old-Gen can reserve at least one new page without
+    /// exceeding the heap budget (always `true` on native targets).
+    #[inline]
+    pub fn has_old_gen_budget(&self) -> bool {
+        self.backing.has_old_gen_budget()
+    }
+
+    /// Enables temporary borrowing against unswept LOS chunks during a Major GC
+    /// mark/promote phase (zero-cost no-op on native targets).
+    #[inline]
+    pub fn begin_major_gc_budget(&self) -> MajorGcBudgetGuard<'_> {
+        self.backing.begin_major_gc_budget()
     }
 }
 

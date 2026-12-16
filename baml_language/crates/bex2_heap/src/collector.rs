@@ -274,6 +274,9 @@ pub struct CollectOutcome {
     pub large_object_live_bytes: usize,
     pub dirty_cards_scanned: usize,
     pub defrag_blocks_evacuated: usize,
+    /// `true` when Minor GC kept aged Nursery survivors in `to-space` because
+    /// Old-Gen had no remaining budget before sweeping dead LOS/Old-Gen chunks.
+    deferred_promotion: bool,
     pub pause_ns: u64,
     /// Optional preformatted `BAML_GC_STATS=1` line printed strictly **post-STW**
     /// (inside `in_native`) so `Stderr::lock()` can never deadlock stopped peers.
@@ -361,7 +364,7 @@ pub fn collect_stop_the_world_with_mode(
     let mut outcome = match mode {
         GcMode::Minor => {
             let minor_out = collect_minor_stw(heap, stw, roots, needed);
-            if heap.should_run_major_after_minor(stw) {
+            if minor_out.deferred_promotion || heap.should_run_major_after_minor(stw) {
                 let mut major_out = collect_major_stw(heap, stw, roots, needed, minor_out);
                 major_out.is_major = true;
                 major_out
@@ -381,6 +384,7 @@ pub fn collect_stop_the_world_with_mode(
                 large_object_live_bytes: 0,
                 dirty_cards_scanned: 0,
                 defrag_blocks_evacuated: 0,
+                deferred_promotion: false,
                 pause_ns: 0,
                 stats_line: None,
             };
@@ -982,6 +986,7 @@ struct MinorCopier<'a> {
     to_end: usize,
     to_alloc: usize,
     promoted_bytes: usize,
+    deferred_promotion: bool,
     promoted_scan_queue: Vec<usize>,
 }
 
@@ -1010,10 +1015,28 @@ impl MinorCopier<'_> {
         let size = unsafe { obj_ptr.as_ref() }.size_in_bytes();
         debug_assert!(size >= VALUE_ALIGN && size % VALUE_ALIGN == 0);
 
-        let should_promote = old_addr < self.age_mark || self.to_alloc + size > self.to_end;
+        let fits_in_to = self.to_alloc + size <= self.to_end;
+        let is_noscan = is_noscan_layout(layout);
+        let wants_promote = old_addr < self.age_mark || !fits_in_to;
+        let should_promote = if wants_promote && fits_in_to {
+            let spaces = unsafe { &*self.heap.spaces.get() };
+            if spaces
+                .immix
+                .has_promotion_headroom(size, is_noscan, &self.heap.va)
+            {
+                true
+            } else {
+                // Keep in Nursery `to_space` for this Minor GC and escalate
+                // immediately to Major GC so dead LOS/Old-Gen chunks can be
+                // swept before promoting.
+                self.deferred_promotion = true;
+                false
+            }
+        } else {
+            wants_promote
+        };
 
         let new_addr = if should_promote {
-            let is_noscan = is_noscan_layout(layout);
             let spaces = unsafe { &mut *self.heap.spaces.get() };
             let dst = spaces.immix.alloc_for_promotion(
                 self.stw,
@@ -1177,6 +1200,7 @@ fn collect_minor_stw(
         large_object_live_bytes: 0,
         dirty_cards_scanned: 0,
         defrag_blocks_evacuated: 0,
+        deferred_promotion: false,
         pause_ns: 0,
         stats_line: None,
     };
@@ -1210,6 +1234,7 @@ fn collect_minor_stw(
         to_end: to_start + to_size,
         to_alloc: to_start,
         promoted_bytes: 0,
+        deferred_promotion: false,
         promoted_scan_queue: Vec::new(),
     };
 
@@ -1433,6 +1458,9 @@ fn collect_minor_stw(
     // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
     // so `from_slot` can be recycled and poisoned immediately with zero STW blocking.
     let mut deferred_drops = Vec::new();
+    let mut surviving_young_ext_bytes = 0usize;
+    let mut surviving_young_owned = 0usize;
+    let mut seen_young_backings = std::collections::HashSet::new();
     let mut promoted_ext_bytes = 0usize;
     let mut promoted_owned = 0usize;
     let mut seen_promoted_backings = std::collections::HashSet::new();
@@ -1448,6 +1476,12 @@ fn collect_minor_stw(
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
                     let fwd_addr = fwd.addr().as_ptr() as usize;
                     if copier.in_to(fwd_addr) {
+                        account_live_droppable(
+                            fwd,
+                            &mut surviving_young_ext_bytes,
+                            &mut surviving_young_owned,
+                            &mut seen_young_backings,
+                        );
                         surviving_young.push(fwd);
                     } else {
                         account_live_droppable(
@@ -1478,6 +1512,12 @@ fn collect_minor_stw(
                 );
                 old_drops.push(old_ptr);
             } else {
+                account_live_droppable(
+                    old_ptr,
+                    &mut surviving_young_ext_bytes,
+                    &mut surviving_young_owned,
+                    &mut seen_young_backings,
+                );
                 surviving_young.push(old_ptr);
             }
         };
@@ -1495,10 +1535,14 @@ fn collect_minor_stw(
         *young_drops = surviving_young;
     }
 
-    // All young droppables were just swept: clear young pressure counters and
-    // charge only droppables promoted into Old-Gen/LOS toward Major escalation.
+    // All young droppables were just swept: clear young pressure counters,
+    // record surviving young external bytes for external-byte cap enforcement,
+    // and charge droppables promoted into Old-Gen/LOS toward Major escalation.
+    let _ = surviving_young_owned;
     heap.owned_since_gc.store(0, Ordering::Relaxed);
     heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
+    heap.young_external_bytes_live
+        .store(surviving_young_ext_bytes, Ordering::Relaxed);
     if promoted_owned > 0 {
         heap.old_owned_since_major
             .fetch_add(promoted_owned, Ordering::Relaxed);
@@ -1510,6 +1554,7 @@ fn collect_minor_stw(
 
     let young_live = copier.to_alloc.saturating_sub(to_start);
     let promoted_bytes = copier.promoted_bytes;
+    let deferred_promotion = copier.deferred_promotion;
     let new_age_mark = copier.to_alloc;
     drop(copier);
 
@@ -1550,6 +1595,7 @@ fn collect_minor_stw(
     outcome.old_committed_bytes = old_committed;
     outcome.large_object_live_bytes = large_object_live;
     outcome.dirty_cards_scanned = dirty_cards_scanned;
+    outcome.deferred_promotion = deferred_promotion;
     outcome
 }
 
@@ -1782,6 +1828,8 @@ fn collect_major_stw(
     needed: usize,
     mut outcome: CollectOutcome,
 ) -> CollectOutcome {
+    let major_budget_guard = heap.va.begin_major_gc_budget();
+
     let (from_slot, to_slot, from_start, from_end, to_start, to_size) = {
         let spaces = heap.spaces_mut(stw);
         let from_slot = spaces.active_slot;
@@ -2004,9 +2052,11 @@ fn collect_major_stw(
     heap.old_owned_since_major.store(0, Ordering::Relaxed);
     heap.external_bytes_live
         .store(live_ext_bytes, Ordering::Relaxed);
+    heap.young_external_bytes_live.store(0, Ordering::Relaxed);
     heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
     heap.old_external_bytes_since_major
         .store(0, Ordering::Relaxed);
+    heap.replace_tracked_external_backings(seen_live_backings);
 
     // 5. Sync `object_start_bitmap = mark_bitmap` on every live Immix block
     //    (erases ALL dead objects, even those sharing a 128B line with a live neighbor!).
@@ -2189,6 +2239,7 @@ fn collect_major_stw(
         }
         res
     };
+    major_budget_guard.finish(old_committed_bytes >> crate::immix::IMMIX_BLOCK_SHIFT);
     heap.large_object_bytes_since_major
         .store(0, Ordering::Relaxed);
 

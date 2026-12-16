@@ -427,6 +427,53 @@ impl ImmixSpace {
         }
     }
 
+    /// Returns `true` if `alloc_for_promotion` can satisfy a `size`-byte
+    /// promotion without exhausting the Old-Gen heap budget.
+    ///
+    /// On native targets `va.has_old_gen_budget()` is always `true`, so this
+    /// compiles down to a constant `true`. On wasm32, when the remaining heap
+    /// budget cannot commit a new page, this checks whether existing active,
+    /// recyclable, or free Immix blocks already have enough space.
+    #[inline]
+    pub fn has_promotion_headroom(&self, size: usize, is_noscan: bool, va: &HeapVaLayout) -> bool {
+        if va.has_old_gen_budget() || !self.free_blocks.is_empty() {
+            return true;
+        }
+        let pool = if is_noscan {
+            &self.noscan_pool
+        } else {
+            &self.scan_pool
+        };
+        if pool.active_block.is_some() && pool.cursor + size <= pool.limit {
+            return true;
+        }
+        let lines_needed = size.div_ceil(IMMIX_LINE_SIZE);
+        let has_free_run = |blk: &ImmixBlockMeta, start_line: usize| -> bool {
+            let mut l = start_line;
+            while l < LINES_PER_BLOCK {
+                while l < LINES_PER_BLOCK && blk.line_mark_table[l] != 0 {
+                    l += 1;
+                }
+                let run_start = l;
+                while l < LINES_PER_BLOCK && blk.line_mark_table[l] == 0 {
+                    l += 1;
+                }
+                if l - run_start >= lines_needed {
+                    return true;
+                }
+            }
+            false
+        };
+        if let Some(blk_idx) = pool.active_block
+            && has_free_run(&self.blocks[blk_idx], pool.next_line)
+        {
+            return true;
+        }
+        pool.recyclable
+            .iter()
+            .any(|&blk_idx| has_free_run(&self.blocks[blk_idx], 0))
+    }
+
     /// Bump-allocates `size` bytes (16B-aligned, `<= 8 KiB`) into the appropriate
     /// (`scan` or `noscan`) Immix pool during STW promotion or defragmentation.
     ///

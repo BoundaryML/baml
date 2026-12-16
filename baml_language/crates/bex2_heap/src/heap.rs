@@ -382,10 +382,15 @@ pub struct Heap {
     ever_registered_cleanup: AtomicBool,
     /// Off-heap bytes allocated via `BytesObject` / `StringObject` since the last GC (Minor or Major).
     pub(crate) external_bytes_since_gc: AtomicUsize,
+    /// Off-heap bytes surviving in Nursery across a Minor GC (cleared on Major GC).
+    pub(crate) young_external_bytes_live: AtomicUsize,
     /// Off-heap bytes promoted to Old-Gen or allocated in LOS since the last Major GC.
     pub(crate) old_external_bytes_since_major: AtomicUsize,
     /// Off-heap bytes that survived the last Major GC.
     pub(crate) external_bytes_live: AtomicUsize,
+    /// Backing-buffer pointers currently counted against `external_bytes_hard_limit`
+    /// (populated only when `va.external_bytes_hard_limit().is_some()`, empty on native).
+    tracked_external_backings: Mutex<std::collections::HashSet<usize>>,
     /// Immortal interned [`TypeObject`] arena (deduplicated, never moved or collected).
     type_interner: Mutex<TypeInterner>,
     /// Registered `PackageArena`s (for GC root tracing and teardown release).
@@ -477,8 +482,10 @@ impl Heap {
             finalizer_queue: FinalizerQueue::new(),
             ever_registered_cleanup: AtomicBool::new(false),
             external_bytes_since_gc: AtomicUsize::new(0),
+            young_external_bytes_live: AtomicUsize::new(0),
             old_external_bytes_since_major: AtomicUsize::new(0),
             external_bytes_live: AtomicUsize::new(0),
+            tracked_external_backings: Mutex::new(std::collections::HashSet::new()),
             type_interner: Mutex::new(TypeInterner::new()),
             arenas: Mutex::new(Vec::new()),
             dirty_traced_payloads: Mutex::new(Vec::new()),
@@ -1114,6 +1121,53 @@ impl Heap {
     pub(crate) fn record_external_bytes(&self, byte_len: usize) {
         self.external_bytes_since_gc
             .fetch_add(byte_len, Ordering::Relaxed);
+    }
+
+    /// Conservative upper bound of all live external bytes (last Major GC survivors
+    /// plus young survivors, promoted bytes, and new allocations since Major GC).
+    #[inline]
+    pub(crate) fn estimated_external_bytes_live(&self) -> usize {
+        self.external_bytes_live
+            .load(Ordering::Relaxed)
+            .saturating_add(self.old_external_bytes_since_major.load(Ordering::Relaxed))
+            .saturating_add(self.young_external_bytes_live.load(Ordering::Relaxed))
+            .saturating_add(self.external_bytes_since_gc.load(Ordering::Relaxed))
+    }
+
+    /// Returns `true` if `backing_ptr` is already counted against this heap's
+    /// external-byte cap (always `false` on native where no hard cap exists).
+    #[inline]
+    pub(crate) fn is_external_backing_tracked(&self, backing_ptr: usize) -> bool {
+        if self.va.external_bytes_hard_limit().is_none() {
+            return false;
+        }
+        self.tracked_external_backings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&backing_ptr)
+    }
+
+    /// Records `backing_ptr` as counted against the external-byte cap (no-op on native).
+    #[inline]
+    pub(crate) fn track_external_backing(&self, backing_ptr: usize) {
+        if self.va.external_bytes_hard_limit().is_some() {
+            self.tracked_external_backings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(backing_ptr);
+        }
+    }
+
+    /// Replaces the tracked external-backing set with the exact live set observed
+    /// during Major GC (no-op on native).
+    #[inline]
+    pub(crate) fn replace_tracked_external_backings(&self, live: std::collections::HashSet<usize>) {
+        if self.va.external_bytes_hard_limit().is_some() {
+            *self
+                .tracked_external_backings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = live;
+        }
     }
 
     #[inline]
