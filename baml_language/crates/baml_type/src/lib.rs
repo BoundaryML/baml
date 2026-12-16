@@ -237,10 +237,16 @@ pub fn contains_error<N: Clone>(ty: &Ty<N>) -> bool {
 impl<N: Clone> Ty<N> {
     /// Whether `pred` holds for a direct child type: asked in
     /// [`Self::visit_children`] order, stopping at the first that answers yes.
+    #[inline]
     pub fn any_child(&self, mut pred: impl FnMut(&Ty<N>) -> bool) -> bool {
-        let mut found = false;
-        self.visit_children(&mut |child| found = found || pred(child));
-        found
+        self.try_visit_children(&mut |child| {
+            if pred(child) {
+                core::ops::ControlFlow::Break(())
+            } else {
+                core::ops::ControlFlow::Continue(())
+            }
+        })
+        .is_break()
     }
 }
 
@@ -648,9 +654,14 @@ impl<N: Clone> LoweringTy<N> {
         if pred(self) {
             return true;
         }
-        let mut found = false;
-        self.visit_children(&mut |child| found = found || child.any_node(pred));
-        found
+        self.try_visit_children(&mut |child| {
+            if child.any_node(pred) {
+                core::ops::ControlFlow::Break(())
+            } else {
+                core::ops::ControlFlow::Continue(())
+            }
+        })
+        .is_break()
     }
 
     /// Whether any node is the `_` inference hole.

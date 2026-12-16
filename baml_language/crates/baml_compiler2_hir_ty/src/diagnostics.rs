@@ -463,6 +463,7 @@ macro_rules! tir_type_errors {
 
         impl TirTypeError<baml_type::interned::Ty> {
             /// The error with every inference type in it replaced by `f` of it.
+            #[cold]
             pub(crate) fn finalize(
                 self,
                 f: &mut dyn FnMut(&baml_type::interned::Ty) -> Ty,

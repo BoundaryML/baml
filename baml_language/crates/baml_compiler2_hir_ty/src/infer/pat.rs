@@ -232,10 +232,8 @@ impl<'db> InferenceContext<'db> {
             .any(|pending| {
                 matches!(
                     pending,
-                    super::PendingDiag::Report {
-                        error: TirTypeError::UnknownClassPatternField { .. },
-                        ..
-                    }
+                    super::PendingDiag::Report { error, .. }
+                        if matches!(error.as_ref(), TirTypeError::UnknownClassPatternField { .. })
                 )
             });
 

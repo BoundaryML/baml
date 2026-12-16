@@ -304,15 +304,8 @@ pub fn var_under_union_with_aliases(param: &ParamTy, ty: &Ty, aliases: &AliasEqu
                 args.iter()
                     .any(|a| occurs(param, a, in_union, aliases, visiting, generic_fuel))
             }
-            other => {
-                let mut found = false;
-                other.visit_children(&mut |child| {
-                    if !found {
-                        found = occurs(param, child, in_union, aliases, visiting, generic_fuel);
-                    }
-                });
-                found
-            }
+            other => other
+                .any_child(|child| occurs(param, child, in_union, aliases, visiting, generic_fuel)),
         }
     }
     let mut visiting = Vec::new();

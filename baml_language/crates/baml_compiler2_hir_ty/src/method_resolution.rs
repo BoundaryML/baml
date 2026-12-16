@@ -1109,15 +1109,17 @@ pub(crate) fn member_on_interface<'db>(
     name: &Name,
     existential: bool,
 ) -> Option<InterfaceMember<'db>> {
-    // Whichever lane declares the interface: its ref, frame width and the
-    // index of a field named `name` in its OWN declared field list.
-    let (interface, generic_count, field_index): (InterfaceRef<'db>, usize, Option<usize>) =
+    // Whichever lane declares the interface: its ref, frame width, the index
+    // of a field named `name` in its OWN declared field list, and (for source
+    // interfaces) its already-fetched item data so method lookup reuses it.
+    let (interface, generic_count, field_index, source_data) =
         if let Some(interface) = mounted_interface_loc(db, &target.name) {
             let row = extern_interface_row(db, interface);
             (
                 DeclRef::External(interface),
                 row.generic_params.len(),
                 row.fields.iter().position(|(field, ..)| field == name),
+                None,
             )
         } else {
             let Some(Definition::Interface(interface)) = facts.definition_of(&target.name) else {
@@ -1128,6 +1130,7 @@ pub(crate) fn member_on_interface<'db>(
                 DeclRef::Source(interface),
                 data.generic_params.len(),
                 data.fields.iter().position(|field| field.name == *name),
+                Some(data),
             )
         };
     let instantiation = interface_instantiation(receiver, target, generic_count)?;
@@ -1154,18 +1157,13 @@ pub(crate) fn member_on_interface<'db>(
     // Methods - default and required alike: ONE item kind, one
     // signature road (r-a's shape; `body: None` is body lowering's
     // business, never resolution's).
-    let callable = match interface {
+    let callable = match source_data {
         // The row lives in a served package (the loc above proved it), so
         // the ungated mint is the honest one here.
-        DeclRef::External(_) => DeclRef::External(extern_interface_method(db, &target.name, name)?),
-        DeclRef::Source(interface) => DeclRef::Source(
-            *baml_compiler2_hir::item_data::interface_data(db, interface)
-                .methods
-                .iter()
-                .find(|&&method| {
-                    baml_compiler2_hir::item_data::function_data(db, method).name == *name
-                })?,
-        ),
+        None => DeclRef::External(extern_interface_method(db, &target.name, name)?),
+        Some(data) => DeclRef::Source(*data.methods.iter().find(|&&method| {
+            baml_compiler2_hir::item_data::function_data(db, method).name == *name
+        })?),
     };
     if existential && callable_breaks_one_self(db, callable) {
         return None;

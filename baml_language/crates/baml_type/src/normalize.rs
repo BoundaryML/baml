@@ -2398,7 +2398,7 @@ impl<H: Head> NormalTy<H> {
             self.is_closed(),
             "unfold on an open term violates the closed-term invariant"
         );
-        (**body).clone().replace_rec_var(0, self)
+        body.replace_rec_var(0, self)
     }
 
     /// Whether every `RecVar` is bound by an enclosing μ-binder (debug-assert
@@ -2419,38 +2419,118 @@ impl<H: Head> NormalTy<H> {
 
     /// Replace every `RecVar` bound by the binder `depth` levels out with
     /// `replacement` (which must be closed — see [`Self::unfold`]).
-    fn replace_rec_var(self, depth: u32, replacement: &NormalTy<H>) -> NormalTy<H> {
+    ///
+    /// Borrows `self` rather than cloning `body` up front and re-walking by
+    /// value, so unfolding a recursive type allocates each node once.
+    fn replace_rec_var(&self, depth: u32, replacement: &NormalTy<H>) -> NormalTy<H> {
         match self {
-            NormalTy::RecVar(i) if i == depth => replacement.clone(),
+            NormalTy::RecVar(i) if *i == depth => replacement.clone(),
             NormalTy::Mu { binder, body } => NormalTy::Mu {
-                binder,
+                binder: binder.clone(),
                 body: Box::new(body.replace_rec_var(depth + 1, replacement)),
             },
-            // Other back-references are untouched.
-            other => other
-                .map_children(&mut |child| child.replace_rec_var(depth, replacement))
-                .unwrap_or_else(|rec_var| rec_var),
+            // Leaves and non-matching indices clone directly; containers
+            // rebuild each direct child once.
+            other => other.map_children_ref(&mut |child| child.replace_rec_var(depth, replacement)),
+        }
+    }
+
+    /// Rebuild a canonical term from a shared reference, mapping each direct
+    /// child through `f` in a single pass without cloning the input tree first.
+    #[inline]
+    fn map_children_ref(&self, f: &mut impl FnMut(&Self) -> Self) -> Self {
+        let mut many = |items: &[Self]| items.iter().map(&mut *f).collect();
+        match self {
+            NormalTy::Class(head, args) => NormalTy::Class(head.clone(), many(args)),
+            NormalTy::OpaqueGenericAlias(head, args) => {
+                NormalTy::OpaqueGenericAlias(head.clone(), many(args))
+            }
+            NormalTy::Union(members) => NormalTy::Union(many(members)),
+            NormalTy::Tuple(elements) => NormalTy::Tuple(many(elements)),
+            NormalTy::Interface(head, args, bindings) => NormalTy::Interface(
+                head.clone(),
+                many(args),
+                bindings
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), f(ty)))
+                    .collect(),
+            ),
+            NormalTy::List(inner) => NormalTy::List(Box::new(f(inner))),
+            NormalTy::Map { key, value } => NormalTy::Map {
+                key: Box::new(f(key)),
+                value: Box::new(f(value)),
+            },
+            NormalTy::Future(value, error) => {
+                NormalTy::Future(Box::new(f(value)), Box::new(f(error)))
+            }
+            NormalTy::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+            } => NormalTy::AssociatedTypeProjection {
+                base: Box::new(f(base)),
+                interface: Box::new(f(interface)),
+                member: member.clone(),
+            },
+            NormalTy::Function {
+                params,
+                ret,
+                throws,
+            } => NormalTy::Function {
+                params: params
+                    .iter()
+                    .map(|param| NormalParam {
+                        name: param.name.clone(),
+                        ty: f(&param.ty),
+                        mode: param.mode,
+                    })
+                    .collect(),
+                ret: Box::new(f(ret)),
+                throws: Box::new(f(throws)),
+            },
+            NormalTy::Mu { binder, body } => NormalTy::Mu {
+                binder: binder.clone(),
+                body: Box::new(f(body)),
+            },
+            NormalTy::RecVar(_)
+            | NormalTy::Int
+            | NormalTy::Bigint
+            | NormalTy::Float
+            | NormalTy::String
+            | NormalTy::Bool
+            | NormalTy::Null
+            | NormalTy::Uint8Array
+            | NormalTy::Type
+            | NormalTy::Resource
+            | NormalTy::PromptAst
+            | NormalTy::Literal(_)
+            | NormalTy::Enum(_)
+            | NormalTy::EnumVariant(..)
+            | NormalTy::TypeVar(_)
+            | NormalTy::OpaqueAlias(_)
+            | NormalTy::Never
+            | NormalTy::Unknown
+            | NormalTy::Error => self.clone(),
         }
     }
 }
 
 impl<H: Head, P: MuPhase<H>> NormalTy<H, P> {
-    /// Call `f` on each direct child, in declaration order: an interface's
-    /// arguments before its bindings, a function's parameters before its return
-    /// and throws, a projection's base before its qualifier, a μ's body.
-    fn visit_children(&self, f: &mut impl FnMut(&Self)) {
+    /// Whether `pred` holds for a direct child, in declaration order: an
+    /// interface's arguments before its bindings, a function's parameters
+    /// before its return and throws, a projection's base before its qualifier,
+    /// a μ's body. Stops at the first child that answers yes.
+    #[inline]
+    fn any_child(&self, mut pred: impl FnMut(&Self) -> bool) -> bool {
         match self {
             NormalTy::Class(_, items)
             | NormalTy::OpaqueGenericAlias(_, items)
             | NormalTy::Union(items)
-            | NormalTy::Tuple(items) => {
-                items.iter().for_each(f);
-            }
+            | NormalTy::Tuple(items) => items.iter().any(pred),
             NormalTy::Interface(_, args, bindings) => {
-                args.iter().for_each(&mut *f);
-                bindings.iter().for_each(|(_, ty)| f(ty));
+                args.iter().any(&mut pred) || bindings.iter().any(|(_, ty)| pred(ty))
             }
-            NormalTy::List(inner) | NormalTy::Mu { body: inner, .. } => f(inner),
+            NormalTy::List(inner) | NormalTy::Mu { body: inner, .. } => pred(inner),
             NormalTy::Map {
                 key: first,
                 value: second,
@@ -2460,19 +2540,12 @@ impl<H: Head, P: MuPhase<H>> NormalTy<H, P> {
                 base: first,
                 interface: second,
                 ..
-            } => {
-                f(first);
-                f(second);
-            }
+            } => pred(first) || pred(second),
             NormalTy::Function {
                 params,
                 ret,
                 throws,
-            } => {
-                params.iter().for_each(|param| f(&param.ty));
-                f(ret);
-                f(throws);
-            }
+            } => params.iter().any(|param| pred(&param.ty)) || pred(ret) || pred(throws),
             NormalTy::Int
             | NormalTy::Bigint
             | NormalTy::Float
@@ -2491,22 +2564,15 @@ impl<H: Head, P: MuPhase<H>> NormalTy<H, P> {
             | NormalTy::OpaqueAlias(_)
             | NormalTy::Never
             | NormalTy::Unknown
-            | NormalTy::Error => {}
+            | NormalTy::Error => false,
         }
     }
 
-    /// Whether `pred` holds for a direct child: asked in
-    /// [`Self::visit_children`] order, stopping at the first that answers yes.
-    fn any_child(&self, mut pred: impl FnMut(&Self) -> bool) -> bool {
-        let mut found = false;
-        self.visit_children(&mut |child| found = found || pred(child));
-        found
-    }
-
     /// Rebuild with each direct child replaced by `f`'s answer (in
-    /// [`Self::visit_children`] order), moving to phase `Q`. A μ-binder and a
+    /// [`Self::any_child`] order), moving to phase `Q`. A μ-binder and a
     /// back-reference carry phase-specific payloads, so they come back
     /// unchanged as `Err`.
+    #[inline]
     fn map_children<Q: MuPhase<H>>(
         self,
         f: &mut impl FnMut(Self) -> NormalTy<H, Q>,

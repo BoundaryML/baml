@@ -1002,13 +1002,13 @@ enum PendingDiag<'db> {
     Report {
         at: crate::diagnostics::DiagnosticLocation,
         severity: crate::diagnostics::DiagnosticSeverity,
-        error: TirTypeError<Ty>,
+        error: Box<TirTypeError<Ty>>,
     },
     /// A body annotation failing the written-type well-formedness
     /// judgment (generic-argument bounds).
     AnnotWf {
         type_ref: BodyTypeRefId,
-        error: crate::diagnostics::TirTypeError,
+        error: Box<crate::diagnostics::TirTypeError>,
     },
     /// A tagged-template tag failing BEP-049 SS10's contract.
     TaggedTagInvalid {
@@ -2974,30 +2974,52 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// Queues a diagnostic; it is finalized at finish.
+    #[cold]
+    #[inline(never)]
     fn report_pending(&mut self, diag: PendingDiag<'db>) {
         self.journals.pending_diags.push(diag);
     }
 
     /// Queues an error at `at`; its types finalize at finish.
+    #[cold]
+    #[inline(never)]
     fn report(&mut self, at: At, error: TirTypeError<Ty>) {
         self.report_pending(PendingDiag::Report {
             at,
             severity: crate::diagnostics::DiagnosticSeverity::Error,
-            error,
+            error: Box::new(error),
         });
     }
 
     /// Queues a warning at `at`; its types finalize at finish.
+    #[cold]
+    #[inline(never)]
     fn warn(&mut self, at: At, error: TirTypeError<Ty>) {
         self.report_pending(PendingDiag::Report {
             at,
             severity: crate::diagnostics::DiagnosticSeverity::Warning,
-            error,
+            error: Box::new(error),
+        });
+    }
+
+    /// Queues a plain body-annotation diagnostic at `type_ref`.
+    #[cold]
+    #[inline(never)]
+    fn report_annot_wf(
+        &mut self,
+        type_ref: BodyTypeRefId,
+        error: crate::diagnostics::TirTypeError,
+    ) {
+        self.report_pending(PendingDiag::AnnotWf {
+            type_ref,
+            error: Box::new(error),
         });
     }
 
     /// [`Self::report_pending`] for a failed member lookup, unless it is a
     /// [`Suppress::MemberProbe`].
+    #[cold]
+    #[inline(never)]
     fn report_member_pending(&mut self, diag: PendingDiag<'db>) {
         if !self.suppressed(Suppress::MemberProbe) {
             self.report_pending(diag);
@@ -3006,6 +3028,8 @@ impl<'db> InferenceContext<'db> {
 
     /// [`Self::report`] for a failed member lookup, unless it is a
     /// [`Suppress::MemberProbe`].
+    #[cold]
+    #[inline(never)]
     fn report_member(&mut self, at: At, error: TirTypeError<Ty>) {
         if !self.suppressed(Suppress::MemberProbe) {
             self.report(at, error);
@@ -3014,6 +3038,8 @@ impl<'db> InferenceContext<'db> {
 
     /// An object-literal entry naming no declared field of `class_name`; the
     /// property-shorthand spelling has its own message.
+    #[cold]
+    #[inline(never)]
     fn report_unknown_object_field<'a>(
         &mut self,
         at: At,
@@ -4161,21 +4187,19 @@ impl<'db> InferenceContext<'db> {
                         "AnyFunction",
                     ) =>
                 {
-                    self.report_pending(PendingDiag::AnnotWf {
+                    self.report_annot_wf(
                         type_ref,
-                        error: crate::diagnostics::TirTypeError::BuiltinInterfaceNotABound {
+                        crate::diagnostics::TirTypeError::BuiltinInterfaceNotABound {
                             interface: bound.name,
                         },
-                    });
+                    );
                 }
                 Some(bound) => bounds.push(bound),
                 None if diagnosed => {}
-                None => self.report_pending(PendingDiag::AnnotWf {
+                None => self.report_annot_wf(
                     type_ref,
-                    error: crate::diagnostics::TirTypeError::GenericBoundNotInterface {
-                        bound: lowered,
-                    },
-                }),
+                    crate::diagnostics::TirTypeError::GenericBoundNotInterface { bound: lowered },
+                ),
             }
         }
         bounds
@@ -4596,6 +4620,18 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn queue_body_lowering_diagnostics(&mut self, diagnostics: Vec<crate::lower::LoweringDiag>) {
+        if diagnostics.is_empty() {
+            return;
+        }
+        self.queue_body_lowering_diagnostics_cold(diagnostics);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn queue_body_lowering_diagnostics_cold(
+        &mut self,
+        diagnostics: Vec<crate::lower::LoweringDiag>,
+    ) {
         self.journals
             .pending_diags
             .extend(
@@ -4603,7 +4639,7 @@ impl<'db> InferenceContext<'db> {
                     .into_iter()
                     .map(|diagnostic| PendingDiag::AnnotWf {
                         type_ref: self.type_refs.diagnostic_id(diagnostic.type_ref),
-                        error: crate::lower::lowering_diag_error(&diagnostic.kind),
+                        error: Box::new(crate::lower::lowering_diag_error(&diagnostic.kind)),
                     }),
             );
     }
@@ -8621,7 +8657,7 @@ impl<'db> InferenceContext<'db> {
         if qself.has_infer() || interface.has_infer() {
             debug_assert!(
                 self.journals.pending_diags.iter().any(
-                    |diag| matches!(diag, PendingDiag::Report { at: At::Expr(at), error: TirTypeError::CannotInferType, .. } if *at == expr)
+                    |diag| matches!(diag, PendingDiag::Report { at: At::Expr(at), error, .. } if *at == expr && matches!(error.as_ref(), TirTypeError::CannotInferType))
                 ),
                 "an inference variable in a written qualifier must come from a reported hole"
             );
@@ -8647,10 +8683,7 @@ impl<'db> InferenceContext<'db> {
             crate::interfaces::MemberNamespace::Value,
         );
         for error in diagnostics {
-            self.report_pending(PendingDiag::AnnotWf {
-                type_ref: anchors.interface,
-                error,
-            });
+            self.report_annot_wf(anchors.interface, error);
         }
         let unresolved_member = |this: &mut Self| {
             if !this.suppressed(Suppress::MemberProbe) {
@@ -10110,10 +10143,10 @@ impl<'db> InferenceContext<'db> {
             {
                 replaced = true;
             } else {
-                self.report_pending(PendingDiag::AnnotWf {
-                    type_ref: self.type_refs.diagnostic_id(lowering.type_ref),
-                    error: crate::lower::lowering_diag_error(&lowering.kind),
-                });
+                self.report_annot_wf(
+                    self.type_refs.diagnostic_id(lowering.type_ref),
+                    crate::lower::lowering_diag_error(&lowering.kind),
+                );
             }
         }
         if replaced {
@@ -12176,7 +12209,7 @@ impl<'db> InferenceContext<'db> {
             std::borrow::Cow::Owned(env)
         };
         for error in crate::interfaces::type_generic_bound_errors(self.db, &env, lowered) {
-            self.report_pending(PendingDiag::AnnotWf { type_ref, error });
+            self.report_annot_wf(type_ref, error);
         }
     }
 
@@ -12411,7 +12444,7 @@ impl<'db> InferenceContext<'db> {
             &mut errors,
         );
         for error in errors {
-            self.report_pending(PendingDiag::AnnotWf { type_ref, error });
+            self.report_annot_wf(type_ref, error);
         }
         Some(Ty::intern(InferTy::Interface(
             iface_qtn,
@@ -12452,7 +12485,7 @@ impl<'db> InferenceContext<'db> {
                 {
                     if idx == 0 || !reported.contains(&error) {
                         reported.push(error.clone());
-                        self.report_pending(PendingDiag::AnnotWf { type_ref, error });
+                        self.report_annot_wf(type_ref, error);
                     }
                 }
             }
@@ -14553,7 +14586,7 @@ impl<'db> InferenceContext<'db> {
                     }
                     PendingDiag::AnnotWf { type_ref, error } => {
                         diags.push(TirDiagnostic::error(
-                            error,
+                            *error,
                             DiagnosticLocation::BodyTypeRef(type_ref),
                         ));
                         continue;
