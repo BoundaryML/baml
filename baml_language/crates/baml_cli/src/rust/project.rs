@@ -1,7 +1,6 @@
 //! Keeps the generated Rust crates of BAML packages up to date.
 
 use std::{
-    ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     sync::Arc,
@@ -14,7 +13,7 @@ use baml_db::{
     baml_compiler2_emit::OptLevel,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
     baml_compiler2_mir::lower_package_local,
-    canonicalize_lossy,
+    canonicalize_lossy, is_rust_file,
     project_resolution::{BAML_TOML, BAML_WORKSPACE_TOML, project_source_root},
 };
 use baml_rust_workspace::package::{
@@ -252,7 +251,7 @@ fn rust_files(source_dir: &Path) -> Result<Vec<PathBuf>> {
                 if !path.join(BAML_TOML).is_file() {
                     visit(&path, source_dir, out)?;
                 }
-            } else if path.extension() == Some(OsStr::new("rs")) {
+            } else if is_rust_file(&path) {
                 let path = path
                     .strip_prefix(source_dir)
                     .expect("it was found below the folder");

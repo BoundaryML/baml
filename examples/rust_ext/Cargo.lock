@@ -370,7 +370,6 @@ name = "pkg_callbacks"
 version = "0.0.0"
 dependencies = [
  "baml_pkg_callbacks",
- "tokio",
 ]
 
 [[package]]

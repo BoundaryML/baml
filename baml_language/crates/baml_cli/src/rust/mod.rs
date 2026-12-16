@@ -27,6 +27,7 @@ use anyhow::{Context as _, Result};
 use baml_rust_workspace::write_file_if_changed_atomic;
 
 pub(crate) use build::{build, check};
+pub(crate) use cargo::Rustfmt;
 pub(crate) use project::{RustPackage, home_of, sync, sync_all};
 
 /// The Rust that baml's prebuilt runtime was compiled with. Code from another

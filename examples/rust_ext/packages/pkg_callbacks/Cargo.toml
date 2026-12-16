@@ -9,7 +9,6 @@ path = "baml_src/lib.rs"
 
 [dependencies]
 baml_pkg_callbacks = { workspace = true }
-tokio = { workspace = true }
 
 [lints]
 workspace = true

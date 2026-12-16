@@ -74,7 +74,9 @@ impl impls::root::classes::Namespace for Package {
 
     fn sum(counters: Ref<'_, Array<RustObject>>) -> i64 {
         let counters = counters.iter().map(|counter| counter.get::<Counter>());
-        counters.map(|counter| counter.expect("a counter").current()).sum()
+        counters
+            .map(|counter| counter.expect("a counter").current())
+            .sum()
     }
 
     fn pick(_a: Arc<Counter>, b: Option<Arc<Counter>>) -> Option<Arc<Counter>> {

@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use baml_library::{
-    AnyError, Array, AsyncBaml, BamlStr, CallError, Func, Handle, Str, Throws, impls,
-    is_cancelled,
+    AnyError, Array, AsyncBaml, BamlStr, CallError, Func, Handle, Str, Throws, impls, is_cancelled,
     root::tasks::{Item, Rejected},
+    sleep, timeout,
 };
 
 use crate::Package;
@@ -75,18 +75,36 @@ impl impls::root::tasks::Namespace for Package {
     }
 
     async fn slow_square(baml: &mut AsyncBaml<'_>, x: i64) -> Result<i64, Throws> {
-        let square = move || {
-            std::thread::sleep(Duration::from_millis(1));
-            x * x
-        };
+        let square = move || (0..x).map(|i| 2 * i + 1).sum();
         Ok(baml.spawn_blocking(square).await)
     }
 
-    async fn sleep_ms(baml: &mut AsyncBaml<'_>, ms: i64) -> Result<(), Throws> {
-        let time = Duration::from_millis(ms as u64);
-        baml.tokio_spawn(async move { tokio::time::sleep(time).await })
-            .await;
+    async fn sleep_ms(_baml: &mut AsyncBaml<'_>, ms: i64) -> Result<(), Throws> {
+        sleep(Duration::from_millis(ms as u64)).await;
         Ok(())
+    }
+
+    async fn done_in_10_ms(_baml: &mut AsyncBaml<'_>, ms: i64) -> Result<bool, Throws> {
+        let work = sleep(Duration::from_millis(ms as u64));
+        Ok(timeout(Duration::from_millis(10), work).await.is_ok())
+    }
+
+    async fn sum_on_tokio(baml: &mut AsyncBaml<'_>, count: i64) -> Result<i64, Throws> {
+        let (send, mut receive) = tokio::sync::mpsc::channel(1);
+        let sender = baml.tokio_spawn(async move {
+            for i in 0..count {
+                send.send(i).await.expect("the receiver is still there");
+            }
+        });
+        let receiver = baml.tokio_spawn(async move {
+            let mut sum = 0;
+            while let Some(i) = receive.recv().await {
+                sum += i;
+            }
+            sum
+        });
+        sender.await;
+        Ok(receiver.await)
     }
 
     async fn was_cancelled(_baml: &mut AsyncBaml<'_>) -> Result<bool, Throws> {

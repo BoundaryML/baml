@@ -40,7 +40,6 @@ const STD_CRATES: &[&str] = &[
 pub(crate) struct NativeBuiltPaths {
     pub(crate) baml_cli: PathBuf,
     pub(crate) runtime_lib: PathBuf,
-    pub(crate) std_lib_dir: PathBuf,
 }
 
 static NATIVE_BUILT: OnceLock<NativeBuiltPaths> = OnceLock::new();
@@ -224,7 +223,6 @@ pub(crate) fn ensure_native_built() -> &'static NativeBuiltPaths {
         NativeBuiltPaths {
             baml_cli,
             runtime_lib,
-            std_lib_dir: bin_dir,
         }
     })
 }

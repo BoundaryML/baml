@@ -345,3 +345,30 @@ fn locked_never_changes_the_lockfile() {
     project.works("", &locked);
     project.fails("", &["run", "main", "--locked"], &["`--native`"]);
 }
+
+#[test]
+fn fmt_formats_the_rust_of_a_package_and_no_other() {
+    let project = Project::new();
+    let files = [
+        "baml_src/lib.rs",
+        "baml_src/nested/more.rs",
+        "other/main.rs",
+    ];
+    for file in files {
+        project.write(file, "fn  f( ) { }\nmod   missing;\n");
+    }
+    let unformatted = run(project.path("").as_path(), &["fmt", "--check"]);
+    assert!(!unformatted.status.success(), "{}", text(&unformatted));
+
+    let formatted = run(project.path("").as_path(), &["fmt", "."]);
+    assert!(formatted.status.success(), "{}", text(&formatted));
+    let read = |file: &str| fs::read_to_string(project.path(file)).unwrap();
+    assert_eq!(read(files[0]), "fn f() {}\nmod missing;\n");
+    assert_eq!(read(files[1]), read(files[0]));
+    assert_eq!(read(files[2]), "fn  f( ) { }\nmod   missing;\n");
+
+    project.write("baml_src/lib.rs", "fn f( {\n");
+    let broken = run(project.path("").as_path(), &["fmt"]);
+    assert!(!broken.status.success());
+    assert!(text(&broken).contains("lib.rs:1"), "{}", text(&broken));
+}

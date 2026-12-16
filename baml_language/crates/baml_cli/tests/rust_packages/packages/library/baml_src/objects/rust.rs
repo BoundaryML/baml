@@ -46,7 +46,10 @@ impl impls::root::objects::Namespace for Package {
     }
 
     fn total(teams: Ref<'_, Map<Str, Team>>) -> i64 {
-        teams.iter().map(|(_, team)| team.members().len() as i64).sum()
+        teams
+            .iter()
+            .map(|(_, team)| team.members().len() as i64)
+            .sum()
     }
 
     fn new_team(name: BamlStr, size: i64) -> Team {
@@ -111,10 +114,7 @@ impl impls::root::objects::Namespace for Package {
 
     fn json_wrap(data: Ref<'_, Json>) -> Json {
         let size = Json::Int(data.len() as i64);
-        Json::Map(vec![
-            ("wrapped".into(), copy(data)),
-            ("size".into(), size),
-        ])
+        Json::Map(vec![("wrapped".into(), copy(data)), ("size".into(), size)])
     }
 
     fn rename<'s>(baml: &mut Baml<'s>, user: Handle<'s, User>, name: BamlStr) -> BamlStr {

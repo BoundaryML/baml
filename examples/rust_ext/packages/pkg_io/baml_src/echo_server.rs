@@ -27,7 +27,9 @@ async fn read_line(stream: &mut TcpStream) -> io::Result<String> {
 
 async fn answer(mut stream: TcpStream, prefix: BamlStr) -> io::Result<()> {
     let line = read_line(&mut stream).await?;
-    stream.write_all(format!("{prefix}:{line}\n").as_bytes()).await
+    stream
+        .write_all(format!("{prefix}:{line}\n").as_bytes())
+        .await
 }
 
 async fn serve(listener: TcpListener, prefix: BamlStr) {

@@ -45,6 +45,8 @@ use crate::{
     BamlCtx, ffi,
 };
 pub use crate::{Any, Array, BamlBytes, BamlStr, BigInt, Bytes, Map, Str, TypeKind, is_cancelled};
+#[cfg(feature = "tokio")]
+pub use crate::{Elapsed, sleep, timeout};
 
 /// Names a type without owning one, so it changes neither `Send` nor `Drop`.
 type Names<T> = PhantomData<fn() -> T>;

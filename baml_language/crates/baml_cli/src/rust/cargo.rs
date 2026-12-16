@@ -2,6 +2,7 @@
 
 use std::{
     ffi::OsString,
+    io::Write as _,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -113,6 +114,53 @@ impl Cargo {
             return Ok(output);
         }
         run(command()).map_err(cannot_start)
+    }
+}
+
+/// Formats Rust files in the style of the Rust version that this baml needs.
+pub(crate) struct Rustfmt(Cargo);
+
+impl Rustfmt {
+    pub(crate) fn find() -> Result<Self> {
+        Cargo::find(RustOptions::default()).map(Self)
+    }
+
+    /// The formatted text of the file at `path`, which holds `source`. Leaves
+    /// alone the files that its `mod` lines name.
+    pub(crate) fn format(&self, path: &Path, source: &str) -> Result<String> {
+        let mut command = match &self.0.rust {
+            Rust::Rustup(rustup) => {
+                let mut command = with_rustup(rustup);
+                command.arg("rustfmt");
+                command
+            }
+            Rust::Rustc(rustc) => Command::new(rustc.with_file_name("rustfmt")),
+        };
+        // From the file's folder, it finds the `rustfmt.toml` of the project.
+        let folder = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+        let mut child = command
+            .args(["--edition", "2024"])
+            .current_dir(folder.unwrap_or(Path::new(".")))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("cannot run `rustfmt`")?;
+        let mut stdin = child.stdin.take().expect("it is piped");
+        let output = std::thread::scope(|scope| {
+            // It may stop early. Its exit status and errors say why.
+            scope.spawn(move || stdin.write_all(source.as_bytes()));
+            child.wait_with_output()
+        })
+        .context("cannot run `rustfmt`")?;
+        if !output.status.success() {
+            let errors = String::from_utf8_lossy(&output.stderr);
+            bail!(
+                "{}",
+                errors.trim().replace("<stdin>", &path.to_string_lossy())
+            );
+        }
+        String::from_utf8(output.stdout).context("`rustfmt` printed text that is not UTF-8")
     }
 }
 

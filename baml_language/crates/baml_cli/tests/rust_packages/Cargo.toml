@@ -5,7 +5,7 @@ members = ["packages/client", "packages/library"]
 [workspace.dependencies]
 baml_client = { path = ".baml/rust/generated/baml_client" }
 baml_library = { path = ".baml/rust/generated/baml_library" }
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["sync"] }
 
 [workspace.lints.rust]
 refining_impl_trait = "allow"

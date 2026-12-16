@@ -3,6 +3,7 @@ use std::time::Duration;
 use baml_pkg_callbacks::{
     AnyError, Array, AsyncBaml, Baml, BamlStr, CallError, Func, Handle, Str, Throws, impls,
     root::{AttemptOutcome, RetryError},
+    sleep,
 };
 
 baml_pkg_callbacks::link!(pub struct Package);
@@ -24,10 +25,7 @@ impl impls::root::Namespace for Package {
                     let message = format!("the callback failed {attempts} times").into();
                     return Err(RetryError { message, attempts }.into());
                 }
-                Err(_) => {
-                    let sleep = async move { tokio::time::sleep(delay).await };
-                    baml.tokio_spawn(sleep).await;
-                }
+                Err(_) => sleep(delay).await,
             }
             attempts += 1;
         }
