@@ -747,9 +747,8 @@ fn extract_process_options(
         let map = env_v
             .as_map()
             .ok_or_else(|| "ProcessOptions.env must be a map".to_owned())?;
-        let map = map.entries();
         let mut entries = Vec::with_capacity(map.len());
-        for (k, v) in map {
+        for (k, v) in map.entries() {
             let key = k
                 .as_str()
                 .ok_or_else(|| "ProcessOptions.env keys must be strings".to_owned())?

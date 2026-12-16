@@ -13,10 +13,11 @@ use super::{
 };
 #[cfg(feature = "tokio")]
 use crate::TokioTask;
-use crate::call::{CallOutcome, CallTask};
 use crate::{
     __glue::{self, RawVal},
-    BamlCtx, BlockingTask, CancelFlag, ExitNativeGuard, current_poll_ctx, ffi,
+    BamlCtx, BlockingTask, CancelFlag, ExitNativeGuard,
+    call::{CallOutcome, CallTask},
+    current_poll_ctx, ffi,
 };
 
 /// Access to BAML from an async Rust function.

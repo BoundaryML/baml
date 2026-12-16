@@ -9,24 +9,23 @@ pub use super::{
     errors::Thrown,
     values::{Params, is_list, is_map, is_string, is_tuple},
 };
-pub use crate::__glue::{
-    NativeGuard, RawVal, RootMarkGuard, alloc_enum_by_ptr, enum_discriminant, get_root_raw,
-    instance_get_field, is_enum_of, is_instance_of_class, push_root_raw, type_class, type_compound,
-    type_enum, verify_abi_link, write_out,
+pub use crate::{
+    __baml_class as class, __baml_enum as baml_enum, __baml_message_class as message_class,
+    __baml_owned_class as owned_class, __baml_symbol as symbol, __baml_throws as throws,
+    __baml_throws_error as throws_error, __baml_union as union, __baml_union_cast as union_cast,
+    __glue::{
+        NativeGuard, RawVal, RootMarkGuard, alloc_enum_by_ptr, enum_discriminant, get_root_raw,
+        instance_get_field, is_enum_of, is_instance_of_class, push_root_raw, type_class,
+        type_compound, type_enum, verify_abi_link, write_out,
+    },
+    BamlCtx,
 };
-pub use crate::BamlCtx;
 use crate::{
     __glue::{
         __AsyncIntoThrownRawVal, __AsyncToRawVal, __IntoThrownRawVal, spawn_gc_async,
         write_raw_result,
     },
     ffi,
-};
-
-pub use crate::{
-    __baml_class as class, __baml_enum as baml_enum, __baml_message_class as message_class,
-    __baml_owned_class as owned_class, __baml_symbol as symbol, __baml_throws as throws,
-    __baml_throws_error as throws_error, __baml_union as union, __baml_union_cast as union_cast,
 };
 
 /// Runs `f` on the stack of the worker's thread. BAML tasks have small stacks
@@ -272,7 +271,7 @@ pub unsafe fn write<T>(
 /// Writes the result of a function that can throw.
 ///
 /// # Safety
-/// As for [`write`].
+/// As for [`write()`].
 pub unsafe fn write_result<T, E: Thrown>(
     ctx: *mut BamlCtx,
     out: *mut RawVal,

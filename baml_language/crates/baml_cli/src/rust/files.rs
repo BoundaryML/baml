@@ -15,7 +15,6 @@ use super::{
     project::{RustPackage, Written},
     read, read_toml, relative, slashes, write,
 };
-
 use crate::reporter::print_warning_once;
 
 const TOOLCHAIN_TOML: &str = "rust-toolchain.toml";

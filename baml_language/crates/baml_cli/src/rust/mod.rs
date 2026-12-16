@@ -25,7 +25,6 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use baml_rust_workspace::{slashes, write_file_if_changed_atomic};
-
 pub(crate) use build::{build, check};
 pub(crate) use cargo::Rustfmt;
 pub(crate) use project::{RustPackage, Written, home_of, sync, sync_all};
