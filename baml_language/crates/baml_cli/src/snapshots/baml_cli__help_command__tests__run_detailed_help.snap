@@ -109,6 +109,13 @@ Build options:
       --native
           Compile and run natively via Cranelift (AOT) instead of the VM
 
+      --wasm
+          Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js)
+
+      --recipe <RECIPE>
+          Compile and run inside a recipe environment [possible values: cloudflare-workers,
+          node-wasm]
+
 Rust options:
       --strict
           Fail if a Rust function is still a `baml_todo!`

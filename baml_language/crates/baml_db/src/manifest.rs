@@ -2,7 +2,7 @@
 //! file that marks the top of a workspace, `baml.workspace.toml`.
 //!
 //! One set of serde structs for every consumer — the CLI (`[scripts]`,
-//! `[generator.*]`, `[test]`), the project loaders (`[package]`,
+//! `[bridge.*]`, `[test]`), the project loaders (`[package]`,
 //! `[dependencies]`), and the stdlib installer, which reads the embedded
 //! stdlib packages' own manifests to build their dependency graph. Parsing
 //! the same way everywhere is what keeps "what a package is" single-sourced.
@@ -15,8 +15,8 @@
 //!   manifests) and the default would silently swallow typos — the
 //!   catch-all is the middle ground. (`flatten` and `deny_unknown_fields`
 //!   are mutually exclusive anyway.)
-//! - **`toml::Spanned` for diagnostics.** Generator field values are wrapped
-//!   in `Spanned<String>` so codegen validation can point a diagnostic at
+//! - **`toml::Spanned` for diagnostics.** Bridge field values are wrapped
+//!   in `Spanned<String>` so bridge validation can point a diagnostic at
 //!   the exact byte range of an offending value.
 
 use indexmap::IndexMap;
@@ -41,9 +41,9 @@ pub struct BamlToml {
     #[serde(default)]
     pub scripts: IndexMap<String, Script>,
 
-    /// `[generator.<name>]` subtables. The table key is the generator name.
+    /// `[bridge.<name>]` subtables. The table key is the bridge name.
     #[serde(default)]
-    pub generator: IndexMap<String, Spanned<GeneratorManifest>>,
+    pub bridge: IndexMap<String, Spanned<BridgeManifest>>,
 
     /// `[test]` — saved `baml test` invocations.
     #[serde(default)]
@@ -118,8 +118,9 @@ pub struct TestIncrementalManifest {
 /// Top-level keys owned outside the compiler's manifest model, preserved in
 /// [`BamlToml::unknown`].
 /// The wrapper reads `toolchain` to choose the executable; the CLI's cloud
-/// configuration reads `boundary`. Matching is by top-level key name.
-const KNOWN_UNHANDLED_TOP_LEVEL_KEYS: &[&str] = &["toolchain", "boundary", "pack", "bridge"];
+/// configuration reads `boundary`; `baml_exec` reads `build`; `btel_settings`
+/// reads `telemetry`.
+const KNOWN_UNHANDLED_TOP_LEVEL_KEYS: &[&str] = &["toolchain", "boundary", "build", "telemetry"];
 
 #[derive(Debug, Deserialize)]
 pub struct Package {
@@ -186,24 +187,23 @@ pub struct DependencySpec {
     pub unknown: IndexMap<String, toml::Value>,
 }
 
-/// `[generator.<name>]` — code-generation configuration. Values are kept as
+/// `[bridge.<name>]` — client SDK bridge configuration. Values are kept as
 /// spanned values here; validation (and the spans for any diagnostics) is
-/// performed by `generate.rs`, so non-codegen tooling never needs to know
-/// codegen rules.
+/// performed by `generate.rs`, so non-bridge tooling never needs to know
+/// bridge rules.
 #[derive(Debug, Deserialize)]
-pub struct GeneratorManifest {
-    /// e.g. `"python/pydantic"`, `"typescript/node"`, `"go"`. Required for codegen;
-    /// `Option` so a missing value yields a precise diagnostic rather than
-    /// aborting the whole parse.
-    pub output_type: Option<Spanned<String>>,
+pub struct BridgeManifest {
+    /// Target SDK language (e.g. `"python"`, `"python/pydantic"`,
+    /// `"typescript/node"`, `"go"`, `"rust"`).
+    pub language: Option<Spanned<String>>,
 
-    /// e.g. `"preserve-case"`, `"language"`. Required for codegen.
-    pub naming_convention: Option<Spanned<String>>,
-
-    /// Directory the generated SDK is placed under, resolved relative to the
-    /// project. Defaults to the project root when omitted.
+    /// Destination directory the bridge writes into, resolved relative to the
+    /// project root. Defaults to the project root.
     #[serde(default)]
-    pub output_dir: Option<String>,
+    pub destination: Option<String>,
+
+    /// e.g. `"preserve-case"`, `"language"`.
+    pub naming_convention: Option<Spanned<String>>,
 
     /// Import path of the generated SDK root. Required only by Go because
     /// generated subpackages must import one another by module path.
@@ -211,7 +211,7 @@ pub struct GeneratorManifest {
 
     /// Name of the generated SDK in the target language's terms (a dotted
     /// Python import path, a Go package, a Rust crate, a TypeScript
-    /// directory). Also names the directory under `output_dir`. Defaults to
+    /// directory). Also names the directory under `destination`. Defaults to
     /// `baml_sdk`.
     pub package_name: Option<Spanned<String>>,
 
@@ -304,10 +304,10 @@ pub fn unknown_field_warnings(manifest: &BamlToml) -> Vec<String> {
         }
     }
     warnings.extend(unknown_dependency_keys(&manifest.dependencies));
-    for (name, generator) in &manifest.generator {
-        for key in generator.get_ref().unknown.keys() {
+    for (name, bridge) in &manifest.bridge {
+        for key in bridge.get_ref().unknown.keys() {
             warnings.push(format!(
-                "ignoring unrecognized key `{key}` in [generator.{name}]"
+                "ignoring unrecognized key `{key}` in [bridge.{name}]"
             ));
         }
     }
@@ -504,28 +504,41 @@ mod tests {
     }
 
     #[test]
-    fn parses_generator_section_with_spans() {
+    fn parses_bridge_section_with_spans_and_coexists_with_telemetry() {
         let m = parse(
             "[package]\nname = \"a\"\n\
-             [generator.lang_python]\n\
-             output_type = \"python/pydantic\"\n\
+             [telemetry.bridge]\n\
+             on_initial_telemetry_failure = \"warn\"\n\
+             embed_telemetry_env = \"staging\"\n\
+             [telemetry.bridge.env_var_names]\n\
+             BAML_TELEMETRY = \"MY_TELEMETRY\"\n\
+             [build.gc]\n\
+             growth = 2\n\
+             [bridge.lang_python]\n\
+             language = \"python/pydantic\"\n\
              naming_convention = \"preserve-case\"\n\
-             output_dir = \"../python\"\n\
+             destination = \"../python\"\n\
              sdk_import_path = \"example.com/project/baml_sdk\"\n\
              package_name = \"my_app._generated\"\n",
         )
         .unwrap();
-        let g = &m.generator["lang_python"];
+        assert_eq!(m.bridge.len(), 1);
+        assert!(unknown_field_warnings(&m).is_empty());
+        let g = &m.bridge["lang_python"];
         assert_eq!(
             g.get_ref().package_name.as_ref().unwrap().get_ref(),
             "my_app._generated"
         );
         assert!(g.get_ref().unknown.is_empty());
         assert_eq!(
-            g.get_ref().output_type.as_ref().unwrap().get_ref(),
+            g.get_ref().language.as_ref().unwrap().get_ref(),
             "python/pydantic"
         );
-        assert_eq!(g.get_ref().output_dir.as_deref(), Some("../python"));
+        assert!(
+            g.get_ref().language.as_ref().unwrap().span().end
+                > g.get_ref().language.as_ref().unwrap().span().start
+        );
+        assert_eq!(g.get_ref().destination.as_deref(), Some("../python"));
         assert_eq!(
             g.get_ref().sdk_import_path.as_ref().unwrap().get_ref(),
             "example.com/project/baml_sdk"
@@ -553,10 +566,10 @@ mod tests {
     #[test]
     fn parses_zero_go_union_threshold_with_a_value_span() {
         let manifest = parse(
-            "[generator.go]\noutput_type = \"go\"\nnaming_convention = \"language\"\nmax_typed_union_arity = 0\n",
+            "[bridge.go]\nlanguage = \"go\"\nnaming_convention = \"language\"\nmax_typed_union_arity = 0\n",
         )
         .unwrap();
-        let threshold = manifest.generator["go"]
+        let threshold = manifest.bridge["go"]
             .get_ref()
             .max_typed_union_arity
             .as_ref()

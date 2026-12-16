@@ -615,11 +615,6 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
     } else {
         unsafe { std::slice::from_raw_parts(table.funcs_ptr.get(), table.func_count as usize) }
     };
-    let func_name = |i: u64| {
-        funcs
-            .get(i as usize)
-            .map(|f| unsafe { raw_str(f.name_ptr.get(), f.name_len) }.to_owned())
-    };
     let usage = || {
         let mut u = format!("Usage: {prog} <subcommand> [OPTIONS]\n\nSubcommands:\n");
         for t in targets {
@@ -639,16 +634,34 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
         );
         u
     };
+    let dispatch_target = |func: &ExportedFunc, sub: Option<&str>, rest: &[String]| -> Packed {
+        let function = unsafe { raw_str(func.name_ptr.get(), func.name_len) }.to_owned();
+        if func.param_count == 0 {
+            // Parameterless targets own their entire raw argv via `baml.sys.argv()`.
+            return Packed::Call {
+                function,
+                rest: Vec::new(),
+            };
+        }
+        if unsafe { embed::cli_requests_help(func, rest) } {
+            let help = unsafe { embed::format_func_usage(prog, sub, func) };
+            return Packed::Done(CallOutcome::Returned {
+                json: "null".into(),
+                display: Some(help),
+            });
+        }
+        Packed::Call {
+            function,
+            rest: rest.to_vec(),
+        }
+    };
     match dispatch.mode {
         PACK_MODE_SINGLE => {
             let Some(t) = targets.first() else {
                 return usage_error(format!("`{prog}` has no configured entry target"));
             };
-            match func_name(t.func_index) {
-                Some(function) => Packed::Call {
-                    function,
-                    rest: argv.to_vec(),
-                },
+            match funcs.get(t.func_index as usize) {
+                Some(func) => dispatch_target(func, None, argv),
                 None => usage_error(format!("invalid entry function index {}", t.func_index)),
             }
         }
@@ -672,11 +685,9 @@ unsafe fn resolve_packed(dispatch: usize, table: usize, prog: &str, argv: &[Stri
             let Some(t) = matched else {
                 return usage_error(format!("unknown subcommand `{sub}`\n{}", usage()));
             };
-            match func_name(t.func_index) {
-                Some(function) => Packed::Call {
-                    function,
-                    rest: argv[1..].to_vec(),
-                },
+            let sub_name = unsafe { raw_str(t.subcommand_ptr.get(), t.subcommand_len) };
+            match funcs.get(t.func_index as usize) {
+                Some(func) => dispatch_target(func, Some(sub_name), &argv[1..]),
                 None => usage_error(format!("invalid function index {}", t.func_index)),
             }
         }

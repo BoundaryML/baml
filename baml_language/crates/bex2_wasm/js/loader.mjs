@@ -10,6 +10,121 @@
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+/**
+ * Serializes JS call arguments to JSON following ECMA-262 `SerializeJSONProperty`
+ * (`toJSON(key)` invoked at most once per property/element with its string key,
+ * `undefined`/function/symbol omission in objects and `null` in arrays), while
+ * emitting JS `bigint` values as exact unquoted JSON integer tokens (matching
+ * the Wasm lean JSON decoder) and leaving ordinary strings quoted.
+ */
+function stringifyJsonWithBigInts(rawValue, key = "", seen = new Set()) {
+  let value = rawValue;
+  if (value !== null && (typeof value === "object" || typeof value === "bigint")) {
+    const toJSON = value.toJSON;
+    if (typeof toJSON === "function") {
+      value = toJSON.call(value, key);
+    }
+  }
+  if (typeof value === "bigint") return value.toString();
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (value instanceof BigInt) return value.valueOf().toString();
+  if (value instanceof Number || value instanceof String || value instanceof Boolean) {
+    return JSON.stringify(value);
+  }
+  if (seen.has(value)) throw new TypeError("Converting circular structure to JSON");
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      const len = value.length;
+      const parts = new Array(len);
+      for (let i = 0; i < len; i++) {
+        const serialized = stringifyJsonWithBigInts(value[i], String(i), seen);
+        parts[i] = serialized === undefined ? "null" : serialized;
+      }
+      return `[${parts.join(",")}]`;
+    }
+    const parts = [];
+    for (const k of Object.keys(value)) {
+      const serialized = stringifyJsonWithBigInts(value[k], k, seen);
+      if (serialized !== undefined) {
+        parts.push(`${JSON.stringify(k)}:${serialized}`);
+      }
+    }
+    return `{${parts.join(",")}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
+ * Parses a JSON result string while preserving integer tokens outside
+ * `±Number.MAX_SAFE_INTEGER` as exact decimal strings instead of rounding them
+ * to IEEE-754 doubles.
+ */
+function parseJsonPreservingBigInts(src) {
+  if (!/\d{16}/.test(src)) return JSON.parse(src);
+  let out = "";
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const ch = src.charCodeAt(i);
+    if (ch === 34) {
+      // Quoted string: copy verbatim (handling escapes).
+      const start = i++;
+      while (i < n) {
+        const c = src.charCodeAt(i++);
+        if (c === 92) {
+          if (i < n) i++;
+        } else if (c === 34) {
+          break;
+        }
+      }
+      out += src.slice(start, i);
+      continue;
+    }
+    if (ch === 45 || (ch >= 48 && ch <= 57)) {
+      const start = i;
+      if (ch === 45) i++;
+      const digitsStart = i;
+      while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      const digitsLen = i - digitsStart;
+      let isFloat = false;
+      if (i < n && src.charCodeAt(i) === 46) {
+        isFloat = true;
+        i++;
+        while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      }
+      if (i < n && (src.charCodeAt(i) === 101 || src.charCodeAt(i) === 69)) {
+        isFloat = true;
+        i++;
+        if (i < n && (src.charCodeAt(i) === 43 || src.charCodeAt(i) === 45)) i++;
+        while (i < n && src.charCodeAt(i) >= 48 && src.charCodeAt(i) <= 57) i++;
+      }
+      const tok = src.slice(start, i);
+      if (!isFloat && digitsLen >= 16) {
+        try {
+          const bi = BigInt(tok);
+          if (bi > MAX_SAFE_BIGINT || bi < MIN_SAFE_BIGINT) {
+            out += `"${tok}"`;
+            continue;
+          }
+        } catch {
+          // Let `JSON.parse` surface any malformed number syntax.
+        }
+      }
+      out += tok;
+      continue;
+    }
+    out += src[i++];
+  }
+  return JSON.parse(out);
+}
+
 /** Completion status codes (`baml_wasm_complete`). */
 export const Status = Object.freeze({ Data: 0, End: 1, Error: 2, Timeout: 3 });
 
@@ -1696,7 +1811,20 @@ export class BamlRuntime {
       let ap = 0;
       let al = 0;
       try {
-        [ap, al] = this.#put(typeof args === "string" ? args : JSON.stringify(args));
+        let normalizedArgs = args;
+        if (Array.isArray(args)) {
+          // Preserve explicit `null` for nullable parameters while trimming
+          // trailing omitted `undefined` slots so defaulted parameters take
+          // their BAML defaults instead of being JSON-encoded as `null`.
+          let end = args.length;
+          while (end > 0 && args[end - 1] === undefined) end--;
+          if (end !== args.length) normalizedArgs = args.slice(0, end);
+        }
+        const jsonArgs =
+          typeof normalizedArgs === "string"
+            ? normalizedArgs
+            : stringifyJsonWithBigInts(normalizedArgs);
+        [ap, al] = this.#put(jsonArgs);
         handle = this.#exports.baml_wasm_call(np, nl, ap, al, packed ? 2 : cli ? 1 : 0) >>> 0;
       } finally {
         this.#free(np, nl);
@@ -1716,7 +1844,7 @@ export class BamlRuntime {
 
   async call(name, args = {}, options = {}) {
     const outcome = await this.callRaw(name, args, options);
-    if (outcome.status === "returned") return JSON.parse(outcome.json);
+    if (outcome.status === "returned") return parseJsonPreservingBigInts(outcome.json);
     throw new BamlError(outcome);
   }
 

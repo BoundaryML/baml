@@ -468,11 +468,11 @@ name = "{name}"
 # [scripts]
 # dev = "-f main"
 
-# Add a client generator, then generate its SDK:
-#   baml generate add python/pydantic2
-#   baml generate
+# Add a client bridge or recipe, then build it:
+#   baml bridge add --language python --destination ../
+#   baml bridge build
 #
-# Run `baml generate add --help` to see every supported output type.
+# Run `baml bridge add --help` to see every supported language and recipe.
 "#,
     )
 }
@@ -607,7 +607,7 @@ mod tests {
         assert!(
             folder
                 .read("my-cool-app/baml.toml")
-                .contains("baml generate add python/pydantic2")
+                .contains("baml bridge add --language python --destination ../")
         );
     }
 

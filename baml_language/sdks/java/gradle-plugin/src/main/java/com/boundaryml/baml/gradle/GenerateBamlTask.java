@@ -124,9 +124,10 @@ public abstract class GenerateBamlTask extends DefaultTask {
         getExecOperations().exec(spec -> {
             spec.setExecutable(executablePath);
             spec.args(
-                "generate",
+                "bridge",
+                "build",
                 "--project-dir", from.getAbsolutePath(),
-                "-o", sdkDir.getAbsolutePath());
+                "--destination", sdkDir.getAbsolutePath());
         });
     }
 

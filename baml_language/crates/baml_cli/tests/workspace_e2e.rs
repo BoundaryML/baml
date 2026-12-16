@@ -241,8 +241,8 @@ fn run_acts_on_one_package() {
     for args in [
         &["run", "main"][..],
         &["describe"],
-        &["pack", "main", "-o", "desk.out"],
-        &["generate"],
+        &["build", "main", "-o", "desk.out"],
+        &["bridge", "build"],
     ] {
         let (code, _, stderr) = run(dir, "docs", args);
         assert_eq!(code, 2, "{stderr}");
@@ -261,13 +261,13 @@ fn generate_acts_on_one_package() {
     write(
         dir,
         "packages/search/baml.toml",
-        "[package]\nname = \"search\"\n\n[generator.client]\noutput_type = \"python/pydantic\"\n\
-         naming_convention = \"preserve-case\"\noutput_dir = \"client\"\n",
+        "[package]\nname = \"search\"\n\n[bridge.client]\nlanguage = \"python/pydantic\"\n\
+         naming_convention = \"preserve-case\"\ndestination = \"client\"\n",
     );
     let client = dir.join("packages/search/client/baml_sdk");
     for (from, args) in [
-        ("", &["generate", "-p", "search"][..]),
-        ("packages/search", &["generate"]),
+        ("", &["bridge", "build", "-p", "search"][..]),
+        ("packages/search", &["bridge", "build"]),
     ] {
         let (code, stdout, stderr) = run(dir, from, args);
         assert_eq!(code, 0, "{stdout}\n{stderr}");
@@ -293,7 +293,7 @@ fn files_in_no_package_stop_every_command() {
     }
 }
 
-const PYTHON: &str = "[generator.client]\noutput_type = \"python/pydantic\"\n\
+const PYTHON: &str = "[bridge.client]\nlanguage = \"python/pydantic\"\n\
                       naming_convention = \"preserve-case\"\n";
 
 /// Two packages that write to one folder would replace each other's client, so
@@ -305,18 +305,18 @@ fn generate_refuses_two_packages_with_the_same_output_folder() {
     create_workspace(dir);
     let manifest = |name: &str, package: &str| {
         format!(
-            "[package]\nname = \"{name}\"\n\n{PYTHON}output_dir = \"../../clients\"\n\
+            "[package]\nname = \"{name}\"\n\n{PYTHON}destination = \"../../clients\"\n\
              package_name = \"{package}\"\n"
         )
     };
     write(dir, "packages/search/baml.toml", &manifest("search", "api"));
     write(dir, "packages/auth/baml.toml", &manifest("auth", "api"));
     for package in ["auth", "search"] {
-        let (code, _, stderr) = run(dir, "", &["generate", "-p", package]);
+        let (code, _, stderr) = run(dir, "", &["bridge", "build", "-p", package]);
         assert_ne!(code, 0, "{stderr}");
         assert!(
-            stderr.contains("`[generator.client]` of `auth`")
-                && stderr.contains("`[generator.client]` of `search`")
+            stderr.contains("`[bridge.client]` of `auth`")
+                && stderr.contains("`[bridge.client]` of `search`")
                 && stderr.contains("both write to"),
             "{stderr}"
         );
@@ -329,7 +329,7 @@ fn generate_refuses_two_packages_with_the_same_output_folder() {
         &manifest("auth", "auth_api"),
     );
     for package in ["auth", "search"] {
-        let (code, _, stderr) = run(dir, "", &["generate", "-p", package]);
+        let (code, _, stderr) = run(dir, "", &["bridge", "build", "-p", package]);
         assert_eq!(code, 0, "{stderr}");
     }
     assert!(dir.join("clients/api").is_dir() && dir.join("clients/auth_api").is_dir());
@@ -344,19 +344,19 @@ fn generate_does_not_offer_to_delete_the_client_of_another_package() {
     write(
         dir,
         "packages/auth/baml.toml",
-        &format!("[package]\nname = \"auth\"\n\n{PYTHON}output_dir = \"../../clients\"\n"),
+        &format!("[package]\nname = \"auth\"\n\n{PYTHON}destination = \"../../clients\"\n"),
     );
     write(
         dir,
         "packages/search/baml.toml",
         &format!(
-            "[package]\nname = \"search\"\n\n{PYTHON}output_dir = \"../../clients\"\n\
+            "[package]\nname = \"search\"\n\n{PYTHON}destination = \"../../clients\"\n\
              package_name = \"search_api\"\n"
         ),
     );
-    let (code, _, stderr) = run(dir, "", &["generate", "-p", "auth"]);
+    let (code, _, stderr) = run(dir, "", &["bridge", "build", "-p", "auth"]);
     assert_eq!(code, 0, "{stderr}");
-    let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
+    let (code, _, stderr) = run(dir, "", &["bridge", "build", "-p", "search"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(!stderr.contains("clients/baml_sdk"), "{stderr}");
 }
@@ -594,7 +594,10 @@ fn codequality_and_generate_add_take_a_package() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     create_workspace(dir);
-    for command in [&["codequality"][..], &["generate", "add", "rust"]] {
+    for command in [
+        &["codequality"][..],
+        &["bridge", "add", "--language", "rust"],
+    ] {
         let (code, _, stderr) = run(dir, "", command);
         assert_eq!(code, 2, "{stderr}");
         assert!(stderr.contains(" -p desk`"), "{stderr}");
@@ -604,24 +607,38 @@ fn codequality_and_generate_add_take_a_package() {
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("index.baml"), "{stdout}");
 
-    // A second generator gets a folder of its own.
+    // A second bridge gets a folder of its own.
     let add = |args: &[&str]| {
         let (code, _, stderr) = run(dir, "", args);
         assert_eq!(code, 0, "{stderr}");
     };
-    add(&["generate", "add", "-p", "search", "python/pydantic2"]);
-    add(&["generate", "-p", "search", "add", "typescript/node"]);
+    add(&[
+        "bridge",
+        "add",
+        "-p",
+        "search",
+        "--language",
+        "python/pydantic2",
+    ]);
+    add(&[
+        "bridge",
+        "add",
+        "-p",
+        "search",
+        "--language",
+        "typescript/node",
+    ]);
     let manifest = std::fs::read_to_string(dir.join("packages/search/baml.toml")).unwrap();
-    assert_eq!(manifest.matches("output_dir").count(), 1, "{manifest}");
-    let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
+    assert_eq!(manifest.matches("destination").count(), 1, "{manifest}");
+    let (code, _, stderr) = run(dir, "", &["bridge", "build", "-p", "search"]);
     assert_eq!(code, 0, "{stderr}");
     assert!(dir.join("packages/search/baml_sdk").is_dir());
     assert!(dir.join("packages/search/client2/baml_sdk").is_dir());
 
     // Without it, one would replace the other's client.
-    let shared = manifest.replace("output_dir = \"client2\"\n", "");
+    let shared = manifest.replace("destination = \"client2\"\n", "");
     write(dir, "packages/search/baml.toml", &shared);
-    let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
+    let (code, _, stderr) = run(dir, "", &["bridge", "build", "-p", "search"]);
     assert_ne!(code, 0);
     assert!(stderr.contains("one would replace the other"), "{stderr}");
 }
@@ -635,9 +652,9 @@ fn generate_names_the_manifest_with_the_mistake() {
     write(
         dir,
         "packages/search/baml.toml",
-        "[package]\nname = \"search\"\n\n[generator.a]\noutput_type = \"pythn\"\n",
+        "[package]\nname = \"search\"\n\n[bridge.a]\nlanguage = \"pythn\"\n",
     );
-    let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
+    let (code, _, stderr) = run(dir, "", &["bridge", "build", "-p", "search"]);
     assert_ne!(code, 0);
     assert!(
         stderr.contains("nothing was generated for `search`"),
@@ -780,18 +797,18 @@ fn new_needs_the_name_of_a_folder() {
 fn generate_add_chooses_a_free_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
-    let python = "output_type = \"python/pydantic\"\nnaming_convention = \"language\"\n";
+    let python = "language = \"python/pydantic\"\nnaming_convention = \"language\"\n";
     write(
         dir,
         "baml.toml",
         &format!(
-            "[package]\nname = \"shop\"\n\n[generator.client1]\n{python}\n\
-             [generator.custom]\n{python}output_dir = \"client2\"\n"
+            "[package]\nname = \"shop\"\n\n[bridge.client1]\n{python}\n\
+             [bridge.custom]\n{python}destination = \"client2\"\n"
         ),
     );
     write(dir, "baml_src/a.baml", "class A {\n    x int\n}\n");
-    let (code, _, stderr) = run(dir, "", &["generate", "add", "typescript/node"]);
+    let (code, _, stderr) = run(dir, "", &["bridge", "add", "--language", "typescript/node"]);
     assert_eq!(code, 0, "{stderr}");
-    let (code, _, stderr) = run(dir, "", &["generate"]);
+    let (code, _, stderr) = run(dir, "", &["bridge", "build"]);
     assert_eq!(code, 0, "{stderr}");
 }

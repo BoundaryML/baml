@@ -29,6 +29,7 @@ pub use lower::{
 };
 pub use module::{
     DataReloc, DynamicModuleOutput, ExportedDataSym, ModuleBuilder, ObjectOutput, validate_module,
+    validate_module_exports,
 };
 pub use site_table::{
     RefKind, RefSlot, SITE_TABLE_VERSION, SiteEntry, SiteTableError, decode_site_table,

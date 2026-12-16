@@ -251,6 +251,17 @@ pub struct TestArgs {
     #[arg(long, help_heading = "Build options")]
     native: bool,
 
+    /// Compile and run tests inside a named recipe environment (e.g. Node.js Wasm or Cloudflare Workers).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "RECIPE",
+        hide_possible_values = true,
+        help = "Compile and run tests inside a recipe environment [possible values: cloudflare-workers, node-wasm]",
+        help_heading = "Build options"
+    )]
+    recipe: Option<crate::recipe::Recipe>,
+
     #[command(flatten)]
     native_flags: crate::pack_command::NativeBuildFlags,
 
@@ -285,6 +296,7 @@ struct TestInvocation {
     /// workspace.
     package: Option<String>,
     native: bool,
+    recipe: Option<crate::recipe::Recipe>,
     native_flags: crate::pack_command::NativeBuildFlags,
     list: bool,
     /// The revision to compare with: `--since`, else `HEAD` unless `--all`
@@ -805,7 +817,7 @@ impl TestArgs {
             }
         };
 
-        if invocation.native {
+        if invocation.native || invocation.recipe.is_some() {
             drop(world);
             drop(diagnostics);
             return self.execute_native(session, invocation, impact, ranking, reporter, report);
@@ -1101,6 +1113,12 @@ impl TestArgs {
         });
 
         let native = self.native || profile_args.as_ref().is_some_and(|p| p.test.native);
+        let recipe = self
+            .recipe
+            .or_else(|| profile_args.as_ref().and_then(|p| p.test.recipe));
+        if native && recipe.is_some() {
+            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
+        }
         let native_flags = crate::pack_command::NativeBuildFlags {
             rust: profile_args
                 .as_ref()
@@ -1110,11 +1128,12 @@ impl TestArgs {
             runtime_lib: self.native_flags.runtime_lib.clone(),
             std_lib_dir: self.native_flags.std_lib_dir.clone(),
         };
-        native_flags.validate(native)?;
+        native_flags.validate(native || recipe.is_some())?;
 
         let invocation = TestInvocation {
             package: None,
             native,
+            recipe,
             native_flags,
             // Boolean flags compose naturally. Future value-taking scalar test
             // options should use clap value-source tracking so an explicit CLI
@@ -1307,46 +1326,116 @@ impl TestArgs {
         };
         let pack_mode = baml_cranelift::PackMode::Single {
             func: driver_target.func_id,
-            display_name: driver_target.display_name,
+            display_name: driver_target.display_name.clone(),
         };
-        let exe = crate::pack_command::compile_temp_native_exe(
-            "baml-test-native-",
-            "baml_test_native",
-            &session.db,
-            session.package,
-            &linked,
-            &roots,
-            &pack_mode,
-            &invocation.native_flags,
-            reporter,
-        )?;
-
-        // 5. Run child test binary streaming stdout line-by-line so unstructured
-        //    program prints never corrupt structured CLI output or buffer
-        //    unbounded stdout in memory.
-        reporter.spin(
-            if invocation.list {
-                "Discovering"
-            } else {
-                "Running"
-            },
-            "tests",
-        );
-        let exe_display = exe.path.display().to_string();
-        let mut child = std::process::Command::new(&exe.path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .with_context(|| format!("failed to execute native test binary {exe_display}"))?;
-        let stdout = child.stdout.take().expect("piped native test stdout");
+        // 4-5. Build and run child test runner (native binary or recipe runtime).
+        let (mut child, _temp_guard, exe_display) = match invocation.recipe {
+            Some(crate::recipe::Recipe::NodeWasm) => {
+                let runner = crate::wasm_build::compile_temp_wasm_runner(
+                    "baml-test-node-wasm-",
+                    "baml_test_node_wasm",
+                    &session.db,
+                    session.package,
+                    &linked,
+                    &roots,
+                    &pack_mode,
+                    &invocation.native_flags,
+                    &crate::wasm_build::TempWasmRunOptions::default(),
+                    reporter,
+                )?;
+                reporter.spin(
+                    if invocation.list {
+                        "Discovering"
+                    } else {
+                        "Running"
+                    },
+                    "tests (node-wasm)",
+                );
+                let display = runner.entry_mjs.display().to_string();
+                let child = std::process::Command::new("node")
+                    .arg(&runner.entry_mjs)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::inherit())
+                    .spawn()
+                    .with_context(|| {
+                        format!("failed to execute node-wasm test runner {display}")
+                    })?;
+                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+            }
+            Some(crate::recipe::Recipe::CloudflareWorkers) => {
+                let runner = crate::recipe::compile_temp_cloudflare_workers_runner(
+                    "baml-test-cf-worker-",
+                    &session.db,
+                    session.package,
+                    &linked,
+                    &roots,
+                    &driver_target.display_name,
+                    &serde_json::json!({}),
+                    None,
+                    false,
+                    &invocation.native_flags,
+                    reporter,
+                )?;
+                reporter.spin(
+                    if invocation.list {
+                        "Discovering"
+                    } else {
+                        "Running"
+                    },
+                    "tests (cloudflare-workers)",
+                );
+                let display = runner.runner_mjs.display().to_string();
+                let child = std::process::Command::new("node")
+                    .args(["--experimental-vm-modules", "--no-warnings"])
+                    .arg(&runner.runner_mjs)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::inherit())
+                    .spawn()
+                    .with_context(|| {
+                        format!("failed to execute cloudflare-workers test runner {display}")
+                    })?;
+                (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+            }
+            None => {
+                let exe = crate::pack_command::compile_temp_native_exe(
+                    "baml-test-native-",
+                    "baml_test_native",
+                    &session.db,
+                    session.package,
+                    &linked,
+                    &roots,
+                    &pack_mode,
+                    &invocation.native_flags,
+                    reporter,
+                )?;
+                reporter.spin(
+                    if invocation.list {
+                        "Discovering"
+                    } else {
+                        "Running"
+                    },
+                    "tests",
+                );
+                let display = exe.path.display().to_string();
+                let child = std::process::Command::new(&exe.path)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::inherit())
+                    .spawn()
+                    .with_context(|| format!("failed to execute native test binary {display}"))?;
+                (child, Box::new(exe) as Box<dyn std::any::Any>, display)
+            }
+        };
+        let stdout = child.stdout.take().expect("piped test stdout");
         let mut reader = std::io::BufReader::new(stdout);
         let read_res = framing.read_payload_from(&mut reader);
         drop(reader);
         let status = child
             .wait()
-            .with_context(|| format!("failed waiting for native test binary {exe_display}"))?;
-        drop(exe);
+            .with_context(|| format!("failed waiting for test runner {exe_display}"))?;
+        drop(_temp_guard);
         let framed = read_res.with_context(|| {
             format!("failed to read output from native test binary {exe_display}")
         })?;
@@ -2858,6 +2947,7 @@ args = ["--color", "never", "--log", "warn"]
         let invocation = TestInvocation {
             package: None,
             native: true,
+            recipe: None,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             list: false,
             since: Some("HEAD".to_string()),

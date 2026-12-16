@@ -76,9 +76,9 @@ fn create_project_with_generator(dir: &Path, source: &str) {
     std::fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"test_project\"\n\n\
-         [generator.py]\n\
-         output_type = \"python/pydantic\"\n\
-         output_dir = \"..\"\n\
+         [bridge.py]\n\
+         language = \"python/pydantic\"\n\
+         destination = \"..\"\n\
          naming_convention = \"preserve-case\"\n",
     )
     .unwrap();
@@ -89,9 +89,9 @@ fn create_project_with_go_generator(dir: &Path, source: &str) {
     std::fs::write(
         dir.join("baml.toml"),
         "[package]\nname = \"test_project\"\n\n\
-         [generator.go_client]\n\
-         output_type = \"go\"\n\
-         output_dir = \".\"\n\
+         [bridge.go_client]\n\
+         language = \"go\"\n\
+         destination = \".\"\n\
          naming_convention = \"language\"\n\
          sdk_import_path = \"example.com/test-project/baml_sdk\"\n",
     )
@@ -227,7 +227,11 @@ fn generate_compilation_error_returns_nonzero_exit_code() {
         "function test_func() -> UndefinedType {\n  \"never called\"\n}\n",
     );
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
 
     assert!(
         !output.status.success(),
@@ -263,14 +267,18 @@ fn generate_reports_identifier_renames_on_stderr() {
     std::fs::write(
         tmp.path().join("baml.toml"),
         "[package]\nname = \"test_project\"\n\n\
-         [generator.py]\n\
-         output_type = \"python/pydantic\"\n\
-         output_dir = \"generated\"\n\
+         [bridge.py]\n\
+         language = \"python/pydantic\"\n\
+         destination = \"generated\"\n\
          naming_convention = \"preserve-case\"\n",
     )
     .unwrap();
 
-    let verbose = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let verbose = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     assert!(
         verbose.status.success(),
         "stderr: {}",
@@ -288,7 +296,7 @@ fn generate_reports_identifier_renames_on_stderr() {
     );
     assert!(
         verbose_stderr.contains(&format!(
-            "Generating clients with CLI version: {}",
+            "Building bridges with CLI version: {}",
             baml_version::CANONICAL_VERSION
         )),
         "Expected generate output to include CLI version, got: {verbose_stderr}",
@@ -310,14 +318,18 @@ fn generate_typescript_language_naming_convention_returns_diagnostic() {
     std::fs::write(
         tmp.path().join("baml.toml"),
         "[package]\nname = \"test_project\"\n\n\
-         [generator.ts_client]\n\
-         output_type = \"typescript/node\"\n\
-         output_dir = \".\"\n\
+         [bridge.ts_client]\n\
+         language = \"typescript/node\"\n\
+         destination = \".\"\n\
          naming_convention = \"language\"\n",
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
 
     assert_eq!(
         output.status.code(),
@@ -334,7 +346,7 @@ fn generate_typescript_language_naming_convention_returns_diagnostic() {
     );
     assert!(
         stderr.contains(
-            "generator `ts_client` with `output_type = \"typescript/node\"` requires `naming_convention = \"preserve-case\"`"
+            "bridge `ts_client` with `language = \"typescript/node\"` requires `naming_convention = \"preserve-case\"`"
         ),
         "stderr: {stderr}"
     );
@@ -359,18 +371,22 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     std::fs::write(
         tmp.path().join("baml.toml"),
         "[package]\nname = \"test_project\"\n\n\
-         [generator.rust]\n\
-         output_type = \"rust\"\n\
-         output_dir = \"rust\"\n\
+         [bridge.rust]\n\
+         language = \"rust\"\n\
+         destination = \"rust\"\n\
          naming_convention = \"language\"\n\n\
-         [generator.py]\n\
-         output_type = \"python/pydantic\"\n\
-         output_dir = \"python\"\n\
+         [bridge.py]\n\
+         language = \"python/pydantic\"\n\
+         destination = \"python\"\n\
          naming_convention = \"language\"\n",
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     assert!(
         output.status.success(),
         "stderr: {}",
@@ -425,7 +441,11 @@ fn generate_go_writes_sdk_through_cli() {
     std::fs::create_dir(&sdk).unwrap();
     std::fs::write(sdk.join("user-notes.txt"), "keep me").unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     assert!(
         output.status.success(),
         "Go generation failed: {:?}\nstdout: {}\nstderr: {}",
@@ -458,7 +478,11 @@ fn generate_go_writes_sdk_through_cli() {
         "function echo(value: string) -> string { value }\n",
     )
     .unwrap();
-    let second = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let second = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     assert!(
         second.status.success(),
         "second Go generation failed:\n{}",
@@ -497,7 +521,11 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
          function optional_callback<T>(x: T, f: (a: T, b?: T) -> T) -> T { f(x) }\n",
     );
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr: {stderr}");
     assert!(
@@ -514,7 +542,7 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
     );
     assert!(
         stderr.contains(
-            "standard-library and dependency symbol(s) the Go generator cannot represent yet (run with --show-all-skips to list them)"
+            "standard-library and dependency symbol(s) the Go bridge cannot represent yet (run with --show-all-skips to list them)"
         ),
         "stderr: {stderr}"
     );
@@ -526,7 +554,7 @@ fn generate_go_warns_for_each_skipped_project_symbol() {
     let all = run_baml_cli(
         built,
         tmp.path(),
-        &["generate", "--project-dir", ".", "--show-all-skips"],
+        &["bridge", "build", "--project-dir", ".", "--show-all-skips"],
     );
     let all_stderr = String::from_utf8_lossy(&all.stderr);
     assert!(all.status.success(), "stderr: {all_stderr}");
@@ -556,14 +584,18 @@ fn generate_rust_summarizes_standard_library_skips() {
     std::fs::write(
         tmp.path().join("baml.toml"),
         "[package]\nname = \"test_project\"\n\n\
-         [generator.rust_client]\n\
-         output_type = \"rust\"\n\
-         output_dir = \".\"\n\
+         [bridge.rust_client]\n\
+         language = \"rust\"\n\
+         destination = \".\"\n\
          naming_convention = \"preserve-case\"\n",
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "stderr: {stderr}");
     assert_eq!(
@@ -573,7 +605,7 @@ fn generate_rust_summarizes_standard_library_skips() {
     );
     assert!(
         stderr.contains(
-            "standard-library and dependency symbol(s) the Rust generator cannot represent yet (run with --show-all-skips to list them)"
+            "standard-library and dependency symbol(s) the Rust bridge cannot represent yet (run with --show-all-skips to list them)"
         ),
         "stderr: {stderr}"
     );
@@ -692,7 +724,13 @@ fn generate_add_with_embed_telemetry_is_a_usage_error() {
     let output = run_baml_cli(
         built,
         tmp.path(),
-        &["generate", "--embed-telemetry", "add", "python/pydantic2"],
+        &[
+            "bridge",
+            "add",
+            "--embed-telemetry",
+            "--language",
+            "python/pydantic2",
+        ],
     );
 
     assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -2297,14 +2335,20 @@ fn an_unusable_package_name_says_what_to_write() {
             ("baml_src/main.baml", "function main() -> int { 1 }\n"),
         ],
     );
-    for command in ["check", "run", "test", "generate", "fmt"] {
-        let output = run_baml_cli(built, tmp.path(), &[command]);
-        assert!(!output.status.success(), "{command}");
+    for command in [
+        &["check"][..],
+        &["run"],
+        &["test"],
+        &["bridge", "build"],
+        &["fmt"],
+    ] {
+        let output = run_baml_cli(built, tmp.path(), command);
+        assert!(!output.status.success(), "{command:?}");
         let errors = String::from_utf8_lossy(&output.stderr);
         assert!(
             errors.contains("`my-app` can't be a package name")
                 && errors.contains("\n\n    name = \"my_app\"\n"),
-            "{command}: {errors}"
+            "{command:?}: {errors}"
         );
     }
 }
@@ -2324,8 +2368,17 @@ fn a_project_without_baml_src_says_to_create_it() {
     write_files(elsewhere.path(), &[main]);
     let elsewhere = elsewhere.path().to_str().unwrap();
 
-    for command in ["check", "run", "test", "generate", "describe", "fmt"] {
-        for args in [vec![command], vec![command, "--project-dir", elsewhere]] {
+    for command in [
+        &["check"][..],
+        &["run"],
+        &["test"],
+        &["bridge", "build"],
+        &["describe"],
+        &["fmt"],
+    ] {
+        let mut with_dir = command.to_vec();
+        with_dir.extend(["--project-dir", elsewhere]);
+        for args in [command.to_vec(), with_dir] {
             let output = run_baml_cli(built, tmp.path(), &args);
             assert!(!output.status.success(), "{args:?}");
             let errors = String::from_utf8_lossy(&output.stderr);
@@ -3221,7 +3274,11 @@ fn generate_without_baml_toml_reports_no_generators() {
     )
     .unwrap();
 
-    let output = run_baml_cli(built, tmp.path(), &["generate", "--project-dir", "."]);
+    let output = run_baml_cli(
+        built,
+        tmp.path(),
+        &["bridge", "build", "--project-dir", "."],
+    );
 
     assert_eq!(
         output.status.code(),
@@ -3232,7 +3289,7 @@ fn generate_without_baml_toml_reports_no_generators() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("[generator"),
+        stderr.contains("[bridge"),
         "Expected a missing-generator hint, got: {stderr}",
     );
 }

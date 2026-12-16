@@ -155,6 +155,44 @@ class LayoutCheckTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 tool.check(Path(tmp), "aarch64-apple-darwin")
 
+    def stage_wasm(self, root: Path, std=("std_core", "std_http")):
+        lib = root / "lib" / tool.WASM_TARGET
+        lib.mkdir(parents=True)
+        for crate in (tool.WASM_RUNTIME_LIB, *std):
+            (lib / tool.static_lib_name(crate, tool.WASM_TARGET)).write_bytes(b"!<arch>\n")
+        (lib / "native-libs.json").write_text(
+            json.dumps({"runtime": tool.WASM_RUNTIME_LIB, "std": list(std)})
+        )
+
+    def test_wasm_complete_layout_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            tool.check(Path(tmp), tool.WASM_TARGET)
+
+    def test_wasm_missing_runtime_or_std_archive_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown/libbex2_wasm_runtime.a").unlink()
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown/libstd_http.a").unlink()
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+
+    def test_wasm_empty_archive_or_symlink_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown/libbex2_wasm_runtime.a").write_bytes(b"")
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown/link.a").symlink_to("libstd_core.a")
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+
 
 ELF = b"\x7fELF\x02\x01\x01\0fake"
 ARCHIVE = b"!<arch>\nfake"

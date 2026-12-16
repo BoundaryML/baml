@@ -50,19 +50,25 @@ pub(crate) fn build(
         NativeBuildProfile::Dev => "dev",
         NativeBuildProfile::Release => "release",
     };
+    let is_wasm = triple == native_link::WASM_TARGET_TRIPLE;
+    let panic_strategy = if is_wasm { "abort" } else { "unwind" };
     let command = || {
         let mut command = cargo.command(&program.dir);
         command
             .args(["rustc", "--lib", "--message-format=json-render-diagnostics"])
             .args(["--profile", profile, "--target", triple, "--target-dir"])
             .arg(home.join(RUST_DIR).join("target"))
-            // The runtime catches Rust panics, and is linked with the result.
-            .args(["--config", &format!("profile.{profile}.panic=\"unwind\"")])
+            // Native runtimes catch Rust panics (`unwind`); wasm32 links
+            // against `libbex2_wasm_runtime.a` built with `panic = "abort"`.
+            .args([
+                "--config",
+                &format!("profile.{profile}.panic=\"{panic_strategy}\""),
+            ])
             .args(["--config", &format!("profile.{profile}.lto=false")]);
         if config.rust.locked {
             command.arg("--locked");
         }
-        if is_cross {
+        if is_cross && !is_wasm {
             set_linker(&mut command, triple);
         }
         if output_kind == NativeOutputKind::SharedLibrary && native_link::is_linux(triple) {
