@@ -250,7 +250,9 @@ jobs:
           direnv export gha >> "$GITHUB_ENV"
 
       - name: "Build the BAML CLI"
-        run: cargo build --manifest-path baml_language/Cargo.toml -p baml_cli --bin baml-cli
+        # Here, rustup picks the version in baml_language/rust-toolchain.toml.
+        working-directory: baml_language
+        run: cargo build -p baml_cli --bin baml-cli
 
       - name: "Show sccache stats"
         if: always()

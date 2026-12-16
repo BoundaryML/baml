@@ -7,9 +7,8 @@ use std::sync::Once;
 /// Point the loader at the engine built by `cargo build -p bridge_cffi`,
 /// unless the caller already provided one via `BAML_BRIDGE_PATH`.
 ///
-/// The test binary lives in `<target>/<profile>/deps/`, so the sibling
-/// `<target>/<profile>/` directory is where cargo put the cdylib —
-/// regardless of `CARGO_TARGET_DIR` or profile.
+/// Cargo puts it in `<target>/<profile>/`, and the test binary somewhere below
+/// that, at a depth that depends on the version of Cargo.
 pub(crate) fn locate_dev_engine() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
@@ -17,10 +16,6 @@ pub(crate) fn locate_dev_engine() {
             return;
         }
         let exe = std::env::current_exe().expect("current test binary path");
-        let profile_dir = exe
-            .parent()
-            .and_then(std::path::Path::parent)
-            .expect("test binary not under <target>/<profile>/deps");
         let name = if cfg!(target_os = "windows") {
             "bridge_cffi.dll"
         } else if cfg!(target_os = "macos") {
@@ -28,13 +23,18 @@ pub(crate) fn locate_dev_engine() {
         } else {
             "libbridge_cffi.so"
         };
-        let path = profile_dir.join(name);
-        assert!(
-            path.is_file(),
-            "engine library not found at {} — run `cargo build -p bridge_cffi` first \
-             (the nextest setup script does this automatically)",
-            path.display()
-        );
+        let path = exe
+            .ancestors()
+            .skip(1)
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+            .unwrap_or_else(|| {
+                panic!(
+                    "{name} not found above {} — run `cargo build -p bridge_cffi` first \
+                     (the nextest setup script does this automatically)",
+                    exe.display()
+                )
+            });
         baml_bridge::loader::set_shared_library_path(path);
     });
 }
