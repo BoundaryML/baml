@@ -1,7 +1,13 @@
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
+
 use anyhow::Result;
 use baml_db::{
-    CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, WorldHasErrors,
-    baml_compiler_diagnostics::{Diagnostic, render},
+    CheckedWorld, FileId, ProjectDatabase, ProjectDiagnostics, SourceRoot, WorldHasErrors,
+    baml_compiler_diagnostics::{Diagnostic, DiagnosticId, render},
+    workspace::{self, NativeFiles},
 };
 use clap::Args;
 
@@ -149,21 +155,67 @@ pub(crate) fn refused_world_error(
     anyhow::anyhow!("{context}")
 }
 
+/// `diagnostics`, where the first unknown name of each package that is there but
+/// not in `[dependencies]` says what to add.
+fn with_undeclared_packages(
+    diagnostics: &[Diagnostic],
+    sources: &HashMap<FileId, String>,
+    file_paths: &HashMap<FileId, PathBuf>,
+) -> Vec<Diagnostic> {
+    let mut given = HashSet::new();
+    let mut advice_for = |diagnostic: &Diagnostic| {
+        if !matches!(
+            diagnostic.id,
+            DiagnosticId::UnknownVariable | DiagnosticId::UnknownType
+        ) {
+            return None;
+        }
+        let span = diagnostic.primary_span()?;
+        let written = sources
+            .get(&span.file_id)?
+            .get(span.range.start().into()..)?;
+        // Only the start of a path can be a package.
+        let (name, _) = written.split_once('.')?;
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return None;
+        }
+        let file = file_paths.get(&span.file_id)?;
+        workspace::undeclared_package(&NativeFiles, file, name)
+            .filter(|advice| given.insert(advice.clone()))
+    };
+    diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let mut diagnostic = diagnostic.clone();
+            if let Some(advice) = advice_for(&diagnostic) {
+                let end = if diagnostic.message.ends_with('?') {
+                    ""
+                } else {
+                    "."
+                };
+                diagnostic.message = format!("{}{end} {advice}", diagnostic.message);
+            }
+            diagnostic
+        })
+        .collect()
+}
+
 pub(crate) fn render_project_diagnostics(
     db: &ProjectDatabase,
     diagnostics: &[Diagnostic],
 ) -> String {
     // Sources and paths for every file in the database (workspace, stdlib):
     // a diagnostic in one file may carry related spans into another.
-    let mut sources = std::collections::HashMap::new();
-    let mut file_paths = std::collections::HashMap::new();
-    let mut source_files = std::collections::HashMap::new();
+    let mut sources = HashMap::new();
+    let mut file_paths = HashMap::new();
+    let mut source_files = HashMap::new();
     for source_file in baml_db::baml_compiler2_hir::compiler2_all_files(db) {
         let file_id = source_file.file_id(db);
         sources.insert(file_id, source_file.text(db).to_string());
         file_paths.insert(file_id, source_file.path(db));
         source_files.insert(file_id, source_file);
     }
+    let diagnostics = &with_undeclared_packages(diagnostics, &sources, &file_paths)[..];
     let config = crate::output::diagnostic_render_config();
     // Colorized human output classifies the offending sources through the
     // same compiler classifier the editor uses; every other preset renders
@@ -184,7 +236,7 @@ pub(crate) fn render_project_diagnostics(
                             .map(|related| related.span.file_id),
                     )
             })
-            .collect::<std::collections::HashSet<_>>();
+            .collect::<HashSet<_>>();
         let highlighter = crate::paint::Highlighter::new(db);
         for file_id in file_ids {
             if let Some(source_file) = source_files.get(&file_id) {

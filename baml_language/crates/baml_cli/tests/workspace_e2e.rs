@@ -471,3 +471,69 @@ fn only_local_recordings_need_a_package() {
     assert_ne!(code, 0);
     assert!(local.contains("`desk`"), "{local}");
 }
+
+/// Using a package without depending on it says what to add, and adding that
+/// makes it work.
+#[test]
+fn a_package_that_is_not_declared_says_what_to_add() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    let manifest = "[package]\nname = \"search\"\n\n[dependencies]\n";
+    let uses = |name: &str| {
+        let text = format!("function find() -> string {{\n    {name}.oauth.greet(\"a\")\n}}\n");
+        write(dir, "packages/search/baml_src/index.baml", &text);
+    };
+    let check = || run(dir, "", &["check", "-p", "search"]);
+
+    uses("auth");
+    let (code, _, stderr) = check();
+    assert_ne!(code, 0);
+    let line = "auth = { path = \"../auth\" }";
+    assert!(stderr.contains(line), "{stderr}");
+    assert!(stderr.contains("baml.toml"), "{stderr}");
+    write(
+        dir,
+        "packages/search/baml.toml",
+        &format!("{manifest}{line}\n"),
+    );
+    let (code, _, stderr) = check();
+    assert_eq!(code, 0, "{stderr}");
+
+    // Under another name.
+    write(
+        dir,
+        "packages/search/baml.toml",
+        &format!("{manifest}identity = {{ workspace = true }}\n"),
+    );
+    let (_, _, stderr) = check();
+    assert!(stderr.contains("write `identity.` instead"), "{stderr}");
+
+    // The line for an app, and when the workspace shares the package.
+    write(dir, "packages/search/baml.toml", manifest);
+    write(dir, "apps/desk/baml.toml", "[package]\nname = \"desk\"\n");
+    write(
+        dir,
+        "apps/desk/baml_src/main.baml",
+        "function main() -> string {\n    auth.oauth.greet(\"a\")\n}\n",
+    );
+    let desk = || run(dir, "apps/desk", &["check"]).2;
+    let stderr = desk();
+    assert!(
+        stderr.contains("auth = { path = \"../../packages/auth\" }"),
+        "{stderr}"
+    );
+    write(
+        dir,
+        "baml.workspace.toml",
+        "[dependencies]\nauth = { path = \"packages/auth\" }\n",
+    );
+    let stderr = desk();
+    assert!(stderr.contains("auth = { workspace = true }"), "{stderr}");
+
+    // Nothing can depend on an app, and other names stay as they are.
+    uses("desk");
+    assert!(!check().2.contains("[dependencies]"));
+    uses("nope");
+    assert!(!check().2.contains("[dependencies]"));
+}

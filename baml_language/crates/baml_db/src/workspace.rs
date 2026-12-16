@@ -766,6 +766,67 @@ pub fn dependency_root(
     resolve_dependency(files, package, key, spec, None)
 }
 
+/// What to add so that `file` can use `name`, if that is a package in
+/// `packages/` of its workspace that its own package doesn't depend on.
+pub fn undeclared_package(files: &dyn ProjectFiles, file: &Path, name: &str) -> Option<String> {
+    let location = locate(files, file);
+    let (top, package) = (location.workspace?, location.package?);
+    let manifest = manifest_as_written(files, &package)?;
+    if manifest.dependencies.contains_key(name) {
+        return None;
+    }
+    let shared = top.join(PACKAGES_DIR);
+    let found = package_folders(files, &top).into_iter().find(|folder| {
+        folder.parent() == Some(&shared)
+            && *folder != package
+            && manifest_as_written(files, folder)
+                .and_then(|manifest| manifest.package?.name)
+                .is_some_and(|found| found == name)
+    })?;
+    let leads_here = |root: &Path, key: &str, spec: &DependencySpec| {
+        dependency_target(files, root, key, spec).is_some_and(|target| {
+            files.real_path(&target).is_some()
+                && files.real_path(&target) == files.real_path(&found)
+        })
+    };
+    if let Some((key, _)) = manifest
+        .dependencies
+        .iter()
+        .find(|(key, spec)| leads_here(&package, key, spec))
+    {
+        return Some(format!(
+            "This package depends on `{name}` under the name `{key}`, so write `{key}.` instead"
+        ));
+    }
+    let is_shared = read_manifest(
+        files,
+        &top.join(BAML_WORKSPACE_TOML),
+        manifest::parse_workspace,
+    )
+    .is_ok_and(|(_, workspace)| {
+        workspace
+            .dependencies
+            .get(name)
+            .is_some_and(|spec| leads_here(&top, name, spec))
+    });
+    let source = if is_shared {
+        "workspace = true".to_string()
+    } else {
+        let folder = found.file_name()?.to_str()?;
+        let up = if package.parent() == Some(&shared) {
+            "..".to_string()
+        } else {
+            format!("../../{PACKAGES_DIR}")
+        };
+        format!("path = \"{up}/{folder}\"")
+    };
+    Some(format!(
+        "`{name}` is a package of this workspace that this package doesn't depend on. Add \
+         `{name} = {{ {source} }}` under `[dependencies]` in `{}`",
+        package.join(BAML_TOML).display()
+    ))
+}
+
 /// The folder that a dependency is written to be in, whether anything is there
 /// or not. `None` if nothing is written.
 pub fn dependency_target(
