@@ -24,9 +24,9 @@ use crate::{
     ops::{
         HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
         instance_class_ref, lookup_class_hook, map_set, read_str, sentinel_type_ptr_for_realized,
-        snapshot_array_len_and_storage, snapshot_map_entries_rooted, unwrap_cells,
+        snapshot_array_len_and_storage, snapshot_map_entries_rooted, substitute_template_ty,
+        unwrap_cells,
     },
-    reflect::type_context::RuntimeTypeContext,
     static_materialize::MaterializedProgram,
 };
 
@@ -523,11 +523,7 @@ pub(crate) fn realize_json_ty(
     match ty {
         JsonTy::Dynamic => RealizedTy::Unknown,
         JsonTy::Realized(r) => r.clone(),
-        JsonTy::Template(tt) => {
-            let ctx = RuntimeTypeContext::from_worker(w);
-            tt.substitute(type_args, &ctx)
-                .unwrap_or(RealizedTy::Unknown)
-        }
+        JsonTy::Template(tt) => substitute_template_ty(w, tt, type_args),
     }
 }
 

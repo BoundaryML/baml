@@ -89,6 +89,7 @@ baml_rust_workspace = { path = "crates/baml_rust_workspace" }
 baml_native_plan = { path = "crates/baml_native_plan" }
 baml_native_rt = { path = "crates/baml_native_rt" }
 baml_cranelift = { path = "crates/baml_cranelift" }
+bex2_wasm = { path = "crates/bex2_wasm" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
 baml_linker = { path = "crates/baml_linker" }
 baml_linker_types = { path = "crates/baml_linker_types" }
@@ -585,6 +586,11 @@ lto = "fat"
 # The profile that 'cargo dist' will build with.
 [profile.dist]
 inherits = "release"
+
+[profile.wasm-runtime]
+inherits = "release"
+panic = "abort"
+strip = "debuginfo"
 
 # Why `panic = "unwind"` for native artifacts (release profile above)
 #

@@ -3,11 +3,7 @@
 
 use std::ptr::NonNull;
 
-#[cfg(not(stackless))]
-use bex2_abi::RtPanic;
-use bex2_abi::{
-    OSWorker, OSWorkerHeader, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout,
-};
+use bex2_abi::{OSWorker, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout};
 use bex2_heap_types::{
     CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmallStringObject,
     StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
@@ -318,86 +314,96 @@ pub unsafe extern "C" fn baml_rt_collect(worker: *mut OSWorker) {
     unsafe { (*worker).collect(0) };
 }
 
-/// Cold slow-path handler invoked from compiled function prologues (`fp < worker.stack_limit`).
-///
-/// 1. If a Stop-The-World GC has been requested (`stw_requested`), enters the
-///    STW safepoint and blocks until GC finishes and restores `stack_limit`.
-/// 2. Otherwise, if a real task stack limit is configured (`saved_stack_limit != 0`)
-///    and the current stack pointer has crossed below it, throws a `StackOverflow` panic.
-/// 3. Restores `stack_limit` via Dekker `SeqCst` ordering (`set_task_stack_limit`) so an
-///    in-flight STW poison is never clobbered.
-/// 4. Returns `1` iff cooperative preemption was requested on this `OSWorker` (so the
-///    compiled cold prologue invokes naked `baml_rt_yield()` with zero Rust frames on
-///    `BexTaskStack`), else `0`.
 #[cfg(not(stackless))]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWorkerHeader) -> u8 {
-    // SAFETY: Caller passes the live pinned `*mut OSWorker`.
-    let worker = unsafe { &mut *worker_header };
+mod safepoint_abi {
+    use bex2_abi::{OSWorkerHeader, RtPanic};
 
-    if worker.runtime().safepoint.is_stw_requested() {
-        worker.poll_safepoint();
+    /// Cold slow-path handler invoked from compiled function prologues (`fp < worker.stack_limit`).
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(
+        worker_header: *mut OSWorkerHeader,
+    ) -> u8 {
+        // SAFETY: Caller passes the live pinned `*mut OSWorker`.
+        let worker = unsafe { &mut *worker_header };
+
+        if worker.runtime().safepoint.is_stw_requested() {
+            worker.poll_safepoint();
+            if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
+                && sched.take_preempt_request_from_anchor(worker)
+            {
+                return 1;
+            }
+            return 0;
+        }
+
+        let saved = worker.saved_stack_limit();
+        let task_limit = saved as usize;
+        if task_limit != 0 {
+            let stack_probe: usize = 0;
+            let current_sp = (&raw const stack_probe) as usize;
+            if current_sp < task_limit {
+                if let Some((exc, ctx)) = worker.runtime().stack_overflow_pair() {
+                    worker.set_exception_with_context(exc, ctx);
+                } else {
+                    worker.throw_panic(RtPanic::StackOverflow("stack overflow"));
+                }
+                return 0;
+            }
+        }
+
+        worker.set_task_stack_limit(saved);
         if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
             && sched.take_preempt_request_from_anchor(worker)
         {
             return 1;
         }
-        return 0;
+        0
     }
 
-    let saved = worker.saved_stack_limit();
-    let task_limit = saved as usize;
-    if task_limit != 0 {
-        let stack_probe: usize = 0;
-        let current_sp = (&raw const stack_probe) as usize;
-        if current_sp < task_limit {
-            // NB-70 + NB-18: Zero-allocation typed StackOverflow panic using the
-            // pre-allocated `(StackOverflow, Context)` pair rooted in `Runtime`,
-            // performing ZERO heap allocations, ZERO GC, and ZERO locks on an
-            // already-overflowed stack.
-            if let Some((exc, ctx)) = worker.runtime().stack_overflow_pair() {
-                worker.set_exception_with_context(exc, ctx);
-            } else {
-                // Fallback only for bare Rust unit tests that never ran `baml_program_init`.
-                worker.throw_panic(RtPanic::StackOverflow("stack overflow"));
-            }
-            return 0;
+    /// Cold slow-path handler invoked from compiled loop backedge safepoint polls.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
+        // SAFETY: Caller passes the live pinned `*mut OSWorker`.
+        let worker = unsafe { &mut *worker_header };
+
+        if worker.runtime().safepoint.is_stw_requested() {
+            worker.poll_safepoint();
         }
-    }
 
-    worker.set_task_stack_limit(saved);
-    if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
-        && sched.take_preempt_request_from_anchor(worker)
-    {
-        return 1;
+        let saved = worker.saved_stack_limit();
+        worker.set_task_stack_limit(saved);
+        if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
+            && sched.take_preempt_request_from_anchor(worker)
+        {
+            return 1;
+        }
+        0
     }
-    0
 }
 
-/// Cold slow-path handler invoked from compiled loop backedge safepoint polls
-/// (`(worker.stack_limit as isize) < 0`).
-///
-/// Unlike [`baml_rt_safepoint_or_overflow`], this helper NEVER checks stack depth
-/// or throws `StackOverflow`: it enters an active Stop-The-World safepoint if
-/// requested, restores `stack_limit` via Dekker `SeqCst` ordering, and returns `1`
-/// iff cooperative preemption was requested (so the compiled cold block invokes
-/// naked `baml_rt_yield()` with zero Rust frames on `BexTaskStack`).
-#[cfg(not(stackless))]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
-    // SAFETY: Caller passes the live pinned `*mut OSWorker`.
-    let worker = unsafe { &mut *worker_header };
+#[cfg(stackless)]
+mod safepoint_abi {
+    use bex2_abi::{OSWorker, OSWorkerHeader};
 
-    if worker.runtime().safepoint.is_stw_requested() {
-        worker.poll_safepoint();
+    /// Stackless model: prologue slow path, called only when a new frame would
+    /// start below `worker.stack_limit`. Raises `baml.panics.StackOverflow`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(
+        worker_header: *mut OSWorkerHeader,
+    ) -> u8 {
+        // SAFETY: Caller passes the live worker.
+        bex2_scheduler::stackless::safepoint_or_overflow(unsafe {
+            &mut *worker_header.cast::<OSWorker>()
+        })
     }
 
-    let saved = worker.saved_stack_limit();
-    worker.set_task_stack_limit(saved);
-    if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
-        && sched.take_preempt_request_from_anchor(worker)
-    {
-        return 1;
+    /// Stackless model: back-edge slow path, called when `worker.fuel` runs out.
+    /// Refills the fuel and returns `1` when the task should yield.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
+        // SAFETY: Caller passes the live worker.
+        bex2_scheduler::stackless::safepoint_poll(unsafe { &mut *worker_header.cast::<OSWorker>() })
     }
-    0
 }
+
+pub use safepoint_abi::{baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll};

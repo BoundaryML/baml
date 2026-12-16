@@ -167,6 +167,18 @@ pub(crate) const fn unpack_map_slot(slot: u64) -> (u32, usize) {
 // Safepoint-Aware Container Lock Helpers (ObjectHeaderFlags::LOCKED)
 // ============================================================================
 
+/// Called where a container lock or seqlock read found a writer in progress.
+/// The stackless scheduler runs one worker and never switches tasks while a
+/// container lock is held, so there this means a lock was leaked.
+#[inline]
+#[allow(clippy::assertions_on_constants)]
+fn debug_assert_not_contended() {
+    debug_assert!(
+        !cfg!(stackless),
+        "container lock contended under the single-worker stackless scheduler"
+    );
+}
+
 /// Acquires `ObjectHeaderFlags::LOCKED` on the rooted container at `root_idx`
 /// using TTAS backoff, polling safepoints under contention (reloading the
 /// possibly GC-relocated root address on each retry).
@@ -184,6 +196,7 @@ pub(crate) unsafe fn lock_container_rooted<T>(worker: &mut OSWorker, root_idx: u
             fence(Ordering::SeqCst);
             return obj.cast::<T>();
         }
+        debug_assert_not_contended();
         spins = spins.wrapping_add(1);
         if spins < 16 {
             std::hint::spin_loop();
@@ -385,16 +398,226 @@ pub(crate) use bex2_abi::{
     lazy_object_identity_id_u32 as lazy_identity_id_u32,
 };
 
+/// Optional canonical type-algebra hooks (`baml_type::normalize`) for wasm32.
+///
+/// Ordinary programs that only hash/compare strings, ints, classes, or HTTP
+/// header maps never touch first-class `TypeObject` canonical equivalence;
+/// routing `hash_canonical_ty` and `canonical_types_eq` through an optional
+/// hook on wasm32 lets `wasm-ld --gc-sections` dead-strip `baml_type::normalize`
+/// (~280 KiB) unless the program actually uses `baml.reflect`, `type` values,
+/// or runtime `is` checks (in which case `baml_wasm_register_hooks` calls
+/// [`install_type_algebra_hooks`]).
+#[cfg(target_family = "wasm")]
+type SubstTyFn =
+    fn(&OSWorker, &TyTemplate<TypeHead>, &[RealizedTy<TypeHead>]) -> RealizedTy<TypeHead>;
+
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Copy)]
+struct TypeAlgebraHooks {
+    hash: fn(&OSWorker, &RealizedTy<TypeHead>) -> u64,
+    eq: fn(&OSWorker, &RealizedTy<TypeHead>, &RealizedTy<TypeHead>) -> bool,
+    subst: SubstTyFn,
+}
+
+#[cfg(target_family = "wasm")]
+static TYPE_ALGEBRA_HOOKS: std::sync::Mutex<Option<TypeAlgebraHooks>> = std::sync::Mutex::new(None);
+
+/// Installs canonical `baml_type::normalize` hashing, equivalence, and
+/// associated-type projection substitution hooks on wasm32.
+#[cfg(target_family = "wasm")]
+pub fn install_type_algebra_hooks() {
+    fn hash(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        normal.hash(&mut hasher);
+        hasher.finish()
+    }
+    fn eq(w: &OSWorker, a: &RealizedTy<TypeHead>, b: &RealizedTy<TypeHead>) -> bool {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+    }
+    fn subst(
+        w: &OSWorker,
+        tt: &TyTemplate<TypeHead>,
+        type_args: &[RealizedTy<TypeHead>],
+    ) -> RealizedTy<TypeHead> {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        tt.substitute(type_args, &ctx)
+            .unwrap_or(RealizedTy::Unknown)
+    }
+    *TYPE_ALGEBRA_HOOKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+        Some(TypeAlgebraHooks { hash, eq, subst });
+}
+
+/// Lightweight `TyTemplate` -> `RealizedTy` substitution for JSON decoding
+/// without pulling `RuntimeTypeContext` / `baml_type::normalize` (~280 KiB)
+/// into ordinary HTTP + JSON wasm apps.
+#[cfg(target_family = "wasm")]
+fn subst_template_plain(
+    tt: &TyTemplate<TypeHead>,
+    type_args: &[RealizedTy<TypeHead>],
+) -> Option<RealizedTy<TypeHead>> {
+    Some(match tt {
+        TyTemplate::Null => RealizedTy::Null,
+        TyTemplate::Bool => RealizedTy::Bool,
+        TyTemplate::Int => RealizedTy::Int,
+        TyTemplate::Float => RealizedTy::Float,
+        TyTemplate::String => RealizedTy::String,
+        TyTemplate::Uint8Array => RealizedTy::Uint8Array,
+        TyTemplate::Bigint => RealizedTy::Bigint,
+        TyTemplate::Resource => RealizedTy::Resource,
+        TyTemplate::PromptAst => RealizedTy::PromptAst,
+        TyTemplate::Unknown => RealizedTy::Unknown,
+        TyTemplate::Never => RealizedTy::Never,
+        TyTemplate::Type => RealizedTy::Type,
+        TyTemplate::AssociatedTypeProjection { .. } => return None,
+        TyTemplate::TypeArgRef(idx) => type_args
+            .get(*idx as usize)
+            .cloned()
+            .unwrap_or(RealizedTy::Unknown),
+        TyTemplate::Literal(lit, fresh) => RealizedTy::Literal(lit.clone(), *fresh),
+        TyTemplate::Enum(h) => RealizedTy::Enum(*h),
+        TyTemplate::EnumVariant(h, v) => RealizedTy::EnumVariant(*h, v.clone()),
+        TyTemplate::TypeAlias(h) => RealizedTy::TypeAlias(*h),
+        TyTemplate::List(inner) => {
+            RealizedTy::List(Box::new(subst_template_plain(inner, type_args)?))
+        }
+        TyTemplate::Map { key, value } => RealizedTy::Map {
+            key: Box::new(subst_template_plain(key, type_args)?),
+            value: Box::new(subst_template_plain(value, type_args)?),
+        },
+        TyTemplate::Tuple(elems) => RealizedTy::Tuple(
+            elems
+                .iter()
+                .map(|e| subst_template_plain(e, type_args))
+                .collect::<Option<Box<[_]>>>()?,
+        ),
+        TyTemplate::Union(members) => RealizedTy::Union(
+            members
+                .iter()
+                .map(|m| subst_template_plain(m, type_args))
+                .collect::<Option<Box<[_]>>>()?,
+        ),
+        TyTemplate::Class(h, args) => RealizedTy::Class(
+            *h,
+            args.iter()
+                .map(|a| subst_template_plain(a, type_args))
+                .collect::<Option<Box<[_]>>>()?,
+        ),
+        TyTemplate::Interface(h, args, assoc) => RealizedTy::Interface(
+            *h,
+            args.iter()
+                .map(|a| subst_template_plain(a, type_args))
+                .collect::<Option<Box<[_]>>>()?,
+            assoc
+                .iter()
+                .map(|(n, t)| Some((n.clone(), subst_template_plain(t, type_args)?)))
+                .collect::<Option<Box<[_]>>>()?,
+        ),
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => RealizedTy::Function {
+            params: params
+                .iter()
+                .map(|p| {
+                    Some(baml_type::RealizedFunctionParamTy {
+                        name: p.name.clone(),
+                        ty: subst_template_plain(&p.ty, type_args)?,
+                        mode: p.mode,
+                    })
+                })
+                .collect::<Option<Box<[_]>>>()?,
+            ret: Box::new(subst_template_plain(ret, type_args)?),
+            throws: Box::new(subst_template_plain(throws, type_args)?),
+        },
+        TyTemplate::Future(ok, err) => RealizedTy::Future(
+            Box::new(subst_template_plain(ok, type_args)?),
+            Box::new(subst_template_plain(err, type_args)?),
+        ),
+    })
+}
+
+/// Realizes a [`TyTemplate<TypeHead>`] by substituting `type_args`.
+pub(crate) fn substitute_template_ty(
+    w: &OSWorker,
+    tt: &TyTemplate<TypeHead>,
+    type_args: &[RealizedTy<TypeHead>],
+) -> RealizedTy<TypeHead> {
+    #[cfg(target_family = "wasm")]
+    {
+        if let Some(realized) = subst_template_plain(tt, type_args) {
+            return realized;
+        }
+        if let Some(hooks) = *TYPE_ALGEBRA_HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return (hooks.subst)(w, tt, type_args);
+        }
+        RealizedTy::Unknown
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        tt.substitute(type_args, &ctx)
+            .unwrap_or(RealizedTy::Unknown)
+    }
+}
+
 /// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
 /// `baml_type::normalize::normalize`, so equivalent types (`int | string` vs
 /// `string | int`, aliases vs targets) produce identical hashes.
 pub(crate) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
-    let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-    let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    normal.hash(&mut hasher);
-    hasher.finish()
+    #[cfg(target_family = "wasm")]
+    {
+        if let Some(hooks) = *TYPE_ALGEBRA_HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return (hooks.hash)(w, ty);
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        ty.hash(&mut hasher);
+        hasher.finish()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        normal.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// Canonical equivalence check for two [`RealizedTy<TypeHead>`] values.
+pub(crate) fn canonical_types_eq(
+    w: &OSWorker,
+    a: &RealizedTy<TypeHead>,
+    b: &RealizedTy<TypeHead>,
+) -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        if let Some(hooks) = *TYPE_ALGEBRA_HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            return (hooks.eq)(w, a, b);
+        }
+        a == b
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+    }
 }
 
 /// Returns the method index of `"hash"` on `baml.ops.Equals`, if present.
@@ -825,13 +1048,40 @@ pub(crate) const fn splitmix64(mut x: u64) -> u64 {
 
 /// Concatenates two BAML strings into a newly allocated `SmallStringObject` (<= 29B)
 /// or `StringObject` (> 29B).
+fn check_wasm_string_budget(total: usize) {
+    #[cfg(target_family = "wasm")]
+    {
+        let max_bytes =
+            bex2_heap::max_heap_bytes().max(bex2_heap::va_arena::WASM_MIN_MAX_HEAP_BYTES);
+        if total > max_bytes {
+            bex2_heap::va_arena::heap_exhausted(
+                "heap",
+                format_args!("string allocation of {total} bytes exceeds limit"),
+            );
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    let _ = total;
+}
+
+fn try_alloc_string_buf(total: usize) -> String {
+    check_wasm_string_budget(total);
+    let mut s = String::new();
+    if s.try_reserve_exact(total).is_err() {
+        bex2_heap::va_arena::heap_exhausted(
+            "heap",
+            format_args!("string allocation of {total} bytes failed"),
+        );
+    }
+    s
+}
+
 pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
     let sa = unsafe { read_str(a).unwrap_or("") };
     let sb = unsafe { read_str(b).unwrap_or("") };
-    let total = sa
-        .len()
-        .checked_add(sb.len())
-        .expect("string length overflow");
+    let total = sa.len().checked_add(sb.len()).unwrap_or_else(|| {
+        bex2_heap::va_arena::heap_exhausted("heap", format_args!("string length overflow"))
+    });
     if total <= SmallStringObject::MAX_LEN {
         let mut buf = [0u8; SmallStringObject::MAX_LEN];
         buf[..sa.len()].copy_from_slice(sa.as_bytes());
@@ -839,7 +1089,7 @@ pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
         let combined = std::str::from_utf8(&buf[..total]).unwrap_or("");
         return w.alloc_string_val(combined);
     }
-    let mut combined = String::with_capacity(total);
+    let mut combined = try_alloc_string_buf(total);
     combined.push_str(sa);
     combined.push_str(sb);
     w.alloc_string_val(&combined)
@@ -3031,6 +3281,164 @@ pub(crate) unsafe fn map_insert_new_locked(
 /// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
 /// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
 /// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
+#[cfg(stackless)]
+fn hash_lean_host_key(val: Value) -> u32 {
+    if val.is_null() {
+        return fold_hash_u32(0x517c_c1b7_2722_0a95);
+    }
+    if let Some(b) = val.as_boolean() {
+        return fold_hash_u32(if b {
+            0x9e37_79b9_7f4a_7c15
+        } else {
+            0xbf58_476d_1ce4_e5b9
+        });
+    }
+    if let Some(i) = val.as_int() {
+        return fold_hash_u32(splitmix64(i.cast_unsigned()));
+    }
+    if let Some(f) = val.as_float() {
+        let canonical = if f == 0.0 {
+            0.0f64.to_bits()
+        } else if f.is_nan() {
+            f64::NAN.to_bits()
+        } else {
+            f.to_bits()
+        };
+        return fold_hash_u32(splitmix64(canonical));
+    }
+    match unsafe { value_layout(val) } {
+        Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice) => unsafe {
+            string_hash_u32(val)
+        },
+        Some(ObjectLayout::EnumVariant) => {
+            let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
+            let disc = u64::from(unsafe { (*ev).index });
+            let tag_raw = unsafe { (*ev).type_tag.raw() };
+            let owner_hash = if tag_raw != 0 {
+                tag_raw
+            } else {
+                let owner_name = unsafe { (*ev).owner.as_ref().name() };
+                u64::from(fnv1a_32(owner_name.as_bytes()))
+            };
+            fold_hash_u32(splitmix64(disc ^ owner_hash.rotate_left(17)))
+        }
+        Some(ObjectLayout::BigInt) => {
+            let raw = value_as_raw_ptr(val);
+            let obj =
+                unsafe { ThinPtr::<BigIntObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            #[allow(clippy::cast_possible_truncation)]
+            let count = unsafe { *obj.as_ref().limb_count() } as usize;
+            let limbs = unsafe { std::slice::from_raw_parts(bigint_limbs_ptr(raw), count) };
+            let mut acc: u64 = 0x243f_6a88_85a3_08d3 ^ (count as u64);
+            for &limb in limbs {
+                acc = splitmix64(acc.rotate_left(17) ^ limb);
+            }
+            fold_hash_u32(acc)
+        }
+        _ => 1,
+    }
+}
+
+#[cfg(stackless)]
+fn eq_lean_host_key(a: Value, b: Value) -> bool {
+    if a.to_words() == b.to_words() {
+        return true;
+    }
+    if let (Some(sa), Some(sb)) = (unsafe { read_str(a) }, unsafe { read_str(b) }) {
+        return sa == sb;
+    }
+    false
+}
+
+/// Inserts `(key, val)` into a map rooted at `r_map` for the lean host-boundary
+/// JSON decoder without pulling `hash_value_depth_fast` / `value_eq_core`.
+#[cfg(stackless)]
+pub(crate) unsafe fn map_set_lean_host(w: &mut OSWorker, r_map: usize, key: Value, val: Value) {
+    let mark = w.root_mark();
+    let r_k = w.push_root(key);
+    let r_v = w.push_root(val);
+    let hash = hash_lean_host_key(key);
+    loop {
+        let obj = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+        let cur_k = w.get_root(r_k);
+        let cur_v = w.get_root(r_v);
+        let entries_ptr = unsafe { (*obj).entries };
+        let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+        #[allow(clippy::cast_possible_truncation)]
+        let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
+        let used = unsafe { (*obj).used } as usize;
+        let records = unsafe { map_entries_records_ptr(entries_raw) };
+        let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
+
+        let probe_res = if let Some(idx_ptr) = unsafe { (*obj).index } {
+            let mask = unsafe { (*obj).mask } as usize;
+            let slots = unsafe { map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>()) };
+            let mut bucket = (hash as usize) & mask;
+            let mut first_tombstone = None;
+            let mut found = None;
+            loop {
+                let slot =
+                    unsafe { (&*slots.add(bucket).cast::<AtomicU64>()).load(Ordering::Acquire) };
+                if slot == 0 {
+                    break;
+                }
+                if slot == MAP_SLOT_TOMBSTONE {
+                    if first_tombstone.is_none() {
+                        first_tombstone = Some(bucket);
+                    }
+                } else if (slot & 0xFFFF_FFFF) == u64::from(hash) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let rec_idx = ((slot >> 32) - 1) as usize;
+                    let rec_key = unsafe { (*records.add(rec_idx)).key.get_relaxed() };
+                    if eq_lean_host_key(rec_key, cur_k) {
+                        found = Some((rec_idx, Some(bucket)));
+                        break;
+                    }
+                }
+                bucket = (bucket + 1) & mask;
+            }
+            match found {
+                Some(hit) => Ok(hit),
+                None => Err(Some(first_tombstone.unwrap_or(bucket))),
+            }
+        } else {
+            let mut found = None;
+            for i in 0..used {
+                let h = unsafe { *hashes.add(i) };
+                if h == hash {
+                    let rec_key = unsafe { (*records.add(i)).key.get_relaxed() };
+                    if eq_lean_host_key(rec_key, cur_k) {
+                        found = Some((i, None));
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some(hit) => Ok(hit),
+                None => Err(None),
+            }
+        };
+
+        match unsafe { map_finish_set_locked(w, obj, cur_k, cur_v, hash, probe_res) } {
+            Ok(_) => break,
+            Err(Some(next_cap)) => {
+                if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
+                    break;
+                }
+            }
+            Err(None) => {
+                unsafe { unlock_container(obj) };
+                break;
+            }
+        }
+    }
+    w.pop_roots_to(mark);
+}
+
+/// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
+/// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
+/// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
+/// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn map_finish_set_locked(
     w: &mut OSWorker,
@@ -3498,7 +3906,6 @@ unsafe fn instance_type_args_eq(
     }
     let sa = unsafe { instance_slots_ptr(la_raw) };
     let sb = unsafe { instance_slots_ptr(rb_raw) };
-    let mut ctx_opt = None;
     for i in 0..type_args {
         let va = unsafe { (*sa.add(i)).get_relaxed() };
         let vb = unsafe { (*sb.add(i)).get_relaxed() };
@@ -3512,10 +3919,7 @@ unsafe fn instance_type_args_eq(
         }
         let ta = unsafe { &*value_as_raw_ptr(va).cast::<TypeObject>() };
         let tb = unsafe { &*value_as_raw_ptr(vb).cast::<TypeObject>() };
-        let ctx = ctx_opt.get_or_insert_with(|| {
-            crate::reflect::type_context::RuntimeTypeContext::from_worker(w)
-        });
-        if !baml_type::normalize::TypeContext::equivalent(ctx, ta.ty.as_ty(), tb.ty.as_ty()) {
+        if !canonical_types_eq(w, &ta.ty, &tb.ty) {
             return false;
         }
     }
@@ -3532,17 +3936,13 @@ unsafe fn type_ptr_slice_eq(
     if sa.len() != sb.len() {
         return false;
     }
-    let mut ctx_opt = None;
     for (ta_ptr, tb_ptr) in sa.iter().zip(sb.iter()) {
         if ta_ptr == tb_ptr {
             continue;
         }
         let ta = unsafe { &ta_ptr.as_ref().ty };
         let tb = unsafe { &tb_ptr.as_ref().ty };
-        let ctx = ctx_opt.get_or_insert_with(|| {
-            crate::reflect::type_context::RuntimeTypeContext::from_worker(w)
-        });
-        if !baml_type::normalize::TypeContext::equivalent(ctx, ta.as_ty(), tb.as_ty()) {
+        if !canonical_types_eq(w, ta, tb) {
             return false;
         }
     }
@@ -3701,12 +4101,7 @@ unsafe fn value_eq_core(
         ObjectLayout::Type => {
             let ta = unsafe { &*value_as_raw_ptr(lhs).cast::<TypeObject>() };
             let tb = unsafe { &*value_as_raw_ptr(rhs).cast::<TypeObject>() };
-            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(mode.worker());
-            Ok(baml_type::normalize::TypeContext::equivalent(
-                &ctx,
-                ta.ty.as_ty(),
-                tb.ty.as_ty(),
-            ))
+            Ok(canonical_types_eq(mode.worker(), &ta.ty, &tb.ty))
         }
         ObjectLayout::Bytes => Ok(
             match (unsafe { read_bytes_slice(lhs) }, unsafe {
@@ -5250,6 +5645,49 @@ pub unsafe extern "C" fn baml_rt_string_concat(
     }
 }
 
+/// Concatenates `count` string `Value`s from `parts` in a single allocation, writing the result to `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_string_concat_many(
+    worker: *mut OSWorker,
+    parts: *const Value,
+    count: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let slice = if count == 0 || parts.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(parts, count) }
+    };
+    let mut total: usize = 0;
+    for &v in slice {
+        let s = unsafe { read_str(v).unwrap_or("") };
+        total = total.checked_add(s.len()).unwrap_or_else(|| {
+            bex2_heap::va_arena::heap_exhausted("heap", format_args!("string length overflow"))
+        });
+    }
+    let val = if total <= SmallStringObject::MAX_LEN {
+        let mut buf = [0u8; SmallStringObject::MAX_LEN];
+        let mut pos = 0;
+        for &v in slice {
+            let s = unsafe { read_str(v).unwrap_or("") };
+            buf[pos..pos + s.len()].copy_from_slice(s.as_bytes());
+            pos += s.len();
+        }
+        let combined = std::str::from_utf8(&buf[..total]).unwrap_or("");
+        w.alloc_string_val(combined)
+    } else {
+        let mut combined = try_alloc_string_buf(total);
+        for &v in slice {
+            combined.push_str(unsafe { read_str(v).unwrap_or("") });
+        }
+        w.alloc_string_val(&combined)
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
 /// Returns the UTF-8 character count of a BAML string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_len(val_hdr: u64, val_pay: u64) -> i64 {
@@ -5549,7 +5987,7 @@ pub unsafe extern "C" fn baml_rt_virtual_resolve(
     worker: *mut OSWorker,
     recv_hdr: u64,
     recv_pay: u64,
-    iface: Option<ThinPtr<InterfaceObject>>,
+    iface: *const u8,
     iface_type_args: *const Value,
     n_iface_args: usize,
     method_idx: u32,
@@ -5557,6 +5995,7 @@ pub unsafe extern "C" fn baml_rt_virtual_resolve(
     type_arg_cap: usize,
     out_n_frame: *mut usize,
 ) -> *const c_void {
+    let iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(iface) };
     unsafe {
         resolve_virtual_trampoline(
             &mut *worker,
@@ -5578,10 +6017,11 @@ pub unsafe extern "C" fn baml_rt_virtual_field_get(
     worker: *mut OSWorker,
     recv_hdr: u64,
     recv_pay: u64,
-    iface: Option<ThinPtr<InterfaceObject>>,
+    iface: *const u8,
     field_idx: u32,
     out: *mut Value,
 ) {
+    let iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(iface) };
     let val = unsafe {
         virtual_field_get(
             &mut *worker,
@@ -5601,11 +6041,12 @@ pub unsafe extern "C" fn baml_rt_virtual_field_set(
     worker: *mut OSWorker,
     recv_hdr: u64,
     recv_pay: u64,
-    iface: Option<ThinPtr<InterfaceObject>>,
+    iface: *const u8,
     field_idx: u32,
     val_hdr: u64,
     val_pay: u64,
 ) {
+    let iface = unsafe { ThinPtr::<InterfaceObject>::from_raw_addr(iface) };
     unsafe {
         virtual_field_set(
             &mut *worker,
@@ -5911,7 +6352,15 @@ pub(crate) unsafe fn eval_bigint_op(
     let res = match op {
         BigintOp::Add => a + b,
         BigintOp::Sub => a - b,
-        BigintOp::Mul => a * b,
+        BigintOp::Mul => {
+            if a.bits().saturating_add(b.bits()) > baml_type::MAX_BIGINT_BITS {
+                w.throw_panic(RtPanic::AllocFailure(
+                    "bigint mul: result would exceed the bigint size limit",
+                ));
+                return Value::NULL;
+            }
+            a * b
+        }
         BigintOp::Div => {
             if b == zero {
                 let dividend = if lhs.as_int().is_some() {
@@ -5946,7 +6395,17 @@ pub(crate) unsafe fn eval_bigint_op(
                 )));
                 return Value::NULL;
             }
-            let sh = usize::try_from(&b).unwrap_or(usize::MAX);
+            let within_limit = u64::try_from(&b).ok().and_then(|sh| {
+                (a.bits().saturating_add(sh) <= baml_type::MAX_BIGINT_BITS)
+                    .then(|| usize::try_from(sh).ok())
+                    .flatten()
+            });
+            let Some(sh) = within_limit else {
+                w.throw_panic(RtPanic::AllocFailure(
+                    "bigint shl: result would exceed the bigint size limit",
+                ));
+                return Value::NULL;
+            };
             a << sh
         }
         BigintOp::Shr => {
@@ -7640,9 +8099,10 @@ pub unsafe extern "C" fn baml_rt_array_filled(
     len: i64,
     val_hdr: u64,
     val_pay: u64,
-    elem_ty: Option<ThinPtr<TypeObject>>,
+    elem_ty: *const u8,
     out: *mut Value,
 ) {
+    let elem_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(elem_ty) };
     let w = unsafe { &mut *worker };
     let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let res = unsafe { array_filled(w, len, value_from_parts(val_hdr, val_pay), ty) };

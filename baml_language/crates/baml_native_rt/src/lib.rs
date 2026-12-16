@@ -23,7 +23,6 @@ use std::{
     mem::ManuallyDrop,
     ops::{Deref, DerefMut},
     pin::Pin,
-    ptr,
     sync::{Arc, Mutex},
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
@@ -33,16 +32,57 @@ pub use bex2_blocking::{
     BlockingPool, BlockingTask, CancelFlag, spawn_blocking, spawn_blocking_cancellable,
 };
 #[cfg(feature = "tokio")]
-pub use bex2_tokio_compat::{TokioBridge, TokioTask, tokio_spawn, tokio_spawn_blocking};
+pub use bex2_tokio_compat::{
+    Elapsed, TokioBridge, TokioTask, sleep, timeout, tokio_spawn, tokio_spawn_blocking,
+};
 #[cfg(feature = "serde")]
 pub use serde;
 
-thread_local! {
-    /// Active worker context while polling a native async future on this OS thread.
-    ///
-    /// Allows `AsyncCx::with_gc` to bind the *current* polling worker across
-    /// multi-worker work stealing.
-    static CURRENT_POLL_CTX: Cell<*mut BamlCtx> = const { Cell::new(ptr::null_mut()) };
+pub mod host;
+
+/// Makes the native function that is running raise a BAML `UserPanic` with
+/// `message` when it returns, without unwinding (essential on wasm32 where Rust
+/// panics abort the module).
+pub fn defer_panic(message: impl Into<String>) {
+    let msg = message.into();
+    // SAFETY: `bex2_runtime` stores the thread-local deferred panic message.
+    unsafe { ffi::baml_native_rt_set_deferred_panic(0, msg.as_ptr(), msg.len()) };
+}
+
+/// Makes the native function that is running raise a BAML `AllocFailure` panic
+/// with `message` when it returns, without unwinding.
+pub fn defer_alloc_failure(message: impl Into<String>) {
+    let msg = message.into();
+    // SAFETY: `bex2_runtime` stores the thread-local deferred panic message.
+    unsafe { ffi::baml_native_rt_set_deferred_panic(1, msg.as_ptr(), msg.len()) };
+}
+
+/// Takes any pending deferred panic `(is_alloc_failure, message)` without throwing.
+/// Exposed primarily for unit tests.
+pub fn take_deferred_panic() -> Option<(bool, String)> {
+    unsafe extern "C" fn capture(user_data: *mut c_void, kind: u8, ptr: *const u8, len: usize) {
+        let slot = unsafe { &mut *user_data.cast::<Option<(bool, String)>>() };
+        let bytes = if len == 0 || ptr.is_null() {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(ptr, len) }
+        };
+        *slot = Some((kind == 1, String::from_utf8_lossy(bytes).into_owned()));
+    }
+    let mut out: Option<(bool, String)> = None;
+    let present = unsafe {
+        ffi::baml_native_rt_take_deferred_panic(
+            std::ptr::from_mut(&mut out).cast::<c_void>(),
+            capture,
+        )
+    };
+    if present != 0 { out } else { None }
+}
+
+#[inline]
+fn current_poll_ctx() -> *mut BamlCtx {
+    // SAFETY: `bex2_runtime` owns the process-wide TLS poll-ctx slot.
+    unsafe { ffi::baml_native_rt_get_poll_ctx().cast::<BamlCtx>() }
 }
 
 struct PollCtxGuard(*mut BamlCtx);
@@ -50,15 +90,19 @@ struct PollCtxGuard(*mut BamlCtx);
 impl PollCtxGuard {
     #[inline]
     fn enter(ctx: *mut BamlCtx) -> Self {
-        let prev = CURRENT_POLL_CTX.with(|cell| cell.replace(ctx));
-        Self(prev)
+        // SAFETY: `bex2_runtime` owns the process-wide TLS poll-ctx slot.
+        let prev = unsafe { ffi::baml_native_rt_swap_poll_ctx(ctx.cast::<c_void>()) };
+        Self(prev.cast::<BamlCtx>())
     }
 }
 
 impl Drop for PollCtxGuard {
     #[inline]
     fn drop(&mut self) {
-        CURRENT_POLL_CTX.with(|cell| cell.set(self.0));
+        // SAFETY: Restores previous poll context.
+        unsafe {
+            let _ = ffi::baml_native_rt_swap_poll_ctx(self.0.cast::<c_void>());
+        }
     }
 }
 
@@ -67,7 +111,7 @@ impl Drop for PollCtxGuard {
 /// returns `false` outside an active BAML worker poll).
 #[inline]
 pub fn is_cancelled() -> bool {
-    let ctx = CURRENT_POLL_CTX.with(Cell::get);
+    let ctx = current_poll_ctx();
     if ctx.is_null() {
         false
     } else {
@@ -1494,7 +1538,7 @@ impl<'s> AsyncCx<'s> {
     /// roots, and restores `IN_NATIVE` unconditionally on return or unwind.
     #[inline]
     pub fn with_gc<R>(&mut self, f: impl for<'gc> FnOnce(&mut AsyncGc<'s, 'gc>) -> R) -> R {
-        let ctx = CURRENT_POLL_CTX.with(Cell::get);
+        let ctx = current_poll_ctx();
         assert!(
             !ctx.is_null(),
             "AsyncCx::with_gc called outside an active BAML worker poll"
@@ -1533,7 +1577,7 @@ impl<'s> AsyncCx<'s> {
                 waker: None,
             }),
         });
-        let ctx = CURRENT_POLL_CTX.with(Cell::get);
+        let ctx = current_poll_ctx();
         let fut_slot = if ctx.is_null() {
             None
         } else {
@@ -1875,7 +1919,7 @@ impl<'s, R: ?Sized> Future for Call0Future<'s, R> {
             self.settled = true;
             return Poll::Ready(Err(Call0Error::Failed));
         };
-        let ctx = CURRENT_POLL_CTX.with(Cell::get);
+        let ctx = current_poll_ctx();
         let op_ptr = self.op_ptr as *mut c_void;
         let try_poll = || {
             let _reenter = (!ctx.is_null()).then(|| ExitNativeGuard::enter(ctx));
@@ -1950,7 +1994,7 @@ impl<R: ?Sized> Drop for Call0Future<'_, R> {
         if !self.settled
             && let Some(fut_slot) = self.fut_slot
         {
-            let ctx = CURRENT_POLL_CTX.with(Cell::get);
+            let ctx = current_poll_ctx();
             if !ctx.is_null() {
                 unsafe {
                     ffi::baml_native_rt_call_cancel(ctx, self.op_ptr as *mut c_void, fut_slot);
@@ -2188,6 +2232,14 @@ mod ffi {
             op_ptr: *mut c_void,
             fut_slot: u32,
         ) -> u8;
+        pub(crate) fn baml_native_rt_swap_poll_ctx(new_ctx: *mut c_void) -> *mut c_void;
+        pub(crate) fn baml_native_rt_get_poll_ctx() -> *mut c_void;
+        pub(crate) fn baml_native_rt_set_deferred_panic(kind: u8, ptr: *const u8, len: usize);
+        pub(crate) fn baml_native_rt_take_deferred_panic(
+            user_data: *mut c_void,
+            sink: unsafe extern "C" fn(*mut c_void, u8, *const u8, usize),
+        ) -> u8;
+        pub(crate) fn baml_native_rt_take_and_throw_deferred_panic(ctx: *mut BamlCtx) -> u8;
         pub(crate) fn baml_native_rt_alloc_typed_tuple(
             ctx: *mut BamlCtx,
             elem_tys: *const RawVal,
@@ -4087,8 +4139,18 @@ pub mod __glue {
     #[inline]
     pub unsafe fn catch_bare_scalar<R: Default>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
-            Ok(val) => val,
+            Ok(val) => {
+                if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
+                    R::default()
+                } else {
+                    val
+                }
+            }
             Err(payload) => {
+                // Discard any deferred panic recorded before the unwind so it
+                // never leaks into a subsequent native call on this thread.
+                let _ =
+                    unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut()) };
                 let msg = panic_payload_to_string(&*payload);
                 unsafe { ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len()) };
                 R::default()
@@ -4100,14 +4162,23 @@ pub mod __glue {
     /// worker GC root mark, and converts the panic into a BAML `UserPanic` (`NB-75`, `NB-92`).
     #[inline]
     pub unsafe fn catch_sync(ctx: *mut BamlCtx, out: *mut RawVal, f: impl FnOnce()) {
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
             f();
         })) {
-            let msg = panic_payload_to_string(&*payload);
-            unsafe {
-                ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
-                write_out(out, RawVal::NULL);
+            Ok(()) => {
+                if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
+                    unsafe { write_out(out, RawVal::NULL) };
+                }
+            }
+            Err(payload) => {
+                let _ =
+                    unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut()) };
+                let msg = panic_payload_to_string(&*payload);
+                unsafe {
+                    ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
+                    write_out(out, RawVal::NULL);
+                }
             }
         }
     }
@@ -4122,8 +4193,16 @@ pub mod __glue {
             let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
             f()
         })) {
-            Ok(op) => op,
+            Ok(op) => {
+                if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
+                    ptr::null_mut()
+                } else {
+                    op
+                }
+            }
             Err(payload) => {
+                let _ =
+                    unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut()) };
                 let msg = panic_payload_to_string(&*payload);
                 unsafe { ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len()) };
                 ptr::null_mut()
@@ -4324,14 +4403,37 @@ pub mod __glue {
             fut.poll(&mut cx)
         }));
         match polled {
-            Ok(Poll::Pending) => ASYNC_WAIT,
+            Ok(Poll::Pending) => {
+                // Consume any deferred panic recorded during this poll before
+                // yielding so it cannot leak to a different native call on this thread.
+                if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
+                    unsafe { write_out(out, RawVal::NULL) };
+                    ASYNC_THREW
+                } else {
+                    ASYNC_WAIT
+                }
+            }
             Ok(Poll::Ready(val)) => {
+                if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
+                    unsafe { write_out(out, RawVal::NULL) };
+                    return ASYNC_THREW;
+                }
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
                     on_ready(val)
                 })) {
-                    Ok(status) => status,
+                    Ok(status) => {
+                        if unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ctx) != 0 } {
+                            unsafe { write_out(out, RawVal::NULL) };
+                            ASYNC_THREW
+                        } else {
+                            status
+                        }
+                    }
                     Err(payload) => {
+                        let _ = unsafe {
+                            ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut())
+                        };
                         let msg = panic_payload_to_string(&*payload);
                         unsafe {
                             ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
@@ -4342,6 +4444,8 @@ pub mod __glue {
                 }
             }
             Err(payload) => {
+                let _ =
+                    unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut()) };
                 let msg = panic_payload_to_string(&*payload);
                 unsafe {
                     ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());

@@ -2,6 +2,7 @@
 //! plus startup static metadata materialization (`baml_rt_init_static_metadata`).
 
 use std::{
+    cell::Cell,
     ffi::c_void,
     ptr::{self, NonNull},
     sync::{
@@ -18,15 +19,14 @@ use bex2_abi::{
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
-    ArrayObject, BytesObject, ClassObject, ClosureObject, EnumObject, FUTURE_CANCELLED,
-    FUTURE_ERROR, FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout,
-    RustInstanceData, RustPayloadVTable, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
+    AbiMutPtr, ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR,
+    FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
+    RustPayloadVTable, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
     BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
-    alloc_rust_task_closure, future_mark_observed, future_status, get_or_init_io_poller,
-    io_poller_state, register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
-    task_await_future,
+    future_mark_observed, future_status, get_or_init_io_poller, io_poller_state,
+    register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
 };
 
 use crate::static_materialize::{
@@ -1030,6 +1030,30 @@ pub unsafe extern "C" fn baml_native_rt_waker_drop(data: *const c_void) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum AsyncOpOwner {
+    Task(*mut *mut c_void),
+    Worker(*mut AbiMutPtr<c_void>),
+}
+
+impl AsyncOpOwner {
+    #[inline]
+    unsafe fn get(self) -> *mut c_void {
+        match self {
+            Self::Task(p) => unsafe { *p },
+            Self::Worker(p) => unsafe { (*p).get() },
+        }
+    }
+
+    #[inline]
+    unsafe fn set(self, val: *mut c_void) {
+        match self {
+            Self::Task(p) => unsafe { *p = val },
+            Self::Worker(p) => unsafe { *p = AbiMutPtr::new(val) },
+        }
+    }
+}
+
 struct NativeAsyncOp {
     wake_handle: Arc<NativeWakeHandle>,
     fut_ptr: *mut c_void,
@@ -1037,9 +1061,8 @@ struct NativeAsyncOp {
     drop_fn: NativeAsyncDropFn,
     /// Task-owned GC root table for `AsyncRoot<'s, M>` handles (`NB-85`).
     roots: Vec<Value>,
-    /// Pointer to `&mut (*task).active_async_op` (or `&mut (*worker).ext.active_async_op`
-    /// fallback when no `BexTask` is active) for intrusive O(1) link/unlink.
-    owner_head: *mut *mut c_void,
+    /// Owning active-op head (`&mut (*task).active_async_op` or `&mut (*worker).ext.active_async_op`).
+    owner: Option<AsyncOpOwner>,
     /// Older active `NativeAsyncOp` in the same owner's intrusive chain.
     prev_op: *mut c_void,
 }
@@ -1061,19 +1084,24 @@ impl NativeAsyncOp {
     /// (never concurrently with Stop-The-World GC root tracing).
     fn unlink_from_owner(&mut self) {
         let self_ptr = ptr::from_mut(self).cast::<c_void>();
-        if !self.owner_head.is_null() {
+        if let Some(owner) = self.owner.take() {
             unsafe {
-                let mut cursor = self.owner_head;
-                while !(*cursor).is_null() {
-                    if *cursor == self_ptr {
-                        *cursor = self.prev_op;
-                        break;
+                let head = owner.get();
+                if head == self_ptr {
+                    owner.set(self.prev_op);
+                } else {
+                    let mut cur = head;
+                    while !cur.is_null() {
+                        let node = cur.cast::<Self>();
+                        let next = (*node).prev_op;
+                        if next == self_ptr {
+                            (*node).prev_op = self.prev_op;
+                            break;
+                        }
+                        cur = next;
                     }
-                    let node = (*cursor).cast::<NativeAsyncOp>();
-                    cursor = &raw mut (*node).prev_op;
                 }
             }
-            self.owner_head = ptr::null_mut();
             self.prev_op = ptr::null_mut();
         }
         self.roots.clear();
@@ -1105,8 +1133,20 @@ unsafe extern "C" fn baml_native_rt_async_drop_on_worker(
     if !worker_header.is_null() {
         let worker = unsafe { &mut *worker_header };
         worker.in_native(move || drop(op));
+        // Scope any deferred panic recorded inside `Future::drop` to this call
+        // rather than letting it leak to an unrelated later native call.
+        if let Some((kind, msg)) = NATIVE_RT_DEFERRED_PANIC.with(Cell::take)
+            && worker.ext.has_exception == 0
+        {
+            let panic = match kind {
+                1 => RtPanic::AllocFailure(&msg),
+                _ => RtPanic::UserPanic(&msg),
+            };
+            worker.throw_panic(panic);
+        }
     } else {
         drop(op);
+        let _ = NATIVE_RT_DEFERRED_PANIC.with(Cell::take);
     }
 }
 
@@ -1140,23 +1180,23 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
         task,
         expected_gen,
     });
-    let owner_head: *mut *mut c_void = if !task.is_null() {
-        unsafe { &raw mut (*task).active_async_op }
+    let owner = if !task.is_null() {
+        AsyncOpOwner::Task(unsafe { &raw mut (*task).active_async_op })
     } else {
-        &raw mut *w.ext.active_async_op
+        AsyncOpOwner::Worker(&raw mut w.ext.active_async_op)
     };
-    let prev_op = unsafe { *owner_head };
+    let prev_op = unsafe { owner.get() };
     let op = Box::new(NativeAsyncOp {
         wake_handle,
         fut_ptr,
         poll_fn,
         drop_fn,
         roots: Vec::new(),
-        owner_head,
+        owner: Some(owner),
         prev_op,
     });
     let op_ptr = Box::into_raw(op).cast::<c_void>();
-    unsafe { *owner_head = op_ptr };
+    unsafe { owner.set(op_ptr) };
     op_ptr
 }
 
@@ -1304,6 +1344,129 @@ pub unsafe extern "C" fn baml_rt_blocking_pool_get_or_init(
     state
 }
 
+static GLOBAL_TOKIO_BRIDGE: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static GLOBAL_TOKIO_BRIDGE_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Atomically returns the process-wide singleton `bex2_tokio_compat` runtime
+/// pointer or initializes it once via `init_fn` (multi-staticlib safe).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_tokio_bridge_get_or_init(
+    init_fn: unsafe extern "C" fn() -> *mut c_void,
+) -> *mut c_void {
+    let existing = GLOBAL_TOKIO_BRIDGE.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return existing;
+    }
+    let _g = GLOBAL_TOKIO_BRIDGE_INIT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let existing = GLOBAL_TOKIO_BRIDGE.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return existing;
+    }
+    // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
+    let state = unsafe { init_fn() };
+    GLOBAL_TOKIO_BRIDGE.store(state, Ordering::Release);
+    state
+}
+
+static GLOBAL_HOST_OPS: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static GLOBAL_HOST_OPS_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Atomically returns the process-wide singleton `baml_native_rt::host` state
+/// pointer or initializes it once via `init_fn` so `libbex2_wasm_runtime.a`,
+/// `libstd_*.a`, and `libbaml_native_umbrella.a` share one host op table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_host_ops_get_or_init(
+    init_fn: unsafe extern "C" fn() -> *mut c_void,
+) -> *mut c_void {
+    let existing = GLOBAL_HOST_OPS.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return existing;
+    }
+    let _g = GLOBAL_HOST_OPS_INIT_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let existing = GLOBAL_HOST_OPS.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return existing;
+    }
+    // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
+    let state = unsafe { init_fn() };
+    GLOBAL_HOST_OPS.store(state, Ordering::Release);
+    state
+}
+
+thread_local! {
+    /// Active worker context while polling a native async future on this thread.
+    /// Hosted in `bex2_runtime` so multi-staticlib builds (`libstd_*.a` +
+    /// `libbaml_native_umbrella.a`) share one TLS slot.
+    static NATIVE_RT_POLL_CTX: Cell<*mut c_void> = const { Cell::new(ptr::null_mut()) };
+
+    /// Deferred panic `(kind, message)` recorded by `baml_native_rt::defer_panic` on this thread.
+    /// `kind == 0` is `UserPanic`, `kind == 1` is `AllocFailure`.
+    static NATIVE_RT_DEFERRED_PANIC: Cell<Option<(u8, String)>> = const { Cell::new(None) };
+}
+
+/// Replaces the current thread's active `baml_native_rt` poll context and returns the previous value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_swap_poll_ctx(new_ctx: *mut c_void) -> *mut c_void {
+    NATIVE_RT_POLL_CTX.with(|c| c.replace(new_ctx))
+}
+
+/// Reads the current thread's active `baml_native_rt` poll context.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_get_poll_ctx() -> *mut c_void {
+    NATIVE_RT_POLL_CTX.with(Cell::get)
+}
+
+/// Records a deferred panic message (UTF-8 `ptr[..len]`, `kind`: `0 = UserPanic`,
+/// `1 = AllocFailure`) for the current native call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_set_deferred_panic(kind: u8, ptr: *const u8, len: usize) {
+    let msg = if len == 0 || ptr.is_null() {
+        String::new()
+    } else {
+        // SAFETY: Caller passes valid UTF-8 bytes of length `len`.
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    NATIVE_RT_DEFERRED_PANIC.with(|c| c.set(Some((kind, msg))));
+}
+
+/// Takes any pending deferred panic without throwing, passing `(kind, ptr, len)` to `sink`.
+/// Returns `1` if a deferred panic was pending, `0` otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_take_deferred_panic(
+    user_data: *mut c_void,
+    sink: unsafe extern "C" fn(*mut c_void, u8, *const u8, usize),
+) -> u8 {
+    let Some((kind, msg)) = NATIVE_RT_DEFERRED_PANIC.with(Cell::take) else {
+        return 0;
+    };
+    // SAFETY: `msg` stays alive for the duration of the synchronous `sink` callback.
+    unsafe { sink(user_data, kind, msg.as_ptr(), msg.len()) };
+    1
+}
+
+/// Takes any pending deferred panic message and throws it on `worker`.
+/// Returns `1` if a deferred panic was pending and thrown, `0` otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_take_and_throw_deferred_panic(worker: *mut OSWorker) -> u8 {
+    let Some((kind, msg)) = NATIVE_RT_DEFERRED_PANIC.with(Cell::take) else {
+        return 0;
+    };
+    if !worker.is_null() {
+        let w = unsafe { &mut *worker };
+        let panic = match kind {
+            1 => RtPanic::AllocFailure(&msg),
+            _ => RtPanic::UserPanic(&msg),
+        };
+        w.throw_panic(panic);
+    }
+    1
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_async_poll(
     worker_header: *mut OSWorkerHeader,
@@ -1347,6 +1510,9 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
             unsafe { *out_value = worker.get_root(slot) };
         }
         worker.pop_roots_to(mark);
+        if status == NATIVE_ASYNC_DONE && worker.ext.has_exception != 0 {
+            return NATIVE_ASYNC_THREW;
+        }
     }
     status
 }
@@ -1511,53 +1677,18 @@ impl Drop for Call0WakeCallback {
     }
 }
 
-/// Shielded watcher task that parks on a `call0` child `FutureObject` via
-/// `task_await_future` and fires the Rust `Waker` callback once it settles.
-unsafe extern "C" fn call0_watcher_trampoline(
-    worker: *mut OSWorker,
-    args: *const Value,
-    arg_count: usize,
-    out: *mut Value,
-) -> *mut OSWorker {
-    if arg_count == 0 || args.is_null() {
-        return worker;
+/// One-shot callback registered on a `call0` child `FutureObject` via
+/// `WAITER_KIND_CALLBACK`. Runs identically on both native multi-worker and
+/// stackless wasm32 with zero stack switching or watcher tasks.
+unsafe extern "C" fn call0_future_settled_cb(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
     }
-    let clo_val = unsafe { *args };
-    if unsafe { raw_value_layout(clo_val) } != Some(ObjectLayout::Closure) {
-        return worker;
-    }
-    let clo = unsafe {
-        ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(
-            value_as_raw_ptr(clo_val).cast(),
-        ))
-    };
-    let clo_ref = unsafe { clo.as_ref() };
-    let captures = clo_ref.captures();
-    if captures.len() < 3 {
-        return worker;
-    }
-    let child_cell = unsafe { captures[1].cell };
-    let child_fut = unsafe { child_cell.as_ref() }.value.get_relaxed();
-    let cb_cell = unsafe { captures[2].cell };
-    let cb_addr = unsafe { cb_cell.as_ref() }
-        .value
-        .get_relaxed()
-        .as_int()
-        .unwrap_or(0);
-    let (w_next, _res) = unsafe { task_await_future(worker, child_fut, true) };
-    if unsafe { (*w_next).has_exception() } {
-        unsafe { (*w_next).clear_exception() };
-    }
-    if cb_addr != 0 {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let cb = unsafe { Box::from_raw(cb_addr as usize as *mut Call0WakeCallback) };
-        cb.wake();
-        drop(cb);
-    }
-    if !out.is_null() {
-        unsafe { *out = Value::NULL };
-    }
-    w_next
+    // SAFETY: `baml_native_rt_call0_start` boxed `Call0WakeCallback` and
+    // transferred ownership to `register_future_callback` (exactly-once).
+    let cb = unsafe { Box::from_raw(ctx.cast::<Call0WakeCallback>()) };
+    cb.wake();
+    drop(cb);
 }
 
 /// Spawns a 0-arg BAML callable rooted at `func_slot` inside `op_ptr`, storing
@@ -1609,35 +1740,15 @@ pub unsafe extern "C" fn baml_native_rt_call0_start(
     }
 
     let cb_ptr = Box::into_raw(Box::new(cb));
-    #[allow(clippy::cast_possible_wrap)]
-    let watcher_clo = alloc_rust_task_closure(
-        w,
-        call0_watcher_trampoline,
-        &[op.roots[slot as usize], Value::int(cb_ptr as usize as i64)],
-    );
-    // Detach watcher from parent cancellation so it always outlives cancellation long enough
-    // to observe child settlement and fire the Rust `Waker` callback without leaking `cb`.
-    let parent = w.ext.current_task.cast::<BexTask>();
-    let prev_shielded = if !parent.is_null() {
-        let prev = unsafe { (*parent).shielded_depth };
-        unsafe { (*parent).shielded_depth = prev.saturating_add(1) };
-        prev
-    } else {
-        0
-    };
-    let watcher_fut = unsafe { (*sched_ptr).spawn_closure_direct(w, watcher_clo, Value::NULL) };
-    if !parent.is_null() {
-        unsafe { (*parent).shielded_depth = prev_shielded };
-    }
-    if unsafe { raw_value_layout(watcher_fut) } != Some(ObjectLayout::Future) {
-        let _cb = unsafe { Box::from_raw(cb_ptr) };
-        let live_child = op.roots[slot as usize];
-        if unsafe { raw_value_layout(live_child) } == Some(ObjectLayout::Future) {
-            let child_ptr = value_as_raw_ptr(live_child).cast::<FutureObject>();
-            unsafe { (*sched_ptr).cancel_future(child_ptr) };
-        }
-        w.clear_exception();
-        return 0;
+    // SAFETY: `fut_ptr` is a live `FutureObject` rooted in `op.roots[slot]`.
+    // `register_future_callback` invokes `call0_future_settled_cb` exactly once
+    // (immediately if settled concurrently, or upon settlement).
+    unsafe {
+        (*sched_ptr).register_future_callback(
+            fut_ptr,
+            call0_future_settled_cb,
+            cb_ptr.cast::<c_void>(),
+        );
     }
     1
 }

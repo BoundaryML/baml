@@ -24,7 +24,7 @@ pub use ::baml_common_bindings_my_pkg::{
 };
 #[cfg(feature = "tokio")]
 pub use ::baml_common_bindings_my_pkg::{
-    TokioBridge, TokioTask, tokio_spawn, tokio_spawn_blocking,
+    Elapsed, TokioBridge, TokioTask, sleep, timeout, tokio_spawn, tokio_spawn_blocking,
 };
 pub use ::baml_common_bindings_my_pkg::Boxed;
 pub use ::baml_common_bindings_my_pkg::IoError;
