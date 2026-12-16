@@ -4,44 +4,8 @@ This directory contains modular setup actions for the BAML project. Each action 
 
 ## Available Actions
 
-### setup-all
-Sets up the complete legacy engine development environment using the engine-specific modular actions.
-
-```yaml
-- name: Setup All
-  uses: ./.github/actions/setup-all
-  with:
-    # Node.js configuration
-    setup-node: 'true'                    # Optional, default: 'true'
-    node-version: '20'                    # Optional, default: '20'
-    pnpm-version: '9.12.0'               # Optional, default: '9.12.0'
-    install-node-dependencies: 'true'    # Optional, default: 'true'
-    enable-turbo-cache: 'true'           # Optional, default: 'true'
-
-    # Rust configuration
-    setup-rust: 'true'                    # Optional, default: 'true'
-    rust-toolchain: '1.98.0'             # Optional, default: '1.98.0'
-    rust-enable-wasm: 'true'             # Optional, default: 'true'
-    rust-targets: ''                      # Optional, space-separated targets
-    rust-workspace: 'engine'             # Optional, default: 'engine'
-
-    # Python configuration
-    setup-python: 'false'                # Optional, default: 'false'
-    python-version: '3.13'               # Optional, default: '3.13'
-    python-use-uv: 'false'               # Optional, default: 'false'
-
-    # Go configuration
-    setup-go: 'true'                      # Optional, default: 'true'
-    go-version: '1.24'                    # Optional, default: '1.24'
-    go-install-protoc-gen-go: 'true'     # Optional, default: 'true'
-
-    # Tools configuration
-    setup-tools: 'true'                   # Optional, default: 'true'
-    tools-install-mise: 'true'           # Optional, default: 'true'
-```
-
 ### setup-node
-Sets up Node.js with pnpm for BAML Language workflows.
+Sets up Node.js with pnpm for the root workspace.
 
 ```yaml
 - name: Setup Node.js
@@ -55,19 +19,15 @@ Sets up Node.js with pnpm for BAML Language workflows.
     turbo-cache-path: '.turbo'       # Optional, default: '.turbo'
 ```
 
-### engine-setup-node
-Sets up Node.js with pnpm for legacy engine workflows while preserving the same inputs and cache behavior as `setup-node`.
+### setup-node2
+Sets up Node.js 24 with pnpm for the `typescript2/` workspace.
 
 ```yaml
-- name: Setup Engine Node.js
-  uses: ./.github/actions/engine-setup-node
+- name: Setup Node.js for typescript2
+  uses: ./.github/actions/setup-node2
   with:
-    node-version: '20'              # Optional, default: '20'
-    pnpm-version: '9.12.0'          # Optional, default: '9.12.0'
-    install-dependencies: 'true'     # Optional, default: 'true'
-    frozen-lockfile: 'true'          # Optional, default: 'true'
-    enable-turbo-cache: 'true'       # Optional, default: 'true'
-    turbo-cache-path: '.turbo'       # Optional, default: '.turbo'
+    working-directory: 'typescript2' # Optional, default: 'typescript2'
+    pnpm-version: '11.1.3'           # Optional, default: '11.1.3'
 ```
 
 ### setup-rust
@@ -92,25 +52,12 @@ Exports `BAML_GIT_SHA`, the checked-out commit that `baml_artifact` stamps into 
 - uses: ./.github/actions/export-build-fingerprint
 ```
 
-### engine-setup-rust
-Sets up the engine Rust toolchain with caching and optional WASM support.
+### setup-ruby
+Sets up Ruby for BAML Language workflows.
 
 ```yaml
-- name: Setup Engine Rust
-  uses: ./.github/actions/engine-setup-rust
-  with:
-    toolchain: '1.98.0'                          # Optional, default: '1.98.0'
-    enable-wasm: 'false'                         # Optional, default: 'false'
-    targets: 'x86_64-pc-windows-msvc'           # Optional, space-separated targets
-    workspace: 'engine'                         # Optional, default: 'engine'
-```
-
-### setup-ruby and engine-setup-ruby
-`setup-ruby` remains dedicated to BAML Language workflows, while `engine-setup-ruby` is the behavior-identical copy for legacy engine workflows.
-
-```yaml
-- name: Setup Engine Ruby
-  uses: ./.github/actions/engine-setup-ruby
+- name: Setup Ruby
+  uses: ./.github/actions/setup-ruby
   with:
     ruby-version: '3.4'                          # Optional, default: '3.4'
 ```
@@ -128,173 +75,22 @@ Sets up Python with optional uv package manager.
 ```
 
 ### setup-go
-Sets up Go with optional protoc-gen-go.
+Sets up Go with optional `protoc-gen-go` and `goimports`.
 
 ```yaml
 - name: Setup Go
   uses: ./.github/actions/setup-go
   with:
-    go-version: '1.24'              # Optional, default: '1.24'
-    install-protoc-gen-go: 'false'  # Optional, default: 'false'
+    go-version: '1.26.10'           # Optional
+    install-protoc-gen-go: 'true'   # Optional
     cache: 'true'                   # Optional, default: 'true'
 ```
 
-### setup-tools
-Sets up common development tools.
+### setup-mise
+Installs `mise` and pinned tools from `mise.toml`, sharing a cache scope across `baml_language` workflows.
 
-```yaml
-- name: Setup Tools
-  uses: ./.github/actions/setup-tools
-  with:
-    install-mise: 'false'           # Optional, default: 'false'
-```
+### setup-protoc
+Installs a pinned `protoc` binary with SHA-256 verification.
 
-## Usage Patterns
-
-### Complete Environment Setup
-For jobs that need everything (like full integration tests):
-```yaml
-- name: Setup All
-  uses: ./.github/actions/setup-all
-  with:
-    setup-python: 'true'
-    python-use-uv: 'true'
-```
-
-### Full Environment (Minimal Python)
-For jobs that need most tools but minimal Python setup:
-```yaml
-- name: Setup All
-  uses: ./.github/actions/setup-all
-  with:
-    setup-python: 'true'
-    python-use-uv: 'false'
-```
-
-### No Python Environment
-For jobs that don't need Python at all:
-```yaml
-- name: Setup All
-  uses: ./.github/actions/setup-all
-  # Python is disabled by default
-```
-
-### TypeScript Lint Job
-Only needs Node.js and pnpm:
-```yaml
-- name: Setup Node.js
-  uses: ./.github/actions/engine-setup-node
-  with:
-    node-version: ${{ env.NODE_VERSION }}
-    pnpm-version: ${{ env.PNPM_VERSION }}
-```
-
-### Rust Build Job
-Only needs Rust toolchain:
-```yaml
-- name: Setup Rust
-  uses: ./.github/actions/engine-setup-rust
-  with:
-    toolchain: ${{ env.RUST_TOOLCHAIN }}
-    targets: ${{ matrix.target }}
-```
-
-### WASM Build Job
-Needs Rust with WASM support:
-```yaml
-- name: Setup Rust
-  uses: ./.github/actions/engine-setup-rust
-  with:
-    toolchain: ${{ env.RUST_TOOLCHAIN }}
-    enable-wasm: 'true'
-```
-
-### Integration Test Job
-Needs multiple technologies:
-```yaml
-- name: Setup Rust
-  uses: ./.github/actions/engine-setup-rust
-  with:
-    toolchain: ${{ env.RUST_TOOLCHAIN }}
-
-- name: Setup Node.js
-  uses: ./.github/actions/engine-setup-node
-  with:
-    node-version: ${{ env.NODE_VERSION }}
-    pnpm-version: ${{ env.PNPM_VERSION }}
-
-- name: Setup Python
-  uses: ./.github/actions/setup-python
-  with:
-    python-version: ${{ env.PYTHON_VERSION }}
-    use-uv: 'true'
-```
-
-## Benefits
-
-1. **Modularity**: Each job only sets up what it needs
-2. **Reusability**: Actions can be reused across different workflows
-3. **Caching**: Each action handles its own caching strategy
-4. **Maintainability**: Changes to setup logic are isolated to specific actions
-5. **Performance**: Faster builds by avoiding unnecessary setup steps
-
-## Migration from setup-environment
-
-The old monolithic `setup-environment` action has been replaced with these modular actions. When migrating, you have two options:
-
-### Option 1: Use setup-all (Easy Migration)
-Replace `setup-environment` with `setup-all`:
-```yaml
-# Before
-- name: Setup environment
-  uses: ./.github/actions/setup-environment
-
-# After
-- name: Setup All
-  uses: ./.github/actions/setup-all
-  # Uses sensible defaults for most BAML jobs
-```
-
-### Option 2: Use Granular Actions (Optimal Performance)
-1. Identify what technologies your job actually needs
-2. Use only the relevant setup actions
-3. Remove the `setup-environment` action call
-4. Update any hardcoded tool versions to use the action inputs
-
-This approach gives you the fastest builds by only setting up what you need.
-
-## Turborepo Caching
-
-The setup actions include optimized [Turborepo caching](https://turborepo.com/docs/guides/ci-vendors/github-actions) configuration:
-
-### Dual Caching Strategy
-- **GitHub Actions Cache**: Fast local caching using `actions/cache@v6`
-- **Vercel Remote Cache**: Team-wide cache sharing using `TURBO_TOKEN` and `TURBO_TEAM`
-
-### Configuration
-The `setup-node` action automatically configures Turbo caching:
-```yaml
-- name: Cache Turbo build setup
-  uses: actions/cache@v6
-  with:
-    path: .turbo
-    key: ${{ runner.os }}-turbo-${{ github.sha }}
-    restore-keys: |
-      ${{ runner.os }}-turbo-
-```
-
-### Environment Variables
-Set these in your workflow for remote caching:
-```yaml
-env:
-  TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-  TURBO_TEAM: gloo
-```
-
-## pnpm Integration
-
-As requested, the Node.js setup action prioritizes pnpm usage:
-- Automatically sets up pnpm caching
-- Installs dependencies via pnpm by default
-- Supports frozen lockfile mode for CI
-- All package.json scripts should run through pnpm when possible
+### setup-musl-cross
+Sets up musl cross-compilation toolchains for static Linux builds.
