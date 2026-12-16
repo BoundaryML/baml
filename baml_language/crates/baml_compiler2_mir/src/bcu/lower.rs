@@ -97,6 +97,7 @@ fn collect_baml_well_known_types(
             PanicClass::AllocFailure => WellKnownType::AllocFailure,
             PanicClass::HostUnavailable => WellKnownType::HostUnavailable,
             PanicClass::NegativeBitShift => WellKnownType::NegativeBitShift,
+            PanicClass::Todo => WellKnownType::Todo,
             PanicClass::SdkPanic => WellKnownType::SdkPanic,
             PanicClass::HostContractViolation => WellKnownType::HostContractViolation,
         };

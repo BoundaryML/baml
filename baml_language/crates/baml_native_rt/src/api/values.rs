@@ -73,11 +73,61 @@ fn has_layout(raw: RawVal, layout: ObjectLayout) -> bool {
     __glue::value_layout(raw) == Some(layout)
 }
 
-pub(super) fn is_string(raw: RawVal) -> bool {
+/// Whether the value is a `string`.
+pub fn is_string(raw: RawVal) -> bool {
     matches!(
         __glue::value_layout(raw),
         Some(ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice)
     )
+}
+
+/// `never`, which no value has.
+unsafe impl BamlType for ! {
+    type Ref<'a> = Self;
+    type Held<'s> = Self;
+    type Arg<'h> = Self;
+
+    const EXACT: bool = true;
+
+    unsafe fn type_object(ctx: *mut BamlCtx) -> RawVal {
+        unsafe { __glue::type_prim(ctx, __glue::PRIM_NEVER) }
+    }
+}
+
+unsafe impl<C: Copy> Decode<C> for ! {
+    unsafe fn decode(_cx: C, _raw: RawVal) -> Self {
+        panic!("BAML gave Rust a value where none can exist")
+    }
+}
+
+unsafe impl ReadOwned<!> for ! {
+    unsafe fn read(raw: RawVal, _depth: Depth) -> Self {
+        unsafe { Self::decode((), raw) }
+    }
+}
+
+unsafe impl<T> IntoBaml<T> for ! {
+    unsafe fn encode(self, _roots: Roots, _expected: Expected) -> RawVal {
+        self
+    }
+}
+
+pub fn is_list(raw: RawVal) -> bool {
+    has_layout(raw, ObjectLayout::Array)
+}
+
+pub fn is_map(raw: RawVal) -> bool {
+    has_layout(raw, ObjectLayout::Map)
+}
+
+/// Whether the value is a tuple of `N` items.
+///
+/// # Safety
+/// `raw` must be a live value.
+pub unsafe fn is_tuple<const N: usize>(raw: RawVal) -> bool {
+    has_layout(raw, ObjectLayout::Tuple)
+        && unsafe { __glue::tuple_get_opt(raw, N) }.is_none()
+        && (N == 0 || unsafe { __glue::tuple_get_opt(raw, N - 1) }.is_some())
 }
 
 // ── Objects ──────────────────────────────────────────────────────────────────
@@ -115,13 +165,13 @@ object_types! {
 
 unsafe impl Cast for Array<Any> {
     unsafe fn matches(raw: RawVal) -> bool {
-        has_layout(raw, ObjectLayout::Array)
+        is_list(raw)
     }
 }
 
 unsafe impl Cast for Map<Any, Any> {
     unsafe fn matches(raw: RawVal) -> bool {
-        has_layout(raw, ObjectLayout::Map)
+        is_map(raw)
     }
 }
 

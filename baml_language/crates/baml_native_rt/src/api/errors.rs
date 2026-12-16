@@ -2,7 +2,10 @@
 
 use std::fmt;
 
-use super::{BamlStr, BigInt, Depth, Expected, IntoBaml, Json, Roots};
+use super::{
+    BamlBytes, BamlStr, BamlType, BigInt, Bytes, Depth, Expected, IntoBaml, Json, ReadOwned, Roots,
+    Str,
+};
 use crate::{
     __glue::{self, RawVal},
     ffi,
@@ -21,25 +24,91 @@ pub enum CallError<E = !> {
 /// An error class, or the generated enum of several.
 ///
 /// # Safety
-/// `read` must accept every value the BAML type allows, or panic, and `encode`
+/// `catch` must accept every value the BAML type allows, or panic, and `throw`
 /// must return such a value.
 pub unsafe trait Thrown: Sized + Send + 'static {
     /// # Safety
-    /// `raw` must be a live value, and the collector must not run.
-    unsafe fn read(raw: RawVal, depth: Depth) -> Self;
+    /// `raw` must be a live value, and the collector must not run. `roots` must
+    /// belong to the async operation that caught it.
+    unsafe fn catch(raw: RawVal, roots: Roots) -> Self;
 
     /// # Safety
     /// As for [`IntoBaml::encode`].
-    unsafe fn encode(self, roots: Roots) -> RawVal;
+    unsafe fn throw(self, roots: Roots) -> RawVal;
 }
 
-unsafe impl Thrown for ! {
-    unsafe fn read(_raw: RawVal, _depth: Depth) -> Self {
-        panic!("a BAML function threw an error it does not declare")
+unsafe impl<T: ReadOwned<T> + IntoBaml<T> + BamlType + Send> Thrown for T {
+    unsafe fn catch(raw: RawVal, _roots: Roots) -> Self {
+        unsafe { ReadOwned::read(raw, Depth::START) }
     }
 
-    unsafe fn encode(self, _roots: Roots) -> RawVal {
-        self
+    unsafe fn throw(self, roots: Roots) -> RawVal {
+        unsafe { IntoBaml::encode(self, roots, Expected::UNKNOWN) }
+    }
+}
+
+/// Strings and bytes have another name in Rust than as a BAML type.
+macro_rules! thrown_as {
+    ($($value:ty => $ty:ty;)*) => {$(
+        unsafe impl Thrown for $value {
+            unsafe fn catch(raw: RawVal, _roots: Roots) -> Self {
+                unsafe { ReadOwned::<$ty>::read(raw, Depth::START) }
+            }
+
+            unsafe fn throw(self, roots: Roots) -> RawVal {
+                unsafe { IntoBaml::<$ty>::encode(self, roots, Expected::UNKNOWN) }
+            }
+        }
+    )*};
+}
+
+thrown_as! {
+    BamlStr => Str;
+    BamlBytes => Bytes;
+}
+
+/// An error of a type that Rust cannot describe, such as that of a callback
+/// that `throws E`. All you can do is return it from the function that caught it.
+pub struct AnyError(Caught);
+
+impl fmt::Debug for AnyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an error of a BAML function")
+    }
+}
+
+unsafe impl Thrown for AnyError {
+    unsafe fn catch(raw: RawVal, roots: Roots) -> Self {
+        unsafe { Self(Caught::new(roots, roots.hold(raw))) }
+    }
+
+    unsafe fn throw(self, roots: Roots) -> RawVal {
+        unsafe { self.0.get(roots) }
+            .expect("an `AnyError` can only be thrown by the function that caught it")
+    }
+}
+
+/// What a BAML function raised, in the table of the Rust function that called it.
+struct Caught {
+    op: u64,
+    slot: u32,
+}
+
+impl Caught {
+    /// # Safety
+    /// `roots` must belong to an async operation, and keep `slot` until it ends.
+    unsafe fn new(roots: Roots, slot: u32) -> Self {
+        let op = unsafe { ffi::baml_native_rt_async_id(roots.op) };
+        Self { op, slot }
+    }
+
+    /// `None` if `roots` belongs to another operation, so someone kept this
+    /// until after its function ended.
+    unsafe fn get(&self, roots: Roots) -> Option<RawVal> {
+        unsafe {
+            let is_same = !roots.op.is_null() && ffi::baml_native_rt_async_id(roots.op) == self.op;
+            is_same.then(|| roots.get(self.slot))
+        }
     }
 }
 
@@ -52,16 +121,14 @@ enum Repr {
         class: usize,
         fields: Vec<Json>,
     },
-    /// The object that a BAML function raised, in the table of the Rust
-    /// function that called it.
-    Caught { op: u64, slot: u32 },
+    Caught(Caught),
 }
 
 impl fmt::Debug for Panic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Repr::New { class, fields } => f.debug_tuple(NAMES[*class]).field(fields).finish(),
-            Repr::Caught { .. } => f.write_str("a panic of a BAML function"),
+            Repr::Caught(_) => f.write_str("a panic of a BAML function"),
         }
     }
 }
@@ -71,8 +138,7 @@ impl Panic {
     /// Entry `slot` of `roots`, which belongs to an async operation, must hold
     /// a panic and stay until the operation ends.
     pub(super) unsafe fn caught(roots: Roots, slot: u32) -> Self {
-        let op = unsafe { ffi::baml_native_rt_async_id(roots.op) };
-        Self(Repr::Caught { op, slot })
+        Self(Repr::Caught(unsafe { Caught::new(roots, slot) }))
     }
 
     /// # Safety
@@ -80,11 +146,10 @@ impl Panic {
     pub(super) unsafe fn encode(self, roots: Roots) -> RawVal {
         let (class, fields) = match self.0 {
             Repr::New { class, fields } => (class, fields),
-            Repr::Caught { op, slot } => unsafe {
-                if !roots.op.is_null() && ffi::baml_native_rt_async_id(roots.op) == op {
-                    return roots.get(slot);
+            Repr::Caught(caught) => unsafe {
+                if let Some(raw) = caught.get(roots) {
+                    return raw;
                 }
-                // Someone kept it until after its function ended.
                 let message = "a BAML function that was called earlier panicked".into();
                 return Self::from(UserPanic { message }).encode(roots);
             },
@@ -161,7 +226,7 @@ impl From<Option<BamlStr>> for Json {
 
 /// The classes of `baml.panics`, in the order of the runtime's table.
 macro_rules! panics {
-    ($($name:ident { $($field:ident: $ty:ty),* })*) => {
+    ($dollar:tt $($name:ident { $($field:ident: $ty:ty),* })*) => {
         $(
             #[doc = concat!("The panic `baml.panics.", stringify!($name), "`.")]
             #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +248,19 @@ macro_rules! panics {
             $($name,)*
         }
 
+        /// Lets `?` and `.into()` turn each panic into the package's `Throws`.
+        #[doc(hidden)]
+        #[macro_export]
+        macro_rules! __baml_throws_panics {
+            ($dollar throws:ident) => {$(
+                impl<E> ::core::convert::From<$crate::api::$name> for $dollar throws<E> {
+                    fn from(panic: $crate::api::$name) -> Self {
+                        Self::Panic(panic.into())
+                    }
+                }
+            )*};
+        }
+
         const NAMES: &[&str] = &[$(stringify!($name)),*];
 
         #[cfg(test)]
@@ -190,7 +268,7 @@ macro_rules! panics {
     };
 }
 
-panics! {
+panics! { $
     DivisionByZero { dividend: Integer }
     IndexOutOfBounds { index: i64, length: i64 }
     InvalidFieldAccess { field_index: i64, field_count: i64 }
@@ -210,6 +288,7 @@ panics! {
         class_name: Option<BamlStr>,
         language: Option<BamlStr>
     }
+    Todo { message: BamlStr }
 }
 
 #[cfg(test)]

@@ -9,8 +9,7 @@ use std::{
 };
 
 use super::{
-    Baml, BamlType, CallError, Decode, Depth, Func, Handle, Panic, Roots, errors::Thrown,
-    values::Params,
+    Baml, BamlType, CallError, Decode, Func, Handle, Panic, Roots, errors::Thrown, values::Params,
 };
 #[cfg(feature = "tokio")]
 use crate::TokioTask;
@@ -130,7 +129,7 @@ impl<'s> AsyncBaml<'s> {
                 }
                 CallOutcome::Thrown(slot) if !roots.get(slot).is_panic() => {
                     let raw = Self::take(roots, slot);
-                    Err(CallError::Error(E::read(raw, Depth::START)))
+                    Err(CallError::Error(E::catch(raw, roots)))
                 }
                 CallOutcome::Thrown(slot) | CallOutcome::Cancelled(slot) => {
                     Err(CallError::Panic(Panic::caught(roots, slot)))

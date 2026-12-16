@@ -311,6 +311,11 @@ impl<N: Head> ExportedClassBody<N> {
             Self::RustType(_) => &[],
         }
     }
+
+    /// Whether this is a `rust class`.
+    pub const fn is_rust_type(&self) -> bool {
+        matches!(self, Self::RustType(_))
+    }
 }
 
 impl<N: Head, M: Head> MapHeads<N, M> for ExportedClassBody<N> {

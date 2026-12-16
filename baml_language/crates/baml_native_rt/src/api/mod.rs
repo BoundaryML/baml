@@ -14,9 +14,10 @@
 
 mod asynch;
 mod baml;
+#[doc(hidden)]
+mod define;
 mod errors;
 mod expected;
-#[doc(hidden)]
 pub mod glue;
 mod json;
 mod refs;
@@ -28,9 +29,9 @@ pub(crate) use asynch::polling_worker;
 pub use asynch::{Access, AsyncBaml};
 pub use baml::{Baml, Handle, RefMut, Type};
 pub use errors::{
-    AllocFailure, AssertionFailed, CallError, Cancelled, DivisionByZero, Exit,
+    AllocFailure, AnyError, AssertionFailed, CallError, Cancelled, DivisionByZero, Exit,
     HostContractViolation, HostUnavailable, IndexOutOfBounds, Integer, InvalidFieldAccess,
-    MapKeyNotFound, NegativeBitShift, Panic, SdkPanic, StackOverflow, Unreachable, UserPanic,
+    MapKeyNotFound, NegativeBitShift, Panic, SdkPanic, StackOverflow, Todo, Unreachable, UserPanic,
 };
 #[doc(hidden)]
 pub use expected::Expected;

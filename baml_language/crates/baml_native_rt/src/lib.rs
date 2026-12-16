@@ -2143,7 +2143,13 @@ mod ffi {
             val: *const RawVal,
             is_panic: bool,
         );
-        pub(crate) fn baml_native_rt_throw_panic(ctx: *mut BamlCtx, ptr: *const u8, len: usize);
+        pub(crate) fn baml_native_rt_throw_panic(
+            ctx: *mut BamlCtx,
+            ptr: *const u8,
+            len: usize,
+            is_todo: bool,
+        );
+        pub(crate) fn baml_native_rt_type_literal(ctx: *mut BamlCtx, slot: usize, out: *mut RawVal);
         pub(crate) fn baml_native_rt_alloc_panic(
             ctx: *mut BamlCtx,
             class: usize,
@@ -4002,13 +4008,24 @@ pub mod __glue {
         }
     }
 
-    fn panic_payload_to_string(payload: &(dyn std::any::Any + Send)) -> String {
-        if let Some(s) = payload.downcast_ref::<&str>() {
-            (*s).to_owned()
+    /// What a Rust function that is not written yet unwinds with: its name.
+    pub struct NotWritten(pub String);
+
+    /// Raises the BAML panic for a Rust function that unwound with `payload`.
+    unsafe fn throw_unwind(ctx: *mut BamlCtx, payload: &(dyn std::any::Any + Send)) {
+        let (message, is_todo) = if let Some(s) = payload.downcast_ref::<&str>() {
+            ((*s).to_owned(), false)
         } else if let Some(s) = payload.downcast_ref::<String>() {
-            s.clone()
+            (s.clone(), false)
+        } else if let Some(NotWritten(name)) = payload.downcast_ref() {
+            (format!("`{name}` isn't written yet"), true)
         } else {
-            "native Rust panic".to_owned()
+            ("native Rust panic".to_owned(), false)
+        };
+        unsafe {
+            // A deferred panic from before the unwind must not reach a later call.
+            ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut());
+            ffi::baml_native_rt_throw_panic(ctx, message.as_ptr(), message.len(), is_todo);
         }
     }
 
@@ -4053,12 +4070,7 @@ pub mod __glue {
                 }
             }
             Err(payload) => {
-                // Discard any deferred panic recorded before the unwind so it
-                // never leaks into a subsequent native call on this thread.
-                let _ =
-                    unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut()) };
-                let msg = panic_payload_to_string(&*payload);
-                unsafe { ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len()) };
+                unsafe { throw_unwind(ctx, &*payload) };
                 R::default()
             }
         }
@@ -4077,15 +4089,10 @@ pub mod __glue {
                     unsafe { write_out(out, RawVal::NULL) };
                 }
             }
-            Err(payload) => {
-                let _ =
-                    unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut()) };
-                let msg = panic_payload_to_string(&*payload);
-                unsafe {
-                    ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
-                    write_out(out, RawVal::NULL);
-                }
-            }
+            Err(payload) => unsafe {
+                throw_unwind(ctx, &*payload);
+                write_out(out, RawVal::NULL);
+            },
         }
     }
 
@@ -4107,10 +4114,7 @@ pub mod __glue {
                 }
             }
             Err(payload) => {
-                let _ =
-                    unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut()) };
-                let msg = panic_payload_to_string(&*payload);
-                unsafe { ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len()) };
+                unsafe { throw_unwind(ctx, &*payload) };
                 ptr::null_mut()
             }
         }
@@ -4337,12 +4341,8 @@ pub mod __glue {
                         }
                     }
                     Err(payload) => {
-                        let _ = unsafe {
-                            ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut())
-                        };
-                        let msg = panic_payload_to_string(&*payload);
                         unsafe {
-                            ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
+                            throw_unwind(ctx, &*payload);
                             write_out(out, RawVal::NULL);
                         }
                         ASYNC_THREW
@@ -4350,11 +4350,8 @@ pub mod __glue {
                 }
             }
             Err(payload) => {
-                let _ =
-                    unsafe { ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut()) };
-                let msg = panic_payload_to_string(&*payload);
                 unsafe {
-                    ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
+                    throw_unwind(ctx, &*payload);
                     write_out(out, RawVal::NULL);
                 }
                 ASYNC_THREW

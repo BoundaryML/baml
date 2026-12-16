@@ -11,7 +11,7 @@ use std::{
     },
 };
 
-use baml_type::{CallLayout, RealizedTy};
+use baml_type::{CallLayout, Freshness, Literal, RealizedTy};
 use bex2_abi::{
     FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, TAG_OBJ_TYPE,
     WellKnownClass, array_storage_data_ptr, instance_slots_ptr, register_async_op_root_visitor,
@@ -347,6 +347,11 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
             6 => s.uint8array_type,
             7 => s.bigint_type,
             8 => s.type_type,
+            9 => {
+                let never = crate::reflect::alloc_type_val(w, RealizedTy::Never);
+                unsafe { *out = never };
+                return;
+            }
             10 => crate::reflect::program_of(w)
                 .and_then(|program| program.well_known().json_alias_type)
                 .unwrap_or(s.unknown_type),
@@ -385,6 +390,27 @@ pub unsafe extern "C" fn baml_native_rt_type_named(
     if !out.is_null() {
         unsafe { *out = val };
     }
+}
+
+/// Writes the type whose only value is the string, int or bool in root `slot`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_literal(
+    worker: *mut OSWorker,
+    slot: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let value = w.get_root(slot);
+    let literal = if let Some(value) = value.as_int() {
+        Literal::Int(value)
+    } else if let Some(value) = value.as_boolean() {
+        Literal::Bool(value)
+    } else {
+        let text = crate::reflect::read_string_arg(value);
+        Literal::String(text.expect("a literal is a string, int or bool"))
+    };
+    let ty = RealizedTy::Literal(literal, Freshness::Regular);
+    unsafe { *out = crate::reflect::alloc_type_val(w, ty) };
 }
 
 /// Returns a compound `TypeObject` `Value`: `kind` `0=list`, `1=optional`, `2=map`, `3=tuple`, `4=union`.
@@ -1047,11 +1073,14 @@ pub unsafe extern "C" fn baml_native_rt_set_exception(
     w.raise_exception(v);
 }
 
+///
+/// With `is_todo`, the panic is a `baml.panics.Todo`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_throw_panic(
     worker: *mut OSWorker,
     ptr: *const u8,
     len: usize,
+    is_todo: bool,
 ) {
     if worker.is_null() {
         return;
@@ -1063,7 +1092,11 @@ pub unsafe extern "C" fn baml_native_rt_throw_panic(
         let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
         std::str::from_utf8(bytes).unwrap_or("native Rust panic (non-UTF-8)")
     };
-    w.throw_panic(RtPanic::UserPanic(msg));
+    w.throw_panic(if is_todo {
+        RtPanic::Todo(msg)
+    } else {
+        RtPanic::UserPanic(msg)
+    });
 }
 
 /// Creates an instance of the `baml.panics` class with index `class` in

@@ -52,6 +52,7 @@ pub enum RtPanic<'a> {
         class_name: Option<&'a str>,
         language: Option<&'a str>,
     },
+    Todo(&'a str),
 }
 
 /// Typed runtime error variants matching `baml.errors.*` and `baml.json.*` classes.
@@ -234,6 +235,7 @@ impl OSWorker {
                 WellKnownClass::HostContractViolation,
                 &[Some(message), class_name, language],
             ),
+            RtPanic::Todo(msg) => self.alloc_well_known_strs(WellKnownClass::Todo, &[Some(msg)]),
         }
     }
 

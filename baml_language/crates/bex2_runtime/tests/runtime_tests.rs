@@ -3328,7 +3328,7 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
 fn wave5_nb75_throw_panic_sets_user_panic_exception() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 16 * 1024);
     let msg = "native rust panic boom";
-    unsafe { baml_native_rt_throw_panic(w.as_mut(), msg.as_ptr(), msg.len()) };
+    unsafe { baml_native_rt_throw_panic(w.as_mut(), msg.as_ptr(), msg.len(), false) };
     assert!(
         w.has_exception(),
         "baml_native_rt_throw_panic must set exception"

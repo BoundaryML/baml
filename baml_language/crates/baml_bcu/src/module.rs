@@ -86,7 +86,7 @@ pub struct BcuModule {
 )]
 #[borsh(use_discriminant = true)]
 pub enum WellKnownType {
-    // ── 15 `baml.panics.*` classes ───────────────────────────────────────
+    // ── 16 `baml.panics.*` classes ───────────────────────────────────────
     DivisionByZero = 0,
     IndexOutOfBounds = 1,
     InvalidFieldAccess = 2,
@@ -102,19 +102,20 @@ pub enum WellKnownType {
     NegativeBitShift = 12,
     SdkPanic = 13,
     HostContractViolation = 14,
+    Todo = 15,
     // ── 4 `baml.errors.*` classes ────────────────────────────────────────
-    InvalidArgument = 15,
-    ErrorContext = 16,
-    StackTrace = 17,
-    StackFrame = 18,
+    InvalidArgument = 16,
+    ErrorContext = 17,
+    StackTrace = 18,
+    StackFrame = 19,
     // ── 3 `baml.json.*` error classes ────────────────────────────────────
-    JsonParseError = 19,
-    JsonDecodeError = 20,
-    JsonSerializationError = 21,
+    JsonParseError = 20,
+    JsonDecodeError = 21,
+    JsonSerializationError = 22,
     // ── 1 `baml.hash.*` class ────────────────────────────────────────────
-    DefaultHasher = 22,
+    DefaultHasher = 23,
     // ── 1 `baml.ops.*` enum ──────────────────────────────────────────────
-    OrderingEnum = 23,
+    OrderingEnum = 24,
 }
 
 impl WellKnownType {
@@ -136,6 +137,7 @@ impl WellKnownType {
             | Self::AllocFailure
             | Self::NegativeBitShift
             | Self::SdkPanic
+            | Self::Todo
             | Self::InvalidArgument
             | Self::JsonParseError => Some(&["message"]),
             Self::Exit => Some(&["code"]),

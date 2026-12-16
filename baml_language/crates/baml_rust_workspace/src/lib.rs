@@ -22,6 +22,7 @@ mod emit_common;
 mod emit_glue;
 mod emit_scaffold;
 mod ident;
+pub mod package;
 pub mod plan;
 mod sync;
 mod ty_render;
@@ -58,6 +59,17 @@ pub enum RuntimeDepSpec {
 }
 
 impl RuntimeDepSpec {
+    /// The value for a `[dependencies]` line, with `features` turned on.
+    pub(crate) fn to_dependency(&self, features: &[&str]) -> String {
+        let source = match self {
+            Self::Path(path) | Self::SdkSymlink(path) => {
+                format!("path = \"{}\"", path.display()).replace('\\', "/")
+            }
+            Self::Version(version) => format!("version = \"{version}\""),
+        };
+        format!("{{ {source}, features = {features:?} }}")
+    }
+
     pub(crate) fn to_toml_value(&self, rel_to_native_root: &str) -> String {
         match self {
             Self::Path(path) => {

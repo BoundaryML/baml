@@ -2,23 +2,115 @@
 
 use std::{ffi::c_void, future::Future, marker::PhantomData};
 
-use super::{AsyncBaml, Baml, BamlType, CallError, Names, Part};
+use super::{AsyncBaml, Baml, BamlStr, BamlType, CallError, Names, Part, Str};
 pub use super::{
     Cast, Class, Decode, Depth, Expected, Holding, IntoBaml, ReadOwned, Reading, Roots, RustClass,
-    errors::Thrown, values::Params,
+    errors::Thrown,
+    values::{Params, is_list, is_map, is_string, is_tuple},
 };
 pub use crate::__glue::{
-    RawVal, RootMarkGuard, alloc_enum_by_ptr, catch_async_start, catch_bare_scalar, catch_sync,
-    enum_discriminant, get_root_raw, instance_get_field, is_enum_of, is_instance_of_class,
-    push_root_raw, type_class, type_compound, type_enum, verify_abi_link, write_out,
+    NativeGuard, RawVal, RootMarkGuard, alloc_enum_by_ptr, catch_async_start, catch_bare_scalar,
+    catch_sync, enum_discriminant, get_root_raw, instance_get_field, is_enum_of,
+    is_instance_of_class, push_root_raw, type_class, type_compound, type_enum, verify_abi_link,
+    write_out,
 };
+pub use crate::BamlCtx;
 use crate::{
     __glue::{
         __AsyncIntoThrownRawVal, __AsyncToRawVal, __IntoThrownRawVal, spawn_gc_async,
         write_raw_result,
     },
-    BamlCtx,
+    ffi,
 };
+
+pub use crate::{
+    __baml_class as class, __baml_enum as baml_enum, __baml_message_class as message_class,
+    __baml_owned_class as owned_class, __baml_symbol as symbol, __baml_throws as throws,
+    __baml_throws_error as throws_error, __baml_union as union,
+};
+
+/// A BAML type with one value, such as `"low"`.
+#[derive(Clone, Copy)]
+pub enum Literal {
+    Str(&'static str),
+    Int(i64),
+    Bool(bool),
+}
+
+impl Literal {
+    /// # Safety
+    /// `raw` must be a live value.
+    #[must_use]
+    pub unsafe fn matches(self, raw: RawVal) -> bool {
+        match self {
+            Self::Str(text) => is_string(raw) && unsafe { crate::__glue::borrow_str(raw) } == text,
+            Self::Int(value) => raw.as_int() == Some(value),
+            Self::Bool(value) => raw.as_boolean() == Some(value),
+        }
+    }
+
+    /// # Safety
+    /// As for [`IntoBaml::encode`].
+    #[must_use]
+    pub unsafe fn encode(self, roots: Roots) -> RawVal {
+        let expected = Expected::UNKNOWN;
+        unsafe {
+            match self {
+                Self::Str(text) => IntoBaml::<Str>::encode(BamlStr::from(text), roots, expected),
+                Self::Int(value) => value.encode(roots, expected),
+                Self::Bool(value) => value.encode(roots, expected),
+            }
+        }
+    }
+
+    /// # Safety
+    /// As for [`BamlType::type_object`].
+    #[must_use]
+    pub unsafe fn type_object(self, ctx: *mut BamlCtx) -> RawVal {
+        let roots = worker_roots(ctx);
+        let mut raw = RawVal::NULL;
+        unsafe {
+            let _guard = RootMarkGuard::enter(ctx);
+            let value = push_root_raw(ctx, self.encode(roots));
+            ffi::baml_native_rt_type_literal(ctx, value, &raw mut raw);
+        }
+        raw
+    }
+}
+
+/// The object for a union of the types that `members` give.
+///
+/// # Safety
+/// As for [`BamlType::type_object`].
+pub unsafe fn type_union(
+    ctx: *mut BamlCtx,
+    members: &[unsafe fn(*mut BamlCtx) -> RawVal],
+) -> RawVal {
+    const UNION: u8 = 4;
+    unsafe {
+        let _guard = RootMarkGuard::enter(ctx);
+        let slots: Vec<usize> = members
+            .iter()
+            .map(|member| push_root_raw(ctx, member(ctx)))
+            .collect();
+        let types: Vec<RawVal> = slots
+            .into_iter()
+            .map(|slot| get_root_raw(ctx, slot))
+            .collect();
+        type_compound(ctx, UNION, &types)
+    }
+}
+
+/// Ends the decoding of a union whose value is none of its members.
+pub fn no_variant(name: &str) -> ! {
+    panic!("BAML gave Rust a value that `{name}` has no variant for")
+}
+
+/// Ends a Rust function that is not written yet, with the panic
+/// `baml.panics.Todo`. Not a Rust panic, so it prints nothing.
+pub fn todo(name: &str) -> ! {
+    std::panic::resume_unwind(Box::new(crate::__glue::NotWritten(name.to_owned())))
+}
 
 /// Decodes argument `index` for a function without `baml`.
 ///
@@ -50,6 +142,17 @@ pub unsafe fn with_baml<R>(
 ) -> R {
     let roots = worker_roots(ctx);
     f(&mut unsafe { Baml::new(roots) }, roots.holding())
+}
+
+/// Runs `f` while the collector may run on other threads. For a function whose
+/// arguments are not in BAML's memory, so that it can be slow.
+///
+/// # Safety
+/// `ctx` must be the running worker, and nothing that `f` can reach may point
+/// into BAML's memory.
+pub unsafe fn while_collector_runs<R>(ctx: *mut BamlCtx, f: impl FnOnce() -> R) -> R {
+    let _guard = unsafe { NativeGuard::enter(ctx) };
+    f()
 }
 
 const fn worker_roots(ctx: *mut BamlCtx) -> Roots {
@@ -195,7 +298,7 @@ impl<E: Thrown> Raise<E> {
     /// The value, and whether it is a panic.
     unsafe fn encode(self, roots: Roots) -> (RawVal, bool) {
         match self.0 {
-            CallError::Error(error) => (unsafe { error.encode(roots) }, false),
+            CallError::Error(error) => (unsafe { error.throw(roots) }, false),
             CallError::Panic(panic) => (unsafe { panic.encode(roots) }, true),
         }
     }

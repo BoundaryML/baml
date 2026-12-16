@@ -43,6 +43,7 @@ pub(crate) mod recordings;
 pub mod reporter;
 pub(crate) mod run_command;
 pub(crate) mod runtime_telemetry;
+pub(crate) mod rust_package;
 pub(crate) mod shutdown;
 pub(crate) mod since;
 pub(crate) mod skill_check;
