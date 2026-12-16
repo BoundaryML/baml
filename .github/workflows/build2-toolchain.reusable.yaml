@@ -117,6 +117,10 @@ jobs:
       - name: Build native runtime and stdlib archives
         env:
           TARGET: ${{ matrix.target }}
+          # GNU targets also stage a glibc link sysroot for cross-building to
+          # them. Take it from the image that builds the release, so
+          # cross-built programs keep the toolchain's glibc floor.
+          GLIBC_IMAGE: ${{ matrix.cross_image }}
         run: |
           set -euo pipefail
           # Windows `python3` may be the Store stub; manylinux keeps modern
@@ -125,7 +129,9 @@ jobs:
           elif [[ -x /opt/python/cp312-cp312/bin/python ]]; then py=/opt/python/cp312-cp312/bin/python
           else py=python3; fi
           echo "BAML_PY=$py" >> "$GITHUB_ENV"
-          "$py" scripts/baml-native-toolchain build-libs --out native-staging --target "$TARGET"
+          glibc=()
+          if [[ -n "$GLIBC_IMAGE" ]]; then glibc=(--glibc-image "$GLIBC_IMAGE"); fi
+          "$py" scripts/baml-native-toolchain build-libs --out native-staging --target "$TARGET" ${glibc[@]+"${glibc[@]}"}
           "$py" scripts/baml-native-toolchain stage-sdk --out native-staging
           "$py" scripts/baml-native-toolchain check native-staging --target "$TARGET"
       - name: Archive layout smoke

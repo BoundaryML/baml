@@ -160,6 +160,127 @@ ELF = b"\x7fELF\x02\x01\x01\0fake"
 ARCHIVE = b"!<arch>\nfake"
 
 
+class FakeCrossEnv:
+    """A cross gcc whose sysroot is /sysroot, mimicking glibc 2.17's layout."""
+
+    def __init__(self, omit=()):
+        script = "/* GNU ld script\n   Use the shared library.  */\n"
+        self.files = {
+            "/sysroot/usr/lib64/Scrt1.o": ELF,
+            "/sysroot/usr/lib64/crt1.o": ELF,
+            "/sysroot/usr/lib64/crti.o": ELF,
+            "/sysroot/usr/lib64/crtn.o": ELF,
+            "/gcc/crtbeginS.o": ELF,
+            "/gcc/crtendS.o": ELF,
+            "/gcc/libgcc.a": ARCHIVE,
+            "/sysroot/usr/lib64/libc.so": (
+                script
+                + "OUTPUT_FORMAT(elf64-x86-64)\n"
+                + "GROUP ( /lib64/libc.so.6 /usr/lib64/libc_nonshared.a "
+                + " AS_NEEDED ( /lib64/ld-linux-x86-64.so.2 ) )\n"
+            ).encode(),
+            "/sysroot/lib64/libc.so.6": ELF,
+            "/sysroot/usr/lib64/libc_nonshared.a": ARCHIVE,
+            "/sysroot/lib64/ld-linux-x86-64.so.2": ELF,
+            "/sysroot/usr/lib64/libpthread.so": (
+                script + "GROUP ( /lib64/libpthread.so.0 /usr/lib64/libpthread_nonshared.a )\n"
+            ).encode(),
+            "/sysroot/lib64/libpthread.so.0": ELF,
+            "/sysroot/usr/lib64/libpthread_nonshared.a": ARCHIVE,
+            "/sysroot/usr/lib64/libm.so": ELF,
+            "/sysroot/usr/lib64/libdl.so": ELF,
+            "/sysroot/usr/lib64/librt.so": ELF,
+            "/gcc/libgcc_s.so": b"/* GNU ld script */\nGROUP ( libgcc_s.so.1 -lgcc )\n",
+            "/gcc/libgcc_s.so.1": ELF,
+        }
+        self.lookup = {
+            "Scrt1.o": "/sysroot/usr/lib64/Scrt1.o",
+            "crt1.o": "/sysroot/usr/lib64/crt1.o",
+            "crti.o": "/sysroot/usr/lib64/crti.o",
+            "crtn.o": "/sysroot/usr/lib64/crtn.o",
+            "crtbeginS.o": "/gcc/crtbeginS.o",
+            "crtendS.o": "/gcc/crtendS.o",
+            "libgcc.a": "/gcc/libgcc.a",
+            "libc.so": "/sysroot/usr/lib64/libc.so",
+            "libpthread.so": "/sysroot/usr/lib64/libpthread.so",
+            "libm.so": "/sysroot/usr/lib64/libm.so",
+            "libdl.so": "/sysroot/usr/lib64/libdl.so",
+            "librt.so": "/sysroot/usr/lib64/librt.so",
+            "libgcc_s.so": "/gcc/libgcc_s.so",
+        }
+        for name in omit:
+            del self.lookup[name]
+
+    def run(self, command):
+        if command[1] == "-print-sysroot":
+            return "/sysroot"
+        name = command[1].split("=", 1)[1]
+        return self.lookup.get(name, name)
+
+    def read(self, path):
+        return self.files[path]
+
+    def exists(self, path):
+        return path in self.files
+
+
+class GlibcSysrootTests(unittest.TestCase):
+    def test_linker_script_operands(self):
+        script = "/* GROUP ( /not/me ) */\nGROUP ( /lib64/libc.so.6 /usr/lib64/libc_nonshared.a AS_NEEDED ( /lib64/ld.so.2 ) -lgcc )"
+        self.assertEqual(
+            tool.linker_script_inputs(script),
+            ["/lib64/libc.so.6", "/usr/lib64/libc_nonshared.a", "/lib64/ld.so.2"],
+        )
+        self.assertFalse(tool.is_linker_script(ELF))
+        self.assertFalse(tool.is_linker_script(ARCHIVE + b"GROUP"))
+
+    def test_stages_flat_sysroot_with_rewritten_scripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "sysroot"
+            tool.stage_glibc_sysroot(FakeCrossEnv(), "x86_64-unknown-linux-gnu-gcc", dest)
+            libc = (dest / "libc.so").read_text()
+            self.assertIn("GROUP ( libc.so.6 libc_nonshared.a  AS_NEEDED ( ld-linux-x86-64.so.2 ) )", libc)
+            self.assertNotIn("/lib64", libc)
+            for name in [
+                "libc.so.6", "libc_nonshared.a", "ld-linux-x86-64.so.2", "libpthread.so.0",
+                "libpthread_nonshared.a", "libgcc_s.so.1", "Scrt1.o", "crtbeginS.o", "libgcc.a",
+            ]:
+                self.assertTrue((dest / name).is_file(), name)
+            self.assertIn("GROUP ( libpthread.so.0 libpthread_nonshared.a )", (dest / "libpthread.so").read_text())
+            self.assertIn("GROUP ( libgcc_s.so.1 -lgcc )", (dest / "libgcc_s.so").read_text())
+
+            target = "x86_64-unknown-linux-gnu"
+            root = Path(tmp) / "tc"
+            LayoutCheckTests().stage(root, target)
+            dest.rename(root / "lib" / target / "sysroot")
+            tool.check(root, target)
+
+    def test_missing_required_file_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                tool.stage_glibc_sysroot(FakeCrossEnv(omit=["crti.o"]), "gcc", Path(tmp))
+
+    def test_check_rejects_gnu_layout_without_sysroot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            LayoutCheckTests().stage(Path(tmp), "aarch64-unknown-linux-gnu")
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), "aarch64-unknown-linux-gnu")
+
+    def test_stages_relative_linker_script_operand_via_print_file_name(self):
+        # Mirrors Debian/Ubuntu multiarch GCC where `libgcc_s.so` is in
+        # `/usr/lib/gcc/...` and references `libgcc_s.so.1` in `/lib/<triple>/`.
+        env = FakeCrossEnv()
+        del env.files["/gcc/libgcc_s.so.1"]
+        env.files["/sysroot/lib/x86_64-linux-gnu/libgcc_s.so.1"] = ELF
+        env.lookup["libgcc_s.so.1"] = "/sysroot/lib/x86_64-linux-gnu/libgcc_s.so.1"
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "sysroot"
+            tool.stage_glibc_sysroot(env, "gcc", dest)
+            self.assertTrue((dest / "libgcc_s.so.1").is_file())
+            self.assertEqual((dest / "libgcc_s.so.1").read_bytes(), ELF)
+            self.assertIn("GROUP ( libgcc_s.so.1 -lgcc )", (dest / "libgcc_s.so").read_text())
+
+
 class StripToolSelectionTests(unittest.TestCase):
     def test_prefers_target_prefixed_strip_then_llvm_strip_then_rust_objcopy(self):
         archive = Path("/tmp/libbex2_runtime.a")
@@ -203,16 +324,16 @@ class StripToolSelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sr = Path(tmp) / "sysroot"
             sr.mkdir()
-            (sr / "README.txt").write_text("not an elf\n", encoding="utf-8")
-            (sr / "crt1.o").write_bytes(ELF)
-            (sr / "libc.a").write_bytes(ARCHIVE)
+            (sr / "libc.so").write_text("GROUP ( libc.so.6 libc_nonshared.a )\n", encoding="utf-8")
+            (sr / "libc.so.6").write_bytes(ELF)
+            (sr / "libc_nonshared.a").write_bytes(ARCHIVE)
             seen = []
-            tool.strip_sysroot_debug_info(sr, "aarch64-unknown-linux-musl", stripper=lambda p, t: seen.append((p.name, t)))
+            tool.strip_sysroot_debug_info(sr, "aarch64-unknown-linux-gnu", stripper=lambda p, t: seen.append((p.name, t)))
             self.assertEqual(
                 seen,
                 [
-                    ("crt1.o", "aarch64-unknown-linux-musl"),
-                    ("libc.a", "aarch64-unknown-linux-musl"),
+                    ("libc.so.6", "aarch64-unknown-linux-gnu"),
+                    ("libc_nonshared.a", "aarch64-unknown-linux-gnu"),
                 ],
             )
 
