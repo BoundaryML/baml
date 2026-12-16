@@ -199,13 +199,21 @@ impl TelemetryRecording {
     /// Resolve an artifact's explicitly permitted bindings without changing process
     /// environment. Embedded credentials never fall back to an ambient login or key.
     pub fn from_artifact(policy: &ArtifactTelemetry) -> Result<Self, EngineError> {
-        Self::destination_of(policy)
+        Self::destination_of(policy, policy.resolve_level().is_some())
             .map(|recording| recording.with_source_upload(!policy.omit_source))
     }
 
-    fn destination_of(policy: &ArtifactTelemetry) -> Result<Self, EngineError> {
+    /// Where a build of the artifact registers: [`Self::from_artifact`] without
+    /// the end user's `DO_NOT_TRACK` opt-out, which a build environment often
+    /// sets and which is not about a publisher registering its own build.
+    pub fn for_artifact_build(policy: &ArtifactTelemetry) -> Result<Self, EngineError> {
+        Self::destination_of(policy, policy.control_level().is_some())
+            .map(|recording| recording.with_source_upload(!policy.omit_source))
+    }
+
+    fn destination_of(policy: &ArtifactTelemetry, recording: bool) -> Result<Self, EngineError> {
         use btel_settings::artifact::IngestionSelection;
-        if policy.resolve_level().is_none() {
+        if !recording {
             return Ok(Self::user_files(RecordingConfig::default()));
         }
         let selection = policy

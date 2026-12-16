@@ -352,7 +352,7 @@ async fn bridge_embedded_ingestion_respects_bindings() {
     };
     const SCENARIO: &str = "BAML_TEST_BRIDGE_EMBEDDED";
     let Some(scenario) = baml_env::raw_var(SCENARIO) else {
-        for scenario in ["fixed", "custom", "off"] {
+        for scenario in ["fixed", "custom", "off", "do_not_track"] {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .respond_with(ResponseTemplate::new(401))
@@ -375,6 +375,17 @@ async fn bridge_embedded_ingestion_respects_bindings() {
                     "ACME_TELEMETRY",
                     if scenario == "off" { "off" } else { "medium" },
                 )
+                // The opt-out stops recording to the embedded destination and
+                // leaves a destination the caller selected alone. This repo's
+                // `.envrc` exports it, so the other scenarios clear it.
+                .env(
+                    "DO_NOT_TRACK",
+                    if matches!(scenario, "do_not_track" | "custom") {
+                        "1"
+                    } else {
+                        "0"
+                    },
+                )
                 .output()
                 .unwrap();
             assert!(
@@ -384,8 +395,8 @@ async fn bridge_embedded_ingestion_respects_bindings() {
                 String::from_utf8_lossy(&output.stderr)
             );
             let requests = server.received_requests().await.unwrap();
-            if scenario == "off" {
-                assert_eq!(requests.len(), 0);
+            if matches!(scenario, "off" | "do_not_track") {
+                assert_eq!(requests.len(), 0, "{scenario}");
                 continue;
             }
             assert!(!requests.is_empty());

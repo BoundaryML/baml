@@ -86,7 +86,7 @@ fn destination(
             destination_overrides: btel_settings::artifact::DestinationOverrides::Default,
             ..policy.clone()
         };
-        bex_engine::TelemetryRecording::from_artifact(&embedded).ok()?
+        bex_engine::TelemetryRecording::for_artifact_build(&embedded).ok()?
     } else {
         let boundary = crate::cloud_config::Boundary::read(project_root).ok()?;
         bex_engine::TelemetryRecording::from_boundary_defaults(
