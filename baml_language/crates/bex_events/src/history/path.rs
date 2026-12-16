@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use baml_project_root::{BAML_SRC_DIR, BAML_TOML};
+
 use crate::{
     ids::BoundaryId,
     run::{RunTarget, StartRunContext},
@@ -11,8 +13,6 @@ use crate::{
 /// writer produced. The pre-cutover `.baml/history/` tree mixed captured
 /// values with logs and is never discovered, read, or cleaned here.
 pub const HISTORY_DIR_NAME: &str = "history-v1";
-const BAML_TOML: &str = "baml.toml";
-const BAML_SRC_DIR: &str = "baml_src";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundaryHistoryPath {

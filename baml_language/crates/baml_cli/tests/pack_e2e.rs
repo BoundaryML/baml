@@ -165,7 +165,7 @@ function main() -> string {{
             project.path().join("baml.toml"),
             format!(
                 r#"[package]
-name = "version-context"
+name = "version_context"
 {setting}
 [pack.env_var_names]
 BAML_TELEMETRY = "BAML_TELEMETRY"
@@ -282,7 +282,7 @@ async fn artifact_recording_level_requires_explicit_permission_and_off_skips_aut
     std::fs::write(
         temp.path().join("baml.toml"),
         r#"[package]
-name = "test"
+name = "test_app"
 [pack.env_var_names]
 BAML_TELEMETRY = "ACME_TELEMETRY"
 "#,
@@ -344,7 +344,7 @@ async fn artifact_initial_failure_warning_is_customizable_and_ignore_is_silent()
             temp.path().join("baml.toml"),
             format!(
                 r#"[package]
-name = "test"
+name = "test_app"
 [pack]
 on_initial_telemetry_failure = "{action}"
 initial_telemetry_warning_message = "Telemetry unavailable; continuing."
@@ -926,7 +926,7 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     let manifest = |gc: &str| {
         std::fs::write(
             temp.path().join("baml.toml"),
-            format!("[package]\nname = \"test\"\n{gc}"),
+            format!("[package]\nname = \"test_app\"\n{gc}"),
         )
         .unwrap();
     };

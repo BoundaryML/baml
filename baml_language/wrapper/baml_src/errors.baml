@@ -31,7 +31,7 @@ class ProjectNotFound {
 
     implements baml.ToString {
         function to_string(self) -> string {
-            "no baml.toml found; run inside a BAML project or use: baml toolchain use --global <selector>"
+            "no baml.toml or baml.workspace.toml found; run inside a BAML project or use: baml toolchain use --global <selector>"
         }
     }
 }

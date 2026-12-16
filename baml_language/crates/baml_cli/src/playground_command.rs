@@ -1,12 +1,18 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use baml_db::{find_baml_project_root, resolve_project_search_start};
+use baml_db::{
+    discover_baml_files, project_source_root,
+    workspace::{self, NativeFiles},
+};
 use clap::Args;
 
 use crate::{
     output::{Command, CommandContext, Outcome},
-    project_load::{SourceLocation, load_project_from, resolve_source_location},
+    project_load::{
+        Scope, find_project_root_from, not_in_a_project, resolve_search_start,
+        resolve_standalone_file, validate_file_project_flags,
+    },
 };
 
 /// Open the BAML playground in a browser.
@@ -97,28 +103,25 @@ fn is_headless_session(has_env: impl Fn(&str) -> bool) -> bool {
     false
 }
 
+/// What the playground opens: one file, one package, or a whole workspace. Its
+/// language server finds the packages itself.
 fn workspace_roots(from: Option<&Path>, file: Option<&Path>) -> Result<Vec<PathBuf>> {
-    // The playground's LSP discovers projects itself, and there a `baml.toml`
-    // owns every `baml_src/` below it. Check the project it will find.
-    if file.is_some() {
-        return match resolve_source_location(from, file, None)? {
-            SourceLocation::StandaloneFile { file, .. } => Ok(vec![file]),
-            SourceLocation::Project { .. } => unreachable!("file mode resolved as a project"),
-        };
+    validate_file_project_flags(file, from)?;
+    if let Some(file) = file {
+        return Ok(vec![resolve_standalone_file(file)?]);
     }
-
-    let search_start = resolve_project_search_start(from)
-        .with_context(|| "could not resolve playground project search path")?;
-    let Some(marked_root) = find_baml_project_root(&search_start) else {
-        anyhow::bail!(
-            "`{}` doesn't look like it belongs to a BAML project — no `baml.toml` \
-             and no `baml_src/` directory found in it or its ancestors.",
-            search_start.display()
-        );
+    find_project_root_from(from)?;
+    // The playground's LSP discovers projects itself. Check the one it will
+    // find.
+    let location = workspace::locate(&NativeFiles, &resolve_search_start(from)?);
+    let Some(root) = location.workspace.or(location.package) else {
+        return Err(not_in_a_project(from)?);
     };
-    let project = load_project_from(Some(&marked_root))?;
-    let root = project.root().to_path_buf();
-    if project.files.is_empty() {
+    let has_files = Scope::open(Some(&root))?
+        .packages
+        .iter()
+        .any(|package| !discover_baml_files(&project_source_root(&package.root)).is_empty());
+    if !has_files {
         anyhow::bail!("no `.baml` files found in {}", root.display());
     }
     Ok(vec![root])
@@ -183,7 +186,7 @@ mod tests {
     use super::*;
 
     fn valid_manifest() -> &'static str {
-        "[package]\nname = \"test-project\"\n"
+        "[package]\nname = \"test_project\"\n"
     }
 
     fn env_with(present: &'static [&'static str]) -> impl Fn(&str) -> bool {
@@ -239,6 +242,25 @@ mod tests {
 
         let roots = workspace_roots(Some(tmp.path()), None).unwrap();
         assert_eq!(roots, vec![std::fs::canonicalize(tmp.path()).unwrap()]);
+    }
+
+    /// In a workspace the playground opens every package.
+    #[test]
+    fn project_mode_opens_the_whole_workspace() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("baml.workspace.toml"), "").unwrap();
+        for name in ["auth", "search"] {
+            let package = tmp.path().join("packages").join(name);
+            fs::create_dir_all(package.join("baml_src")).unwrap();
+            let manifest = format!("[package]\nname = \"{name}\"\n");
+            fs::write(package.join("baml.toml"), manifest).unwrap();
+            fs::write(package.join("baml_src/main.baml"), "").unwrap();
+        }
+        let top = fs::canonicalize(tmp.path()).unwrap();
+        for from in ["", "packages/auth"] {
+            let roots = workspace_roots(Some(&tmp.path().join(from)), None).unwrap();
+            assert_eq!(roots, std::slice::from_ref(&top));
+        }
     }
 
     #[test]

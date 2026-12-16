@@ -111,9 +111,9 @@ fn detect_install_root() -> Result<PathBuf> {
 
 /// Pick the install root for project-local agent skills.
 ///
-/// Inside a git repo, the nearest baml.toml (else baml_src) owner wins, but
-/// the walk never leaves the repo; with no project marker the repo root is
-/// used, since that is where agent harnesses discover `.claude/skills/`.
+/// Inside a git repo, the top of the workspace wins, else the nearest baml.toml
+/// (else baml_src) owner, but the walk never leaves the repo; with no project
+/// marker the repo root is used, since that is where agent harnesses discover `.claude/skills/`.
 /// Outside a git repo the walk stops before the user's home directory —
 /// a stray `~/baml_src` must not pull installs into `$HOME` — or, when no
 /// home directory is known, doesn't leave the current directory at all; the
@@ -144,6 +144,12 @@ fn detect_install_root_in(cwd: &Path, git_toplevel: Option<&Path>, home: Option<
         // at all. Installing at cwd is always safe.
         (None, None) => vec![cwd.to_path_buf()],
     };
+    if let Some(top) = ancestors
+        .iter()
+        .find(|dir| dir.join(baml_db::BAML_WORKSPACE_TOML).is_file())
+    {
+        return top.clone();
+    }
     baml_db::find_baml_project_root_from_ancestors(
         ancestors,
         |dir| dir.join(baml_db::BAML_TOML).is_file(),
@@ -501,6 +507,20 @@ mod tests {
         let root = detect_install_root_in(&cwd, None, Some(&home));
 
         assert_eq!(root, project);
+    }
+
+    #[test]
+    fn install_root_is_the_top_of_the_workspace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let desk = home.join("desk");
+        let package = desk.join("packages/auth");
+        fs::create_dir_all(&package).unwrap();
+        fs::write(package.join("baml.toml"), "").unwrap();
+        assert_eq!(detect_install_root_in(&package, None, Some(&home)), package);
+
+        fs::write(desk.join("baml.workspace.toml"), "").unwrap();
+        assert_eq!(detect_install_root_in(&package, None, Some(&home)), desk);
     }
 
     #[test]

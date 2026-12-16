@@ -14,6 +14,7 @@ use serde::Serialize;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome, OutputFormat, Report, Style},
+    project_session::ProjectSession,
     util::{line_number_at_offset, relative_path},
 };
 
@@ -49,6 +50,9 @@ Examples:
 pub struct DescribeArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    #[command(flatten)]
+    pub package: crate::project_load::PackageArg,
 
     /// Symbol, namespace, package, or keyword. Omit to list project symbols.
     pub name: Option<String>,
@@ -391,14 +395,25 @@ impl Command for DescribeArgs {
         // baml.String` works anywhere. An empty user-file set is therefore
         // expected, not an error; unresolved names still surface through
         // the per-target "No symbol found" + did-you-mean paths below.
-        let session =
-            crate::project_session::ProjectSession::open_lenient(cx.project_dir.as_deref())?;
+        let json = cx.format != OutputFormat::Text;
+        let session = match ProjectSession::open_lenient(
+            cx.project_dir.as_deref(),
+            self.package.package.as_deref(),
+            "baml describe",
+        ) {
+            Ok(session) => session,
+            // The standard library is the same whichever package is meant, and
+            // whatever is wrong with them.
+            Err(error) if self.package.package.is_none() => {
+                return self.in_stdlib(cx, json)?.ok_or(error);
+            }
+            Err(error) => return Err(error),
+        };
         // Parallel index prime: describe queries the whole-package aggregates,
         // which otherwise derive serially.
         session.prime();
-        let (db, package, root) = (session.db, session.package, session.resolved.root);
+        let (db, package, root) = (session.db, session.package, session.resolved.package.root);
         let name = self.name.as_deref().unwrap_or("");
-        let json = cx.format != OutputFormat::Text;
         let (found, status) = self.find(&db, package, name, json)?;
         Ok(Outcome::new(
             DescribeReport {
@@ -413,6 +428,45 @@ impl Command for DescribeArgs {
 }
 
 impl DescribeArgs {
+    /// What the name means in the standard library alone, if anything.
+    fn in_stdlib(
+        &self,
+        cx: &CommandContext,
+        json: bool,
+    ) -> Result<Option<Outcome<DescribeReport>>> {
+        let name = self.name.as_deref().unwrap_or("");
+        if self.search || name.is_empty() || name == baml_compiler2_hir::package::ROOT_SEGMENT {
+            return Ok(None);
+        }
+        let session = ProjectSession::projectless(cx.project_dir.as_deref())?;
+        session.prime();
+        let (db, package, root) = (session.db, session.package, session.resolved.package.root);
+        if dispatch(&db, package, name).is_none() {
+            let files = baml_compiler2_hir::compiler2_all_files(&db);
+            // A parameter or a field may share its name with anything.
+            let is_item = |found: &SymbolDescription| {
+                !matches!(
+                    found.kind,
+                    describe::SymbolKind::Member { .. } | describe::SymbolKind::Local { .. }
+                )
+            };
+            let matches = describe::describe(&db, package, &files, name);
+            if !matches.iter().any(is_item) {
+                return Ok(None);
+            }
+        }
+        let (found, status) = self.find(&db, package, name, json)?;
+        Ok(Some(Outcome::new(
+            DescribeReport {
+                db,
+                root,
+                limit: self.limit.map(usize::from),
+                found,
+            },
+            status,
+        )))
+    }
+
     fn find(
         &self,
         db: &ProjectDatabase,

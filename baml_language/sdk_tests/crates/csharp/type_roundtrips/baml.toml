@@ -1,5 +1,5 @@
 [package]
-name = "csharp-type-roundtrips"
+name = "csharp_type_roundtrips"
 
 [generator.csharp]
 output_type = "csharp"

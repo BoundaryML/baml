@@ -1,5 +1,5 @@
 [package]
-name = "csharp-media"
+name = "csharp_media"
 
 [generator.csharp]
 output_type = "csharp"

@@ -18,6 +18,7 @@ doctest = false
 workspace = true
 
 [dependencies]
+baml_project_root = { workspace = true }
 bex_vm_types = { workspace = true }
 btel_types = { workspace = true }
 sys_types = { workspace = true }

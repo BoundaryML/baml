@@ -105,6 +105,32 @@ fn require_rejects_outdated_skill() {
     assert!(!project.path().join("baml.toml").exists());
 }
 
+/// In a workspace, installing without a folder goes to the top. The command in
+/// the error replaces the copy that is in the way.
+#[test]
+fn the_error_about_an_outdated_skill_names_the_folder_it_is_in() {
+    let workspace = project_with_skill(&common::installed_skill_content());
+    fs::write(workspace.path().join("baml.workspace.toml"), "").unwrap();
+    let web = fs::canonicalize(workspace.path()).unwrap().join("apps/web");
+    fs::create_dir_all(web.join(".agents/skills/baml-core")).unwrap();
+    fs::write(web.join(".agents/skills/baml-core/SKILL.md"), "old").unwrap();
+    let dry_run = ["fmt", "--dry-run"];
+    let check = || command("require", &dry_run, &web).output().unwrap();
+
+    let stderr = stderr_of(&check());
+    // Windows canonicalizes to a `\\?\` path, which messages don't show.
+    let shown = web.to_str().unwrap().trim_start_matches(r"\\?\");
+    let install = ["agent", "install", "--project-dir", shown];
+    // The folder is quoted if its name needs it.
+    assert!(
+        stderr.contains("`baml agent install --project-dir ") && stderr.contains(shown),
+        "{stderr}"
+    );
+    let installed = command("off", &install, &web).output().unwrap();
+    assert!(installed.status.success(), "{}", stderr_of(&installed));
+    assert!(!has_skill_message(&stderr_of(&check())));
+}
+
 #[test]
 fn matching_skill_allows_detected_agent() {
     let project = project_with_skill(&common::installed_skill_content());

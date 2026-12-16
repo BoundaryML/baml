@@ -358,7 +358,7 @@ bite first — everything else, `baml describe` it:
 
 `baml describe baml` (full picture) → sketch the program → `baml run -e` / `baml check`
 constantly for fast feedback → `baml describe <name>` whenever you need a signature →
-`baml test` → `baml fmt baml_src/*.baml` before finishing.
+`baml test` → `baml fmt` before finishing.
 
 ## Finding & reporting language bugs end-to-end
 

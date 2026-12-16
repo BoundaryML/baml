@@ -61,7 +61,7 @@ fn gofmt_is_available() -> bool {
 fn create_project(dir: &Path, source: &str) {
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test-project\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
     let src = dir.join("baml_src");
@@ -75,7 +75,7 @@ fn create_project_with_generator(dir: &Path, source: &str) {
     create_project(dir, source);
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.py]\n\
          output_type = \"python/pydantic\"\n\
          output_dir = \"..\"\n\
@@ -88,7 +88,7 @@ fn create_project_with_go_generator(dir: &Path, source: &str) {
     create_project(dir, source);
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.go_client]\n\
          output_type = \"go\"\n\
          output_dir = \".\"\n\
@@ -262,7 +262,7 @@ fn generate_reports_identifier_renames_on_stderr() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.py]\n\
          output_type = \"python/pydantic\"\n\
          output_dir = \"generated\"\n\
@@ -309,7 +309,7 @@ fn generate_typescript_language_naming_convention_returns_diagnostic() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.ts_client]\n\
          output_type = \"typescript/node\"\n\
          output_dir = \".\"\n\
@@ -358,7 +358,7 @@ fn generate_language_naming_convention_respells_rust_and_python_bindings() {
     .unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.rust]\n\
          output_type = \"rust\"\n\
          output_dir = \"rust\"\n\
@@ -555,7 +555,7 @@ fn generate_rust_summarizes_standard_library_skips() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n\
+        "[package]\nname = \"test_project\"\n\n\
          [generator.rust_client]\n\
          output_type = \"rust\"\n\
          output_dir = \".\"\n\
@@ -663,7 +663,7 @@ fn run_without_target_runs_main_script_without_function() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n\n[scripts]\nmain = [\"--\", \"--name\", \"Ada\"]\n",
+        "[package]\nname = \"test_project\"\n\n[scripts]\nmain = [\"--\", \"--name\", \"Ada\"]\n",
     )
     .unwrap();
 
@@ -2284,6 +2284,31 @@ fn misnamed_folders_are_the_only_errors() {
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "6");
 }
 
+/// A name that can't be used stops every command that builds the project, with
+/// the line to write.
+#[test]
+fn an_unusable_package_name_says_what_to_write() {
+    let built = &common::baml_cli();
+    let tmp = tempfile::tempdir().unwrap();
+    write_files(
+        tmp.path(),
+        &[
+            ("baml.toml", "[package]\nname = \"my-app\"\n"),
+            ("baml_src/main.baml", "function main() -> int { 1 }\n"),
+        ],
+    );
+    for command in ["check", "run", "test", "generate", "fmt"] {
+        let output = run_baml_cli(built, tmp.path(), &[command]);
+        assert!(!output.status.success(), "{command}");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            errors.contains("`my-app` can't be a package name")
+                && errors.contains("\n\n    name = \"my_app\"\n"),
+            "{command}: {errors}"
+        );
+    }
+}
+
 /// Only `baml_src/` is read. Without one, every command that reads the project
 /// gives the same error, however the project is named.
 #[test]
@@ -2863,7 +2888,7 @@ fn run_expr_preserves_project_file_named_expr() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
     std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
@@ -2896,7 +2921,7 @@ fn run_expr_checks_project_file_named_expr() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"test-project\"\n",
+        "[package]\nname = \"test_project\"\n",
     )
     .unwrap();
     std::fs::create_dir(tmp.path().join("baml_src")).unwrap();

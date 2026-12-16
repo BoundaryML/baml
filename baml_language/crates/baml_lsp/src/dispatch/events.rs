@@ -2,7 +2,7 @@
 //! tails, discovery and reload results.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -11,12 +11,12 @@ use baml_base::SourceRoot;
 use super::notifications::log_rejections;
 use crate::{
     diagnostics,
-    discovery::LoadedRoot,
+    discovery::{LayoutProblem, LoadedRoot},
     error::LspError,
     executor::{ReadOutcome, spawn_read},
     mutation::SourceMutation,
     snapshot::{RequestCx, TaskFailure},
-    state::{DiagnosticCandidate, GlobalState, OwnerEvent},
+    state::{DiagnosticCandidate, Found, GlobalState, OwnerEvent},
 };
 
 impl GlobalState {
@@ -41,8 +41,16 @@ impl GlobalState {
             OwnerEvent::DiagnosticsResult { root, outcome } => {
                 self.on_diagnostics_result(root, outcome);
             }
-            OwnerEvent::RootsLoaded { folder, roots } => {
-                self.on_roots_loaded(folder.as_deref(), roots);
+            OwnerEvent::RootsLoaded {
+                folder,
+                run,
+                roots,
+                problems,
+                missing,
+            } => {
+                if self.finish_discovery(&folder, run) {
+                    self.on_roots_loaded(folder, roots, problems, missing);
+                }
             }
             OwnerEvent::FilesReloaded { files } => self.on_files_reloaded(files),
             OwnerEvent::Call(f) => f(self),
@@ -128,12 +136,22 @@ impl GlobalState {
         }
     }
 
-    /// Install discovered roots. Provisional roots inside (or at) a
-    /// discovered root are superseded by it; roots previously found under
-    /// `folder` that discovery no longer reports are removed if no document
-    /// under them is open. Files skipped because they were open are re-fed
-    /// from the overlay (or the database, if closed meanwhile).
-    fn on_roots_loaded(&mut self, folder: Option<&Path>, roots: Vec<LoadedRoot>) {
+    /// Install what `folder` leads to, in place of what it led to before.
+    /// Provisional roots inside (or at) a discovered root are superseded by
+    /// it, and roots that nothing retains any more are removed. Files skipped
+    /// because they were open are re-fed from the overlay (or the database,
+    /// if closed meanwhile).
+    fn on_roots_loaded(
+        &mut self,
+        folder: PathBuf,
+        roots: Vec<LoadedRoot>,
+        problems: Vec<LayoutProblem>,
+        missing: BTreeSet<PathBuf>,
+    ) {
+        if !self.folder_is_live(&folder, None) {
+            tracing::debug!(folder = %folder.display(), "withdrawn before discovery finished");
+            return;
+        }
         let discovered: HashSet<PathBuf> =
             roots.iter().map(|root| root.spec.path.clone()).collect();
         let mut batch: Vec<SourceMutation> = Vec::new();
@@ -154,23 +172,6 @@ impl GlobalState {
                 });
             }
             self.unmark_provisional_root(&provisional);
-        }
-
-        if let Some(folder) = folder {
-            let stale: Vec<PathBuf> = self
-                .roots()
-                .workspace_roots()
-                .filter(|entry| entry.path.starts_with(folder))
-                .filter(|entry| !discovered.contains(&entry.path))
-                .filter(|entry| !self.is_provisional_root(&entry.path))
-                .filter(|entry| self.open_documents_under(&entry.path).next().is_none())
-                .map(|entry| entry.path.clone())
-                .collect();
-            batch.extend(
-                stale
-                    .into_iter()
-                    .map(|path| SourceMutation::RemoveRoot { path }),
-            );
         }
 
         for root in roots {
@@ -197,19 +198,41 @@ impl GlobalState {
 
         let applied = self.apply(batch);
         log_rejections(&applied, "discovery");
-        for (mutation, error) in &applied.rejected {
-            if let SourceMutation::UpsertRoot { .. } = mutation {
-                let params = lsp_types::ShowMessageParams {
-                    typ: lsp_types::MessageType::WARNING,
-                    message: error.to_string(),
-                };
-                match serde_json::to_value(params) {
-                    Ok(value) => self.notify_all(
-                        <lsp_types::notification::ShowMessage as lsp_types::notification::Notification>::METHOD,
-                        &value,
-                    ),
-                    Err(error) => tracing::error!(%error, "showMessage params did not serialize"),
-                }
+        let mut messages: Vec<String> = applied
+            .rejected
+            .iter()
+            .filter(|(mutation, _)| matches!(mutation, SourceMutation::UpsertRoot { .. }))
+            .map(|(_, error)| error.to_string())
+            .chain(applied.unlinked)
+            .collect();
+
+        let before = self.set_found(
+            folder,
+            Found {
+                roots: discovered,
+                problems: problems.clone(),
+                missing,
+            },
+        );
+        self.release_roots("discovery");
+        let known = before.map(|found| found.problems).unwrap_or_default();
+        messages.extend(
+            problems
+                .into_iter()
+                .filter(|problem| problem.manifest.is_none() && !known.contains(problem))
+                .map(|problem| problem.message),
+        );
+        for message in messages {
+            let params = lsp_types::ShowMessageParams {
+                typ: lsp_types::MessageType::WARNING,
+                message,
+            };
+            match serde_json::to_value(params) {
+                Ok(value) => self.notify_all(
+                    <lsp_types::notification::ShowMessage as lsp_types::notification::Notification>::METHOD,
+                    &value,
+                ),
+                Err(error) => tracing::error!(%error, "showMessage params did not serialize"),
             }
         }
     }

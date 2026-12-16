@@ -6,6 +6,9 @@ use std::{
 };
 
 pub const BAML_TOML: &str = "baml.toml";
+/// Marks the top of a workspace.
+pub const BAML_WORKSPACE_TOML: &str = "baml.workspace.toml";
+/// The folder of a project that its BAML files are in. It is part of no name.
 pub const BAML_SRC_DIR: &str = "baml_src";
 
 /// Resolve the path that project discovery should start from.

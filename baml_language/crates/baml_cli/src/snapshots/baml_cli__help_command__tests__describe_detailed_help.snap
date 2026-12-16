@@ -41,6 +41,12 @@ Compiler options:
           Enable compiler features; repeatable or comma-separated [possible values: beta,
           display_all_warnings]
 
+Package options:
+  -p, --package <NAME>
+          Act on this package of the workspace, by its `name`.
+
+          By default the command acts on the package you are in, or on the only one there is.
+
 Output options:
       --search
           Search names *and* docstrings for NAME, instead of resolving it.

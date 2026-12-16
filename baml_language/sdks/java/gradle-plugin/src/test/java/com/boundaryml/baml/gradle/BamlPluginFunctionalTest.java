@@ -142,6 +142,93 @@ class BamlPluginFunctionalTest {
             () -> "generateBaml should be UP-TO-DATE on rerun; output:\n" + second.getOutput());
     }
 
+    /** What the CLI reads counts, and nothing else does. */
+    @Test
+    void onlyWhatTheCliReadsRegenerates() throws IOException {
+        writeConsumer("build.gradle.kts", "baml.toml", "");
+        writeFile("baml_src/main.baml", "function one() -> int { 1 }\n");
+        Map<String, String> env = envWithFakeBamlOnPath();
+
+        assertGenerate(TaskOutcome.SUCCESS, env);
+        assertGenerate(TaskOutcome.UP_TO_DATE, env);
+
+        writeFile("baml_src/billing/fees.baml", "function two() -> int { 2 }\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+
+        // Other files, and BAML files the build copied, change nothing.
+        writeFile("notes.txt", "hello\n");
+        writeFile("build/resources/main/baml_src/copy.baml", "function three() -> int { 3 }\n");
+        assertGenerate(TaskOutcome.UP_TO_DATE, env);
+
+        // An ignore file decides which files the CLI reads.
+        writeFile(".gitignore", "fees.baml\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+        writeFile(".ignore", "fees.baml\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+    }
+
+    /** In a workspace, a change in another package regenerates this one too. */
+    @Test
+    void aChangeInTheWorkspaceRegenerates() throws IOException {
+        writeConsumer(
+            "build.gradle.kts",
+            "desk/apps/bot/baml.toml",
+            "srcDir.set(layout.projectDirectory.dir(\"desk/apps/bot\"))");
+        writeFile("desk/baml.workspace.toml", "");
+        writeFile("desk/apps/bot/baml_src/main.baml", "function one() -> int { 1 }\n");
+        writeFile("desk/packages/auth/baml.toml", "[package]\nname = \"auth\"\n");
+        writeFile("desk/packages/auth/baml_src/user.baml", "class User { id string }\n");
+        Map<String, String> env = envWithFakeBamlOnPath();
+
+        assertGenerate(TaskOutcome.SUCCESS, env);
+        assertGenerate(TaskOutcome.UP_TO_DATE, env);
+
+        writeFile("desk/packages/auth/baml_src/user.baml", "class User { id int }\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+
+        writeFile("desk/baml.workspace.toml", "[dependencies]\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+    }
+
+    /** The version that counts is the one the CLI has in the package's folder. */
+    @Test
+    void theToolchainOfThePackageFolderCounts() throws IOException {
+        writeConsumer(
+            "build.gradle.kts", "bot/baml.toml", "srcDir.set(layout.projectDirectory.dir(\"bot\"))");
+        writeFile("bot/baml_src/main.baml", "function one() -> int { 1 }\n");
+        writeFile("bot/selected-toolchain", "one\n");
+        Map<String, String> env = envWithFakeBamlOnPath();
+
+        assertGenerate(TaskOutcome.SUCCESS, env);
+        assertGenerate(TaskOutcome.UP_TO_DATE, env);
+
+        writeFile("bot/selected-toolchain", "two\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+    }
+
+    private void writeConsumer(String script, String manifest, String settings) throws IOException {
+        writeSettings("consumer");
+        writeFile(script, "plugins {\n    id(\"com.boundaryml.baml\")\n}\n"
+            + "baml {\n    manageDependencies.set(false)\n    " + settings + "\n}\n");
+        writeFile(manifest, """
+            [package]
+            name = "consumer"
+
+            [generator.java_client]
+            output_type = "java"
+            output_dir = "."
+            naming_convention = "preserve-case"
+            """);
+    }
+
+    private void assertGenerate(TaskOutcome expected, Map<String, String> env) {
+        BuildResult result = runner("generateBaml", "--stacktrace").withEnvironment(env).build();
+        assertEquals(
+            expected,
+            result.task(":generateBaml").getOutcome(),
+            () -> "unexpected outcome; output:\n" + result.getOutput());
+    }
+
     // ---- (c) missing executable → task fails with install hint ----------------
 
     @Test
@@ -509,7 +596,8 @@ class BamlPluginFunctionalTest {
     }
 
     /**
-     * A minimal stand-in for the real CLI: answers {@code --version} and, for
+     * A minimal stand-in for the real CLI: answers {@code --version} with what
+     * {@code selected-toolchain} in its working directory says, and, for
      * {@code generate ... -o <dir>}, writes a self-contained {@code baml_sdk}
      * tree (one {@code Baml.java} in package {@code baml_sdk} + an
      * {@code inlinedbaml.b64}) — deliberately free of any {@code baml_bridge}
@@ -520,7 +608,7 @@ class BamlPluginFunctionalTest {
         + "set -euo pipefail\n"
         + "\n"
         + "if [ \"${1:-}\" = \"--version\" ]; then\n"
-        + "  echo \"baml 0.0.0-testfixture\"\n"
+        + "  echo \"baml 0.0.0-testfixture $(cat selected-toolchain 2>/dev/null || true)\"\n"
         + "  exit 0\n"
         + "fi\n"
         + "\n"

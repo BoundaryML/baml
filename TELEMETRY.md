@@ -108,7 +108,7 @@ Every engine attaches `baml.ctx.baml_version` to its execution context using the
 
 ```toml
 [package]
-name = "my-app"
+name = "my_app"
 version = "1.2.3-beta.4+build.5"
 ```
 

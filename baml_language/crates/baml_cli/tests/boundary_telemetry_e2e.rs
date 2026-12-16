@@ -985,9 +985,9 @@ fn invalid_boundary_url_cancels_with_or_without_credentials_unless_local_is_sele
     for manifest_url in [false, true] {
         for key in [None, Some(KEY), Some("local")] {
             let manifest = if manifest_url {
-                "[package]\nname = \"invalid-url-test\"\n[boundary]\napi_url = \"not a URL\"\n"
+                "[package]\nname = \"invalid_url_test\"\n[boundary]\napi_url = \"not a URL\"\n"
             } else {
-                "[package]\nname = \"invalid-url-test\"\n"
+                "[package]\nname = \"invalid_url_test\"\n"
             };
             std::fs::write(temp.path().join("baml.toml"), manifest).unwrap();
             let mut command = Command::new(common::baml_cli());

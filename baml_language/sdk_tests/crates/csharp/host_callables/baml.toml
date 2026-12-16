@@ -1,5 +1,5 @@
 [package]
-name = "csharp-host-callables"
+name = "csharp_host_callables"
 
 [generator.csharp]
 output_type = "csharp"

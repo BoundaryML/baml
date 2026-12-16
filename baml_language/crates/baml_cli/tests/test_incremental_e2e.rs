@@ -53,7 +53,7 @@ test "alone" {
 fn write_project(dir: &Path) {
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"incremental-e2e\"\n",
+        "[package]\nname = \"incremental_e2e\"\n",
     )
     .unwrap();
     std::fs::write(dir.join(".gitignore"), ".baml-home/\n").unwrap();
@@ -448,7 +448,7 @@ fn create_project_vouching(dir: &Path, facts: &str) {
     create_project(dir);
     std::fs::write(
         dir.join("baml.toml"),
-        format!("[package]\nname = \"incremental-e2e\"\n\n[test.incremental]\n{facts}"),
+        format!("[package]\nname = \"incremental_e2e\"\n\n[test.incremental]\n{facts}"),
     )
     .unwrap();
     std::fs::write(
@@ -509,7 +509,7 @@ fn a_changed_manifest_runs_every_test() {
     create_project(tmp.path());
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"incremental-e2e\"\n\n# a comment\n",
+        "[package]\nname = \"incremental_e2e\"\n\n# a comment\n",
     )
     .unwrap();
     let output = run(

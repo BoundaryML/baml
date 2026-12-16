@@ -9,13 +9,13 @@
 //! deadlines) is plain owner-only data: no locks, nothing to poison.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicUsize},
     time::Duration,
 };
 
-use baml_base::{SourceRoot, SourceRootKind};
+use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
 use baml_db::{ProjectDatabase, SourceRootSpec};
 use lsp_types::Url;
 // `std::time::Instant::now()` panics on `wasm32-unknown-unknown`; `web_time`
@@ -25,7 +25,7 @@ use web_time::Instant;
 
 use crate::{
     diagnostics,
-    discovery::{LoadedRoot, NoFs, ProjectFs},
+    discovery::{LayoutProblem, LoadedRoot, NoFs, ProjectFs},
     error::LspError,
     executor::{Executor, Executors, ReadOutcome},
     mutation::SourceMutation,
@@ -295,13 +295,16 @@ pub enum OwnerEvent {
         root: SourceRoot,
         outcome: ReadOutcome<DiagnosticCandidate>,
     },
-    /// Discovery finished: the roots found for `folder`, with their on-disk
-    /// contents. `folder` is `Some` for a discovery the owner asked for
-    /// (roots previously found under it that vanished are reconciled) and
-    /// `None` for a host-supplied root set (upsert only).
+    /// Discovery finished: everything `folder` leads to, with the on-disk
+    /// contents of the roots. It replaces what the folder led to before.
     RootsLoaded {
-        folder: Option<PathBuf>,
+        folder: PathBuf,
+        /// Which discovery this is. Only the latest one of a folder counts.
+        run: u64,
         roots: Vec<LoadedRoot>,
+        problems: Vec<LayoutProblem>,
+        /// See [`crate::Discovery::missing`].
+        missing: BTreeSet<PathBuf>,
     },
     /// Disk reads finished for individual files; `None` = the file is gone.
     FilesReloaded {
@@ -332,14 +335,48 @@ impl OwnerHandle {
 #[derive(Debug, Default)]
 pub struct Applied {
     pub revision: SourceRevision,
-    /// Roots whose file set or text changed.
+    /// Roots whose file set or text changed, and the roots that depend on
+    /// them.
     pub touched: Vec<SourceRoot>,
     /// Files whose diagnostics must be cleared (their root was removed).
     pub cleared: Vec<PathBuf>,
     /// Mutations the database refused, with why.
     pub rejected: Vec<(SourceMutation, LspError)>,
+    /// Dependencies that could not be linked, with why.
+    pub unlinked: Vec<String>,
     /// The root set changed (added/removed roots).
     pub roots_changed: bool,
+}
+
+/// A folder that projects were, or are being, looked for from.
+#[derive(Debug, Default)]
+pub(crate) struct Folder {
+    /// The host announced it. Never withdrawn, unlike a session's folders.
+    of_host: bool,
+    /// The `Workspace` root at this path was minted for an open document:
+    /// replaced when discovery finds the enclosing project, removed when its
+    /// last document closes.
+    is_provisional_root: bool,
+    /// The discovery running, if any. Only the latest one counts.
+    run: Option<u64>,
+    /// What it led to when it was last discovered.
+    pub(crate) found: Option<Found>,
+}
+
+impl Folder {
+    pub(crate) fn is_running(&self) -> bool {
+        self.run.is_some()
+    }
+}
+
+/// What one folder led to.
+#[derive(Debug, Default)]
+pub(crate) struct Found {
+    /// The paths of the roots.
+    pub(crate) roots: HashSet<PathBuf>,
+    pub(crate) problems: Vec<LayoutProblem>,
+    /// See [`crate::Discovery::missing`].
+    pub(crate) missing: BTreeSet<PathBuf>,
 }
 
 /// A host's callback for applied source mutations (see
@@ -358,16 +395,13 @@ pub struct GlobalState {
     stdlib_dir: Option<PathBuf>,
     open_documents: Arc<OpenDocuments>,
     root_state: HashMap<SourceRoot, RootState>,
-    /// Paths of `Workspace` roots minted by `didOpen` for a document under
-    /// no known root. They exist only to serve open documents: superseded
-    /// when discovery finds the enclosing project, removed when their last
-    /// document closes.
-    provisional_roots: HashSet<PathBuf>,
-    /// Folders the host process itself announced (`baml lsp --workspace`,
-    /// the roots `baml playground` was started on). Discovered like a
-    /// session's workspace folders and, unlike them, never withdrawn: they
-    /// cover their projects for the life of the process.
-    host_folders: Vec<PathBuf>,
+    /// The folders that projects are looked for from. One counts while
+    /// [`GlobalState::folder_is_live`], and keeps what it led to served.
+    folders: BTreeMap<PathBuf, Folder>,
+    /// How many discoveries were started, to number them.
+    discoveries: u64,
+    /// The manifests that show a problem in the editors.
+    pub(crate) problem_manifests: BTreeSet<PathBuf>,
     sessions: HashMap<SessionKey, SessionState>,
     live_snapshots: Arc<AtomicUsize>,
     executors: Executors,
@@ -413,8 +447,9 @@ impl GlobalState {
             stdlib_dir: stdlib_dir.map(|dir| paths::canonical_physical_path(&dir)),
             open_documents: Arc::default(),
             root_state: HashMap::new(),
-            provisional_roots: HashSet::new(),
-            host_folders: Vec::new(),
+            folders: BTreeMap::new(),
+            discoveries: 0,
+            problem_manifests: BTreeSet::new(),
             sessions: HashMap::new(),
             live_snapshots: Arc::new(AtomicUsize::new(0)),
             executors,
@@ -610,6 +645,8 @@ impl GlobalState {
         for path in &paths {
             self.close_document(path);
         }
+        self.release_roots("session closed");
+        self.follow_open_documents();
         paths
     }
 
@@ -693,21 +730,28 @@ impl GlobalState {
     /// Record that the `Workspace` root at `path` was minted for an open
     /// document rather than discovered.
     pub fn mark_provisional_root(&mut self, path: PathBuf) {
-        self.provisional_roots.insert(path);
+        self.folders.entry(path).or_default().is_provisional_root = true;
     }
 
     /// Forget the provisional status of `path` (it was discovered for real
     /// or removed).
-    pub fn unmark_provisional_root(&mut self, path: &Path) -> bool {
-        self.provisional_roots.remove(path)
+    pub fn unmark_provisional_root(&mut self, path: &Path) {
+        if let Some(folder) = self.folders.get_mut(path) {
+            folder.is_provisional_root = false;
+        }
     }
 
     pub fn is_provisional_root(&self, path: &Path) -> bool {
-        self.provisional_roots.contains(path)
+        self.folders
+            .get(path)
+            .is_some_and(|folder| folder.is_provisional_root)
     }
 
     pub fn provisional_roots(&self) -> impl Iterator<Item = &Path> + '_ {
-        self.provisional_roots.iter().map(PathBuf::as_path)
+        self.folders
+            .iter()
+            .filter(|(_, folder)| folder.is_provisional_root)
+            .map(|(path, _)| path.as_path())
     }
 
     // ── Folders ───────────────────────────────────────────────────────────
@@ -717,37 +761,136 @@ impl GlobalState {
     /// folder twice discovers it once.
     pub fn add_host_folder(&mut self, folder: &Path) {
         let folder = paths::canonical_physical_path(folder);
-        if self.host_folders.contains(&folder) {
+        let record = self.folders.entry(folder.clone()).or_default();
+        if std::mem::replace(&mut record.of_host, true) {
             return;
         }
         tracing::info!(path = %folder.display(), "discovering host folder");
-        self.host_folders.push(folder.clone());
         self.spawn_discovery(folder);
     }
 
-    /// Whether a host folder or any session's workspace folder encloses
-    /// `path`.
-    pub fn folder_covers(&self, path: &Path) -> bool {
-        self.host_folders
-            .iter()
-            .chain(
-                self.sessions
-                    .values()
-                    .flat_map(|session| &session.workspace_folders),
-            )
-            .any(|folder| path.starts_with(folder))
+    /// Number a new discovery of `folder`. It is the latest from now on.
+    pub(crate) fn start_discovery(&mut self, folder: &Path) -> u64 {
+        self.discoveries += 1;
+        let record = self.folders.entry(folder.to_path_buf()).or_default();
+        record.run = Some(self.discoveries);
+        self.discoveries
     }
 
-    /// Whether the `Workspace` root at `root_path` still has a reason to be
-    /// served once `closing` (a document about to close, if any) is no
-    /// longer open: another document under it is open, or a folder covers
-    /// it — unless it is provisional, which exists only for its documents.
-    /// The one rule behind folder withdrawal and `didClose`.
-    pub fn root_is_retained(&self, root_path: &Path, closing: Option<&Path>) -> bool {
-        let documents_open = self
-            .open_documents_under(root_path)
-            .any(|(open, _)| Some(open) != closing);
-        documents_open || (!self.is_provisional_root(root_path) && self.folder_covers(root_path))
+    /// Whether discovery `run` of `folder` is the latest, so that its result
+    /// counts.
+    pub(crate) fn finish_discovery(&mut self, folder: &Path, run: u64) -> bool {
+        self.folders
+            .get_mut(folder)
+            .is_some_and(|record| record.run.take_if(|latest| *latest == run).is_some())
+    }
+
+    /// Record what `folder` led to. Returns what it led to before.
+    pub(crate) fn set_found(&mut self, folder: PathBuf, found: Found) -> Option<Found> {
+        self.folders.entry(folder).or_default().found.replace(found)
+    }
+
+    /// The folders that still count, with their records.
+    pub(crate) fn live_folders<'a>(
+        &'a self,
+        closing: Option<&'a Path>,
+    ) -> impl Iterator<Item = (&'a PathBuf, &'a Folder)> + 'a {
+        self.folders
+            .iter()
+            .filter(move |(path, _)| self.folder_is_live(path, closing))
+    }
+
+    /// The paths of the roots that a folder led to which still counts.
+    fn roots_of_live_folders(&self, closing: Option<&Path>) -> HashSet<PathBuf> {
+        self.live_folders(closing)
+            .filter_map(|(_, folder)| folder.found.as_ref())
+            .flat_map(|found| found.roots.iter().cloned())
+            .collect()
+    }
+
+    /// Forget the folders that no longer count.
+    pub(crate) fn drop_dead_folders(&mut self) {
+        let live: BTreeSet<PathBuf> = self
+            .live_folders(None)
+            .map(|(path, _)| path.clone())
+            .collect();
+        self.folders.retain(|path, _| live.contains(path));
+    }
+
+    /// Whether what `folder` led to is still wanted once `closing` (a document
+    /// about to close, if any) is no longer open: it is a host folder, some
+    /// session's workspace folder, the folder of an open document, or a
+    /// provisional root that an open document is still in.
+    pub(crate) fn folder_is_live(&self, folder: &Path, closing: Option<&Path>) -> bool {
+        self.folders
+            .get(folder)
+            .is_some_and(|record| record.of_host)
+            || self
+                .sessions
+                .values()
+                .any(|session| session.workspace_folders.iter().any(|live| live == folder))
+            || self
+                .open_documents
+                .keys()
+                .filter(|open| Some(open.as_path()) != closing)
+                .any(|open| {
+                    open.parent() == Some(folder)
+                        || (self.is_provisional_root(folder) && open.starts_with(folder))
+                })
+    }
+
+    /// The `Workspace` roots that have no reason to be served once `closing`
+    /// (a document about to close, if any) is no longer open. A root is kept
+    /// by an open document under it, by a live folder that led to it, and by
+    /// a kept root that depends on it. A provisional root exists only for its
+    /// documents.
+    pub fn unretained_roots(&self, closing: Option<&Path>) -> Vec<PathBuf> {
+        let live = self.roots_of_live_folders(closing);
+        let mut kept: HashSet<SourceRoot> = HashSet::new();
+        let mut pending: Vec<SourceRoot> = self
+            .roots
+            .workspace_roots()
+            .filter(|entry| {
+                self.open_documents_under(&entry.path)
+                    .any(|(open, _)| Some(open) != closing)
+                    || (!self.is_provisional_root(&entry.path) && live.contains(&entry.path))
+            })
+            .map(|entry| entry.root)
+            .collect();
+        while let Some(root) = pending.pop() {
+            if kept.insert(root) {
+                pending.extend(root.dependencies(&self.db).iter().map(|edge| edge.root));
+            }
+        }
+        self.roots
+            .workspace_roots()
+            .filter(|entry| !kept.contains(&entry.root))
+            .map(|entry| entry.path.clone())
+            .collect()
+    }
+
+    /// A project that only its open documents keep is discovered from their
+    /// folders, so that a change to its manifest is still seen.
+    pub(crate) fn follow_open_documents(&mut self) {
+        let followed = self.roots_of_live_folders(None);
+        let folders: BTreeSet<PathBuf> = self
+            .open_documents
+            .keys()
+            .filter(|path| {
+                self.roots.root_for_path(path).is_some_and(|entry| {
+                    !followed.contains(&entry.path) && !self.is_provisional_root(&entry.path)
+                })
+            })
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .filter(|folder| {
+                self.folders
+                    .get(folder)
+                    .is_none_or(|record| !record.is_running())
+            })
+            .collect();
+        for folder in folders {
+            self.spawn_discovery(folder);
+        }
     }
 
     // ── Roots ─────────────────────────────────────────────────────────────
@@ -788,12 +931,21 @@ impl GlobalState {
         let mut applied = Applied::default();
         let mut touched: HashSet<SourceRoot> = HashSet::new();
 
+        let mut declared: Vec<(SourceRoot, Vec<(Name, PathBuf)>)> = Vec::new();
         for mutation in batch {
             match self.apply_one(&mutation, &mut applied) {
-                Ok(roots) => touched.extend(roots),
+                Ok(roots) => {
+                    if let SourceMutation::UpsertRoot { spec, .. } = mutation {
+                        declared
+                            .extend(roots.iter().map(|root| (*root, spec.dependencies.clone())));
+                    }
+                    touched.extend(roots);
+                }
                 Err(error) => applied.rejected.push((mutation, error)),
             }
         }
+        applied.unlinked = self.link(declared);
+        self.add_dependents(&mut touched);
 
         if applied.roots_changed {
             self.rebuild_roots_view();
@@ -839,6 +991,51 @@ impl GlobalState {
         applied
     }
 
+    /// Link the roots to the dependencies they declare; returns what could
+    /// not be linked.
+    fn link(&mut self, declared: Vec<(SourceRoot, Vec<(Name, PathBuf)>)>) -> Vec<String> {
+        let edges = declared
+            .into_iter()
+            .map(|(root, dependencies)| {
+                let edges = dependencies
+                    .into_iter()
+                    .filter_map(|(name, path)| {
+                        let path = baml_db::canonicalize_lossy(&path);
+                        let target = self.db.source_root_for_path(&path)?;
+                        (target.path(&self.db) == &path)
+                            .then_some(Dependency { name, root: target })
+                    })
+                    .collect();
+                (root, edges)
+            })
+            .collect();
+        self.db
+            .replace_dependencies(edges)
+            .into_iter()
+            .map(|(root, error)| format!("{}: {error}", root.path(&self.db).display()))
+            .collect()
+    }
+
+    /// Add every workspace root that depends on one of `touched`, directly or
+    /// through others: its diagnostics and its build can change with it.
+    fn add_dependents(&self, touched: &mut HashSet<SourceRoot>) {
+        loop {
+            let before = touched.len();
+            for root in self.root_state.keys() {
+                if root
+                    .dependencies(&self.db)
+                    .iter()
+                    .any(|edge| touched.contains(&edge.root))
+                {
+                    touched.insert(*root);
+                }
+            }
+            if touched.len() == before {
+                return;
+            }
+        }
+    }
+
     fn apply_one(
         &mut self,
         mutation: &SourceMutation,
@@ -871,14 +1068,19 @@ impl GlobalState {
                         root
                     }
                 };
-                // A root that already exists takes the claim too: its
-                // manifest may have changed, or it was created before
-                // discovery read one.
+                // A root that already exists takes what the manifest says too:
+                // it may have changed, or the root was created before discovery
+                // read one.
+                if spec.self_name != root.self_name(&self.db) {
+                    self.db.set_self_name(root, spec.self_name.clone());
+                    applied.roots_changed = true;
+                }
                 self.db.set_claimed_identity(root, spec.claim.clone());
                 // Open overlays are authoritative over the disk text. A
                 // BTreeMap keeps the root's file order deterministic (path
                 // order — the same order CLI discovery loads), so the emitted
-                // program layout cannot vary run to run.
+                // program layout cannot vary run to run. A document in a root
+                // further in belongs to that one.
                 let open_documents = Arc::clone(&self.open_documents);
                 let mut merged: BTreeMap<&Path, &str> = files
                     .iter()
@@ -886,7 +1088,7 @@ impl GlobalState {
                     .collect();
                 for (path, doc) in open_documents
                     .iter()
-                    .filter(|(path, _)| path.starts_with(&root_path))
+                    .filter(|(path, _)| self.db.source_root_for_path(path) == Some(root))
                 {
                     merged.insert(path.as_path(), &doc.text);
                 }
@@ -905,7 +1107,7 @@ impl GlobalState {
                         .cleared
                         .extend(state.fence.last_published().keys().cloned());
                 }
-                self.provisional_roots.remove(path);
+                self.unmark_provisional_root(path);
                 self.db.remove_source_root(root);
                 applied.roots_changed = true;
                 Ok(Vec::new())
@@ -934,7 +1136,16 @@ impl GlobalState {
                     .db
                     .source_root_for_path(path)
                     .ok_or_else(|| LspError::NoRootForPath(path.clone()))?;
-                self.db.add_or_update_file_in(root, path, text);
+                let root_path = root.path(&self.db);
+                if path.starts_with(baml_db::project_source_root(root_path))
+                    || self.is_provisional_root(root_path)
+                {
+                    self.db.add_or_update_file_in(root, path, text);
+                } else {
+                    // Only an open buffer puts a file beside the source
+                    // folder in the package.
+                    self.db.remove_file(path);
+                }
                 Ok(vec![root])
             }
             SourceMutation::RemoveFile { path } => {

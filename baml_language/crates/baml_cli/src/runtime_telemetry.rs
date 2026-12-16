@@ -97,6 +97,7 @@ pub(crate) fn session_sources(
     let root = session.root();
     session
         .resolved
+        .package
         .files
         .iter()
         .map(|(path, content)| {

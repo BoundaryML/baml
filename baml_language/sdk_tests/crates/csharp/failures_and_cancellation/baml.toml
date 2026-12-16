@@ -1,5 +1,5 @@
 [package]
-name = "csharp-failures-and-cancellation"
+name = "csharp_failures_and_cancellation"
 
 [generator.csharp]
 output_type = "csharp"

@@ -14,17 +14,23 @@ baml
   -h, --help [global]
   -q, --quiet [default: false] [global]
 baml new
+  --app [default: false]
   --name <NAME>
   <path>
 baml init
   --name <NAME>
+  --workspace [default: false]
   <path> [default: .]
 baml check
   --native [default: false]
+  --workspace [default: false]
   -F, --features <FEATURES>
+  -p, --package <NAME>
 baml fmt
   --check [default: false]
+  --workspace [default: false]
   -n, --dry-run [default: false]
+  -p, --package <NAME>
   <paths>
 baml test
   --all [default: false]
@@ -44,8 +50,10 @@ baml test
   --since <REV>
   --std-lib-dir <DIR> (hidden)
   --test-timeout <DURATION> [default: 5m]
+  --workspace [default: false]
   -F, --features <FEATURES>
   -i, --include <INCLUDE>
+  -p, --package <NAME>
   -x, --exclude <EXCLUDE>
 baml run
   --allow-todo [default: false]
@@ -62,6 +70,7 @@ baml run
   -F, --features <FEATURES>
   -e, --expression <EXPRESSION>
   -f, --function <NAME>
+  -p, --package <NAME>
   <target>
   <target_args>
 baml pack
@@ -79,25 +88,30 @@ baml pack
   -e, --expression <EXPR> (hidden)
   -f, --function <NAME>
   -o, --output <OUTPUT>
+  -p, --package <NAME>
   <target>
 baml generate
   --embed-telemetry [default: false]
   --show-all-skips [default: false]
   -F, --features <FEATURES>
   -o, --output <PATH>
+  -p, --package <NAME>
 baml generate add
   --sdk-import-path <IMPORT_PATH>
+  -p, --package <NAME>
   <output_type>
 baml describe
   --limit <N>
   --search [default: false]
   -F, --features <FEATURES>
+  -p, --package <NAME>
   <name>
 baml codequality
   --all [default: false]
   --files [default: false]
   --functions [default: false]
   --metrics <LIST>
+  -p, --package <NAME>
   <paths>
 baml playground
   --file <PATH>
