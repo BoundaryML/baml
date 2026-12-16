@@ -216,7 +216,12 @@ pub(crate) fn render_project_diagnostics(
         source_files.insert(file_id, source_file);
     }
     let diagnostics = &with_undeclared_packages(diagnostics, &sources, &file_paths)[..];
-    let config = crate::output::diagnostic_render_config();
+    let config = crate::output::diagnostic_render_config(
+        diagnostics
+            .iter()
+            .filter_map(Diagnostic::primary_span)
+            .filter_map(|span| file_paths.get(&span.file_id).map(PathBuf::as_path)),
+    );
     // Colorized human output classifies the offending sources through the
     // same compiler classifier the editor uses; every other preset renders
     // plain, so the highlighting work is skipped entirely.

@@ -957,19 +957,26 @@ pub fn undeclared_package(files: &dyn ProjectFiles, file: &Path, name: &str) -> 
     let source = if is_shared {
         "workspace = true".to_string()
     } else {
-        let folder = found.file_name()?.to_str()?;
-        let up = if package.parent() == Some(&shared) {
-            "..".to_string()
-        } else {
-            format!("../../{PACKAGES_DIR}")
-        };
-        format!("path = \"{up}/{folder}\"")
+        format!("path = \"{}\"", path_to_shared(&top, &package, &found)?)
     };
     Some(format!(
         "`{name}` is a package of this workspace that this package doesn't depend on. Add \
          `{name} = {{ {source} }}` under `[dependencies]` in `{}`",
         package.join(BAML_TOML).display()
     ))
+}
+
+/// What to write in the manifest in `from` to lead to `package`, a folder in the
+/// `packages/` of the workspace at `top`.
+fn path_to_shared(top: &Path, from: &Path, package: &Path) -> Option<String> {
+    let folder = package.file_name()?.to_str()?;
+    Some(if from == top {
+        format!("{PACKAGES_DIR}/{folder}")
+    } else if from.parent() == Some(&top.join(PACKAGES_DIR)) {
+        format!("../{folder}")
+    } else {
+        format!("../../{PACKAGES_DIR}/{folder}")
+    })
 }
 
 /// The folder that a dependency is written to be in, whether anything is there
@@ -1041,11 +1048,21 @@ fn dependency_folder(
     let problem = |message: String| Problem::new(manifest_path, message);
     let joined = base.join(written);
     let Some(found) = files.real_path(&joined) else {
+        let advice = || {
+            let top = locate(files, base).workspace?;
+            let folder = top.join(PACKAGES_DIR).join(key);
+            if !files.is_file(&folder.join(BAML_TOML)) {
+                return None;
+            }
+            let path = path_to_shared(&top, base, &folder)?;
+            Some(format!(". Did you mean `path = \"{path}\"`?"))
+        };
         return Err(problem(format!(
             "dependency `{key}` in `{}` has the path `{written}` (resolved to `{}`), which does \
-             not exist",
+             not exist{}",
             manifest_path.display(),
-            joined.display()
+            joined.display(),
+            advice().unwrap_or_default()
         )));
     };
     if !files.is_dir(&found) {
@@ -1639,6 +1656,15 @@ mod tests {
         assert!(problem.contains("leads to `docs/`"), "{problem}");
         assert!(problem.contains("directly inside `packages/`"), "{problem}");
         assert!(!problem.contains("[package]"), "{problem}");
+    }
+
+    #[test]
+    fn a_path_that_leads_nowhere_is_corrected() {
+        let project = workspace_with_dependency("", "auth = { path = \"packages/auth\" }");
+        project.write("packages/auth/baml.toml", &named("auth"));
+        project.write("packages/auth/baml_src/a.baml", "");
+        let problem = project.problem();
+        assert!(problem.contains("Did you mean `path = \"../"), "{problem}");
     }
 
     #[test]

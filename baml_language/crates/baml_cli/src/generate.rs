@@ -28,7 +28,7 @@ use crate::{
     ExitCode,
     commands::release_version,
     output::{Command, CommandContext, Outcome},
-    project_load::{PackageArg, PackagesArgs, Scope},
+    project_load::{PackageArg, Scope},
     reporter::Reporter,
 };
 
@@ -75,7 +75,7 @@ pub struct GenerateArgs {
     pub compiler: crate::commands::CompilerArgs,
 
     #[command(flatten)]
-    pub packages: PackagesArgs,
+    pub package: PackageArg,
 
     /// Write each SDK to exactly this directory, overriding both
     /// `output_dir` and the directory `package_name` selects
@@ -139,22 +139,15 @@ struct GeneratorDef {
 }
 
 impl AddGeneratorArgs {
-    fn run(&self, cx: &CommandContext, packages: &PackagesArgs) -> Result<Outcome<()>> {
-        let name = match packages.packages.as_slice() {
-            [] if self.package.package.is_some() => self.package.package.as_deref(),
-            _ if self.package.package.is_some() => {
-                crate::usage_bail!("`baml generate add` adds to one package; pass `-p` once.")
-            }
-            [] if packages.workspace => {
-                crate::usage_bail!("`baml generate add` adds to one package; pass `-p <NAME>`.")
-            }
-            [] => None,
-            [name] => Some(name.as_str()),
-            _ => crate::usage_bail!("`baml generate add` adds to one package; pass `-p` once."),
-        };
+    /// `chosen` is the `-p` in front of `add`.
+    fn run(&self, cx: &CommandContext, chosen: &PackageArg) -> Result<Outcome<()>> {
+        if chosen.package.is_some() && self.package.package.is_some() {
+            crate::usage_bail!("`baml generate add` adds to one package; pass `-p` once.");
+        }
+        let name = chosen.package.as_ref().or(self.package.package.as_ref());
         let scope = Scope::open(cx.project_dir.as_deref())?;
         let taken = outputs_of(&scope.packages);
-        let package = scope.one(name, "baml generate add")?;
+        let package = scope.one(name.map(String::as_str), "baml generate add")?;
         let toml_path = package.root.join("baml.toml");
         let Some(content) = package.text else {
             anyhow::bail!(
@@ -297,7 +290,7 @@ impl Command for GenerateArgs {
             );
         }
         match &self.command {
-            Some(GenerateCommand::Add(args)) => args.run(cx, &self.packages),
+            Some(GenerateCommand::Add(args)) => args.run(cx, &self.package),
             None => self.run_generate(cx),
         }
     }
@@ -308,46 +301,21 @@ impl GenerateArgs {
         let reporter = Reporter::new();
         let scope = Scope::open(cx.project_dir.as_deref())?;
         let outputs = outputs_of(&scope.packages);
-        let mut packages = scope.many(&self.packages)?;
-        // One package says itself that it has no generator.
-        if packages.len() > 1 {
-            packages.retain(|package| !package.manifest.generator.is_empty());
-            if packages.is_empty() {
-                print_no_generators("no package here has a `[generator.<name>]` section");
-                return Ok(Outcome::new((), ExitCode::Failure));
-            }
-            if self.output.is_some() && packages.len() > 1 {
-                let names: Vec<_> = packages
-                    .iter()
-                    .map(|package| format!("`{}`", package.name))
-                    .collect();
-                crate::usage_bail!(
-                    "`--output` names one folder, and several packages have a generator: {}. \
-                     Pass `-p <NAME>` to choose one.",
-                    names.join(", ")
-                );
-            }
-        }
+        let package = scope.one(self.package.package.as_deref(), "baml generate")?;
         if self.output.is_none() {
-            refuse_shared_outputs(&packages, &outputs)?;
+            refuse_shared_outputs(&package.root, &outputs)?;
         }
         let in_use: Vec<PathBuf> = outputs.into_iter().map(|output| output.dir).collect();
         reporter.status(
             "Generating",
             format!("clients with CLI version: {}", release_version()),
         );
-        let mut failed = false;
-        for package in packages {
-            failed |= !self.generate_package(package, &in_use, &reporter)?;
-        }
-        Ok(Outcome::new(
-            (),
-            if failed {
-                ExitCode::Failure
-            } else {
-                ExitCode::Success
-            },
-        ))
+        let code = if self.generate_package(package, &in_use, &reporter)? {
+            ExitCode::Success
+        } else {
+            ExitCode::Failure
+        };
+        Ok(Outcome::new((), code))
     }
 
     /// Write the clients of one package. `false` when it can't, after saying
@@ -416,16 +384,12 @@ impl GenerateArgs {
                 file_paths.insert(file_id, sf.path(&db));
             }
             let toml_path = from.join("baml.toml");
+            let config = crate::output::diagnostic_render_config([toml_path.as_path()]);
             if let Ok(content) = std::fs::read_to_string(&toml_path) {
                 sources.insert(manifest_file_id(), content);
                 file_paths.insert(manifest_file_id(), toml_path);
             }
-            let rendered = render::render_diagnostics(
-                &gen_diags,
-                &sources,
-                &file_paths,
-                &crate::output::diagnostic_render_config(),
-            );
+            let rendered = render::render_diagnostics(&gen_diags, &sources, &file_paths, &config);
             eprintln!("{rendered}");
             crate::reporter::print_error(format_args!(
                 "nothing was generated for `{name}`: fix the generators in `{}`",
@@ -769,15 +733,13 @@ fn outputs_of(packages: &[Package]) -> Vec<Output> {
         .collect()
 }
 
-/// Refuse to generate for `packages` when one of them writes to the same folder
-/// as another generator, of its own or of another package: the last one would
-/// replace the other's client.
-fn refuse_shared_outputs(packages: &[Package], outputs: &[Output]) -> Result<()> {
+/// Refuse to generate for the package at `root` when it writes to the same
+/// folder as another generator, of its own or of another package: the last one
+/// would replace the other's client.
+fn refuse_shared_outputs(root: &Path, outputs: &[Output]) -> Result<()> {
     for (index, one) in outputs.iter().enumerate() {
         for other in &outputs[index + 1..] {
-            let selected = packages
-                .iter()
-                .any(|package| package.root == one.package || package.root == other.package);
+            let selected = one.package == root || other.package == root;
             if selected && one.dir == other.dir {
                 anyhow::bail!(
                     "{} and {} both write to `{}`, so one would replace the other. Nothing was \
@@ -1301,7 +1263,7 @@ naming_convention = "preserve-case"
             .unwrap();
 
             let result = GenerateArgs {
-                packages: crate::project_load::PackagesArgs::default(),
+                package: crate::project_load::PackageArg::default(),
                 telemetry: Default::default(),
                 command: None,
                 compiler: Default::default(),
@@ -1569,7 +1531,7 @@ naming_convention = "preserve-case"
 
     fn generate_project(project: &std::path::Path) -> anyhow::Result<crate::ExitCode> {
         GenerateArgs {
-            packages: crate::project_load::PackagesArgs::default(),
+            package: crate::project_load::PackageArg::default(),
             telemetry: Default::default(),
             command: None,
             compiler: Default::default(),
@@ -1802,7 +1764,7 @@ naming_convention = "preserve-case"
         fs::write(package.join("__init__.py"), "# hand-written\n").unwrap();
 
         let error = GenerateArgs {
-            packages: crate::project_load::PackagesArgs::default(),
+            package: crate::project_load::PackageArg::default(),
             telemetry: Default::default(),
             command: None,
             compiler: Default::default(),
@@ -2016,7 +1978,7 @@ BAML_TELEMETRY = "ACME_TELEMETRY"
         }
         .run(
             &CommandContext::for_test(Some(directory.path())),
-            &crate::project_load::PackagesArgs::default(),
+            &crate::project_load::PackageArg::default(),
         )
         .unwrap();
 

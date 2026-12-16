@@ -68,6 +68,7 @@ INCREMENTAL TESTING:
   `--since` (default `HEAD`) can affect, most likely affected first, and stops
   soon after a failure. `--all` runs every test. In CI, pass the revision the
   change is based on, such as a pull request's base: `--since "$BASE_SHA"`.
+  A package that uses code of other packages always runs all its tests.
 
   Selection is conservative. A project can vouch for facts the analysis
   cannot prove in baml.toml, whatever profile is active:
@@ -1924,12 +1925,17 @@ fn resolve_impact_selection(
     match impact.selection {
         baml_test_impact::Selection::All { reasons } => {
             // Nothing to act on, unless the change to select by was chosen.
-            let is_news = since_explicit || !impact.uses_others;
-            for reason in reasons.into_iter().filter(|_| is_news) {
-                reporter.warning(format_args!(
-                    "running every test{in_package}, since changes since `{}` cannot be narrowed: {reason}",
-                    impact.rev
+            if impact.uses_others && !since_explicit {
+                crate::reporter::print_note(format_args!(
+                    "Selected every test{in_package}, because it uses code of other packages"
                 ));
+            } else {
+                for reason in reasons {
+                    reporter.warning(format_args!(
+                        "running every test{in_package}, since changes since `{}` cannot be narrowed: {reason}",
+                        impact.rev
+                    ));
+                }
             }
             if !fail_fast_explicit {
                 *fail_fast = FailFast::Off;

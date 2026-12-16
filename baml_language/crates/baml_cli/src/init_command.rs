@@ -407,13 +407,13 @@ fn is_existing_app(root: &Path) -> bool {
         })
 }
 
-/// Point out BAML files that are outside the package's `baml_src/`.
 /// Whether `file` is in a `node_modules/` below `root`, and so not the user's.
 fn is_installed(file: &Path, root: &Path) -> bool {
     file.strip_prefix(root)
         .is_ok_and(|path| path.iter().any(|part| part == "node_modules"))
 }
 
+/// Point out BAML files that are outside the package's `baml_src/`.
 fn warn_of_unread_files(layout: &Layout) {
     let source_root = project_source_root(&layout.package);
     if let Some(unread) = discover_baml_files_in_tree(&layout.package)

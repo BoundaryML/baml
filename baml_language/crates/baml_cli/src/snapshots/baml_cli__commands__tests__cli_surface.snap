@@ -93,7 +93,6 @@ baml pack
 baml generate
   --embed-telemetry [default: false]
   --show-all-skips [default: false]
-  --workspace [default: false]
   -F, --features <FEATURES>
   -o, --output <PATH>
   -p, --package <NAME>

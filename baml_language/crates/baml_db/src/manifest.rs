@@ -177,6 +177,7 @@ impl Script {
 /// `baml.workspace.toml`. [`crate::workspace`] checks that and finds the
 /// package.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(expecting = "a table such as `{ path = \"../auth\" }`")]
 pub struct DependencySpec {
     pub path: Option<String>,
     pub workspace: Option<bool>,

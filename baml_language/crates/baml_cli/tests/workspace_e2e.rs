@@ -242,6 +242,7 @@ fn run_acts_on_one_package() {
         &["run", "main"][..],
         &["describe"],
         &["pack", "main", "-o", "desk.out"],
+        &["generate"],
     ] {
         let (code, _, stderr) = run(dir, "docs", args);
         assert_eq!(code, 2, "{stderr}");
@@ -253,7 +254,7 @@ fn run_acts_on_one_package() {
 }
 
 #[test]
-fn generate_skips_packages_without_a_generator() {
+fn generate_acts_on_one_package() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     create_workspace(dir);
@@ -263,10 +264,16 @@ fn generate_skips_packages_without_a_generator() {
         "[package]\nname = \"search\"\n\n[generator.client]\noutput_type = \"python/pydantic\"\n\
          naming_convention = \"preserve-case\"\noutput_dir = \"client\"\n",
     );
-    let (code, stdout, stderr) = run(dir, "", &["generate"]);
-    assert_eq!(code, 0, "{stdout}\n{stderr}");
-    assert!(dir.join("packages/search/client/baml_sdk").is_dir());
-    assert!(!dir.join("apps/desk/client").exists());
+    let client = dir.join("packages/search/client/baml_sdk");
+    for (from, args) in [
+        ("", &["generate", "-p", "search"][..]),
+        ("packages/search", &["generate"]),
+    ] {
+        let (code, stdout, stderr) = run(dir, from, args);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert!(client.is_dir());
+        std::fs::remove_dir_all(&client).unwrap();
+    }
 }
 
 #[test]
@@ -304,8 +311,8 @@ fn generate_refuses_two_packages_with_the_same_output_folder() {
     };
     write(dir, "packages/search/baml.toml", &manifest("search", "api"));
     write(dir, "packages/auth/baml.toml", &manifest("auth", "api"));
-    for args in [&["generate"][..], &["generate", "-p", "search"]] {
-        let (code, _, stderr) = run(dir, "", args);
+    for package in ["auth", "search"] {
+        let (code, _, stderr) = run(dir, "", &["generate", "-p", package]);
         assert_ne!(code, 0, "{stderr}");
         assert!(
             stderr.contains("`[generator.client]` of `auth`")
@@ -321,8 +328,10 @@ fn generate_refuses_two_packages_with_the_same_output_folder() {
         "packages/auth/baml.toml",
         &manifest("auth", "auth_api"),
     );
-    let (code, _, stderr) = run(dir, "", &["generate"]);
-    assert_eq!(code, 0, "{stderr}");
+    for package in ["auth", "search"] {
+        let (code, _, stderr) = run(dir, "", &["generate", "-p", package]);
+        assert_eq!(code, 0, "{stderr}");
+    }
     assert!(dir.join("clients/api").is_dir() && dir.join("clients/auth_api").is_dir());
 }
 
@@ -345,7 +354,7 @@ fn generate_does_not_offer_to_delete_the_client_of_another_package() {
              package_name = \"search_api\"\n"
         ),
     );
-    let (code, _, stderr) = run(dir, "", &["generate"]);
+    let (code, _, stderr) = run(dir, "", &["generate", "-p", "auth"]);
     assert_eq!(code, 0, "{stderr}");
     let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
     assert_eq!(code, 0, "{stderr}");
@@ -628,7 +637,7 @@ fn generate_names_the_manifest_with_the_mistake() {
         "packages/search/baml.toml",
         "[package]\nname = \"search\"\n\n[generator.a]\noutput_type = \"pythn\"\n",
     );
-    let (code, _, stderr) = run(dir, "", &["generate"]);
+    let (code, _, stderr) = run(dir, "", &["generate", "-p", "search"]);
     assert_ne!(code, 0);
     assert!(
         stderr.contains("nothing was generated for `search`"),
@@ -704,4 +713,28 @@ fn test_output_has_no_repetition() {
         "{stderr}"
     );
     assert!(stderr.contains("`desk`, `auth`"), "{stderr}");
+}
+
+/// New packages all have a `main.baml`, so its name alone says nothing.
+#[test]
+fn errors_show_where_a_file_is_in_the_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    create_workspace(dir);
+    write(
+        dir,
+        "packages/auth/baml_src/bad.baml",
+        "function bad() -> int { \"x\" }\n",
+    );
+    for format in ["human", "agent", "concise"] {
+        for from in ["", "apps/desk"] {
+            let args = ["check", "--diagnostic-format", format];
+            let (code, _, stderr) = run(dir, from, &args);
+            assert_eq!(code, 1, "{stderr}");
+            assert!(
+                stderr.contains("packages/auth/baml_src/bad.baml:1:"),
+                "{format}: {stderr}"
+            );
+        }
+    }
 }

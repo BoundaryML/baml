@@ -288,8 +288,8 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// omitted) stand for.
 ///
 /// Returns `Ok(None)` when there is no project and none was chosen, so
-/// `baml fmt` doesn't rewrite every `.baml` below an unrelated cwd. The caller turns `None` into a no-op
-/// success rather than a hard error.
+/// `baml fmt` doesn't rewrite every `.baml` below an unrelated cwd. The caller
+/// turns `None` into a no-op success rather than a hard error.
 fn discover_project_files(
     from: Option<&Path>,
     chosen: &PackagesArgs,
