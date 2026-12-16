@@ -734,7 +734,7 @@ impl RunArgs {
         child_args: &[String],
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
-        let Some(exe) = crate::pack_command::compile_temp_native_exe(
+        let exe = crate::pack_command::compile_temp_native_exe(
             "baml-run-native-",
             "baml_run_native",
             db,
@@ -744,10 +744,7 @@ impl RunArgs {
             pack_mode,
             &self.native_flags,
             reporter,
-        )?
-        else {
-            return Ok(crate::ExitCode::Usage);
-        };
+        )?;
         let status = std::process::Command::new(&exe.path)
             .args(child_args)
             .stdin(std::process::Stdio::inherit())

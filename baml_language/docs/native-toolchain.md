@@ -15,7 +15,7 @@ Each `baml-language-<version>-<target>` archive, installed at `$BAML_HOME/toolch
 | `lib/<target>/sysroot/` (Linux musl targets) | for zero-setup cross-linking from other hosts: musl CRT objects, `libc.a`, LLVM `compiler-rt` `crtbegin`/`crtend`, and LLVM `libunwind.a` (MIT + Apache-2.0 with LLVM-exception) |
 | `rust/` | standalone Rust SDK: `baml_native_rt` and the crates it depends on, plus `rust-toolchain.toml` |
 
-`baml-cli` finds these beside itself, so an installed toolchain needs no environment variables. Generated crates under `baml_native/generated/` depend on the SDK by its absolute path; `generated/` is rebuilt on every build and `Cargo.lock` records no paths, so nothing machine-specific is committed.
+`baml-cli` finds these beside itself, so an installed toolchain needs no environment variables. The crates that baml generates in `.baml/rust/` depend on the SDK by its absolute path. Git ignores that folder and `Cargo.lock` records no paths, so nothing machine-specific is committed.
 
 The archives come from `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk`, `check`), run by `.github/workflows/build2-toolchain.reusable.yaml`. Linux musl archives bundle Rust's self-contained musl CRT/`libc.a` sysroot so other hosts can cross-link static Linux binaries with no extra C toolchain.
 
@@ -24,7 +24,7 @@ The archives come from `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk
 | Building | Needs |
 |---|---|
 | Pure-BAML programs for the host | a system C linker driver: Xcode Command Line Tools on macOS, `cc` (gcc or clang) on Linux, Visual Studio Build Tools (MSVC) on Windows |
-| Projects with `rust` items | the above, plus Rust via [rustup](https://rustup.rs). The SDK pins the Rust version that built the release (`rust/rust-toolchain.toml`; currently 1.100.1) and rustup installs it on first use. Without rustup, `BAML_RUSTC` or `rustc` on `PATH` must be at least 1.100.0. Cargo downloads crates.io dependencies on the first build. Homebrew's `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`, which must be on `PATH`. |
+| Projects with `rust` items | the above, plus Rust via [rustup](https://rustup.rs). `baml-cli` pins the Rust version that built the release (currently 1.100.1) and rustup installs it on first use. Without rustup, set `BAML_RUSTC` to a `rustc` of at least that version. Cargo downloads crates.io dependencies on the first build. Homebrew's `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`, which must be on `PATH`. |
 
 ## Cross-compiling (`--target <triple>`)
 
@@ -46,7 +46,7 @@ An archive carries only its own target's `lib/<target>/`. Building for another r
 1. serves the candidate wrapper and toolchain archives from a loopback manifest server,
 2. installs them into an empty `BAML_HOME` with `scripts/install.sh` (`install.ps1` on Windows),
 3. copies `examples/rust_ext` into a directory outside any checkout (the job's checkout is sparse and has no `baml_language/`), and removes every development override (`BAML_RUST_SDK_DIR`, `BAML_RUNTIME_LIB`, …),
-4. for `pkg_regex`, `pkg_io` and `app`, runs `check`, `test`, `run main` and `pack` with `--native`, then runs the packed binary and checks its output.
+4. for `pkg_regex`, `pkg_io` and `app`, runs `check --rust`, `test`, `run main` and `pack` with `--native`, then runs the packed binary and checks its output.
 
 | Platform | Status |
 |---|---|

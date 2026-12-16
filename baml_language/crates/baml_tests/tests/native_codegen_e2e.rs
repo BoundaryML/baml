@@ -4,7 +4,7 @@
 //! workspace passes a real `cargo check --offline --workspace`!
 //!
 //! 1. `baml_source_multi_crate_pipeline_cargo_checks`: real `.baml` source using
-//!    PR 1's `rust "<crate>"` syntax, `//rust:async`, `//rust:gc`, `rust class`,
+//!    PR 1's `rust "<crate>"` syntax, `//rust:async`, `//rust:allow_object_writes`, `rust class`,
 //!    plain class methods, `throws`, enums, and `baml.panics.Panic`.
 //! 2. `real_baml_stdlib_generates_and_cargo_checks`: stress-tests `baml_rust_workspace`
 //!    across the ENTIRE real `baml` stdlib package (~458 real `rust function`s and
@@ -143,11 +143,11 @@ rust "fast" class Counter {
     rust function load(self, tag: string) -> string throws ParseError
 }
 
-//rust:gc
+//rust:allow_object_writes
 rust function inspect_any(x: unknown) -> unknown
 
 //baml:dispatches none
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function call_dynamic(x: unknown) -> unknown throws unknown
 "#,
@@ -220,7 +220,7 @@ fn real_baml_stdlib_generates_and_cargo_checks() {
         runtime_dep: RuntimeDepSpec::Path(baml_native_rt_path()),
         external_crates: BTreeSet::new(),
         emit_scaffolds: true,
-        // Some stdlib functions have not yet been migrated to explicit `//rust:gc`
+        // Some stdlib functions have not yet been migrated to explicit `//rust:allow_object_writes`
         // for BEP-092 v4 owned-vs-gc rules; promote them cleanly to stress-test all ~458 fns.
         implicit_gc_fallback: true,
         lang_package: Some(LangPackage::Baml),

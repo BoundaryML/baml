@@ -238,7 +238,7 @@ fn plan_function(
         ),
         mode: if directives.has(RustDirective::Async) {
             Mode::Async
-        } else if directives.has(RustDirective::Gc) {
+        } else if directives.has(RustDirective::ObjectWrites) {
             Mode::Writes
         } else {
             Mode::Plain

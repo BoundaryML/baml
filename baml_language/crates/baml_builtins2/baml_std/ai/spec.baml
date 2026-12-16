@@ -85,7 +85,7 @@ rust class Prompt {
     rust function text(self) -> string throws never
 
     /// Return the ordered chat messages used by provider request builders.
-    //rust:gc
+    //rust:allow_object_writes
     rust function messages(self) -> PromptMessage[] throws never
 
     implements baml.ToString {

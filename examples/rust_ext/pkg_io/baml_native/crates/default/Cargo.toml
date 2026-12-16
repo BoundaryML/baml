@@ -1,9 +1,0 @@
-[package]
-name = "baml_native_pkg_io_default"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-baml_bindings = { package = "baml_bindings_pkg_io_default", path = "../../generated/bindings_default", features = ["tokio", "serde"] }
-serde_json = "1"
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "sync"] }

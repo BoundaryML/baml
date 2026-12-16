@@ -1229,7 +1229,8 @@ rust function untagged() -> string
             "{stdlib_diags:#?}"
         );
 
-        // Non-stdlib files default omitted `//baml:effects` on `BuiltinKind::Io` to `EffectTags::IO`.
+        // A user's function without the directive is assumed to do all I/O,
+        // which is decided where its effects are read.
         let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
         let user_effects: Vec<_> = user_items
             .iter()
@@ -1243,7 +1244,7 @@ rust function untagged() -> string
             [
                 ("tagged".to_string(), Some(read_net)),
                 ("pure".to_string(), Some(EffectTags::NONE)),
-                ("untagged".to_string(), Some(EffectTags::IO)),
+                ("untagged".to_string(), None),
             ]
         );
         assert!(user_diags.is_empty(), "{user_diags:#?}");
@@ -1274,12 +1275,12 @@ rust function twice(path: string) -> string
     #[test]
     fn a_native_that_can_call_back_declares_what_it_dispatches() {
         let source = r#"
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 //baml:dispatches hash eq
 rust function declared(x: int) -> int
 
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function undeclared(x: int) -> int
 
@@ -1287,7 +1288,7 @@ rust function undeclared(x: int) -> int
 rust function cannot_call_back(x: int) -> string
 "#;
 
-        // Stdlib files require explicit `//baml:dispatches` on `//rust:gc` + `//rust:async`.
+        // Stdlib files require explicit `//baml:dispatches` on `//rust:allow_object_writes` + `//rust:async`.
         let (items, diags) = parse_and_lower_stdlib_with_diagnostics(source);
         let declared = item!(items, Function, "declared");
         let methods: Vec<&str> = declared.dispatches.expect("declared").iter().collect();
@@ -1303,7 +1304,7 @@ rust function cannot_call_back(x: int) -> string
             .collect();
         assert_eq!(flagged, [true, false], "{diags:#?}");
 
-        // Non-stdlib files default omitted `//baml:dispatches` on `//rust:gc` + `//rust:async`
+        // Non-stdlib files default omitted `//baml:dispatches` on `//rust:allow_object_writes` + `//rust:async`
         // to all `DispatchMethods::NAMES`, while still rejecting `//baml:dispatches` on
         // functions that cannot yield.
         let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
@@ -1355,7 +1356,7 @@ rust function cannot_call_back(x: int) -> string
 //rust:async
 rust function get(key: string) -> string?
 "#;
-        let items = parse_and_lower(source);
+        let (items, _) = parse_and_lower_stdlib_with_diagnostics(source);
         let func = item!(items, Function);
 
         match &func.body {
@@ -1378,7 +1379,7 @@ rust function get(key: string) -> string?
     #[test]
     fn rust_function_in_class_and_at_top_level_keeps_rust_directives() {
         let source = r#"
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 //baml:dispatches none
 rust function f(a: int) -> int throws never
@@ -1389,16 +1390,26 @@ class C {
   rust function g(self) -> int
 }
 "#;
-        let items = parse_and_lower(source);
+        let (items, _) = parse_and_lower_stdlib_with_diagnostics(source);
         let f = item!(items, Function);
         assert_eq!(f.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
-        assert!(f.directives.has(crate::ast::RustDirective::Gc));
+        assert!(f.directives.has(crate::ast::RustDirective::ObjectWrites));
         assert!(f.directives.has(crate::ast::RustDirective::Async));
         let class = item!(items, Class);
         let g = class.methods.first().expect("expected g");
         assert_eq!(g.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Io)));
         assert!(g.directives.has(crate::ast::RustDirective::Async));
-        assert!(!g.directives.has(crate::ast::RustDirective::Gc));
+        assert!(!g.directives.has(crate::ast::RustDirective::ObjectWrites));
+    }
+
+    #[test]
+    fn a_users_async_rust_function_can_write_objects_and_call_baml() {
+        let func = first_function(&parse_and_lower(
+            "//rust:async\nrust function each(f: () -> int) -> int\n",
+        ));
+        assert_eq!(func.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)));
+        assert!(func.directives.has(crate::ast::RustDirective::ObjectWrites));
+        assert!(func.dispatches.is_some());
     }
 
     #[test]
@@ -1411,7 +1422,7 @@ rust "http" function get(url: string) -> string
 rust function bare() -> int
 
 rust "http" class Response {
-  //rust:gc
+  //rust:allow_object_writes
   rust function status(self) -> int
   rust "other" function helper() -> int
 }
@@ -1454,7 +1465,7 @@ rust class BareClass {}
         assert!(
             classes[0].methods[0]
                 .directives
-                .has(crate::ast::RustDirective::Gc)
+                .has(crate::ast::RustDirective::ObjectWrites)
         );
         assert_eq!(classes[0].methods[1].rust_crate.as_deref(), Some("other"));
         assert_eq!(classes[1].name.as_str(), "BareClass");
@@ -1480,7 +1491,7 @@ rust class BareClass {}
     #[test]
     fn rust_directive_on_function_with_body_is_reported() {
         let (_, diags) = parse_and_lower_with_diagnostics(
-            "//rust:async\nfunction f() -> int {\n  1\n}\n//rust:gc\nbuiltin function g() -> int\n",
+            "//rust:async\nfunction f() -> int {\n  1\n}\n//rust:allow_object_writes\nbuiltin function g() -> int\n",
         );
         let directives: Vec<&str> = diags
             .iter()
@@ -1491,7 +1502,11 @@ rust class BareClass {}
                 _ => None,
             })
             .collect();
-        assert_eq!(directives, ["//rust:async", "//rust:gc"], "{diags:#?}");
+        assert_eq!(
+            directives,
+            ["//rust:async", "//rust:allow_object_writes"],
+            "{diags:#?}"
+        );
     }
 
     #[test]

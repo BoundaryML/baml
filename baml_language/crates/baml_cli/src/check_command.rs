@@ -16,6 +16,7 @@ use crate::{
     output::{Command, CommandContext, Outcome},
     project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
+    rust_build, rust_project,
 };
 
 /// Check BAML source files for compiler errors.
@@ -44,6 +45,14 @@ pub struct CheckArgs {
     /// or invoking Cargo.
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
+
+    /// Also run `cargo check` on the Rust code of the packages.
+    #[arg(long, help_heading = "Build options")]
+    pub rust: bool,
+
+    /// Fail if a Rust function is still a `baml_todo!` (requires `--rust`).
+    #[arg(long, requires = "rust", help_heading = "Build options")]
+    pub strict: bool,
 }
 
 impl Command for CheckArgs {
@@ -105,9 +114,22 @@ impl Command for CheckArgs {
             return Ok(Outcome::new((), ExitCode::Failure));
         };
 
+        let rust = rust_project::sync_all(&db, &roots)?;
+        for package in &rust {
+            for path in &package.created {
+                reporter.status("Created", path.display().to_string());
+            }
+        }
+        if self.rust {
+            reporter.spin("Checking", format!("{what} and their Rust"));
+            rust_build::check(&rust, self.strict)?;
+        } else if !rust.is_empty() {
+            crate::reporter::print_note("run `baml check --rust` to check the Rust code too");
+        }
+
         if self.native {
             reporter.spin("Checking", format!("{what} (native)"));
-            for (world, &root) in worlds.iter().zip(&roots) {
+            for world in &worlds {
                 let linked = match world.compile_linked_mir(crate::project_session::CLI_OPT_LEVEL) {
                     Ok(linked) => linked,
                     Err(err) => {
@@ -115,7 +137,7 @@ impl Command for CheckArgs {
                         return Ok(Outcome::new((), ExitCode::Failure));
                     }
                 };
-                if let Err(err) = crate::native_build::check_native_readonly(&db, root, &linked) {
+                if let Err(err) = crate::native_build::check_native_readonly(&linked) {
                     crate::reporter::print_error(format_args!("{err}"));
                     return Ok(Outcome::new((), ExitCode::Failure));
                 }

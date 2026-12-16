@@ -42,7 +42,7 @@ pub use plan::{
 pub use sync::sync_workspace_to_disk;
 pub use umbrella::{
     GeneratedUmbrellaCrate, UmbrellaCrateSpec, UmbrellaDep, generate_umbrella_crate,
-    render_umbrella_crate,
+    render_umbrella_crate, write_file_if_changed_atomic,
 };
 
 /// How generated `Cargo.toml` manifests depend on `baml_native_rt`.
@@ -98,7 +98,7 @@ pub struct CodegenOptions {
     pub external_crates: BTreeSet<String>,
     /// Whether to emit `crates/<crate>/` scaffold files (panicking `todo!()` stubs).
     pub emit_scaffolds: bool,
-    /// When `true`, `rust function`s without `//rust:gc` whose signatures use non-owned types
+    /// When `true`, `rust function`s without `//rust:allow_object_writes` whose signatures use non-owned types
     /// (such as `unknown`, generic `T`, or another `rust class`) automatically promote to GC mode
     /// instead of returning [`CodegenError::RequiresGcDirective`].
     pub implicit_gc_fallback: bool,
@@ -168,7 +168,7 @@ pub enum CodegenError {
     #[error("method `{method}` references an unknown or non-class local TypeDefId")]
     UnknownMethodOwner { method: String },
 
-    #[error("rust function `{fn_path}` requires `//rust:gc`: {reason}")]
+    #[error("rust function `{fn_path}` requires `//rust:allow_object_writes`: {reason}")]
     RequiresGcDirective { fn_path: String, reason: String },
 }
 

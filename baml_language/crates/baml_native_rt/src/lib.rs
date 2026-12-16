@@ -110,7 +110,7 @@ impl Drop for PollCtxGuard {
 }
 
 /// Returns `true` if the current BAML task executing on this worker has been
-/// cancelled (valid inside any `//rust:async` or `//rust:gc + //rust:async` poll;
+/// cancelled (valid inside any `//rust:async` or `//rust:allow_object_writes + //rust:async` poll;
 /// returns `false` outside an active BAML worker poll).
 #[inline]
 pub fn is_cancelled() -> bool {
@@ -632,7 +632,7 @@ where
 
 // ── Sync GC Handle, Local Root, Borrowed Ref, and Builders ───────────────────
 
-/// Synchronous GC handle (`//rust:gc`).
+/// Synchronous GC handle (`//rust:allow_object_writes`).
 ///
 /// `!Send + !Sync` and invariant in `'s`. Non-allocating borrows (`&'a self`)
 /// yield `&'a str` / `Ref<'a, M>` / `&'a T` which statically forbid calling any
@@ -1456,7 +1456,7 @@ impl Drop for ExitNativeGuard {
     }
 }
 
-/// Async GC context (`//rust:gc` + `//rust:async`).
+/// Async GC context (`//rust:allow_object_writes` + `//rust:async`).
 ///
 /// `Send`, `!Sync`, and invariant in `'s`. Async bodies execute in
 /// `SAFEPOINT_IN_NATIVE` and enter `RUNNING` exclusively through synchronous
@@ -1755,7 +1755,7 @@ impl TypeKind {
     }
 }
 
-/// GC-rooted runtime type handle (passed for generic type parameters under sync `//rust:gc`).
+/// GC-rooted runtime type handle (passed for generic type parameters under sync `//rust:allow_object_writes`).
 ///
 /// Backed by a slot on the call's GC root stack (just like [`Root<'s, M>`]) so it
 /// survives moving GC. `!Send + !Sync` to stay bound to the active sync GC scope `'s`.
@@ -1842,18 +1842,18 @@ impl<'s, R: ?Sized> Future for Call0Future<'s, R> {
     }
 }
 
-/// Task-rooted runtime type handle for `//rust:gc + //rust:async` (`Send + Sync`).
+/// Task-rooted runtime type handle for `//rust:allow_object_writes + //rust:async` (`Send + Sync`).
 #[derive(Clone, Copy, Debug)]
 pub struct AsyncType<'s> {
     slot: u32,
     _marker: PhantomData<&'s ()>,
 }
 
-/// Dynamic thrown value for sync `//rust:gc` (`throws E` / `throws unknown`).
+/// Dynamic thrown value for sync `//rust:allow_object_writes` (`throws E` / `throws unknown`).
 #[derive(Debug)]
 pub struct Thrown<'s>(pub Root<'s, Any>);
 
-/// Dynamic thrown value for async `//rust:gc + //rust:async` (`Send + Sync`).
+/// Dynamic thrown value for async `//rust:allow_object_writes + //rust:async` (`Send + Sync`).
 #[derive(Debug)]
 pub struct AsyncThrown<'s>(pub AsyncRoot<'s, Any>);
 

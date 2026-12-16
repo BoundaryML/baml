@@ -359,6 +359,22 @@ pub struct LocalFunc {
 artifact_methods!(BcuModule, BcuModule, ".bcu");
 
 impl BcuModule {
+    /// Whether the package declares a `rust function` or a `rust class`.
+    pub fn has_rust(&self) -> bool {
+        let has_function = self.funcs.locals().iter().any(|function| {
+            matches!(
+                function.body.kind,
+                crate::mir::MirFunctionKind::Builtin { rust: Some(_), .. }
+            )
+        });
+        let has_class = self
+            .type_defs
+            .locals()
+            .iter()
+            .any(|ty| matches!(&ty.decl, LocalTypeDecl::Class(class) if class.rust.is_some()));
+        has_function || has_class
+    }
+
     /// Span- and line-table-insensitive SHA-256 digest of this [`BcuModule`]
     /// for BEP-085 `compilation_unit_hash` derivation.
     ///

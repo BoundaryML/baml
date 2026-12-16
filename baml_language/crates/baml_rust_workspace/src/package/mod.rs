@@ -41,7 +41,7 @@ const CONNECTORS_PREFIX: &str = "connectors_";
 const PACKAGE_ALIAS: &str = "BamlPackage";
 
 /// The feature that makes each `baml_todo!` a compile error.
-const STRICT_FEATURE: &str = "strict";
+pub const STRICT_FEATURE: &str = "strict";
 
 /// A package with Rust functions or Rust classes.
 pub struct PackageInput<'a> {
@@ -203,8 +203,11 @@ fn types_manifest(name: &str, locations: &Locations) -> String {
          doctest = false\n\
          test = false\n\
          \n\
+         [lints]\n\
+         \n\
          [features]\n\
          {STRICT_FEATURE} = []\n\
+         serde = [\"baml_native_rt/serde\"]\n\
          \n\
          [dependencies]\n\
          baml_native_rt = {runtime}\n"
@@ -224,6 +227,11 @@ fn connectors_manifest(name: &str, types_name: &str, locations: &Locations) -> S
          [lib]\n\
          doctest = false\n\
          test = false\n\
+         \n\
+         [lints]\n\
+         \n\
+         [features]\n\
+         {STRICT_FEATURE} = [\"{types_name}/{STRICT_FEATURE}\"]\n\
          \n\
          [dependencies]\n\
          {types_name} = {{ path = \"{}\" }}\n\
@@ -270,6 +278,7 @@ fn types_crate(
             non_camel_case_types,
             non_snake_case,
             dead_code,
+            unreachable_code,
             clippy::all,
             clippy::pedantic
         )]

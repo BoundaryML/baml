@@ -1,0 +1,13 @@
+[workspace]
+resolver = "3"
+members = ["packages/pkg_regex", "packages/pkg_hash", "packages/pkg_semver", "packages/pkg_io", "packages/pkg_callbacks"]
+
+[workspace.dependencies]
+baml_pkg_regex = { path = ".baml/rust/generated/baml_pkg_regex" }
+baml_pkg_hash = { path = ".baml/rust/generated/baml_pkg_hash" }
+baml_pkg_semver = { path = ".baml/rust/generated/baml_pkg_semver" }
+baml_pkg_io = { path = ".baml/rust/generated/baml_pkg_io" }
+baml_pkg_callbacks = { path = ".baml/rust/generated/baml_pkg_callbacks" }
+
+[workspace.lints.rust]
+refining_impl_trait = "allow"

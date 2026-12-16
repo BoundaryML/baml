@@ -1,9 +1,0 @@
-[package]
-name = "baml_native_pkg_hash_default"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-baml_bindings = { package = "baml_bindings_pkg_hash_default", path = "../../generated/bindings_default" }
-hex = "0.4"
-sha2 = "0.10"

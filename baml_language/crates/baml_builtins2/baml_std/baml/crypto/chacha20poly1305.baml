@@ -41,11 +41,11 @@ rust "std_crypto" class ChaCha20Poly1305 {
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 32 bytes.
-    //rust:gc
+    //rust:allow_object_writes
     rust function new(key: uint8array) -> ChaCha20Poly1305 throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `encrypt`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _encrypt(
         self,
         nonce: uint8array,
@@ -54,7 +54,7 @@ rust "std_crypto" class ChaCha20Poly1305 {
     ) -> uint8array throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `decrypt`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _decrypt(
         self,
         nonce: uint8array,
@@ -152,11 +152,11 @@ rust "std_crypto" class XChaCha20Poly1305 {
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 32 bytes.
-    //rust:gc
+    //rust:allow_object_writes
     rust function new(key: uint8array) -> XChaCha20Poly1305 throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `encrypt`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _encrypt(
         self,
         nonce: uint8array,
@@ -165,7 +165,7 @@ rust "std_crypto" class XChaCha20Poly1305 {
     ) -> uint8array throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `decrypt`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _decrypt(
         self,
         nonce: uint8array,

@@ -53,11 +53,25 @@ use crate::{
 /// # Errors
 ///
 /// Returns [`LoweringError::Internal`] if a package's `.bmeta` interface blob
-/// fails artifact encoding.
+/// fails artifact encoding, and [`LoweringError::RustNeedsNative`] if a package
+/// has Rust functions of its own.
 pub fn emit_linked_program(
     linked: &LinkedMirProgram,
     opt: OptLevel,
 ) -> Result<Program, LoweringError> {
+    for (package, function) in &linked.funcs {
+        let package = &linked.packages[package.as_usize()];
+        if matches!(package.kind, PackageKind::Ordinary)
+            && matches!(
+                function.body.kind,
+                MirFunctionKind::Builtin { rust: Some(_), .. }
+            )
+        {
+            let declared = package.meta.claimed.name.clone();
+            let name = declared.unwrap_or_else(|| package.display_name.to_string());
+            return Err(LoweringError::RustNeedsNative(name));
+        }
+    }
     let layout = LinkedEmitLayout::build(linked, opt);
     let num_types = linked.type_defs.len();
 

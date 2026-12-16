@@ -230,7 +230,7 @@ def stage_sdk(out: Path, cargo: str) -> Path:
             encoding="utf-8",
         )
     channel = read_toolchain_channel()
-    # `baml_native` builds pin the same rustc that built the shipped runtime.
+    # `--native` builds pin the same rustc that built the shipped runtime.
     (sdk / "rust-toolchain.toml").write_text(
         f'[toolchain]\nchannel = "{channel}"\n',
         encoding="utf-8",

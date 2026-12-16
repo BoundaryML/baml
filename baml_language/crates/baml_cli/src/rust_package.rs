@@ -6,7 +6,7 @@
 use std::{collections::HashMap, convert::Infallible, path::PathBuf};
 
 use anyhow::{Context as _, Result};
-use baml_bcu::{BcuModule, FuncKey, LocalTypeDecl, mangle_package_id, mir::MirFunctionKind};
+use baml_bcu::{BcuModule, FuncKey, mangle_package_id, mir::MirFunctionKind};
 use baml_db::{
     ProjectDatabase, SourceRoot,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
@@ -19,23 +19,6 @@ use baml_rust_workspace::package::{
 
 /// The name that a package has for itself.
 const OWN_NAME: &str = "root";
-
-/// Whether the package has a Rust function or a Rust class, so that it needs
-/// Rust crates at all.
-pub(crate) fn has_rust(bcu: &BcuModule) -> bool {
-    let has_function = bcu.funcs.locals().iter().any(|function| {
-        matches!(
-            function.body.kind,
-            MirFunctionKind::Builtin { rust: Some(_), .. }
-        )
-    });
-    let has_class = bcu
-        .type_defs
-        .locals()
-        .iter()
-        .any(|ty| matches!(&ty.decl, LocalTypeDecl::Class(class) if class.rust.is_some()));
-    has_function || has_class
-}
 
 /// Generates the crates of the package `name` at `root`.
 pub(crate) fn generate(
@@ -176,10 +159,10 @@ rust class Session {
     rust function open(name: string) -> Session throws ParseError
     rust function name(self) -> string
     rust function merge(self, other: Session) -> Session
-    //rust:gc
+    //rust:allow_object_writes
     rust function touch(self, users: User[]) -> null
     //rust:async
-    //rust:gc
+    //rust:allow_object_writes
     rust function load(self, key: string) -> User? throws AuthError
 }
 rust class Plain {}
@@ -210,18 +193,18 @@ rust function bytes(data: uint8array, big: bigint) -> uint8array
 rust function boxed(b: Box<int>) -> int
 rust function make(n: int) -> User[]
 rust function sessions(all: Session[], plain: Plain?) -> Session?
-//rust:gc
+//rust:allow_object_writes
 rust function rename(user: User, name: string) -> Report
-//rust:gc
+//rust:allow_object_writes
 rust function typed<T>(item: T) -> T[]
 //rust:async
-//rust:gc
+//rust:allow_object_writes
 rust function each(users: User[], f: (User) -> string throws AuthError) -> string[] throws AuthError
 //rust:async
-//rust:gc
+//rust:allow_object_writes
 rust function run(f: (int) -> int) -> int
 //rust:async
-//rust:gc
+//rust:allow_object_writes
 rust function node(node: Node) -> Node throws unknown
 "#;
 
@@ -244,7 +227,7 @@ rust function node(node: Node) -> Node throws unknown
         let bcu = lower_package_local(&db, root, OptLevel::Zero)
             .as_ref()
             .unwrap();
-        assert!(has_rust(bcu));
+        assert!(bcu.has_rust());
 
         let runtime = Path::new(env!("CARGO_MANIFEST_DIR")).join("../baml_native_rt");
         let locations = Locations {

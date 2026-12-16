@@ -20,7 +20,7 @@ class Class {
 
     /// (internal) Internal native backing `new`; all arguments have been
     /// materialized and every field type is a `type` value.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _new(
         name: string,
         fields: map<string, root.Type | root.WithMeta<root.Type>>,
@@ -57,7 +57,7 @@ class Class {
 
     /// (internal) Internal native backing `extends`; every field type is a
     /// `type` value.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _extends<I>(
         name: string,
         fields: map<string, root.Type | root.WithMeta<root.Type>>,
@@ -65,11 +65,11 @@ class Class {
 
     /// Start an incrementally-defined runtime class. Builders are required when
     /// one or more fields recursively refer to the class being defined.
-    //rust:gc
+    //rust:allow_object_writes
     rust function builder(name: string) -> root.class.Builder throws never
 
     /// Assert-read a named field from a runtime-shaped class instance.
-    //rust:gc
+    //rust:allow_object_writes
     rust function get_field<T>(value: unknown, name: string) -> T
         throws root.errors.CompilationError
 
@@ -118,12 +118,12 @@ class Class {
     /// let type T = ty;  // `ty` is a class held as a `reflect.Type`
     /// let value = reflect.Class.instantiate<T>(fields);
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust function instantiate<T>(fields: map<string, unknown>) -> T
         throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -133,10 +133,10 @@ class Class {
     }
     /// The class's fields, in declaration order. Ownerless: these describe
     /// the type, so `Field.value` on them returns `null`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function fields(self) -> root.class.Field[] throws never
     /// The class declaration's own schema metadata.
-    //rust:gc
+    //rust:allow_object_writes
     rust function metadata(self) -> root.Meta throws never
     /// The class's name, rendered like `to_string`: `Runtime`,
     /// `shape.Inner`, `Box<int>`.
@@ -174,7 +174,7 @@ class Enum {
 
     /// Mint a fresh runtime enum definition. Every evaluation has distinct type
     /// identity even when its name and rows are byte-identical.
-    //rust:gc
+    //rust:allow_object_writes
     rust function new(name: string, values: (string | root.enum.Value)[]) -> root.Enum
         throws root.errors.CompilationError
 
@@ -184,7 +184,7 @@ class Enum {
     /// - `reflect.errors.InvalidArgument` if `value` is not an enum value. The
     ///   parameter is `unknown` by design — the check is a runtime one, so a
     ///   caller that passes a non-enum gets an error value rather than a panic.
-    //rust:gc
+    //rust:allow_object_writes
     rust function get_value(value: unknown) -> string throws root.errors.InvalidArgument
 
     /// The value of the enum `T` whose declared name is `name`.
@@ -210,11 +210,11 @@ class Enum {
     /// ```baml
     /// reflect.Enum.value_of<Team>("Technical") == Team.Technical  // true
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust function value_of<T>(name: string) -> T throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -223,10 +223,10 @@ class Enum {
         }
     }
     /// The enum's variants, in declaration order.
-    //rust:gc
+    //rust:allow_object_writes
     rust function values(self) -> root.enum.Value[] throws never
     /// The enum declaration's own schema metadata.
-    //rust:gc
+    //rust:allow_object_writes
     rust function metadata(self) -> root.Meta throws never
     /// The enum's name, rendered like `to_string`: `Color`, `shape.Kind`.
     function name(self) -> string throws never {
@@ -252,11 +252,11 @@ class Union {
 
     /// (internal) Internal native backing `new`; every member is a `type`
     /// value.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _new(types: root.Type[]) -> root.Union throws root.errors.CompilationError
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -265,7 +265,7 @@ class Union {
         }
     }
     /// The union's members, in canonical order.
-    //rust:gc
+    //rust:allow_object_writes
     rust function member_types(self) -> root.Type[] throws never
 }
 
@@ -277,11 +277,11 @@ class Literal {
     _ty: root.Type,
 
     /// Constructs the literal type matching exactly a string, int, bigint, or bool value.
-    //rust:gc
+    //rust:allow_object_writes
     rust function new(value: string | int | bigint | bool) -> root.Literal throws never
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -293,7 +293,7 @@ class Literal {
     /// Returns the string, int, bigint, bool, or enum variant represented by this literal type.
     /// The return type is unknown because enum variants can belong to any enum.
     /// This API cannot return class values today.
-    //rust:gc
+    //rust:allow_object_writes
     rust function value(self) -> unknown throws never
 }
 
@@ -305,7 +305,7 @@ class Array {
     _ty: root.Type,
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -314,7 +314,7 @@ class Array {
         }
     }
     /// The type of the array's elements.
-    //rust:gc
+    //rust:allow_object_writes
     rust function element_type(self) -> root.Type throws never
 }
 
@@ -331,11 +331,11 @@ class Map {
     }
 
     /// (internal) Internal native backing `new`; both types are `type` values.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _new(key: root.Type, value: root.Type) -> root.Map throws never
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -344,10 +344,10 @@ class Map {
         }
     }
     /// The type of the map's keys.
-    //rust:gc
+    //rust:allow_object_writes
     rust function key_type(self) -> root.Type throws never
     /// The type of the map's values.
-    //rust:gc
+    //rust:allow_object_writes
     rust function value_type(self) -> root.Type throws never
 }
 
@@ -359,12 +359,12 @@ class Interface {
     _ty: root.Type,
 
     /// Start a structural witness for a static interface.
-    //rust:gc
+    //rust:allow_object_writes
     rust function implementation<I>() -> root.interface.Implementation
         throws root.errors.CompilationError
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -382,7 +382,7 @@ class Primitive {
     _ty: root.Type,
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -401,7 +401,7 @@ class Function {
     _ty: root.Type,
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -410,10 +410,10 @@ class Function {
         }
     }
     /// The function's parameters, in declaration order.
-    //rust:gc
+    //rust:allow_object_writes
     rust function params(self) -> root.function.Parameter[] throws never
     /// The function's return type.
-    //rust:gc
+    //rust:allow_object_writes
     rust function return_type(self) -> root.Type throws never
 }
 
@@ -424,18 +424,18 @@ class Tuple {
         Tuple._new(root._as_types(element_types))
     }
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function _new(element_types: root.Type[]) -> root.Tuple throws never
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function instantiate<T>(values: unknown[]) -> T throws root.errors.InvalidArgument
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function get_element(value: unknown, index: int) -> unknown
         throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `as_type`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
@@ -443,6 +443,6 @@ class Tuple {
             self._as_type()
         }
     }
-    //rust:gc
+    //rust:allow_object_writes
     rust function element_types(self) -> root.Type[] throws never
 }

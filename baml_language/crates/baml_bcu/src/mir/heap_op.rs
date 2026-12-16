@@ -29,7 +29,7 @@ use borsh::{BorshDeserialize, BorshSerialize};
 //   1. Can it be pure BAML?                         -> Write pure BAML, not a HeapOp.
 //   2. Is it a pure 1-instruction scalar CPU op?    -> Add a MIR `UnaryOp` / `BinOp` instead.
 //   3. Is it OS/IO, libm/bigint math, a codec/parser, or a `reflect.*`/`trace.*`/`sap.*`
-//      subsystem op?                                -> Use `rust function` (BEP-092 / `//rust:gc`).
+//      subsystem op?                                -> Use `rust function` (BEP-092 / `//rust:allow_object_writes`).
 //   4. Is it a hot, infallible raw-layout op?       -> `InlineHeapOp` (`pure`/`alloc`/`in_place_mut`/`in_place_mut_alloc`).
 //   5. Does it need capabilities BEP-092 cannot express (generic `<T>`, arbitrary `Value`,
 //      GC write barriers, callback re-entry)?       -> `fallible` (`FallibleHeapOp`, capability boundary — NOT a speed win).

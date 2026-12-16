@@ -90,7 +90,7 @@ fn user_rust_function_tokio_spawn_interop_and_drop_abort_cancellation() {
     TOKIO_STARTED.store(false, Ordering::SeqCst);
     TOKIO_ABORTED.store(false, Ordering::SeqCst);
 
-    // Part 1: User `//rust:gc + //rust:async` function invoking `cx.tokio_spawn(..)`
+    // Part 1: User `//rust:allow_object_writes + //rust:async` function invoking `cx.tokio_spawn(..)`
     // AND `tokio_spawn_blocking(..)` and allocating a GC string return value.
     async fn user_tokio_compute(cx: &mut AsyncCx<'_>) -> String {
         let a = cx

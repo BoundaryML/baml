@@ -25,15 +25,15 @@
 rust "std_crypto" class Sha256 {
     /// Creates a hasher with no data fed into it yet. Calling `finish` on it
     /// immediately returns the digest of the empty message.
-    //rust:gc
+    //rust:allow_object_writes
     rust function new() -> Sha256 throws never
 
     /// (internal) The Rust implementation of `update`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _update(self, data: uint8array) -> void throws never
 
     /// (internal) The Rust implementation of `finish`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _finish(self) -> uint8array throws never
 
     implements Hasher {

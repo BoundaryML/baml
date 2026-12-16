@@ -1,0 +1,15 @@
+[package]
+name = "pkg_callbacks"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "baml_src/lib.rs"
+
+[dependencies]
+baml_pkg_callbacks = { workspace = true }
+tokio = { version = "1", features = ["time"] }
+
+[lints]
+workspace = true

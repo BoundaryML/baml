@@ -71,7 +71,7 @@ class Builder {
 
     /// (internal) Internal native backing `field`; a field type that is not
     /// pending is a `type` value.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _field(
         self,
         name: string,
@@ -83,12 +83,12 @@ class Builder {
     ///
     /// Only the fields are copied. The new class gets neither `some_class`'s
     /// own metadata nor its interfaces; it implements what `build` is given.
-    //rust:gc
+    //rust:allow_object_writes
     rust function fields_from(self, some_class: root.Class) -> Builder
         throws root.errors.CompilationError
 
     /// A statically-distinct reference to this builder's eventual class type.
-    //rust:gc
+    //rust:allow_object_writes
     rust function type(self) -> PendingType throws never
 
     /// Validate and freeze this builder's complete connected recursive group.
@@ -99,7 +99,7 @@ class Builder {
     }
 
     /// (internal) Internal native backing `build`; all arguments have been materialized.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _build(self, implementations: root.interface.Implementation[]) -> root.Class
         throws root.errors.CompilationError
 }
@@ -112,11 +112,11 @@ class PendingType {
     _resolved: root.Type?,
 
     /// Construct an array over this pending type.
-    //rust:gc
+    //rust:allow_object_writes
     rust function array(self) -> PendingType throws never
 
     /// Construct the canonical union of this pending type and null.
-    //rust:gc
+    //rust:allow_object_writes
     rust function optional(self) -> PendingType throws never
 
     /// Construct a union containing this pending type and `others`.
@@ -134,11 +134,11 @@ class PendingType {
 
     /// (internal) Internal native backing `union`; a member that is not
     /// pending is a `type` value.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _union(self, others: (root.Type | PendingType)[]) -> PendingType throws never
 
     /// Return the frozen type, or null while any referenced builder is pending.
-    //rust:gc
+    //rust:allow_object_writes
     rust function resolved(self) -> root.Type? throws never
 
     /// Pair this pending reference with schema metadata, mirroring `reflect.Type.meta`.

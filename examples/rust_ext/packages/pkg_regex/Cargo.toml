@@ -1,0 +1,15 @@
+[package]
+name = "pkg_regex"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "baml_src/lib.rs"
+
+[dependencies]
+baml_pkg_regex = { workspace = true }
+regex = "1"
+
+[lints]
+workspace = true

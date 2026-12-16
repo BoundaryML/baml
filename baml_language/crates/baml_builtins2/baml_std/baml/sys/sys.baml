@@ -429,7 +429,7 @@ function exit(code: int) -> never throws never {
 }
 
 /// Returns the command-line arguments passed to the BAML program, as an array of strings.
-//rust:gc
+//rust:allow_object_writes
 rust "std_sys" function argv() -> string[] throws never
 
 /// Returns the process ID of the current process.

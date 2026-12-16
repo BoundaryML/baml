@@ -95,7 +95,7 @@ class SerializationError {
 ///
 /// - `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
 ///   a fraction or exponent too large for a `float`.
-//rust:gc
+//rust:allow_object_writes
 rust "std_json" function parse(s: string) -> json throws ParseError
 
 /// Parses JSON text and decodes it into `T`.

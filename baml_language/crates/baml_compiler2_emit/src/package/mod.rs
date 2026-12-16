@@ -30,7 +30,7 @@ use baml_compiler2_hir::{
         file_type_aliases, interface_data, let_data, type_alias_data,
     },
     loc::FunctionLoc,
-    package::{package_functions, visible_packages},
+    package::{lang_roots, package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::{layout, lower::qualify_def};
 use baml_compiler2_mir::RuntimeLowering;
@@ -53,7 +53,8 @@ use bodies::RefTables;
 ///
 /// # Errors
 ///
-/// A body that fails to lower, or a dependency cycle among its `let`s.
+/// A body that fails to lower, a dependency cycle among its `let`s, or a Rust
+/// function outside the standard library.
 pub fn emit_package(
     db: &dyn crate::Db,
     root: SourceRoot,
@@ -66,6 +67,13 @@ pub fn emit_package(
     let module = baml_compiler2_mir::lower_package(db, root, opt)
         .as_ref()
         .map_err(|err| crate::package_lowering_error(db, root, err))?;
+    if lang_roots(db).package_of(root).is_none() && module.has_rust() {
+        let name = match &root.claim(db).name {
+            Some(name) => name.clone(),
+            None => root.path(db).display().to_string(),
+        };
+        return Err(LoweringError::RustNeedsNative(name));
+    }
     let resolver = baml_compiler2_mir::BcuResolver::new(db, root, module)
         .map_err(|err| LoweringError::Internal(format!("resolving BCU module: {err}")))?;
     let class_fields = class_field_snapshot(db, visible_packages(db, root));

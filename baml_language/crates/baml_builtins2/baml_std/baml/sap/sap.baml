@@ -8,13 +8,13 @@
 rust "std_sap" class _ParseCache<T> {
     /// (internal) Final SAP operation shared by streams and public SAP.
     //baml:dispatches from_json from_llm_output
-    //rust:gc
+    //rust:allow_object_writes
     //rust:async
     rust function _parse_final(self, json: string) -> T throws root.errors.LlmClient
 
     /// (internal) Partial SAP operation used by `ai.stream.Stream`.
     //baml:dispatches from_json from_llm_output
-    //rust:gc
+    //rust:allow_object_writes
     //rust:async
     rust function _parse_partial(self, json: string) -> T | _NoYield throws root.errors.LlmClient
 }
@@ -46,14 +46,14 @@ class _Rejected {
 /// derives them from the receiver's type — so a static method would be given
 /// operand slots the call site never fills. Instance methods on a generic
 /// class (`_parse_final`, `_parse_partial`) are threaded correctly.
-//rust:gc
+//rust:allow_object_writes
 rust "std_sap" function _new_parse_cache<T>() -> _ParseCache<T> throws root.errors.ParseError
 
 /// (internal) Whether a model writes some part of `T` as a
 /// `baml.FromLlmOutput` shape. Then JSON that is already a value of `T` may
 /// still read as another one: for `baml.time.Instant | string`, the string
 /// `"2026-01-01T00:00:00Z"` reads as an `Instant`.
-//rust:gc
+//rust:allow_object_writes
 rust "std_sap" function _reads_shapes<T>() -> bool throws never
 
 /// Parse an LLM's raw text output into `T` with Schema-Aligned Parsing.
@@ -114,6 +114,6 @@ function parse_type(t: reflect.Type, text: string) -> unknown throws root.errors
 ///   `never` or a function, a type that requires one of those, and a class
 ///   with a `@skip` field whose type has no value to fill in.
 //baml:dispatches from_json from_llm_output
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust "std_sap" function coerce<T>(value: root.json.json) -> T throws root.errors.ParseError

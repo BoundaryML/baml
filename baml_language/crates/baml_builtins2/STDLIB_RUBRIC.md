@@ -43,7 +43,7 @@ A function belongs in Tier 3 **only if** it satisfies at least one branch of the
 
 ---
 
-### Tier 4: `rust function` (BEP-092 FFI & `//rust:gc` Runtime Subsystems)
+### Tier 4: `rust function` (BEP-092 FFI & `//rust:allow_object_writes` Runtime Subsystems)
 
 The **default for everything native** that does not meet Tier 3's two-part rule.
 
@@ -51,7 +51,7 @@ The **default for everything native** that does not meet Tier 3's two-part rule.
   - OS / filesystem / process / network / environment I/O (`baml.sys.argv`, `baml.fs.*`, `baml.http.*`, `baml.net.*`, `baml.env.*`),
   - `libm` transcendental / complex math and arbitrary-precision `bigint` math (`Float.round`, `Float.sin`, `Float.pow`, `Bigint.to_int`, `Bigint.isqrt`, `Bigint.parse`),
   - Unicode / string algorithms, parsers, codecs, crypto, regex, CSV, TOML, YAML, untyped JSON text parsing (`baml.json.parse`),
-  - Large runtime subsystems that need GC heap access (`reflect.*`, `trace.*`, `baml.sap.*`) via `//rust:gc`, keeping them out of the MIR instruction set.
+  - Large runtime subsystems that need GC heap access (`reflect.*`, `trace.*`, `baml.sap.*`) via `//rust:allow_object_writes`, keeping them out of the MIR instruction set.
 - **Benefits**:
   - **Zero N × M compiler/backend churn** (no MIR enum variants, parser rules, optimizer cases, verifier checks, or per-backend lowering),
   - **Clean modular crate linking** (dead-strippable, keeps minimal binaries lean),
@@ -67,7 +67,7 @@ The **default for everything native** that does not meet Tier 3's two-part rule.
 | **`InlineHeapOp`** (`Pure`, `Alloc`, `InPlaceMut`, `InPlaceMutAlloc`) | High: inlines, register args, no `argv[]` marshaling, no exception check; no GC safepoint on `Pure`/`InPlaceMut` | High: effect-typed (`may_gc`, `has_side_effects`), Steensgaard escape analysis, DCE/CSE/LICM on `Pure` | Small direct call / inline sequence | High (every compiler pass + every backend) | Hot raw-layout primitives that never throw or suspend (`string_len`, `array_push`, `sync_admitted`, …) |
 | **`FallibleHeapOp`** (`Terminator::HeapCall`) | Neutral vs `rust function` (needs unwind edge + error path + safepoint) | Low (CFG terminator barrier; only selected ops have escape models) | Medium (unwind metadata + dispatch) | High (every compiler pass + every backend) | **Capability boundary, NOT a speed win**: only when BEP-092 FFI cannot express generic `<T>`, arbitrary `Value`, GC write barriers, or user callback re-entry without leaking runtime internals |
 | **`SuspendHeapOp`** (`Terminator::HeapCall` + `//baml:trust_me_bro(suspend)`) | Scheduler yield path | Low (full yield barrier; statically tracked by `init_io` / suspend checker) | Small core scheduler hook (no Tokio pull-in) | High (every compiler pass + every backend) | **Tokio-free scheduler boundary**: core fiber/timer/GC suspension points (`AwaitAny`, `SyncWait`, `SysSleep`, `SysCollectGarbage`, `CallHostValue`) so pure binaries stay Tokio-free |
-| **`rust function`** (BEP-092 FFI / `//rust:gc`) | Fast & scales with BEP-092 ABI improvements | Opaque call | Modular / dead-strippable per crate | **Lowest (O(1))**: declare in `.baml`, implement once in Rust | **Default for all native code**: OS/IO, `libm`/bigint math, parsers/codecs/crypto, `baml.sys.argv`, `baml.json.parse`, `reflect.*`, `trace.*`, `baml.sap.*` |
+| **`rust function`** (BEP-092 FFI / `//rust:allow_object_writes`) | Fast & scales with BEP-092 ABI improvements | Opaque call | Modular / dead-strippable per crate | **Lowest (O(1))**: declare in `.baml`, implement once in Rust | **Default for all native code**: OS/IO, `libm`/bigint math, parsers/codecs/crypto, `baml.sys.argv`, `baml.json.parse`, `reflect.*`, `trace.*`, `baml.sap.*` |
 
 ---
 

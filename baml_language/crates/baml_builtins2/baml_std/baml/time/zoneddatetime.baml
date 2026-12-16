@@ -183,7 +183,7 @@ class ZonedDateTime {
     ///
     /// - `baml.errors.ParseError` if `s` is not an RFC 3339 timestamp, or its
     ///   bracketed annotation is empty.
-    //rust:gc
+    //rust:allow_object_writes
     rust "std_time" function parse(s: string) -> ZonedDateTime throws root.errors.ParseError
 
     implements root.ToString {

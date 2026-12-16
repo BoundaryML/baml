@@ -80,7 +80,7 @@ impl RustCallAbi {
         signature
             .filter(|sig| {
                 let has_self = sig.param_names.first().is_some_and(|name| name == "self");
-                !rust.directives.has(RustDirective::Gc)
+                !rust.directives.has(RustDirective::ObjectWrites)
                     && type_arity == 0
                     && is_never(&sig.throws_type)
                     && !(is_rust_class_method && has_self)

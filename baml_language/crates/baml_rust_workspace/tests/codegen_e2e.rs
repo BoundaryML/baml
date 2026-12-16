@@ -6,7 +6,7 @@
 //!    a real `cargo check --offline --workspace` on the generated `baml_native/`!
 //! 2. Idempotent disk sync, preserving author edits in `Cargo.toml` and `crates/*`,
 //!    and pruning stale `generated/bindings_*` + `generated/glue_*` directories.
-//! 3. Strict mode rejecting non-owned types without `//rust:gc`.
+//! 3. Strict mode rejecting non-owned types without `//rust:allow_object_writes`.
 //! 4. `external_crates` skipping `"baml_runtime"` scaffolds/glue.
 
 use std::{
@@ -144,11 +144,12 @@ fn make_rust_fn(
     type_param_names: &[&str],
 ) -> LocalFunc {
     let arity = param_names.len();
-    let kind = if directives.has(RustDirective::Async) && !directives.has(RustDirective::Gc) {
-        BuiltinKind::Io
-    } else {
-        BuiltinKind::Vm
-    };
+    let kind =
+        if directives.has(RustDirective::Async) && !directives.has(RustDirective::ObjectWrites) {
+            BuiltinKind::Io
+        } else {
+            BuiltinKind::Vm
+        };
     LocalFunc {
         key,
         file: None,
@@ -487,7 +488,7 @@ fn build_full_matrix_bcu() -> (BcuModule, BcuMeta, BcuMeta) {
         TypeDefRef::new(WireName::qualified(DepSlot(2), vec![], Name::new("User"))),
     ];
 
-    let gc = RustDirectives::NONE.with(RustDirective::Gc);
+    let gc = RustDirectives::NONE.with(RustDirective::ObjectWrites);
     let async_only = RustDirectives::NONE.with(RustDirective::Async);
     let gc_async = gc.with(RustDirective::Async);
 
@@ -652,7 +653,7 @@ fn build_full_matrix_bcu() -> (BcuModule, BcuMeta, BcuMeta) {
             TyTemplate::Class(io_err_tid, Box::new([])),
             &[],
         ),
-        // 8. Mode 3 (`//rust:gc` sync) generic method on `Boxed<T>` + imported opaque `rust class`
+        // 8. Mode 3 (`//rust:allow_object_writes` sync) generic method on `Boxed<T>` + imported opaque `rust class`
         make_rust_fn(
             FuncKey::Method {
                 class: boxed_tid,
@@ -670,7 +671,7 @@ fn build_full_matrix_bcu() -> (BcuModule, BcuMeta, BcuMeta) {
             TyTemplate::Never,
             &["T"],
         ),
-        // 9. Mode 4 (`//rust:gc` + `//rust:async`) with `throws unknown` + `reflect.Type`
+        // 9. Mode 4 (`//rust:allow_object_writes` + `//rust:async`) with `throws unknown` + `reflect.Type`
         make_rust_fn(
             FuncKey::Free(WireName::qualified(
                 DepSlot::SELF,
@@ -957,7 +958,7 @@ fn strict_mode_rejects_non_owned_without_gc_directive() {
     };
 
     let err = generate_workspace("pkg", &bcu, &[], &default_test_opts())
-        .expect_err("strict mode should require //rust:gc for `unknown` param");
+        .expect_err("strict mode should require //rust:allow_object_writes for `unknown` param");
     assert!(matches!(err, CodegenError::RequiresGcDirective { .. }));
 
     // With `implicit_gc_fallback: true`, the same BCU succeeds and promotes to GC mode.
@@ -1310,7 +1311,7 @@ fn bep092_ergonomics_pruning_sdk_symlink_and_umbrella_cargo_checks() {
                 Name::new("gc_ops"),
             )),
             None,
-            RustDirectives::NONE.with(RustDirective::Gc),
+            RustDirectives::NONE.with(RustDirective::ObjectWrites),
             &["pt", "pat"],
             vec![
                 TyTemplate::Class(TypeDefId::new(3), Box::new([])),

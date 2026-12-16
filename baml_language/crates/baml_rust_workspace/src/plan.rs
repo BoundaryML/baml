@@ -182,7 +182,7 @@ impl PlannedTy {
         matches!(self, Self::Int | Self::Float | Self::Bool | Self::Null)
     }
 
-    /// Whether this type is passed as a scalar (unrooted) even in `//rust:gc` mode.
+    /// Whether this type is passed as a scalar (unrooted) even in `//rust:allow_object_writes` mode.
     pub fn is_gc_scalar(&self) -> bool {
         matches!(
             self,
@@ -313,9 +313,9 @@ pub enum CallMode {
     OwnedSync { bare_scalar: bool },
     /// `//rust:async` (owned inputs & output, `impl Future + Send`).
     OwnedAsync,
-    /// `//rust:gc` (`gc: &mut Gc<'s>`, rooted handles, `Result<R, ...>`).
+    /// `//rust:allow_object_writes` (`gc: &mut Gc<'s>`, rooted handles, `Result<R, ...>`).
     GcSync,
-    /// `//rust:gc` + `//rust:async` (`cx: &mut AsyncCx<'s>`, `impl Future<Output = Result<R, ...>> + Send`).
+    /// `//rust:allow_object_writes` + `//rust:async` (`cx: &mut AsyncCx<'s>`, `impl Future<Output = Result<R, ...>> + Send`).
     GcAsync,
 }
 
@@ -386,7 +386,7 @@ pub struct PlannedRustFn {
     /// When `returns_own_rust_class` is true, the linker-resolved `__baml_class_*`
     /// symbol name of the enclosing `rust class` for `box_rust_class_by_class`.
     pub own_rust_class_symbol: Option<String>,
-    /// In-scope generic type parameter names (passed as `Type<'s>` args under `//rust:gc`).
+    /// In-scope generic type parameter names (passed as `Type<'s>` args under `//rust:allow_object_writes`).
     pub type_param_names: Vec<String>,
     /// Regular parameters (for a plain class `self` method, `this` is param 0;
     /// for a `rust class` `self` method, `&self` is NOT in this vec).
@@ -2120,7 +2120,7 @@ impl<'a> Planner<'a> {
         enclosing_rust_class: Option<&TypePath>,
     ) -> Result<PlannedRustFn, CodegenError> {
         let is_async = rust_meta.directives.has(RustDirective::Async);
-        let explicit_gc = rust_meta.directives.has(RustDirective::Gc);
+        let explicit_gc = rust_meta.directives.has(RustDirective::ObjectWrites);
         let owner_ns: Vec<String> = match owner {
             TraitOwner::Namespace(ns) => ns.clone(),
             TraitOwner::Class { path, .. } => path.modules.clone(),
@@ -2173,15 +2173,16 @@ impl<'a> Planner<'a> {
         let mut gc_reason: Option<String> = None;
         if !explicit_gc {
             if !sig.type_param_names.is_empty() {
-                // Generic params require `//rust:gc` if any param/return/throw isn't owned,
-                // or if type_params are present at all (BEP-092 passes `Type<'s>` under `//rust:gc`).
-                gc_reason = Some("generic type parameters require //rust:gc".to_string());
+                // Generic params require `//rust:allow_object_writes` if any param/return/throw isn't owned,
+                // or if type_params are present at all (BEP-092 passes `Type<'s>` under `//rust:allow_object_writes`).
+                gc_reason =
+                    Some("generic type parameters require //rust:allow_object_writes".to_string());
             }
             if gc_reason.is_none() {
                 for p in &params {
                     if !p.ty.has_owned_in_crate(crate_name) {
                         gc_reason = Some(format!(
-                            "parameter `{}` has no owned Rust form (requires //rust:gc)",
+                            "parameter `{}` has no owned Rust form (requires //rust:allow_object_writes)",
                             p.name
                         ));
                         break;
@@ -2192,7 +2193,10 @@ impl<'a> Planner<'a> {
                 && !returns_own_rust_class
                 && !return_ty.has_owned_in_crate(crate_name)
             {
-                gc_reason = Some("return type has no owned Rust form (requires //rust:gc)".into());
+                gc_reason = Some(
+                    "return type has no owned Rust form (requires //rust:allow_object_writes)"
+                        .into(),
+                );
             }
             if gc_reason.is_none() {
                 match &throws {
@@ -2200,7 +2204,7 @@ impl<'a> Planner<'a> {
                     ThrowsPlan::Single(ty) => {
                         if !ty.has_owned() {
                             gc_reason = Some(
-                                "thrown type has no owned Rust form (requires //rust:gc)".into(),
+                                "thrown type has no owned Rust form (requires //rust:allow_object_writes)".into(),
                             );
                         }
                     }
@@ -2211,7 +2215,7 @@ impl<'a> Planner<'a> {
                     } => {
                         if *has_dynamic || variants.iter().any(|v| !v.ty.has_owned()) {
                             gc_reason = Some(
-                                "dynamic or non-owned throws clause requires //rust:gc".into(),
+                                "dynamic or non-owned throws clause requires //rust:allow_object_writes".into(),
                             );
                         }
                     }

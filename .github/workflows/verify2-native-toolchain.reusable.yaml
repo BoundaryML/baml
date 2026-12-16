@@ -2,7 +2,7 @@ name: BAML Release - Verify native toolchain
 
 # Pre-publish gate: installs the candidate wrapper and toolchain archives into
 # an empty BAML_HOME with the official installer, then checks, tests, runs and
-# packs the Rust extension examples (`examples/rust_ext/{pkg_regex,pkg_io,app}`)
+# packs the Rust extension examples (`pkg_regex`, `pkg_io` and `app` in `examples/rust_ext`)
 # with `--native` and runs the packed binaries. The checkout is sparse (no
 # `baml_language/`), so the toolchain cannot borrow a development checkout's
 # Rust SDK or prebuilt runtime archives.

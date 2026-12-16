@@ -41,9 +41,8 @@ use serde::Serialize;
 use sys_native::SysOpsExt;
 
 use crate::{
-    ExitCode,
     commands::release_version,
-    native_build::{NativeBuildConfig, NativeBuildOutcome, NativeBuildProfile},
+    native_build::{NativeBuildConfig, NativeBuildProfile},
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{Scope, validate_file_project_flags},
     reporter::Reporter,
@@ -55,10 +54,9 @@ use crate::{
 /// help wording and `Build options` ordering.
 #[derive(Args, Clone, Debug, Default)]
 pub struct NativeBuildFlags {
-    /// Continue building native Rust extensions even when fresh `todo!()`
-    /// scaffolds were just written (requires `--native`).
+    /// Fail if a Rust function is still a `baml_todo!` (requires `--native`).
     #[arg(long, help_heading = "Build options")]
-    pub allow_todo: bool,
+    pub strict: bool,
 
     /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
     /// `--native` linking.
@@ -75,8 +73,8 @@ impl NativeBuildFlags {
     /// Reject native-only flags when `--native` is not enabled.
     pub(crate) fn validate(&self, native: bool) -> Result<()> {
         if !native {
-            if self.allow_todo {
-                crate::usage_bail!("`--allow-todo` can only be used with `--native`.");
+            if self.strict {
+                crate::usage_bail!("`--strict` can only be used with `--native`.");
             }
             if self.runtime_lib.is_some() {
                 crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
@@ -99,7 +97,7 @@ impl NativeBuildFlags {
             profile,
             runtime_lib: self.runtime_lib.as_deref(),
             std_lib_dir: self.std_lib_dir.as_deref(),
-            allow_todo: self.allow_todo,
+            strict: self.strict,
             reporter,
         }
     }
@@ -157,8 +155,7 @@ pub(crate) fn load_linked_mir(
 }
 
 /// Compile a temporary host-native executable (`Dev` profile) for `run --native`
-/// or `test --native`. Returns `Ok(None)` when fresh scaffolds were written
-/// without `--allow-todo` (the caller should exit with [`ExitCode::Usage`]).
+/// or `test --native`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_temp_native_exe(
     prefix: &str,
@@ -170,7 +167,7 @@ pub(crate) fn compile_temp_native_exe(
     pack_mode: &baml_cranelift::PackMode,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
-) -> Result<Option<TempNativeExe>> {
+) -> Result<TempNativeExe> {
     let temp_dir = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir()
@@ -183,15 +180,20 @@ pub(crate) fn compile_temp_native_exe(
     };
     let exe_path = temp_dir.path().join(bin_name);
     let config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
-    match crate::native_build::build_native_executable(
-        db, package, linked, roots, pack_mode, &exe_path, &config,
-    )? {
-        NativeBuildOutcome::Built { output_path, .. } => Ok(Some(TempNativeExe {
-            _temp_dir: temp_dir,
-            path: output_path,
-        })),
-        NativeBuildOutcome::Scaffolded { .. } => Ok(None),
-    }
+    crate::native_build::build_native_artifact(
+        db,
+        package,
+        linked,
+        roots,
+        Some(pack_mode),
+        &exe_path,
+        crate::native_link::NativeOutputKind::Executable,
+        &config,
+    )?;
+    Ok(TempNativeExe {
+        _temp_dir: temp_dir,
+        path: exe_path,
+    })
 }
 
 /// Package one or more BAML targets as a standalone executable.
@@ -276,11 +278,6 @@ pub struct PackArgs {
     #[arg(long, help_heading = "Build options")]
     pub shared: bool,
 
-    /// Materialize `baml_native/generated/` Rust bindings and scaffolds without
-    /// invoking Cargo or linking (requires `--native`).
-    #[arg(long, help_heading = "Build options")]
-    pub codegen_only: bool,
-
     #[command(flatten)]
     pub native_flags: NativeBuildFlags,
 
@@ -306,10 +303,6 @@ pub(crate) enum PackReport {
         target: String,
         backend: &'static str,
         size_bytes: u64,
-    },
-    CodegenOnly {
-        generated_dir: PathBuf,
-        scaffolded_crates: Vec<String>,
     },
 }
 
@@ -495,28 +488,9 @@ impl PackArgs {
     }
 
     /// Native AOT packaging pipeline: `LinkedMirProgram` -> `baml_cranelift` ->
-    /// link `.o` + optional BEP-092 umbrella archive + `libbex2_runtime.a` ->
+    /// link `.o` + the Rust of its packages + `libbex2_runtime.a` ->
     /// standalone executable.
     fn run_native(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
-        if self.codegen_only {
-            let (db, package, (), needs_format_hint) = load_checked_world(
-                self.file.as_deref(),
-                self.project_dir.as_deref(),
-                "cannot generate native bindings: compilation errors found",
-                |_| Ok(()),
-            )?;
-            if needs_format_hint {
-                reporter.warning(crate::run_command::FORMAT_HINT);
-            }
-            reporter.spin("Generating", "native Rust bindings");
-            let result = crate::native_build::sync_codegen_only(&db, package)?;
-            reporter.finish("Finished", result.generated_dir.display().to_string());
-            return Ok(Outcome::ok(PackReport::CodegenOnly {
-                generated_dir: result.generated_dir,
-                scaffolded_crates: result.scaffolded_crates,
-            }));
-        }
-
         let (db, package, linked, needs_format_hint) = load_linked_mir(
             self.file.as_deref(),
             self.project_dir.as_deref(),
@@ -582,7 +556,7 @@ impl PackArgs {
         let config =
             self.native_flags
                 .build_config(target_triple, NativeBuildProfile::Release, reporter);
-        match crate::native_build::build_native_artifact(
+        let size_bytes = crate::native_build::build_native_artifact(
             &db,
             package,
             &linked,
@@ -591,36 +565,27 @@ impl PackArgs {
             &output_path,
             output_kind,
             &config,
-        )? {
-            NativeBuildOutcome::Built {
-                output_path,
-                size_bytes,
-            } => {
-                let (kind, mode_tag) = if self.shared {
-                    ("shared-library", "native, shared")
-                } else {
-                    ("executable", "native")
-                };
-                reporter.finish(
-                    "Finished",
-                    format!(
-                        "{} [{label}, {}, {mode_tag}]",
-                        output_path.display(),
-                        target_triple
-                    ),
-                );
-                Ok(Outcome::ok(PackReport::Artifact {
-                    artifact_path: output_path,
-                    kind,
-                    target: target_triple.to_string(),
-                    backend: "native",
-                    size_bytes,
-                }))
-            }
-            NativeBuildOutcome::Scaffolded { .. } => {
-                Ok(Outcome::new(PackReport::Silent, ExitCode::Usage))
-            }
-        }
+        )?;
+        let (kind, mode_tag) = if self.shared {
+            ("shared-library", "native, shared")
+        } else {
+            ("executable", "native")
+        };
+        reporter.finish(
+            "Finished",
+            format!(
+                "{} [{label}, {}, {mode_tag}]",
+                output_path.display(),
+                target_triple
+            ),
+        );
+        Ok(Outcome::ok(PackReport::Artifact {
+            artifact_path: output_path,
+            kind,
+            target: target_triple.to_string(),
+            backend: "native",
+            size_bytes,
+        }))
     }
 
     /// Validate flag combinations the clap-side `Args` derive can't catch.
@@ -640,9 +605,6 @@ impl PackArgs {
         }
         if self.shared && !self.native {
             crate::usage_bail!("`--shared` can only be used with `--native`.");
-        }
-        if self.codegen_only && !self.native {
-            crate::usage_bail!("`--codegen-only` can only be used with `--native`.");
         }
         self.native_flags.validate(self.native)?;
         if self.native && self.telemetry.embed_telemetry {
@@ -1267,7 +1229,6 @@ mod tests {
             host_binary: None,
             native: false,
             shared: false,
-            codegen_only: false,
             native_flags: NativeBuildFlags::default(),
             project_dir: None,
             package: crate::project_load::PackageArg::default(),

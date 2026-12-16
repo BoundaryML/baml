@@ -110,7 +110,12 @@ pub fn generate_umbrella_crate(
     Ok(generated)
 }
 
-fn write_file_if_changed_atomic(path: &Path, content: &str) -> Result<(), std::io::Error> {
+/// Writes a file unless it already has this content, so that its modification
+/// time only moves when there is something to compile again.
+///
+/// # Errors
+/// If the file cannot be written.
+pub fn write_file_if_changed_atomic(path: &Path, content: &str) -> Result<(), std::io::Error> {
     if fs::read_to_string(path).ok().as_deref() == Some(content) {
         return Ok(());
     }

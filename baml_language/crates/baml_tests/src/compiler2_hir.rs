@@ -2336,7 +2336,7 @@ function target() -> int { 1 }
 //rust:async
 rust "http" function top_get(url: string) -> string
 
-//rust:gc
+//rust:allow_object_writes
 rust function top_bare() -> int
 
 builtin function top_intrinsic() -> int
@@ -2388,7 +2388,7 @@ class PlainClass {
         assert_eq!(top_bare.rust_crate, None);
         assert_eq!(
             top_bare.directives,
-            RustDirectives::NONE.with(RustDirective::Gc)
+            RustDirectives::NONE.with(RustDirective::ObjectWrites)
         );
 
         let top_intrinsic = function_data(&db, find_function_loc(&db, file, "top_intrinsic"));

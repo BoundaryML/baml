@@ -1,0 +1,9 @@
+[package]
+name = "app"
+
+[dependencies]
+pkg_regex = { path = "../../packages/pkg_regex" }
+pkg_hash = { path = "../../packages/pkg_hash" }
+pkg_semver = { path = "../../packages/pkg_semver" }
+pkg_io = { path = "../../packages/pkg_io" }
+pkg_callbacks = { path = "../../packages/pkg_callbacks" }

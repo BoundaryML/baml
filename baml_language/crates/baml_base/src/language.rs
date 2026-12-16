@@ -18,9 +18,9 @@ pub enum SchemaAttributeArguments {
 pub enum RustDirective {
     /// `//rust:async`: the Rust method is async and may suspend the task.
     Async,
-    /// `//rust:gc`: the Rust method receives the GC scope and rooted BAML
-    /// heap handles instead of marshaled Rust values.
-    Gc,
+    /// `//rust:allow_object_writes`: the Rust method can create and change BAML
+    /// objects, which it gets as rooted handles.
+    ObjectWrites,
 }
 
 impl RustDirective {

@@ -273,7 +273,8 @@ impl TypeExprKind {
     );
     type_expr_children!(
         /// [`Self::children`], mutably.
-        children_mut, mut
+        children_mut,
+        mut
     );
 }
 

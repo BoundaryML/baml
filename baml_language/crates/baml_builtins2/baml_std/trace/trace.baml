@@ -60,7 +60,7 @@ rust class Options {
     }
 
     /// (internal) The native backing `context`; every argument is materialized.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _context(
         self,
         metadata: map<string, string | int | float | bool | null>,
@@ -68,7 +68,7 @@ rust class Options {
     ) -> Options throws never
 
     /// Change only mode. Null restores the function's default mode.
-    //rust:gc
+    //rust:allow_object_writes
     rust function mode(self, mode: Mode?) -> Options throws never
 
     /// Select Span mode and replace all three capture requests, by default
@@ -86,27 +86,27 @@ rust class Options {
         self._span(false, false, false)
     }
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function _span(self, inputs: bool?, output: bool?, error: bool?) -> Options throws never
 
     /// Return a detached snapshot. Mutating it does not change these options.
-    //rust:gc
+    //rust:allow_object_writes
     rust function inspect(self) -> Settings throws never
 
     /// Snapshot these options, select Span mode, and reserve one invocation's ID.
     /// The reservation can cross threads within this runtime, not into another runtime.
     /// Reattaching the same reservation, including through an alias, is an error.
-    //rust:gc
+    //rust:allow_object_writes
     rust function reserve(self) -> ReservedSpan throws never
 }
 
 /// A single-use reservation. Inspection remains available after attachment.
 rust class ReservedSpan {
-    //rust:gc
+    //rust:allow_object_writes
     rust function id(self) -> SpanId throws never
 
     /// Return a detached snapshot of the reserved configuration.
-    //rust:gc
+    //rust:allow_object_writes
     rust function inspect(self) -> Settings throws never
 }
 
@@ -114,7 +114,7 @@ function options(mode: Mode? = null) -> Options throws never {
     _options(mode)
 }
 
-//rust:gc
+//rust:allow_object_writes
 rust function _options(mode: Mode?) -> Options throws never
 
 /// Omit this invocation. Descendants can still be traced.
@@ -145,13 +145,13 @@ function empty_span() -> Options throws never {
     _span(false, false, false)
 }
 
-//rust:gc
+//rust:allow_object_writes
 rust function _span(inputs: bool?, output: bool?, error: bool?) -> Options throws never
 
 /// Return this invocation's own span ID, never an ancestor's.
 /// Hidden, timing-only, and tracing-disabled invocations return null.
 /// Reading the ID does not create or promote a span.
-//rust:gc
+//rust:allow_object_writes
 rust function current_span_id() -> SpanId? throws never
 
 /// Apply a context patch to a call. Use an IIFE for a smaller scope:
@@ -170,14 +170,14 @@ function context(
 }
 
 /// (internal) The native backing `context`; every argument is materialized.
-//rust:gc
+//rust:allow_object_writes
 rust function _context(
     metadata: map<string, string | int | float | bool | null>,
     distinct_id: string?,
 ) -> Options throws never
 
 /// Read a detached snapshot of the current invocation, even with tracing off.
-//rust:gc
+//rust:allow_object_writes
 rust function current_context() -> Context throws never
 
 /// An invalid span target, parent, or activation of a closed span.
@@ -196,27 +196,27 @@ class SpanError {
 /// `close`. Inputs are captured at creation. The first ending wins; `close`
 /// makes no claim about the outcome.
 rust class Span {
-    //rust:gc
+    //rust:allow_object_writes
     rust function id(self) -> SpanId? throws never
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function is_closed(self) -> bool throws never
 
     /// Record a successful output and end the operation.
-    //rust:gc
+    //rust:allow_object_writes
     rust function finish<T>(self, value: T) -> void throws never
 
     /// Record an error value and end the operation. Does not throw that value.
-    //rust:gc
+    //rust:allow_object_writes
     rust function fail<E>(self, error: E) -> void throws never
 
     /// Record an error with its existing baml.errors.Context and end the operation.
-    //rust:gc
+    //rust:allow_object_writes
     rust function fail_with_context<E>(self, error: E, context: baml.errors.Context) -> void
         throws never
 
     /// End without asserting success, failure, or cancellation.
-    //rust:gc
+    //rust:allow_object_writes
     rust function close(self) -> void throws never
 
     /// Execute with this operation as the parent, using its context without completing it.
@@ -228,7 +228,7 @@ rust class Span {
 
     /// (internal) Make this operation the active span for the rest of the
     /// calling frame, which `run` scopes to its body.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _activate(self) -> void throws SpanError
 }
 
@@ -248,7 +248,7 @@ function start_span(
 /// (internal) The native backing `start_span`; every argument is
 /// materialized. The pass-through wrapper adds no span of its own, so the
 /// operation nests under the caller's active span, in the caller's context.
-//rust:gc
+//rust:allow_object_writes
 rust function _start_span(
     target: string | reflect.AnyFunction,
     inputs: map<string, unknown>?,
@@ -258,11 +258,11 @@ rust function _start_span(
 ) -> Span throws SpanError
 
 /// Internal: read this pass-through invocation's effective tracing controls.
-//rust:gc
+//rust:allow_object_writes
 rust function _passthrough() -> Options | ReservedSpan throws never
 
 /// Internal: create the operation using an already-claimed reservation, if any.
-//rust:gc
+//rust:allow_object_writes
 rust function _create_span(
     target: string | reflect.AnyFunction,
     inputs: map<string, unknown>,

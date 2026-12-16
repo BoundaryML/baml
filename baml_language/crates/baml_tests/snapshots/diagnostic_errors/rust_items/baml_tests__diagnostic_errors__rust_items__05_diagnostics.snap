@@ -50,9 +50,9 @@ assertion_line: 25574
 
   [hir] E0010
 
-  × `//rust:gc` applies only to a `rust function`
+  × `//rust:allow_object_writes` applies only to a `rust function`
     ╭─[rust_items.baml:28:1]
- 28 │ //rust:gc
+ 28 │ //rust:allow_object_writes
     · ────┬────
     ·     ╰── this function is not a `rust function`
     ╰────

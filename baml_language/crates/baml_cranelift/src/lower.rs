@@ -5580,7 +5580,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Lowers a direct call to a BEP-092 `rust function` (bare scalar C ABI,
-    /// marshaled `(ctx, argv, out)` sync / `//rust:gc` ABI, or direct-poll
+    /// marshaled `(ctx, argv, out)` sync / `//rust:allow_object_writes` ABI, or direct-poll
     /// `(ctx, argv) -> *mut c_void` `//rust:async` ABI).
     fn lower_bep092_rust_call(
         &mut self,

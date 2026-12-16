@@ -29,7 +29,7 @@ rust function with_body() -> int {
 
 rust function open_throws() -> int throws _
 
-//rust:gc
+//rust:allow_object_writes
 function directive_on_plain_function() -> int {
     1
 }

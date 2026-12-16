@@ -324,7 +324,7 @@ fn render_rooted_ty_inner(
     }
 }
 
-/// Render a [`PlannedTy`] in its **sync rooted (`'s`)** form for sync `//rust:gc` parameters & returns.
+/// Render a [`PlannedTy`] in its **sync rooted (`'s`)** form for sync `//rust:allow_object_writes` parameters & returns.
 pub(crate) fn render_rooted_ty(
     root: &TokenStream,
     style: RenderStyle<'_>,
@@ -334,7 +334,7 @@ pub(crate) fn render_rooted_ty(
 }
 
 /// Render a [`PlannedTy`] in its **async rooted (`'s`)** form (`AsyncRoot`/`AsyncType`)
-/// for `//rust:gc` + `//rust:async` parameters & returns (`NB-85`).
+/// for `//rust:allow_object_writes` + `//rust:async` parameters & returns (`NB-85`).
 pub(crate) fn render_async_rooted_ty(
     root: &TokenStream,
     style: RenderStyle<'_>,

@@ -2910,12 +2910,12 @@ rust "fast" class Counter {
     rust function inc(self, delta: int) -> int throws never
 }
 
-// Mode 3 (`//rust:gc` sync with Gc<'s>)
-//rust:gc
+// Mode 3 (`//rust:allow_object_writes` sync with Gc<'s>)
+//rust:allow_object_writes
 rust function gc_triple(x: int) -> int throws never
-//rust:gc
+//rust:allow_object_writes
 rust function gc_str_info(s: string) -> int throws never
-//rust:gc
+//rust:allow_object_writes
 rust function gc_detach_and_build(n: int) -> int throws never
 
 // Mode 2 (`//rust:async` suspending across a real background OS thread + Waker wakeup!)
@@ -2923,9 +2923,9 @@ rust function gc_detach_and_build(n: int) -> int throws never
 //rust:async
 rust function async_double(x: int) -> int throws never
 
-// Mode 4 (`//rust:gc` + `//rust:async`: AsyncRoot surviving `.await` under BAML_GC_STRESS!)
+// Mode 4 (`//rust:allow_object_writes` + `//rust:async`: AsyncRoot surviving `.await` under BAML_GC_STRESS!)
 //baml:dispatches none
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function gc_async_echo(tag: string) -> string throws never
 
@@ -2935,9 +2935,9 @@ rust function panic_sync(msg: string) -> int throws never
 //rust:async
 rust function panic_async(msg: string) -> int throws never
 // NB-75 + NB-92: panic after pushing roots must restore worker root mark via RootMarkGuard!
-//rust:gc
+//rust:allow_object_writes
 rust function gc_root_depth() -> int throws never
-//rust:gc
+//rust:allow_object_writes
 rust function panic_gc_mid_marshal() -> int throws never
 
 function try_parse(s: string, m: Mode) -> string throws never {
@@ -2998,7 +2998,7 @@ function main() -> string throws never {
     let gstr = gc_str_info("hé🌍!");
     let gbuild = gc_detach_and_build(120);
 
-    // Run real `//rust:async` and `//rust:gc`+`//rust:async` calls concurrently via `spawn`!
+    // Run real `//rust:async` and `//rust:allow_object_writes`+`//rust:async` calls concurrently via `spawn`!
     let f1 = spawn { async_double(21) };
     let f2 = spawn { async_double(100) };
     let f3 = spawn { gc_async_echo("survives-await-and-gc-stress-1234567890") };
