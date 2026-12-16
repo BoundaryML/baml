@@ -500,6 +500,9 @@ pub enum DiagnosticId {
     CallSiteInlineFunctionValue,
     /// A macro that could not run, or whose result cannot be used (E0203).
     MacroError,
+    /// Replacing a use of a type alias by the alias's body would build a type
+    /// past the size limit (E0204).
+    TypeAliasUseTooLarge,
 }
 
 impl DiagnosticId {
@@ -721,6 +724,7 @@ impl DiagnosticId {
             DiagnosticId::RecursiveInlineFunction => "E0201",
             DiagnosticId::CallSiteInlineFunctionValue => "E0202",
             DiagnosticId::MacroError => "E0203",
+            DiagnosticId::TypeAliasUseTooLarge => "E0204",
         }
     }
 }

@@ -937,53 +937,6 @@ impl Scope<'_, '_, '_> {
             Ty::Enum(head) => cg::Ty::Enum(self.key(head)),
             Ty::EnumVariant(head, variant) => cg::Ty::EnumVariant(self.key(head), variant.clone()),
             Ty::TypeAlias(head) => cg::Ty::TypeAlias(self.key(head)),
-            Ty::GenericTypeAlias(head, args) => {
-                let alias_key = self.key(head);
-                // Convert intermediate arguments with an independent per-arg
-                // budget so discarded intermediate trees do not double-charge
-                // the outer materialized output budget (only substituted
-                // occurrences in the resulting tree are charged against
-                // `budget`).
-                let converted_args: Vec<cg::Ty> = args
-                    .iter()
-                    .map(|arg| {
-                        let mut arg_budget = MAX_ALIAS_EXPANSION_NODES;
-                        self.leaf(arg, subst, visiting, &mut arg_budget)
-                            .canonicalize()
-                    })
-                    .collect();
-                if *budget == 0 || !visiting.insert(alias_key.clone()) {
-                    return cg::Ty::Unknown;
-                }
-                let target_idx = self.target(head);
-                let target_pkg = &self.program.packages[target_idx];
-                let result = if let Some(ExportedType::TypeAlias {
-                    generic_params,
-                    resolved,
-                    ..
-                }) = target_pkg
-                    .meta
-                    .rows
-                    .lookup_type(head.namespace(), head.name())
-                {
-                    let sub_map: HashMap<Name, cg::Ty> = generic_params
-                        .iter()
-                        .zip(converted_args)
-                        .map(|(param, arg)| (param.name().clone(), arg))
-                        .collect();
-                    let target_scope = self.program.scope(target_idx);
-                    // Preserve any outer type params still in scope when checking
-                    // whether a substituted projection's base is a valid TypeVar.
-                    let _outer = target_scope.in_scope(self.generics.borrow().iter());
-                    target_scope
-                        .leaf(resolved, Some(&sub_map), visiting, budget)
-                        .canonicalize()
-                } else {
-                    cg::Ty::Unknown
-                };
-                visiting.remove(&alias_key);
-                result
-            }
             Ty::List(inner) => cg::Ty::List(Box::new(self.leaf(inner, subst, visiting, budget))),
             Ty::Map { key, value, .. } => cg::Ty::Map {
                 key: Box::new(self.leaf(key, subst, visiting, budget)),
