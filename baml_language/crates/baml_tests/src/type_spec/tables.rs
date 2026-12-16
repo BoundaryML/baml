@@ -537,7 +537,7 @@ function sc_companion() -> baml.Map<string, int> throws never {
 // cannot observe: the call plan carries the binding's own rigid parameter
 // (marked by the scoped index bit) while the name is in scope, and the
 // shadowed static class again once the block closes. The observable
-// semantics live in `baml_src/ns_scoped_type_bindings` and the
+// semantics live in `baml_src/scoped_type_bindings` and the
 // `scoped_type_*` diagnostic projects.
 #[test]
 fn scoped_type_bindings_are_rigid_frame_parameters() {

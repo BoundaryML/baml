@@ -22,4 +22,4 @@ serde = { workspace = true }
 serde_yaml = { workspace = true }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

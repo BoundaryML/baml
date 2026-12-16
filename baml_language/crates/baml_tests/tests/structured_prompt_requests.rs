@@ -1,6 +1,6 @@
 //! Provider request builders consume the structural `ai.Prompt` produced by an
 //! LLM spec. The offline request-shape suite lives in
-//! `baml_src/ns_structured_prompt_requests/` as native BAML tests; this file
+//! `baml_src/structured_prompt_requests/` as native BAML tests; this file
 //! keeps only the test that must control the host environment (a late-bound
 //! `env.NAME` reference resolved during preview), which needs a re-exec'd
 //! child process for isolation.

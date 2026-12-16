@@ -32,7 +32,7 @@ fn engine(files: &[(&str, &str)]) -> Arc<BexEngine> {
 /// CLI surfaces were migrated onto the canonical resolver.
 #[test]
 fn find_user_function_resolves_namespaced_via_suffix_scan() {
-    let eng = engine(&[("ns_lorem/foo.baml", "function Bar() -> int { 42 }")]);
+    let eng = engine(&[("lorem/foo.baml", "function Bar() -> int { 42 }")]);
 
     let info = eng
         .find_user_function("Bar")
@@ -58,8 +58,8 @@ fn find_user_function_resolves_namespaced_via_suffix_scan() {
 #[tokio::test]
 async fn call_function_ambiguous_bare_name_errors() {
     let eng = engine(&[
-        ("ns_a/x.baml", "function Func() -> int { 1 }"),
-        ("ns_b/x.baml", "function Func() -> int { 2 }"),
+        ("a/x.baml", "function Func() -> int { 1 }"),
+        ("b/x.baml", "function Func() -> int { 2 }"),
     ]);
 
     let result = eng

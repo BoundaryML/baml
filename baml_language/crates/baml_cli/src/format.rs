@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use baml_db::discover_baml_files;
+use baml_db::{discover_baml_files, discover_baml_files_in_tree, project_source_root};
 use baml_fmt::FormatOptions;
 use clap::Args;
 use serde::Serialize;
@@ -14,15 +14,15 @@ use serde::Serialize;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome, Report, Style},
-    project_load::resolve_project_layout,
+    project_load::{PackagesArgs, Scope, not_in_a_project},
     reporter::Reporter,
 };
 
 /// Format BAML source files.
 ///
 /// With explicit paths, formats those files or directories. With no paths,
-/// discovers the nearest BAML project and formats all of its `.baml` files.
-/// If no project is found, the command succeeds without changing anything.
+/// formats the package you are in, or every package from anywhere else in a
+/// workspace. If no project is found, the command succeeds without changing anything.
 #[derive(Args, Debug)]
 #[command(after_long_help = "\
 Examples:
@@ -31,6 +31,9 @@ Examples:
 
   Format a specific file:
     baml fmt baml_src/main.baml
+
+  Format one package of a workspace:
+    baml fmt -p auth
 
   Preview formatted output:
     baml fmt --dry-run
@@ -42,6 +45,9 @@ pub struct FormatArgs {
         help = "Specific files to format. If omitted, all `.baml` files in the project are formatted."
     )]
     pub paths: Vec<PathBuf>,
+
+    #[command(flatten)]
+    pub packages: PackagesArgs,
 
     #[arg(
         short = 'n',
@@ -145,7 +151,7 @@ impl Command for FormatArgs {
         // every `.baml` under cwd from an unrelated directory; with no
         // marker there's simply nothing to format (a no-op success).
         let paths = if self.paths.is_empty() {
-            match discover_project_files(cx.project_dir.as_deref())? {
+            match discover_project_files(cx.project_dir.as_deref(), &self.packages)? {
                 Some(files) => files,
                 None => {
                     // A no-op success beats a hard error for a command agents
@@ -155,6 +161,8 @@ impl Command for FormatArgs {
                     return Ok(Outcome::ok(report));
                 }
             }
+        } else if self.packages.is_explicit() {
+            crate::usage_bail!("pass either paths or packages to format, not both.");
         } else {
             expand_explicit_paths(&self.paths)
         };
@@ -265,7 +273,7 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
 
     for path in paths {
         if path.is_dir() {
-            expanded.extend(discover_baml_files(path));
+            expanded.extend(discover_baml_files_in_tree(path));
         } else {
             expanded.push(path.clone());
         }
@@ -276,18 +284,28 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     expanded
 }
 
-/// Walk a resolved source root and return every `.baml` file inside it.
-/// Omitted `--project-dir` requires a `baml.toml` or `baml_src/` marker so `baml fmt`
-/// doesn't accidentally rewrite every `.baml` below an unrelated cwd.
-/// An explicit `--project-dir` is itself a safe opt-in to format that source tree.
+/// The `.baml` files of the packages that `chosen` and `from` (or cwd when
+/// omitted) stand for.
 ///
-/// Returns `Ok(None)` when neither marker is present. The caller turns `None`
-/// into a no-op success rather than a hard error.
-fn discover_project_files(from: Option<&Path>) -> Result<Option<Vec<PathBuf>>> {
-    let Some(layout) = resolve_project_layout(from)? else {
+/// Returns `Ok(None)` when there is no project and none was chosen, so
+/// `baml fmt` doesn't rewrite every `.baml` below an unrelated cwd. The caller
+/// turns `None` into a no-op success rather than a hard error.
+fn discover_project_files(
+    from: Option<&Path>,
+    chosen: &PackagesArgs,
+) -> Result<Option<Vec<PathBuf>>> {
+    let Some(scope) = Scope::find(from)? else {
+        if chosen.is_explicit() {
+            return Err(not_in_a_project(from)?);
+        }
         return Ok(None);
     };
-    Ok(Some(discover_baml_files(&layout.source_root)))
+    let files = scope
+        .many(chosen)?
+        .iter()
+        .flat_map(|package| discover_baml_files(&project_source_root(&package.root)))
+        .collect();
+    Ok(Some(files))
 }
 
 #[cfg(test)]
@@ -316,6 +334,7 @@ mod tests {
 
         let args = FormatArgs {
             paths: vec![baml_src],
+            packages: PackagesArgs::default(),
             dry_run: false,
             check: false,
         };
@@ -362,7 +381,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         fs::write(
             tmp.path().join("baml.toml"),
-            "[package]\nname = \"fmt-test\"\n",
+            "[package]\nname = \"fmt_test\"\n",
         )
         .unwrap();
         let nested_dir = tmp.path().join("baml_src/nested");
@@ -371,31 +390,40 @@ mod tests {
         fs::write(&main, "function main() -> string { \"hello\" }\n").unwrap();
         let main = fs::canonicalize(main).unwrap();
 
-        let files = discover_project_files(Some(&nested_dir)).unwrap().unwrap();
+        let files = discover_project_files(Some(&nested_dir), &PackagesArgs::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(files, vec![main]);
     }
 
     #[test]
-    fn explicit_sibling_source_is_not_redirected_to_primary_baml_src() {
+    fn a_project_is_formatted_without_the_packages_inside_it() {
         let tmp = tempfile::tempdir().unwrap();
-        fs::write(
-            tmp.path().join("baml.toml"),
-            "[package]\nname = \"fmt-test\"\n",
-        )
-        .unwrap();
-        let primary = tmp.path().join("baml_src");
-        let alternate = tmp.path().join("baml_src_temp2");
-        fs::create_dir(&primary).unwrap();
-        fs::create_dir(&alternate).unwrap();
-        fs::write(
-            primary.join("primary.baml"),
-            "function primary() -> int { 1 }\n",
-        )
-        .unwrap();
-        let alternate_file = alternate.join("alternate.baml");
-        fs::write(&alternate_file, "function alternate() -> int { 2 }\n").unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let inner = root.join("baml_src/inner");
+        fs::create_dir_all(inner.join("baml_src")).unwrap();
+        for dir in [&root, &inner] {
+            fs::write(dir.join("baml.toml"), "[package]\nname = \"fmt_test\"\n").unwrap();
+            fs::write(dir.join("baml_src/main.baml"), "").unwrap();
+        }
+        fs::write(root.join("stray.baml"), "").unwrap();
+        let (outer, inner) = (
+            root.join("baml_src/main.baml"),
+            inner.join("baml_src/main.baml"),
+        );
 
-        let files = discover_project_files(Some(&alternate)).unwrap().unwrap();
-        assert_eq!(files, vec![fs::canonicalize(alternate_file).unwrap()]);
+        let files = discover_project_files(Some(&root), &PackagesArgs::default())
+            .unwrap()
+            .unwrap();
+        assert_eq!(files, vec![outer.clone()]);
+        // A path on the command line means everything below it.
+        assert_eq!(
+            expand_explicit_paths(&[root.join("baml_src")]),
+            vec![inner, outer]
+        );
+
+        fs::remove_dir_all(root.join("baml_src")).unwrap();
+        let error = discover_project_files(Some(&root), &PackagesArgs::default()).unwrap_err();
+        assert!(error.to_string().contains("has no `baml_src/` folder"));
     }
 }

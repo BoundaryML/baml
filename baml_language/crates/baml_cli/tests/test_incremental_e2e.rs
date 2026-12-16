@@ -53,7 +53,7 @@ test "alone" {
 fn write_project(dir: &Path) {
     std::fs::write(
         dir.join("baml.toml"),
-        "[package]\nname = \"incremental-e2e\"\n",
+        "[package]\nname = \"incremental_e2e\"\n",
     )
     .unwrap();
     std::fs::write(dir.join(".gitignore"), ".baml-home/\n").unwrap();
@@ -448,7 +448,7 @@ fn create_project_vouching(dir: &Path, facts: &str) {
     create_project(dir);
     std::fs::write(
         dir.join("baml.toml"),
-        format!("[package]\nname = \"incremental-e2e\"\n\n[test.incremental]\n{facts}"),
+        format!("[package]\nname = \"incremental_e2e\"\n\n[test.incremental]\n{facts}"),
     )
     .unwrap();
     std::fs::write(
@@ -509,7 +509,7 @@ fn a_changed_manifest_runs_every_test() {
     create_project(tmp.path());
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"incremental-e2e\"\n\n# a comment\n",
+        "[package]\nname = \"incremental_e2e\"\n\n# a comment\n",
     )
     .unwrap();
     let output = run(
@@ -771,6 +771,44 @@ fn deleting_a_baml_file_the_project_does_not_load_runs_every_test() {
 }
 
 #[test]
+fn deleting_a_file_of_a_package_inside_the_project_runs_every_test() {
+    // Not a source of the project around it, but a test can read it.
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    let inner = tmp.path().join("baml_src/inner");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::write(inner.join("baml.toml"), "[package]\nname = \"inner\"\n").unwrap();
+    std::fs::write(inner.join("fixture.baml"), "// v1\n").unwrap();
+    git(tmp.path(), &["add", "."]);
+    git(tmp.path(), &["commit", "--quiet", "-m", "inner"]);
+    std::fs::remove_file(inner.join("fixture.baml")).unwrap();
+    let (names, stderr) = listed_with_reason(tmp.path());
+    assert_eq!(names, EVERY_TEST, "{stderr}");
+    assert!(stderr.contains("inner/fixture.baml"), "{stderr}");
+}
+
+#[test]
+fn a_folder_that_becomes_a_package_runs_every_test() {
+    // The project stops loading the folder's files, which did not change.
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(tmp.path());
+    std::fs::create_dir(tmp.path().join("baml_src/inner")).unwrap();
+    git(
+        tmp.path(),
+        &["mv", "baml_src/state.baml", "baml_src/inner/state.baml"],
+    );
+    git(tmp.path(), &["commit", "--quiet", "-m", "inner"]);
+    std::fs::write(
+        tmp.path().join("baml_src/inner/baml.toml"),
+        "[package]\nname = \"inner\"\n",
+    )
+    .unwrap();
+    let (names, stderr) = listed_with_reason(tmp.path());
+    assert_eq!(names, ["adds", "multiplies"], "{stderr}");
+    assert!(stderr.contains("inner/baml.toml"), "{stderr}");
+}
+
+#[test]
 fn a_file_with_a_content_filter_runs_every_test() {
     // `ident` and `filter` make git compare converted content, so an edit
     // can go unreported.
@@ -787,8 +825,7 @@ fn a_file_with_a_content_filter_runs_every_test() {
 
 #[test]
 fn a_new_source_directory_runs_every_test() {
-    // Without `baml_src/`, the project root is the source directory, so
-    // creating it changes which files load.
+    // At the revision the project had nothing to load.
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     for file in ["math.baml", "state.baml"] {
@@ -922,28 +959,4 @@ fn a_submodule_runs_every_test() {
     let (names, stderr) = listed_with_reason(tmp.path());
     assert_eq!(names, EVERY_TEST, "{stderr}");
     assert!(stderr.contains("submodule"), "{stderr}");
-}
-
-#[test]
-fn deleting_the_source_directory_runs_every_test() {
-    // The project root becomes the source directory, so `.baml` files there
-    // that were never sources start to load.
-    let tmp = tempfile::tempdir().unwrap();
-    create_project(tmp.path());
-    std::fs::write(
-        tmp.path().join("scratch.baml"),
-        "test \"scratch\" {\n    assert.equal(1, 2)\n}\n",
-    )
-    .unwrap();
-    git(tmp.path(), &["add", "."]);
-    git(tmp.path(), &["commit", "--quiet", "-m", "scratch"]);
-    std::fs::rename(
-        tmp.path().join("baml_src/math.baml"),
-        tmp.path().join("math.baml"),
-    )
-    .unwrap();
-    std::fs::remove_dir_all(tmp.path().join("baml_src")).unwrap();
-    let (names, stderr) = listed_with_reason(tmp.path());
-    assert_eq!(names, ["adds", "multiplies", "scratch"], "{stderr}");
-    assert!(stderr.contains("baml_src"), "{stderr}");
 }

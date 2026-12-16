@@ -232,9 +232,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         for directory in [None, Some(temp.path().canonicalize().unwrap())] {
             let roots = roots(directory);
-            let path = Path::new("<builtin>/baml/ns_env/env.baml");
+            let path = Path::new("<builtin>/baml/env/env.baml");
             let uri = uri_for_db_path(&roots, path).unwrap();
-            assert_eq!(uri.as_str(), "baml-stdlib:/baml/ns_env/env.baml");
+            assert_eq!(uri.as_str(), "baml-stdlib:/baml/env/env.baml");
             assert_eq!(canonical_document_path(&roots, &uri).unwrap(), path);
         }
     }

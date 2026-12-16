@@ -1,5 +1,5 @@
 [package]
-name = "java-quickstart"
+name = "java_quickstart"
 
 [generator.java_client]
 output_type = "java"

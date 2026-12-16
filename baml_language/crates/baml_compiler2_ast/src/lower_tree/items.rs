@@ -1468,6 +1468,7 @@ impl<'t> Items<'t> {
             return None;
         };
         let name = v.name(name_id);
+        let generic_params = self.generic_params(alias.generics);
         // `type A = ;` has a missing type; `type A` has none to lower.
         let type_expr = match (alias.eq, alias.ty) {
             (_, Ok(ty)) => {
@@ -1478,6 +1479,7 @@ impl<'t> Items<'t> {
         };
         Some(ast::TypeAliasDef {
             name,
+            generic_params,
             type_expr,
             span,
             name_span: v.name_range(name_id),

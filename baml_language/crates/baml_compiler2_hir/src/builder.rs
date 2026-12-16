@@ -148,13 +148,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             file_range,
         );
         for ns in &pkg_info.namespace_path {
-            // `ns_root/` would make `root.root.X` a path: refused like every
-            // other `root`, once per file in the directory.
-            if ns.as_str() == crate::package::ROOT_SEGMENT {
-                self.diagnostics.push(Hir2Diagnostic::RootNamespace {
-                    span: TextRange::empty(file_range.start()),
-                });
-            }
             self.push_scope(ScopeKind::Namespace, Some(ns.clone()), file_range);
         }
         let file_name = self

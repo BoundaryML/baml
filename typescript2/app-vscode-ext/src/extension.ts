@@ -51,8 +51,11 @@ let playgroundDir: string | undefined;
 //
 // The extension never runs a toolchain binary directly: it runs the `baml`
 // wrapper, which picks the toolchain (`BAML_TOOLCHAIN`, else the nearest
-// `baml.toml` `[toolchain]` pin above its working directory, else the
-// machine default) and execs it.
+// `[toolchain]` pin in a `baml.toml` or the `baml.workspace.toml` at or above
+// its working directory, else the machine default) and execs it.
+
+/** The folder in a package that holds its BAML files. */
+const BAML_SRC_DIR = 'baml_src';
 
 type WrapperSource = 'BAML_CLI_PATH' | 'baml.cliPath' | 'PATH';
 
@@ -305,9 +308,11 @@ function createClient(context: vscode.ExtensionContext): LanguageClient {
     synchronize: {
       fileEvents: [
         vscode.workspace.createFileSystemWatcher('**/*.baml'),
-        // Marker churn (baml.toml / baml_src appearing or vanishing)
-        // reaches the server as didChangeWatchedFiles; it rediscovers.
-        vscode.workspace.createFileSystemWatcher('**/{baml.toml,baml_src}'),
+        // Manifests, source folders and ignore files decide what is read. Their
+        // changes reach the server as didChangeWatchedFiles; it rediscovers.
+        vscode.workspace.createFileSystemWatcher(
+          `**/{baml.toml,baml.workspace.toml,.gitignore,.ignore,${BAML_SRC_DIR}}`,
+        ),
       ],
     },
   };

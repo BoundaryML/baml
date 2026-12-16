@@ -187,7 +187,7 @@ mod tests {
     fn lookup_type_namespace_item_api() {
         let mut db = make_db();
         let _f1 = db.file("main.baml", "class Config { key string }");
-        let _f2 = db.file("ns_llm/models.baml", "class Response { text string }");
+        let _f2 = db.file("llm/models.baml", "class Response { text string }");
 
         let pkg_id = db.workspace_root().unwrap();
         let pkg_items = package_items(&db, pkg_id);
@@ -690,8 +690,8 @@ mod tests {
     #[test]
     fn type_and_value_names_in_different_baml_namespaces_are_legal() {
         let mut db = make_db();
-        let _type_file = db.file("ns_models/types.baml", "class Shared { value int }");
-        let _value_file = db.file("ns_api/functions.baml", "function Shared() -> int { 1 }");
+        let _type_file = db.file("models/types.baml", "class Shared { value int }");
+        let _value_file = db.file("api/functions.baml", "function Shared() -> int { 1 }");
 
         let package = db.workspace_root().unwrap();
         assert!(package_items(&db, package).conflicts().is_empty());
@@ -1621,7 +1621,7 @@ builtin function intrinsic_fn() -> int
         let db = make_db();
         let builtin = baml_compiler2_hir::compiler2_all_files(&db)
             .into_iter()
-            .find(|file| file.path(&db) == std::path::Path::new("<builtin>/baml/ns_http/http.baml"))
+            .find(|file| file.path(&db) == std::path::Path::new("<builtin>/baml/http/http.baml"))
             .expect("expected builtin http file");
 
         let index = file_semantic_index(&db, builtin);
@@ -1632,131 +1632,95 @@ builtin function intrinsic_fn() -> int
         );
     }
 
-    // ── Namespace derivation from ns_* folders ─────────────────────────────
+    // ── Namespace derivation from folders ────────────────────────────────
 
-    /// ns_llm/client.baml → namespace_path = ["llm"]
     #[test]
-    fn file_package_ns_folder_creates_namespace() {
+    fn file_package_is_named_by_the_folders() {
         use baml_compiler2_hir::file_package::file_package;
 
-        let mut db = make_db();
-        let file = db.file("ns_llm/client.baml", "class Foo {}");
+        for (path, namespace) in [
+            ("main.baml", ""),
+            ("llm/client.baml", "llm"),
+            ("llm/openai/client.baml", "llm.openai"),
+            ("_models/account.baml", ""),
+            ("llm/_helpers/utils.baml", "llm"),
+            ("_a/llm/_b/_c/openai/client.baml", "llm.openai"),
+        ] {
+            let mut db = make_db();
+            let file = db.file(path, "class Foo {}");
 
-        let pkg_info = file_package(&db, file);
+            let pkg_info = file_package(&db, file);
+            assert_eq!(
+                baml_compiler2_hir_ty::render::Viewpoint::canonical(&db)
+                    .display_package(pkg_info.root),
+                "user"
+            );
+            assert_eq!(
+                pkg_info
+                    .namespace_path
+                    .iter()
+                    .map(Name::as_str)
+                    .collect::<Vec<_>>()
+                    .join("."),
+                namespace,
+                "{path}"
+            );
+        }
+    }
+
+    /// A folder is reported when no name can reach what is in it, and only
+    /// then: `root.<folder>.Thing` has to resolve for every accepted name.
+    #[test]
+    fn a_folder_is_misnamed_exactly_when_its_path_does_not_resolve() {
+        use baml_compiler2_hir::folder_names::misnamed_folders;
+
+        // Every word the lexer knows, read from its own token table, so a new
+        // keyword is tried without being listed here; and some that are none.
+        let words = baml_syntax::token::TokenKind::ALL
+            .iter()
+            .map(|kind| kind.describe().trim_matches('`'))
+            .filter(|text| text.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+            .chain(["oauth", "Upper", "v2", "2v", "my-prompts"]);
+        let mut refused = Vec::new();
+        for word in words {
+            // `_` starts a folder that is no namespace.
+            if word.starts_with('_') {
+                continue;
+            }
+            let mut db = make_db();
+            // Not directly in the package, where generated clients have
+            // modules of their own.
+            db.file(format!("outer/{word}/thing.baml"), "class Thing { x int }");
+            db.file(
+                "main.baml",
+                &format!("function f(t: root.outer.{word}.Thing) -> int {{ t.x }}"),
+            );
+            let package = db.workspace_root().unwrap();
+            let misnamed = !misnamed_folders(&db, package).is_empty();
+            let source = format!("function f(t: root.outer.{word}.Thing) -> int {{ 1 }}");
+            let parses = baml_parser::parse(&source).errors.is_empty();
+            assert_eq!(misnamed, !parses || word == "root", "{word}");
+            if misnamed {
+                refused.push(word);
+            } else {
+                baml_db::assert_no_diagnostic_errors(&db);
+            }
+        }
+        refused.sort_unstable();
         assert_eq!(
-            baml_compiler2_hir_ty::render::Viewpoint::canonical(&db).display_package(pkg_info.root),
-            "user"
-        );
-        assert_eq!(
-            pkg_info.namespace_path,
-            vec![Name::new("llm")],
-            "ns_llm/ should create namespace ['llm']"
+            refused.join(" "),
+            "2v break catch catch_all continue defer else extends for generator if \
+             implement implements in instanceof is let match my-prompts requires \
+             retry_policy return template_string test testset throw throws while"
         );
     }
 
-    /// ns_llm/helpers/utils.baml → namespace_path = ["llm"] (plain subfolder skipped)
-    #[test]
-    fn file_package_plain_subfolder_skipped() {
-        use baml_compiler2_hir::file_package::file_package;
-
-        let mut db = make_db();
-        let file = db.file("ns_llm/helpers/utils.baml", "class Bar {}");
-
-        let pkg_info = file_package(&db, file);
-        assert_eq!(
-            baml_compiler2_hir_ty::render::Viewpoint::canonical(&db).display_package(pkg_info.root),
-            "user"
-        );
-        assert_eq!(
-            pkg_info.namespace_path,
-            vec![Name::new("llm")],
-            "plain helpers/ subfolder should be skipped"
-        );
-    }
-
-    /// ns_llm/ns_openai/client.baml → namespace_path = ["llm", "openai"]
-    #[test]
-    fn file_package_nested_ns_folders() {
-        use baml_compiler2_hir::file_package::file_package;
-
-        let mut db = make_db();
-        let file = db.file("ns_llm/ns_openai/client.baml", "class Baz {}");
-
-        let pkg_info = file_package(&db, file);
-        assert_eq!(
-            baml_compiler2_hir_ty::render::Viewpoint::canonical(&db).display_package(pkg_info.root),
-            "user"
-        );
-        assert_eq!(
-            pkg_info.namespace_path,
-            vec![Name::new("llm"), Name::new("openai")],
-            "nested ns_ folders should create ['llm', 'openai']"
-        );
-    }
-
-    /// plain/folder/file.baml → namespace_path = [] (no ns_ folders)
-    #[test]
-    fn file_package_plain_folder_no_namespace() {
-        use baml_compiler2_hir::file_package::file_package;
-
-        let mut db = make_db();
-        let file = db.file("plain/folder/file.baml", "class Qux {}");
-
-        let pkg_info = file_package(&db, file);
-        assert_eq!(
-            baml_compiler2_hir_ty::render::Viewpoint::canonical(&db).display_package(pkg_info.root),
-            "user"
-        );
-        assert!(
-            pkg_info.namespace_path.is_empty(),
-            "plain folders should not create namespaces"
-        );
-    }
-
-    /// Flat file (no folder) → namespace_path = [] (unchanged behavior)
-    #[test]
-    fn file_package_flat_file_unchanged() {
-        use baml_compiler2_hir::file_package::file_package;
-
-        let mut db = make_db();
-        let file = db.file("main.baml", "class Root {}");
-
-        let pkg_info = file_package(&db, file);
-        assert_eq!(
-            baml_compiler2_hir_ty::render::Viewpoint::canonical(&db).display_package(pkg_info.root),
-            "user"
-        );
-        assert!(
-            pkg_info.namespace_path.is_empty(),
-            "flat files should have empty namespace_path"
-        );
-    }
-
-    /// ns_ with invalid identifier suffix is skipped (ns_123bad/)
-    #[test]
-    fn file_package_invalid_ns_name_skipped() {
-        use baml_compiler2_hir::file_package::file_package;
-
-        let mut db = make_db();
-        let file = db.file("ns_123bad/file.baml", "class Bad {}");
-
-        let pkg_info = file_package(&db, file);
-        assert_eq!(
-            baml_compiler2_hir_ty::render::Viewpoint::canonical(&db).display_package(pkg_info.root),
-            "user"
-        );
-        assert!(
-            pkg_info.namespace_path.is_empty(),
-            "ns_ with non-identifier suffix should be skipped"
-        );
-    }
-
-    /// Files in ns_llm/ are in a separate namespace from root files.
+    /// Files in llm/ are in a separate namespace from root files.
     #[test]
     fn namespace_items_separate_for_ns_folder() {
         let mut db = make_db();
         let _root_file = db.file("main.baml", "class Config { key string }");
-        let _ns_file = db.file("ns_llm/models.baml", "class Response { text string }");
+        let _ns_file = db.file("llm/models.baml", "class Response { text string }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -1779,8 +1743,8 @@ builtin function intrinsic_fn() -> int
     #[test]
     fn same_name_different_namespaces_no_conflict() {
         let mut db = make_db();
-        let _f1 = db.file("ns_llm/types.baml", "class Response { text string }");
-        let _f2 = db.file("ns_http/types.baml", "class Response { status int }");
+        let _f1 = db.file("llm/types.baml", "class Response { text string }");
+        let _f2 = db.file("http/types.baml", "class Response { status int }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -1812,7 +1776,10 @@ builtin function intrinsic_fn() -> int
 
         let mut db = make_db();
         let _root = db.file("main.baml", "class foo { x int }");
-        let _ns = db.file("ns_foo/stuff.baml", "class Bar { y string }");
+        db.file("foo/stuff.baml", "class Bar { y string }");
+        db.file("foo/deeper/stuff.baml", "class Bar { y string }");
+        // Its files belong to the root namespace, so there is no `foo` here.
+        db.file("_foo/stuff.baml", "class Baz { y string }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -1824,6 +1791,10 @@ builtin function intrinsic_fn() -> int
             items.shadows()
         );
         assert_eq!(items.shadows()[0].ns_name, Name::new("foo"));
+        assert_eq!(
+            items.shadows()[0].to_diagnostic(&db).message,
+            "`foo` is both a root-level class and the namespace `foo/`"
+        );
     }
 
     /// No shadow when namespace name doesn't collide with root declarations.
@@ -1833,7 +1804,7 @@ builtin function intrinsic_fn() -> int
 
         let mut db = make_db();
         let _root = db.file("main.baml", "class Config { x int }");
-        let _ns = db.file("ns_llm/stuff.baml", "class Model { y string }");
+        let _ns = db.file("llm/stuff.baml", "class Model { y string }");
 
         let user_pkg_id = db.workspace_root().unwrap();
         let items = package_items(&db, user_pkg_id);
@@ -2608,7 +2579,7 @@ mod item_layer {
 
         for (index, namespace) in files.iter().enumerate() {
             db.file(
-                format!("ns_{namespace}/marker_{index}.baml"),
+                format!("{namespace}/marker_{index}.baml"),
                 &format!("class Marker{index} {{}}"),
             );
         }

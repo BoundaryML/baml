@@ -4,13 +4,14 @@ use std::{
     marker::PhantomData,
     ptr,
     sync::{
-        Arc,
-        atomic::{AtomicU32, AtomicU64},
+        Arc, Weak,
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
 };
 
 use crate::{
-    ClassObject, ObjectHeader, ObjectTail, SharedValue, ThinAccess, ThinPtr, TypeObject, TypeTag,
+    AbiMutPtr, AbiOptRef, ClassObject, ObjectHeader, ObjectTail, RootVisitor, SharedValue,
+    ThinAccess, ThinPtr, TypeObject, TypeTag,
 };
 
 #[derive(ThinAccess)]
@@ -80,15 +81,39 @@ unsafe impl ObjectTail for RustInstanceObject {
     }
 }
 
+/// Bit set in [`TraceRustPayload::gc_nursery_dirty`] once any wrapper
+/// [`RustInstanceObject`] for this payload resides in Old-Gen. Only Old-Gen
+/// payloads participate in the Minor-GC remembered set; live Nursery wrappers
+/// are traced directly in Cheney BFS and dead Nursery wrappers are swept
+/// without resurrecting their buffered values.
+pub const TRACE_PAYLOAD_OLD_GEN_BIT: u8 = 0x80;
+
+/// Mask for the remaining Minor-GC scan countdown in [`TraceRustPayload::gc_nursery_dirty`].
+pub const TRACE_PAYLOAD_DIRTY_MASK: u8 = 0x7f;
+
+/// Stop-The-World GC hooks for a [`TraceRustPayload`] owned by a [`RustInstanceObject`].
+pub struct TracedPayloadOps {
+    /// Visits every GC-managed [`crate::Value`] slot owned by the payload during STW GC.
+    pub visit_roots: unsafe fn(*mut c_void, &mut dyn RootVisitor),
+    /// Marks the payload as having an Old-Gen wrapper. If `register_cycles > 0`,
+    /// sets the Minor-GC countdown to `register_cycles` and returns a `Weak` to
+    /// push onto the heap's remembered set iff it was not already registered.
+    pub on_promote_to_old_gen:
+        unsafe fn(*mut c_void, register_cycles: u8) -> Option<Weak<dyn TraceRustPayload>>,
+}
+
 /// Static vtable describing the Rust payload owned by a [`RustInstanceObject`].
 ///
 /// Carries runtime type identity (`type_id`), post-STW drop glue (`drop_fn`),
-/// and optional value-forking glue (`clone_fn`) for `baml.deep_copy`.
+/// optional value-forking glue (`clone_fn`) for `baml.deep_copy`, and optional
+/// Stop-The-World GC hooks (`traced`) for payloads that hold GC-managed
+/// [`crate::Value`]s (e.g., `baml.sync.Channel<T>`).
 #[repr(C)]
 pub struct RustPayloadVTable {
     pub type_id: fn() -> TypeId,
     pub drop_fn: unsafe extern "C" fn(*mut c_void),
     pub clone_fn: Option<unsafe extern "C" fn(*const c_void) -> *mut c_void>,
+    pub traced: Option<&'static TracedPayloadOps>,
 }
 
 /// Type-erased, vtable-typed payload stored inline in [`RustInstanceObject`].
@@ -96,16 +121,16 @@ pub struct RustPayloadVTable {
 /// Exact 16-byte layout (`data` + `Option<&'static RustPayloadVTable>`).
 #[repr(C)]
 pub struct RustInstanceData {
-    data: *mut c_void,
-    vtable: Option<&'static RustPayloadVTable>,
+    data: AbiMutPtr<c_void>,
+    vtable: AbiOptRef<'static, RustPayloadVTable>,
 }
 const _: () = assert!(::core::mem::size_of::<RustInstanceData>() == 16);
 const _: () = assert!(::core::mem::align_of::<RustInstanceData>() == 8);
 
 impl RustInstanceData {
     pub const EMPTY: Self = Self {
-        data: ptr::null_mut(),
-        vtable: None,
+        data: AbiMutPtr::null(),
+        vtable: AbiOptRef::none(),
     };
 
     /// # Safety
@@ -119,17 +144,20 @@ impl RustInstanceData {
     ///   worker threads.
     #[expect(unsafe_code)]
     pub const unsafe fn new(data: *mut c_void, vtable: Option<&'static RustPayloadVTable>) -> Self {
-        Self { data, vtable }
+        Self {
+            data: AbiMutPtr::new(data),
+            vtable: AbiOptRef::new(vtable),
+        }
     }
 
     #[inline]
     pub const fn data(&self) -> *mut c_void {
-        self.data
+        self.data.get()
     }
 
     #[inline]
     pub const fn vtable(&self) -> Option<&'static RustPayloadVTable> {
-        self.vtable
+        self.vtable.get()
     }
 }
 
@@ -148,6 +176,7 @@ impl<T: Send + Sync + 'static> ArcPayloadVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_arc,
         clone_fn: None,
+        traced: None,
     };
 }
 
@@ -168,6 +197,84 @@ impl<T: Clone + Send + Sync + 'static> ArcPayloadCloneableVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
         clone_fn: Some(Self::clone_arc),
+        traced: None,
+    };
+}
+
+/// Trait implemented by `Arc<T>` payloads stored inside [`RustInstanceObject`]
+/// that own GC-managed [`crate::Value`] slots and must participate in STW GC.
+///
+/// Whenever mutator code stores a Nursery [`crate::Value`] into a promoted
+/// payload (even on a standalone worker without a scheduler), it must call
+/// `Heap::mark_traced_arc_dirty_if_nursery` or
+/// `Heap::mark_traced_payload_ref_dirty_if_nursery` so Minor GC traces the
+/// payload until the stored reference promotes to Old-Gen.
+pub trait TraceRustPayload: Send + Sync + 'static {
+    /// Visits every GC-managed [`crate::Value`] slot owned by `self` during STW GC.
+    ///
+    /// # Safety
+    /// Called exclusively during Stop-The-World GC while all mutators are paused.
+    #[expect(unsafe_code)]
+    unsafe fn visit_roots(&self, visitor: &mut dyn RootVisitor);
+
+    /// Generational Minor-GC dirty countdown (`0` = clean, `1` = scanned once,
+    /// `2` = freshly stored Nursery reference).
+    fn gc_nursery_dirty(&self) -> &AtomicU8;
+}
+
+struct ArcPayloadTracedVTableStorage<T>(PhantomData<T>);
+
+impl<T: TraceRustPayload> ArcPayloadTracedVTableStorage<T> {
+    #[expect(unsafe_code)]
+    unsafe fn visit_arc(ptr: *mut c_void, visitor: &mut dyn RootVisitor) {
+        if !ptr.is_null() {
+            // SAFETY: `ptr` points to a live `T` produced by `Arc::<T>::into_raw`
+            // and STW GC holds exclusive world ownership.
+            unsafe { (&*ptr.cast::<T>()).visit_roots(visitor) };
+        }
+    }
+
+    #[expect(unsafe_code)]
+    unsafe fn on_promote_arc(
+        ptr: *mut c_void,
+        register_cycles: u8,
+    ) -> Option<Weak<dyn TraceRustPayload>> {
+        if ptr.is_null() {
+            return None;
+        }
+        let raw = ptr.cast::<T>();
+        // SAFETY: `raw` points to a live `T` produced by `Arc::<T>::into_raw` during STW GC.
+        let dirty = unsafe { (&*raw).gc_nursery_dirty() };
+        if register_cycles == 0 {
+            dirty.fetch_or(TRACE_PAYLOAD_OLD_GEN_BIT, Ordering::Relaxed);
+            return None;
+        }
+        let prev = dirty.swap(
+            TRACE_PAYLOAD_OLD_GEN_BIT | (register_cycles & TRACE_PAYLOAD_DIRTY_MASK),
+            Ordering::Relaxed,
+        );
+        if (prev & TRACE_PAYLOAD_DIRTY_MASK) != 0 {
+            return None;
+        }
+        // SAFETY: Incrementing the refcount around `Arc::from_raw` yields a temporary
+        // handle without consuming the `RustInstanceObject`'s own strong reference.
+        let arc: Arc<T> = unsafe {
+            Arc::increment_strong_count(raw);
+            Arc::from_raw(raw)
+        };
+        Some(Arc::downgrade(&arc) as Weak<dyn TraceRustPayload>)
+    }
+
+    const TRACED_OPS: TracedPayloadOps = TracedPayloadOps {
+        visit_roots: Self::visit_arc,
+        on_promote_to_old_gen: Self::on_promote_arc,
+    };
+
+    const VTABLE: RustPayloadVTable = RustPayloadVTable {
+        type_id: TypeId::of::<T>,
+        drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
+        clone_fn: None,
+        traced: Some(&Self::TRACED_OPS),
     };
 }
 
@@ -187,6 +294,14 @@ pub const fn arc_payload_vtable_cloneable<T: Clone + Send + Sync + 'static>()
     &ArcPayloadCloneableVTableStorage::<T>::VTABLE
 }
 
+/// Returns a `'static` [`RustPayloadVTable`] for a GC-traced payload stored as
+/// `Arc::into_raw(arc).cast_mut().cast::<c_void>()`, with `clone_fn: None`
+/// (shared handle under `baml.deep_copy`) and `visit_roots: Some(...)`.
+#[inline]
+pub const fn arc_payload_vtable_traced<T: TraceRustPayload>() -> &'static RustPayloadVTable {
+    &ArcPayloadTracedVTableStorage::<T>::VTABLE
+}
+
 // SAFETY: callers of `RustInstanceData::new` guarantee the payload is safe to
 // send and share across worker threads.
 #[expect(unsafe_code)]
@@ -198,10 +313,10 @@ unsafe impl Sync for RustInstanceData {}
 impl Drop for RustInstanceData {
     #[expect(unsafe_code)]
     fn drop(&mut self) {
-        if let Some(vtable) = self.vtable {
+        if let Some(vtable) = self.vtable.get() {
             // SAFETY: caller paired `vtable` with `data` and `Drop` runs once
             // when the owning `RustInstanceObject` is entombed.
-            unsafe { (vtable.drop_fn)(self.data) };
+            unsafe { (vtable.drop_fn)(self.data.get()) };
         }
     }
 }

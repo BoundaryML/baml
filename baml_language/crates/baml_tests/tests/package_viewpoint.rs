@@ -85,7 +85,7 @@ fn function_metadata_is_spelled_from_the_package_root() {
     let workspace = db.workspace(std::path::Path::new("/viewpoint/metadata"));
     db.file("/viewpoint/metadata/main.baml", "class Foo { x int }\n");
     db.file(
-        "/viewpoint/metadata/ns_util/main.baml",
+        "/viewpoint/metadata/util/main.baml",
         "class Bar { y int }\nfunction make(f: root.Foo) -> Bar { Bar { y: f.x } }\n",
     );
     let program = CheckedWorld::collect(&db, workspace)

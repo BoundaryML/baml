@@ -1,0 +1,1742 @@
+// Pure browser/bundler-safe ESM host loader for BAML WebAssembly modules.
+//
+// Zero `node:*` imports and zero top-level `await`: works unchanged in
+// browsers, Vite, Webpack, Rollup, esbuild, Deno, Bun, and Node 22+.
+//
+//   import { BamlRuntime, createMemoryFs } from "./loader.mjs";
+//   const rt = await BamlRuntime.instantiate(bytes, { env: { KEY: "v" } });
+//   const result = await rt.call("my_function", { arg: 1 });
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+/** Completion status codes (`baml_wasm_complete`). */
+export const Status = Object.freeze({ Data: 0, End: 1, Error: 2, Timeout: 3 });
+
+/** Thin host-delegated filesystem opcodes matching `baml_native_rt::host::fs_proto`. */
+export const FsOp = Object.freeze({
+  READ_FILE: 1,
+  WRITE_FILE: 2,
+  STAT: 3,
+  READ_DIR: 4,
+  MKDIR: 5,
+  REMOVE: 6,
+  RENAME: 7,
+  COPY: 8,
+  EXISTS: 9,
+  CANONICALIZE: 10,
+  CWD: 11,
+  MAKE_TEMP_DIR: 12,
+  OPEN: 13,
+  FILE_READ: 14,
+  FILE_WRITE: 15,
+  FILE_SEEK: 16,
+  FILE_FLUSH: 17,
+  CHMOD: 18,
+  SYMLINK: 19,
+  WRITE_ATOMIC: 20,
+  LOCK: 21,
+  FILE_CLOSE: 22,
+});
+
+export const FsErr = Object.freeze({
+  OTHER: 0,
+  NOT_FOUND: 1,
+  PERMISSION_DENIED: 2,
+  ALREADY_EXISTS: 3,
+  IS_A_DIRECTORY: 4,
+  NOT_A_DIRECTORY: 5,
+  INVALID_PATH: 6,
+  UNSUPPORTED: 7,
+});
+
+export const FsKind = Object.freeze({ FILE: 0, DIR: 1, SYMLINK: 2, OTHER: 3 });
+
+/** A BAML call failed: uncaught exception/panic, Exit, usage error, or init failure. */
+export class BamlError extends Error {
+  constructor(outcome) {
+    const text =
+      outcome.kind === "exit"
+        ? `program exited with code ${outcome.exit_code}`
+        : outcome.message;
+    super(text);
+    this.name = "BamlError";
+    this.kind = outcome.kind;
+    this.context = outcome.context ?? null;
+    this.exitCode = outcome.exit_code;
+  }
+}
+
+/** Out-of-memory error raised when linear memory allocation fails. */
+export class BamlOutOfMemory extends Error {
+  constructor(message, options) {
+    super(message, options);
+    this.name = "BamlOutOfMemory";
+    this.code = "BAML_OUT_OF_MEMORY";
+  }
+}
+
+const isNode = typeof process !== "undefined" && process.versions?.node !== undefined;
+const isCloudflareWorkers =
+  typeof navigator !== "undefined" && navigator.userAgent === "Cloudflare-Workers";
+
+/**
+ * Schedules `fn` on a later macrotask so the event loop gets a turn first.
+ * Initialized lazily (zero global-scope I/O at module load, required by
+ * Cloudflare Workers `workerd`) and avoids cross-request `MessageChannel` reuse
+ * in Workers isolates.
+ */
+let browserMacrotask = null;
+function nextMacrotask(fn) {
+  if (typeof setImmediate === "function") {
+    setImmediate(fn);
+    return;
+  }
+  if (!isCloudflareWorkers && typeof MessageChannel === "function") {
+    if (browserMacrotask === null) {
+      try {
+        const queue = [];
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => queue.shift()?.();
+        browserMacrotask = (cb) => {
+          queue.push(cb);
+          ch.port2.postMessage(0);
+        };
+      } catch {
+        browserMacrotask = (cb) => setTimeout(cb, 0);
+      }
+    }
+    browserMacrotask(fn);
+    return;
+  }
+  setTimeout(fn, 0);
+}
+
+function makeDefaultSink(stream) {
+  if (isNode) {
+    const out = stream === 1 ? process.stdout : process.stderr;
+    return { write: (bytes) => out.write(bytes), flush() {} };
+  }
+  let pending = "";
+  const log = stream === 1 ? console.log : console.error;
+  const dec = new TextDecoder();
+  return {
+    write(bytes) {
+      pending += dec.decode(bytes, { stream: true });
+      let nl;
+      while ((nl = pending.indexOf("\n")) >= 0) {
+        log(pending.slice(0, nl));
+        pending = pending.slice(nl + 1);
+      }
+    },
+    flush() {
+      pending += dec.decode();
+      if (pending.length > 0) {
+        log(pending);
+        pending = "";
+      }
+    },
+  };
+}
+
+/** Longest delay `setTimeout` reliably honours (2^31 - 1 ms ~ 24.8 days). */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
+/**
+ * Calls `fn` after `delayMs` milliseconds, re-arming in steps for delays > 24.8 days.
+ * Guards `Infinity` (never fires) and `NaN`/negative (clamps to 0).
+ */
+function longTimeout(delayMs, fn) {
+  if (delayMs === Infinity) return () => {};
+  let remaining = Number.isFinite(delayMs) ? Math.max(0, delayMs) : 0;
+  let handle = null;
+  let cancelled = false;
+  const arm = () => {
+    if (cancelled) return;
+    const step = Math.min(remaining, MAX_TIMEOUT_MS);
+    remaining -= step;
+    handle = setTimeout(remaining > 0 ? arm : fn, step);
+  };
+  arm();
+  return () => {
+    cancelled = true;
+    if (handle !== null) clearTimeout(handle);
+  };
+}
+
+function nowNs() {
+  const ms =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+  return BigInt(Math.round(ms * 1e6));
+}
+
+/** Encodes a structured filesystem error (`[code, ...utf8_message]`). */
+export function encodeFsError(code, message) {
+  const msg = encoder.encode(String(message ?? ""));
+  const out = new Uint8Array(1 + msg.length);
+  out[0] = code & 0xff;
+  out.set(msg, 1);
+  return out;
+}
+
+/** Binary reader/writer helpers shared with `fs_proto` providers. */
+export const fsCodec = Object.freeze({
+  readStr(buf, off) {
+    const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const len = v.getUint32(off, true);
+    const str = decoder.decode(buf.subarray(off + 4, off + 4 + len));
+    return [str, off + 4 + len];
+  },
+  readBytes(buf, off) {
+    const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    const len = v.getUint32(off, true);
+    const slice = buf.subarray(off + 4, off + 4 + len);
+    return [slice, off + 4 + len];
+  },
+  encodeStat(kind, size, isExec, mtimeMs) {
+    const out = new Uint8Array(19);
+    const v = new DataView(out.buffer);
+    out[0] = kind & 0xff;
+    v.setBigUint64(1, BigInt(size), true);
+    out[9] = isExec ? 1 : 0;
+    if (mtimeMs !== null && mtimeMs !== undefined && Number.isFinite(mtimeMs)) {
+      out[10] = 1;
+      v.setBigInt64(11, BigInt(Math.trunc(mtimeMs)), true);
+    } else {
+      out[10] = 0;
+      v.setBigInt64(11, 0n, true);
+    }
+    return out;
+  },
+  encodeReadDir(entries) {
+    const encoded = entries.map((e) => [encoder.encode(e.name), e.kind & 0xff]);
+    let total = 4;
+    for (const [nb] of encoded) total += 4 + nb.length + 1;
+    const out = new Uint8Array(total);
+    const v = new DataView(out.buffer);
+    v.setUint32(0, encoded.length, true);
+    let off = 4;
+    for (const [nb, kind] of encoded) {
+      v.setUint32(off, nb.length, true);
+      out.set(nb, off + 4);
+      off += 4 + nb.length;
+      out[off++] = kind;
+    }
+    return out;
+  },
+  encodeU32(n) {
+    const out = new Uint8Array(4);
+    new DataView(out.buffer).setUint32(0, n >>> 0, true);
+    return out;
+  },
+  encodeU64(n) {
+    const out = new Uint8Array(8);
+    new DataView(out.buffer).setBigUint64(0, BigInt(n), true);
+    return out;
+  },
+});
+
+/**
+ * Optional ~90-line in-memory JS filesystem provider for browser playgrounds or
+ * sandboxed tests (zero in-wasm VFS overhead).
+ */
+export function createMemoryFs(initialFiles = {}, { cwd = "/" } = {}) {
+  const norm = (p) => {
+    const raw = p.startsWith("/") ? p : `${cwd}/${p}`;
+    const parts = [];
+    for (const seg of raw.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") parts.pop();
+      else parts.push(seg);
+    }
+    return "/" + parts.join("/");
+  };
+  const files = new Map();
+  const dirs = new Set(["/", "/tmp"]);
+  const ensureParents = (p) => {
+    let cur = "";
+    const parts = p.split("/").filter(Boolean);
+    for (let i = 0; i < parts.length - 1; i++) {
+      cur += "/" + parts[i];
+      if (files.has(cur)) {
+        throw { code: FsErr.ALREADY_EXISTS, message: `${cur}: is a file` };
+      }
+      dirs.add(cur);
+    }
+  };
+  for (const [p, val] of Object.entries(initialFiles)) {
+    const np = norm(p);
+    if (dirs.has(np)) {
+      throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
+    }
+    ensureParents(np);
+    files.set(np, {
+      data: typeof val === "string" ? encoder.encode(val) : new Uint8Array(val),
+    });
+  }
+  const handles = new Map();
+  const locks = new Map();
+  const lockHandles = new Map();
+  let nextHandle = 1;
+  let tmpSeq = 1;
+
+  return {
+    async exec(kind, req, signal) {
+      const v = new DataView(req.buffer, req.byteOffset, req.byteLength);
+      switch (kind) {
+        case FsOp.CWD:
+          return encoder.encode(cwd);
+        case FsOp.EXISTS: {
+          const [p] = fsCodec.readStr(req, 0);
+          const np = norm(p);
+          return new Uint8Array([files.has(np) || dirs.has(np) ? 1 : 0]);
+        }
+        case FsOp.READ_FILE: {
+          const [p] = fsCodec.readStr(req, 0);
+          const np = norm(p);
+          if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
+          const file = files.get(np);
+          if (!file) throw { code: FsErr.NOT_FOUND, message: `${np}: no such file` };
+          return file.data;
+        }
+        case FsOp.WRITE_FILE:
+        case FsOp.WRITE_ATOMIC: {
+          const [p, o1] = fsCodec.readStr(req, 0);
+          const [data] = fsCodec.readBytes(req, o1);
+          const np = norm(p);
+          if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
+          ensureParents(np);
+          const existing = files.get(np);
+          if (kind === FsOp.WRITE_FILE && existing) {
+            existing.data = data.slice();
+          } else {
+            files.set(np, { data: data.slice() });
+          }
+          return new Uint8Array(0);
+        }
+        case FsOp.STAT: {
+          const [p] = fsCodec.readStr(req, 0);
+          const np = norm(p);
+          const file = files.get(np);
+          if (file) return fsCodec.encodeStat(FsKind.FILE, file.data.length, false, Date.now());
+          if (dirs.has(np)) return fsCodec.encodeStat(FsKind.DIR, 0, true, Date.now());
+          throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
+        }
+        case FsOp.READ_DIR: {
+          const [p] = fsCodec.readStr(req, 0);
+          const np = norm(p);
+          if (!dirs.has(np)) throw { code: FsErr.NOT_FOUND, message: `${np}: not a directory` };
+          const prefix = np === "/" ? "/" : np + "/";
+          const seen = new Map();
+          for (const d of dirs) {
+            if (d !== np && d.startsWith(prefix)) {
+              const name = d.slice(prefix.length).split("/")[0];
+              if (name) seen.set(name, FsKind.DIR);
+            }
+          }
+          for (const f of files.keys()) {
+            if (f.startsWith(prefix)) {
+              const rest = f.slice(prefix.length);
+              if (!rest.includes("/")) seen.set(rest, FsKind.FILE);
+            }
+          }
+          const entries = [...seen.entries()]
+            .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+            .map(([name, k]) => ({ name, kind: k }));
+          return fsCodec.encodeReadDir(entries);
+        }
+        case FsOp.MKDIR: {
+          const [p, o1] = fsCodec.readStr(req, 0);
+          const recursive = req[o1] !== 0;
+          const np = norm(p);
+          if (files.has(np)) {
+            throw { code: FsErr.ALREADY_EXISTS, message: `${np}: file exists` };
+          }
+          if (recursive) {
+            ensureParents(np + "/_");
+          } else {
+            const parent = np.slice(0, np.lastIndexOf("/")) || "/";
+            if (files.has(parent)) {
+              throw { code: FsErr.ALREADY_EXISTS, message: `${parent}: is a file` };
+            }
+            if (!dirs.has(parent)) {
+              throw { code: FsErr.NOT_FOUND, message: `${parent}: no such directory` };
+            }
+            if (dirs.has(np)) {
+              throw { code: FsErr.ALREADY_EXISTS, message: `${np}: already exists` };
+            }
+          }
+          dirs.add(np);
+          return new Uint8Array(0);
+        }
+        case FsOp.REMOVE: {
+          const [p, o1] = fsCodec.readStr(req, 0);
+          const mode = req[o1] ?? 0;
+          const np = norm(p);
+          if (mode === 0) {
+            if (!files.delete(np)) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
+          } else {
+            if (!dirs.has(np)) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
+            const prefix = np === "/" ? "/" : np + "/";
+            if (mode === 2) {
+              for (const k of [...files.keys()]) if (k.startsWith(prefix)) files.delete(k);
+              for (const d of [...dirs]) if (d === np || d.startsWith(prefix)) dirs.delete(d);
+            } else {
+              dirs.delete(np);
+            }
+          }
+          return new Uint8Array(0);
+        }
+        case FsOp.RENAME: {
+          const [src, o1] = fsCodec.readStr(req, 0);
+          const [dst] = fsCodec.readStr(req, o1);
+          const ns = norm(src);
+          const nd = norm(dst);
+          const file = files.get(ns);
+          if (!file) throw { code: FsErr.NOT_FOUND, message: `${ns}: not found` };
+          if (dirs.has(nd)) throw { code: FsErr.IS_A_DIRECTORY, message: `${nd}: is a directory` };
+          ensureParents(nd);
+          if (ns !== nd) {
+            files.set(nd, file);
+            files.delete(ns);
+          }
+          return new Uint8Array(0);
+        }
+        case FsOp.CANONICALIZE: {
+          const [p] = fsCodec.readStr(req, 0);
+          const np = norm(p);
+          if (!files.has(np) && !dirs.has(np)) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
+          return encoder.encode(np);
+        }
+        case FsOp.MAKE_TEMP_DIR: {
+          const [prefix] = fsCodec.readStr(req, 0);
+          let np;
+          do {
+            np = norm(`/tmp/${prefix}${tmpSeq++}`);
+          } while (files.has(np) || dirs.has(np));
+          ensureParents(np);
+          dirs.add(np);
+          return encoder.encode(np);
+        }
+        case FsOp.OPEN: {
+          const [p, o1] = fsCodec.readStr(req, 0);
+          const flags = v.getUint32(o1, true);
+          const np = norm(p);
+          const create = (flags & 4) !== 0;
+          const trunc = (flags & 8) !== 0;
+          const append = (flags & 16) !== 0;
+          const createNew = (flags & 32) !== 0;
+          if (dirs.has(np)) throw { code: FsErr.IS_A_DIRECTORY, message: `${np}: is a directory` };
+          let file = files.get(np);
+          if (createNew) {
+            if (file) throw { code: FsErr.ALREADY_EXISTS, message: `${np}: already exists` };
+            ensureParents(np);
+            file = { data: new Uint8Array(0) };
+            files.set(np, file);
+          } else if (!file) {
+            if (!create) throw { code: FsErr.NOT_FOUND, message: `${np}: not found` };
+            ensureParents(np);
+            file = { data: new Uint8Array(0) };
+            files.set(np, file);
+          } else if (trunc) {
+            file.data = new Uint8Array(0);
+          }
+          const h = nextHandle++;
+          handles.set(h, { file, pos: 0, append });
+          return fsCodec.encodeU32(h);
+        }
+        case FsOp.FILE_READ: {
+          const h = v.getUint32(0, true);
+          const cap = v.getUint32(4, true);
+          const rec = handles.get(h);
+          if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
+          const data = rec.file.data;
+          const end = cap === 0 ? data.length : Math.min(data.length, rec.pos + cap);
+          const chunk = data.subarray(rec.pos, end);
+          rec.pos = end;
+          return chunk;
+        }
+        case FsOp.FILE_WRITE: {
+          const h = v.getUint32(0, true);
+          const [chunk] = fsCodec.readBytes(req, 4);
+          const rec = handles.get(h);
+          if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
+          if (chunk.length === 0) return fsCodec.encodeU64(0);
+          const old = rec.file.data;
+          const pos = rec.append ? old.length : rec.pos;
+          const next = new Uint8Array(Math.max(old.length, pos + chunk.length));
+          next.set(old, 0);
+          next.set(chunk, pos);
+          rec.file.data = next;
+          rec.pos = pos + chunk.length;
+          return fsCodec.encodeU64(chunk.length);
+        }
+        case FsOp.FILE_SEEK: {
+          const h = v.getUint32(0, true);
+          const whence = req[4];
+          const delta = Number(v.getBigInt64(5, true));
+          const rec = handles.get(h);
+          if (!rec) throw { code: FsErr.OTHER, message: "closed handle" };
+          const len = rec.file.data.length;
+          const base = whence === 0 ? 0 : whence === 1 ? rec.pos : len;
+          const next = base + delta;
+          if (next < 0) throw { code: FsErr.INVALID_PATH, message: "seek before start of file" };
+          rec.pos = next;
+          return fsCodec.encodeU64(next);
+        }
+        case FsOp.FILE_FLUSH:
+        case FsOp.CHMOD:
+          return new Uint8Array(0);
+        case FsOp.FILE_CLOSE: {
+          const h = v.getUint32(0, true);
+          handles.delete(h);
+          return new Uint8Array(0);
+        }
+        case FsOp.LOCK: {
+          const [p, o1] = fsCodec.readStr(req, 0);
+          const timeoutMs = Number(v.getBigInt64(o1, true));
+          const np = norm(p);
+          if (!locks.has(np)) {
+            const h = nextHandle++;
+            locks.set(np, { handle: h, waiters: [] });
+            lockHandles.set(h, np);
+            return fsCodec.encodeU32(h);
+          }
+          if (timeoutMs <= 0) {
+            throw { code: FsErr.OTHER, message: `failed to acquire lock for ${np}: timed out` };
+          }
+          return new Promise((resolve, reject) => {
+            const waiter = { grant: null };
+            const removeWaiter = () => {
+              const rec = locks.get(np);
+              if (rec) {
+                const idx = rec.waiters.indexOf(waiter);
+                if (idx >= 0) rec.waiters.splice(idx, 1);
+              }
+            };
+            const onAbort = () => {
+              clearTimeout(timer);
+              removeWaiter();
+              reject({ code: FsErr.OTHER, message: `lock cancelled for ${np}` });
+            };
+            const timer = setTimeout(() => {
+              signal?.removeEventListener("abort", onAbort);
+              removeWaiter();
+              reject({ code: FsErr.OTHER, message: `failed to acquire lock for ${np}: timed out` });
+            }, timeoutMs);
+            if (signal) {
+              if (signal.aborted) {
+                clearTimeout(timer);
+                reject({ code: FsErr.OTHER, message: `lock cancelled for ${np}` });
+                return;
+              }
+              signal.addEventListener("abort", onAbort, { once: true });
+            }
+            waiter.grant = () => {
+              clearTimeout(timer);
+              signal?.removeEventListener("abort", onAbort);
+              const h = nextHandle++;
+              const rec = locks.get(np);
+              if (rec) rec.handle = h;
+              lockHandles.set(h, np);
+              resolve(fsCodec.encodeU32(h));
+            };
+            locks.get(np).waiters.push(waiter);
+          });
+        }
+        default:
+          throw { code: FsErr.UNSUPPORTED, message: `unsupported fs op ${kind}` };
+      }
+    },
+    closeHandle(h) {
+      const id = h >>> 0;
+      handles.delete(id);
+      const np = lockHandles.get(id);
+      if (np !== undefined) {
+        lockHandles.delete(id);
+        const rec = locks.get(np);
+        if (rec && rec.handle === id) {
+          const next = rec.waiters.shift();
+          if (next) next.grant();
+          else locks.delete(np);
+        }
+      }
+    },
+  };
+}
+
+/** O(1) FIFO ring queue for WebSocket messages. */
+class WsQueue {
+  #items = [];
+  #head = 0;
+
+  get length() {
+    return this.#items.length - this.#head;
+  }
+
+  peek() {
+    return this.#head < this.#items.length ? this.#items[this.#head] : undefined;
+  }
+
+  peekLast() {
+    return this.length > 0 ? this.#items[this.#items.length - 1] : undefined;
+  }
+
+  push(item) {
+    this.#items.push(item);
+  }
+
+  shift() {
+    if (this.#head >= this.#items.length) return undefined;
+    const item = this.#items[this.#head];
+    this.#items[this.#head] = undefined;
+    this.#head++;
+    if (this.#head > 64 && this.#head * 2 >= this.#items.length) {
+      this.#items = this.#items.slice(this.#head);
+      this.#head = 0;
+    }
+    return item;
+  }
+
+  clear() {
+    this.#items = [];
+    this.#head = 0;
+  }
+}
+
+export class BamlRuntime {
+  /**
+   * Instantiates `source` (ArrayBuffer/Uint8Array, `WebAssembly.Module`,
+   * `Response`, or `Promise<Response>`), initializes the runtime, and
+   * registers the statically linked program (unless `options.register === false`).
+   */
+  static async instantiate(source, options = {}) {
+    const rt = new BamlRuntime(options);
+    const imports = rt.#imports();
+    let instance;
+    const resolved = await source;
+    if (resolved instanceof WebAssembly.Module) {
+      instance = await WebAssembly.instantiate(resolved, imports);
+    } else if (typeof Response !== "undefined" && resolved instanceof Response) {
+      if (typeof WebAssembly.instantiateStreaming === "function") {
+        try {
+          ({ instance } = await WebAssembly.instantiateStreaming(resolved.clone(), imports));
+        } catch {
+          // Fallback when the server does not send `application/wasm` MIME type.
+          const buf = await resolved.arrayBuffer();
+          ({ instance } = await WebAssembly.instantiate(buf, imports));
+        }
+      } else {
+        const buf = await resolved.arrayBuffer();
+        ({ instance } = await WebAssembly.instantiate(buf, imports));
+      }
+    } else {
+      ({ instance } = await WebAssembly.instantiate(resolved, imports));
+    }
+    rt.#attach(instance);
+    rt.#init();
+    if (options.register !== false) {
+      let desc = options.descriptor;
+      if (desc === undefined) {
+        if (typeof instance.exports.baml_wasm_program_descriptor === "function") {
+          desc = instance.exports.baml_wasm_program_descriptor() >>> 0;
+        } else if (instance.exports.BAML_PROGRAM instanceof WebAssembly.Global) {
+          desc = instance.exports.BAML_PROGRAM.value >>> 0;
+        } else {
+          desc = 0;
+        }
+      }
+      rt.registerProgram(desc);
+    }
+    return rt;
+  }
+
+  #opts;
+  #env;
+  #stdoutSink;
+  #stderrSink;
+  #fetch;
+  #WebSocket;
+  #wsHeaders;
+  #fs;
+  #compiler;
+  #sockets = new Map();
+  #nextSocket = 1;
+  #exports = null;
+  #memory = null;
+  #scratch = 0; // 16 bytes: result pair (ptr, len) at +0, deadline i64 at +8
+  #ops = new Map();
+  #calls = new Map();
+  #tickQueued = false;
+  #yieldPending = false;
+  #tickRunning = false;
+  #deadlockCheckQueued = false;
+  #detectDeadlocks;
+  #deadlineTimer = null;
+  #closed = false;
+  #budgetNs;
+
+  stats = {
+    now_ns: 0,
+    wall_time_ns: 0,
+    random_fill: 0,
+    write: 0,
+    env_get: 0,
+    http_start: 0,
+    http_pull: 0,
+    http_abort: 0,
+    timer_start: 0,
+    timer_cancel: 0,
+    ws_open: 0,
+    ws_cancel: 0,
+    ws_recv: 0,
+    ws_send: 0,
+    ws_close: 0,
+    ws_release: 0,
+    fs_op: 0,
+    fs_cancel: 0,
+    fs_close_handle: 0,
+    completions: 0,
+    ticks: 0,
+  };
+
+  constructor(options = {}) {
+    this.#opts = options;
+    const env = { ...(options.env ?? {}) };
+    if (env.TZ === undefined) {
+      try {
+        env.TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      } catch {
+        // Leave TZ unset if Intl timezone info is unavailable.
+      }
+    }
+    this.#env = env;
+    this.#stdoutSink = options.stdout
+      ? { write: options.stdout, flush() {} }
+      : makeDefaultSink(1);
+    this.#stderrSink = options.stderr
+      ? { write: options.stderr, flush() {} }
+      : makeDefaultSink(2);
+    this.#fetch = options.fetch ?? globalThis.fetch?.bind(globalThis);
+    this.#WebSocket = options.WebSocket ?? globalThis.WebSocket;
+    this.#wsHeaders = isNode || options.WebSocket !== undefined;
+    this.#fs = options.fs ?? null;
+    this.#compiler = options.compiler ?? null;
+    this.#budgetNs = BigInt(Math.round((options.tickBudgetMs ?? 50) * 1e6));
+    this.#detectDeadlocks = options.detectDeadlocks ?? true;
+  }
+
+  get exports() {
+    return this.#exports;
+  }
+
+  // ── Memory helpers (all pointers/lengths coerced with >>> 0) ───────────
+
+  #u8() {
+    return new Uint8Array(this.#memory.buffer);
+  }
+
+  #view() {
+    return new DataView(this.#memory.buffer);
+  }
+
+  #alloc(len) {
+    const n = len >>> 0;
+    if (n === 0) return 0;
+    const ptr = this.#exports.baml_wasm_alloc(n) >>> 0;
+    if (ptr === 0) {
+      throw new BamlOutOfMemory(
+        `out of memory: host allocation of ${n} bytes failed. Raise it with the \`maxHeapBytes\` option.`,
+      );
+    }
+    return ptr;
+  }
+
+  #put(bytes) {
+    if (typeof bytes === "string") bytes = encoder.encode(bytes);
+    const len = bytes.length >>> 0;
+    if (len === 0) return [0, 0];
+    const ptr = this.#alloc(len);
+    this.#u8().set(bytes, ptr);
+    return [ptr, len];
+  }
+
+  #free(ptr, len) {
+    const p = ptr >>> 0;
+    const n = len >>> 0;
+    if (p !== 0 && n > 0) this.#exports.baml_wasm_free(p, n);
+  }
+
+  #takeResult() {
+    const v = this.#view();
+    const ptr = v.getUint32(this.#scratch, true) >>> 0;
+    const len = v.getUint32(this.#scratch + 4, true) >>> 0;
+    const bytes = len > 0 ? this.#u8().slice(ptr, ptr + len) : new Uint8Array(0);
+    this.#free(ptr, len);
+    return bytes;
+  }
+
+  #lastError(fallback) {
+    const rc = this.#exports.baml_wasm_last_error(this.#scratch);
+    return rc === 0 ? decoder.decode(this.#takeResult()) : fallback;
+  }
+
+  #trapError(err) {
+    let reason = err?.message ?? String(err);
+    let panic = null;
+    try {
+      if (this.#exports?.baml_wasm_panic_message?.(this.#scratch) === 0) {
+        const v = this.#view();
+        const ptr = v.getUint32(this.#scratch, true) >>> 0;
+        const len = v.getUint32(this.#scratch + 4, true) >>> 0;
+        panic = decoder.decode(new Uint8Array(this.#memory.buffer, ptr, len));
+        reason = `${reason} (${panic})`;
+      }
+    } catch {
+      // Keep original trap message.
+    }
+    const oom = panic?.match(/(?:out of memory|capacity overflow)[^\n]*/)?.[0];
+    if (oom) {
+      return new BamlOutOfMemory(`${oom}. Raise it with the \`maxHeapBytes\` option.`, {
+        cause: err,
+      });
+    }
+    return new Error(`the wasm runtime trapped: ${reason}`, { cause: err });
+  }
+
+  // ── Imports (`baml_host`) ──────────────────────────────────────────────
+
+  #imports() {
+    const self = this;
+    const host = {
+      now_ns() {
+        self.stats.now_ns++;
+        return nowNs();
+      },
+      wall_time_ns() {
+        self.stats.wall_time_ns++;
+        return BigInt(Date.now()) * 1000000n;
+      },
+      random_fill(ptr, len) {
+        self.stats.random_fill++;
+        const base = ptr >>> 0;
+        const total = len >>> 0;
+        for (let off = 0; off < total; off += 65536) {
+          const n = Math.min(65536, total - off);
+          crypto.getRandomValues(new Uint8Array(self.#memory.buffer, base + off, n));
+        }
+      },
+      write(fd, ptr, len) {
+        self.stats.write++;
+        const p = ptr >>> 0;
+        const n = len >>> 0;
+        const bytes = self.#u8().slice(p, p + n);
+        (fd === 2 ? self.#stderrSink : self.#stdoutSink).write(bytes);
+      },
+      env_get(kptr, klen, optr, ocap) {
+        self.stats.env_get++;
+        const kp = kptr >>> 0;
+        const kl = klen >>> 0;
+        const op = optr >>> 0;
+        const oc = ocap >>> 0;
+        const key = decoder.decode(self.#u8().subarray(kp, kp + kl));
+        const value = Object.prototype.hasOwnProperty.call(self.#env, key)
+          ? self.#env[key]
+          : undefined;
+        if (value === undefined || value === null) return -1;
+        const bytes = typeof value === "string" ? encoder.encode(value) : value;
+        self.#u8().set(bytes.subarray(0, Math.min(bytes.length, oc)), op);
+        return bytes.length;
+      },
+      http_start(op, ptr, len) {
+        self.stats.http_start++;
+        const p = ptr >>> 0;
+        const n = len >>> 0;
+        const req = self.#u8().slice(p, p + n);
+        self.#httpStart(op >>> 0, req);
+      },
+      http_pull(op, credits) {
+        self.stats.http_pull++;
+        const entry = self.#ops.get(op >>> 0);
+        if (entry?.kind === "http") {
+          entry.credits += credits >>> 0;
+          entry.wake?.();
+        }
+      },
+      http_abort(op) {
+        self.stats.http_abort++;
+        const id = op >>> 0;
+        const entry = self.#ops.get(id);
+        self.#ops.delete(id);
+        entry?.abort?.();
+      },
+      timer_start(op, delayMs) {
+        self.stats.timer_start++;
+        const id = op >>> 0;
+        const entry = { kind: "timer", timers: [] };
+        const cancel = longTimeout(delayMs, () => {
+          if (self.#ops.get(id) === entry) {
+            self.#ops.delete(id);
+            self.complete(id, Status.End);
+          }
+        });
+        entry.abort = cancel;
+        self.#ops.set(id, entry);
+      },
+      timer_cancel(op) {
+        self.stats.timer_cancel++;
+        const id = op >>> 0;
+        const entry = self.#ops.get(id);
+        self.#ops.delete(id);
+        entry?.abort?.();
+      },
+      ws_open(op, ptr, len) {
+        self.stats.ws_open++;
+        if (typeof self.#WebSocket !== "function") return -1;
+        const p = ptr >>> 0;
+        const n = len >>> 0;
+        self.#wsOpen(op >>> 0, self.#u8().slice(p, p + n));
+        return 0;
+      },
+      ws_cancel(op) {
+        self.stats.ws_cancel++;
+        const id = op >>> 0;
+        const entry = self.#ops.get(id);
+        self.#ops.delete(id);
+        entry?.abort?.();
+      },
+      ws_recv(op, socket) {
+        self.stats.ws_recv++;
+        const id = op >>> 0;
+        const sock = self.#sockets.get(socket >>> 0);
+        if (sock === undefined) {
+          self.#deferComplete(id, Status.Error, "unknown WebSocket handle");
+          return;
+        }
+        const entry = {
+          kind: "ws_recv",
+          abort: () => {
+            const idx = sock.recvQueue.indexOf(id);
+            if (idx !== -1) sock.recvQueue.splice(idx, 1);
+          },
+        };
+        self.#ops.set(id, entry);
+        sock.recvQueue.push(id);
+        if (sock.queue.length > 0) queueMicrotask(() => self.#wsDeliver(sock));
+      },
+      ws_send(socket, kind, ptr, len) {
+        self.stats.ws_send++;
+        const sock = self.#sockets.get(socket >>> 0);
+        if (sock === undefined || sock.ws.readyState !== 1) return 1;
+        const p = ptr >>> 0;
+        const n = len >>> 0;
+        const bytes = self.#u8().slice(p, p + n);
+        try {
+          sock.ws.send(kind === 1 ? decoder.decode(bytes) : bytes);
+        } catch {
+          return 1;
+        }
+        return 0;
+      },
+      ws_close(socket, code, ptr, len) {
+        self.stats.ws_close++;
+        const sock = self.#sockets.get(socket >>> 0);
+        if (sock === undefined) return;
+        const p = ptr >>> 0;
+        const n = len >>> 0;
+        const reason = decoder.decode(self.#u8().subarray(p, p + n));
+        const c = code >>> 0;
+        const sendable = c === 1000 || (c >= 3000 && c <= 4999);
+        try {
+          sock.ws.close(sendable ? c : 1000, reason);
+        } catch {
+          sock.ws.close();
+        }
+      },
+      ws_release(socket) {
+        self.stats.ws_release++;
+        const sid = socket >>> 0;
+        const sock = self.#sockets.get(sid);
+        if (sock === undefined) return;
+        self.#sockets.delete(sid);
+        self.#wsDispose(sock);
+      },
+      fs_op(op, kind, ptr, len) {
+        self.stats.fs_op++;
+        if (!self.#fs) return -1;
+        const id = op >>> 0;
+        const p = ptr >>> 0;
+        const n = len >>> 0;
+        const req = self.#u8().slice(p, p + n);
+        self.#fsStart(id, kind >>> 0, req);
+        return 0;
+      },
+      fs_cancel(op) {
+        self.stats.fs_cancel++;
+        const id = op >>> 0;
+        const entry = self.#ops.get(id);
+        self.#ops.delete(id);
+        entry?.abort?.();
+      },
+      fs_close_handle(handle) {
+        self.stats.fs_close_handle++;
+        self.#fs?.closeHandle?.(handle >>> 0);
+      },
+      table_grow(delta) {
+        try {
+          return self.#exports.__indirect_function_table.grow(delta >>> 0);
+        } catch {
+          return -1;
+        }
+      },
+      compile_package(reqPtr, reqLen, outPairPtr) {
+        const compiler = self.#compiler;
+        if (!compiler) return -1;
+        try {
+          const reqBytes = new Uint8Array(
+            self.#exports.memory.buffer,
+            reqPtr >>> 0,
+            reqLen >>> 0,
+          ).slice();
+          let respBytes;
+          if (typeof compiler === "function") {
+            const resp = compiler(decoder.decode(reqBytes));
+            respBytes = typeof resp === "string" ? encoder.encode(resp) : new Uint8Array(resp);
+          } else if (
+            compiler?.exports &&
+            typeof compiler.exports.baml_compiler_compile === "function"
+          ) {
+            const cExp = compiler.exports;
+            const cAlloc = cExp.baml_compiler_alloc;
+            const cFree = cExp.baml_compiler_free;
+            let cPtr = 0;
+            let cOut = 0;
+            try {
+              cPtr = cAlloc(reqBytes.length) >>> 0;
+              if (reqBytes.length > 0 && cPtr === 0) return -2;
+              cOut = cAlloc(8) >>> 0;
+              if (cOut === 0) return -2;
+              new Uint8Array(cExp.memory.buffer, cPtr, reqBytes.length).set(reqBytes);
+              const rc = cExp.baml_compiler_compile(cPtr, reqBytes.length, cOut);
+              if (rc !== 0) return -2;
+              const dv = new DataView(cExp.memory.buffer, cOut, 8);
+              const rPtr = dv.getUint32(0, true);
+              const rLen = dv.getUint32(4, true);
+              try {
+                respBytes = new Uint8Array(cExp.memory.buffer, rPtr, rLen).slice();
+              } finally {
+                if (rPtr !== 0) cFree(rPtr, rLen);
+              }
+            } finally {
+              if (cPtr !== 0) cFree(cPtr, reqBytes.length);
+              if (cOut !== 0) cFree(cOut, 8);
+            }
+          } else {
+            return -1;
+          }
+          const dst = self.#alloc(respBytes.length);
+          if (dst === 0 && respBytes.length > 0) return -2;
+          self.#u8().set(respBytes, dst);
+          const view = self.#view();
+          view.setUint32(outPairPtr >>> 0, dst, true);
+          view.setUint32((outPairPtr >>> 0) + 4, respBytes.length, true);
+          return 0;
+        } catch {
+          return -2;
+        }
+      },
+      instantiate(op, ptr, len) {
+        const id = op >>> 0;
+        const entry = { kind: "instantiate" };
+        self.#ops.set(id, entry);
+        const bytes = new Uint8Array(self.#exports.memory.buffer, ptr >>> 0, len >>> 0).slice();
+        (async () => {
+          const module = await WebAssembly.compile(bytes);
+          const imports = {};
+          for (const imp of WebAssembly.Module.imports(module)) {
+            const value = self.#exports[imp.name];
+            if (value === undefined) {
+              throw new Error(`runtime module does not export \`${imp.name}\``);
+            }
+            (imports[imp.module] ??= {})[imp.name] = value;
+          }
+          const instance = await WebAssembly.instantiate(module, imports);
+          const descriptor = instance.exports.BAML_PROGRAM?.value;
+          if (typeof descriptor !== "number") {
+            throw new Error("module does not export BAML_PROGRAM");
+          }
+          return fsCodec.encodeU32(descriptor);
+        })().then(
+          (out) => {
+            if (self.#ops.get(id) !== entry) return;
+            self.#ops.delete(id);
+            self.complete(id, Status.End, out);
+          },
+          (e) => {
+            if (self.#ops.get(id) !== entry) return;
+            self.#ops.delete(id);
+            self.complete(id, Status.Error, `instantiate failed: ${e?.message ?? e}`);
+          },
+        );
+      },
+    };
+    return { baml_host: host };
+  }
+
+  #attach(instance) {
+    this.#exports = instance.exports;
+    this.#memory = instance.exports.memory;
+    this.#scratch = this.#alloc(16);
+  }
+
+  #init() {
+    const o = this.#opts;
+    const cfg = {};
+    if (o.maxHeapBytes !== undefined) cfg.max_heap_bytes = o.maxHeapBytes;
+    if (o.initialHeapBytes !== undefined) cfg.initial_heap_size = o.initialHeapBytes;
+    if (o.taskStackSize !== undefined) cfg.task_stack_size = o.taskStackSize;
+    if (o.timeSliceMs !== undefined) cfg.time_slice_ns = Math.round(o.timeSliceMs * 1e6);
+    if (o.fuel !== undefined) cfg.fuel = o.fuel;
+    if (o.gcStress) cfg.gc_stress = true;
+    if (o.args !== undefined) cfg.args = o.args.map(String);
+    try {
+      const [ptr, len] = this.#put(JSON.stringify(cfg));
+      const rc = this.#exports.baml_wasm_init(ptr, len);
+      this.#free(ptr, len);
+      if (rc !== 0) throw new Error(`baml_wasm_init failed: ${this.#lastError(`code ${rc}`)}`);
+    } catch (e) {
+      if (e instanceof BamlOutOfMemory || e instanceof Error && e.message.startsWith("baml_wasm_init")) {
+        throw e;
+      }
+      throw this.#trapError(e);
+    }
+  }
+
+  registerProgram(descriptor) {
+    try {
+      const rc = this.#exports.baml_wasm_register_program(descriptor >>> 0);
+      if (rc !== 0) {
+        throw new Error(`baml_wasm_register_program failed: ${this.#lastError(`code ${rc}`)}`);
+      }
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith("baml_wasm_register_program")) throw e;
+      throw this.#trapError(e);
+    }
+    this.#kick();
+  }
+
+  /** Returns `{ mode, functions }` describing the registered program's exports. */
+  programInfo() {
+    if (this.#closed) throw new Error("the runtime is closed");
+    try {
+      const rc = this.#exports.baml_wasm_program_info(this.#scratch);
+      if (rc !== 0) throw new Error(`baml_wasm_program_info failed: code ${rc}`);
+      return JSON.parse(decoder.decode(this.#takeResult()));
+    } catch (e) {
+      if (e instanceof Error && e.message.startsWith("baml_wasm_program_info")) throw e;
+      throw this.#trapError(e);
+    }
+  }
+
+  // ── Completions ────────────────────────────────────────────────────────
+
+  complete(op, status, data) {
+    if (this.#closed) return;
+    this.stats.completions++;
+    try {
+      const [ptr, len] = data === undefined ? [0, 0] : this.#put(data);
+      try {
+        this.#exports.baml_wasm_complete(op >>> 0, status >>> 0, ptr >>> 0, len >>> 0);
+      } finally {
+        this.#free(ptr, len);
+      }
+    } catch (e) {
+      this.#failAll(e);
+      return;
+    }
+    this.#kick();
+  }
+
+  // ── Pull-based HTTP ────────────────────────────────────────────────────
+
+  async #httpStart(op, req) {
+    const view = new DataView(req.buffer, req.byteOffset, req.byteLength);
+    let spec;
+    let body;
+    try {
+      const n = view.getUint32(0, true);
+      spec = JSON.parse(decoder.decode(req.subarray(4, 4 + n)));
+      body = req.subarray(4 + n);
+    } catch (e) {
+      this.#deferComplete(op, Status.Error, `invalid HTTP request encoding: ${e.message}`);
+      return;
+    }
+    const controller = new AbortController();
+    let reader = null;
+    let respBody = null;
+    const entry = {
+      kind: "http",
+      credits: 0,
+      wake: null,
+      timers: [],
+      abort() {
+        for (const cancel of entry.timers) cancel();
+        entry.timers = [];
+        controller.abort();
+        reader?.cancel().catch(() => {});
+        if (!reader && respBody) respBody.cancel().catch(() => {});
+        entry.wake?.();
+      },
+    };
+    this.#ops.set(op, entry);
+    const live = () => this.#ops.get(op) === entry;
+    let timedOut = null;
+    const finish = (status, data) => {
+      if (!live()) return;
+      this.#ops.delete(op);
+      for (const cancel of entry.timers) cancel();
+      entry.timers = [];
+      this.complete(op, status, data);
+    };
+    const limit = (ms, which) => {
+      if (ms === null || ms === undefined) return null;
+      const cancel = longTimeout(ms, () => {
+        timedOut = which;
+        if (!live()) return;
+        this.#ops.delete(op);
+        entry.abort();
+        this.complete(op, Status.Timeout, which);
+      });
+      entry.timers.push(cancel);
+      return cancel;
+    };
+    limit(spec.timeout_ms, "timeout");
+    // Fetch does not expose a TCP/TLS-only connect hook (it resolves only once
+    // response headers arrive), so do not arm `connect_timeout_ms` here; doing
+    // so would abort slow-header responses well before `timeout_ms` expires.
+    if (!this.#fetch) {
+      queueMicrotask(() => finish(Status.Error, "fetch is not available in this host"));
+      return;
+    }
+    let resp;
+    try {
+      let fetchUrl = spec.url;
+      let headers = spec.headers ? [...spec.headers] : [];
+      let initialOrigin = null;
+      try {
+        const parsed = new URL(fetchUrl);
+        initialOrigin = parsed.origin;
+        if (parsed.username || parsed.password) {
+          const hasAuth = headers.some(
+            ([k]) => typeof k === "string" && k.toLowerCase() === "authorization",
+          );
+          if (!hasAuth) {
+            const user = decodeURIComponent(parsed.username);
+            const pass = decodeURIComponent(parsed.password);
+            const bytes = encoder.encode(`${user}:${pass}`);
+            let bin = "";
+            for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+            headers.push(["authorization", `Basic ${btoa(bin)}`]);
+          }
+          parsed.username = "";
+          parsed.password = "";
+          fetchUrl = parsed.toString();
+        }
+      } catch {
+        // Leave malformed URLs to fetch so it surfaces the host error.
+      }
+      const isCredentialHeader = (name) =>
+        typeof name === "string" &&
+        /^(authorization|proxy-authorization|cookie)$|(^|[-_])(auth|token|key|secret|cookie)($|[-_])/i.test(
+          name,
+        );
+      let method = spec.method;
+      let reqBody = body.length > 0 && method !== "GET" && method !== "HEAD" ? body : undefined;
+      let currentUrl = fetchUrl;
+      for (let redirects = 0; ; redirects++) {
+        const init = {
+          method,
+          headers,
+          signal: controller.signal,
+          redirect: "manual",
+        };
+        if (reqBody !== undefined) init.body = reqBody;
+        resp = await this.#fetch(currentUrl, init);
+        const isRedirect =
+          resp.status === 301 ||
+          resp.status === 302 ||
+          resp.status === 303 ||
+          resp.status === 307 ||
+          resp.status === 308;
+        const location = isRedirect ? resp.headers.get("location") : null;
+        if (!location) break;
+        if (redirects >= 20) {
+          resp.body?.cancel().catch(() => {});
+          throw new Error("too many redirects");
+        }
+        resp.body?.cancel().catch(() => {});
+        const nextUrl = new URL(location, currentUrl);
+        if (initialOrigin !== null && nextUrl.origin !== initialOrigin) {
+          headers = headers.filter(([k]) => !isCredentialHeader(k));
+        }
+        if (
+          resp.status === 303 ||
+          ((resp.status === 301 || resp.status === 302) && method === "POST")
+        ) {
+          method = "GET";
+          reqBody = undefined;
+          headers = headers.filter(
+            ([k]) =>
+              typeof k !== "string" ||
+              !["content-length", "content-type"].includes(k.toLowerCase()),
+          );
+        }
+        currentUrl = nextUrl.toString();
+      }
+    } catch (e) {
+      if (timedOut === null) finish(Status.Error, e?.message ?? String(e));
+      return;
+    }
+    if (!live()) {
+      resp.body?.cancel().catch(() => {});
+      return;
+    }
+    respBody = resp.body ?? null;
+    const head = {
+      status: resp.status,
+      url: resp.url ?? "",
+      headers: [...resp.headers],
+    };
+    this.complete(op, Status.Data, JSON.stringify(head));
+
+    const waitCredit = () =>
+      new Promise((resolve) => {
+        if (!live() || entry.credits > 0) return resolve();
+        entry.wake = () => {
+          entry.wake = null;
+          resolve();
+        };
+      });
+
+    try {
+      if (respBody) {
+        reader = respBody.getReader();
+        for (;;) {
+          if (entry.credits <= 0) await waitCredit();
+          if (!live()) {
+            reader.cancel().catch(() => {});
+            return;
+          }
+          entry.credits--;
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!live()) {
+            reader.cancel().catch(() => {});
+            return;
+          }
+          if (value.length > 0) {
+            this.complete(op, Status.Data, value);
+          } else {
+            // Empty chunk doesn't deliver a message to Rust; restore credit.
+            entry.credits++;
+          }
+        }
+      } else {
+        // Wait for the consumer to pull (or abort) before delivering End so
+        // response-head-only callers that drop the response don't receive an
+        // unrequested body completion.
+        if (entry.credits <= 0) await waitCredit();
+        if (!live()) return;
+      }
+      finish(Status.End);
+    } catch (e) {
+      if (timedOut === null) finish(Status.Error, e?.message ?? String(e));
+    }
+  }
+
+  // ── Thin Host-Delegated Filesystem ─────────────────────────────────────
+
+  async #fsStart(op, kind, req) {
+    let cancelled = false;
+    const controller = new AbortController();
+    const entry = {
+      kind: "fs",
+      abort() {
+        cancelled = true;
+        controller.abort();
+      },
+    };
+    this.#ops.set(op, entry);
+    const live = () => !cancelled && this.#ops.get(op) === entry;
+    try {
+      const result = await this.#fs.exec(kind, req, controller.signal);
+      if (!live()) {
+        if ((kind === FsOp.OPEN || kind === FsOp.LOCK) && result && result.byteLength >= 4) {
+          const h = new DataView(result.buffer, result.byteOffset, result.byteLength).getUint32(
+            0,
+            true,
+          );
+          this.#fs.closeHandle?.(h);
+        }
+        return;
+      }
+      this.#ops.delete(op);
+      this.complete(op, Status.End, result ?? new Uint8Array(0));
+    } catch (e) {
+      if (!live()) return;
+      this.#ops.delete(op);
+      const code = typeof e?.code === "number" ? e.code : FsErr.OTHER;
+      const msg = e?.message ?? String(e);
+      this.complete(op, Status.Error, encodeFsError(code, msg));
+    }
+  }
+
+  // ── WebSockets (O(1) ring buffer + Blob/close ordering fix) ────────────
+
+  #wsOpen(op, req) {
+    let spec;
+    try {
+      spec = JSON.parse(decoder.decode(req));
+    } catch (e) {
+      this.#deferComplete(op, Status.Error, `invalid WebSocket open request: ${e.message}`);
+      return;
+    }
+    const headers = spec.headers ?? [];
+    const entry = { kind: "ws_open", abort: null, timers: [] };
+    this.#ops.set(op, entry);
+    const live = () => this.#ops.get(op) === entry;
+    const finish = (status, data) => {
+      if (!live()) return;
+      this.#ops.delete(op);
+      for (const cancel of entry.timers) cancel();
+      entry.timers = [];
+      this.complete(op, status, data);
+    };
+    if (headers.length > 0 && !this.#wsHeaders) {
+      queueMicrotask(() =>
+        finish(Status.Error, "this host's WebSocket cannot send request headers"),
+      );
+      return;
+    }
+    let ws;
+    try {
+      ws =
+        headers.length > 0
+          ? new this.#WebSocket(spec.url, { headers })
+          : new this.#WebSocket(spec.url);
+      ws.binaryType = "arraybuffer";
+    } catch (e) {
+      queueMicrotask(() => finish(Status.Error, e?.message ?? String(e)));
+      return;
+    }
+    const sock = { ws, queue: new WsQueue(), recvQueue: [], ended: false, released: false, tail: null };
+    const abandon = () => {
+      sock.released = true;
+      for (const cancel of entry.timers) cancel();
+      entry.timers = [];
+      try {
+        ws.close();
+      } catch {
+        // Already closing.
+      }
+    };
+    entry.abort = abandon;
+    if (spec.timeout_ms !== null && spec.timeout_ms !== undefined) {
+      entry.timers.push(
+        longTimeout(spec.timeout_ms, () => {
+          if (!live()) return;
+          finish(Status.Timeout, "timeout");
+          abandon();
+        }),
+      );
+    }
+    let error = null;
+    ws.addEventListener("open", () => {
+      if (!live()) return abandon();
+      let id = this.#nextSocket;
+      while (id === 0 || this.#sockets.has(id)) id = (id + 1) >>> 0;
+      this.#nextSocket = (id + 1) >>> 0;
+      this.#sockets.set(id, sock);
+      finish(Status.End, fsCodec.encodeU32(id));
+    });
+    ws.addEventListener("error", (ev) => {
+      error = ev?.message || ev?.error?.message || null;
+      if (live()) {
+        finish(Status.Error, error ?? "the connection failed");
+        abandon();
+      }
+    });
+    ws.addEventListener("message", (ev) => this.#wsPush(sock, ev.data));
+    ws.addEventListener("close", (ev) => {
+      if (live()) {
+        finish(Status.Error, error ?? `the connection closed before it opened (code ${ev.code})`);
+        return;
+      }
+      const reason = encoder.encode(ev.reason ?? "");
+      const item = new Uint8Array(4 + reason.length);
+      item[0] = 3;
+      new DataView(item.buffer).setUint16(1, ev.code ?? 1006, true);
+      item[3] = ev.wasClean ? 1 : 0;
+      item.set(reason, 4);
+      this.#wsPush(sock, item, true);
+    });
+  }
+
+  #wsPush(sock, data, final = false) {
+    if (sock.released || sock.ended) return;
+    if (final) sock.ended = true;
+    const tagged = (tag, bytes) => {
+      const item = new Uint8Array(1 + bytes.length);
+      item[0] = tag;
+      item.set(bytes, 1);
+      return item;
+    };
+    const encode = (d) => {
+      if (final) return d;
+      if (typeof d === "string") return tagged(1, encoder.encode(d));
+      if (d instanceof ArrayBuffer) return tagged(2, new Uint8Array(d));
+      if (ArrayBuffer.isView(d)) {
+        return tagged(2, new Uint8Array(d.buffer, d.byteOffset, d.byteLength));
+      }
+      return tagged(1, encoder.encode(String(d)));
+    };
+    const enqueue = (item) => {
+      if (sock.released) return;
+      sock.queue.push(item);
+      this.#wsDeliver(sock);
+    };
+    const isBlob = !final && typeof Blob !== "undefined" && data instanceof Blob;
+    if (!isBlob && sock.tail === null) {
+      enqueue(encode(data));
+      return;
+    }
+    const p = (sock.tail ?? Promise.resolve())
+      .then(async () => enqueue(encode(isBlob ? await data.arrayBuffer() : data)))
+      .catch(() => {
+        if (sock.ended && sock.queue.peekLast()?.[0] === 3) return;
+        sock.ended = true;
+        enqueue(tagged(3, [0xee, 0x03, 0]));
+      });
+    sock.tail = p;
+    p.finally(() => sock.tail === p && (sock.tail = null));
+  }
+
+  #wsDeliver(sock) {
+    while (sock.recvQueue.length > 0 && sock.queue.length > 0) {
+      const op = sock.recvQueue.shift();
+      this.#ops.delete(op);
+      // Keep the close event (tag 3) at the head so every subsequent recv sees it.
+      // Checking `head[0] === 3` (not `sock.ended && length === 1`) guarantees a
+      // Blob message decoded ahead of close is NEVER mistakenly treated as close.
+      const head = sock.queue.peek();
+      const item = head[0] === 3 ? head : sock.queue.shift();
+      this.complete(op, Status.End, item);
+    }
+  }
+
+  #wsDispose(sock) {
+    sock.released = true;
+    sock.queue.clear();
+    for (const op of sock.recvQueue) this.#ops.delete(op);
+    sock.recvQueue.length = 0;
+    if (sock.ws.readyState <= 1) {
+      try {
+        sock.ws.close();
+      } catch {
+        // Already closing.
+      }
+    }
+  }
+
+  #deferComplete(op, status, data) {
+    const entry = { kind: "deferred" };
+    this.#ops.set(op, entry);
+    queueMicrotask(() => {
+      if (this.#ops.get(op) !== entry) return;
+      this.#ops.delete(op);
+      this.complete(op, status, data);
+    });
+  }
+
+  // ── Driver (macrotask yield fairness + full trap protection) ───────────
+
+  #kick() {
+    // Do not preempt an explicit macrotask yield with a microtask.
+    if (this.#tickQueued || this.#yieldPending || this.#closed) return;
+    this.#tickQueued = true;
+    queueMicrotask(() => {
+      this.#tickQueued = false;
+      this.#tick();
+    });
+  }
+
+  #tick() {
+    if (this.#closed || this.#tickRunning) return;
+    if (this.#deadlineTimer !== null) {
+      this.#deadlineTimer();
+      this.#deadlineTimer = null;
+    }
+    this.#tickRunning = true;
+    let rc;
+    try {
+      this.stats.ticks++;
+      rc = this.#exports.baml_wasm_tick(this.#budgetNs, this.#scratch + 8);
+    } catch (e) {
+      this.#tickRunning = false;
+      this.#failAll(e);
+      return;
+    }
+    this.#tickRunning = false;
+    try {
+      this.#pollCalls();
+    } catch (e) {
+      this.#failAll(e);
+      return;
+    }
+    if (this.#closed) return;
+    if (rc === 1) {
+      this.#yieldPending = true;
+      nextMacrotask(() => {
+        this.#yieldPending = false;
+        this.#tick();
+      });
+      return;
+    }
+    const deadline = this.#view().getBigInt64(this.#scratch + 8, true);
+    if (deadline >= 0n) {
+      const delayMs = Math.max(0, Number(deadline - nowNs()) / 1e6);
+      this.#deadlineTimer = longTimeout(delayMs, () => {
+        this.#deadlineTimer = null;
+        this.#tick();
+      });
+    } else if (
+      this.#detectDeadlocks &&
+      this.#calls.size > 0 &&
+      this.#ops.size === 0 &&
+      !this.#deadlockCheckQueued
+    ) {
+      this.#deadlockCheckQueued = true;
+      queueMicrotask(() => {
+        this.#deadlockCheckQueued = false;
+        if (
+          this.#closed ||
+          this.#tickQueued ||
+          this.#yieldPending ||
+          this.#tickRunning ||
+          this.#deadlineTimer !== null ||
+          this.#ops.size > 0 ||
+          this.#calls.size === 0
+        ) {
+          return;
+        }
+        const outcome = {
+          status: "failed",
+          kind: "deadlock",
+          message:
+            "deadlock: all BAML tasks are blocked with no pending timers or host operations",
+          context: null,
+          exit_code: 1,
+        };
+        this.#stdoutSink.flush();
+        this.#stderrSink.flush();
+        const pending = [...this.#calls.values()];
+        this.#calls.clear();
+        for (const c of pending) c.resolve(outcome);
+        // Retire the deadlocked runtime so abandoned Rust calls/pins cannot leak
+        // across later invocations.
+        this.close();
+      });
+    }
+  }
+
+  #failAll(err) {
+    const e = err instanceof BamlOutOfMemory ? err : this.#trapError(err);
+    this.#closed = true;
+    this.#stdoutSink.flush();
+    this.#stderrSink.flush();
+    for (const [, c] of this.#calls) c.reject(e);
+    this.#calls.clear();
+    this.close();
+  }
+
+  #pollCalls() {
+    for (const [handle, c] of [...this.#calls]) {
+      const rc = this.#exports.baml_wasm_poll(handle >>> 0, this.#scratch);
+      if (rc === 0) continue;
+      this.#calls.delete(handle);
+      this.#stdoutSink.flush();
+      this.#stderrSink.flush();
+      if (rc === -4) {
+        this.#exports.baml_wasm_discard?.(handle >>> 0);
+        c.reject(
+          new BamlOutOfMemory(
+            "out of memory: failed to allocate response buffer. Raise it with the `maxHeapBytes` option.",
+          ),
+        );
+        continue;
+      }
+      if (rc !== 1) {
+        this.#exports.baml_wasm_discard?.(handle >>> 0);
+        c.reject(new Error(`baml_wasm_poll failed with code ${rc}`));
+        continue;
+      }
+      c.resolve(JSON.parse(decoder.decode(this.#takeResult())));
+    }
+  }
+
+  // ── Calls ──────────────────────────────────────────────────────────────
+
+  callRaw(name, args = {}, { cli = false, packed = false } = {}) {
+    if (this.#closed) return Promise.reject(new Error("the runtime is closed"));
+    let handle;
+    try {
+      const [np, nl] = this.#put(name);
+      let ap = 0;
+      let al = 0;
+      try {
+        [ap, al] = this.#put(typeof args === "string" ? args : JSON.stringify(args));
+        handle = this.#exports.baml_wasm_call(np, nl, ap, al, packed ? 2 : cli ? 1 : 0) >>> 0;
+      } finally {
+        this.#free(np, nl);
+        this.#free(ap, al);
+      }
+      if (handle === 0) {
+        return Promise.reject(new Error(this.#lastError("baml_wasm_call failed")));
+      }
+    } catch (e) {
+      this.#failAll(e);
+      return Promise.reject(e instanceof BamlOutOfMemory ? e : this.#trapError(e));
+    }
+    const p = new Promise((resolve, reject) => this.#calls.set(handle, { resolve, reject }));
+    this.#kick();
+    return p;
+  }
+
+  async call(name, args = {}, options = {}) {
+    const outcome = await this.callRaw(name, args, options);
+    if (outcome.status === "returned") return JSON.parse(outcome.json);
+    throw new BamlError(outcome);
+  }
+
+  close() {
+    this.#closed = true;
+    this.#stdoutSink.flush();
+    this.#stderrSink.flush();
+    for (const sock of this.#sockets.values()) this.#wsDispose(sock);
+    this.#sockets.clear();
+    if (this.#deadlineTimer !== null) this.#deadlineTimer();
+    this.#deadlineTimer = null;
+    for (const [, entry] of this.#ops) {
+      entry.abort?.();
+      for (const cancel of entry.timers ?? []) cancel();
+    }
+    this.#ops.clear();
+    const pending = [...this.#calls.values()];
+    this.#calls.clear();
+    for (const c of pending) {
+      c.reject(new Error("the runtime is closed"));
+    }
+  }
+}

@@ -5527,7 +5527,7 @@ function main_test() -> CliResult {
 
 #[test]
 fn e2e_static_metadata_fidelity_from_real_baml() {
-    use std::{ffi::c_void, ptr};
+    use std::ffi::c_void;
 
     use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
@@ -5616,12 +5616,12 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
         let mut db = ProjectDatabase::new();
         let app = db.workspace(Path::new("/cranelift-e2e-app"));
         db.file("main.baml", src);
-        db.file("ns_sub/sub.baml", "function ns_helper() -> int { 7 }\n");
+        db.file("sub/sub.baml", "function sub_helper() -> int { 7 }\n");
         serialize_world_and_drop_db(db, app)
     };
     let linked = decode_and_link(&serialized, OptLevel::Two);
     // Deliberately make ONLY `entry_point`, `phantom`, `sig_only_generic`,
-    // `body_reads_first`, `body_reads_second`, `ns_helper`, and `Box.describe_with`
+    // `body_reads_first`, `body_reads_second`, `sub_helper`, and `Box.describe_with`
     // compile roots — leaving `non_root_sig_user`, the lambda, `SigOnlyParam`,
     // and `SigOnlyRet` as non-root reachables discovered through MIR!
     let root_pkg = linked.package(linked.root_package);
@@ -5631,7 +5631,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
         "sig_only_generic",
         "body_reads_first",
         "body_reads_second",
-        "ns_helper",
+        "sub_helper",
     ];
     let funcs: Vec<FuncId> = root_pkg
         .func_range
@@ -5693,24 +5693,24 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     }
     let fn_ptrs = vec![dummy_fn as *const u8; fn_ptr_count];
     let tables = StaticRuntimeTables {
-        classes_ptr: ptr::null_mut(),
+        classes_ptr: bex2_heap_types::AbiMutPtr::null(),
         class_count: 0,
-        enums_ptr: ptr::null_mut(),
+        enums_ptr: bex2_heap_types::AbiMutPtr::null(),
         enum_count: 0,
-        variants_ptr: ptr::null_mut(),
+        variants_ptr: bex2_heap_types::AbiMutPtr::null(),
         variant_count: 0,
-        interfaces_ptr: ptr::null_mut(),
+        interfaces_ptr: bex2_heap_types::AbiMutPtr::null(),
         interface_count: 0,
-        types_ptr: ptr::null_mut(),
+        types_ptr: bex2_heap_types::AbiMutPtr::null(),
         type_count: 0,
-        funcs_ptr: ptr::null_mut(),
+        funcs_ptr: bex2_heap_types::AbiMutPtr::null(),
         func_count: 0,
-        strings_ptr: ptr::null_mut(),
+        strings_ptr: bex2_heap_types::AbiMutPtr::null(),
         string_count: 0,
-        export_type_patches_ptr: ptr::null(),
+        export_type_patches_ptr: bex2_heap_types::AbiPtr::null(),
         export_type_patch_count: 0,
-        class_symbol_slots_ptr: ptr::null(),
-        enum_symbol_slots_ptr: ptr::null(),
+        class_symbol_slots_ptr: bex2_heap_types::AbiPtr::null(),
+        enum_symbol_slots_ptr: bex2_heap_types::AbiPtr::null(),
     };
 
     let program = unsafe {
@@ -5878,8 +5878,8 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     assert!(
         free_fns
             .iter()
-            .any(|(n, _)| &*n.name == "ns_helper" && &*n.namespace == "sub"),
-        "root free_functions should contain LocalName(\"sub\", \"ns_helper\") without double namespace"
+            .any(|(n, _)| &*n.name == "sub_helper" && &*n.namespace == "sub"),
+        "root free_functions should contain LocalName(\"sub\", \"sub_helper\") without double namespace"
     );
     assert!(
         !free_fns.iter().any(|(n, _)| n.name.contains("$init")),
@@ -6506,12 +6506,25 @@ function main_test() -> string throws never {
 }
 
 /// Loads real BAML test files from `crates/baml_tests/baml_src/<rel>` with
-/// their exact relative paths (preserving `ns_*` namespaces), compiles them
+/// their exact relative paths (preserving namespaces), compiles them
 /// together with a tiny driver that invokes the standard pure-BAML
 /// `testing.registry().run_filtered(...)` runner, links a native executable,
 /// and runs it under `BAML_GC_STRESS=1`.
 fn run_baml_src_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&str]) -> String {
-    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src");
+    run_baml_test_suite_from_root("baml_src", suite_name, rel_files, excludes)
+}
+
+fn run_native_baml_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&str]) -> String {
+    run_baml_test_suite_from_root("native_baml_src", suite_name, rel_files, excludes)
+}
+
+fn run_baml_test_suite_from_root(
+    root_dir: &str,
+    suite_name: &str,
+    rel_files: &[&str],
+    excludes: &[&str],
+) -> String {
+    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join(root_dir);
     let excludes_literal: String = excludes
         .iter()
         .map(|pat| format!("{pat:?}"))
@@ -6589,16 +6602,16 @@ function __cranelift_run_tests() -> string {{
 }
 
 baml_src_suites! {
-    e2e_baml_suite_reflect_type_of: "ns_reflect_type_of",
-        ["ns_reflect_type_of/reflect_type_of.baml"],
+    e2e_baml_suite_reflect_type_of: "reflect_type_of",
+        ["reflect_type_of/reflect_type_of.baml"],
         [];
 
-    e2e_baml_suite_reflect_type_of_generic: "ns_reflect_type_of_generic",
-        ["ns_reflect_type_of_generic/reflect_type_of_generic.baml"],
+    e2e_baml_suite_reflect_type_of_generic: "reflect_type_of_generic",
+        ["reflect_type_of_generic/reflect_type_of_generic.baml"],
         [];
 
-    e2e_baml_suite_type_kinds: "ns_type_kinds",
-        ["ns_type_kinds/type_kinds.baml"],
+    e2e_baml_suite_type_kinds: "type_kinds",
+        ["type_kinds/type_kinds.baml"],
         // Dynamic reflection tests (`Enum.new`, `Class.new`, `Package.compile`) are deferred.
         [
             "*runtime_package_*",
@@ -6607,28 +6620,28 @@ baml_src_suites! {
             "*map_key_type_view_keeps_runtime_definitions*",
         ];
 
-    e2e_baml_suite_reflect_type_method: "ns_reflect_type_method",
+    e2e_baml_suite_reflect_type_method: "reflect_type_method",
         [
-            "ns_reflect_type_method/reflect_type_method.baml",
-            "ns_reflect_type_method/ns_models/models.baml",
+            "reflect_type_method/reflect_type_method.baml",
+            "reflect_type_method/models/models.baml",
         ],
         // Dynamic `Class.builder` test is deferred.
         ["*class.Builder.type()*"];
 
-    e2e_baml_suite_reflect_instantiate: "ns_reflect_instantiate",
-        ["ns_reflect_instantiate/reflect_instantiate.baml"],
+    e2e_baml_suite_reflect_instantiate: "reflect_instantiate",
+        ["reflect_instantiate/reflect_instantiate.baml"],
         // Dynamic `Class.new` / `Enum.new` tests are deferred.
         [
             "*instantiate builds a class created at runtime*",
             "*value_of works on an enum created at runtime*",
         ];
 
-    e2e_baml_suite_reflect_shadowing: "ns_reflect_shadowing",
-        ["ns_reflect_shadowing/main.baml"],
+    e2e_baml_suite_reflect_shadowing: "reflect_shadowing",
+        ["reflect_shadowing/main.baml"],
         [];
 
-    e2e_baml_suite_tuples_reflection: "ns_tuples_reflection",
-        ["ns_tuples/reflection.baml"],
+    e2e_baml_suite_tuples_reflection: "tuples_reflection",
+        ["tuples/reflection.baml"],
         // Dynamic `Class.new` / `Interface.implementation` tests are deferred.
         [
             "*tuple_to_baml_spells_nested_runtime_classes*",
@@ -6638,63 +6651,63 @@ baml_src_suites! {
             "*open_interface_in_a_tuple_slot_is_rejected*",
         ];
 
-    e2e_baml_suite_tuples: "ns_tuples",
+    e2e_baml_suite_tuples: "tuples",
         [
-            "ns_tuples/tuples.baml",
-            "ns_tuples/patterns.baml",
-            "ns_tuples/recursive_aliases.baml",
-            "ns_tuples/element_tests.baml",
+            "tuples/tuples.baml",
+            "tuples/patterns.baml",
+            "tuples/recursive_aliases.baml",
+            "tuples/element_tests.baml",
         ],
         // `baml.sap` is not supported in native builds yet.
         ["*tuple_sap_parse*"];
 
-    e2e_baml_suite_list_map_spread: "ns_list_map_spread",
-        ["ns_list_map_spread/list_map_spread.baml"],
+    e2e_baml_suite_list_map_spread: "list_map_spread",
+        ["list_map_spread/list_map_spread.baml"],
         [];
 
-    e2e_baml_suite_optional_chain_once: "ns_optional_chain_once",
-        ["ns_optional_chain_once/once.baml"],
+    e2e_baml_suite_optional_chain_once: "optional_chain_once",
+        ["optional_chain_once/once.baml"],
         [];
 
-    e2e_baml_suite_match_guard_writes: "ns_match_guard_writes",
-        ["ns_match_guard_writes/guard_writes.baml"],
+    e2e_baml_suite_match_guard_writes: "match_guard_writes",
+        ["match_guard_writes/guard_writes.baml"],
         [];
 
-    e2e_baml_suite_type_reflection: "ns_type_reflection",
-        ["ns_type_reflection/type_reflection.baml"],
+    e2e_baml_suite_type_reflection: "type_reflection",
+        ["type_reflection/type_reflection.baml"],
         // These 4 tests call `ai.internal.get_return_type` (LLM package, not `reflect.*`).
         ["*eq_type_values_*", "*neq_type_values_*"];
 
-    e2e_baml_suite_reflect_call_any_and_signature: "ns_reflect_call_any_phase1",
+    e2e_baml_suite_reflect_call_any_and_signature: "reflect_call_any_phase1",
         [
-            "ns_reflect_call_any_phase1/ns_call_any_absent_optional_fires_callee_default/call_any_absent_optional_fires_callee_default.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_accepts_a_value_of_a_literal_type/call_any_accepts_a_value_of_a_literal_type.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_accepts_a_variant_of_its_variant_type/call_any_accepts_a_variant_of_its_variant_type.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_bound_method_callee/call_any_bound_method_callee.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_dispatches_named_args/call_any_dispatches_named_args.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_heterogeneous_tool_map_dispatch/call_any_heterogeneous_tool_map_dispatch.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_class_returns_match/call_any_inferred_and_explicit_class_returns_match.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_list_returns_match/call_any_inferred_and_explicit_list_returns_match.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_map_returns_match/call_any_inferred_and_explicit_map_returns_match.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_inferred_and_explicit_throws_match/call_any_inferred_and_explicit_throws_match.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_infers_pins_from_function_value/call_any_infers_pins_from_function_value.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_invalid_argument_error_carries_types/call_any_invalid_argument_error_carries_types.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_lambda_callee/call_any_lambda_callee.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_propagates_callee_typed_throw/call_any_propagates_callee_typed_throw.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_rejects_missing_key_and_type_mismatches/call_any_rejects_missing_key_and_type_mismatches.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml",
-            "ns_reflect_call_any_phase1/ns_call_any_widens_int_for_float_param/call_any_widens_int_for_float_param.baml",
-            "ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml",
-            "ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml",
-            "ns_reflect_call_any_phase1/ns_get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml",
-            "ns_reflect_call_any_phase1/ns_instantiated_generic_function_reflects_precisely_and_dispatches/instantiated_generic_function_reflects_precisely_and_dispatches.baml",
-            "ns_reflect_call_any_phase1/ns_json_rejects_unknown_uint8array_call_any_results/json_rejects_unknown_uint8array_call_any_results.baml",
-            "ns_reflect_call_any_phase1/ns_json_serializes_unknown_call_any_results_by_runtime_value/json_serializes_unknown_call_any_results_by_runtime_value.baml",
-            "ns_reflect_call_any_phase1/ns_pinned_any_function_specializes_a_generic_value/pinned_any_function_specializes_a_generic_value.baml",
-            "ns_reflect_call_any_phase1/ns_pinned_call_any_runs_the_inferred_instantiation/pinned_call_any_runs_the_inferred_instantiation.baml",
-            "ns_reflect_call_any_phase1/ns_signature_bound_method_drops_receiver/signature_bound_method_drops_receiver.baml",
-            "ns_reflect_call_any_phase1/ns_signature_object_literal_construction/signature_object_literal_construction.baml",
-            "ns_reflect_call_any_phase1/ns_signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
+            "reflect_call_any_phase1/call_any_absent_optional_fires_callee_default/call_any_absent_optional_fires_callee_default.baml",
+            "reflect_call_any_phase1/call_any_accepts_a_value_of_a_literal_type/call_any_accepts_a_value_of_a_literal_type.baml",
+            "reflect_call_any_phase1/call_any_accepts_a_variant_of_its_variant_type/call_any_accepts_a_variant_of_its_variant_type.baml",
+            "reflect_call_any_phase1/call_any_bound_method_callee/call_any_bound_method_callee.baml",
+            "reflect_call_any_phase1/call_any_dispatches_named_args/call_any_dispatches_named_args.baml",
+            "reflect_call_any_phase1/call_any_heterogeneous_tool_map_dispatch/call_any_heterogeneous_tool_map_dispatch.baml",
+            "reflect_call_any_phase1/call_any_inferred_and_explicit_class_returns_match/call_any_inferred_and_explicit_class_returns_match.baml",
+            "reflect_call_any_phase1/call_any_inferred_and_explicit_list_returns_match/call_any_inferred_and_explicit_list_returns_match.baml",
+            "reflect_call_any_phase1/call_any_inferred_and_explicit_map_returns_match/call_any_inferred_and_explicit_map_returns_match.baml",
+            "reflect_call_any_phase1/call_any_inferred_and_explicit_throws_match/call_any_inferred_and_explicit_throws_match.baml",
+            "reflect_call_any_phase1/call_any_infers_pins_from_function_value/call_any_infers_pins_from_function_value.baml",
+            "reflect_call_any_phase1/call_any_invalid_argument_error_carries_types/call_any_invalid_argument_error_carries_types.baml",
+            "reflect_call_any_phase1/call_any_lambda_callee/call_any_lambda_callee.baml",
+            "reflect_call_any_phase1/call_any_propagates_callee_typed_throw/call_any_propagates_callee_typed_throw.baml",
+            "reflect_call_any_phase1/call_any_rejects_missing_key_and_type_mismatches/call_any_rejects_missing_key_and_type_mismatches.baml",
+            "reflect_call_any_phase1/call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml",
+            "reflect_call_any_phase1/call_any_widens_int_for_float_param/call_any_widens_int_for_float_param.baml",
+            "reflect_call_any_phase1/get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml",
+            "reflect_call_any_phase1/get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml",
+            "reflect_call_any_phase1/get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml",
+            "reflect_call_any_phase1/instantiated_generic_function_reflects_precisely_and_dispatches/instantiated_generic_function_reflects_precisely_and_dispatches.baml",
+            "reflect_call_any_phase1/json_rejects_unknown_uint8array_call_any_results/json_rejects_unknown_uint8array_call_any_results.baml",
+            "reflect_call_any_phase1/json_serializes_unknown_call_any_results_by_runtime_value/json_serializes_unknown_call_any_results_by_runtime_value.baml",
+            "reflect_call_any_phase1/pinned_any_function_specializes_a_generic_value/pinned_any_function_specializes_a_generic_value.baml",
+            "reflect_call_any_phase1/pinned_call_any_runs_the_inferred_instantiation/pinned_call_any_runs_the_inferred_instantiation.baml",
+            "reflect_call_any_phase1/signature_bound_method_drops_receiver/signature_bound_method_drops_receiver.baml",
+            "reflect_call_any_phase1/signature_object_literal_construction/signature_object_literal_construction.baml",
+            "reflect_call_any_phase1/signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
         ],
         // These 2 tests invoke `@render_prompt` (LLM `ai` package prompt renderer, not `reflect.*`).
         [
@@ -6835,61 +6848,61 @@ function main_test() -> string {
 // ============================================================================
 
 baml_src_suites! {
-    e2e_baml_typesys_class_type_args_at_runtime: "ns_class_type_args_at_runtime",
-        ["ns_class_type_args_at_runtime/class_type_args_at_runtime.baml"],
+    e2e_baml_typesys_class_type_args_at_runtime: "class_type_args_at_runtime",
+        ["class_type_args_at_runtime/class_type_args_at_runtime.baml"],
         [];
 
-    e2e_baml_typesys_generic_match_rigid: "ns_generic_match_rigid",
-        ["ns_generic_match_rigid/generic_match_rigid.baml"],
+    e2e_baml_typesys_generic_match_rigid: "generic_match_rigid",
+        ["generic_match_rigid/generic_match_rigid.baml"],
         [];
 
-    e2e_baml_typesys_generic_match_subtype: "ns_generic_match_subtype",
-        ["ns_generic_match_subtype/generic_match_subtype.baml"],
+    e2e_baml_typesys_generic_match_subtype: "generic_match_subtype",
+        ["generic_match_subtype/generic_match_subtype.baml"],
         [];
 
-    e2e_baml_typesys_generic_match_typevar: "ns_generic_match_typevar",
-        ["ns_generic_match_typevar/generic_match_typevar.baml"],
+    e2e_baml_typesys_generic_match_typevar: "generic_match_typevar",
+        ["generic_match_typevar/generic_match_typevar.baml"],
         [];
 
-    e2e_baml_typesys_literal_pattern_membership: "ns_literal_pattern_membership",
-        ["ns_literal_pattern_membership/literal_pattern_membership.baml"],
+    e2e_baml_typesys_literal_pattern_membership: "literal_pattern_membership",
+        ["literal_pattern_membership/literal_pattern_membership.baml"],
         [];
 
-    e2e_baml_typesys_match_container_types: "ns_match_container_types",
-        ["ns_match_container_types/match_container_types.baml"],
+    e2e_baml_typesys_match_container_types: "match_container_types",
+        ["match_container_types/match_container_types.baml"],
         [];
 
-    e2e_baml_typesys_match_enum_types: "ns_match_enum_types",
-        ["ns_match_enum_types/match_enum_types.baml"],
+    e2e_baml_typesys_match_enum_types: "match_enum_types",
+        ["match_enum_types/match_enum_types.baml"],
         [];
 
-    e2e_baml_typesys_match_types: "ns_match_types",
-        ["ns_match_types/match_types.baml"],
+    e2e_baml_typesys_match_types: "match_types",
+        ["match_types/match_types.baml"],
         [];
 
-    e2e_baml_typesys_match_union_typevar: "ns_match_union_typevar",
-        ["ns_match_union_typevar/match_union_typevar.baml"],
+    e2e_baml_typesys_match_union_typevar: "match_union_typevar",
+        ["match_union_typevar/match_union_typevar.baml"],
         [];
 
-    e2e_baml_typesys_recursive_alias_membership: "ns_recursive_alias_membership",
-        ["ns_recursive_alias_membership/recursive_alias_membership.baml"],
+    e2e_baml_typesys_recursive_alias_membership: "recursive_alias_membership",
+        ["recursive_alias_membership/recursive_alias_membership.baml"],
         [];
 
-    e2e_baml_typesys_scoped_type_bindings: "ns_scoped_type_bindings",
+    e2e_baml_typesys_scoped_type_bindings: "scoped_type_bindings",
         [
-            "ns_scoped_type_bindings/ns_unreflect_call/unreflect_call.baml",
-            "ns_scoped_type_bindings/ns_unreflect_word/unreflect_word.baml",
-            "ns_scoped_type_bindings/scoped_type_bindings.baml",
+            "scoped_type_bindings/unreflect_call/unreflect_call.baml",
+            "scoped_type_bindings/unreflect_word/unreflect_word.baml",
+            "scoped_type_bindings/scoped_type_bindings.baml",
         ],
         // Dynamic `reflect.Class._new` test is deferred.
         ["*an agent spec takes a scoped runtime type*"];
 
-    e2e_baml_typesys_type_value_narrowing: "ns_type_value_narrowing",
-        ["ns_type_value_narrowing/type_value_narrowing.baml"],
+    e2e_baml_typesys_type_value_narrowing: "type_value_narrowing",
+        ["type_value_narrowing/type_value_narrowing.baml"],
         [];
 
-    e2e_baml_typesys_unit_type: "ns_unit_type",
-        ["ns_unit_type/unit_type.baml"],
+    e2e_baml_typesys_unit_type: "unit_type",
+        ["unit_type/unit_type.baml"],
         // 1 dynamic `Package.compile` test (deferred) + 2 explicit `r.cleanup(); r.cleanup()`
         // tests tracking pre-existing AOT `baml.Cleanup` idempotency bug (runs 3x under GC stress).
         [
@@ -6898,42 +6911,42 @@ baml_src_suites! {
             "*cleanup declared with an alias of the unit type is the finalizer too*",
         ];
 
-    e2e_baml_typesys_function_union_members: "ns_function_union_members",
-        ["ns_function_union_members/function_union_members.baml"],
+    e2e_baml_typesys_function_union_members: "function_union_members",
+        ["function_union_members/function_union_members.baml"],
         [];
 
-    e2e_baml_typesys_future_types: "ns_future_types",
-        ["ns_future_types/future_types.baml"],
+    e2e_baml_typesys_future_types: "future_types",
+        ["future_types/future_types.baml"],
         [];
 
-    e2e_baml_typesys_interfaces_associated_types: "ns_interfaces_associated_types",
-        ["ns_interfaces_associated_types/interfaces_associated_types.baml"],
+    e2e_baml_typesys_interfaces_associated_types: "interfaces_associated_types",
+        ["interfaces_associated_types/interfaces_associated_types.baml"],
         [];
 
-    e2e_baml_typesys_interfaces_class_generics: "ns_interfaces_class_generics",
-        ["ns_interfaces_class_generics/interfaces_class_generics.baml"],
+    e2e_baml_typesys_interfaces_class_generics: "interfaces_class_generics",
+        ["interfaces_class_generics/interfaces_class_generics.baml"],
         [];
 
-    e2e_baml_typesys_bound_method_assignment: "ns_bound_method_assignment",
-        ["ns_bound_method_assignment/main.baml"],
+    e2e_baml_typesys_bound_method_assignment: "bound_method_assignment",
+        ["bound_method_assignment/main.baml"],
         [];
 
-    e2e_baml_typesys_generic_function_values: "ns_generic_function_values",
-        ["ns_generic_function_values/generic_function_values.baml"],
+    e2e_baml_typesys_generic_function_values: "generic_function_values",
+        ["generic_function_values/generic_function_values.baml"],
         [];
 
-    e2e_baml_typesys_let_type_bounds: "ns_let_type_bounds",
-        ["ns_let_type_bounds/let_type_bounds.baml"],
+    e2e_baml_typesys_let_type_bounds: "let_type_bounds",
+        ["let_type_bounds/let_type_bounds.baml"],
         [
             // Dynamic `reflect.Class.new` (deferred Step 4)
             "a runtime class extracts through a bounded generic function",
         ];
 
-    e2e_baml_typesys_kind_views_as_types: "ns_kind_views_as_types",
+    e2e_baml_typesys_kind_views_as_types: "kind_views_as_types",
         [
-            "ns_kind_views_as_types/implements_any_type.baml",
-            "ns_kind_views_as_types/kind_views_as_types.baml",
-            "ns_kind_views_as_types/user_type_views.baml",
+            "kind_views_as_types/implements_any_type.baml",
+            "kind_views_as_types/kind_views_as_types.baml",
+            "kind_views_as_types/user_type_views.baml",
         ],
         [
             // Dynamic `reflect.Class.new` / `reflect.Enum.new` / `reflect.Class.builder` / `reflect.Package.compile` (deferred Step 4)
@@ -7340,20 +7353,20 @@ function main_test() -> string {
 // ============================================================================
 
 baml_src_suites! {
-    e2e_baml_typesys_alias_bounds: "ns_alias_bounds",
-        ["ns_alias_bounds/alias_bounds.baml"],
+    e2e_baml_typesys_alias_bounds: "alias_bounds",
+        ["alias_bounds/alias_bounds.baml"],
         [];
 
-    e2e_baml_typesys_intersection_bounds: "ns_intersection_bounds",
-        ["ns_intersection_bounds/intersection_bounds.baml"],
+    e2e_baml_typesys_intersection_bounds: "intersection_bounds",
+        ["intersection_bounds/intersection_bounds.baml"],
         [];
 
-    e2e_baml_typesys_inferred_generic_type_args: "ns_inferred_generic_type_args",
-        ["ns_inferred_generic_type_args/inferred_generic_type_args.baml"],
+    e2e_baml_typesys_inferred_generic_type_args: "inferred_generic_type_args",
+        ["inferred_generic_type_args/inferred_generic_type_args.baml"],
         [];
 
-    e2e_baml_typesys_optional_chain_type_args: "ns_optional_chain_type_args",
-        ["ns_optional_chain_type_args/optional_chain_type_args.baml"],
+    e2e_baml_typesys_optional_chain_type_args: "optional_chain_type_args",
+        ["optional_chain_type_args/optional_chain_type_args.baml"],
         [];
 }
 
@@ -7807,12 +7820,12 @@ function main_test() -> string {
 // ============================================================================
 
 baml_src_suites! {
-    e2e_baml_hash_runtime: "ns_hash_runtime",
-        ["ns_hash_runtime/hashing.baml"],
+    e2e_baml_hash_runtime: "hash_runtime",
+        ["hash_runtime/hashing.baml"],
         [];
 
-    e2e_baml_map_hash: "ns_map_hash",
-        ["ns_map_hash/map_hash.baml"],
+    e2e_baml_map_hash: "map_hash",
+        ["map_hash/map_hash.baml"],
         [];
 }
 
@@ -8495,4 +8508,380 @@ function main_test() -> string throws never {
 "#;
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "int|float|string::bool|string");
+}
+
+#[test]
+fn e2e_baml_suite_ns_sync() {
+    let summary = run_baml_src_test_suite("sync", &["sync/sync.baml"], &[]);
+    eprintln!("sync: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_ns_sync_channel() {
+    let summary = run_native_baml_test_suite("sync_channel", &["sync/channel.baml"], &[]);
+    eprintln!("sync_channel: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_ns_spawn() {
+    let summary = run_native_baml_test_suite("spawn", &["spawn/task_id.baml"], &[]);
+    eprintln!("spawn: {summary}");
+}
+
+#[test]
+fn e2e_std_url_tree_shaken_for_plain_string_http_ws() {
+    let src = r#"
+function make_req() -> string throws never {
+    let req = baml.http.Request.from_url("https://example.com/a");
+    req.url
+}
+function do_fetch() -> int throws baml.errors.Io | baml.errors.Timeout {
+    let resp = baml.http.fetch("https://example.com/b");
+    resp.status_code
+}
+function do_ws() -> bool throws baml.errors.Io | baml.errors.Timeout {
+    let _ws = baml.ws.connect("wss://example.com/ws", {});
+    true
+}
+"#;
+    let options = CompileOptions::default();
+    let program = link_single_package(src, options.opt_level);
+    let roots = CompileRoots::root_package(&program);
+    let obj = baml_cranelift::compile(&program, &roots, None, &TargetTriple::host(), &options)
+        .expect("baml_cranelift::compile succeeds");
+    assert!(
+        !obj.needed_rust_crates.contains("std_url"),
+        "plain-string callers of baml.http / baml.ws must NOT pull in std_url; got needed_rust_crates = {:?}",
+        obj.needed_rust_crates
+    );
+}
+
+#[test]
+fn e2e_baml_url_parsing_hosts_origins_and_codecs() {
+    let src = r#"
+function must_url(s: string) -> baml.url.Url throws never {
+    baml.url.parse(s) catch (_) {
+        baml.url.Error => baml.sys.panic(`parse failed: ${s}`),
+    }
+}
+
+function test_parsing_and_hosts() -> string throws never {
+    let base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
+    let api = (base.join("../v2/items") catch (_) {
+        baml.url.Error => baml.sys.panic("join failed"),
+    })
+        .append_query_pair("tag", "a&b")
+        .append_query_pair("limit", "25");
+
+    let idn = must_url("https://MÜNCHEN.de");
+    let v4 = must_url("http://127.1:80/a");
+    let v6 = must_url("http://[2001:0db8:0000:0000::1]:8080/");
+    let v6_lo = must_url("http://[::1]/");
+
+    let host_idn = match (idn.host()) {
+        let d: baml.url.Domain => d.name,
+        _ => "bad",
+    };
+    let host_v4 = match (v4.host()) {
+        let ip: baml.url.Ipv4 => ip.to_string(),
+        _ => "bad",
+    };
+    let host_v6 = match (v6.host()) {
+        let ip: baml.url.Ipv6 => `${ip.address()}/${ip.to_string()}`,
+        _ => "bad",
+    };
+    let host_lo = match (v6_lo.host()) {
+        let ip: baml.url.Ipv6 => `${ip.address()}/${ip.to_string()}`,
+        _ => "bad",
+    };
+
+    // Host Equals + Compare
+    let d1 = baml.url.Domain { name: "a.com" };
+    let d2 = baml.url.Domain { name: "b.com" };
+    let ip1 = baml.url.Ipv4 { octets: (10, 0, 0, 1) };
+    let ip2 = baml.url.Ipv4 { octets: (127, 0, 0, 1) };
+    let host_cmp_ok = d1 < d2 && ip1 < ip2 && d1 == baml.url.Domain { name: "a.com" };
+
+    // parse(..., base = ...), try_parse, is_valid, parse_host
+    let rel = baml.url.parse("../other", base = base) catch (_) {
+        baml.url.Error => baml.sys.panic("parse with base failed"),
+    };
+    let tp_ok = baml.url.try_parse("https://ok.test") != null
+        && baml.url.try_parse("not a url") == null
+        && baml.url.try_parse("/x", base = base)?.as_str() == "https://example.com/x";
+    let valid_ok = baml.url.is_valid("https://ok.test")
+        && !baml.url.is_valid("/rel")
+        && baml.url.is_valid("/rel", base = base);
+    let ph_ok = match (baml.url.parse_host("127.1") catch (_) {
+        baml.url.Error => baml.sys.panic("parse_host failed"),
+    }) {
+        let ip: baml.url.Ipv4 => ip.to_string() == "127.0.0.1",
+        _ => false,
+    };
+
+    let rel_err_kind = {
+        let _ = baml.url.parse("/no-base");
+        "none"
+    } catch (e) {
+        baml.url.Error => `${e.kind}|${e.to_string().length() > 0}|${e.input}`,
+    };
+
+    `${base.to_string()}|${api.to_string()}|${idn.as_str()}|${host_idn}|${host_v4}|${host_v6}|${host_lo}|${host_cmp_ok}|${rel.as_str()}|${tp_ok}|${valid_ok}|${ph_ok}|${rel_err_kind}`
+}
+
+function test_origins() -> string throws never {
+    let a = must_url("HTTPS://EXAMPLE.COM:443/a");
+    let b = must_url("https://example.com/b?x=1");
+    let c = must_url("https://example.com:8443/b");
+    let blob = must_url("blob:https://example.com/uuid-1");
+    let f1 = must_url("file:///tmp/a");
+    let f2 = must_url("file:///tmp/a");
+    let d = must_url("data:text/plain,hi");
+    let m = must_url("mailto:a@example.com");
+
+    let oa = a.origin();
+    let ob = b.origin();
+    let oc = c.origin();
+    let oblob = blob.origin();
+    let of1 = f1.origin();
+    let of2 = f2.origin();
+    let od = d.origin();
+    let om = m.origin();
+
+    let tuple_ok = oa.is_tuple() && !oa.is_opaque()
+        && oa == ob && oa == oblob && oa != oc
+        && oa.scheme() == "https"
+        && oa.host_str() == "example.com"
+        && oa.port() == 443
+        && oa.to_string() == "https://example.com"
+        && oc.to_string() == "https://example.com:8443";
+
+    let opaque_ok = of1.is_opaque() && !of1.is_tuple()
+        && of1.scheme() == null && of1.host() == null && of1.host_str() == null && of1.port() == null
+        && of1.to_string() == "null"
+        && of1 == of1
+        && of1 != of2
+        && of1 != od
+        && od != om;
+
+    let omap: map<baml.url.Origin, string> = {};
+    omap[oa] = "example";
+    omap[of1] = "file1";
+    let map_ok = omap.get(ob) == "example" && omap.get(of1) == "file1" && omap.get(of2) == null;
+
+    `${tuple_ok}|${opaque_ok}|${map_ok}`
+}
+
+function test_paths_queries_and_codecs() -> string throws never {
+    let u = must_url("https://user:pass@example.com/a/b%2Fc/d?tag=x+y&tag=z&empty=#frag");
+    let segs = u.path_segments() ?? [];
+    let pairs = u.query_pairs();
+    let q_absent = must_url("https://example.com/").query();
+    let q_empty = must_url("https://example.com/?").query();
+    let mailto = must_url("mailto:a@example.com");
+
+    let pe = baml.url.percent_encode("AZaz09-._~ /?&+#é");
+    let pd = baml.url.percent_decode("b%2Fc%20%C3%A9");
+    let pb = baml.url.percent_decode_bytes("%FF%00a");
+    let fe = baml.url.form_urlencode([("a", "1 2"), ("tag", "a&b"), ("a", "3")]);
+    let fd = baml.url.form_urldecode(fe);
+
+    let ok = u.username() == "user"
+        && u.password() == "pass"
+        && u.fragment() == "frag"
+        && segs.length() == 3
+        && segs[1] == "b%2Fc"
+        && mailto.cannot_be_a_base()
+        && mailto.path_segments() == null
+        && q_absent == null
+        && q_empty == ""
+        && pairs.length() == 3
+        && pairs[0] == ("tag", "x y")
+        && pairs[1] == ("tag", "z")
+        && pairs[2] == ("empty", "")
+        && u.query_param("tag") == "x y"
+        && u.query_param("missing") == null
+        && pe == "AZaz09-._~%20%2F%3F%26%2B%23%C3%A9"
+        && pd == "b/c é"
+        && pb.length() == 3 && pb[0] == 255 && pb[1] == 0 && pb[2] == 97
+        && fe == "a=1+2&tag=a%26b&a=3"
+        && fd.length() == 3 && fd[0] == ("a", "1 2") && fd[1] == ("tag", "a&b") && fd[2] == ("a", "3");
+    `${ok}`
+}
+
+function test_setters_and_file_paths() -> string throws never {
+    let orig = must_url("https://example.com/old?a=1#oldf");
+    let u1 = (orig.with_scheme("http") catch (_) { _ => baml.sys.panic("ws") })
+        .with_username("alice") catch (_) { _ => baml.sys.panic("wu") };
+    let u2 = (u1.with_password("s3cr3t") catch (_) { _ => baml.sys.panic("wp") })
+        .with_host("api.example.com") catch (_) { _ => baml.sys.panic("wh") };
+    let u3 = (u2.with_port(8080) catch (_) { _ => baml.sys.panic("wport") })
+        .with_path("/v2/users") catch (_) { _ => baml.sys.panic("wpath") };
+    let u4 = u3.with_query_pairs([("k", "v 1")]).with_fragment("top");
+    let u_cleared = u4.with_query_pairs([]).with_fragment(null);
+    let u_def_port = orig.with_port(443) catch (_) { _ => baml.sys.panic("defport") };
+
+    let mailto = must_url("mailto:a@example.com");
+    let err_path = { let _ = mailto.with_path("/x"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    let err_port_neg = { let _ = orig.with_port(-1); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    let err_port_hi = { let _ = orig.with_port(65536); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    let err_scheme = { let _ = orig.with_scheme("mailto"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+
+    let fp = baml.url.from_file_path("/tmp/hello world/test.txt") catch (_) { _ => baml.sys.panic("ffp") };
+    let back = fp.to_file_path() catch (_) { _ => baml.sys.panic("tfp") };
+    let err_rel_fp = { let _ = baml.url.from_file_path("relative/a.txt"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    let err_http_fp = { let _ = orig.to_file_path(); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+
+    let ok = orig.as_str() == "https://example.com/old?a=1#oldf"
+        && u4.as_str() == "http://alice:s3cr3t@api.example.com:8080/v2/users?k=v+1#top"
+        && u_cleared.query() == null
+        && u_cleared.fragment() == null
+        && u_def_port.port() == null
+        && err_path == "CannotBeABase"
+        && err_port_neg == "InvalidPort"
+        && err_port_hi == "InvalidPort"
+        && err_scheme == "InvalidScheme"
+        && fp.as_str() == "file:///tmp/hello%20world/test.txt"
+        && back == "/tmp/hello world/test.txt"
+        && err_rel_fp == "InvalidFilePath"
+        && err_http_fp == "InvalidFilePath";
+    `${ok}`
+}
+
+function main_test() -> string throws never {
+    `${test_parsing_and_hosts()}##${test_origins()}##${test_paths_queries_and_codecs()}##${test_setters_and_file_paths()}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(
+        out,
+        "https://example.com/docs/v1/guide.html|https://example.com/docs/v2/items?tag=a%26b&limit=25|https://xn--mnchen-3ya.de/|xn--mnchen-3ya.de|127.0.0.1|2001:db8::1/[2001:db8::1]|::1/[::1]|true|https://example.com/docs/other|true|true|true|RelativeWithoutBase|true|/no-base##true|true|true##true##true"
+    );
+}
+
+#[test]
+fn e2e_baml_url_collections_json_sap_and_http_ws() {
+    use std::io::{Read as _, Write as _};
+
+    // Tiny loopback HTTP/1.1 server so we exercise a real live `baml.http.fetch(url)`
+    // with a `baml.url.Url` value.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let server_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut req_bytes = Vec::with_capacity(1024);
+            let mut chunk = [0u8; 512];
+            while req_bytes.len() < 8192 {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        req_bytes.extend_from_slice(&chunk[..n]);
+                        if req_bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                }
+            }
+            let req_line = String::from_utf8_lossy(&req_bytes)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            let body = format!("req={req_line}");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let src = format!(
+        r#"
+class Link {{
+    url: baml.url.Url,
+}}
+
+function decode_via_llm_output<T extends baml.FromLlmOutput>(shape: T.Shape) -> T throws baml.json.DecodeError {{
+    T.from_llm_output(shape)
+}}
+
+function main_test() -> string throws never {{
+    // 1. map<baml.url.Url, string> + sorting
+    let u_b = baml.url.parse("https://b.example.com/") catch (_) {{ _ => baml.sys.panic("ub") }};
+    let u_a = baml.url.parse("HTTPS://A.EXAMPLE.COM:443/") catch (_) {{ _ => baml.sys.panic("ua") }};
+    let u_a2 = baml.url.parse("https://a.example.com/") catch (_) {{ _ => baml.sys.panic("ua2") }};
+
+    let m: map<baml.url.Url, string> = {{}};
+    m[u_a] = "alpha";
+    m[u_b] = "beta";
+    let map_ok = m.get(u_a2) == "alpha" && m.get(u_b) == "beta";
+
+    let arr: baml.url.Url[] = [u_b, u_a];
+    arr.sort();
+    let sort_ok = arr[0] == u_a && arr[1] == u_b;
+
+    // 2. ToJson / FromJson
+    let link = Link {{ url: u_a }};
+    let encoded = baml.json.stringify(link) catch (_) {{ _ => baml.sys.panic("stringify") }};
+    let decoded = baml.json.decode<Link>(encoded) catch (_) {{ _ => baml.sys.panic("decode") }};
+    let bad_json = {{
+        let _ = baml.json.decode<baml.url.Url>("\"not a url\"");
+        false
+    }} catch (_) {{
+        baml.json.DecodeError => true,
+        _ => false,
+    }};
+    let json_ok = encoded == "{{\"url\":\"https://a.example.com/\"}}"
+        && decoded.url == u_a
+        && bad_json;
+
+    // 3. FromLlmOutput (direct + generic bound + fallback)
+    let llm_url = decode_via_llm_output<baml.url.Url>("HTTPS://EXAMPLE.COM:443/path") catch (_) {{
+        _ => baml.sys.panic("from_llm_output url"),
+    }};
+    let llm_fallback: baml.url.Url | string = decode_via_llm_output<baml.url.Url>("not a valid url") catch (_) {{
+        baml.json.DecodeError => "not a valid url",
+    }};
+    let llm_fallback_ok = match (llm_fallback) {{
+        let s: string => s == "not a valid url",
+        _ => false,
+    }};
+    let sap_ok = llm_url.as_str() == "https://example.com/path" && llm_fallback_ok;
+
+    // 4. baml.http.Request.from_url + live baml.http.fetch with baml.url.Url
+    let req = baml.http.Request.from_url(u_a);
+    let srv_url = baml.url.parse("HTTP://{addr}/hello?q=1") catch (_) {{ _ => baml.sys.panic("srv_url") }};
+    let resp = baml.http.fetch(srv_url) catch (_) {{ _ => baml.sys.panic("fetch") }};
+    let body = resp.text() catch (_) {{ _ => baml.sys.panic("text") }};
+    let http_ok = req.url == "https://a.example.com/"
+        && resp.status_code == 200
+        && body.starts_with("req=GET /hello?q=1 HTTP/");
+
+    // 5. baml.ws.connect accepts baml.url.Url (verify type-checking + URL-to-string conversion)
+    let ws_url = baml.url.parse("ws://127.0.0.1:1/ws") catch (_) {{ _ => baml.sys.panic("ws_url") }};
+    let ws_ok = {{
+        let _ = baml.ws.connect(ws_url, {{}}, timeout = baml.time.Duration.from_milliseconds(200));
+        false
+    }} catch (_) {{
+        baml.errors.Io => true,
+        baml.errors.Timeout => true,
+    }};
+
+    // 6. reflect._render_cause preserves resumable ToString for Url, Origin, and structs holding Url
+    let rendered_url = reflect._render_cause(u_a);
+    let rendered_origin = reflect._render_cause(u_a.origin());
+    let rendered_link = reflect._render_cause(link);
+    let render_cause_ok = rendered_url == "https://a.example.com/"
+        && rendered_origin == "https://a.example.com"
+        && rendered_link.includes("https://a.example.com/");
+
+    `${{map_ok}}|${{sort_ok}}|${{json_ok}}|${{sap_ok}}|${{http_ok}}|${{ws_ok}}|${{render_cause_ok}}`
+}}
+"#
+    );
+    let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
+    server_thread.join().expect("server thread");
+    assert_eq!(out, "true|true|true|true|true|true|true");
 }

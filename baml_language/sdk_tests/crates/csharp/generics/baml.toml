@@ -1,5 +1,5 @@
 [package]
-name = "csharp-generics"
+name = "csharp_generics"
 
 [generator.csharp]
 output_type = "csharp"

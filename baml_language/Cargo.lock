@@ -361,6 +361,7 @@ dependencies = [
 name = "baml_base"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_project_root",
  "borsh",
  "num-bigint",
  "salsa",
@@ -464,6 +465,7 @@ dependencies = [
  "clap",
  "console",
  "dunce",
+ "find-msvc-tools",
  "gix",
  "hex",
  "indicatif",
@@ -663,6 +665,7 @@ dependencies = [
  "baml_base",
  "baml_bcu",
  "baml_mir_linker",
+ "baml_native_plan",
  "baml_type",
  "bex2_abi",
  "bex2_heap_types",
@@ -912,6 +915,20 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.2",
  "thiserror 2.0.18",
+]
+
+[[package]]
+name = "baml_native_plan"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_base",
+ "baml_bcu",
+ "baml_mir_linker",
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap_types",
+ "borsh",
+ "rustc-hash 2.1.2",
 ]
 
 [[package]]
@@ -1194,6 +1211,8 @@ dependencies = [
 name = "baml_type_macros"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_type",
+ "borsh",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -1210,6 +1229,25 @@ dependencies = [
 [[package]]
 name = "baml_version"
 version = "0.0.0-beta"
+
+[[package]]
+name = "baml_wasm"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_bcu",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap_types",
+ "borsh",
+ "rustc-hash 2.1.2",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "wasm-encoder",
+ "wasmparser",
+]
 
 [[package]]
 name = "base64"
@@ -1286,6 +1324,7 @@ dependencies = [
  "bex2_heap",
  "bex2_heap_types",
  "borsh",
+ "rustc-hash 2.1.2",
 ]
 
 [[package]]
@@ -1382,6 +1421,7 @@ dependencies = [
  "libc",
  "num-bigint",
  "serde_json",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1399,7 +1439,20 @@ dependencies = [
 name = "bex2_tokio_compat"
 version = "0.0.0-beta"
 dependencies = [
+ "bex2_blocking",
  "tokio",
+]
+
+[[package]]
+name = "bex2_wasm"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_abi",
+ "bex2_heap",
+ "bex2_runtime",
+ "bex2_scheduler",
+ "bex2_tokio_compat",
 ]
 
 [[package]]
@@ -1472,6 +1525,7 @@ dependencies = [
 name = "bex_events"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_project_root",
  "base64 0.22.1",
  "bex_vm_types",
  "btel_types",
@@ -1525,7 +1579,6 @@ dependencies = [
  "async-trait",
  "baml_artifact",
  "baml_base",
- "baml_builtins2",
  "baml_compiler2_emit",
  "baml_compiler2_hir",
  "baml_compiler2_hir_ty",
@@ -7974,6 +8027,7 @@ name = "std_archive"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "flate2",
  "std_common_bindings",
  "tar",
@@ -8044,6 +8098,7 @@ name = "std_glob"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "regex",
  "std_common_bindings",
  "walkdir",
@@ -8069,6 +8124,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-pemfile",
  "rustls-pki-types",
+ "serde_json",
  "std_common_bindings",
  "url",
  "webpki-roots",
@@ -8131,6 +8187,7 @@ name = "std_random"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "getrandom 0.2.17",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
@@ -8194,6 +8251,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "std_url"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_native_rt",
+ "bex2_runtime",
+ "percent-encoding",
+ "std_common_bindings",
+ "url",
+]
+
+[[package]]
 name = "std_ws"
 version = "0.0.0-beta"
 dependencies = [
@@ -8210,6 +8278,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
+ "serde_json",
  "std_common_bindings",
  "tungstenite",
  "url",

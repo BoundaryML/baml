@@ -63,7 +63,7 @@ impl<'a, T> ResolveOutcome<'a, T> {
 /// All user code is namespaced under the `user` package, so user-defined
 /// identifiers can be referred to either by their qualified name
 /// (`user.main`) or their bare display name (`main`). LLM functions
-/// declared inside a namespace (e.g. `ns_lorem/`) also need to resolve
+/// declared inside a namespace (e.g. `lorem/`) also need to resolve
 /// from bare-name companion calls that pre-date the namespace prefix.
 ///
 /// The rule, applied in order, is:

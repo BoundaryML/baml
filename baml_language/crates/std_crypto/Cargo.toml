@@ -23,4 +23,4 @@ chacha20poly1305 = { workspace = true, default-features = false, features = [ "a
 sha2 = { workspace = true }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

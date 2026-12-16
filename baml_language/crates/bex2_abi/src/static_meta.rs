@@ -1,12 +1,12 @@
 //! Borsh-serialized static program metadata emitted by Cranelift and the
 //! writable runtime pointer tables populated once at program startup.
 
-use core::mem::size_of;
+use core::mem::{offset_of, size_of};
 
 use baml_type::{FunctionParamMode, StructuralInterface};
 use bex2_heap_types::{
-    ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage, PackageKind,
-    RawFunctionObject, StringObject, ThinPtr, TypeObject,
+    AbiMutPtr, AbiPtr, ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage,
+    PackageKind, RawFunctionObject, StringObject, ThinPtr, TypeObject,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -198,6 +198,29 @@ pub struct StaticProgramMetadata {
     pub strings: Vec<String>,
     /// BCU-identity indices for well-known `baml.*` classes and `baml.ops.Ordering`.
     pub well_known: StaticWellKnown,
+}
+
+/// Identity keys of a program module's [`StaticProgramMetadata`], referenced
+/// from a version 2 program descriptor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StaticLinkKeys {
+    /// Runtime package id of each entry of [`StaticProgramMetadata::packages`].
+    pub packages: Vec<u32>,
+    /// Runtime ids of the packages this module defines. Every other package
+    /// must already be registered when the module loads.
+    pub defines: Vec<u32>,
+    /// Per [`StaticProgramMetadata::functions`] entry: for a top-level
+    /// function, its runtime package id and its index among the functions of
+    /// that package; `None` for class hook adapters and lambdas, which are
+    /// never shared.
+    pub functions: Vec<Option<(u32, u32)>>,
+    /// Per [`StaticProgramMetadata::interfaces`] entry, per impl rule: the
+    /// runtime id of the rule's owner package and the rule's index among
+    /// that package's rules.
+    pub impl_rules: Vec<Vec<(u32, u32)>>,
+    /// First index of this module's [`StaticProgramMetadata::types`] in the
+    /// runtime's type index space.
+    pub type_index_base: u32,
 }
 
 /// Static descriptor for a [`bex2_heap_types::PackageObject`].
@@ -455,7 +478,8 @@ pub struct StaticFuncDesc {
 #[derive(Clone, Copy)]
 #[expect(clippy::pub_underscore_fields)]
 pub struct ExportTypePatch {
-    pub target_slot: *mut *const TypeObject,
+    /// The `ty` / `return_ty` slot of an export-table record.
+    pub target_slot: AbiMutPtr<AbiPtr<TypeObject>>,
     pub type_idx: u32,
     pub _pad: u32,
 }
@@ -466,35 +490,94 @@ unsafe impl Sync for ExportTypePatch {}
 /// Writable `.bss` descriptor emitted by Cranelift under
 /// [`crate::STATIC_TABLES_SYMBOL`] and populated once at startup by
 /// `bex2_runtime::static_materialize::materialize_static_metadata`.
+///
+/// Every pointer is an 8-byte [`AbiPtr`] / [`AbiMutPtr`] and every count a `u64`,
+/// and the arrays the pointers address have 8-byte elements, so the code generator
+/// lays out the table and its arrays the same way for wasm32 and 64-bit targets.
 #[repr(C)]
 pub struct StaticRuntimeTables {
-    pub classes_ptr: *mut Option<ThinPtr<ClassObject>>,
-    pub class_count: usize,
-    pub enums_ptr: *mut Option<ThinPtr<EnumObject>>,
-    pub enum_count: usize,
-    pub variants_ptr: *mut *const EnumVariantObject,
-    pub variant_count: usize,
-    pub interfaces_ptr: *mut Option<ThinPtr<InterfaceObject>>,
-    pub interface_count: usize,
-    pub types_ptr: *mut *const TypeObject,
-    pub type_count: usize,
-    pub funcs_ptr: *mut *const RawFunctionObject,
-    pub func_count: usize,
-    pub strings_ptr: *mut *const StringObject,
-    pub string_count: usize,
-    pub export_type_patches_ptr: *const ExportTypePatch,
-    pub export_type_patch_count: usize,
-    pub class_symbol_slots_ptr: *const *mut *const u8,
-    pub enum_symbol_slots_ptr: *const *mut *const u8,
+    pub classes_ptr: AbiMutPtr<Option<ThinPtr<ClassObject>>>,
+    pub class_count: u64,
+    pub enums_ptr: AbiMutPtr<Option<ThinPtr<EnumObject>>>,
+    pub enum_count: u64,
+    pub variants_ptr: AbiMutPtr<AbiPtr<EnumVariantObject>>,
+    pub variant_count: u64,
+    pub interfaces_ptr: AbiMutPtr<Option<ThinPtr<InterfaceObject>>>,
+    pub interface_count: u64,
+    pub types_ptr: AbiMutPtr<AbiPtr<TypeObject>>,
+    pub type_count: u64,
+    pub funcs_ptr: AbiMutPtr<AbiPtr<RawFunctionObject>>,
+    pub func_count: u64,
+    pub strings_ptr: AbiMutPtr<AbiPtr<StringObject>>,
+    pub string_count: u64,
+    pub export_type_patches_ptr: AbiPtr<ExportTypePatch>,
+    pub export_type_patch_count: u64,
+    pub class_symbol_slots_ptr: AbiPtr<AbiMutPtr<AbiPtr<u8>>>,
+    pub enum_symbol_slots_ptr: AbiPtr<AbiMutPtr<AbiPtr<u8>>>,
 }
 
 const _: () = assert!(size_of::<Option<ThinPtr<ClassObject>>>() == 8);
 const _: () = assert!(size_of::<Option<ThinPtr<EnumObject>>>() == 8);
-const _: () = assert!(size_of::<*const EnumVariantObject>() == 8);
+const _: () = assert!(size_of::<AbiPtr<EnumVariantObject>>() == 8);
 const _: () = assert!(size_of::<Option<ThinPtr<InterfaceObject>>>() == 8);
-const _: () = assert!(size_of::<*const TypeObject>() == 8);
-const _: () = assert!(size_of::<*const RawFunctionObject>() == 8);
-const _: () = assert!(size_of::<*const StringObject>() == 8);
+const _: () = assert!(size_of::<AbiPtr<TypeObject>>() == 8);
+const _: () = assert!(size_of::<AbiPtr<RawFunctionObject>>() == 8);
+const _: () = assert!(size_of::<AbiPtr<StringObject>>() == 8);
 
 // SAFETY: written once during single-threaded program startup initialization, read-only afterwards.
 unsafe impl Sync for StaticRuntimeTables {}
+
+pub const EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET: usize = offset_of!(ExportTypePatch, target_slot);
+pub const EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET: usize = offset_of!(ExportTypePatch, type_idx);
+pub const EXPORT_TYPE_PATCH_SIZE: usize = size_of::<ExportTypePatch>();
+
+const _: () = assert!(EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET == 0);
+const _: () = assert!(EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET == 8);
+const _: () = assert!(EXPORT_TYPE_PATCH_SIZE == 16);
+
+pub const STATIC_TABLES_CLASSES_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, classes_ptr);
+pub const STATIC_TABLES_CLASS_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, class_count);
+pub const STATIC_TABLES_ENUMS_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, enums_ptr);
+pub const STATIC_TABLES_ENUM_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, enum_count);
+pub const STATIC_TABLES_VARIANTS_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, variants_ptr);
+pub const STATIC_TABLES_VARIANT_COUNT_OFFSET: usize =
+    offset_of!(StaticRuntimeTables, variant_count);
+pub const STATIC_TABLES_INTERFACES_PTR_OFFSET: usize =
+    offset_of!(StaticRuntimeTables, interfaces_ptr);
+pub const STATIC_TABLES_INTERFACE_COUNT_OFFSET: usize =
+    offset_of!(StaticRuntimeTables, interface_count);
+pub const STATIC_TABLES_TYPES_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, types_ptr);
+pub const STATIC_TABLES_TYPE_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, type_count);
+pub const STATIC_TABLES_FUNCS_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, funcs_ptr);
+pub const STATIC_TABLES_FUNC_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, func_count);
+pub const STATIC_TABLES_STRINGS_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, strings_ptr);
+pub const STATIC_TABLES_STRING_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, string_count);
+pub const STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET: usize =
+    offset_of!(StaticRuntimeTables, export_type_patches_ptr);
+pub const STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET: usize =
+    offset_of!(StaticRuntimeTables, export_type_patch_count);
+pub const STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET: usize =
+    offset_of!(StaticRuntimeTables, class_symbol_slots_ptr);
+pub const STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET: usize =
+    offset_of!(StaticRuntimeTables, enum_symbol_slots_ptr);
+pub const STATIC_TABLES_SIZE: usize = size_of::<StaticRuntimeTables>();
+
+const _: () = assert!(STATIC_TABLES_CLASSES_PTR_OFFSET == 0);
+const _: () = assert!(STATIC_TABLES_CLASS_COUNT_OFFSET == 8);
+const _: () = assert!(STATIC_TABLES_ENUMS_PTR_OFFSET == 16);
+const _: () = assert!(STATIC_TABLES_ENUM_COUNT_OFFSET == 24);
+const _: () = assert!(STATIC_TABLES_VARIANTS_PTR_OFFSET == 32);
+const _: () = assert!(STATIC_TABLES_VARIANT_COUNT_OFFSET == 40);
+const _: () = assert!(STATIC_TABLES_INTERFACES_PTR_OFFSET == 48);
+const _: () = assert!(STATIC_TABLES_INTERFACE_COUNT_OFFSET == 56);
+const _: () = assert!(STATIC_TABLES_TYPES_PTR_OFFSET == 64);
+const _: () = assert!(STATIC_TABLES_TYPE_COUNT_OFFSET == 72);
+const _: () = assert!(STATIC_TABLES_FUNCS_PTR_OFFSET == 80);
+const _: () = assert!(STATIC_TABLES_FUNC_COUNT_OFFSET == 88);
+const _: () = assert!(STATIC_TABLES_STRINGS_PTR_OFFSET == 96);
+const _: () = assert!(STATIC_TABLES_STRING_COUNT_OFFSET == 104);
+const _: () = assert!(STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET == 112);
+const _: () = assert!(STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET == 120);
+const _: () = assert!(STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET == 128);
+const _: () = assert!(STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET == 136);
+const _: () = assert!(STATIC_TABLES_SIZE == 144);

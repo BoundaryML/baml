@@ -90,8 +90,6 @@ pub enum Hir2Diagnostic {
     /// A binding, item, or type parameter named `root`, the path to the
     /// package itself.
     RootIsReserved { span: TextRange },
-    /// A file under a directory `ns_root/`: a namespace named `root`.
-    RootNamespace { span: TextRange },
     /// Generic single-span diagnostic for builtin contract validation.
     DiagnosticMessage {
         diagnostic_id: DiagnosticId,
@@ -505,14 +503,6 @@ impl Hir2Diagnostic {
                     .to_string(),
             )
             .with_primary(at(*span), "`root` is this package")
-            .with_phase(DiagnosticPhase::Hir),
-            Hir2Diagnostic::RootNamespace { span } => Diagnostic::error(
-                DiagnosticId::RootIsReserved,
-                "`root` is the path to this package and cannot name a namespace: rename the \
-                 directory `ns_root/`"
-                    .to_string(),
-            )
-            .with_primary(at(*span), "this file is in `ns_root/`")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::BuiltinOnlySyntax { feature, span } => Diagnostic::error(
                 DiagnosticId::InvalidAttributeContext,

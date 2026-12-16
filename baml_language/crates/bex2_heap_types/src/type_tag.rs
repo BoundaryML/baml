@@ -48,16 +48,19 @@ impl TruncatedTypeTag {
         Self(raw)
     }
 
+    #[inline]
     pub const fn raw(self) -> u32 {
         self.0
     }
 
     /// Whether this tag identifies an immediate scalar rather than a heap object pointer.
+    #[inline]
     pub const fn is_immediate(self) -> bool {
         (self.0 as u64) <= TAG_OMITTED.0
     }
 
     /// Whether this tag identifies a heap object pointer rather than an immediate scalar.
+    #[inline]
     pub const fn is_object(self) -> bool {
         (self.0 as u64) > TAG_OMITTED.0
     }

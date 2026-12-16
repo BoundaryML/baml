@@ -5,12 +5,14 @@ use std::{marker::PhantomData, ops::Deref};
 
 use baml_bcu::{FuncId, LocalTypeDecl, TypeDefId};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
+pub(crate) use baml_native_plan::runtime_imports::RtRet;
+use baml_native_plan::runtime_imports::{AbiType, RtImport, RtKind};
 use bex2_abi::{
     EXPORT_TABLE_SYMBOL, GLOBAL_COUNT_SYMBOL, PACK_DISPATCH_SYMBOL, PROGRAM_INIT_SYMBOL,
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,
     UNWIND_TABLE_SYMBOL,
 };
-use bex2_heap_types::{SmallStringObject, TruncatedTypeTag};
+use bex2_heap_types::SmallStringObject;
 use cranelift_codegen::{
     ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, types},
     isa::CallConv,
@@ -29,20 +31,6 @@ use crate::{
 };
 
 type EmitResult<T> = Result<T, CompileError>;
-
-/// How compiled code reaches a runtime helper, which is also what the GC
-/// verifier may assume about it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RtKind {
-    /// May allocate, GC or call back into BAML: takes `mutator` first and is
-    /// called through a generated anchor stub that records the caller frame.
-    Anchored,
-    /// Never GCs, yields or calls back: called directly, not a safepoint.
-    Leaf,
-    /// A `return_to_scheduler` stub: called directly and never anchored, so its
-    /// `SwitchFrame` sits right below the compiled BAML frame.
-    Naked,
-}
 
 /// How a declared runtime import is called.
 #[derive(Debug, Clone, Copy)]
@@ -69,50 +57,6 @@ impl RuntimeCallSpec {
         match self.link {
             RtLink::Anchored { stub } => stub,
             RtLink::Leaf | RtLink::Naked => self.rt_func_id,
-        }
-    }
-}
-
-/// What a runtime helper returns. `Out`, `Resumable` and `Prepared` helpers
-/// also take a trailing pointer that the call fills.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RtRet {
-    Void,
-    /// An `i64`.
-    Int,
-    /// A `bool` (`I8`).
-    Bool,
-    /// A `bool` returned as a `0`/`1` word.
-    WordBool,
-    /// An `f64`.
-    Float,
-    /// A `(header, payload)` `Value` (naked scheduler stubs).
-    Pair,
-    /// A `Value` written through a trailing `out: *mut Value`.
-    Out,
-    /// A `*_start` step: an `I8` status, with the step written through a
-    /// trailing `*mut HookStepOut`.
-    Resumable,
-    /// A `TrampolineFn` pointer, with its arguments written through a trailing
-    /// `*mut PreparedCallArgs`.
-    Prepared,
-}
-
-impl RtRet {
-    const fn trailing_params(self) -> &'static [ir::Type] {
-        match self {
-            Self::Out | Self::Resumable | Self::Prepared => &[P],
-            Self::Void | Self::Int | Self::Bool | Self::WordBool | Self::Float | Self::Pair => &[],
-        }
-    }
-
-    const fn returns(self) -> &'static [ir::Type] {
-        match self {
-            Self::Void | Self::Out => &[],
-            Self::Int | Self::WordBool | Self::Prepared => &[P],
-            Self::Bool | Self::Resumable => &[types::I8],
-            Self::Float => &[types::F64],
-            Self::Pair => &[P, P],
         }
     }
 }
@@ -154,21 +98,24 @@ fn c_abi_param(ty: ir::Type) -> AbiParam {
     }
 }
 
-/// Declares the import `name` (and, for [`RtKind::Anchored`], its
-/// `__baml_anchor_<name>` stub right after it).
-fn declare_rt_fn<M: Module>(
+/// Expands a backend-neutral [`AbiType`] to 64-bit native CLIF parameter/return types.
+const fn abi_type_to_clif(ty: AbiType) -> &'static [ir::Type] {
+    match ty {
+        AbiType::Ptr | AbiType::Usize | AbiType::I64 => &[types::I64],
+        AbiType::I32 => &[types::I32],
+        AbiType::I8 => &[types::I8],
+        AbiType::F64 => &[types::F64],
+        AbiType::Value => &[types::I64, types::I64],
+    }
+}
+
+fn declare_rt_sig<M: Module>(
     module: &mut M,
-    c_conv: CallConv,
     name: &str,
-    params: &[ir::Type],
+    sig: Signature,
     ret: RtRet,
     kind: RtKind,
 ) -> EmitResult<RuntimeCallSpec> {
-    let mut sig = Signature::new(c_conv);
-    let params = params.iter().chain(ret.trailing_params());
-    sig.params.extend(params.map(|&p| c_abi_param(p)));
-    sig.returns
-        .extend(ret.returns().iter().map(|&r| c_abi_param(r)));
     let rt_func_id = module.declare_function(name, Linkage::Import, &sig)?;
     let link = match kind {
         RtKind::Anchored => RtLink::Anchored {
@@ -189,30 +136,135 @@ fn declare_rt_fn<M: Module>(
     })
 }
 
+/// Declares a runtime helper from its [`baml_native_plan::runtime_imports`] descriptor.
+fn declare_rt_abi<M: Module>(
+    module: &mut M,
+    c_conv: CallConv,
+    name: &str,
+    params: &[AbiType],
+    results: &[AbiType],
+    ret: RtRet,
+    kind: RtKind,
+) -> EmitResult<RuntimeCallSpec> {
+    let mut sig = Signature::new(c_conv);
+    for &p in params {
+        sig.params
+            .extend(abi_type_to_clif(p).iter().map(|&t| c_abi_param(t)));
+    }
+    for &r in results {
+        sig.returns
+            .extend(abi_type_to_clif(r).iter().map(|&t| c_abi_param(t)));
+    }
+    declare_rt_sig(module, name, sig, ret, kind)
+}
+
+/// Declares a BEP-092 `rust function` import (and its anchor stub if anchored).
+fn declare_bep092_fn<M: Module>(
+    module: &mut M,
+    c_conv: CallConv,
+    name: &str,
+    params: &[ir::Type],
+    ret: RtRet,
+    kind: RtKind,
+) -> EmitResult<RuntimeCallSpec> {
+    let trailing: &[ir::Type] = match ret {
+        RtRet::Out | RtRet::Resumable | RtRet::Prepared => &[P],
+        RtRet::Void | RtRet::Int | RtRet::Bool | RtRet::WordBool | RtRet::Float | RtRet::Pair => {
+            &[]
+        }
+    };
+    let returns: &[ir::Type] = match ret {
+        RtRet::Void | RtRet::Out => &[],
+        RtRet::Int | RtRet::WordBool | RtRet::Prepared => &[P],
+        RtRet::Bool | RtRet::Resumable => &[types::I8],
+        RtRet::Float => &[types::F64],
+        RtRet::Pair => &[P, P],
+    };
+    let mut sig = Signature::new(c_conv);
+    sig.params
+        .extend(params.iter().chain(trailing).map(|&p| c_abi_param(p)));
+    sig.returns.extend(returns.iter().map(|&r| c_abi_param(r)));
+    declare_rt_sig(module, name, sig, ret, kind)
+}
+
 /// A pointer-sized word.
 const P: ir::Type = types::I64;
 
-/// Generates [`RuntimeFuncs`] from one row per helper, `field: kind "symbol"
-/// [params] -> ret;` ([`RtRet`]), in declaration order (which fixes the imports'
-/// `FuncId`s). A row marked `if native_async` is declared only when reach found
-/// a BEP-092 `//rust:async` function.
-macro_rules! runtime_funcs {
-    (@ty $ret:ident) => { Rt<ret::$ret> };
-    (@ty $ret:ident $flag:ident) => { Option<Rt<ret::$ret>> };
-    (@decl $cond:ident, $decl:expr) => { $decl };
-    (@decl $cond:ident, $decl:expr, $flag:ident) => { if $cond { Some($decl) } else { None } };
-    (@get $e:expr) => { Some(&*$e) };
-    (@get $e:expr, $flag:ident) => { $e.as_deref() };
-    ($($field:ident: $kind:ident $(if $flag:ident)? $sym:literal [$($p:expr),*] -> $ret:ident;)*) => {
+/// Generates [`RuntimeFuncs`] from [`baml_native_plan::with_runtime_imports!`].
+///
+/// `PackMain` (`baml_rt_main`) is handled separately by `CompiledSymbols::c_main_fn`
+/// and skipped here; `NativeAsync` rows are `Option<Rt<_>>`.
+macro_rules! define_cranelift_runtime_funcs {
+    (@ty Always $ret:ident) => { Rt<ret::$ret> };
+    (@ty NativeAsync $ret:ident) => { Option<Rt<ret::$ret>> };
+    (@ty PackMain $ret:ident) => { () };
+
+    (@decl Always $module:ident $c_conv:ident $cond:ident $sym:literal ($($p:ident),*) -> ($($r:ident),*) [$ret:ident] $kind:ident) => {
+        Rt(
+            declare_rt_abi(
+                $module,
+                $c_conv,
+                $sym,
+                &[$(AbiType::$p),*],
+                &[$(AbiType::$r),*],
+                RtRet::$ret,
+                RtKind::$kind,
+            )?,
+            PhantomData,
+        )
+    };
+    (@decl NativeAsync $module:ident $c_conv:ident $cond:ident $sym:literal ($($p:ident),*) -> ($($r:ident),*) [$ret:ident] $kind:ident) => {
+        if $cond {
+            Some(Rt(
+                declare_rt_abi(
+                    $module,
+                    $c_conv,
+                    $sym,
+                    &[$(AbiType::$p),*],
+                    &[$(AbiType::$r),*],
+                    RtRet::$ret,
+                    RtKind::$kind,
+                )?,
+                PhantomData,
+            ))
+        } else {
+            None
+        }
+    };
+    (@decl PackMain $module:ident $c_conv:ident $cond:ident $sym:literal ($($p:ident),*) -> ($($r:ident),*) [$ret:ident] $kind:ident) => {
+        ()
+    };
+
+    (@get Always $e:expr) => { Some(&*$e) };
+    (@get NativeAsync $e:expr) => { $e.as_deref() };
+    (@get PackMain $e:expr) => { None };
+
+    (@field Always $field:ident) => { Some(stringify!($field)) };
+    (@field NativeAsync $field:ident) => { Some(stringify!($field)) };
+    (@field PackMain $field:ident) => { None };
+
+    (@lookup Always $e:expr, $sym:literal) => { &*$e };
+    (@lookup NativeAsync $e:expr, $sym:literal) => {
+        $e.as_deref().unwrap_or_else(|| panic!("runtime helper `{}` not declared", $sym))
+    };
+    (@lookup PackMain $e:expr, $sym:literal) => {
+        panic!("runtime helper `{}` is PackMain, not in RuntimeFuncs", $sym)
+    };
+
+    ($(
+        $variant:ident / $field:ident : $kind:ident $sym:literal ( $($p:ident),* ) -> ( $($r:ident),* ) [$ret:ident],
+            $effects:expr, $avail:ident;
+    )*) => {
         /// All `baml_rt_*` C-ABI runtime helpers imported by compiled code.
         #[derive(Debug, Clone)]
+        #[allow(dead_code)]
         pub(crate) struct RuntimeFuncs {
-            $(pub $field: runtime_funcs!(@ty $ret $($flag)?),)*
+            $(pub $field: define_cranelift_runtime_funcs!(@ty $avail $ret),)*
         }
 
         impl RuntimeFuncs {
             #[cfg(test)]
-            const FIELDS: &[&str] = &[$(stringify!($field)),*];
+            const FIELDS: &[Option<&str>] = &[$(define_cranelift_runtime_funcs!(@field $avail $field)),*];
 
             /// Declares every helper (and the anchor stubs of anchored ones) in table order.
             pub(crate) fn declare<M: Module>(
@@ -220,151 +272,27 @@ macro_rules! runtime_funcs {
                 c_conv: CallConv,
                 needs_native_async: bool,
             ) -> EmitResult<Self> {
-                $(let $field = runtime_funcs!(@decl needs_native_async,
-                    Rt(declare_rt_fn(module, c_conv, $sym, &[$($p),*], RtRet::$ret, RtKind::$kind)?,
-                        PhantomData)
-                    $(, $flag)?);)*
+                $(let $field = define_cranelift_runtime_funcs!(
+                    @decl $avail module c_conv needs_native_async $sym ($($p),*) -> ($($r),*) [$ret] $kind
+                );)*
                 Ok(Self { $($field),* })
             }
 
+            /// Looks up a declared runtime helper by its backend-neutral [`RtImport`].
+            pub(crate) fn get(&self, imp: RtImport) -> &RuntimeCallSpec {
+                match imp {
+                    $(RtImport::$variant => define_cranelift_runtime_funcs!(@lookup $avail self.$field, $sym),)*
+                }
+            }
+
             fn specs(&self) -> impl Iterator<Item = &RuntimeCallSpec> {
-                [$(runtime_funcs!(@get self.$field $(, $flag)?)),*].into_iter().flatten()
+                [$(define_cranelift_runtime_funcs!(@get $avail self.$field)),*].into_iter().flatten()
             }
         }
     };
 }
 
-runtime_funcs! {
-    yield_task: Naked "baml_rt_yield" [] -> Void;
-    await_slow: Naked "baml_rt_await_slow" [P, P, P] -> Pair;
-    await_any: Naked "baml_rt_await_any" [P, P, P] -> Pair;
-    sleep: Naked "baml_rt_sleep" [P, P, P] -> Pair;
-    collect_garbage: Naked "baml_rt_collect_garbage" [P] -> Void;
-    sync_atomic_wait: Naked "baml_rt_sync_atomic_wait" [P, P, P] -> Pair;
-    semaphore_wait_permit: Naked "baml_rt_semaphore_wait_permit" [P, P, P] -> Pair;
-    unimplemented_native_stdlib: Anchored "baml_rt_unimplemented_native_stdlib" [P, P, P] -> Out;
-    async_await: Naked if native_async "baml_rt_async_await" [P, P] -> Pair;
-    // Called directly from C inside `baml_program_init` before any BAML frame
-    // exists (`anchor_head == NULL`); `install_well_known` roots its allocations
-    // explicitly on `OSWorker::root_stack`.
-    init_static_metadata: Leaf "baml_rt_init_static_metadata" [P, P, P, P, P, P] -> Void;
-    alloc: Anchored "baml_rt_alloc" [P, P] -> Int;
-    alloc_instance: Anchored "baml_rt_alloc_instance" [P, P] -> Out;
-    alloc_string: Anchored "baml_rt_alloc_string" [P, P, P] -> Out;
-    alloc_array: Anchored "baml_rt_alloc_array" [P, P, P] -> Out;
-    alloc_map: Anchored "baml_rt_alloc_map" [P, P, P, P] -> Out;
-    alloc_tuple: Anchored "baml_rt_alloc_tuple" [P, P, P, P] -> Out;
-    alloc_closure: Anchored "baml_rt_alloc_closure" [P, P, P, P, P, P, P, P] -> Out;
-    alloc_cell: Anchored "baml_rt_alloc_cell" [P, P, P] -> Out;
-    alloc_bound_method: Anchored "baml_rt_alloc_bound_method" [P, P, P, P, P, P] -> Out;
-    safepoint_or_overflow: Anchored "baml_rt_safepoint_or_overflow" [P] -> Bool;
-    safepoint_poll: Anchored "baml_rt_safepoint_poll" [P] -> Bool;
-    driver_resume: Anchored "baml_rt_driver_resume" [P, P, P, P, P, P, P, P] -> Bool;
-    string_concat: Anchored "baml_rt_string_concat" [P, P, P, P, P] -> Out;
-    string_len: Leaf "baml_rt_string_len" [P, P] -> Int;
-    string_byte_len: Leaf "baml_rt_string_byte_len" [P, P] -> Int;
-    string_slice: Anchored "baml_rt_string_slice" [P, P, P, P, P] -> Out;
-    string_chars: Anchored "baml_rt_string_chars" [P, P, P] -> Out;
-    string_eq: Leaf "baml_rt_string_eq" [P, P, P, P] -> Bool;
-    string_cmp: Leaf "baml_rt_string_cmp" [P, P, P, P] -> Int;
-    string_to_utf8: Anchored "baml_rt_string_to_utf8" [P, P, P] -> Out;
-    string_from_utf8: Anchored "baml_rt_string_from_utf8" [P, P, P] -> Out;
-    value_to_string: Anchored "baml_rt_value_to_string_start" [P, P, P] -> Resumable;
-    value_to_string_default: Anchored "baml_rt_value_to_string_default_start" [P, P, P] -> Resumable;
-    stack_trace_to_string: Anchored "baml_rt_stack_trace_to_string" [P, P, P] -> Out;
-    error_context_to_string: Anchored "baml_rt_error_context_to_string_start" [P, P, P] -> Resumable;
-    bytes_from_raw: Anchored "baml_rt_bytes_from_raw" [P, P, P] -> Out;
-    bytes_zeroes: Anchored "baml_rt_bytes_zeroes" [P, P] -> Out;
-    bytes_concat: Anchored "baml_rt_bytes_concat" [P, P, P, P, P] -> Out;
-    bytes_slice: Anchored "baml_rt_bytes_slice" [P, P, P, P, P] -> Out;
-    bytes_to_string_lossy: Anchored "baml_rt_bytes_to_string_lossy" [P, P, P] -> Out;
-    bytes_sort: Anchored "baml_rt_bytes_sort" [P, P, P] -> Void;
-    array_get: Anchored "baml_rt_array_get" [P, P, P, P] -> Out;
-    array_set: Anchored "baml_rt_array_set" [P, P, P, P, P, P] -> Void;
-    array_push: Anchored "baml_rt_array_push" [P, P, P, P, P] -> Int;
-    task_report: Anchored "baml_rt_task_report" [P] -> Void;
-    task_stack: Anchored "baml_rt_task_stack" [P] -> Void;
-    array_pop: Anchored "baml_rt_array_pop" [P, P, P] -> Out;
-    array_clear: Anchored "baml_rt_array_clear" [P, P, P] -> Void;
-    array_slice: Anchored "baml_rt_array_slice" [P, P, P, P, P] -> Out;
-    array_join: Anchored "baml_rt_array_join_start" [P, P, P, P, P] -> Resumable;
-    array_reverse: Anchored "baml_rt_array_reverse" [P, P, P] -> Out;
-    array_concat: Anchored "baml_rt_array_concat" [P, P, P, P, P] -> Out;
-    array_filled: Anchored "baml_rt_array_filled" [P, P, P, P, P] -> Out;
-    array_is_primitive: Leaf "baml_rt_array_is_primitive" [P, P] -> WordBool;
-    cleanup_begin: Leaf "baml_rt_cleanup_begin" [P, P] -> WordBool;
-    array_primitive_sort: Anchored "baml_rt_array_primitive_sort" [P, P, P] -> Out;
-    array_remove_at: Anchored "baml_rt_array_remove_at" [P, P, P, P] -> Out;
-    array_insert: Anchored "baml_rt_array_insert" [P, P, P, P, P, P] -> Int;
-    array_splice: Anchored "baml_rt_array_splice" [P, P, P, P, P, P, P] -> Void;
-    map_has: Anchored "baml_rt_map_has_start" [P, P, P, P, P] -> Resumable;
-    map_get_or_null: Anchored "baml_rt_map_get_or_null_start" [P, P, P, P, P] -> Resumable;
-    map_get: Anchored "baml_rt_map_get_start" [P, P, P, P, P] -> Resumable;
-    map_set: Anchored "baml_rt_map_set_start" [P, P, P, P, P, P, P] -> Resumable;
-    map_remove: Anchored "baml_rt_map_remove_start" [P, P, P, P, P] -> Resumable;
-    map_clear: Anchored "baml_rt_map_clear" [P, P, P] -> Void;
-    map_entries: Anchored "baml_rt_map_entries" [P, P, P] -> Out;
-    map_entry_at: Anchored "baml_rt_map_entry_at" [P, P, P, P] -> Out;
-    map_get_or_insert: Anchored "baml_rt_map_get_or_insert_start" [P, P, P, P, P, P, P] -> Resumable;
-    value_eq: Anchored "baml_rt_value_eq_start" [P, P, P, P, P] -> Resumable;
-    compare_structural_default: Anchored "baml_rt_compare_structural_default_start" [P, P, P, P, P, P, P] -> Resumable;
-    hash_structural_default: Anchored "baml_rt_hash_structural_default_start" [P, P, P, P, P, P, P] -> Resumable;
-    dispatch_binary_op: Anchored "baml_rt_dispatch_binary_op_start" [P, P, P, P, P, P, P] -> Resumable;
-    deep_copy: Anchored "baml_rt_deep_copy" [P, P, P] -> Out;
-    is_truthy: Leaf "baml_rt_is_truthy" [P, P] -> Bool;
-    is_type: Leaf "baml_rt_is_type" [P, P, P, P] -> Bool;
-    eval_type_template: Anchored "baml_rt_eval_type_template" [P, P, P, P] -> Out;
-    current_package: Anchored "baml_rt_current_package" [P, P] -> Out;
-    call_any_prepare: Anchored "baml_rt_call_any_prepare" [P, P, P, P, P] -> Prepared;
-    call_value_prepare: Anchored "baml_rt_call_value_prepare" [P, P, P, P, P, P, P] -> Prepared;
-    call_any_check_ret: Anchored "baml_rt_call_any_check_ret" [P, P, P, P, P] -> Void;
-    alloc_realized_func: Anchored "baml_rt_alloc_realized_func" [P, P, P, P] -> Out;
-    callable_type_args: Leaf "baml_rt_callable_type_args" [P, P, P, P] -> Int;
-    make_virtual_func: Anchored "baml_rt_make_virtual_func" [P, P, P, P, P, P, types::I32, P, P] -> Out;
-    make_virtual_bound_method: Anchored "baml_rt_make_virtual_bound_method" [P, P, P, P, P, P, types::I32, P, P] -> Out;
-    alloc_bound_method_typed: Anchored "baml_rt_alloc_bound_method_typed" [P, P, P, P, P, P, types::I8] -> Out;
-    specialize_callable: Anchored "baml_rt_specialize_callable" [P, P, P, P, P] -> Out;
-    satisfies_bound: Leaf "baml_rt_satisfies_bound" [P, P, P, P, P] -> Bool;
-    virtual_resolve: Anchored "baml_rt_virtual_resolve" [P, P, P, P, P, P, types::I32, P, P, P] -> Int;
-    virtual_field_get: Anchored "baml_rt_virtual_field_get" [P, P, P, P, types::I32] -> Out;
-    virtual_field_set: Anchored "baml_rt_virtual_field_set" [P, P, P, P, types::I32, P, P] -> Void;
-    throw: Anchored "baml_rt_throw" [P, P, P] -> Void;
-    rethrow: Anchored "baml_rt_rethrow" [P, P, P, P, P] -> Void;
-    preserve_error_context: Leaf "baml_rt_preserve_error_context" [P, P, P, P, P] -> Void;
-    trap: Anchored "baml_rt_trap" [P, types::I8, P, P] -> Void;
-    eprintln: Anchored "baml_rt_eprintln_start" [P, P, P] -> Resumable;
-    fmod: Leaf "baml_rt_fmod" [types::F64, types::F64] -> Float;
-    json_parse: Anchored "baml_rt_json_parse_start" [P, P, P, P, P] -> Resumable;
-    json_to: Anchored "baml_rt_json_to_start" [P, P, P, P, P, P] -> Resumable;
-    json_stringify: Anchored "baml_rt_json_stringify_start" [P, P, P, P, P, P, P] -> Resumable;
-    json_from: Anchored "baml_rt_json_from_start" [P, P, P, P, P, P] -> Resumable;
-    bigint_from_i64: Anchored "baml_rt_bigint_from_i64" [P, P] -> Out;
-    bigint_from_le_bytes: Anchored "baml_rt_bigint_from_le_bytes" [P, P, P] -> Out;
-    bigint_binop: Anchored "baml_rt_bigint_binop" [P, types::I32, P, P, P, P] -> Out;
-    bigint_cmp: Leaf "baml_rt_bigint_cmp" [P, P, P, P] -> Int;
-    bigint_neg: Anchored "baml_rt_bigint_neg" [P, P, P] -> Out;
-    shield_enter: Leaf "baml_rt_shield_enter" [P] -> Void;
-    shield_exit: Leaf "baml_rt_shield_exit" [P] -> Void;
-    spawn_closure: Anchored "baml_rt_spawn_closure_typed" [P, P, P, P, P] -> Out;
-    spawn_plan_direct: Anchored "baml_rt_spawn_plan_direct" [P, P, P, P] -> Out;
-    future_cancel: Leaf "baml_rt_future_cancel" [P, P, P] -> Bool;
-    future_state: Leaf "baml_rt_future_state" [P, P, P, P] -> Out;
-    future_id: Leaf "baml_rt_future_id" [P, P] -> Int;
-    cancel_token_new: Anchored "baml_rt_cancel_token_new" [P, P] -> Out;
-    cancel_token_any: Anchored "baml_rt_cancel_token_any" [P, P, P, P] -> Out;
-    cancel_token_cancel: Leaf "baml_rt_cancel_token_cancel" [P, P, P] -> Int;
-    cancel_token_is_cancelled: Leaf "baml_rt_cancel_token_is_cancelled" [P, P] -> Bool;
-    semaphore_new: Anchored "baml_rt_semaphore_new" [P, P, P] -> Out;
-    semaphore_capacity: Leaf "baml_rt_semaphore_capacity" [P, P] -> Int;
-    semaphore_active_count: Leaf "baml_rt_semaphore_active_count" [P, P] -> Int;
-    semaphore_queued_count: Leaf "baml_rt_semaphore_queued_count" [P, P] -> Int;
-    semaphore_admit: Anchored "baml_rt_semaphore_admit_permit" [P, P, P, P] -> Out;
-    semaphore_admitted: Leaf "baml_rt_semaphore_admitted" [P, P] -> Bool;
-    permit_release: Leaf "baml_rt_permit_release" [P, P, P] -> Void;
-    sync_held: Anchored "baml_rt_sync_held" [P, P, P] -> Out;
-    sync_enter: Anchored "baml_rt_sync_enter" [P, P, P] -> Out;
-    sync_exit: Leaf "baml_rt_sync_exit" [P, P, P] -> Void;
-}
+baml_native_plan::with_runtime_imports!(define_cranelift_runtime_funcs);
 
 /// Pre-declared C-ABI hook adapter function IDs for a reachable class.
 pub(crate) type ClassHookFuncs = Hooks<(CompiledFuncId, CraneliftFuncId)>;
@@ -422,6 +350,9 @@ impl SymbolDecls {
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledSymbols {
     pub c_conv: CallConv,
+    /// `true` iff `bex2_scheduler::switch` implements green-thread stack switching for this target
+    /// (`aarch64` everywhere, plus non-Windows `x86_64`).
+    pub supports_stack_switch: bool,
     pub runtime: RuntimeFuncs,
 
     /// Internal BAML compiled function IDs, parallel to `reach.funcs`.
@@ -585,6 +516,16 @@ impl CompiledSymbols {
         c_conv: CallConv,
         emit_c_main: bool,
     ) -> EmitResult<Self> {
+        let triple = module.isa().triple();
+        let supports_stack_switch =
+            matches!(
+                triple.architecture,
+                target_lexicon::Architecture::Aarch64(_)
+            ) || (matches!(triple.architecture, target_lexicon::Architecture::X86_64)
+                && !matches!(
+                    triple.operating_system,
+                    target_lexicon::OperatingSystem::Windows
+                ));
         let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
 
         // 1. Internal compiled BAML functions.
@@ -660,17 +601,21 @@ impl CompiledSymbols {
                 // `(ctx, argv) -> *mut NativeAsyncOp`
                 Bep092CallAbi::Async { .. } => (vec![P; 2], RtRet::Int, RtKind::Anchored),
             };
-            let call = declare_rt_fn(module, c_conv, &spec.symbol_name, &params, ret, kind)?;
+            let call = declare_bep092_fn(module, c_conv, &spec.symbol_name, &params, ret, kind)?;
             bep092_rust_funcs.insert(spec.fid, call);
         }
 
         // 4. Build & Borsh-serialize StaticProgramMetadata and declare runtime pointer tables.
+        let bep092_handles: FxHashMap<FuncId, CraneliftFuncId> = bep092_rust_funcs
+            .iter()
+            .map(|(&fid, spec)| (fid, spec.rt_func_id))
+            .collect();
         let static_meta_plan = rodata::prepare_static_metadata(
             program,
             reach,
             &trampolines,
             &class_hook_funcs,
-            &bep092_rust_funcs,
+            &bep092_handles,
         );
 
         let static_meta_data =
@@ -799,6 +744,7 @@ impl CompiledSymbols {
 
         Ok(Self {
             c_conv,
+            supports_stack_switch,
             runtime,
             internal_funcs,
             trampolines,
@@ -865,9 +811,13 @@ impl CompiledSymbols {
     }
 }
 
-impl CallValAbi {
+pub(crate) trait CallValAbiClifExt {
     /// The CLIF words this value occupies at an internal call boundary.
-    pub(crate) const fn clif_types(self) -> &'static [ir::Type] {
+    fn clif_types(self) -> &'static [ir::Type];
+}
+
+impl CallValAbiClifExt for CallValAbi {
+    fn clif_types(self) -> &'static [ir::Type] {
         match self {
             Self::Boxed => &[types::I64, types::I64],
             Self::Int => &[types::I64],
@@ -877,8 +827,19 @@ impl CallValAbi {
     }
 }
 
-impl ScalarAbi {
-    pub(crate) const fn clif_type(self) -> ir::Type {
+pub(crate) trait ScalarAbiClifExt {
+    fn clif_type(self) -> ir::Type;
+    /// Converts a boxed scalar's `i64` payload to this ABI's register value.
+    fn unbox_payload(self, b: &mut FunctionBuilder<'_>, pay: ir::Value) -> ir::Value;
+    /// Converts a register value (an `i8` or `i64` bool) to a boxed scalar's
+    /// `i64` payload.
+    fn box_payload(self, b: &mut FunctionBuilder<'_>, v: ir::Value) -> ir::Value;
+    /// A fresh zero of this ABI's register type.
+    fn zero(self, b: &mut FunctionBuilder<'_>) -> ir::Value;
+}
+
+impl ScalarAbiClifExt for ScalarAbi {
+    fn clif_type(self) -> ir::Type {
         match self {
             Self::Int => types::I64,
             Self::Float => types::F64,
@@ -886,17 +847,7 @@ impl ScalarAbi {
         }
     }
 
-    /// The runtime `Value` header tag of a boxed scalar.
-    pub(crate) const fn tag(self) -> TruncatedTypeTag {
-        match self {
-            Self::Int => TruncatedTypeTag::INT,
-            Self::Float => TruncatedTypeTag::FLOAT,
-            Self::Bool => TruncatedTypeTag::BOOL,
-        }
-    }
-
-    /// Converts a boxed scalar's `i64` payload to this ABI's register value.
-    pub(crate) fn unbox_payload(self, b: &mut FunctionBuilder<'_>, pay: ir::Value) -> ir::Value {
+    fn unbox_payload(self, b: &mut FunctionBuilder<'_>, pay: ir::Value) -> ir::Value {
         match self {
             Self::Int => pay,
             Self::Float => b.ins().bitcast(types::F64, MemFlagsData::new(), pay),
@@ -904,9 +855,7 @@ impl ScalarAbi {
         }
     }
 
-    /// Converts a register value (an `i8` or `i64` bool) to a boxed scalar's
-    /// `i64` payload.
-    pub(crate) fn box_payload(self, b: &mut FunctionBuilder<'_>, v: ir::Value) -> ir::Value {
+    fn box_payload(self, b: &mut FunctionBuilder<'_>, v: ir::Value) -> ir::Value {
         match self {
             Self::Int => v,
             Self::Float => b.ins().bitcast(types::I64, MemFlagsData::new(), v),
@@ -915,8 +864,7 @@ impl ScalarAbi {
         }
     }
 
-    /// A fresh zero of this ABI's register type.
-    pub(crate) fn zero(self, b: &mut FunctionBuilder<'_>) -> ir::Value {
+    fn zero(self, b: &mut FunctionBuilder<'_>) -> ir::Value {
         match self {
             Self::Float => b.ins().f64const(0.0),
             s => b.ins().iconst(s.clif_type(), 0),
@@ -940,8 +888,15 @@ mod tests {
             "baml_cranelift/src/codegen.rs",
             "baml_cranelift/src/trampoline.rs",
             "baml_cranelift/src/rodata.rs",
-            "baml_cranelift/src/reach.rs",
+            "baml_native_plan/src/reach.rs",
+            "baml_native_plan/src/heap_ops.rs",
             "baml_bcu/src/mir/heap_op.rs",
+            "baml_wasm/src/lower/values.rs",
+            "baml_wasm/src/lower/calls.rs",
+            "baml_wasm/src/lower/heap_ops.rs",
+            "baml_wasm/src/lower/func.rs",
+            "baml_wasm/src/lower/places.rs",
+            "baml_wasm/src/lower/statics.rs",
         ]
         .into_iter()
         .map(|file| {
@@ -951,16 +906,32 @@ mod tests {
         .collect();
         let bytes = combined.as_bytes();
         let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let has_token = |needle: &str| {
+            combined.match_indices(needle).any(|(at, _)| {
+                let end = at + needle.len();
+                matches!(
+                    at.checked_sub(1).map(|i| bytes[i]),
+                    Some(b'.' | b'[' | b':')
+                ) && !bytes.get(end).is_some_and(|&b| is_ident(b))
+            })
+        };
+        let to_pascal = |snake: &str| -> String {
+            snake
+                .split('_')
+                .map(|part| {
+                    let mut chars = part.chars();
+                    match chars.next() {
+                        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+                        None => String::new(),
+                    }
+                })
+                .collect()
+        };
         let unused: Vec<&str> = RuntimeFuncs::FIELDS
             .iter()
             .copied()
-            .filter(|field| {
-                !combined.match_indices(field).any(|(at, _)| {
-                    let end = at + field.len();
-                    matches!(at.checked_sub(1).map(|i| bytes[i]), Some(b'.' | b'['))
-                        && !bytes.get(end).is_some_and(|&b| is_ident(b))
-                })
-            })
+            .flatten()
+            .filter(|field| !has_token(field) && !has_token(&to_pascal(field)))
             .collect();
         assert!(unused.is_empty(), "unused runtime helpers: {unused:?}");
     }

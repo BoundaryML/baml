@@ -24,6 +24,7 @@ use baml_compiler2_hir::{
     inputs::{LangRootsInput, SeededCallableThrows, SeededStdlibInterface, SeededThrowFacts},
     package::package_dependency_closure,
 };
+use baml_parser::names::{Position, why_refused};
 use salsa::Setter;
 
 /// Type alias for Salsa event callbacks.
@@ -704,6 +705,13 @@ impl ProjectDatabase {
         Ok(root)
     }
 
+    /// Name `root`'s package.
+    pub fn set_self_name(&mut self, root: SourceRoot, self_name: Option<Name>) {
+        if self_name != root.self_name(self) {
+            root.set_self_name(self).to(self_name);
+        }
+    }
+
     /// State what `root`'s manifest claims the package is. A tracked input
     /// change: the claim is part of the package's interface, so the root's
     /// interface digest and everything compiled against it follow.
@@ -740,6 +748,36 @@ impl ProjectDatabase {
         Ok(())
     }
 
+    /// Replace the declared dependencies of each of `declared`'s roots. Edges
+    /// that can't be added are left out and returned.
+    pub fn replace_dependencies(
+        &mut self,
+        declared: Vec<(SourceRoot, Vec<Dependency>)>,
+    ) -> Vec<(SourceRoot, SourceRootError)> {
+        let prelude: Vec<Dependency> = self.stdlib_prelude.iter().cloned().collect();
+        let changed: Vec<(SourceRoot, Vec<Dependency>)> = declared
+            .into_iter()
+            .filter(|(root, edges)| {
+                let now = root.dependencies(self);
+                now.len() != prelude.len() + edges.len() || !now.ends_with(edges)
+            })
+            .collect();
+        // All of them first lose their old edges, which could close a cycle
+        // with the new ones.
+        for (root, _) in &changed {
+            root.set_dependencies(self).to(prelude.clone());
+        }
+        let mut refused = Vec::new();
+        for (root, edges) in changed {
+            for edge in edges {
+                if let Err(error) = self.add_dependency(root, edge) {
+                    refused.push((root, error));
+                }
+            }
+        }
+        refused
+    }
+
     /// The full edge list of a new root of `kind`: the stdlib prelude (for
     /// every kind but `Stdlib`, which IS the stdlib) followed by the declared
     /// edges, each validated.
@@ -771,12 +809,12 @@ impl ProjectDatabase {
         dependency: &Dependency,
     ) -> Result<(), SourceRootError> {
         let name = dependency.name.as_str();
-        let reserved = if kind == SourceRootKind::Stdlib {
-            matches!(name, "root" | "env")
+        let position = if kind == SourceRootKind::Stdlib {
+            Position::StdlibDependency
         } else {
-            baml_builtins2::RESERVED_EDGE_NAMES.contains(&name)
+            Position::Dependency
         };
-        if reserved {
+        if why_refused(name, position).is_some() {
             return Err(SourceRootError::ReservedDependencyName {
                 name: dependency.name.clone(),
             });
@@ -1251,9 +1289,10 @@ fn stdlib_layout() -> &'static StdlibLayout {
                     .dependencies
                     .iter()
                     .map(|(edge, spec)| {
+                        let path = spec.path.as_deref().unwrap_or_default();
                         let target = lexically_normalize(
                             &PathBuf::from(format!("<builtin>/{}", manifest.package))
-                                .join(&spec.path),
+                                .join(path),
                         );
                         let target = target
                             .strip_prefix("<builtin>")
@@ -1263,7 +1302,7 @@ fn stdlib_layout() -> &'static StdlibLayout {
                             .unwrap_or_else(|| {
                                 panic!(
                                     "stdlib package `{}` depends on `{}` at `{}`, which is not an embedded stdlib package",
-                                    manifest.package, edge, spec.path
+                                    manifest.package, edge, path
                                 )
                             });
                         (Name::new(edge.as_str()), target)
@@ -1588,7 +1627,7 @@ mod tests {
         // grafts the path onto `\\?\C:\…`, so relative rendering (describe
         // listings, `relative_source_path`) diverges from every other
         // platform's snapshot.
-        let fixture = Path::new("/no-such-fixture-root/ns_x/file.baml");
+        let fixture = Path::new("/no-such-fixture-root/x/file.baml");
         assert_eq!(canonicalize_lossy(fixture).as_os_str(), fixture.as_os_str());
     }
 
@@ -1724,6 +1763,21 @@ mod tests {
         .unwrap();
     }
 
+    /// `user` is no language rule: it is refused only while the codec maps that
+    /// spelling onto the artifact's own package, which would fuse a dependency
+    /// called `user` with the package that depends on it. When this fails, the
+    /// codec no longer does: delete `USER` in `baml_parser::names` and this test.
+    #[test]
+    fn user_is_refused_only_while_the_wire_codec_claims_it() {
+        use baml_parser::names::{Position, why_refused};
+
+        assert!(why_refused("user", Position::Dependency).is_some());
+        assert_eq!(
+            baml_type::Package::from_name(Name::new("user")),
+            baml_type::Package::Local
+        );
+    }
+
     #[test]
     fn reserved_edge_names_are_rejected_for_user_packages() {
         let mut db = ProjectDatabase::new();
@@ -1737,7 +1791,7 @@ mod tests {
         // a reason that is not a language rule and will not last: the wire
         // still reads that spelling as the artifact's own package, so an edge
         // carrying it would fuse a dependency's declarations into the
-        // emitting package. See the constant naming that condition.
+        // emitting package. See `baml_parser::names`.
         for name in ["baml", "root", "env", "user"] {
             assert_eq!(
                 db.add_dependency(

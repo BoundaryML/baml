@@ -1,6 +1,6 @@
 //! Table editing and format-preserving serialization tests, plus the ignored
 //! JSON conversion regression. The original parsing/conversion runtime corpus
-//! lives in `baml_src/ns_toml/toml.baml`.
+//! lives in `baml_src/toml/toml.baml`.
 
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;

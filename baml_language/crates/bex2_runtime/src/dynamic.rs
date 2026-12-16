@@ -1,0 +1,634 @@
+//! Packages loaded at run time (`reflect.Package.compile`).
+//!
+//! A dynamically loaded program module describes, in its
+//! [`StaticProgramMetadata`], every declaration its code refers to: those of
+//! the new package and those of packages that are already loaded. Merge-mode
+//! registration materializes that metadata with every already-known
+//! declaration bound to its existing object, so that a class, function, or
+//! interface has one object however many modules describe it.
+//!
+//! Identity:
+//!
+//! - classes, enums, interfaces, type aliases: the type tag;
+//! - functions: `(runtime package id, function index in package)` from the
+//!   module's [`StaticLinkKeys`]; class hook adapters and lambdas have no key
+//!   and are always created;
+//! - impl rules: `(owner runtime package id, rule index in package)`;
+//! - packages: the runtime package id;
+//! - globals: the slot.
+//!
+//! The registry lives in the host program's [`MaterializedProgram`], the one
+//! the runtime's `static_program` points at. Every lookup that used to stop at
+//! the host program (`class_hooks`, `type_template`, `type_object`,
+//! `interface_assoc_names`, `interface_requires`, packages by id) falls back
+//! to it.
+
+use std::{
+    collections::{HashMap, HashSet},
+    ptr::NonNull,
+    sync::{
+        PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use baml_type::{TyTemplate, TyTemplateInterface};
+use bex2_abi::{OSWorker, StaticLinkKeys, StaticProgramMetadata, StaticRuntimeTables};
+use bex2_heap::impl_rule_table_alloc_size;
+use bex2_heap_types::{
+    ClassObject, EnumObject, ImplRuleObject, ImplRuleTableObject, InterfaceObject, ObjectLayout,
+    PackageObject, PackageSurface, RawFunctionObject, ThinPtr, TombstoneObject, TypeAliasObject,
+    TypeHead, TypeObject, TypeTag, write_header,
+};
+
+use crate::static_materialize::{
+    Binding, BoundMaterialization, ClassHooks, MaterializedProgram, materialize_bound,
+};
+
+/// Why a dynamic module could not be registered.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum LoadError {
+    #[error("no static program is registered")]
+    NoHostProgram,
+    #[error("the module's static metadata does not decode: {0}")]
+    BadMetadata(String),
+    #[error("the module's link keys do not match its metadata: {0}")]
+    BadLinkKeys(&'static str),
+    #[error("the module refers to package {0}, which is not loaded")]
+    MissingPackage(u32),
+    #[error("the module defines package {0}, which is already loaded")]
+    DuplicatePackage(u32),
+    #[error("the module does not define package {0}")]
+    PackageNotDefined(u32),
+    #[error("type index range {base}..{end} overlaps a registered module")]
+    TypeIndexOverlap { base: u32, end: u32 },
+}
+
+/// One dynamically loaded program module, as its descriptor describes it.
+pub struct DynamicModule<'a> {
+    pub meta_bytes: &'a [u8],
+    pub fn_ptrs: &'a [*const u8],
+    pub tables: &'a StaticRuntimeTables,
+    pub keys: &'a StaticLinkKeys,
+    /// Runtime id of the package the module defines and returns.
+    pub package_id: u32,
+    /// One past the last global slot the module uses.
+    pub globals_end: u32,
+    /// Serialized compile surface to attach to the new package, if any.
+    pub surface: Option<Box<[u8]>>,
+}
+
+/// What [`register_dynamic_program`] produced.
+#[derive(Clone, Copy, Debug)]
+pub struct LoadedPackage {
+    pub package: ThinPtr<PackageObject>,
+}
+
+struct ProgramEntry {
+    program: Box<MaterializedProgram>,
+    type_base: u32,
+    type_end: u32,
+}
+
+#[derive(Default)]
+struct Inner {
+    indexed_host: bool,
+    host_keys: Option<StaticLinkKeys>,
+    classes: HashMap<u64, ThinPtr<ClassObject>>,
+    enums: HashMap<u64, ThinPtr<EnumObject>>,
+    interfaces: HashMap<u64, ThinPtr<InterfaceObject>>,
+    aliases: HashMap<u64, ThinPtr<TypeAliasObject>>,
+    functions: HashMap<(u32, u32), ThinPtr<RawFunctionObject>>,
+    rules: HashSet<(u32, u32)>,
+    packages: HashMap<u32, ThinPtr<PackageObject>>,
+    /// Hooks of classes created by dynamic modules, by type tag.
+    class_hooks: HashMap<u64, ClassHooks>,
+    programs: Vec<ProgramEntry>,
+    /// Rule tables installed as `dynamic_rules`, keyed by allocation pointer -> byte size.
+    rule_tables: HashMap<usize, usize>,
+    surfaces: Vec<Box<[u8]>>,
+    /// Dynamic packages in load order.
+    loaded: Vec<(u32, ThinPtr<PackageObject>)>,
+}
+
+/// The dynamic-package registry of a host program.
+#[derive(Default)]
+pub struct Registry {
+    /// Lock-free fast-path guards so static-only programs never acquire `inner`.
+    has_dynamic_hooks: AtomicBool,
+    has_dynamic_programs: AtomicBool,
+    inner: RwLock<Inner>,
+}
+
+// SAFETY: the pointers refer to arena objects that live as long as the
+// registry; access goes through the lock.
+unsafe impl Send for Registry {}
+unsafe impl Sync for Registry {}
+
+impl Registry {
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
+        self.inner.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
+        self.inner.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records the link keys of the host program, so that dynamic modules
+    /// bind to its functions and impl rules instead of duplicating them.
+    /// Without them the host's packages are taken to have runtime ids equal
+    /// to their indices, and its functions and rules are not shared.
+    pub fn set_host_link_keys(&self, keys: StaticLinkKeys) {
+        let mut inner = self.write();
+        assert!(
+            !inner.indexed_host,
+            "host link keys must be set before the first dynamic load"
+        );
+        inner.host_keys = Some(keys);
+    }
+
+    pub(crate) fn class_hooks(&self, tag: TypeTag) -> Option<ClassHooks> {
+        if !self.has_dynamic_hooks.load(Ordering::Relaxed) {
+            return None;
+        }
+        let inner = self.read();
+        inner.class_hooks.get(&tag.raw()).copied()
+    }
+
+    /// The module owning runtime type index `ty_idx` and the index within it.
+    fn type_program(&self, ty_idx: usize) -> Option<(&MaterializedProgram, usize)> {
+        if !self.has_dynamic_programs.load(Ordering::Relaxed) {
+            return None;
+        }
+        let inner = self.read();
+        let idx = u32::try_from(ty_idx).ok()?;
+        let entry = inner
+            .programs
+            .iter()
+            .find(|e| e.type_base <= idx && idx < e.type_end)?;
+        let program: *const MaterializedProgram = &raw const *entry.program;
+        // SAFETY: programs are boxed and never removed before `release`,
+        // which takes the host program by value.
+        Some((unsafe { &*program }, (idx - entry.type_base) as usize))
+    }
+
+    pub(crate) fn type_template(&self, ty_idx: usize) -> Option<&TyTemplate<TypeHead>> {
+        let (program, local) = self.type_program(ty_idx)?;
+        program.type_template(local)
+    }
+
+    pub(crate) fn type_object(&self, ty_idx: usize) -> Option<ThinPtr<TypeObject>> {
+        let (program, local) = self.type_program(ty_idx)?;
+        program.type_object(local)
+    }
+
+    pub(crate) fn interface_assoc_names(
+        &self,
+        iface: ThinPtr<InterfaceObject>,
+    ) -> Option<&[baml_type::Name]> {
+        if !self.has_dynamic_programs.load(Ordering::Relaxed) {
+            return None;
+        }
+        let inner = self.read();
+        for entry in &inner.programs {
+            let program: *const MaterializedProgram = &raw const *entry.program;
+            // SAFETY: as in `type_program`.
+            let names = unsafe { &*program }.interface_assoc_names(iface);
+            if !names.is_empty() {
+                return Some(names);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn interface_requires(
+        &self,
+        iface: ThinPtr<InterfaceObject>,
+    ) -> Option<&[TyTemplateInterface<TypeHead>]> {
+        if !self.has_dynamic_programs.load(Ordering::Relaxed) {
+            return None;
+        }
+        let inner = self.read();
+        for entry in &inner.programs {
+            let program: *const MaterializedProgram = &raw const *entry.program;
+            // SAFETY: as in `type_program`.
+            let reqs = unsafe { &*program }.interface_requires_local(iface);
+            if !reqs.is_empty() {
+                return Some(reqs);
+            }
+        }
+        None
+    }
+
+    /// Publishes a dynamically registered package into `loaded_packages()`
+    /// once its `$init` has succeeded so subsequent compilations and lookups
+    /// can depend on it.
+    pub fn publish_package(&self, package_id: u32, pkg: ThinPtr<PackageObject>) {
+        let mut inner = self.write();
+        inner.packages.insert(package_id, pkg);
+        if !inner.loaded.iter().any(|(id, _)| *id == package_id) {
+            inner.loaded.push((package_id, pkg));
+        }
+    }
+
+    /// Rolls back a dynamically registered package (e.g. when its `$init` throws)
+    /// so it is no longer discoverable as a loaded package.
+    pub fn rollback_package(&self, package_id: u32) {
+        let mut inner = self.write();
+        inner.packages.remove(&package_id);
+        inner.loaded.retain(|(id, _)| *id != package_id);
+    }
+
+    /// A dynamically loaded package by runtime id.
+    pub fn package(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
+        let inner = self.read();
+        inner
+            .loaded
+            .iter()
+            .find(|(pid, _)| *pid == id)
+            .map(|(_, p)| *p)
+    }
+
+    /// Resolves a package by its runtime id across both host packages (honoring
+    /// any explicit `host_keys.packages` runtime-id mapping) and published
+    /// dynamic packages.
+    pub(crate) fn package_by_runtime_id(
+        &self,
+        id: u32,
+        host_packages: &[ThinPtr<PackageObject>],
+    ) -> Option<ThinPtr<PackageObject>> {
+        let inner = self.read();
+        if inner.indexed_host {
+            return inner.packages.get(&id).copied();
+        }
+        if let Some(keys) = &inner.host_keys {
+            if let Some(idx) = keys.packages.iter().position(|&pid| pid == id) {
+                return host_packages.get(idx).copied();
+            }
+            return inner
+                .loaded
+                .iter()
+                .find(|(pid, _)| *pid == id)
+                .map(|(_, p)| *p);
+        }
+        host_packages.get(id as usize).copied().or_else(|| {
+            inner
+                .loaded
+                .iter()
+                .find(|(pid, _)| *pid == id)
+                .map(|(_, p)| *p)
+        })
+    }
+
+    /// The dynamically loaded packages, in load order, with their runtime ids.
+    pub fn loaded_packages(&self) -> Vec<(u32, ThinPtr<PackageObject>)> {
+        self.read().loaded.clone()
+    }
+
+    /// The dynamically loaded programs, for reflection over their
+    /// declarations.
+    pub fn for_each_program(&self, mut f: impl FnMut(&MaterializedProgram)) {
+        let inner = self.read();
+        for entry in &inner.programs {
+            f(&entry.program);
+        }
+    }
+
+    pub(crate) unsafe fn release(&self) {
+        let mut inner = self.write();
+        for entry in inner.programs.drain(..) {
+            unsafe { entry.program.release_boxed() };
+        }
+        for (addr, size) in inner.rule_tables.drain() {
+            let layout = std::alloc::Layout::from_size_align(size, 16).expect("rule table layout");
+            unsafe { std::alloc::dealloc(addr as *mut u8, layout) };
+        }
+    }
+}
+
+impl Inner {
+    fn index_host(&mut self, host: &MaterializedProgram) {
+        if self.indexed_host {
+            return;
+        }
+        self.indexed_host = true;
+        let keys = self.host_keys.take();
+        for (i, &pkg) in host.packages().iter().enumerate() {
+            let id = keys
+                .as_ref()
+                .and_then(|k| k.packages.get(i).copied())
+                .unwrap_or_else(|| u32::try_from(i).expect("package count fits in u32"));
+            self.packages.insert(id, pkg);
+        }
+        for &cls in host.classes() {
+            self.classes
+                .insert(unsafe { cls.as_ref() }.type_tag().raw(), cls);
+        }
+        for &en in host.enums() {
+            self.enums
+                .insert(unsafe { en.as_ref() }.type_tag().raw(), en);
+        }
+        for &iface in host.interfaces() {
+            self.interfaces
+                .insert(unsafe { iface.as_ref() }.type_tag().raw(), iface);
+        }
+        for &alias in host.type_aliases() {
+            self.aliases
+                .insert(unsafe { alias.as_ref() }.type_tag.raw(), alias);
+        }
+        if let Some(keys) = keys {
+            for (fi, key) in keys.functions.iter().enumerate() {
+                if let (Some(key), Some(&f)) = (key, host.functions().get(fi)) {
+                    self.functions.entry(*key).or_insert(f);
+                }
+            }
+            for rules in &keys.impl_rules {
+                self.rules.extend(rules.iter().copied());
+            }
+        }
+    }
+
+    fn binding(
+        &self,
+        meta: &StaticProgramMetadata,
+        keys: &StaticLinkKeys,
+    ) -> Result<Binding, LoadError> {
+        if keys.packages.len() != meta.packages.len() {
+            return Err(LoadError::BadLinkKeys("package count"));
+        }
+        if !keys.functions.is_empty() && keys.functions.len() != meta.functions.len() {
+            return Err(LoadError::BadLinkKeys("function count"));
+        }
+        let mut binding = Binding::none(meta);
+        binding.well_known = false;
+        for (pi, &id) in keys.packages.iter().enumerate() {
+            if keys.defines.contains(&id) {
+                if self.packages.contains_key(&id) {
+                    return Err(LoadError::DuplicatePackage(id));
+                }
+            } else {
+                let pkg = self
+                    .packages
+                    .get(&id)
+                    .copied()
+                    .ok_or(LoadError::MissingPackage(id))?;
+                binding.packages[pi] = Some(pkg);
+            }
+        }
+        for (ci, cls) in meta.classes.iter().enumerate() {
+            binding.classes[ci] = self.classes.get(&cls.type_tag).copied();
+        }
+        for (ei, en) in meta.enums.iter().enumerate() {
+            binding.enums[ei] = self.enums.get(&en.type_tag).copied();
+        }
+        for (ii, iface) in meta.interfaces.iter().enumerate() {
+            binding.interfaces[ii] = self.interfaces.get(&iface.type_tag).copied();
+            let rule_keys = keys.impl_rules.get(ii);
+            for (ri, new) in binding.new_rules[ii].iter_mut().enumerate() {
+                if let Some(key) = rule_keys.and_then(|r| r.get(ri)) {
+                    *new = !self.rules.contains(key);
+                }
+            }
+        }
+        for (ai, alias) in meta.type_aliases.iter().enumerate() {
+            binding.aliases[ai] = self.aliases.get(&alias.type_tag).copied();
+        }
+        for (fi, key) in keys.functions.iter().enumerate() {
+            if let Some(key) = key {
+                binding.functions[fi] = self.functions.get(key).copied();
+            }
+        }
+        Ok(binding)
+    }
+}
+
+/// Registers a dynamically loaded program module with the running program
+/// and returns its package. Its `$init` has not run.
+///
+/// Grows the runtime's global slots when the module uses slots past the
+/// current end, refreshes `worker`'s cached global pointer, and invalidates
+/// `worker`'s virtual-call cache whenever dynamic impl rules are appended.
+///
+/// # Safety
+///
+/// The module's code, tables, and function pointers must stay valid for the
+/// life of the runtime, `tables` must be the module's writable runtime
+/// tables, and no other thread may run compiled code or a collection during
+/// the call.
+pub unsafe fn register_dynamic_program(
+    worker: &mut OSWorker,
+    module: DynamicModule<'_>,
+) -> Result<LoadedPackage, LoadError> {
+    unsafe { register_dynamic_program_with_publish(worker, module, true) }
+}
+
+/// Like [`register_dynamic_program`], but lets callers defer publishing the
+/// package into `DynamicPackages::loaded_packages()` until `$init` succeeds
+/// (via `DynamicPackages::publish_package`, or rollback via
+/// `DynamicPackages::rollback_package` if `$init` fails).
+///
+/// # Safety
+/// Same requirements as [`register_dynamic_program`].
+pub unsafe fn register_dynamic_program_with_publish(
+    worker: &mut OSWorker,
+    module: DynamicModule<'_>,
+    publish_immediately: bool,
+) -> Result<LoadedPackage, LoadError> {
+    let host = crate::reflect::program_of(worker).ok_or(LoadError::NoHostProgram)?;
+    let meta: StaticProgramMetadata =
+        borsh::from_slice(module.meta_bytes).map_err(|e| LoadError::BadMetadata(e.to_string()))?;
+    if !module.keys.defines.contains(&module.package_id) {
+        return Err(LoadError::PackageNotDefined(module.package_id));
+    }
+
+    let mut inner = host.dynamic.write();
+    inner.index_host(host);
+    let binding = inner.binding(&meta, module.keys)?;
+
+    let type_base = module.keys.type_index_base;
+    let type_end = type_base
+        .checked_add(u32::try_from(meta.types.len()).expect("type count fits in u32"))
+        .expect("type index space overflow");
+    if !meta.types.is_empty() {
+        let host_types = u32::try_from(host.types().len()).expect("type count fits in u32");
+        let overlaps = type_base < host_types
+            || inner
+                .programs
+                .iter()
+                .any(|e| type_base < e.type_end && e.type_base < type_end);
+        if overlaps {
+            return Err(LoadError::TypeIndexOverlap {
+                base: type_base,
+                end: type_end,
+            });
+        }
+    }
+
+    // SAFETY: the caller's contract.
+    let BoundMaterialization {
+        mut program,
+        appended_rules,
+    } = unsafe { materialize_bound(&meta, module.fn_ptrs, module.tables, &binding) };
+
+    // Record every created declaration under its identity.
+    for (ci, cls) in program.classes().iter().enumerate() {
+        if binding.classes[ci].is_none() {
+            let cls_ref = unsafe { cls.as_ref() };
+            let tag = cls_ref.type_tag().raw();
+            inner.classes.insert(tag, *cls);
+            let hooks = ClassHooks::from_class(cls_ref);
+            if !hooks.is_empty() {
+                inner.class_hooks.insert(tag, hooks);
+            }
+        }
+    }
+    for (ei, en) in program.enums().iter().enumerate() {
+        if binding.enums[ei].is_none() {
+            inner
+                .enums
+                .insert(unsafe { en.as_ref() }.type_tag().raw(), *en);
+        }
+    }
+    for (ii, iface) in program.interfaces().iter().enumerate() {
+        if binding.interfaces[ii].is_none() {
+            inner
+                .interfaces
+                .insert(unsafe { iface.as_ref() }.type_tag().raw(), *iface);
+        }
+        if let Some(rule_keys) = module.keys.impl_rules.get(ii) {
+            for (ri, key) in rule_keys.iter().enumerate() {
+                if binding.new_rules[ii].get(ri).copied().unwrap_or(false) {
+                    inner.rules.insert(*key);
+                }
+            }
+        }
+    }
+    for (ai, alias) in program.type_aliases().iter().enumerate() {
+        if binding.aliases[ai].is_none() {
+            inner
+                .aliases
+                .insert(unsafe { alias.as_ref() }.type_tag.raw(), *alias);
+        }
+    }
+    for (fi, key) in module.keys.functions.iter().enumerate() {
+        if let Some(key) = key
+            && binding.functions[fi].is_none()
+        {
+            inner.functions.insert(*key, program.functions()[fi]);
+        }
+    }
+    for (pi, &id) in module.keys.packages.iter().enumerate() {
+        if binding.packages[pi].is_none() {
+            let pkg = program.packages()[pi];
+            inner.packages.insert(id, pkg);
+            if publish_immediately {
+                inner.loaded.push((id, pkg));
+            }
+        }
+    }
+
+    // Append new rules of existing interfaces to their dynamic rules.
+    let had_appended_rules = !appended_rules.is_empty();
+    for (iface, rules) in appended_rules {
+        let iface_ref = unsafe { iface.as_ref() };
+        let mut guard = iface_ref
+            .dynamic_rules()
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let prev_table = *guard;
+        let mut all: Vec<ThinPtr<ImplRuleObject>> = match prev_table {
+            Some(table) => unsafe { table.as_ref() }.rules().to_vec(),
+            None => Vec::new(),
+        };
+        all.extend(rules);
+        let (table, raw, size) = alloc_rule_table(&all);
+        inner.rule_tables.insert(raw.as_ptr() as usize, size);
+        *guard = Some(table);
+        drop(guard);
+
+        // Free superseded dynamic rule tables immediately when running under
+        // single-worker exclusive ownership (no concurrent reader can hold a
+        // reference after the write guard is released).
+        if let Some(old) = prev_table {
+            let old_addr = old.addr().as_ptr() as usize;
+            if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
+                let layout =
+                    std::alloc::Layout::from_size_align(old_size, 16).expect("rule table layout");
+                // SAFETY: caller guarantees no other thread runs compiled code during registration.
+                unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
+            }
+        }
+    }
+
+    // Attach the compile surface.
+    let package = inner
+        .packages
+        .get(&module.package_id)
+        .copied()
+        .ok_or(LoadError::PackageNotDefined(module.package_id))?;
+    if let Some(bytes) = module.surface {
+        let ptr = NonNull::new(bytes.as_ptr().cast_mut()).expect("boxed slice is non-null");
+        let surface = unsafe { PackageSurface::from_raw_parts(ptr, bytes.len()) };
+        inner.surfaces.push(bytes);
+        // SAFETY: the package was created by this load and nothing else
+        // refers to it yet.
+        unsafe { (*package.addr().cast::<PackageObject>().as_ptr()).surface = Some(surface) };
+    }
+
+    program.set_root_package(package);
+    let has_hooks = !inner.class_hooks.is_empty();
+    inner.programs.push(ProgramEntry {
+        program: Box::new(program),
+        type_base,
+        type_end,
+    });
+    drop(inner);
+    if has_hooks {
+        host.dynamic_packages()
+            .has_dynamic_hooks
+            .store(true, Ordering::Release);
+    }
+    host.dynamic_packages()
+        .has_dynamic_programs
+        .store(true, Ordering::Release);
+
+    if had_appended_rules {
+        // Invalidate per-worker virtual-call cache so newly loaded impl rules
+        // are observed immediately.
+        worker.ext.virtual_cache.clear();
+    }
+
+    let globals_end = module.globals_end as usize;
+    if globals_end > worker.runtime().globals_raw_parts().1 {
+        // SAFETY: the caller excludes other running code and collections.
+        unsafe { worker.runtime().grow_globals(globals_end) };
+        worker.refresh_globals();
+    }
+
+    Ok(LoadedPackage { package })
+}
+
+fn alloc_rule_table(
+    rules: &[ThinPtr<ImplRuleObject>],
+) -> (ThinPtr<ImplRuleTableObject>, NonNull<u8>, usize) {
+    let size = impl_rule_table_alloc_size(rules.len());
+    let layout = std::alloc::Layout::from_size_align(size, 16).expect("rule table layout");
+    // SAFETY: the layout has a non-zero size.
+    let raw = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
+        .unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
+    let len = std::num::NonZeroU32::new(u32::try_from(rules.len()).expect("rule count fits"))
+        .expect("an appended rule table is not empty");
+    #[allow(clippy::ptr_as_ptr)]
+    let prefix = std::ptr::slice_from_raw_parts_mut(raw.as_ptr().cast::<TombstoneObject>(), 0)
+        as *mut ImplRuleTableObject;
+    unsafe {
+        write_header(raw.as_ptr(), ObjectLayout::ImplRuleTable);
+        (&raw mut (*prefix).len).write(len);
+        let first = (&raw mut (*prefix).rules).cast::<ThinPtr<ImplRuleObject>>();
+        for (i, rule) in rules.iter().enumerate() {
+            first.add(i).write(*rule);
+        }
+    }
+    let table = unsafe { ThinPtr::from_addr(raw.cast()) };
+    (table, raw, size)
+}

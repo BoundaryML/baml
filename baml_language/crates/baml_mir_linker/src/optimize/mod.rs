@@ -27,6 +27,7 @@ pub(crate) mod inline;
 pub(crate) mod loops;
 pub(crate) mod redundancy;
 pub(crate) mod scalar_replace;
+pub(crate) mod type_tests;
 pub(crate) mod values;
 
 use std::{cmp::Ordering, convert::Infallible, ops::ControlFlow};
@@ -190,6 +191,11 @@ fn optimize_function(
 ) {
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
         refine_finalizable_flags(type_defs, body);
+        let frame = func
+            .signature
+            .as_ref()
+            .map_or(&[][..], |s| &s.type_param_names[..]);
+        type_tests::decide_by_declared_type(body, frame);
         optimize_body(o2, body, func.arity);
     }
     for lambda in &mut func.lambdas {

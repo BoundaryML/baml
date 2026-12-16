@@ -370,8 +370,9 @@ pub fn collect_package_level_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic
     package_level_diagnostics(db, &source_files)
 }
 
-/// Package-level diagnostics (cross-file name conflicts and namespace shadows),
-/// emitted outside `check_file` and therefore recomputed on every compile.
+/// Package-level diagnostics (misnamed folders, cross-file name conflicts and
+/// namespace shadows), emitted outside `check_file` and therefore recomputed on
+/// every compile.
 pub(crate) fn package_level_diagnostics(
     db: &ProjectDatabase,
     source_files: &[SourceFile],
@@ -384,6 +385,9 @@ pub(crate) fn package_level_diagnostics(
     }
     let mut diagnostics = Vec::new();
     for package in seen_packages {
+        for folder in baml_compiler2_hir::folder_names::misnamed_folders(db, package) {
+            diagnostics.push(folder.to_diagnostic(db));
+        }
         let items = baml_compiler2_hir::package::package_items(db, package);
         for conflict in items.conflicts() {
             diagnostics.push(conflict.to_diagnostic(db));
@@ -507,6 +511,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
         for hir_diag in &extra.diagnostics {
             diagnostics.push(hir_diag.to_diagnostic(file_id));
         }
+    }
+
+    // A misnamed folder is a package-level diagnostic. Until it is renamed, an
+    // unresolved name, and any type error that follows, may only be its
+    // consequence.
+    if *baml_compiler2_hir::folder_names::has_misnamed_folders_in_reach(db, file.source_root(db)) {
+        return diagnostics;
     }
 
     // ── 3. TIR2 scope diagnostics ─────────────────────────────────────────────

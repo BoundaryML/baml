@@ -1,5 +1,5 @@
 //! Host-call reified generics: named type bindings and inbound value shapes.
-//! Source-call behavior lives in `baml_tests/baml_src/ns_engine_generics`.
+//! Source-call behavior lives in `baml_tests/baml_src/engine_generics`.
 
 mod common;
 

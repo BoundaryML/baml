@@ -8,18 +8,17 @@ use std::{
     num::NonZeroU64,
     ptr::{self, NonNull},
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
-    time::Instant,
 };
 
 use baml_type::RealizedTy;
 use bex2_heap_types::{
-    ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
-    CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint, FutureObject,
-    HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
-    ObjectLayout, OpaqueBexTask, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
+    AbiAtomicUsize, AbiMutPtr, ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject,
+    BytesObject, CalleeLayout, CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint,
+    FutureObject, HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject,
+    Object, ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
     RustInstanceObject, SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject,
     ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
 };
@@ -52,17 +51,6 @@ pub const SAFEPOINT_AT_SAFEPOINT: u32 = 2;
 pub const SAFEPOINT_IDLE: u32 = 3;
 /// Hold bit OR'd into `IN_NATIVE` or `IDLE` by the STW coordinator.
 pub const SAFEPOINT_STW_HOLD: u32 = 1 << 3;
-
-/// Monotonic tick counter (nanoseconds since first tick query) for GC telemetry hooks.
-#[inline]
-fn monotonic_ticks() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let origin = EPOCH.get_or_init(Instant::now);
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        origin.elapsed().as_nanos() as u64
-    }
-}
 
 /// Statistics passed to [`OnGcCompleteHook`] and returned in [`CollectReport`].
 #[derive(Debug, Clone, Copy, Default)]
@@ -128,12 +116,12 @@ pub struct CollectReport {
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct MutatorHeader {
-    pub tlab_bump: *mut u8,
-    pub tlab_limit: *mut u8,
-    pub stack_limit: AtomicUsize,
-    pub anchor_head: *mut AnchorSegment,
-    pub card_table_bias: *mut u8,
-    pub _reserved: usize,
+    pub tlab_bump: AbiMutPtr<u8>,
+    pub tlab_limit: AbiMutPtr<u8>,
+    pub stack_limit: AbiAtomicUsize,
+    pub anchor_head: AbiMutPtr<AnchorSegment>,
+    pub card_table_bias: AbiMutPtr<u8>,
+    pub _reserved: u64,
 }
 
 pub const MUTATOR_TLAB_BUMP_OFFSET: usize = offset_of!(MutatorHeader, tlab_bump);
@@ -343,6 +331,23 @@ impl SafepointCoordinator {
             guard = self.stw_done_cv.wait(guard).unwrap();
         }
         guard.extra_visitors.clear();
+    }
+
+    /// Refreshes every registered mutator's cached `card_table_bias` after a
+    /// dynamic card-table resize (no-op on fixed-VA native targets).
+    #[inline]
+    pub(crate) fn sync_all_card_table_biases(&self, cards: &crate::card_table::CardTable) {
+        if !crate::card_table::CardTable::NEEDS_BIAS_SYNC {
+            return;
+        }
+        let guard = self.state_lock.lock().unwrap();
+        for m in &guard.mutators {
+            // SAFETY: registered mutator headers remain valid while `state_lock`
+            // is held (unregistration acquires `state_lock`).
+            unsafe {
+                cards.sync_bias(&mut (*m.header).card_table_bias);
+            }
+        }
     }
 
     /// Registers a [`Mutator<Ext>`] entry (waiting if an STW cycle is active)
@@ -625,7 +630,8 @@ impl SafepointCoordinator {
         }
 
         // We are the STW coordinator for this epoch.
-        let start_ticks = monotonic_ticks();
+        let hook_clock = crate::clock::capture_clock();
+        let start_ticks_opt = hook_clock.now();
         guard.active = true;
         self.stw_requested.store(true, Ordering::SeqCst);
 
@@ -686,7 +692,7 @@ impl SafepointCoordinator {
             .iter()
             .map(|m| unsafe {
                 MutatorRootSet {
-                    anchor_head: (*m.header).anchor_head.cast_const(),
+                    anchor_head: (*m.header).anchor_head.get().cast_const(),
                     root_values_ptr: (*m.root_values).as_mut_ptr(),
                     root_values_len: (*m.root_values).len(),
                     external_roots_ptr: (*m.external_roots).as_ptr(),
@@ -719,10 +725,12 @@ impl SafepointCoordinator {
         let new_space_size = heap.space_size();
         let new_tlab_size = compute_tlab_size(new_space_size, num_mutators);
 
+        let card_table_bias = heap.card_table_bias();
         for m in &guard.mutators {
             unsafe {
-                (*m.header).tlab_bump = ptr::null_mut();
-                (*m.header).tlab_limit = ptr::null_mut();
+                (*m.header).tlab_bump.set(ptr::null_mut());
+                (*m.header).tlab_limit.set(ptr::null_mut());
+                (*m.header).card_table_bias.set(card_table_bias);
                 *m.tlab_size = new_tlab_size;
                 (*m.header)
                     .stack_limit
@@ -753,7 +761,10 @@ impl SafepointCoordinator {
         } else {
             None
         };
-        let end_ticks = monotonic_ticks();
+        let (start_ticks, end_ticks) = match (start_ticks_opt, hook_clock.now()) {
+            (Some(s), Some(e)) => (s, e),
+            _ => (0, 0),
+        };
 
         // 5. Mark the STW epoch finished BEFORE releasing `STW_HOLD` on pinned
         // peers and BEFORE waking safepointed peers.
@@ -884,15 +895,42 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Returns a `Box<Mutator<Ext>>` with a stable heap address registered with
     /// `safepoint` (automatically unregistered on `Drop`).
     pub fn with_ext(heap: Arc<Heap>, safepoint: Arc<SafepointCoordinator>, ext: Ext) -> Box<Self> {
+        let mut mutator = Box::new(Self::unregistered(heap, safepoint, ext));
+        // SAFETY: the boxed mutator has a stable address for its whole lifetime.
+        unsafe { Self::register(ptr::from_mut(mutator.as_mut())) };
+        mutator
+    }
+
+    /// Like [`Self::with_ext`], but builds the mutator in place at `slot`
+    /// instead of in a new box, for a mutator that lives in a `static`.
+    ///
+    /// # Safety
+    /// `slot` must be valid for writes, aligned, and hold no live mutator. The
+    /// mutator registers its address with `safepoint`, so it must not move
+    /// afterwards; dropping it in place unregisters it.
+    pub unsafe fn init_in_place(
+        slot: *mut Self,
+        heap: Arc<Heap>,
+        safepoint: Arc<SafepointCoordinator>,
+        ext: Ext,
+    ) {
+        // SAFETY: the caller guarantees `slot` is writable and does not move.
+        unsafe {
+            slot.write(Self::unregistered(heap, safepoint, ext));
+            Self::register(slot);
+        }
+    }
+
+    fn unregistered(heap: Arc<Heap>, safepoint: Arc<SafepointCoordinator>, ext: Ext) -> Self {
         let space_size = heap.space_size();
         let card_table_bias = heap.card_table_bias();
-        let mut mutator = Box::new(Self {
+        Self {
             header: MutatorHeader {
-                tlab_bump: ptr::null_mut(),
-                tlab_limit: ptr::null_mut(),
-                stack_limit: AtomicUsize::new(0),
-                anchor_head: ptr::null_mut(),
-                card_table_bias,
+                tlab_bump: AbiMutPtr::null(),
+                tlab_limit: AbiMutPtr::null(),
+                stack_limit: AbiAtomicUsize::new(0),
+                anchor_head: AbiMutPtr::null(),
+                card_table_bias: AbiMutPtr::new(card_table_bias),
                 _reserved: 0,
             },
             ext,
@@ -907,9 +945,15 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             safepoint,
             #[cfg(debug_assertions)]
             owner_thread: std::cell::Cell::new(None),
-        });
+        }
+    }
 
-        let raw = ptr::from_mut(mutator.as_mut());
+    /// Registers the mutator at `raw` with its safepoint coordinator.
+    ///
+    /// # Safety
+    /// `raw` points to a mutator built by [`Self::unregistered`] that stays at
+    /// this address until it is dropped.
+    unsafe fn register(raw: *mut Self) {
         let entry = unsafe {
             RegisteredMutator {
                 identity: raw.cast::<u8>(),
@@ -924,10 +968,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 visit_ext_roots: visit_ext_roots_erased::<Ext>,
             }
         };
+        // SAFETY: `raw` is a valid, pinned mutator.
+        let mutator = unsafe { &mut *raw };
         let (mutator_id, num_mutators) = mutator.safepoint.register_mutator(entry);
         mutator.id = mutator_id;
         mutator.tlab_size = compute_tlab_size(mutator.heap.space_size(), num_mutators);
-        mutator
     }
 
     /// Explicitly binds this mutator's debug-only owner-thread tripwire to the
@@ -1238,8 +1283,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.tlab_size.max(min_bytes)
         };
         if let Some((start, limit)) = self.heap.try_carve_buffer(min_bytes, desired) {
-            self.header.tlab_bump = start;
-            self.header.tlab_limit = limit;
+            self.header.tlab_bump.set(start);
+            self.header.tlab_limit.set(limit);
             true
         } else {
             false
@@ -1284,7 +1329,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             } else if self.heap.should_collect_major_for_large_object(aligned) {
                 self.collect_major(0);
             }
-            return match self.heap.try_alloc_large_object(aligned, is_noscan) {
+            let ptr = match self.heap.try_alloc_large_object(aligned, is_noscan) {
                 Some(ptr) => ptr,
                 None => {
                     // Retry once after a full Major GC to reclaim dead LOS extents (`NB-68`).
@@ -1292,12 +1337,15 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     self.heap
                         .try_alloc_large_object(aligned, is_noscan)
                         .unwrap_or_else(|| {
-                            panic!(
-                                "bex2 Large Object Space exhausted after Major GC (requested {aligned} bytes)"
+                            self.heap.va.exhausted(
+                                "large object space",
+                                format_args!("requested {aligned} bytes after a major collection"),
                             )
                         })
                 }
             };
+            self.safepoint.sync_all_card_table_biases(&self.heap.cards);
+            return ptr;
         }
 
         let mut did_pressure_gc = false;
@@ -1312,12 +1360,12 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
 
             // 1. Fast path: bump inside this mutator's private Nursery TLAB.
-            let cur = self.header.tlab_bump as usize;
-            let lim = self.header.tlab_limit as usize;
+            let cur = self.header.tlab_bump.get() as usize;
+            let lim = self.header.tlab_limit.get() as usize;
             if cur != 0 && cur.saturating_add(aligned) <= lim {
-                let result = self.header.tlab_bump;
+                let result = self.header.tlab_bump.get();
                 unsafe {
-                    self.header.tlab_bump = result.add(aligned);
+                    self.header.tlab_bump.set(result.add(aligned));
                     ptr::write_bytes(result, 0, aligned);
                 }
                 return result;
@@ -1775,16 +1823,77 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 return thin_from_raw::<Object>(raw);
             }
         }
+        let _ = self.check_external_bytes_cap(s.len(), "string", None);
         let shared = SharedStr::from(s);
-        let ptr = self.alloc_string_from_shared(shared);
+        let ptr = self.alloc_string_from_shared_checked(shared, true);
         unsafe { ptr.cast::<Object>() }
+    }
+
+    /// Enforces the heap's external-byte cap (no-op on native where
+    /// `external_bytes_hard_limit()` is `None`), collecting and retrying once
+    /// if reclamation might free enough headroom.
+    ///
+    /// When `shared_backing` is `Some(ptr)` (meaning another live reference
+    /// shares the same backing), a backing already tracked by this heap is not
+    /// charged a second time and this method returns `false`.
+    fn check_external_bytes_cap(
+        &mut self,
+        byte_len: usize,
+        kind: &str,
+        shared_backing: Option<usize>,
+    ) -> bool {
+        let Some(max_bytes) = self.heap.external_bytes_hard_limit() else {
+            return true;
+        };
+        if let Some(ptr) = shared_backing
+            && self.heap.is_external_backing_tracked(ptr)
+        {
+            return false;
+        }
+        if byte_len > max_bytes {
+            self.heap.va.exhausted(
+                "heap",
+                format_args!("{kind} allocation of {byte_len} bytes exceeds limit"),
+            );
+        }
+        let cur_ext = self.heap.estimated_external_bytes_live();
+        if cur_ext.saturating_add(byte_len) > max_bytes {
+            self.collect_major(0);
+            if let Some(ptr) = shared_backing
+                && self.heap.is_external_backing_tracked(ptr)
+            {
+                return false;
+            }
+            let after = self.heap.estimated_external_bytes_live();
+            if after.saturating_add(byte_len) > max_bytes {
+                self.heap.va.exhausted(
+                    "heap",
+                    format_args!("{kind} allocation of {byte_len} bytes exceeds limit"),
+                );
+            }
+        }
+        true
     }
 
     /// Allocates a [`StringObject`] wrapping an existing [`SharedStr`] and
     /// registers it in `droppable_objects` + external-bytes pressure tracking.
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {
+        let should_charge = self.check_external_bytes_cap(
+            s.byte_len(),
+            "string",
+            (!s.is_unique()).then_some(s.as_ptr() as usize),
+        );
+        self.alloc_string_from_shared_checked(s, should_charge)
+    }
+
+    fn alloc_string_from_shared_checked(
+        &mut self,
+        s: SharedStr,
+        should_charge: bool,
+    ) -> ThinPtr<StringObject> {
         let byte_len = s.byte_len();
         let char_len = s.char_len();
+        let backing_ptr = s.as_ptr() as usize;
         let raw = self.alloc_raw_for_layout(size_of::<StringObject>(), ObjectLayout::String);
         let obj = unsafe {
             raw.cast::<StringObject>().write(StringObject::new(
@@ -1795,17 +1904,23 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             ));
             thin_from_raw::<StringObject>(raw)
         };
-        self.heap.record_external_bytes(byte_len);
+        let was_tracked = self.heap.track_external_backing(backing_ptr);
+        if should_charge || !was_tracked {
+            self.heap.record_external_bytes(byte_len);
+        }
         obj
     }
 
     /// Allocates a [`StringSliceObject`] owning a fresh [`SharedStr`] copy of `s`
     /// and registers it in `droppable_objects`.
     pub fn alloc_string_slice(&mut self, s: &str) -> ThinPtr<StringSliceObject> {
+        let _ = self.check_external_bytes_cap(s.len(), "string", None);
         let shared = SharedStr::from(s);
         let byte_len = u32::try_from(shared.byte_len()).expect("StringSlice byte_len > u32");
         let char_len = u32::try_from(shared.char_len()).expect("StringSlice char_len > u32");
-        self.alloc_string_slice_parts(shared, 0, byte_len, char_len)
+        let obj = self.alloc_string_slice_parts(shared, 0, byte_len, char_len);
+        self.heap.record_external_bytes(byte_len as usize);
+        obj
     }
 
     /// Allocates a [`StringSliceObject`] referencing `[offset .. offset + byte_len]`
@@ -1817,9 +1932,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         byte_len: u32,
         char_len: u32,
     ) -> ThinPtr<StringSliceObject> {
+        let backing_ptr = text.as_ptr() as usize;
         let raw =
             self.alloc_raw_for_layout(size_of::<StringSliceObject>(), ObjectLayout::StringSlice);
-        unsafe {
+        let obj = unsafe {
             raw.cast::<StringSliceObject>()
                 .write(StringSliceObject::new(
                     StringHash::zero(),
@@ -1829,7 +1945,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     offset,
                 ));
             thin_from_raw::<StringSliceObject>(raw)
-        }
+        };
+        let _ = self.heap.track_external_backing(backing_ptr);
+        obj
     }
 
     /// Allocates a fixed-length [`BytesObject`] copying `bytes` into an off-heap
@@ -1842,25 +1960,45 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 thin_from_raw::<BytesObject>(raw)
             };
         }
-        self.alloc_bytes_from_arc(ThinArc::<[u8]>::from(bytes))
+        let _ = self.check_external_bytes_cap(bytes.len(), "bytes", None);
+        self.alloc_bytes_from_arc_checked(ThinArc::<[u8]>::from(bytes), true)
     }
 
     /// Allocates a [`BytesObject`] wrapping an existing [`ThinArc<[u8]>`] with
     /// zero copying, registering non-empty buffers in `droppable_objects`.
     pub fn alloc_bytes_from_arc(&mut self, arc: ThinArc<[u8]>) -> ThinPtr<BytesObject> {
         let len = arc.len();
-        let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
         if len == 0 {
+            let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
             return unsafe {
                 raw.cast::<BytesObject>().write(BytesObject::empty());
                 thin_from_raw::<BytesObject>(raw)
             };
         }
+        let should_charge = self.check_external_bytes_cap(
+            len,
+            "bytes",
+            (!arc.is_unique()).then_some(arc.as_ptr() as usize),
+        );
+        self.alloc_bytes_from_arc_checked(arc, should_charge)
+    }
+
+    fn alloc_bytes_from_arc_checked(
+        &mut self,
+        arc: ThinArc<[u8]>,
+        should_charge: bool,
+    ) -> ThinPtr<BytesObject> {
+        let len = arc.len();
+        let backing_ptr = arc.as_ptr() as usize;
+        let raw = self.alloc_raw_for_layout(size_of::<BytesObject>(), ObjectLayout::Bytes);
         let obj = unsafe {
             raw.cast::<BytesObject>().write(BytesObject::from_arc(arc));
             thin_from_raw::<BytesObject>(raw)
         };
-        self.heap.record_external_bytes(len);
+        let was_tracked = self.heap.track_external_backing(backing_ptr);
+        if should_charge || !was_tracked {
+            self.heap.record_external_bytes(len);
+        }
         obj
     }
 
@@ -2208,7 +2346,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     }
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task`.
-    pub fn alloc_future(&mut self, task: *mut OpaqueBexTask) -> ThinPtr<FutureObject> {
+    pub fn alloc_future(&mut self, task: u64) -> ThinPtr<FutureObject> {
         self.alloc_future_typed(task, None)
     }
 
@@ -2216,7 +2354,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// `Future<T, E>` runtime type `ty` (rooted across allocation).
     pub fn alloc_future_typed(
         &mut self,
-        task: *mut OpaqueBexTask,
+        task: u64,
         ty: Option<ThinPtr<TypeObject>>,
     ) -> ThinPtr<FutureObject> {
         let ext_mark = self.external_root_mark();
@@ -2327,6 +2465,162 @@ impl<Ext: MutatorExt> Drop for Mutator<Ext> {
             &self.safepoint_state,
             &self.heap,
             &mut self.local_droppables,
+        );
+    }
+}
+
+#[cfg(test)]
+mod external_bytes_cap_tests {
+    use super::*;
+
+    fn obj_value<T>(ptr: ThinPtr<T>) -> Value {
+        unsafe {
+            Value::object(
+                bex2_heap_types::TruncatedTypeTag::from_raw(100),
+                ptr.cast::<Object>(),
+            )
+        }
+    }
+
+    #[test]
+    fn surviving_young_external_bytes_enforces_cap_after_minor_gc() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+
+        let b1 = mutator.alloc_bytes(&vec![0xAA; 10 * 1024]);
+        let _r1 = mutator.push_root(obj_value(b1));
+
+        // Minor GC keeps `b1` in Nursery and carries its 10 KiB into `young_external_bytes_live`.
+        mutator.collect_minor(0);
+        assert_eq!(
+            mutator
+                .heap()
+                .young_external_bytes_live
+                .load(Ordering::Relaxed),
+            10 * 1024
+        );
+
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _b2 = mutator.alloc_bytes(&vec![0xBB; 10 * 1024]);
+        }));
+        assert!(
+            res.is_err(),
+            "second 10 KiB allocation must trip 16 KiB external-byte cap after Minor GC"
+        );
+    }
+
+    #[test]
+    fn live_shared_backings_are_not_double_charged() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+
+        // Wrapping clones of a live tracked ThinArc<[u8]> must not double-charge.
+        let arc = ThinArc::<[u8]>::from(vec![0x11u8; 10 * 1024].as_slice());
+        let b1 = mutator.alloc_bytes_from_arc(arc.clone());
+        let _r1 = mutator.push_root(obj_value(b1));
+        for _ in 0..4 {
+            let b_clone = mutator.alloc_bytes_from_arc(arc.clone());
+            let _ = mutator.push_root(obj_value(b_clone));
+        }
+
+        // Same for SharedStr + StringSliceObject: even if the original StringObject dies
+        // in Minor GC, a surviving StringSliceObject keeps the backing refcount > 0.
+        mutator.pop_roots_to(0);
+        mutator.collect_major(0);
+
+        let text = SharedStr::from("a".repeat(10 * 1024).as_str());
+        let ptr = text.as_ptr() as usize;
+        let _dead_str = mutator.alloc_string_from_shared(text.clone());
+        let slice = mutator.alloc_string_slice_parts(text.clone(), 0, 1024, 1024);
+        let _r_slice = mutator.push_root(obj_value(slice));
+
+        mutator.collect_minor(0);
+        assert!(
+            mutator.heap().is_external_backing_tracked(ptr),
+            "surviving StringSliceObject must keep shared backing tracked across Minor GC"
+        );
+        // Re-wrapping another clone of the still-live backing must not double-charge.
+        let s2 = mutator.alloc_string_from_shared(text.clone());
+        let _r_s2 = mutator.push_root(obj_value(s2));
+        drop(text);
+    }
+
+    #[test]
+    fn minor_gc_untracks_dead_backings_preventing_aba_reuse_bytes() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+
+        // 1. Allocate an unrooted 10 KiB BytesObject and record its backing address.
+        let arc_a = ThinArc::<[u8]>::from(vec![0xAAu8; 10 * 1024].as_slice());
+        let addr_a = arc_a.as_ptr() as usize;
+        let _dead = mutator.alloc_bytes_from_arc(arc_a);
+        assert!(mutator.heap().is_external_backing_tracked(addr_a));
+
+        // 2. Run Minor GC ONLY (no Major GC). The dead wrapper is extracted and its
+        //    backing is untracked during STW strictly before post-STW Drop frees it.
+        mutator.collect_minor(0);
+        assert!(
+            !mutator.heap().is_external_backing_tracked(addr_a),
+            "dead backing must be removed from tracked map during Minor GC before reuse"
+        );
+
+        // 3. Allocate a new cloned backing (likely reusing `addr_a` from the allocator
+        //    with `!is_unique()`), root it, and verify a second distinct cloned 10 KiB
+        //    backing IS charged and trips the 16 KiB cap.
+        let arc_b = ThinArc::<[u8]>::from(vec![0xBBu8; 10 * 1024].as_slice());
+        let _hold_b = arc_b.clone();
+        assert!(!arc_b.is_unique());
+        let b1 = mutator.alloc_bytes_from_arc(arc_b);
+        let _r1 = mutator.push_root(obj_value(b1));
+
+        let arc_c = ThinArc::<[u8]>::from(vec![0xCCu8; 10 * 1024].as_slice());
+        let _hold_c = arc_c.clone();
+        assert!(!arc_c.is_unique());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _b2 = mutator.alloc_bytes_from_arc(arc_c);
+        }));
+        assert!(
+            res.is_err(),
+            "second distinct cloned 10 KiB backing must be charged and trip the 16 KiB cap"
+        );
+    }
+
+    #[test]
+    fn minor_gc_untracks_dead_backings_preventing_aba_reuse_string() {
+        let mut mutator = Mutator::standalone(64 * 1024);
+        mutator.heap().set_test_external_bytes_hard_limit(16 * 1024);
+
+        // 1. Allocate an unrooted 10 KiB StringObject while holding an external clone.
+        let s_a = SharedStr::from("x".repeat(10 * 1024).as_str());
+        let addr_a = s_a.as_ptr() as usize;
+        let _dead = mutator.alloc_string_from_shared(s_a.clone());
+        assert!(mutator.heap().is_external_backing_tracked(addr_a));
+
+        // 2. Minor GC sweeps the dead StringObject and untracks `addr_a` even though
+        //    our external clone `s_a` keeps `!s_a.is_unique()` once cloned again.
+        mutator.collect_minor(0);
+        assert!(
+            !mutator.heap().is_external_backing_tracked(addr_a),
+            "dead StringObject backing must be untracked on Minor GC"
+        );
+
+        // 3. Re-importing `s_a` (with `!is_unique()`) MUST charge its 10 KiB again so
+        //    a second distinct 10 KiB SharedStr trips the 16 KiB cap.
+        let s_a_dup = s_a.clone();
+        assert!(!s_a_dup.is_unique());
+        let live_a = mutator.alloc_string_from_shared(s_a_dup);
+        let _r1 = mutator.push_root(obj_value(live_a));
+        drop(s_a);
+
+        let s_b = SharedStr::from("y".repeat(10 * 1024).as_str());
+        let _hold_b = s_b.clone();
+        assert!(!s_b.is_unique());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _s2 = mutator.alloc_string_from_shared(s_b);
+        }));
+        assert!(
+            res.is_err(),
+            "second distinct cloned 10 KiB SharedStr must be charged and trip the 16 KiB cap"
         );
     }
 }

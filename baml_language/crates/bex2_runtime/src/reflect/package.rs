@@ -44,7 +44,7 @@ fn matches_local(local: &LocalName, ns: &str, name: &str) -> bool {
     &*local.namespace == ns && &*local.name == name
 }
 
-fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject>) -> Value {
+pub(crate) fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject>) -> Value {
     let pkg_cls = program_of(w)
         .and_then(|p| p.find_reflect_class("", "Package"))
         .expect("reflect.Package class missing from static metadata");
@@ -52,7 +52,10 @@ fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject>) -> Value
     alloc_instance_with_fields(w, pkg_cls, &[], &[inner])
 }
 
-fn read_package_ptr(w: &mut OSWorker, self_val: Value) -> Option<ThinPtr<PackageObject>> {
+pub(crate) fn read_package_ptr(
+    w: &mut OSWorker,
+    self_val: Value,
+) -> Option<ThinPtr<PackageObject>> {
     if unsafe { value_layout(self_val) } != Some(ObjectLayout::Instance) {
         throw_user_panic(w, "reflect.Package receiver is not a Package instance");
         return None;
@@ -144,7 +147,11 @@ pub unsafe extern "C" fn baml_rt_current_package(
         unsafe { *out = Value::NULL };
     }
     let w = unsafe { &mut *worker };
-    let Some(pkg_ptr) = program_of(w).and_then(|p| p.packages().get(pkg_idx).copied()) else {
+    let Some(pkg_ptr) = program_of(w).and_then(|p| {
+        u32::try_from(pkg_idx)
+            .ok()
+            .and_then(|id| p.package_by_runtime_id(id))
+    }) else {
         throw_user_panic(
             w,
             &format!("reflect.Package.current(): package index {pkg_idx} out of bounds"),
@@ -803,7 +810,9 @@ pub unsafe extern "C" fn reflect_render_cause(
 ) -> *mut c_void {
     let w = unsafe { &mut *worker };
     let val = unsafe { arg_at(argv, 0) };
-    let rendered = unsafe { format_value_to_string(w, val) }.unwrap_or_else(|| "null".to_owned());
+    let rendered = unsafe { format_value_to_string(w, val) }
+        .or_else(|| unsafe { crate::ops::format_value_fast(w, val, true) }.ok())
+        .unwrap_or_else(|| "null".to_owned());
     let s = w.alloc_string_val(&rendered);
     w.ext.async_fast_result = s;
     std::ptr::null_mut()

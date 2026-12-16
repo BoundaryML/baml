@@ -74,7 +74,7 @@ sources = ["**/*.rs", "**/Cargo.toml"]
 [tasks.fmt-stdlib]
 description = "Run the BAML formatter on the standard library packages"
 env = { DEV_BAML_CLI_DISABLE_AGENT_DETECTION = "1" }
-run = "cargo run -p baml_cli -- fmt"
+run = "cargo run -p baml_cli -- fmt ."
 dir = "crates/baml_builtins2/baml_std"
 sources = ["crates/baml_builtins2/baml_std/**/*.baml"]
 

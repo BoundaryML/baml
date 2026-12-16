@@ -3,9 +3,12 @@
 //! A preset produces a concrete output policy. Explicit CLI flags override
 //! individual fields afterward.
 
-use std::{io::IsTerminal, sync::RwLock};
+use std::{io::IsTerminal, path::Path, sync::RwLock};
 
-use baml_db::baml_compiler_diagnostics::render::{DiagnosticFormat, RenderConfig};
+use baml_db::{
+    baml_compiler_diagnostics::render::{DiagnosticFormat, RenderConfig},
+    workspace::{self, NativeFiles},
+};
 use clap::{Args, ValueEnum};
 
 pub(crate) mod layout;
@@ -258,12 +261,19 @@ pub(crate) fn agent_skill_check() -> AgentSkillCheckPolicy {
     policy().agent_skill_check
 }
 
-pub(crate) fn diagnostic_render_config() -> RenderConfig {
+/// How to render diagnostics about `files`. In a workspace, where most packages
+/// have a `main.baml`, paths are from its top.
+pub(crate) fn diagnostic_render_config<'a>(
+    files: impl IntoIterator<Item = &'a Path>,
+) -> RenderConfig {
     let policy = policy();
     RenderConfig {
         format: policy.diagnostics.format,
         color: policy.stderr.color,
         show_error_codes: policy.diagnostics.show_error_codes,
+        paths_from: files
+            .into_iter()
+            .find_map(|file| workspace::locate(&NativeFiles, file).workspace),
     }
 }
 

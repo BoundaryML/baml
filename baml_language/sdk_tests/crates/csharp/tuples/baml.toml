@@ -1,5 +1,5 @@
 [package]
-name = "csharp-tuples"
+name = "csharp_tuples"
 
 [generator.csharp]
 output_type = "csharp"

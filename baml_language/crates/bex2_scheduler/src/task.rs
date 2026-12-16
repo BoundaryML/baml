@@ -19,18 +19,21 @@ use std::{
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
-use bex2_abi::{
-    AnchorSegment, STACK_MAP_VALUE, VALUE_SIZE, WORD_SIZE, value_from_parts, value_to_parts,
-};
+#[cfg(not(stackless))]
+use bex2_abi::STACK_MAP_VALUE;
+use bex2_abi::{AnchorSegment, VALUE_SIZE, WORD_SIZE, value_from_parts, value_to_parts};
 use bex2_heap::{RootVisitor, StackMaps};
 use bex2_heap_types::Value;
 
+#[cfg(not(stackless))]
+use crate::stack::BexTaskStack;
+#[cfg(stackless)]
+use crate::task_stack::BexTaskStack;
 use crate::{
     future::{AwaitAnyGroup, WaiterNode},
     park::TimerHandle,
     scheduler::SchedulerWakeGate,
-    stack::BexTaskStack,
-    sync::{AtomicWaitTicket, CancelNode, PermitHold, SemaphoreInner},
+    sync::{AtomicWaitTicket, CancelNode, ChannelInner, ChannelWaiter, PermitHold, SemaphoreInner},
 };
 
 // ============================================================================
@@ -89,6 +92,13 @@ pub const PARK_OP_ASYNC_AWAIT: u32 = 11;
 pub const PARK_OP_NET_WAIT: u32 = 12;
 pub const PARK_OP_FINALIZER_NEXT: u32 = 13;
 pub const PARK_OP_COLLECT_GARBAGE: u32 = 14;
+pub const PARK_OP_CHANNEL_WAIT: u32 = 15;
+
+/// Return statuses written into `BexTask::park_arg` for recv waits (and returned
+/// directly as `Value::int(status)` for send waits).
+pub const CHANNEL_WAIT_OK: u8 = 0;
+pub const CHANNEL_WAIT_TIMED_OUT: u8 = 1;
+pub const CHANNEL_WAIT_CLOSED: u8 = 2;
 
 /// Return statuses written into `SwitchFrame.res_hdr` by `PARK_OP_NET_WAIT`.
 pub const NET_WAIT_READY: i64 = 0;
@@ -146,7 +156,7 @@ impl BexTaskRef {
 /// Packed 64-bit `(slab_index, generation)` ABA-free handle to a [`BexTask`].
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct BexTaskHandle(pub usize);
+pub struct BexTaskHandle(pub u64);
 
 impl BexTaskHandle {
     #[inline]
@@ -163,13 +173,13 @@ impl BexTaskHandle {
 /// Packs a slab `task_index` (`u32`) and monotonic `generation` (`u32`) into a
 /// non-zero 64-bit handle stored in [`bex2_heap_types::FutureObject::task`].
 #[inline]
-pub const fn pack_task_handle(task_index: u32, generation: u32) -> usize {
-    ((generation as usize) << 32) | (task_index as usize)
+pub const fn pack_task_handle(task_index: u32, generation: u32) -> u64 {
+    ((generation as u64) << 32) | (task_index as u64)
 }
 
 /// Unpacks `(task_index, generation)` from a packed task handle.
 #[inline]
-pub const fn unpack_task_handle(handle: usize) -> (u32, u32) {
+pub const fn unpack_task_handle(handle: u64) -> (u32, u32) {
     #[allow(clippy::cast_possible_truncation)]
     let task_index = (handle & 0xFFFF_FFFF) as u32;
     #[allow(clippy::cast_possible_truncation)]
@@ -868,8 +878,8 @@ pub struct SwitchFrame {
     pub x26: usize,      // +64
     pub x27: usize,      // +72
     pub x28: usize,      // +80
-    pub res_hdr: usize,  // +88  x0 on resume
-    pub res_pay: usize,  // +96  x1 on resume
+    pub res_hdr: u64,    // +88  x0 on resume
+    pub res_pay: u64,    // +96  x1 on resume
     pub pad: usize,      // +104 aligns d8..d15 to 16 bytes
     pub d8: u64,         // +112
     pub d9: u64,         // +120
@@ -908,8 +918,8 @@ pub struct SwitchFrame {
     pub r12: usize,      // +8
     pub r13: usize,      // +16
     pub r14: usize,      // +24
-    pub res_hdr: usize,  // +32  rax on resume
-    pub res_pay: usize,  // +40  rdx on resume
+    pub res_hdr: u64,    // +32  rax on resume
+    pub res_pay: u64,    // +40  rdx on resume
     pub fp_ctrl: u64,    // +48  mxcsr | x87_fcw
     pub pad: usize,      // +56
     pub saved_fp: usize, // +64  saved rbp
@@ -944,8 +954,8 @@ pub struct SwitchFrame {
     pub r12: usize,          // +184
     pub r13: usize,          // +192
     pub r14: usize,          // +200
-    pub res_hdr: usize,      // +208
-    pub res_pay: usize,      // +216
+    pub res_hdr: u64,        // +208
+    pub res_pay: u64,        // +216
     pub fp_ctrl: u64,        // +224
     pub pad: usize,          // +232
     pub saved_fp: usize,     // +240
@@ -973,8 +983,8 @@ const _: () = {
 pub struct SwitchFrame {
     pub saved_fp: usize,
     pub ret_pc: usize,
-    pub res_hdr: usize,
-    pub res_pay: usize,
+    pub res_hdr: u64,
+    pub res_pay: u64,
 }
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -1061,6 +1071,15 @@ pub enum ActiveWait {
         target_epoch: u64,
         shielded: bool,
     },
+    /// Waiting on a `baml.sync.Channel<T>` send or receive (with optional deadline timer).
+    ChannelWait {
+        channel: Arc<ChannelInner>,
+        waiter: Arc<ChannelWaiter>,
+        is_send: bool,
+        deadline_ns: u64,
+        timer: Option<TimerHandle>,
+        shielded: bool,
+    },
 }
 
 // SAFETY: Every pointer in `ActiveWait` (`WaiterNode`, `AwaitAnyGroup`, `op_ptr`,
@@ -1116,6 +1135,8 @@ pub struct BexTask {
     pub state_and_gen: AtomicU64,
     /// Dense slab index (`0..MAX_TASK_SLAB_CHUNKS * TASKS_PER_SLAB`).
     pub slab_index: u32,
+    /// Lazily assigned unique monotonic `baml.spawn.TaskId` (`0` = unassigned, reset on slab reuse).
+    pub task_id: AtomicU64,
     /// Set to `true` when an external BEP-092 async waker wakes this task.
     pub io_notified: AtomicBool,
     /// `true` once `enter_task` has run at least once (for cancel-before-start semantics).
@@ -1174,11 +1195,16 @@ pub struct BexTask {
     pub atomic_lock_depth: u32,
     /// Active wait registration while parked.
     pub active_wait: ActiveWait,
+    /// Reusable per-task [`ChannelWaiter`] cache eliminating `Arc::new` allocation per channel park.
+    pub cached_channel_waiter: Option<Arc<ChannelWaiter>>,
     /// Intrusive head of active BEP-092 `NativeAsyncOp`s owning `AsyncRoot` slots for this task
     /// (unconditionally GC-traced in Step 1 of `visit_single_task_roots`, `NB-85`).
     pub active_async_op: *mut c_void,
     /// Intrusive free-list pointer used ONLY when `state == TASK_FREE`.
     pub next_free: *mut BexTask,
+    /// Per-execution-model resume state: zero-sized on stackful native targets
+    /// (where results live in `SwitchFrame`), holds `(value, raw)` on stackless.
+    pub resume: TaskResume,
 }
 
 // SAFETY: A `BexTask` is migrated across `OSWorker` threads via Release/Acquire
@@ -1206,6 +1232,9 @@ pub const BEX_TASK_BOOT_TYPE_ARGS_PTR_OFFSET: usize = offset_of!(BexTask, boot_t
 pub const BEX_TASK_BOOT_TYPE_ARG_COUNT_OFFSET: usize = offset_of!(BexTask, boot_type_arg_count);
 pub const BEX_TASK_CURRENT_WORKER_OFFSET: usize = offset_of!(BexTask, current_worker);
 
+// The naked stubs of the stackful model read these offsets; the stackless
+// model has no such stubs, and on wasm32 the `usize` fields are 4 bytes.
+#[cfg(not(stackless))]
 const _: () = {
     assert!(align_of::<BexTask>() == 128);
     assert!(BEX_TASK_SP_OFFSET == 0);
@@ -1247,6 +1276,7 @@ impl BexTask {
             sched_next: AtomicPtr::new(ptr::null_mut()),
             state_and_gen: AtomicU64::new(pack_state_gen(TASK_FREE, 1)),
             slab_index,
+            task_id: AtomicU64::new(0),
             io_notified: AtomicBool::new(false),
             has_started: false,
             has_switch_frame: false,
@@ -1274,8 +1304,10 @@ impl BexTask {
             held_semaphores: Vec::new(),
             atomic_lock_depth: 0,
             active_wait: ActiveWait::None,
+            cached_channel_waiter: None,
             active_async_op: ptr::null_mut(),
             next_free: ptr::null_mut(),
+            resume: TaskResume::new(),
         }
     }
 
@@ -1310,7 +1342,7 @@ impl BexTask {
 
     /// Returns the packed `(slab_index, generation)` handle for this task.
     #[inline]
-    pub fn handle(&self) -> usize {
+    pub fn handle(&self) -> u64 {
         pack_task_handle(self.slab_index, self.generation(Ordering::Acquire))
     }
 
@@ -1320,38 +1352,30 @@ impl BexTask {
         self.cancel.is_cancelled()
     }
 
-    /// Writes `val` into the active `SwitchFrame.(res_hdr, res_pay)` return slot.
+    /// Writes `val` as the result the suspended call returns when this task
+    /// resumes (`SwitchFrame.(res_hdr, res_pay)` on stackful, `resume.value` on
+    /// stackless).
     ///
     /// # Safety
-    /// `self.has_switch_frame` must be `true` and `self.sp` must point to a valid
-    /// [`SwitchFrame`] on `self.stack`.
+    /// The task must be suspended (and have a valid `SwitchFrame` on stackful).
     #[inline]
     pub unsafe fn set_switch_frame_result(&mut self, val: Value) {
-        debug_assert!(self.has_switch_frame && self.sp != 0);
-        // SAFETY: Caller guarantees `self.sp` points to a valid `SwitchFrame`.
-        let frame = unsafe { &mut *(self.sp as *mut SwitchFrame) };
-        frame.set_result(val);
-        self.switch_frame_has_result_value = true;
-        self.gc_nursery_dirty.store(2, Ordering::Relaxed);
+        unsafe { task_exec::set_switch_frame_result(self, val) }
     }
 
-    /// Writes raw scalar `(r0, r1)` into `SwitchFrame.(res_hdr, res_pay)` without
-    /// marking `switch_frame_has_result_value` (used by scalar-return stubs like `baml_rt_net_wait`).
+    /// Writes raw scalar `(r0, r1)` as the result of a suspended scalar-return
+    /// stub (such as `baml_rt_net_wait` or `PARK_OP_FINALIZER_NEXT`).
     ///
     /// # Safety
-    /// `self.has_switch_frame` must be `true` and `self.sp` must point to a valid [`SwitchFrame`].
+    /// The task must be suspended (and have a valid `SwitchFrame` on stackful).
     #[inline]
     pub unsafe fn set_switch_frame_raw_result(&mut self, r0: usize, r1: usize) {
-        debug_assert!(self.has_switch_frame && self.sp != 0);
-        // SAFETY: Caller guarantees `self.sp` points to a valid `SwitchFrame`.
-        let frame = unsafe { &mut *(self.sp as *mut SwitchFrame) };
-        frame.res_hdr = r0;
-        frame.res_pay = r1;
-        self.switch_frame_has_result_value = false;
+        unsafe { task_exec::set_switch_frame_raw_result(self, r0, r1) }
     }
 
     /// Initializes `self.stack` with a sentinel frame record and initial
     /// [`SwitchFrame`] targeting `boot_trampoline_pc`.
+    #[cfg(not(stackless))]
     pub fn init_stack(&mut self, stack: BexTaskStack, boot_trampoline_pc: usize) {
         let stack_hi = stack.stack_hi() as usize;
         let stack_limit = stack.stack_limit();
@@ -1398,6 +1422,22 @@ impl BexTask {
         self.gc_nursery_dirty.store(2, Ordering::Relaxed);
     }
 
+    /// Stackless model: gives the task `stack`. The task has no frames yet
+    /// (`sp == 0`); `boot_fp` is the stack base its frames grow down from and
+    /// `stack_limit` the lowest address a frame may use.
+    #[cfg(stackless)]
+    pub fn init_stack(&mut self, stack: BexTaskStack) {
+        let stack_hi = stack.stack_hi() as usize;
+        debug_assert!(stack_hi.is_multiple_of(16));
+        self.sp = 0;
+        self.boot_fp = stack_hi;
+        self.stack_limit = stack.stack_limit();
+        self.stack = Some(stack);
+        self.has_switch_frame = false;
+        self.switch_frame_has_result_value = false;
+        self.gc_nursery_dirty.store(2, Ordering::Relaxed);
+    }
+
     /// Resets all per-invocation fields before returning this slab slot to the free list.
     pub fn reset_for_reuse(&mut self) {
         self.sp = 0;
@@ -1416,6 +1456,7 @@ impl BexTask {
         self.boot_type_args_ptr = 0;
         self.boot_type_arg_count = 0;
         self.sched_next.store(ptr::null_mut(), Ordering::Relaxed);
+        self.task_id.store(0, Ordering::Relaxed);
         self.io_notified.store(false, Ordering::Relaxed);
         self.has_started = false;
         self.has_switch_frame = false;
@@ -1441,7 +1482,9 @@ impl BexTask {
         self.held_semaphores.clear();
         self.atomic_lock_depth = 0;
         self.active_wait = ActiveWait::None;
+        self.cached_channel_waiter = None;
         self.active_async_op = ptr::null_mut();
+        self.resume.reset();
     }
 }
 
@@ -1559,6 +1602,7 @@ impl BexTaskSlab {
         // SAFETY: Caller popped `task_ptr` exclusively from a free list.
         unsafe {
             (*task_ptr).next_free = ptr::null_mut();
+            (*task_ptr).task_id.store(0, Ordering::Relaxed);
             let (_, prev_gen) = (*task_ptr).state_and_gen(Ordering::Relaxed);
             let next_gen = prev_gen.wrapping_add(1).max(1);
             (*task_ptr).cancel.activate(next_gen);
@@ -1742,6 +1786,40 @@ impl BexTaskSlab {
             }
         }
     }
+
+    /// Drops any BEP-092 `active_async_op` chains still attached to non-free
+    /// tasks during scheduler teardown so boxed Rust futures run their `Drop`.
+    ///
+    /// # Safety
+    /// Must only be called during scheduler teardown after all workers have
+    /// stopped and the scheduler's GC root visitor has been unregistered.
+    pub unsafe fn drain_active_async_ops(
+        &mut self,
+        drop_op: unsafe extern "C" fn(*mut bex2_abi::OSWorker, *mut c_void),
+    ) {
+        let count = self.chunk_count.load(Ordering::Acquire);
+        for c in 0..count {
+            let chunk_ptr = self.chunks[c].load(Ordering::Acquire);
+            if chunk_ptr.is_null() {
+                continue;
+            }
+            for i in 0..TASKS_PER_SLAB {
+                let task = unsafe { &raw mut (*chunk_ptr)[i] };
+                if unsafe { (*task).state(Ordering::Relaxed) } == TASK_FREE {
+                    continue;
+                }
+                loop {
+                    let op_ptr = unsafe { (*task).active_async_op };
+                    if op_ptr.is_null() {
+                        break;
+                    }
+                    // SAFETY: `drop_op` unlinks `op_ptr` from `task.active_async_op`
+                    // (advancing to `prev_op`) and drops the `NativeAsyncOp`.
+                    unsafe { drop_op(ptr::null_mut(), op_ptr) };
+                }
+            }
+        }
+    }
 }
 
 impl Drop for BexTaskSlab {
@@ -1786,92 +1864,224 @@ unsafe fn visit_single_task_roots(
         visitor.visit_value(&raw mut (*task).transfer_target, false);
         visitor.visit_value(&raw mut (*task).transfer_ctx, false);
         bex2_abi::visit_active_async_op_roots((*task).active_async_op, visitor);
-
-        // 2. Only walk suspended stack frames when the task is NOT actively executing on
-        // an `OSWorker` (`has_switch_frame == true`). (For actively executing tasks,
-        // `SafepointCoordinator` walks `worker.header.anchor_head` directly.)
-        if !(*task).has_switch_frame {
-            return;
+        if let ActiveWait::ChannelWait {
+            channel, waiter, ..
+        } = &(*task).active_wait
+        {
+            channel.visit_waiter_gc_roots(waiter, visitor);
         }
 
-        // Generational Minor-GC fast skip: if this suspended task has already had
-        // all of its Nursery stack pointers promoted (`gc_nursery_dirty == 0`) and
-        // has not resumed since, its stack contains zero Nursery references.
-        let dirty = (*task).gc_nursery_dirty.load(Ordering::Relaxed);
-        if visitor.is_minor_gc() && dirty == 0 {
-            #[cfg(feature = "gc_verifier")]
-            verify_parked_task_has_no_nursery_refs(task, stack_maps, visitor);
-            return;
+        task_exec::visit_suspended_stack(task, stack_maps, visitor);
+    }
+}
+
+#[cfg(stackless)]
+mod task_exec {
+    use std::sync::atomic::Ordering;
+
+    use bex2_heap::{RootVisitor, StackMaps};
+    use bex2_heap_types::Value;
+
+    use super::BexTask;
+
+    /// Stackless per-task resume state: holds the boxed `Value` or raw scalar
+    /// delivered to the top resumed frame.
+    pub struct TaskResume {
+        value: Value,
+        raw: usize,
+    }
+
+    impl Default for TaskResume {
+        fn default() -> Self {
+            Self::new()
         }
+    }
 
-        let sp = (*task).sp;
-        if sp == 0 {
-            return;
-        }
-
-        let frame = &mut *(sp as *mut SwitchFrame);
-
-        // Forward `SwitchFrame.(res_hdr, res_pay)` when carrying a return Value.
-        if (*task).switch_frame_has_result_value {
-            let mut val = frame.result_value();
-            visitor.visit_value(&raw mut val, false);
-            frame.set_result(val);
-        }
-
-        // Determine the frame-pointer bound for the topmost compiled segment.
-        let top_seg = (*task).saved_anchor_head;
-        let top_stop_fp = if !top_seg.is_null() {
-            (*top_seg).stop_fp
-        } else {
-            (*task).boot_fp
-        };
-
-        // Walk the topmost compiled BAML segment starting from the `SwitchFrame`
-        // caller `(sp = task.sp + SWITCH_FRAME_SIZE, pc = frame.ret_pc, fp = frame.saved_fp)`.
-        walk_compiled_segment(
-            stack_maps,
-            sp + SWITCH_FRAME_SIZE,
-            frame.ret_pc,
-            frame.saved_fp,
-            top_stop_fp,
-            visitor,
-        );
-
-        // If nested inside indirect calls (`lower_indirect_call` -> `TrampolineFn`),
-        // also walk every outer `AnchorSegment` linked from `saved_anchor_head.prev`.
-        if !top_seg.is_null() {
-            let mut seg = (*top_seg).prev.cast_const();
-            while !seg.is_null() {
-                walk_compiled_segment(
-                    stack_maps,
-                    (*seg).anchor_sp,
-                    (*seg).anchor_pc,
-                    (*seg).anchor_fp,
-                    (*seg).stop_fp,
-                    visitor,
-                );
-                seg = (*seg).prev.cast_const();
+    impl TaskResume {
+        #[inline]
+        pub const fn new() -> Self {
+            Self {
+                value: Value::NULL,
+                raw: 0,
             }
         }
 
-        // Update generational nursery-dirty countdown for this suspended stack:
-        // - Major GC promotes ALL Nursery objects to Old-Gen (`-> 0`).
-        // - Minor GC promotes objects older than `age_mark`, so after 2 Minor GCs
-        //   without running (`2 -> 1 -> 0`), zero Nursery pointers remain.
-        if visitor.is_minor_gc() {
-            (*task)
-                .gc_nursery_dirty
-                .store(dirty.saturating_sub(1), Ordering::Relaxed);
-        } else {
-            (*task).gc_nursery_dirty.store(0, Ordering::Relaxed);
+        #[inline]
+        pub fn reset(&mut self) {
+            self.value = Value::NULL;
+            self.raw = 0;
+        }
+
+        #[inline]
+        pub fn take_value(&mut self) -> Value {
+            let v = self.value;
+            self.reset();
+            v
+        }
+
+        #[inline]
+        pub fn take_raw(&mut self) -> usize {
+            let r = self.raw;
+            self.reset();
+            r
+        }
+    }
+
+    #[inline]
+    pub(super) unsafe fn set_switch_frame_result(task: &mut BexTask, val: Value) {
+        task.resume.value = val;
+        task.resume.raw = 0;
+        task.switch_frame_has_result_value = true;
+        task.gc_nursery_dirty.store(2, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) unsafe fn set_switch_frame_raw_result(task: &mut BexTask, r0: usize, _r1: usize) {
+        task.resume.value = Value::int(r0 as i64);
+        task.resume.raw = r0;
+        task.switch_frame_has_result_value = false;
+    }
+
+    pub(super) unsafe fn visit_suspended_stack(
+        task: *mut BexTask,
+        _stack_maps: &StackMaps,
+        visitor: &mut dyn RootVisitor,
+    ) {
+        unsafe {
+            visitor.visit_value(&raw mut (*task).resume.value, false);
+            if !(*task).has_switch_frame {
+                return;
+            }
+            let dirty = (*task).gc_nursery_dirty.load(Ordering::Relaxed);
+            if visitor.is_minor_gc() && dirty == 0 {
+                return;
+            }
+            let sp = (*task).sp;
+            if sp != 0 {
+                bex2_heap::walk_frame_stack(sp, (*task).boot_fp, visitor);
+            }
+            if visitor.is_minor_gc() {
+                (*task)
+                    .gc_nursery_dirty
+                    .store(dirty.saturating_sub(1), Ordering::Relaxed);
+            } else {
+                (*task).gc_nursery_dirty.store(0, Ordering::Relaxed);
+            }
         }
     }
 }
 
+#[cfg(not(stackless))]
+mod task_exec {
+    use std::sync::atomic::Ordering;
+
+    use bex2_heap::{RootVisitor, StackMaps};
+    use bex2_heap_types::Value;
+
+    use super::{BexTask, SWITCH_FRAME_SIZE, SwitchFrame, walk_compiled_segment};
+
+    /// Zero-sized on stackful targets (results live inside the on-stack [`SwitchFrame`]).
+    #[derive(Default)]
+    pub struct TaskResume;
+
+    impl TaskResume {
+        #[inline]
+        pub const fn new() -> Self {
+            Self
+        }
+
+        #[inline]
+        pub fn reset(&mut self) {}
+    }
+
+    #[inline]
+    pub(super) unsafe fn set_switch_frame_result(task: &mut BexTask, val: Value) {
+        debug_assert!(task.has_switch_frame && task.sp != 0);
+        let frame = unsafe { &mut *(task.sp as *mut SwitchFrame) };
+        frame.set_result(val);
+        task.switch_frame_has_result_value = true;
+        task.gc_nursery_dirty.store(2, Ordering::Relaxed);
+    }
+
+    #[inline]
+    pub(super) unsafe fn set_switch_frame_raw_result(task: &mut BexTask, r0: usize, r1: usize) {
+        debug_assert!(task.has_switch_frame && task.sp != 0);
+        let frame = unsafe { &mut *(task.sp as *mut SwitchFrame) };
+        frame.res_hdr = r0 as u64;
+        frame.res_pay = r1 as u64;
+        task.switch_frame_has_result_value = false;
+    }
+
+    pub(super) unsafe fn visit_suspended_stack(
+        task: *mut BexTask,
+        stack_maps: &StackMaps,
+        visitor: &mut dyn RootVisitor,
+    ) {
+        unsafe {
+            if !(*task).has_switch_frame {
+                return;
+            }
+            let dirty = (*task).gc_nursery_dirty.load(Ordering::Relaxed);
+            if visitor.is_minor_gc() && dirty == 0 {
+                #[cfg(feature = "gc_verifier")]
+                super::verify_parked_task_has_no_nursery_refs(task, stack_maps, visitor);
+                return;
+            }
+            let sp = (*task).sp;
+            if sp == 0 {
+                return;
+            }
+            let frame = &mut *(sp as *mut SwitchFrame);
+            if (*task).switch_frame_has_result_value {
+                let mut val = frame.result_value();
+                visitor.visit_value(&raw mut val, false);
+                frame.set_result(val);
+            }
+            let top_seg = (*task).saved_anchor_head;
+            let top_stop_fp = if !top_seg.is_null() {
+                (*top_seg).stop_fp.get()
+            } else {
+                (*task).boot_fp
+            };
+            walk_compiled_segment(
+                stack_maps,
+                sp + SWITCH_FRAME_SIZE,
+                frame.ret_pc,
+                frame.saved_fp,
+                top_stop_fp,
+                visitor,
+            );
+            if !top_seg.is_null() {
+                let mut seg = (*top_seg).prev.get().cast_const();
+                while !seg.is_null() {
+                    walk_compiled_segment(
+                        stack_maps,
+                        (*seg).anchor_sp.get(),
+                        (*seg).anchor_pc.get(),
+                        (*seg).anchor_fp.get(),
+                        (*seg).stop_fp.get(),
+                        visitor,
+                    );
+                    seg = (*seg).prev.get().cast_const();
+                }
+            }
+            if visitor.is_minor_gc() {
+                (*task)
+                    .gc_nursery_dirty
+                    .store(dirty.saturating_sub(1), Ordering::Relaxed);
+            } else {
+                (*task).gc_nursery_dirty.store(0, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+pub use task_exec::TaskResume;
+
 /// Read-only `gc_verifier` check that proves a skipped suspended [`BexTask`]
 /// (`gc_nursery_dirty == 0`) truly contains zero Nursery pointers in its
 /// `SwitchFrame` or compiled stack frames.
-#[cfg(feature = "gc_verifier")]
+#[cfg(all(feature = "gc_verifier", not(stackless)))]
 unsafe fn verify_parked_task_has_no_nursery_refs(
     task: *mut BexTask,
     stack_maps: &StackMaps,
@@ -1920,7 +2130,7 @@ unsafe fn verify_parked_task_has_no_nursery_refs(
         }
         let top_seg = (*task).saved_anchor_head;
         let top_stop_fp = if !top_seg.is_null() {
-            (*top_seg).stop_fp
+            (*top_seg).stop_fp.get()
         } else {
             (*task).boot_fp
         };
@@ -1933,23 +2143,24 @@ unsafe fn verify_parked_task_has_no_nursery_refs(
             &mut checker,
         );
         if !top_seg.is_null() {
-            let mut seg = (*top_seg).prev.cast_const();
+            let mut seg = (*top_seg).prev.get().cast_const();
             while !seg.is_null() {
                 walk_compiled_segment(
                     stack_maps,
-                    (*seg).anchor_sp,
-                    (*seg).anchor_pc,
-                    (*seg).anchor_fp,
-                    (*seg).stop_fp,
+                    (*seg).anchor_sp.get(),
+                    (*seg).anchor_pc.get(),
+                    (*seg).anchor_fp.get(),
+                    (*seg).stop_fp.get(),
                     &mut checker,
                 );
-                seg = (*seg).prev.cast_const();
+                seg = (*seg).prev.get().cast_const();
             }
         }
     }
 }
 
 /// Walks one contiguous chain of compiled BAML frames from `(sp, pc, fp)` up to `stop_fp`.
+#[cfg(not(stackless))]
 unsafe fn walk_compiled_segment(
     stack_maps: &StackMaps,
     mut sp: usize,

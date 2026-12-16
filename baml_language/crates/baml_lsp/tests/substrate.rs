@@ -23,6 +23,7 @@ fn workspace(state: &mut GlobalState, root: &str, files: &[(&str, &str)]) {
             self_name: None,
             kind: SourceRootKind::Workspace,
             claim: baml_base::ClaimedIdentity::default(),
+            dependencies: Vec::new(),
         },
         files: files
             .iter()
@@ -209,6 +210,7 @@ fn a_reupserted_root_takes_the_current_claim() {
                 self_name: None,
                 kind: SourceRootKind::Workspace,
                 claim,
+                dependencies: Vec::new(),
             },
             files: vec![(
                 PathBuf::from("/ws/main.baml"),

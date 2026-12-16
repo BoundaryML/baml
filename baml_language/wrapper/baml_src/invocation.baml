@@ -21,7 +21,7 @@ class WrapperInvocation {
             "environment"
         } else if (active.source == "default canary") {
             "fallback"
-        } else if (active.source.ends_with("baml.toml")) {
+        } else if (active.source.ends_with("/baml.toml") || active.source.ends_with("/baml.workspace.toml")) {
             "project"
         } else {
             "user"
@@ -40,7 +40,7 @@ class WrapperInvocation {
             validate_selector(env);
             return Selection.new(normalized(env, self.directory), "$BAML_TOOLCHAIN");
         }
-        if let path: string = closest_manifest(start = self.project) {
+        for (let path in project_manifests(start = self.project)) {
             let doc = document(path);
             if let toolchain: baml.toml.Table = table_at(doc, "toolchain", path) {
                 for (let key in ["version", "channel", "path"]) {
@@ -157,8 +157,7 @@ class WrapperInvocation {
         let path = if (global) {
             config_path()
         } else {
-            closest_manifest(start = self.project)
-                ?? throw ProjectNotFound { directory: self.project }
+            selection_manifest(self.project)
         };
         let original = read_text(path);
         if (global) {
@@ -491,4 +490,24 @@ class ToolchainInventory {
                 .join("\n")
         }
     }
+}
+
+// Where `toolchain use` writes: the file that sets the toolchain now, else the
+// top of the workspace, so that every package in it uses the same one, else the
+// closest baml.toml.
+function selection_manifest(project: string) -> string {
+    let manifests = project_manifests(start = project);
+    for (let path in manifests) {
+        if let toolchain: baml.toml.Table = table_at(document(path), "toolchain", path) {
+            for (let key in ["version", "channel", "path"]) {
+                if (toolchain.items.get(key) != null) {
+                    return path;
+                }
+            }
+        }
+    }
+    if (manifests.length() == 0) {
+        throw ProjectNotFound { directory: project };
+    }
+    manifests[manifests.length() - 1]
 }

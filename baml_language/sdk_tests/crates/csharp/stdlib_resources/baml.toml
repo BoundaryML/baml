@@ -1,5 +1,5 @@
 [package]
-name = "csharp-stdlib-resources"
+name = "csharp_stdlib_resources"
 
 [generator.csharp]
 output_type = "csharp"

@@ -1,5 +1,5 @@
 [package]
-name = "csharp-dynamic-values"
+name = "csharp_dynamic_values"
 
 [generator.csharp]
 output_type = "csharp"

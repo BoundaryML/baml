@@ -15,18 +15,18 @@ use bex2_abi::{
 };
 use bex2_heap_types::{
     ArrayObject, ClassField, ClassKind, ClassObject, EnumObject, EnumVariantObject, InstanceObject,
-    MapObject, Object, ObjectLayout, RustInstanceObject, ThinPtr, TupleObject, TypeAliasObject,
-    TypeHead, TypeObject, Value,
+    MapObject, Object, ObjectLayout, ThinPtr, TupleObject, TypeAliasObject, TypeHead, TypeObject,
+    Value,
 };
 use num_bigint::BigInt;
 
 use crate::{
     ops::{
         HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
-        lookup_class_hook, map_set, read_str, sentinel_type_ptr_for_realized,
-        snapshot_array_len_and_storage, snapshot_map_entries_rooted, unwrap_cells,
+        instance_class_ref, lookup_class_hook, map_set, read_str, sentinel_type_ptr_for_realized,
+        snapshot_array_len_and_storage, snapshot_map_entries_rooted, substitute_template_ty,
+        unwrap_cells,
     },
-    reflect::type_context::RuntimeTypeContext,
     static_materialize::MaterializedProgram,
 };
 
@@ -523,11 +523,7 @@ pub(crate) fn realize_json_ty(
     match ty {
         JsonTy::Dynamic => RealizedTy::Unknown,
         JsonTy::Realized(r) => r.clone(),
-        JsonTy::Template(tt) => {
-            let ctx = RuntimeTypeContext::from_worker(w);
-            tt.substitute(type_args, &ctx)
-                .unwrap_or(RealizedTy::Unknown)
-        }
+        JsonTy::Template(tt) => substitute_template_ty(w, tt, type_args),
     }
 }
 
@@ -2406,11 +2402,13 @@ pub(crate) unsafe fn value_to_json_node_depth_fast(
             Ok(JsonNode::Object(out))
         }
         ObjectLayout::RustInstance => {
-            let raw = value_as_raw_ptr(val);
-            let inst = unsafe {
-                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
-            };
-            let cname = unsafe { inst.as_ref().class().as_ref().name().to_string() };
+            let cls_ref = unsafe { instance_class_ref(val).unwrap_unchecked() };
+            if !opts.skip_top_custom_hook
+                && lookup_class_hook(worker, cls_ref, HookKind::ToJson).is_some()
+            {
+                return Err(FastSerializeErr::NeedsResumable);
+            }
+            let cname = cls_ref.name().to_string();
             Err(SerializeErr::new(
                 "unserializable",
                 format!("cannot serialize native class `{cname}` to JSON"),

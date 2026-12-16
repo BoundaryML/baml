@@ -85,8 +85,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use text_size::{TextRange, TextSize};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::snapshot::{
-    Fingerprint, ImpactSnapshot, RootKind, RootSnapshot, UNKNOWN_EFFECTS, io_of_effects,
+use crate::{
+    select::USES_OTHER_PACKAGES,
+    snapshot::{
+        Fingerprint, ImpactSnapshot, RootKind, RootSnapshot, UNKNOWN_EFFECTS, io_of_effects,
+    },
 };
 
 /// The analysis of one package at one revision.
@@ -1517,10 +1520,7 @@ impl<'db> Builder<'db> {
             return;
         }
         if root.kind(self.db) != SourceRootKind::Stdlib {
-            self.incomplete.insert(format!(
-                "the package depends on `{}`, which is not analyzed",
-                root.path(self.db).display()
-            ));
+            self.incomplete.insert(USES_OTHER_PACKAGES.to_owned());
         }
     }
 
@@ -1854,7 +1854,7 @@ fn token_fingerprint(
                 h.update(&[0xff]);
                 last_newline = false;
                 // A keyword after a dot is a namespace segment:
-                // `root.class.Al` names the alias `Al` in `ns_class/`.
+                // `root.class.Al` names the alias `Al` in `class/`.
                 let keyword_segment =
                     paths.after_dot && s.chars().all(|c| c.is_alphanumeric() || c == '_');
                 if kind == TokenKind::Word

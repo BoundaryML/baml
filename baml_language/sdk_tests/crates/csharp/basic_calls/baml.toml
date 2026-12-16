@@ -1,5 +1,5 @@
 [package]
-name = "csharp-basic-calls"
+name = "csharp_basic_calls"
 
 [generator.csharp]
 output_type = "csharp"

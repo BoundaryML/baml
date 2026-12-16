@@ -725,6 +725,15 @@ fn convert_tir_leaf(
             cg::Ty::EnumVariant(name_from_qtn(db, viewer, qtn), variant.clone())
         }
         TirTy::TypeAlias(qtn) => cg::Ty::TypeAlias(name_from_qtn(db, viewer, qtn)),
+        TirTy::GenericTypeAlias(qtn, args) => {
+            if let Some(expanded) =
+                baml_compiler2_hir_ty::facts::uncached_generic_alias_def(db, qtn, args)
+            {
+                convert(&expanded)
+            } else {
+                cg::Ty::Unknown
+            }
+        }
         TirTy::List(inner) => cg::Ty::List(Box::new(convert(inner))),
         TirTy::Map {
             key: k, value: v, ..
@@ -1581,7 +1590,7 @@ class GenericMirror<T> {
         assert_eq!(id("lib"), cg::Ty::String);
     }
 
-    /// A file in the `ns_foo` subdirectory should produce a class with
+    /// A file in the `foo` subdirectory should produce a class with
     /// `namespace_path == ["foo"]` and `pkg == "user"`.
     #[test]
     fn test_namespaced_class_has_path() {
@@ -1589,7 +1598,7 @@ class GenericMirror<T> {
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
-            root.join("ns_foo").join("sentiment.baml").as_path(),
+            root.join("foo").join("sentiment.baml").as_path(),
             "class Sentiment { label string }\n",
         );
 
@@ -1868,11 +1877,11 @@ function normalize(value: null | string | null) -> null | string | null { value 
         let mut db = ProjectDatabase::new();
         db.workspace(root);
         db.file(
-            root.join("ns_left/types.baml").as_path(),
+            root.join("left/types.baml").as_path(),
             "type Shared = string\nclass Left { value Shared }\n",
         );
         db.file(
-            root.join("ns_right/types.baml").as_path(),
+            root.join("right/types.baml").as_path(),
             "type Shared = int\nclass Right { value Shared }\n",
         );
 

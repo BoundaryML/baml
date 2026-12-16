@@ -67,6 +67,13 @@ impl ObjectHeader {
         }
     }
 
+    pub const fn with_flags(layout: ObjectLayout, flags: ObjectHeaderFlags) -> Self {
+        Self {
+            layout,
+            flags: AtomicObjectHeaderFlags::new(flags),
+        }
+    }
+
     pub fn flags(&self) -> ObjectHeaderFlags {
         self.flags.load(Ordering::Relaxed)
     }
@@ -214,6 +221,10 @@ impl AtomicObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.load(ordering))
     }
 
+    pub fn store(&self, flags: ObjectHeaderFlags, ordering: Ordering) {
+        self.0.store(flags.bits(), ordering);
+    }
+
     pub fn fetch_or(&self, flags: ObjectHeaderFlags, ordering: Ordering) -> ObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.fetch_or(flags.bits(), ordering))
     }
@@ -233,15 +244,18 @@ impl<'h> crate::Ref<'h, Object> {
         unsafe { addr.as_ref() }
     }
 
+    #[inline]
     pub const fn layout(self) -> ObjectLayout {
         self.header().layout
     }
 
+    #[inline]
     pub fn flags(self) -> ObjectHeaderFlags {
         self.header().flags()
     }
 }
 impl crate::Mut<'_, Object> {
+    #[inline]
     #[expect(unsafe_code)]
     pub const fn header(&self) -> &ObjectHeader {
         let addr: ::core::ptr::NonNull<ObjectHeader> = self.addr().cast();
@@ -249,8 +263,13 @@ impl crate::Mut<'_, Object> {
         unsafe { addr.as_ref() }
     }
 
+    #[inline]
     pub const fn layout(&self) -> ObjectLayout {
         self.header().layout
+    }
+
+    pub fn flags(&self) -> ObjectHeaderFlags {
+        self.header().flags()
     }
 }
 
@@ -589,7 +608,6 @@ mod tests {
         mem,
         num::NonZeroU32,
         ptr::{self, NonNull},
-        sync::RwLock,
     };
 
     use baml_type::TyTemplate;
@@ -627,8 +645,8 @@ mod tests {
 
         #[expect(unsafe_code)]
         fn object(&self) -> ThinPtr<Object> {
-            // SAFETY: a `ThinPtr` is a transparent wrapper of the address.
-            unsafe { mem::transmute::<NonNull<u8>, ThinPtr<Object>>(self.start) }
+            // SAFETY: `self.start` points to the object written in this room.
+            unsafe { ThinPtr::from_addr(self.start.cast()) }
         }
 
         /// The first sixteen bytes as two words. Under Miri this fails on a
@@ -716,15 +734,14 @@ mod tests {
     /// A pointer that is never followed.
     #[expect(unsafe_code)]
     fn nowhere<T: ?Sized>() -> ThinPtr<T> {
-        // SAFETY: a `ThinPtr` is a transparent wrapper of the address.
-        unsafe { mem::transmute::<NonNull<TombstoneObject>, ThinPtr<T>>(NonNull::dangling()) }
+        // SAFETY: never dereferenced.
+        unsafe { ThinPtr::from_addr(NonNull::dangling()) }
     }
 
     #[expect(unsafe_code)]
     fn entry() -> EntryPoint {
-        // SAFETY: an `EntryPoint` is a transparent wrapper of the address,
-        // and nothing calls this one.
-        unsafe { mem::transmute::<NonNull<u8>, EntryPoint>(NonNull::dangling()) }
+        // SAFETY: never called.
+        unsafe { EntryPoint::from_ptr(NonNull::dangling()) }
     }
 
     /// A function with `type_params` type parameters and `captures`
@@ -800,7 +817,7 @@ mod tests {
         set!(interface.package = nowhere());
         set!(interface.namespace_path = Some(SharedStr::from("geometry")));
         set!(interface.method_count = 3);
-        set!(interface.dynamic_rules = RwLock::new(None));
+        set!(interface.dynamic_rules = DynamicRules::new(None));
         set_tail!(
             interface.methods: InterfaceMethod = names.iter().map(|name| InterfaceMethod {
                 name: name.clone(),
@@ -1175,6 +1192,7 @@ mod tests {
             type_id: TypeId::of::<AtomicUsize>,
             drop_fn: drop_counter,
             clone_fn: None,
+            traced: None,
         };
 
         let drops = AtomicUsize::new(0);

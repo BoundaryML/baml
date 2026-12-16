@@ -508,10 +508,10 @@ implement root.Show for Foo {
     function show(self) -> string throws never { "nested" }
 }
 "#;
-    let engine = engine_files(&[("main.baml", main), ("ns_a/a.baml", nested)]);
+    let engine = engine_files(&[("main.baml", main), ("a/a.baml", nested)]);
     assert_eq!(text(&engine, "show_root").await, "root old");
     let main = edit(main, "\"root old\"", "\"root new\"");
-    let names = patch_files(&engine, &[("main.baml", &main), ("ns_a/a.baml", nested)])
+    let names = patch_files(&engine, &[("main.baml", &main), ("a/a.baml", nested)])
         .await
         .unwrap();
     assert_eq!(names, ["Show for Foo.show"]);
@@ -577,9 +577,9 @@ async fn a_replacement_must_keep_the_exact_signature() {
 /// The compiler takes namespaces from directories only.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_named_like_a_namespace_is_not_one() {
-    let engine = engine_files(&[("ns_main.baml", SOURCE)]);
+    let engine = engine_files(&[("oauth.baml", SOURCE)]);
     let source = edit(SOURCE, "{ x + 1 }", "{ x + 5 }");
-    let names = patch_files(&engine, &[("ns_main.baml", &source)])
+    let names = patch_files(&engine, &[("oauth.baml", &source)])
         .await
         .unwrap();
     assert_eq!(names, ["helper"]);

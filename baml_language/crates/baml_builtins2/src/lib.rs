@@ -3,11 +3,10 @@
 //! All sources live under `baml_std/` and are embedded at compile time via
 //! `include_str!` — no filesystem reads at runtime, works on both native and WASM.
 //!
-//! # Layout: folder tree = package + ns_* subfolders = namespace
+//! # Layout: a folder is a namespace
 //!
-//! Each directory below `baml_std/` is a package. Sub-namespaces are expressed
-//! via `ns_*` subdirectories, and namespace is derived from path segments at
-//! runtime.
+//! Each directory below `baml_std/` is a package. A folder in a package is a
+//! namespace, as in every other package.
 //!
 //! # Virtual path
 //!
@@ -19,7 +18,7 @@ pub struct BuiltinFile {
     /// Package name (e.g. `"baml"`).
     pub package: &'static str,
     /// Relative path within the package directory (e.g. `"containers.baml"`,
-    /// `"ns_env/env.baml"`). Namespace is derived from `ns_*` segments.
+    /// `"env/env.baml"`). Its folders are its namespace.
     pub relative_path: &'static str,
     /// File contents embedded at compile time via `include_str!`.
     pub contents: &'static str,
@@ -27,23 +26,15 @@ pub struct BuiltinFile {
 
 impl BuiltinFile {
     /// Build the virtual path for this builtin file.
-    /// e.g. `"<builtin>/baml/ns_env/env.baml"`.
+    /// e.g. `"<builtin>/baml/env/env.baml"`.
     pub fn virtual_path(&self) -> String {
         format!("<builtin>/{}/{}", self.package, self.relative_path)
     }
 
-    /// Derive the namespace path from `ns_*` segments in `relative_path`.
-    /// e.g. `"ns_env/env.baml"` → `["env"]`, `"containers.baml"` → `[]`.
-    pub fn namespace_path(&self) -> Vec<&str> {
-        let segments: Vec<&str> = self.relative_path.split('/').collect();
-        if segments.len() <= 1 {
-            return vec![];
-        }
-        // Exclude the filename (last segment), filter ns_* from intermediates
-        segments[..segments.len() - 1]
-            .iter()
-            .filter_map(|s| s.strip_prefix("ns_"))
-            .collect()
+    /// The namespace of this file within its package.
+    /// e.g. `"env/env.baml"` → `["env"]`, `"containers.baml"` → `[]`.
+    pub fn namespace_path(&self) -> Vec<baml_base::Name> {
+        baml_base::namespace::namespace_path(std::path::Path::new(self.relative_path))
     }
 }
 
@@ -131,22 +122,6 @@ macro_rules! stdlib_packages {
         /// it back (B-694). Callers that serialize per-package data key it in a
         /// sorted map, so the order here never leaks into stored bytes.
         pub const STDLIB_PACKAGE_NAMES: &[&str] = &[$($pkg),+];
-
-        /// Every name a dependency edge may not use: the builtin packages
-        /// (their names are language-fixed edges every package already has),
-        /// the two source-level qualifiers `root` (the package's own root
-        /// namespace) and `env` (environment variables), and, for now,
-        /// [`RESERVED_USER_EDGE_UNTIL_WIRE_CARRIES_IDENTITY`].
-        ///
-        /// This is the single source of truth shared by the compiler's edge
-        /// validation and runtime reflection's mount-alias check, so both
-        /// reject exactly the same names.
-        pub const RESERVED_EDGE_NAMES: &[&str] = &[
-            $($pkg,)+
-            "root",
-            "env",
-            RESERVED_USER_EDGE_UNTIL_WIRE_CARRIES_IDENTITY,
-        ];
     };
 }
 
@@ -168,10 +143,9 @@ stdlib_packages!(
     "codex",
 );
 
-/// All builtin `.baml` files, in registration order. Namespaces derived from
-/// `ns_*` folder segments in `relative_path`.
+/// All builtin `.baml` files, in registration order.
 pub const ALL: &[BuiltinFile] = &[
-    // --- Root namespace (no ns_* prefix) ---
+    // --- Root namespace ---
     builtin!("baml", "containers.baml"),
     builtin!("baml", "sortable.baml"),
     builtin!("baml", "conversions.baml"),
@@ -184,65 +158,66 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "null.baml"),
     builtin!("baml", "string.baml"),
     builtin!("baml", "uint8array.baml"),
-    // --- Namespaced (ns_* folders) ---
-    builtin!("baml", "ns_errors/errors.baml"),
-    builtin!("baml", "ns_errors/unknown_error.baml"),
-    builtin!("baml", "ns_errors/stack_trace.baml"),
-    builtin!("baml", "ns_errors/error_context.baml"),
-    builtin!("baml", "ns_panics/panics.baml"),
-    builtin!("baml", "ns_env/env.baml"),
-    builtin!("baml", "ns_io/io.baml"),
-    builtin!("baml", "ns_io/read.baml"),
-    builtin!("baml", "ns_io/write.baml"),
-    builtin!("baml", "ns_http/http.baml"),
-    builtin!("baml", "ns_http/server.baml"),
-    builtin!("baml", "ns_events/events.baml"),
-    builtin!("baml", "ns_sys/sys.baml"),
-    builtin!("baml", "ns_fs/fs.baml"),
-    builtin!("baml", "ns_path/path.baml"),
-    builtin!("baml", "ns_archive/archive.baml"),
-    builtin!("baml", "ns_glob/glob.baml"),
-    builtin!("baml", "ns_hash/hash.baml"),
-    builtin!("baml", "ns_net/net.baml"),
-    builtin!("baml", "ns_media/media.baml"),
-    builtin!("baml", "ns_regex/regex.baml"),
-    builtin!("baml", "ns_json/json.baml"),
-    builtin!("baml", "ns_yaml/yaml.baml"),
-    builtin!("baml", "ns_toml/toml.baml"),
-    builtin!("baml", "ns_csv/csv.baml"),
-    builtin!("baml", "ns_sap/sap.baml"),
-    builtin!("baml", "ns_ws/ws.baml"),
-    builtin!("baml", "ns_iter/iter.baml"),
-    builtin!("baml", "ns_future/future.baml"),
-    builtin!("baml", "ns_spawn/spawn.baml"),
-    builtin!("baml", "ns_sync/sync.baml"),
-    builtin!("baml", "ns_host/host.baml"),
-    builtin!("baml", "ns_time/duration.baml"),
-    builtin!("baml", "ns_time/instant.baml"),
-    builtin!("baml", "ns_time/timezone.baml"),
-    builtin!("baml", "ns_time/plaintime.baml"),
-    builtin!("baml", "ns_time/plaindate.baml"),
-    builtin!("baml", "ns_time/plaindatetime.baml"),
-    builtin!("baml", "ns_time/zoneddatetime.baml"),
-    builtin!("baml", "ns_ops/bitwise.baml"),
-    builtin!("baml", "ns_ops/comparison.baml"),
-    builtin!("baml", "ns_ops/index.baml"),
-    builtin!("baml", "ns_ops/math.baml"),
-    builtin!("baml", "ns_random/random.baml"),
-    builtin!("baml", "ns_crypto/errors.baml"),
-    builtin!("baml", "ns_crypto/interfaces.baml"),
-    builtin!("baml", "ns_crypto/aes_gcm_siv.baml"),
-    builtin!("baml", "ns_crypto/chacha20poly1305.baml"),
-    builtin!("baml", "ns_crypto/sha2.baml"),
+    // --- Namespaced ---
+    builtin!("baml", "errors/errors.baml"),
+    builtin!("baml", "errors/unknown_error.baml"),
+    builtin!("baml", "errors/stack_trace.baml"),
+    builtin!("baml", "errors/error_context.baml"),
+    builtin!("baml", "panics/panics.baml"),
+    builtin!("baml", "env/env.baml"),
+    builtin!("baml", "io/io.baml"),
+    builtin!("baml", "io/read.baml"),
+    builtin!("baml", "io/write.baml"),
+    builtin!("baml", "http/http.baml"),
+    builtin!("baml", "http/server.baml"),
+    builtin!("baml", "events/events.baml"),
+    builtin!("baml", "sys/sys.baml"),
+    builtin!("baml", "fs/fs.baml"),
+    builtin!("baml", "path/path.baml"),
+    builtin!("baml", "archive/archive.baml"),
+    builtin!("baml", "glob/glob.baml"),
+    builtin!("baml", "hash/hash.baml"),
+    builtin!("baml", "net/net.baml"),
+    builtin!("baml", "media/media.baml"),
+    builtin!("baml", "regex/regex.baml"),
+    builtin!("baml", "json/json.baml"),
+    builtin!("baml", "yaml/yaml.baml"),
+    builtin!("baml", "toml/toml.baml"),
+    builtin!("baml", "csv/csv.baml"),
+    builtin!("baml", "sap/sap.baml"),
+    builtin!("baml", "ws/ws.baml"),
+    builtin!("baml", "url/url.baml"),
+    builtin!("baml", "iter/iter.baml"),
+    builtin!("baml", "future/future.baml"),
+    builtin!("baml", "spawn/spawn.baml"),
+    builtin!("baml", "sync/sync.baml"),
+    builtin!("baml", "host/host.baml"),
+    builtin!("baml", "time/duration.baml"),
+    builtin!("baml", "time/instant.baml"),
+    builtin!("baml", "time/timezone.baml"),
+    builtin!("baml", "time/plaintime.baml"),
+    builtin!("baml", "time/plaindate.baml"),
+    builtin!("baml", "time/plaindatetime.baml"),
+    builtin!("baml", "time/zoneddatetime.baml"),
+    builtin!("baml", "ops/bitwise.baml"),
+    builtin!("baml", "ops/comparison.baml"),
+    builtin!("baml", "ops/index.baml"),
+    builtin!("baml", "ops/math.baml"),
+    builtin!("baml", "random/random.baml"),
+    builtin!("baml", "crypto/errors.baml"),
+    builtin!("baml", "crypto/interfaces.baml"),
+    builtin!("baml", "crypto/aes_gcm_siv.baml"),
+    builtin!("baml", "crypto/chacha20poly1305.baml"),
+    builtin!("baml", "crypto/sha2.baml"),
     // --- reflect package ---
     builtin!("reflect", "reflect.baml"),
     builtin!("reflect", "type.baml"),
     builtin!("reflect", "kinds.baml"),
-    builtin!("reflect", "ns_class/class.baml"),
-    builtin!("reflect", "ns_enum/enum.baml"),
-    builtin!("reflect", "ns_interface/interface.baml"),
-    builtin!("reflect", "ns_function/function.baml"),
-    builtin!("reflect", "ns_errors/errors.baml"),
+    builtin!("reflect", "class/class.baml"),
+    builtin!("reflect", "enum/enum.baml"),
+    builtin!("reflect", "interface/interface.baml"),
+    builtin!("reflect", "function/function.baml"),
+    builtin!("reflect", "errors/errors.baml"),
     // --- trace package ---
     builtin!("trace", "trace.baml"),
     // --- testing package ---
@@ -254,94 +229,75 @@ pub const ALL: &[BuiltinFile] = &[
     // --- log package ---
     builtin!("log", "log.baml"),
     // --- ai package (specs, journal, runner, client interface) ---
-    builtin!("ai", "ns_content/content.baml"),
-    builtin!("ai", "ns_events/events.baml"),
+    builtin!("ai", "content/content.baml"),
+    builtin!("ai", "events/events.baml"),
     builtin!("ai", "journal.baml"),
     // Render-context surface (`ai.Context`, `ai.Role`, `ai.OutputFormat`,
     // `ai.ContextClient`) — the `ctx` object LLM prompt bodies touch.
     builtin!("ai", "context.baml"),
     builtin!("ai", "spec.baml"),
-    builtin!("ai", "ns_tools/tools.baml"),
+    builtin!("ai", "tools/tools.baml"),
     builtin!("ai", "turn.baml"),
     builtin!("ai", "timeouts.baml"),
-    builtin!("ai", "ns_wire/wire.baml"),
-    builtin!("ai", "ns_clients/clients.baml"),
+    builtin!("ai", "wire/wire.baml"),
+    builtin!("ai", "clients/clients.baml"),
     builtin!("ai", "runner.baml"),
-    builtin!("ai", "ns_stream/stream.baml"),
-    builtin!("ai", "ns_errors/errors.baml"),
-    builtin!("ai", "ns_internal/helpers.baml"),
-    builtin!("ai", "ns_internal/harness.baml"),
+    builtin!("ai", "stream/stream.baml"),
+    builtin!("ai", "errors/errors.baml"),
+    builtin!("ai", "internal/helpers.baml"),
+    builtin!("ai", "internal/harness.baml"),
     // Provider auth sys-ops (`ai.internal._gcp_*` / `ai.internal._aws_*`),
     // implemented in `crates/sys_auth`.
-    builtin!("ai", "ns_internal/auth.baml"),
+    builtin!("ai", "internal/auth.baml"),
     // `ai.internal` is where the package's PRIVATE free functions live, so that
     // `baml describe ai` / `ai.wire` / `ai.errors` / `ai.clients` list only the
     // public surface. Each file backs the like-named public namespace.
-    builtin!("ai", "ns_internal/media_output.baml"),
-    builtin!("ai", "ns_internal/media_resolve.baml"),
-    builtin!("ai", "ns_internal/wire.baml"),
-    builtin!("ai", "ns_internal/clients.baml"),
-    builtin!("ai", "ns_internal/http_errors.baml"),
+    builtin!("ai", "internal/media_output.baml"),
+    builtin!("ai", "internal/media_resolve.baml"),
+    builtin!("ai", "internal/wire.baml"),
+    builtin!("ai", "internal/clients.baml"),
+    builtin!("ai", "internal/http_errors.baml"),
     // Prompt-rendering plumbing shared by `ai.*` and the `prompt` tag desugar;
     // lives here; the render-context classes sit in ai/context.baml.
-    builtin!("ai", "ns_internal/prompt.baml"),
+    builtin!("ai", "internal/prompt.baml"),
     // --- provider client packages ---
     builtin!("openai", "decisions.baml"),
-    builtin!("openai", "ns_internal/ns_decisions/decisions.baml"),
+    builtin!("openai", "internal/decisions/decisions.baml"),
     builtin!("openai", "responses.baml"),
-    builtin!("openai", "ns_internal/responses.baml"),
+    builtin!("openai", "internal/responses.baml"),
     builtin!("openai", "chat.baml"),
     builtin!("openai", "generic.baml"),
     builtin!("openai", "azure.baml"),
     builtin!("openai", "ollama.baml"),
     builtin!("openai", "openrouter.baml"),
     builtin!("openai", "images.baml"),
-    builtin!("openai", "ns_internal/chat.baml"),
-    builtin!("openai", "ns_internal/images.baml"),
-    builtin!("openai", "ns_internal/structured.baml"),
+    builtin!("openai", "internal/chat.baml"),
+    builtin!("openai", "internal/images.baml"),
+    builtin!("openai", "internal/structured.baml"),
     builtin!("anthropic", "messages.baml"),
     builtin!("typesafeai", "client.baml"),
-    builtin!("typesafeai", "ns_internal/jev.baml"),
-    builtin!("anthropic", "ns_internal/messages.baml"),
+    builtin!("typesafeai", "internal/jev.baml"),
+    builtin!("anthropic", "internal/messages.baml"),
     builtin!("google", "gemini.baml"),
     builtin!("google", "vertex.baml"),
-    builtin!("google", "ns_internal/gemini.baml"),
-    builtin!("google", "ns_internal/vertex.baml"),
-    builtin!("google", "ns_internal/auth.baml"),
+    builtin!("google", "internal/gemini.baml"),
+    builtin!("google", "internal/vertex.baml"),
+    builtin!("google", "internal/auth.baml"),
     builtin!("aws", "bedrock.baml"),
-    builtin!("aws", "ns_internal/bedrock.baml"),
-    builtin!("aws", "ns_internal/auth.baml"),
+    builtin!("aws", "internal/bedrock.baml"),
+    builtin!("aws", "internal/auth.baml"),
     builtin!("vercel", "images.baml"),
-    builtin!("vercel", "ns_internal/images.baml"),
+    builtin!("vercel", "internal/images.baml"),
     builtin!("claude_code", "cli.baml"),
-    builtin!("claude_code", "ns_internal/cli.baml"),
-    builtin!("claude_code", "ns_internal/content.baml"),
+    builtin!("claude_code", "internal/cli.baml"),
+    builtin!("claude_code", "internal/content.baml"),
     builtin!("codex", "cli.baml"),
-    builtin!("codex", "ns_internal/cli.baml"),
-    builtin!("codex", "ns_internal/content.baml"),
+    builtin!("codex", "internal/cli.baml"),
+    builtin!("codex", "internal/content.baml"),
     // ai.mcp: MCP servers as ordinary ai tools (part of the ai package).
-    builtin!("ai", "ns_mcp/mcp.baml"),
-    builtin!("ai", "ns_internal/mcp.baml"),
+    builtin!("ai", "mcp/mcp.baml"),
+    builtin!("ai", "internal/mcp.baml"),
 ];
-
-/// `user`, reserved as an edge name ONLY to paper over a runtime limitation,
-/// and to be released the moment that limitation is gone.
-///
-/// The name has no semantics in the language: it is the display default for a
-/// package that declares no name, and nothing may branch on it. The runtime is
-/// the problem. The wire still carries a package's identity as its *spelling*,
-/// and the codec that reads a spelling back maps the literal string `user`
-/// onto "this artifact's own package". So an edge named `user` would encode a
-/// dependency's declarations as the emitting package's own, fusing two
-/// identities into one. Nothing catches it: the spelling really is unique
-/// within that world, so it is not a collision, and the fusion only shows up
-/// later as a type from the wrong package.
-///
-/// Reserving the name makes that unrepresentable in the meantime. The moment
-/// the wire addresses a package by identity rather than by name, this
-/// reservation is dead weight and both it and the codec's `user` carve-out
-/// must go. The test below fails loudly if the carve-out disappears first.
-pub const RESERVED_USER_EDGE_UNTIL_WIRE_CARRIES_IDENTITY: &str = "user";
 
 #[cfg(test)]
 mod package_inventory_tests {
@@ -376,34 +332,6 @@ mod package_inventory_tests {
         assert_eq!(
             docs.packages, packages,
             "update the developer docs package inventory when builtin packages change"
-        );
-    }
-}
-
-#[cfg(test)]
-mod reserved_edge_name_tests {
-    use super::*;
-
-    /// The `user` reservation exists ONLY because the wire codec still maps
-    /// that spelling onto the artifact's own package. When the codec stops
-    /// doing that, this test fails, and the right response is to delete the
-    /// reservation rather than to update the test: it is not a language rule
-    /// and must not outlive its cause.
-    #[test]
-    fn user_is_reserved_only_while_the_wire_codec_claims_that_spelling() {
-        assert!(
-            RESERVED_EDGE_NAMES.contains(&RESERVED_USER_EDGE_UNTIL_WIRE_CARRIES_IDENTITY),
-            "the edge name is unreserved while the wire codec still claims the spelling"
-        );
-        assert_eq!(
-            baml_type::Package::from_name(baml_type::Name::new(
-                RESERVED_USER_EDGE_UNTIL_WIRE_CARRIES_IDENTITY
-            )),
-            baml_type::Package::Local,
-            "the wire codec no longer fuses this spelling into the artifact's own \
-             package, so the reservation is dead weight: delete \
-             RESERVED_USER_EDGE_UNTIL_WIRE_CARRIES_IDENTITY and drop it from \
-             RESERVED_EDGE_NAMES"
         );
     }
 }

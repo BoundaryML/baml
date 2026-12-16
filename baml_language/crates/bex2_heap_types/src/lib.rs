@@ -1,20 +1,31 @@
 // The offsets and sizes here are what compiled code is given, and they are
-// asserted as numbers: a pointer is 8 bytes, and the flags of a value header
-// are in the top byte of its word.
-#[cfg(not(all(target_pointer_width = "64", target_endian = "little")))]
-compile_error!("the heap layouts are for 64-bit little-endian targets");
+// asserted as numbers that hold for 32- and 64-bit targets alike: every
+// pointer-sized field is an 8-byte ABI slot (`AbiPtr`, `AbiMutPtr`, `AbiUsize`,
+// `AbiAtomicPtr`, `AbiArc`, etc., with the pointer in the low half), and
+// the flags of a value header are in the top byte of its word.
+#[cfg(not(target_endian = "little"))]
+compile_error!("the heap layouts are for little-endian targets");
+#[cfg(not(any(target_pointer_width = "32", target_pointer_width = "64")))]
+compile_error!("the heap layouts are for 32- and 64-bit targets");
 
+mod abi_slot;
 mod arena;
 mod object;
 mod ptr;
+mod root_visitor;
 mod shared_value;
+pub mod site_table;
+mod type_refs;
 mod type_tag;
 mod value;
 
+pub use abi_slot::*;
 pub use arena::*;
 pub use object::*;
 pub use ptr::*;
+pub use root_visitor::*;
 pub use shared_value::*;
+pub use type_refs::*;
 pub use type_tag::*;
 pub use value::*;
 

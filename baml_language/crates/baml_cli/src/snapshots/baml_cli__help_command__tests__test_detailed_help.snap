@@ -4,15 +4,18 @@ expression: "normalize_snapshot(&render_for_test(&[\"test\"]))"
 ---
 Run BAML tests.
 
-With no filters, runs every test selected by the active profile, or every project test when no
-profile is configured. Use `--list` to discover the canonical IDs accepted by `--include` and
-`--exclude`.
+With no filters, runs every test selected by the active profile, or every test when no profile is
+configured. In a workspace, runs the tests of the package you are in, or of every package from
+anywhere else. Use `--list` to discover the canonical IDs accepted by `--include` and `--exclude`.
 
 Usage: baml test [OPTIONS]
 
 Examples:
   List available tests:
     baml test --list
+
+  Run the tests of one package of a workspace:
+    baml test -p auth
 
   Run tests in the payments namespace:
     baml test -i "root.payments::*"
@@ -24,6 +27,16 @@ Compiler options:
   -F, --features <FEATURES>
           Enable compiler features; repeatable or comma-separated [possible values: beta,
           display_all_warnings]
+
+Package options:
+  -p, --package <NAME>
+          Act on this package of the workspace, by its `name`. Repeatable.
+
+          By default the command acts on the package you are in, or on every package from anywhere
+          else in the workspace.
+
+      --workspace
+          Act on every package of the workspace
 
 Profile options:
       --profile <NAME>
@@ -159,14 +172,21 @@ PROFILES:
   Profile includes establish the initial candidates; direct CLI includes narrow
   them. Excludes accumulate and always win. Direct scalar options override
   profile scalar options. Profile args cannot contain --profile, --no-profile,
-  --project-dir, --agent-skill-check, --features, --output-format, or --help.
+  --project-dir, --package, --workspace, --agent-skill-check, --features,
+  --output-format, or --help.
   With no default profile, all tests are selected.
+
+WORKSPACES:
+  Each result starts with its package. Selectors match in every package that is
+  selected; `-p` picks the packages. A package that doesn't define the profile
+  `--profile` names uses its own default.
 
 INCREMENTAL TESTING:
   In a git repository, `baml test` runs only the tests the changes since
   `--since` (default `HEAD`) can affect, most likely affected first, and stops
   soon after a failure. `--all` runs every test. In CI, pass the revision the
   change is based on, such as a pull request's base: `--since "$BASE_SHA"`.
+  A package that uses code of other packages always runs all its tests.
 
   Selection is conservative. A project can vouch for facts the analysis
   cannot prove in baml.toml, whatever profile is active:

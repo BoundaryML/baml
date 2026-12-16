@@ -21,9 +21,10 @@ use sys_native::CallId;
 use crate::{
     output::{CommandContext, RawCommand, Report, Style},
     project_load::{
-        find_project_root_from, load_project_or_default, resolve_standalone_file,
+        find_project_root_from, is_in_project, one_project_dir, resolve_standalone_file,
         validate_file_project_flags, workspace_db,
     },
+    project_session::ProjectSession,
     reporter::Reporter,
 };
 
@@ -195,10 +196,16 @@ Examples:
     baml run --file script.baml
 
   List available targets:
-    baml run --list")]
+    baml run --list
+
+  Run the web app of a workspace:
+    baml run -p web")]
 pub struct RunArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
+
+    #[command(flatten)]
+    pub package: crate::project_load::PackageArg,
 
     /// Function or script to run as the sole entry point.
     ///
@@ -405,6 +412,22 @@ impl RunArgs {
             .map(Option::unwrap_or_default)
     }
 
+    /// Point `--project-dir` at the package `-p`, or the folder, stands for.
+    fn choose_package(&mut self) -> Result<()> {
+        let name = self.package.package.as_deref();
+        if self.file.is_some() {
+            if name.is_some() {
+                crate::usage_bail!("`--file` loads one file and no package; leave out `-p`.");
+            }
+            return Ok(());
+        }
+        // An expression that needs no package runs anywhere.
+        if name.is_some() || self.expression.is_none() {
+            self.project_dir = one_project_dir(self.project_dir.as_deref(), name, "baml run")?;
+        }
+        Ok(())
+    }
+
     fn validate_stdin_consumer(&self, input_source: Option<&str>, input_flag: &str) -> Result<()> {
         baml_exec::ensure_single_stdin_consumer(
             self.context.as_deref(),
@@ -422,6 +445,7 @@ impl RawCommand for RunArgs {
     fn run(&self, cx: &CommandContext) -> Result<crate::ExitCode> {
         let mut args = self.clone();
         args.project_dir.clone_from(&cx.project_dir);
+        args.choose_package()?;
         args.output_format = match cx.format {
             crate::output::OutputFormat::Text => OutputFormat::Text,
             crate::output::OutputFormat::Json | crate::output::OutputFormat::Jsonl => {
@@ -561,10 +585,7 @@ impl RunArgs {
             Self::print_run_help_to_stderr();
             Ok(crate::ExitCode::Failure)
         };
-        if is_default
-            && self.file.is_none()
-            && crate::project_load::resolve_project_layout(self.project_dir.as_deref())?.is_none()
-        {
+        if is_default && self.file.is_none() && !is_in_project(self.project_dir.as_deref())? {
             return print_help();
         }
 
@@ -759,7 +780,7 @@ impl RunArgs {
         if self.file.is_some() {
             return self.run_single_target(ENTRY_POINT, reporter);
         }
-        if crate::project_load::resolve_project_layout(self.project_dir.as_deref())?.is_none() {
+        if !is_in_project(self.project_dir.as_deref())? {
             return print_help();
         }
         let prepared = self.load_and_compile()?;
@@ -1159,8 +1180,11 @@ impl RunArgs {
                     format!("cannot run: compilation errors in {}", file_path.display()),
                 )
             } else {
-                let session =
-                    crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
+                let session = crate::project_session::ProjectSession::open(
+                    self.project_dir.as_deref(),
+                    None,
+                    "baml run",
+                )?;
                 if session.is_empty() {
                     anyhow::bail!("no `.baml` files found in {}", session.root().display());
                 }
@@ -1980,7 +2004,7 @@ pub(crate) fn expression_db(
         expression_workspace,
     )
     .is_ok();
-    if isolated || discovered_root.is_none() {
+    if isolated || file.is_some() || !is_in_project(project_dir)? {
         return Ok(ExpressionDb {
             db: expression_db,
             package: expression_workspace,
@@ -1990,8 +2014,15 @@ pub(crate) fn expression_db(
     // The expression may refer to project declarations. Preserve that
     // existing behavior by retrying with the surrounding project only when
     // the isolated compile proves it necessary.
-    let mut project = load_project_or_default(project_dir)?;
-    let expr_path = synthetic_expression_path(project.root(), &project.files);
+    let mut project = ProjectSession::open_lenient(project_dir, None, "baml run")?;
+    let files: Vec<PathBuf> = project
+        .resolved
+        .package
+        .files
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    let expr_path = synthetic_expression_path(project.root(), &files);
     project
         .db
         .add_or_update_file_in(project.package, &expr_path, &synthetic);
@@ -2325,7 +2356,7 @@ mod tests {
     // ── Default-valued `RunArgs` fixture for behavior tests ───────────
 
     /// Signature fixture for namespace tests; `compile_multi_file`
-    /// supports folder-based namespaces (`ns_<name>/foo.baml`) which the
+    /// supports folder-based namespaces (`<name>/foo.baml`) which the
     /// single-source `compile_source` helper can't express.
     fn engine_from_files(files: &[(&str, &str)]) -> UserFunctionCatalog {
         let snapshot = baml_tests::stdlib_prefix::compile_multi_file(files);
@@ -2337,15 +2368,15 @@ mod tests {
         let program = baml_tests::stdlib_prefix::compile_multi_file(&[
             ("main.baml", "function Identity<T>(value: T) -> T { value }"),
             (
-                "ns_nominal/main.baml",
+                "nominal/main.baml",
                 include_str!("../tests/fixtures/catalog_types/baml_src/main.baml"),
             ),
             (
-                "ns_one/main.baml",
+                "one/main.baml",
                 "function Echo(value: string = \"default\") -> string { value }",
             ),
             (
-                "ns_two/main.baml",
+                "two/main.baml",
                 "function Echo(value: int?) -> int? { value }",
             ),
         ]);
@@ -2440,6 +2471,7 @@ mod tests {
             native: false,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             project_dir: None,
+            package: crate::project_load::PackageArg::default(),
             target_args: Vec::new(),
         }
     }
@@ -2712,7 +2744,7 @@ mod tests {
         assert!(RunArgs::parse_scripts("").is_empty());
     }
 
-    // ── Namespaced `-f` targets (folder-based `ns_<name>/`) ──────────
+    // ── Namespaced `-f` targets (folder-based `<name>/`) ──────────
 
     /// `baml run -f llm.Summarize` resolves to the namespaced function
     /// and surfaces `Summarize` (the leaf segment) as the subcommand
@@ -2720,7 +2752,7 @@ mod tests {
     #[test]
     fn test_run_subcommand_resolves_namespaced_target() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();
@@ -2739,11 +2771,11 @@ mod tests {
     fn test_run_subcommand_multi_namespaced() {
         let engine = engine_from_files(&[
             (
-                "ns_llm/summarize.baml",
+                "llm/summarize.baml",
                 "function Summarize(text: string) -> string { text }",
             ),
             (
-                "ns_util/greet.baml",
+                "util/greet.baml",
                 "function Greet(name: string) -> string { name }",
             ),
         ]);
@@ -2763,8 +2795,8 @@ mod tests {
     #[test]
     fn test_run_subcommand_namespaced_name_collision_errors() {
         let engine = engine_from_files(&[
-            ("ns_llm/foo.baml", "function Foo() -> int { 1 }"),
-            ("ns_util/foo.baml", "function Foo() -> int { 2 }"),
+            ("llm/foo.baml", "function Foo() -> int { 1 }"),
+            ("util/foo.baml", "function Foo() -> int { 2 }"),
         ]);
         let mut args = run_args();
         args.functions = vec!["llm.Foo".into(), "util.Foo".into()];
@@ -2781,7 +2813,7 @@ mod tests {
     #[test]
     fn test_run_subcommand_namespaced_resolves_via_bare_name() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();
@@ -2796,7 +2828,7 @@ mod tests {
     #[test]
     fn test_run_subcommand_unknown_function_errors() {
         let engine = engine_from_files(&[(
-            "ns_llm/summarize.baml",
+            "llm/summarize.baml",
             "function Summarize(text: string) -> string { text }",
         )]);
         let mut args = run_args();

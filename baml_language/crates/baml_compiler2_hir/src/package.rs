@@ -25,13 +25,11 @@ use crate::{
     namespace::{NameConflict, NamespaceId, NamespaceItems, namespace_items},
 };
 
-/// A namespace name that shadows a root-level declaration.
+/// A namespace and a root-level declaration with the same name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceShadow<'db> {
-    /// The namespace name that shadows (e.g., "foo" from `ns_foo/`).
+    /// The namespace name that shadows (e.g., "foo" from `foo/`).
     pub ns_name: Name,
-    /// The full namespace path (e.g., `["foo"]` or `["foo", "bar"]`).
-    pub ns_path: Vec<Name>,
     /// The root-level definition being shadowed.
     pub shadowed_def: Definition<'db>,
 }
@@ -54,7 +52,7 @@ impl<'db> NamespaceShadow<'db> {
 
         let kind = def.kind_name();
         let message = format!(
-            "`{}` is both a root-level {kind} and the namespace `ns_{}/`",
+            "`{}` is both a root-level {kind} and the namespace `{}/`",
             self.ns_name, self.ns_name
         );
 
@@ -64,9 +62,9 @@ impl<'db> NamespaceShadow<'db> {
             diag = diag.with_primary(
                 Span { file_id, range },
                 format!(
-                    "rename this {kind} or the namespace: `{}.X` reads a member of the {kind}, \
-                     `root.{}.X` an item of the namespace",
-                    self.ns_name, self.ns_name
+                    "`root.{0}.X` would have two meanings: rename this {kind} or the folder, or \
+                     call the folder `_{0}/` if it shouldn't be a namespace",
+                    self.ns_name
                 ),
             );
         }
@@ -169,8 +167,8 @@ pub fn edge_table(db: &dyn crate::Db, root: SourceRoot) -> Vec<(Name, SourceRoot
     edges
 }
 
-/// The spelling of the edge from a package to itself — Rust's `crate`.
-pub const ROOT_SEGMENT: &str = "root";
+/// The spelling of the edge from a package to itself.
+pub use baml_parser::names::ROOT_SEGMENT;
 
 /// How the first segment of a path is read. Decided ONCE, here in HIR, and
 /// handed to every consumer: nothing downstream maps a head name to a
@@ -506,10 +504,9 @@ pub fn package_items<'db>(db: &'db dyn crate::Db, root: SourceRoot) -> PackageIt
     // `IndexSet` (not `HashSet`) so the downstream `namespaces` map is built
     // in a deterministic insertion order. Without this, when two namespaces
     // declare items with the same short name (e.g. two `Status` enums in
-    // different `ns_*/` directories), downstream consumers that key by short
-    // name (`baml_compiler2_mir::lower::enum_variants`) see whichever
-    // namespace was inserted last — flipping the choice of bytecode lowering
-    // path across runs.
+    // different folders), downstream consumers that key by short name
+    // (`baml_compiler2_mir::lower::enum_variants`) see whichever namespace was
+    // inserted last — flipping the choice of bytecode lowering path across runs.
     let mut ns_paths: indexmap::IndexSet<Vec<Name>> = indexmap::IndexSet::new();
     for file in root.files(db) {
         let pkg_info = crate::file_package::file_package(db, *file);
@@ -526,22 +523,15 @@ pub fn package_items<'db>(db: &'db dyn crate::Db, root: SourceRoot) -> PackageIt
         namespaces.insert(ns_path, items.clone());
     }
 
-    // Detect namespace names that shadow root-level declarations.
+    // Namespaces that share their name with a root-level declaration.
     let mut shadows: Vec<NamespaceShadow<'db>> = Vec::new();
     if let Some(root_ns) = namespaces.get(&vec![] as &Vec<Name>) {
-        for ns_path in namespaces.keys() {
-            if ns_path.is_empty() {
-                continue;
-            }
-            let first_segment = &ns_path[0];
-            if let Some(def) = root_ns
-                .types
-                .get(first_segment)
-                .or_else(|| root_ns.values.get(first_segment))
-            {
+        let top_level: indexmap::IndexSet<&Name> =
+            namespaces.keys().filter_map(|path| path.first()).collect();
+        for name in top_level {
+            if let Some(def) = root_ns.types.get(name).or_else(|| root_ns.values.get(name)) {
                 shadows.push(NamespaceShadow {
-                    ns_name: first_segment.clone(),
-                    ns_path: ns_path.clone(),
+                    ns_name: name.clone(),
                     shadowed_def: *def,
                 });
             }

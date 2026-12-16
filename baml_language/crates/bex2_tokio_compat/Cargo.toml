@@ -16,8 +16,12 @@ crate-type = [ "rlib" ]
 [lints]
 workspace = true
 
-[dependencies]
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 tokio = { workspace = true, features = [ "net", "rt", "rt-multi-thread", "sync", "time" ] }
 
+[target.'cfg(target_family = "wasm")'.dependencies]
+bex2_blocking = { workspace = true }
+tokio = { workspace = true, features = [ "rt", "sync", "macros", "io-util" ] }
+
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

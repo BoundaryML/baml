@@ -53,6 +53,7 @@ mod param;
 pub mod pattern_overlap;
 mod primitive;
 mod realized_ty;
+pub mod refs;
 mod runtime_ty;
 pub mod simplify_sap;
 mod structural_interface;
@@ -77,6 +78,7 @@ pub use int::IntShiftError;
 pub use names::*;
 pub use param::*;
 pub use primitive::*;
+pub use refs::{Boxed, CloneRef, ReadRef, RefLike, SameRepr};
 pub use runtime_ty::*;
 pub use structural_interface::StructuralInterface;
 pub use template::SubstituteError;
@@ -308,6 +310,7 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::Future(..)
             | Ty::Function { .. }
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::Unknown
             | Ty::Error => false,
         }
@@ -369,6 +372,7 @@ impl<N: Clone + PartialEq> Ty<N> {
             | Ty::TypeVar(..)
             | Ty::AssociatedTypeProjection { .. }
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::Error => false,
         }
     }
@@ -793,7 +797,7 @@ impl<N: Clone> LoweringTy<N> {
     /// funnels through here so the structure is described in exactly one place.
     pub fn render_with(&self, s: &dyn TyRenderStrategy<N>) -> String {
         match self {
-            LoweringTy::Class(qn, type_args) => {
+            LoweringTy::Class(qn, type_args) | LoweringTy::GenericTypeAlias(qn, type_args) => {
                 let mut out = s.qtn(qn);
                 if !type_args.is_empty() {
                     let args: Vec<_> = type_args.iter().map(|a| a.render_with(s)).collect();

@@ -25,11 +25,11 @@ use bex2_heap_types::{
     ArenaList, ArenaMap, ArrayObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
     CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
     FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapObject,
-    Object, ObjectLayout, OpaqueBexTask, PackageArena, PackageKind, PackageObject,
-    RawFunctionObject, RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData,
-    RustInstanceObject, RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject,
-    StringObject, StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject,
-    TruncatedTypeTag, TupleObject, TypeObject, TypeTag, Value, write_header,
+    Object, ObjectLayout, PackageArena, PackageKind, PackageObject, RawFunctionObject,
+    RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
+    RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject, StringObject,
+    StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject, TruncatedTypeTag,
+    TupleObject, TypeObject, TypeTag, Value, write_header,
 };
 
 /// Test helper: dummy non-null `EntryPoint` (never called in heap tests).
@@ -517,6 +517,7 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
         type_id: std::any::TypeId::of::<DropCtx>,
         drop_fn: check_post_stw_drop,
         clone_fn: None,
+        traced: None,
     };
 
     let mut mutator = Mutator::standalone(8 * 1024);
@@ -822,6 +823,7 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: set_flag,
         clone_fn: None,
+        traced: None,
     };
 
     let mut mutator = Mutator::standalone(16 * 1024);
@@ -941,7 +943,7 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
     let r_rf = mutator.push_root(val_obj(rf));
 
     // 4. Future (64B) with task pointer, value, and trace.
-    let fake_task = 0xDEAD_BEE0usize as *mut OpaqueBexTask;
+    let fake_task = 0xDEAD_BEE0u64;
     let fut = mutator.alloc_future(fake_task);
     let r_fut = mutator.push_root(val_obj(fut));
     let fut_res = mutator.alloc_string("future-result-012345678901234567890");
@@ -1106,6 +1108,7 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: rust_drop,
         clone_fn: None,
+        traced: None,
     };
 
     fn on_enqueued(ctx: *const c_void) {
@@ -1962,6 +1965,7 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
         type_id: std::any::TypeId::of::<AtomicBool>,
         drop_fn: set_flag,
         clone_fn: None,
+        traced: None,
     };
     YOUNG_DROPPED.store(false, Ordering::SeqCst);
     OLD_DROPPED.store(false, Ordering::SeqCst);
@@ -2142,6 +2146,7 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
         type_id: std::any::TypeId::of::<()>,
         drop_fn: on_drop,
         clone_fn: None,
+        traced: None,
     };
     DROPPED.store(0, Ordering::SeqCst);
 

@@ -71,7 +71,7 @@ pub fn sync_workspace_to_disk(
                 if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
                     fs::remove_dir_all(&sdk_link_abs)?;
                 } else {
-                    fs::remove_file(&sdk_link_abs)?;
+                    remove_symlink_or_file(&sdk_link_abs, &meta)?;
                 }
             }
             create_dir_symlink(&resolved_target, &sdk_link_abs)?;
@@ -141,13 +141,25 @@ fn prune_stale_under(
             if expected.contains(rel) {
                 has_live_children = true;
             } else {
-                fs::remove_file(&path)?;
+                remove_symlink_or_file(&path, &meta)?;
                 report.removed.push(rel.to_path_buf());
             }
         }
     }
 
     Ok(has_live_children)
+}
+
+fn remove_symlink_or_file(path: &Path, meta: &fs::Metadata) -> Result<(), std::io::Error> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if meta.file_type().is_symlink_dir() {
+            return fs::remove_dir(path);
+        }
+    }
+    let _ = meta;
+    fs::remove_file(path)
 }
 
 fn create_dir_symlink(target: &Path, link: &Path) -> Result<(), std::io::Error> {

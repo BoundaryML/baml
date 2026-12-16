@@ -181,9 +181,11 @@ namespace baml.http:
   function _default_connect_timeout
   function _default_timeout
   function _fetch
+  function _render_url_single
   function _send
   function _send_sse
   function _timeout_nanos
+  function _url_as_str
   function fetch
   function reject_websocket
   function send
@@ -337,12 +339,21 @@ namespace baml.spawn:
   type Modifier
   class Plan<T, E> { methods: [new, wrap, with] }
   class Root { methods: [new] }
+  class TaskId { methods: [current] }
   function __spawn<T, E>
+  function _task_id_eq
+  function _task_id_hash
+  function _task_id_to_string
 namespace baml.sync:
+  class Channel<T> { methods: [bounded, unbounded, send, try_send, send_timeout, recv, try_recv, recv_timeout, close, is_closed, len, capacity, is_empty, is_full, _try_send_raw, _send_raw, _recv_timeout_raw] }
+  class ChannelClosed { methods: [] }
+  class ChannelEmpty { methods: [] }
+  class ChannelFull { methods: [] }
   class Permit { methods: [release] }
   class Semaphore { methods: [new, capacity, active_count, queued_count, acquire, with, _admit] }
   class Ticket { methods: [] }
   function _admitted
+  function _channel_new<T>
   function _enter
   function _exit
   function _held<K>
@@ -416,6 +427,31 @@ namespace baml.toml:
   function item_from_json
   function item_to_json
   function table_from_json
+namespace baml.url:
+  class Domain { methods: [] }
+  class Error { methods: [] }
+  enum ErrorKind
+  type Host
+  class Ipv4 { methods: [] }
+  class Ipv6 { methods: [address] }
+  class Origin { methods: [is_tuple, is_opaque, scheme, host, host_str, port, _to_string, _eq, _hash_key] }
+  class Url { methods: [join, to_file_path, scheme, username, password, host, host_str, domain, port, port_or_known_default, origin, path, path_segments, query, query_pairs, query_param, fragment, cannot_be_a_base, as_str, with_scheme, with_username, with_password, with_host, with_port, with_path, with_query, with_query_pairs, append_query_pair, with_fragment] }
+  function _cmp_ints
+  function _format_ipv6
+  function _hash_ints
+  function _host_to_str
+  function _parse
+  function _parse_for_decode
+  function form_urldecode
+  function form_urlencode
+  function from_file_path
+  function is_valid
+  function parse
+  function parse_host
+  function percent_decode
+  function percent_decode_bytes
+  function percent_encode
+  function try_parse
 namespace baml.ws:
   class CloseEvent { methods: [] }
   class WebSocket { methods: [send, next, close] }

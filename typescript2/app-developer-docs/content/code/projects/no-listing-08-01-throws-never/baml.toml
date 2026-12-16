@@ -1,5 +1,5 @@
 [package]
-name = "no-listing-08-01-throws-never"
+name = "no_listing_08_01_throws_never"
 
 # [scripts]
 # dev = "-f main"

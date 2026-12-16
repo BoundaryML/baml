@@ -121,10 +121,15 @@ impl StringSliceObject {
 #[repr(transparent)]
 pub struct SharedStr(ThinArc<SharedStrInner>);
 impl SharedStr {
-    /// How many references there are, for a test to see one released.
     #[cfg(test)]
     pub(crate) fn strong_count(&self) -> u64 {
         self.0.strong_count()
+    }
+
+    /// Returns `true` if there are no other `SharedStr` references to the same backing.
+    #[inline]
+    pub fn is_unique(&self) -> bool {
+        self.0.is_unique()
     }
 
     pub fn byte_len(&self) -> usize {

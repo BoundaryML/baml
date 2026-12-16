@@ -6,7 +6,7 @@ fn create_project(dir: &Path) {
     std::fs::write(
         dir.join("baml.toml"),
         r#"[package]
-name = "profile-e2e"
+name = "profile_e2e"
 
 [test]
 default = "regular"
@@ -22,7 +22,7 @@ args = ["-i", "::unit::"]
 "#,
     )
     .unwrap();
-    let src = dir.join("baml_src/ns_orders");
+    let src = dir.join("baml_src/orders");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(
         src.join("tests.baml"),
@@ -155,7 +155,7 @@ fn profile_exclusion_prunes_a_lazy_testset_before_expansion() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "unit" {
   test "works" { assert.is_true(true) }
@@ -214,7 +214,7 @@ fn includes_layer_contradictions_and_broad_excludes_prune_lazy_collectors() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "unit" {
   test "works" { assert.is_true(true) }
@@ -264,7 +264,7 @@ fn double_colon_is_reserved_inside_declared_test_names() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"test "bad::name" { assert.is_true(true) }"#,
     )
     .unwrap();
@@ -280,7 +280,7 @@ fn nested_reserved_names_are_discovery_errors_not_sentinel_tests() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "outer" {
   test "bad::name" { assert.is_true(true) }
@@ -312,7 +312,7 @@ fn console_leaf_ids_match_list_ids_for_passes_and_failures() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "console" {
   test "passes" { assert.is_true(true) }
@@ -357,7 +357,7 @@ fn failed_expansion_is_not_cached_and_literal_slash_selector_is_legal() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 testset "transient" {
   if (baml.env.get("PROFILE_EXPAND_OK") != "1") {
@@ -395,7 +395,7 @@ fn registration_suffixes_count_registered_names() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
-        tmp.path().join("baml_src/ns_orders/tests.baml"),
+        tmp.path().join("baml_src/orders/tests.baml"),
         r#"
 test "registration" {
   let c = testing.TestCollector.new("");

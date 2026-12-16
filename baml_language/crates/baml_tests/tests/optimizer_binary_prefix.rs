@@ -6,7 +6,7 @@ use bex_external_types::BexExternalValue;
 use bex_vm_types::Object;
 use indexmap::IndexMap;
 
-const BACKTICKS: &str = include_str!("../baml_src/ns_backtick_strings/backtick_strings.baml");
+const BACKTICKS: &str = include_str!("../baml_src/backtick_strings/backtick_strings.baml");
 const SOURCE: &str = r#"
 class PrefixCounter { value: int }
 // Each calls itself on a path never taken, which keeps its calls from being

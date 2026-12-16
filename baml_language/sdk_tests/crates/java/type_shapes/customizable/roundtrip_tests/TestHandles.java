@@ -24,6 +24,7 @@ package roundtrip_tests;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import baml_bridge.Union2;
 import baml_sdk.baml.fs.File;
 import baml_sdk.baml.fs.Fns;
 import baml_sdk.baml.http.Response;
@@ -72,7 +73,7 @@ class TestHandles {
         server.start();
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/";
-            Response resp = baml_sdk.baml.http.Fns.fetch(url);
+            Response resp = baml_sdk.baml.http.Fns.fetch(new Union2.Arm0<>(url));
             assertEquals(200L, resp.status_code());
             assertTrue(resp.ok());
             assertEquals(new String(HTTP_BODY, StandardCharsets.UTF_8), resp.text());

@@ -26,8 +26,8 @@ def main():
     env = dict(os.environ, BOUNDARY_API_KEY="local", BAML_TELEMETRY=args.telemetry)
     for name, command in [("nightly", ["baml"]), ("local", [local])]:
         project = output / name
-        project.mkdir()
-        for file in ["baml.toml", "main.baml"]:
+        (project / "baml_src").mkdir(parents=True)
+        for file in ["baml.toml", "baml_src/main.baml"]:
             shutil.copyfile(HERE / file, project / file)
         run_env = dict(env, BAML_TOOLCHAIN=args.nightly) if name == "nightly" else env
         # Run from the project directory: the pinned nightly predates `--project-dir`.

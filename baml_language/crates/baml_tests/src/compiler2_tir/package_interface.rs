@@ -129,13 +129,13 @@ fn fixture_db() -> ProjectDatabase {
     let mut db = make_db();
     db.file("main.baml", FIXTURE);
     db.file(
-        "ns_util/helpers.baml",
+        "util/helpers.baml",
         "function helper() -> int throws never {\n    1\n}\n",
     );
     // A namespace whose ONLY item is an interface: before interface export its
     // namespace was invisible in the interface (interfaces were dropped and
     // nothing else exported from it).
-    db.file("ns_shapes/only_iface.baml", "interface Marker {\n}\n");
+    db.file("shapes/only_iface.baml", "interface Marker {\n}\n");
     db
 }
 

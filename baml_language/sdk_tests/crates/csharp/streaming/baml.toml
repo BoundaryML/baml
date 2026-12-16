@@ -1,5 +1,5 @@
 [package]
-name = "csharp-streaming"
+name = "csharp_streaming"
 
 [generator.csharp]
 output_type = "csharp"

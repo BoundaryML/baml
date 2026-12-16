@@ -1,30 +1,109 @@
 //! File discovery utilities.
 
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
 };
 
+use baml_project_root::BAML_TOML;
 use ignore::WalkBuilder;
 
-/// Discover all BAML files in a project directory.
+/// Discover the BAML files of the package at `root`. A folder inside it that
+/// has its own `baml.toml` is another package, so nothing in it is returned.
 ///
 /// Standard ignore files and hidden entries are respected, directory links are
 /// followed, and individual traversal errors are skipped. The returned paths
 /// are sorted for deterministic ordering.
 pub fn discover_baml_files(root: &Path) -> Vec<PathBuf> {
-    let mut files = Vec::new();
+    let mut builder = walker(root);
+    stop_at_packages(&mut builder);
+    collect_baml_files(&builder)
+}
 
-    let mut builder = WalkBuilder::new(root);
-    builder.standard_filters(true).follow_links(true);
+/// Discover every BAML file below `dir`, whichever package it belongs to.
+/// Walks like [`discover_baml_files`] otherwise.
+pub fn discover_baml_files_in_tree(dir: &Path) -> Vec<PathBuf> {
+    collect_baml_files(&walker(dir))
+}
 
-    for entry in builder.build().filter_map(Result::ok) {
-        let path = entry.path();
-        if path.is_file() && path.extension() == Some(OsStr::new("baml")) {
-            files.push(entry.into_path());
+/// The BAML files that [`discover_baml_files`] leaves out of `root` only because
+/// of an ignore file. Hidden ones are not among them.
+pub fn ignored_baml_files(root: &Path) -> Vec<PathBuf> {
+    let mut builder = walker(root);
+    builder.standard_filters(false).hidden(true);
+    stop_at_packages(&mut builder);
+    let read: HashSet<PathBuf> = discover_baml_files(root).into_iter().collect();
+    let mut files = collect_baml_files(&builder);
+    files.retain(|file| !read.contains(file));
+    files
+}
+
+/// Leave out every folder with its own `baml.toml`.
+fn stop_at_packages(builder: &mut WalkBuilder) {
+    builder.filter_entry(|entry| {
+        entry.depth() == 0 || !entry.path().is_dir() || !entry.path().join(BAML_TOML).is_file()
+    });
+}
+
+/// Every file below `dir` that the layout of a project depends on, without
+/// looking in folders called like one of `skip`. Walks like
+/// [`discover_baml_files`], except that links to folders are not followed (what
+/// they lead to is checked where it is) and that errors are returned.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn project_files_below(dir: &Path, skip: &'static [&'static str]) -> crate::workspace::Walked {
+    let mut builder = walker(dir);
+    builder.follow_links(false).filter_entry(move |entry| {
+        let is_skipped = skip.iter().any(|name| entry.file_name() == *name);
+        entry.depth() == 0 || !is_skipped || !entry.path().is_dir()
+    });
+    let mut walked = crate::workspace::Walked::default();
+    for entry in builder.build() {
+        match entry {
+            Ok(entry) => {
+                if crate::workspace::is_project_file(entry.path()) && entry.path().is_file() {
+                    walked.files.push(entry.into_path());
+                }
+            }
+            // Deleted while the walk was running.
+            Err(error)
+                if error
+                    .io_error()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+            Err(error) => {
+                let place = match &error {
+                    ignore::Error::WithPath { path, .. } => path.clone(),
+                    ignore::Error::WithDepth { err, .. } => match &**err {
+                        ignore::Error::WithPath { path, .. } => path.clone(),
+                        _ => dir.to_path_buf(),
+                    },
+                    _ => dir.to_path_buf(),
+                };
+                walked.unreadable.push((place, error.to_string()));
+            }
         }
     }
+    walked.files.sort();
+    walked
+}
 
+fn walker(root: &Path) -> WalkBuilder {
+    let mut builder = WalkBuilder::new(root);
+    builder.standard_filters(true).follow_links(true);
+    builder
+}
+
+fn collect_baml_files(builder: &WalkBuilder) -> Vec<PathBuf> {
+    collect_files(builder, |path| path.extension() == Some(OsStr::new("baml")))
+}
+
+fn collect_files(builder: &WalkBuilder, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = builder
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| wanted(entry.path()) && entry.path().is_file())
+        .map(ignore::DirEntry::into_path)
+        .collect();
     files.sort();
     files
 }
@@ -51,6 +130,40 @@ mod tests {
         write(&root.join("not-baml.txt"));
 
         assert_eq!(discover_baml_files(root), vec![nested, top_level]);
+    }
+
+    #[test]
+    fn ignored_files_are_known_and_hidden_ones_are_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for file in ["main.baml", "env/a.baml", ".env/b.baml", "inner/c.baml"] {
+            write(&root.join(file));
+        }
+        fs::write(root.join("inner/baml.toml"), "").unwrap();
+        fs::write(root.join(".ignore"), "env/\n").unwrap();
+        assert_eq!(discover_baml_files(root), [root.join("main.baml")]);
+        assert_eq!(ignored_baml_files(root), [root.join("env/a.baml")]);
+    }
+
+    #[test]
+    fn stops_at_a_folder_with_its_own_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let main = root.join("main.baml");
+        let own = root.join("packages/own.baml");
+        let inner = root.join("packages/inner/a/inner.baml");
+        for path in [&main, &own, &inner] {
+            write(path);
+        }
+        fs::write(root.join("baml.toml"), "").unwrap();
+        fs::write(root.join("packages/inner/baml.toml"), "").unwrap();
+
+        assert_eq!(discover_baml_files(root), vec![main.clone(), own.clone()]);
+        assert_eq!(
+            discover_baml_files(&root.join("packages/inner")),
+            vec![inner.clone()]
+        );
+        assert_eq!(discover_baml_files_in_tree(root), vec![main, inner, own]);
     }
 
     #[test]

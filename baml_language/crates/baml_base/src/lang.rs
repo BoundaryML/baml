@@ -145,6 +145,41 @@ impl LangPackage {
         }
         false
     }
+
+    /// Whether generated clients put the package at their root rather than
+    /// under [`VENDOR_SEGMENT`]. The core language packages live at the root,
+    /// every other dependency under `vendor`.
+    pub const fn is_at_sdk_root(self) -> bool {
+        match self {
+            Self::Baml | Self::Reflect | Self::Ai => true,
+            Self::Log
+            | Self::Trace
+            | Self::Testing
+            | Self::Assert
+            | Self::Openai
+            | Self::Anthropic
+            | Self::Typesafeai
+            | Self::Google
+            | Self::Aws
+            | Self::Vercel
+            | Self::ClaudeCode
+            | Self::Codex => false,
+        }
+    }
+}
+
+/// The module of a generated client that every dependency outside its root
+/// lives under.
+pub const VENDOR_SEGMENT: &str = "vendor";
+
+/// The root modules dependencies live in, in every generated client. A
+/// namespace directly in a package cannot have one of these names.
+pub fn dependency_root_segments() -> impl Iterator<Item = &'static str> {
+    LangPackage::ALL
+        .into_iter()
+        .filter(|package| package.is_at_sdk_root())
+        .map(LangPackage::manifest_name)
+        .chain([VENDOR_SEGMENT])
 }
 
 /// `a == b` for `const` evaluation.

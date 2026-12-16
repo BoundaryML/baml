@@ -987,6 +987,8 @@ fn wave5_literal_unions_single_literals_and_hardening_cargo_checks() {
         Name::new("Trim"),
         ExportedType::TypeAlias {
             qtn: WireName::qualified(DepSlot::SELF, csv_ns.clone(), Name::new("Trim")),
+            generic_params: Vec::new(),
+            generic_param_bounds: Vec::new(),
             resolved: Ty::Union(Box::new([
                 Ty::Literal(Literal::String("none".to_string()), Freshness::Fresh),
                 Ty::Literal(Literal::String("headers".to_string()), Freshness::Fresh),

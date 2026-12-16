@@ -1,7 +1,7 @@
 // The right side of `&&` / `||` is checked with what the left side proved,
 // for a bare local binding that no closure captures. These are the cases that
 // must stay errors. The cases that compile, and their run-time behavior, are
-// in the corpus namespace `ns_short_circuit_narrowing`.
+// in the corpus namespace `short_circuit_narrowing`.
 
 class A {
     a: int,

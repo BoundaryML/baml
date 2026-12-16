@@ -3,10 +3,7 @@
 
 use std::ptr::NonNull;
 
-use bex2_abi::{
-    OSWorker, OSWorkerHeader, RtPanic, small_string_as_str, value_as_raw_ptr, value_from_parts,
-    value_layout,
-};
+use bex2_abi::{OSWorker, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout};
 use bex2_heap_types::{
     CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmallStringObject,
     StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
@@ -35,9 +32,11 @@ pub unsafe extern "C" fn baml_rt_alloc(worker: *mut OSWorker, size: usize) -> *m
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_instance(
     worker: *mut OSWorker,
-    class: Option<ThinPtr<ClassObject>>,
+    class: *const u8,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `ClassObject` or null.
+    let class = unsafe { ThinPtr::<ClassObject>::from_raw_addr(class) };
     let val = match class {
         Some(cls) => unsafe { (*worker).alloc_instance_val(cls) },
         None => Value::NULL,
@@ -150,9 +149,11 @@ pub unsafe fn alloc_string_slice(
 pub unsafe extern "C" fn baml_rt_alloc_array(
     worker: *mut OSWorker,
     cap: usize,
-    elem_ty: Option<ThinPtr<TypeObject>>,
+    elem_ty: *const u8,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `TypeObject` or null.
+    let elem_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(elem_ty) };
     let w = unsafe { &mut *worker };
     let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let val = w.alloc_array_val(cap, ty);
@@ -166,10 +167,14 @@ pub unsafe extern "C" fn baml_rt_alloc_array(
 pub unsafe extern "C" fn baml_rt_alloc_map(
     worker: *mut OSWorker,
     cap: usize,
-    key_ty: Option<ThinPtr<TypeObject>>,
-    val_ty: Option<ThinPtr<TypeObject>>,
+    key_ty: *const u8,
+    val_ty: *const u8,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `TypeObject` or null.
+    let key_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(key_ty) };
+    // SAFETY: compiled code passes a live `TypeObject` or null.
+    let val_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(val_ty) };
     let w = unsafe { &mut *worker };
     let kty = key_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let vty = val_ty.unwrap_or_else(|| w.sentinels().unknown_type);
@@ -225,7 +230,7 @@ pub unsafe extern "C" fn baml_rt_alloc_tuple(
 pub unsafe extern "C" fn baml_rt_alloc_closure(
     worker: *mut OSWorker,
     entry_ptr: *const u8,
-    function_ptr: Option<ThinPtr<RawFunctionObject>>,
+    function_ptr: *const u8,
     layout_raw: u64,
     type_args_ptr: *const Value,
     type_arg_count: usize,
@@ -233,6 +238,8 @@ pub unsafe extern "C" fn baml_rt_alloc_closure(
     cap_count: usize,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `RawFunctionObject` or null.
+    let function_ptr = unsafe { ThinPtr::<RawFunctionObject>::from_raw_addr(function_ptr) };
     let type_args = if type_arg_count == 0 || type_args_ptr.is_null() {
         &[]
     } else {
@@ -261,8 +268,8 @@ pub unsafe extern "C" fn baml_rt_alloc_closure(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_cell(
     worker: *mut OSWorker,
-    initial_hdr: usize,
-    initial_pay: usize,
+    initial_hdr: u64,
+    initial_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe { (*worker).alloc_cell_val(value_from_parts(initial_hdr, initial_pay)) };
@@ -276,12 +283,14 @@ pub unsafe extern "C" fn baml_rt_alloc_cell(
 pub unsafe extern "C" fn baml_rt_alloc_bound_method(
     worker: *mut OSWorker,
     entry_ptr: *const u8,
-    function_ptr: Option<ThinPtr<RawFunctionObject>>,
+    function_ptr: *const u8,
     layout_raw: u64,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `RawFunctionObject` or null.
+    let function_ptr = unsafe { ThinPtr::<RawFunctionObject>::from_raw_addr(function_ptr) };
     let val = match function_ptr {
         Some(func) => unsafe {
             (*worker).alloc_bound_method_val(
@@ -305,84 +314,96 @@ pub unsafe extern "C" fn baml_rt_collect(worker: *mut OSWorker) {
     unsafe { (*worker).collect(0) };
 }
 
-/// Cold slow-path handler invoked from compiled function prologues (`fp < worker.stack_limit`).
-///
-/// 1. If a Stop-The-World GC has been requested (`stw_requested`), enters the
-///    STW safepoint and blocks until GC finishes and restores `stack_limit`.
-/// 2. Otherwise, if a real task stack limit is configured (`saved_stack_limit != 0`)
-///    and the current stack pointer has crossed below it, throws a `StackOverflow` panic.
-/// 3. Restores `stack_limit` via Dekker `SeqCst` ordering (`set_task_stack_limit`) so an
-///    in-flight STW poison is never clobbered.
-/// 4. Returns `1` iff cooperative preemption was requested on this `OSWorker` (so the
-///    compiled cold prologue invokes naked `baml_rt_yield()` with zero Rust frames on
-///    `BexTaskStack`), else `0`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWorkerHeader) -> u8 {
-    // SAFETY: Caller passes the live pinned `*mut OSWorker`.
-    let worker = unsafe { &mut *worker_header };
+#[cfg(not(stackless))]
+mod safepoint_abi {
+    use bex2_abi::{OSWorkerHeader, RtPanic};
 
-    if worker.runtime().safepoint.is_stw_requested() {
-        worker.poll_safepoint();
+    /// Cold slow-path handler invoked from compiled function prologues (`fp < worker.stack_limit`).
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(
+        worker_header: *mut OSWorkerHeader,
+    ) -> u8 {
+        // SAFETY: Caller passes the live pinned `*mut OSWorker`.
+        let worker = unsafe { &mut *worker_header };
+
+        if worker.runtime().safepoint.is_stw_requested() {
+            worker.poll_safepoint();
+            if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
+                && sched.take_preempt_request_from_anchor(worker)
+            {
+                return 1;
+            }
+            return 0;
+        }
+
+        let saved = worker.saved_stack_limit();
+        let task_limit = saved as usize;
+        if task_limit != 0 {
+            let stack_probe: usize = 0;
+            let current_sp = (&raw const stack_probe) as usize;
+            if current_sp < task_limit {
+                if let Some((exc, ctx)) = worker.runtime().stack_overflow_pair() {
+                    worker.set_exception_with_context(exc, ctx);
+                } else {
+                    worker.throw_panic(RtPanic::StackOverflow("stack overflow"));
+                }
+                return 0;
+            }
+        }
+
+        worker.set_task_stack_limit(saved);
         if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
             && sched.take_preempt_request_from_anchor(worker)
         {
             return 1;
         }
-        return 0;
+        0
     }
 
-    let saved = worker.saved_stack_limit();
-    let task_limit = saved as usize;
-    if task_limit != 0 {
-        let stack_probe: usize = 0;
-        let current_sp = (&raw const stack_probe) as usize;
-        if current_sp < task_limit {
-            // NB-70 + NB-18: Zero-allocation typed StackOverflow panic using the
-            // pre-allocated `(StackOverflow, Context)` pair rooted in `Runtime`,
-            // performing ZERO heap allocations, ZERO GC, and ZERO locks on an
-            // already-overflowed stack.
-            if let Some((exc, ctx)) = worker.runtime().stack_overflow_pair() {
-                worker.set_exception_with_context(exc, ctx);
-            } else {
-                // Fallback only for bare Rust unit tests that never ran `baml_program_init`.
-                worker.throw_panic(RtPanic::StackOverflow("stack overflow"));
-            }
-            return 0;
+    /// Cold slow-path handler invoked from compiled loop backedge safepoint polls.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
+        // SAFETY: Caller passes the live pinned `*mut OSWorker`.
+        let worker = unsafe { &mut *worker_header };
+
+        if worker.runtime().safepoint.is_stw_requested() {
+            worker.poll_safepoint();
         }
-    }
 
-    worker.set_task_stack_limit(saved);
-    if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
-        && sched.take_preempt_request_from_anchor(worker)
-    {
-        return 1;
+        let saved = worker.saved_stack_limit();
+        worker.set_task_stack_limit(saved);
+        if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
+            && sched.take_preempt_request_from_anchor(worker)
+        {
+            return 1;
+        }
+        0
     }
-    0
 }
 
-/// Cold slow-path handler invoked from compiled loop backedge safepoint polls
-/// (`(worker.stack_limit as isize) < 0`).
-///
-/// Unlike [`baml_rt_safepoint_or_overflow`], this helper NEVER checks stack depth
-/// or throws `StackOverflow`: it enters an active Stop-The-World safepoint if
-/// requested, restores `stack_limit` via Dekker `SeqCst` ordering, and returns `1`
-/// iff cooperative preemption was requested (so the compiled cold block invokes
-/// naked `baml_rt_yield()` with zero Rust frames on `BexTaskStack`).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
-    // SAFETY: Caller passes the live pinned `*mut OSWorker`.
-    let worker = unsafe { &mut *worker_header };
+#[cfg(stackless)]
+mod safepoint_abi {
+    use bex2_abi::{OSWorker, OSWorkerHeader};
 
-    if worker.runtime().safepoint.is_stw_requested() {
-        worker.poll_safepoint();
+    /// Stackless model: prologue slow path, called only when a new frame would
+    /// start below `worker.stack_limit`. Raises `baml.panics.StackOverflow`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(
+        worker_header: *mut OSWorkerHeader,
+    ) -> u8 {
+        // SAFETY: Caller passes the live worker.
+        bex2_scheduler::stackless::safepoint_or_overflow(unsafe {
+            &mut *worker_header.cast::<OSWorker>()
+        })
     }
 
-    let saved = worker.saved_stack_limit();
-    worker.set_task_stack_limit(saved);
-    if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
-        && sched.take_preempt_request_from_anchor(worker)
-    {
-        return 1;
+    /// Stackless model: back-edge slow path, called when `worker.fuel` runs out.
+    /// Refills the fuel and returns `1` when the task should yield.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
+        // SAFETY: Caller passes the live worker.
+        bex2_scheduler::stackless::safepoint_poll(unsafe { &mut *worker_header.cast::<OSWorker>() })
     }
-    0
 }
+
+pub use safepoint_abi::{baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll};

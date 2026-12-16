@@ -1,8 +1,10 @@
 package com.boundaryml.baml.gradle;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -16,6 +18,7 @@ import org.gradle.api.artifacts.Configuration;
 import org.gradle.api.artifacts.Dependency;
 import org.gradle.api.artifacts.dsl.DependencyHandler;
 import org.gradle.api.file.Directory;
+import org.gradle.api.file.FileTree;
 import org.gradle.api.plugins.JavaPlugin;
 import org.gradle.api.plugins.JavaPluginExtension;
 import org.gradle.api.provider.Provider;
@@ -46,9 +49,13 @@ import org.gradle.language.jvm.tasks.ProcessResources;
  *
  * <p>The generated tree lands under
  * {@code build/generated/sources/baml/java/main} and is (re)generated only when
- * {@code baml.toml}, {@code baml_src/**}, or the resolved CLI version change.
+ * {@code baml.toml}, a {@code baml_src/} folder, or the resolved CLI version
+ * changes.
  */
 public class BamlPlugin implements Plugin<Project> {
+
+    /** The folder in a package that holds its BAML files. */
+    private static final String BAML_SRC_DIR = "baml_src";
 
     private static final String EXTENSION_NAME = "baml";
     private static final String TASK_NAME = "generateBaml";
@@ -101,6 +108,7 @@ public class BamlPlugin implements Plugin<Project> {
 
         ProviderFactory providers = project.getProviders();
         Provider<String> executable = extension.getBamlExecutable();
+        File projectDir = project.getProjectDir();
 
         TaskProvider<GenerateBamlTask> generateBaml = project.getTasks().register(
             TASK_NAME, GenerateBamlTask.class, task -> {
@@ -112,10 +120,16 @@ public class BamlPlugin implements Plugin<Project> {
                 // Version resolved lazily at input-snapshot time (execution
                 // phase), never at configuration. Empty when the CLI is missing.
                 task.getBamlVersion().set(
-                    providers.provider(() -> resolveVersion(executable.get())));
+                    providers.provider(() -> resolveVersion(
+                        executable.get(), projectDir, extension.getSrcDir().get().getAsFile())));
                 task.getSrcDir().set(extension.getSrcDir());
                 task.getBamlToml().set(extension.getSrcDir().file("baml.toml"));
-                task.getBamlSources().from(extension.getSrcDir().dir("baml_src"));
+                task.getBamlSources().from(
+                    extension.getSrcDir().map(dir -> {
+                        File packageDir = dir.getAsFile();
+                        return project.files(
+                            bamlFiles(project, packageDir), ignoreFiles(packageDir));
+                    }));
                 task.getOutputDir().set(
                     project.getLayout().getBuildDirectory().dir(OUTPUT_DIR));
             });
@@ -160,6 +174,50 @@ public class BamlPlugin implements Plugin<Project> {
         // consumer-facing behaviour (dependencies declared, never eagerly
         // resolved) is identical.
         project.afterEvaluate(p -> manageDependencies(p, extension));
+    }
+
+    /**
+     * The files that can change what {@code baml generate} writes for the
+     * package in {@code packageDir}; see {@link GenerateBamlTask#getBamlSources()}.
+     */
+    private static FileTree bamlFiles(Project project, File packageDir) {
+        File top = workspaceOf(packageDir);
+        return project.fileTree(top == null ? packageDir : top, tree -> {
+            tree.include(
+                "**/" + BAML_SRC_DIR + "/**", "**/baml.toml", "**/baml.workspace.toml", "**/.ignore");
+            tree.exclude("**/.*/**/*");
+            // Resources copied into this build are outputs, not sources.
+            Path root = tree.getDir().toPath().toAbsolutePath().normalize();
+            Path build = project.getLayout().getBuildDirectory().get().getAsFile()
+                .toPath().toAbsolutePath().normalize();
+            if (build.startsWith(root) && !build.equals(root)) {
+                tree.exclude(
+                    root.relativize(build).toString().replace(File.separatorChar, '/') + "/**");
+            }
+        });
+    }
+
+    /**
+     * The ignore files at and above {@code packageDir}, whether they exist or
+     * not. A file tree leaves every {@code .gitignore} out, so they are named.
+     */
+    private static List<File> ignoreFiles(File packageDir) {
+        List<File> files = new ArrayList<>();
+        for (File at = packageDir.getAbsoluteFile(); at != null; at = at.getParentFile()) {
+            files.add(new File(at, ".ignore"));
+            files.add(new File(at, ".gitignore"));
+        }
+        return files;
+    }
+
+    /** The closest folder at or above {@code dir} with a {@code baml.workspace.toml}. */
+    private static File workspaceOf(File dir) {
+        for (File at = dir.getAbsoluteFile(); at != null; at = at.getParentFile()) {
+            if (new File(at, "baml.workspace.toml").isFile()) {
+                return at;
+            }
+        }
+        return null;
     }
 
     /**
@@ -363,14 +421,21 @@ public class BamlPlugin implements Plugin<Project> {
     }
 
     /**
-     * Runs {@code <executable> --version} and returns its trimmed stdout, or an
+     * Runs {@code <executable> --version} in the package's folder, where the CLI
+     * finds the toolchain that {@code baml.toml} or {@code baml.workspace.toml}
+     * selects for generation, and returns its trimmed stdout, or an
      * empty string if the executable is missing or exits non-zero. Never throws:
      * the empty-string sentinel is what makes {@link GenerateBamlTask} fail at
      * execution (with an install hint) rather than at configuration.
      */
-    static String resolveVersion(String executable) {
+    static String resolveVersion(String executable, File projectDir, File packageDir) {
+        // A path is relative to the project, as it is for generation.
+        String command = executable.contains(File.separator) && !new File(executable).isAbsolute()
+            ? new File(projectDir, executable).getPath()
+            : executable;
         try {
-            Process process = new ProcessBuilder(executable, "--version")
+            Process process = new ProcessBuilder(command, "--version")
+                .directory(packageDir.isDirectory() ? packageDir : projectDir)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start();
             byte[] stdout;

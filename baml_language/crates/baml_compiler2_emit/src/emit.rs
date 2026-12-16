@@ -2155,8 +2155,17 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         }
         if let Rvalue::Heap { op, args } = rvalue {
             let call_span = self.current_debug_span;
-            let (kind, native_key) =
-                baml_bcu::mir::legacy_vm_bridge::inline_op_legacy_vm_builtin(*op);
+            let Some((kind, native_key)) =
+                baml_bcu::mir::legacy_vm_bridge::inline_op_legacy_vm_builtin(*op)
+            else {
+                let msg_obj = self.mint_object(Object::String(
+                    format!("heap op `{}` requires the native bex2 runtime", op.name()).into(),
+                ));
+                let msg = self.add_constant(ConstValue::Object(ObjectIndex::from_raw(msg_obj)));
+                self.emit(Instruction::LoadConst(msg));
+                self.emit(Instruction::Throw);
+                return;
+            };
             let inferred_type_args = self.inferred_heap_op_type_args(op.name(), args, dest_ty);
             self.emit_heap_op_call(
                 op.name(),
@@ -3159,8 +3168,17 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 unwind: _,
             } => {
                 let call_span = self.current_debug_span;
-                let (kind, native_key) =
-                    baml_bcu::mir::legacy_vm_bridge::call_op_legacy_vm_builtin(*op);
+                let Some((kind, native_key)) =
+                    baml_bcu::mir::legacy_vm_bridge::call_op_legacy_vm_builtin(*op)
+                else {
+                    let msg_obj = self.mint_object(Object::String(
+                        format!("heap op `{}` requires the native bex2 runtime", op.name()).into(),
+                    ));
+                    let msg = self.add_constant(ConstValue::Object(ObjectIndex::from_raw(msg_obj)));
+                    self.emit(Instruction::LoadConst(msg));
+                    self.terminator_pc = Some(self.emit(Instruction::Throw));
+                    return;
+                };
                 let dest_ty = match destination {
                     Place::Local(local) => {
                         self.body.locals.get(local.0).map(|decl| decl.ty.clone())

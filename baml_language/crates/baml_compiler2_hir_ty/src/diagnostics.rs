@@ -1053,6 +1053,11 @@ pub enum TirTypeError<T> {
     DuplicateGenericParam {
         name: Name,
     } => DuplicateField,
+    /// A generic type parameter on a type alias never appears in its RHS.
+    UnusedTypeAliasGenericParam {
+        alias: Name,
+        param: Name,
+    } => DuplicateField,
     /// Wrong number of type arguments for a generic class or interface.
     WrongNumberOfTypeArgs {
         type_name: Name,
@@ -2569,6 +2574,12 @@ impl TirTypeError {
                     write!(
                         f,
                         "generic type parameter `{name}` is declared more than once"
+                    )
+                }
+                TirTypeError::UnusedTypeAliasGenericParam { alias, param } => {
+                    write!(
+                        f,
+                        "unused generic type parameter `{param}` on type alias `{alias}`"
                     )
                 }
                 TirTypeError::CannotInferLambdaParamType { param_name } => {

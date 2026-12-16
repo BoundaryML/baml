@@ -1,7 +1,7 @@
 //! FFI-boundary tests for the `bigint` builtin class (BEP-022).
 //!
 //! Most `bigint` tests were converted to in-BAML `test` blocks in
-//! `baml_src/ns_bigints/bigints.baml`. The tests below stay in Rust because
+//! `baml_src/bigints/bigints.baml`. The tests below stay in Rust because
 //! they exercise the host↔VM call boundary: they pass host `BexExternalValue`
 //! arguments (`Int`/`Bigint`) directly. The engine converts nothing there: a
 //! host `int` is no `bigint` and a host `bigint` is no `int`, whatever its

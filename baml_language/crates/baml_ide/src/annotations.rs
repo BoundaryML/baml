@@ -1092,7 +1092,7 @@ function demo(analysis_dir: string) -> int {
     fn user_assert_namespace_keeps_parameter_hints() {
         let mut builder = ProjectTest::builder();
         builder.source(
-            "ns_assert/functions.baml",
+            "assert/functions.baml",
             r#"
 function equal(actual: int, expected: int) -> bool { actual == expected }
 function is_true(condition: bool) -> bool { condition }

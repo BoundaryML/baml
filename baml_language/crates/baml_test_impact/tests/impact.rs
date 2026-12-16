@@ -1491,7 +1491,7 @@ test "also shouts" {
 
 #[test]
 fn a_bare_name_reaches_only_its_own_namespace() {
-    // `helper` in `ns_a` names `a.helper`, never `b.helper`; the root reaches
+    // `helper` in `a` names `a.helper`, never `b.helper`; the root reaches
     // `b.helper` only as `root.b.helper`.
     let a =
         "function helper() -> int {\n    1\n}\n\ntest \"a\" {\n    assert.equal(helper(), 1)\n}\n";
@@ -1500,12 +1500,8 @@ fn a_bare_name_reaches_only_its_own_namespace() {
     let b_head = "function helper() -> int {\n    1 + 1\n}\n";
     assert_eq!(
         selected_files(
-            &[("ns_a/a.baml", a), ("ns_b/b.baml", b), ("main.baml", main)],
-            &[
-                ("ns_a/a.baml", a),
-                ("ns_b/b.baml", b_head),
-                ("main.baml", main)
-            ],
+            &[("a/a.baml", a), ("b/b.baml", b), ("main.baml", main)],
+            &[("a/a.baml", a), ("b/b.baml", b_head), ("main.baml", main)],
         ),
         ["qualified"]
     );
@@ -1798,9 +1794,9 @@ fn indirection_files(main: &str, util: &str) -> Vec<String> {
     selected_files(
         &[
             ("main.baml", INDIRECTION),
-            ("ns_util/util.baml", INDIRECTION_UTIL),
+            ("util/util.baml", INDIRECTION_UTIL),
         ],
-        &[("main.baml", main), ("ns_util/util.baml", util)],
+        &[("main.baml", main), ("util/util.baml", util)],
     )
 }
 
@@ -2160,7 +2156,7 @@ test "plain" {
 
 #[test]
 fn a_keyword_namespace_segment_is_part_of_the_path() {
-    // `root.class.Al` names `Al` in `ns_class/`, though `class` is a keyword.
+    // `root.class.Al` names `Al` in `class/`, though `class` is a keyword.
     let main = r#"class C {
   v: root.class.Al,
 }
@@ -2176,11 +2172,8 @@ test "plain" {
 "#;
     assert_eq!(
         selected_files(
-            &[("main.baml", main), ("ns_class/c.baml", "type Al = int;\n")],
-            &[
-                ("main.baml", main),
-                ("ns_class/c.baml", "type Al = string;\n")
-            ],
+            &[("main.baml", main), ("class/c.baml", "type Al = int;\n")],
+            &[("main.baml", main), ("class/c.baml", "type Al = string;\n")],
         ),
         ["decode"]
     );

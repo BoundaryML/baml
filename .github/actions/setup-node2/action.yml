@@ -1,5 +1,5 @@
 # This action is specifically for typescript2/ which is a separate pnpm workspace.
-# For the main repo workspace (typescript/, engine/, etc.), use setup-node instead.
+# For the root workspace, use setup-node instead.
 #
 # Key differences from setup-node:
 # - Defaults to typescript2/ working directory and lockfile

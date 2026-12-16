@@ -4,7 +4,7 @@
 //! compiler2 pipeline through the build-time, byte-identical stdlib prefix,
 //! and verifies the resulting `Program` has the expected structure.
 //! Basic function, enum, and class execution is covered by the native suites
-//! in `baml_src/ns_prompt_parameter`, `ns_enums`, and `ns_classes`.
+//! in `baml_src/prompt_parameter`, `enums`, and `classes`.
 
 use baml_db::{CheckedWorld, ProjectDatabase};
 

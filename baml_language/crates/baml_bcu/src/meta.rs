@@ -341,6 +341,8 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
     },
     TypeAlias {
         qtn: N,
+        generic_params: Vec<ParamTy>,
+        generic_param_bounds: Vec<Vec<Interface<N>>>,
         resolved: Ty<N>,
     },
     Interface {
@@ -383,8 +385,15 @@ impl<N: Head, M: Head> MapHeads<N, M> for ExportedType<N> {
                 qtn: f(qtn)?,
                 variants: variants.clone(),
             },
-            Self::TypeAlias { qtn, resolved } => ExportedType::TypeAlias {
+            Self::TypeAlias {
+                qtn,
+                generic_params,
+                generic_param_bounds,
+                resolved,
+            } => ExportedType::TypeAlias {
                 qtn: f(qtn)?,
+                generic_params: generic_params.clone(),
+                generic_param_bounds: generic_param_bounds.try_map_heads(f)?,
                 resolved: resolved.try_map_heads(f)?,
             },
             Self::Interface {
@@ -432,7 +441,23 @@ impl<N: Head> ExportedType<N> {
                     .collect(),
             ),
             ExportedType::Enum { qtn, .. } => Ty::Enum(qtn.clone()),
-            ExportedType::TypeAlias { qtn, .. } => Ty::TypeAlias(qtn.clone()),
+            ExportedType::TypeAlias {
+                qtn,
+                generic_params,
+                ..
+            } => {
+                if generic_params.is_empty() {
+                    Ty::TypeAlias(qtn.clone())
+                } else {
+                    Ty::GenericTypeAlias(
+                        qtn.clone(),
+                        generic_params
+                            .iter()
+                            .map(|p| Ty::TypeVar(p.clone()))
+                            .collect(),
+                    )
+                }
+            }
             ExportedType::Interface { qtn, .. } => {
                 Ty::Interface(qtn.clone(), Box::new([]), Box::new([]))
             }

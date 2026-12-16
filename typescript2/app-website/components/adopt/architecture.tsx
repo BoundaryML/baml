@@ -1583,7 +1583,7 @@ function ReleaseView({ at, lang }: { at: number; lang: number }) {
 }
 
 // What happens when your code changes an environment variable, the clearest way to see sysops at
-// work. Sources: baml_std/baml/ns_env/env.baml (env.X is a Ref holding the name, read at use time),
+// work. Sources: baml_std/baml/env/env.baml (env.X is a Ref holding the name, read at use time),
 // baml_std/ai/spec.baml (api_key = env.OPENAI_API_KEY is read per request), sys_native io_impls.rs
 // (env.get is std::env::var_os; the HTTP client is cached per HTTP_CLIENT_ENV values, so a proxy or
 // CA change applies to the next request), sys_wasm (no env on the web).
@@ -2004,7 +2004,7 @@ const QUESTIONS = [
     id: 'functions',
     title: 'What happens when a function crosses between your code and BAML?',
   },
-  { id: 'docs', title: 'Why don’t you have docs?' },
+  { id: 'docs', title: 'Where can I find the docs?' },
 ];
 
 /** The page as it would ship: the architecture first, then one diagram per moment in a program's
@@ -2083,22 +2083,22 @@ export function ArchitecturePage({ embedded }: { embedded?: boolean }) {
         <Crossing at={at} lang={lang} />
       </Section>
       {/* The question readers ask after a page like this one, answered plainly, and by the founder. */}
-      <Section id="docs" title="Why don’t you have docs?">
+      <Section id="docs" title="Where can I find the docs?">
         <p className="max-w-[40rem] text-[17px] leading-relaxed text-ink-2">
-          <span className="font-medium text-head">
-            Docs for humans are coming by the end of 2026.
-          </span>{' '}
-          Until then, we’re more than happy to make time with you directly.
-        </p>
-        <p className="mt-4 max-w-[40rem] text-[17px] leading-relaxed text-ink-2">
-          Meanwhile, we’ve worked hard to ensure{' '}
+          Start with the{' '}
           <a
             className="text-ink underline decoration-white/30 underline-offset-2 hover:text-head"
-            href="/#review"
+            href="/docs"
           >
-            agents can understand and use the toolchain well
-          </a>
-          . Seriously, ask Claude: “Install BAML and be ambitious with it.”
+            BAML developer docs
+          </a>{' '}
+          to install BAML, run your first function, and explore the standard
+          library.
+        </p>
+        <p className="mt-4 max-w-[40rem] text-[17px] leading-relaxed text-ink-2">
+          If you use a coding agent, run <code>baml agent install</code> in your
+          project and restart the agent. Use <code>baml describe</code> to look
+          up functions and types as you work.
         </p>
         <FounderNote showTeamLink />
       </Section>

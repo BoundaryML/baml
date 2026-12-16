@@ -1,4 +1,4 @@
-//! Generic *function-call* coverage (ns_generic_tests).
+//! Generic *function-call* coverage (generic_tests).
 //!
 //! Pins the host->engine call path for generic functions/methods whose TypeVars
 //! must be bound from the call. Cases use the *explicit subscript* form: the

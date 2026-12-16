@@ -5,7 +5,7 @@ use std::{path::Path, process::Command};
 fn create_project(root: &Path) {
     std::fs::write(
         root.join("baml.toml"),
-        "[package]\nname = \"diagnostic-highlight-e2e\"\n",
+        "[package]\nname = \"diagnostic_highlight_e2e\"\n",
     )
     .unwrap();
     let source_dir = root.join("baml_src");

@@ -21,6 +21,7 @@ It largely behaves like something between TypeScript and Rust: the syntax reads 
 brew install baml                # CLI binary: `baml`
 
 baml init                        # new project (baml.toml + baml_src/)
+baml init --workspace            # several packages, or a repo that has other code too
 baml help <command>              # CLI options and examples
 baml describe baml.json          # reference for any module/type/method/signature/keyword
 baml describe Array --limit 120  #   (Array, String, Map, assert, match, patterns, spawn, python, ...)
@@ -42,6 +43,43 @@ baml <command> --output-format json  # one JSON document on stdout, status on st
 
 - `baml pack` can create a binary.
 - **Call BAML from Python / TS.** Declare a `[generator.<name>]` in `baml.toml`, run `baml generate`, then import the typed `baml_sdk`. Install + usage: `baml describe python` / `baml describe typescript` / `baml describe baml_sdk`. The selected toolchain must match the installed language bridge; use `baml toolchain use <channel-or-version>` to select it. Keep AI-related things and workflow logic in BAML as much as possible.
+
+## Workspaces
+
+Use one for several BAML packages, or to add BAML to a repo with several parts. One package needs only `baml init`.
+
+```text
+baml.workspace.toml              # marks the top; may be empty
+apps/triage/{baml.toml,baml_src/}      # things you run; nothing can depend on an app
+packages/tickets/{baml.toml,baml_src/} # code that packages share
+web/  data/  packages/ui-kit/    # other code can sit anywhere, and is ignored
+```
+
+```bash
+baml init --workspace            # at the top; also creates a first package, named like the folder: in apps/,
+                                 #   or in packages/ next to code in another language (package.json, go.mod, ...)
+baml new tickets                 # packages/tickets/
+baml new --app triage            # apps/triage/
+baml init                        # inside an existing folder of packages/ or apps/: makes it a package
+```
+
+- **Names** have lowercase letters, digits and `_`. `baml new my-tools` makes the folder `my-tools` and the package `my_tools`.
+- **Dependencies** go in the `baml.toml` of the package that uses them, and code uses that name: `tickets.Ticket`.
+
+```toml
+[dependencies]
+tickets = { path = "../../packages/tickets" }   # from an app; from a package: "../tickets"
+```
+
+  To write a path once, list it in `[dependencies]` of `baml.workspace.toml` (`tickets = { path = "packages/tickets" }`) and use `tickets = { workspace = true }` in each package.
+- **Inside its own code a package is `root`**, never its name: `root.Ticket` or just `Ticket` in `tickets`, `tickets.Ticket` (not `root.tickets.Ticket`) in the packages that depend on it. There are no imports.
+- **Only `baml_src/` is read.** A `.baml` file in no package is an error (move it, delete it, or ignore it with `.gitignore`); one next to a `baml_src/` is skipped with a warning.
+- **From the top**, `baml check`, `test` and `fmt` cover every package; `-p <package>` picks one. `baml run`, `pack`, `generate`, `generate add`, `codequality`, and `describe` for a package's own names need `-p <package>`. Inside a package's folder, all of them act on that package.
+- **`baml test` in a git repo runs only the tests that your uncommitted changes can affect.** A package that uses code of other packages always runs all its tests. `baml test --all` runs everything.
+- **Results start with the package**, as in `triage root::sorts`. The selector is the part after it: `baml test -p triage -i "root::sorts"`.
+- **`baml pack -p triage`** writes the binary to the current folder; `-o <path>` puts it elsewhere.
+- **Paths.** A generator's `output_dir` is relative to its package's `baml.toml`. Relative paths in a program resolve from the folder where the command runs, also with `-p`.
+- **Recordings.** `baml run` and `baml test` write to `.baml/` in each package. Add `.baml/` to `.gitignore`.
 
 ## Language essentials
 
@@ -74,7 +112,7 @@ The rest of the language:
 - **Spread in list and map literals.** `[0, ...xs, 3]` builds a new list with the elements of `xs` copied in at that position, and `{ ...defaults, "type": 3 }` builds a new map with the entries of `defaults` copied in. A literal can hold several spreads in any position (`[...a, ...b]`, `{ ...a, "k": 1, ...b }`). The copy is shallow: the new container holds the same element and value references, so a class instance or nested list is shared with the operand. The operand is never changed, and the result is never an alias of it. Members are evaluated left to right, each operand once. In a map, a later member overrides an earlier one with an equal key; the key keeps the position where it first appeared, as with `m.set`. The operand of a list spread must have a list type and the operand of a map spread a map type, known at compile time (E0190 otherwise). A nullable container (`T[]?`), `unknown`, `baml.json.json`, any other union, and a class instance are rejected. Handle `null` first (`[...(xs ?? [])]`, `{ ...(m ?? {}) }`) or narrow with `match`. Because the result is a new container, an operand's elements only need to fit the result's element type: `let animals: Animal[] = [...dogs];` compiles although a `Dog[]` is not an `Animal[]`. In a `match` arm or an `if` body, `{` opens a block, so parenthesize a map literal there: `_ => ({ ...m, "k": 1 })`.
 - **Tuples.** `let pair: (int, string) = (1, "a");` groups values with fixed, individually typed slots. Read with `pair.0` / `pair.1`, or destructure with `let (let n, let s) = pair;`. Slots cannot be reassigned. A one-element tuple needs a trailing comma: `(int,)` / `(1,)`.
 - **Strings.** Backtick strings interpolate `${...}`; the old `#" "#` syntax is removed. Escape with `` \` `` / `\${`; nest with extra backticks.
-- **Namespaces =** `ns_*` **directories, no imports.** A folder `ns_<name>/` under `baml_src/` puts its files in namespace `<name>`; files in `baml_src/` itself are the `root` namespace (nesting stacks: `ns_a/ns_b/` → `root.a.b`; non-`ns_` folders don't namespace). Same namespace = same scope: files share definitions with no import. To reach *another* namespace, use the **absolute** path `root.<ns>.<name>` (for example, `root.llm.Response`). Run a target by its namespace-relative path (`baml run agent.main`), but `baml run -e` evaluates in the root scope, so reach in with the absolute form: `baml run -e 'root.agent.main()'`. Keep namespaces as flat as practical, like Go packages.
+- **Namespaces = folders, no imports.** A project's `.baml` files are in its `baml_src/`, and only there. Files directly in `baml_src/` are the `root` namespace, and every folder of BAML files inside it is a namespace named exactly like the folder: `baml_src/billing/` is `root.billing`, `baml_src/billing/stripe/` is `root.billing.stripe`. So folder names must be BAML names, and not keywords (`tests/`, not `test/`). A folder starting with `_` is not a namespace: its files belong to the namespace around it. A folder with its own `baml.toml` is a separate package. Same namespace = same scope: files share definitions with no import. To reach *another* namespace, use the **absolute** path `root.<ns>.<name>` (for example, `root.llm.Response`). Run a target by its namespace-relative path (`baml run agent.main`), but `baml run -e` evaluates in the root scope, so reach in with the absolute form: `baml run -e 'root.agent.main()'`. Keep namespaces as flat as practical, like Go packages.
 - **Logging.** BAML has `log.info(..)`, `log.debug(..)`, `log.warn(..)`, and `log.error(..)`.
 - **Reflection.** BAML has full reflection: `reflect.Type.of<T>()`, function signatures, `reflect.call_any`, and classes and enums built at runtime. `reflect.Package.current().globals()` maps each global (clients included) to its value; `get_global<T>(name)` / `find_global<T>(name)` read one by name. Explore it with `baml describe reflect`.
 
@@ -1675,8 +1713,8 @@ it enters with `baml.errors.UnknownError.from<ToolFailed>(e)` and declare
 
 ### Project layout and conventions
 
-1. For a multi-step LLM workflow, you can mirror its steps in the tree: numbered folders (`1_extract/`, `2_classify/`) and a top function that only calls the steps in order.
-2. Group related files into directories once a folder gets crowded (past about 8 files); folders without an `ns_` prefix don't create namespaces, so nest freely.
+1. For a multi-step LLM workflow, you can mirror its steps in the tree: one folder per step (`extract/`, `classify/`) and a top function that only calls the steps in order.
+2. Every folder is a namespace, so add one for a part of the program that deserves its own name, not to tidy up. When a folder only gets crowded (past about 8 files), group related files in a folder starting with `_` (`_parsing/`), which adds no namespace.
 3. AI functions and their output classes go in `<name>_prompt.baml` with no logic; the code around them in `<name>.baml`; tests in `<name>_test.baml`, or at the bottom of the source file, as in Rust.
 4. Entry points take `client: ai.Client? = null` and pass it to every call; tests run offline on saved replies (`F@spec(args).parse(reply)`) or a fake client.
 5. Mark the main steps of a workflow with `//#` comments; the BAML visualizer shows them. Annotate the flow, not every line:

@@ -154,6 +154,60 @@ testset "toolchain selection" {
         fixture.check_installed_selection(candidate, NEXT_VERSION);
     }
 
+    test "workspace version applies inside its packages" {
+        let fixture = root.harness.Fixture.start();
+        defer { fixture.close(); }
+        // A project above the workspace is not part of it.
+        fixture.project(BASE_VERSION);
+        fixture.workspace(NEXT_VERSION);
+        fixture.write(
+            "project/desk/packages/auth/baml.toml",
+            `
+                [package]
+                name = "auth"\n
+            `,
+        );
+        fixture.cwd = `${fixture.root}/project/desk/packages/auth`;
+
+        fixture.check_installed_selection(candidate, NEXT_VERSION);
+    }
+
+    test "workspace version applies at its top" {
+        let fixture = root.harness.Fixture.start();
+        defer { fixture.close(); }
+        fixture.workspace(NEXT_VERSION);
+        fixture.cwd = `${fixture.root}/project/desk`;
+
+        fixture.check_installed_selection(candidate, NEXT_VERSION);
+    }
+
+    test "unpinned workspace ignores a project above it" {
+        let fixture = root.harness.Fixture.start();
+        defer { fixture.close(); }
+        fixture.project(BASE_VERSION);
+        fixture.desk();
+        fixture.config(NEXT_VERSION);
+        fixture.cwd = `${fixture.root}/project/desk`;
+
+        fixture.check_installed_selection(candidate, NEXT_VERSION);
+    }
+
+    test "package version overrides its workspace" {
+        let fixture = root.harness.Fixture.start();
+        defer { fixture.close(); }
+        fixture.workspace(BASE_VERSION);
+        fixture.write(
+            "project/desk/packages/auth/baml.toml",
+            `
+                [toolchain]
+                version = "${NEXT_VERSION}"\n
+            `,
+        );
+        fixture.cwd = `${fixture.root}/project/desk/packages/auth`;
+
+        fixture.check_installed_selection(candidate, NEXT_VERSION);
+    }
+
     test "absent global default falls back to canary" {
         let fixture = root.harness.Fixture.start();
         defer { fixture.close(); }

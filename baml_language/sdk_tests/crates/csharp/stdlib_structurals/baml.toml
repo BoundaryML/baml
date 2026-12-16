@@ -1,5 +1,5 @@
 [package]
-name = "csharp-stdlib-structurals"
+name = "csharp_stdlib_structurals"
 
 [generator.csharp]
 output_type = "csharp"

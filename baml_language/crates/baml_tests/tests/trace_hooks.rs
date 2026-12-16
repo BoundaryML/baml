@@ -87,11 +87,11 @@ function concrete(value: int) -> int { value }
 fn hook_resolves_across_files_in_declaration_namespace() {
     let db = setup_multi_file_db(&[
         (
-            "ns_app/policy.baml",
+            "app/policy.baml",
             "function policy(value: int, settings: trace.Settings) -> trace.Options throws never { trace.timing() }",
         ),
         (
-            "ns_app/target.baml",
+            "app/target.baml",
             "/// baml:$trace=policy\nfunction target(value: int) -> int { value }",
         ),
     ]);
@@ -379,11 +379,11 @@ help: Change hook parameter `value` to accept `int` or a compatible broader type
 fn parameter_errors_identify_the_attachment_and_both_declarations_across_files() {
     let db = setup_multi_file_db(&[
         (
-            "ns_app/hooks.baml",
+            "app/hooks.baml",
             r#"function capture_search(query: string, maximum: string, settings: trace.Settings) -> trace.Options throws never { trace.span(inputs = true) }"#,
         ),
         (
-            "ns_app/search.baml",
+            "app/search.baml",
             r#"/// baml:$trace=capture_search
 function search(query: string, limit: int = 10) -> string { query }"#,
         ),
@@ -401,11 +401,9 @@ Target parameter `limit` has type `int`, but hook parameter `maximum` expects `s
 help: Change hook parameter `maximum` to accept `int` or a compatible broader type."#
     );
     let target = db
-        .get_file(std::path::Path::new("ns_app/search.baml"))
+        .get_file(std::path::Path::new("app/search.baml"))
         .unwrap();
-    let hook = db
-        .get_file(std::path::Path::new("ns_app/hooks.baml"))
-        .unwrap();
+    let hook = db.get_file(std::path::Path::new("app/hooks.baml")).unwrap();
     let primary = diagnostic.primary_span().unwrap();
     assert_eq!(primary.file_id, target.file_id(&db));
     assert_eq!(

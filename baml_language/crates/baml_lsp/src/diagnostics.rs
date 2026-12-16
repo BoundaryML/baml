@@ -11,7 +11,7 @@
 //! [`crate::state::GlobalState::apply`]).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -358,6 +358,59 @@ pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
         };
         for (key, _) in state.initialized_sessions() {
             send_publish(state, key, uri.clone(), Vec::new(), None);
+        }
+    }
+}
+
+/// Show what is wrong with the layout on the manifests concerned, in every
+/// initialized session, and clear the manifests that are fine now.
+pub fn publish_problems(state: &mut GlobalState) {
+    state.drop_dead_folders();
+    let mut messages: BTreeMap<PathBuf, BTreeSet<(bool, String)>> = BTreeMap::new();
+    let found = state
+        .live_folders(None)
+        .filter_map(|(_, folder)| folder.found.as_ref());
+    for problem in found.flat_map(|found| &found.problems) {
+        if let Some(manifest) = &problem.manifest {
+            messages
+                .entry(manifest.clone())
+                .or_default()
+                .insert((problem.is_warning, problem.message.clone()));
+        }
+    }
+    let before = std::mem::replace(
+        &mut state.problem_manifests,
+        messages.keys().cloned().collect(),
+    );
+    let fixed: Vec<PathBuf> = before
+        .into_iter()
+        .filter(|manifest| !messages.contains_key(manifest))
+        .collect();
+    publish_cleared(state, &fixed);
+    for (manifest, messages) in messages {
+        let Some(uri) = publication_uri(state, &manifest) else {
+            continue;
+        };
+        let diagnostics: Vec<lsp_types::Diagnostic> = messages
+            .into_iter()
+            .map(|(is_warning, message)| lsp_types::Diagnostic {
+                // The whole first line.
+                range: lsp_types::Range::new(
+                    lsp_types::Position::new(0, 0),
+                    lsp_types::Position::new(1, 0),
+                ),
+                severity: Some(if is_warning {
+                    lsp_types::DiagnosticSeverity::WARNING
+                } else {
+                    lsp_types::DiagnosticSeverity::ERROR
+                }),
+                source: Some("baml".to_owned()),
+                message,
+                ..lsp_types::Diagnostic::default()
+            })
+            .collect();
+        for (key, _) in state.initialized_sessions() {
+            send_publish(state, key, uri.clone(), diagnostics.clone(), None);
         }
     }
 }

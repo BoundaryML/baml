@@ -1507,7 +1507,7 @@ if (input == "go") {
         let (mut db, root) = test_db();
         db.add_or_update_file_in(
             root,
-            std::path::Path::new("/cfg-test/ns_demo/workflow.baml"),
+            std::path::Path::new("/cfg-test/demo/workflow.baml"),
             r#"
 function Workflow(input: string) -> string {
 input
@@ -1717,7 +1717,7 @@ x
         let (mut db, root) = test_db();
         db.add_or_update_file_in(
             root,
-            std::path::Path::new("/cfg-test/ns_workflows/ns_prompts/summarize.baml"),
+            std::path::Path::new("/cfg-test/workflows/prompts/summarize.baml"),
             r##"
 function Summarize(input: string) -> string {
 client: GPT4
@@ -1727,7 +1727,7 @@ prompt: `Summarize ${input}`
         );
         db.add_or_update_file_in(
             root,
-            std::path::Path::new("/cfg-test/ns_workflows/workflow.baml"),
+            std::path::Path::new("/cfg-test/workflows/workflow.baml"),
             r#"
 function Workflow(input: string) -> string {
 root.workflows.prompts.Summarize(input)
@@ -1763,7 +1763,7 @@ root.workflows.prompts.Summarize(input)
         let (mut db, root) = test_db();
         db.add_or_update_file_in(
             root,
-            std::path::Path::new("/cfg-test/ns_http/fetch.baml"),
+            std::path::Path::new("/cfg-test/http/fetch.baml"),
             r##"
 function fetch(input: string) -> string {
 client: UserClient

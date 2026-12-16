@@ -452,8 +452,11 @@ pub(crate) fn rt_reexport_names(is_stdlib: bool) -> &'static [&'static str] {
 
 pub(crate) fn tokio_reexport_names() -> &'static [&'static str] {
     &[
+        "Elapsed",
         "TokioBridge",
         "TokioTask",
+        "sleep",
+        "timeout",
         "tokio_spawn",
         "tokio_spawn_blocking",
     ]

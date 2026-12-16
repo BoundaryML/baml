@@ -974,7 +974,7 @@ async fn typed_map_keys() {
     use btel_core::cas::{DecodedObject as O, DecodedRoot, DecodedValue as V};
 
     let program = baml_test_support::compile_source(include_str!(
-        "../../../baml_tests/baml_src/ns_trace_capture/map_keys.baml"
+        "../../../baml_tests/baml_src/trace_capture/map_keys.baml"
     ));
     for scenario in [
         "int", "bool", "float", "null", "bigint", "enum", "array", "class",
@@ -1598,7 +1598,7 @@ fn trace_contract_end_to_end() {
         .unwrap()
         .block_on(async {
             let program = baml_test_support::compile_source(include_str!(
-                "../../../baml_tests/baml_src/ns_trace_capture/matrix.baml"
+                "../../../baml_tests/baml_src/trace_capture/matrix.baml"
             ));
             for selected in ["default", "hidden", "timing", "span"] {
                 for reserved in [false, true] {

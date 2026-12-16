@@ -1,6 +1,9 @@
 //! Parsing and resolution of the `ty_family!` DSL.
 //!
-//! The DSL has four sections, in order:
+//! The DSL has five sections, in order:
+//! 0. `pointers path::to::module;` — the module of the indirections every
+//!    plain member is generic over. It must hold `RefLike`, `ReadRef`,
+//!    `CloneRef`, `SameRepr` and `Boxed` (see `baml_type::refs`).
 //! 1. `axes { a, b, c, ... }` — the membership categories.
 //! 2. one or more `type Name { includes: [..axes..], child: C }` where `C`
 //!    is `Self` (deep), another member's name (shallow), or
@@ -12,9 +15,18 @@
 //! every generated member, so the family is parameterized as a whole — `Ty<N>`,
 //! `RuntimeTy<N>`, `RealizedTy<N>`, … A satellite declares its own generics so
 //! it can opt out. Nested positions are written out in full in the DSL
-//! (`Box<Ty<N>>`, `Box<[FunctionParamTy<N>]>`): the per-member rewrite is
-//! ident-for-ident, so the argument list rides along untouched and the master
-//! `enum` stays readable as ordinary Rust.
+//! (`Box<Ty<N>>`, `Box<[FunctionParamTy<N>]>`), so the master `enum` stays
+//! readable as ordinary Rust.
+//!
+//! A field may hold a family type directly (a satellite) or in a tuple, and
+//! either of those in a `Box` or a `Box<[..]>`. It may be an `Option` of a box.
+//! Any other type with a family type or a `Box` in it is an error, such as a
+//! box in a tuple or in another box. A type with neither is kept as it is
+//! written. `Self` is an error: a family type is written by its name.
+//!
+//! A tuple that holds a family type has to be laid out alike in every member
+//! that converts to another by reinterpreting, or the family does not build. A
+//! satellite always is.
 //!
 //! [`FamilyInput`] is the raw parse; [`Family`] is the resolved form with axis
 //! and child names turned into indices and validated.
@@ -30,6 +42,7 @@ use syn::{
 
 mod kw {
     syn::custom_keyword!(axes);
+    syn::custom_keyword!(pointers);
     syn::custom_keyword!(interned);
     syn::custom_keyword!(satellite);
     syn::custom_keyword!(includes);
@@ -41,6 +54,7 @@ mod kw {
 // ── Raw parse ────────────────────────────────────────────────────────────────
 
 pub(crate) struct FamilyInput {
+    pointers: syn::Path,
     axes: Vec<Ident>,
     members: Vec<MemberInput>,
     satellites: Vec<SatelliteInput>,
@@ -74,6 +88,10 @@ struct SatelliteInput {
 
 impl Parse for FamilyInput {
     fn parse(input: ParseStream) -> syn::Result<Self> {
+        input.parse::<kw::pointers>()?;
+        let pointers = input.call(syn::Path::parse_mod_style)?;
+        input.parse::<Token![;]>()?;
+
         input.parse::<kw::axes>()?;
         let axes_content;
         braced!(axes_content in input);
@@ -97,6 +115,7 @@ impl Parse for FamilyInput {
 
         let master: ItemEnum = input.parse()?;
         Ok(FamilyInput {
+            pointers,
             axes,
             members,
             satellites,
@@ -182,8 +201,14 @@ fn parse_satellite(input: ParseStream) -> syn::Result<SatelliteInput> {
 // ── Resolved form ────────────────────────────────────────────────────────────
 
 pub(crate) struct Family {
+    /// The module holding the indirections every plain member is generic over
+    /// (see `crate::node`), and the traits the generated code names.
+    pub(crate) pointers: syn::Path,
+    /// The traits the master derives, written out for every node.
+    pub(crate) node_attrs: crate::node::NodeAttrs,
     pub(crate) master_ident: Ident,
-    /// Attributes on the master `enum` (derives + docs), re-emitted per member.
+    /// Attributes on the master `enum`. An interned member is given its derives
+    /// as they are written, the master itself its docs.
     pub(crate) master_attrs: Vec<Attribute>,
     /// Generics declared on the master `enum`, shared verbatim by every member
     /// (so `Ty<N>` and `RuntimeTy<N>` are parameterized alike, which is what
@@ -285,6 +310,7 @@ pub(crate) struct MVariant {
 impl Family {
     pub(crate) fn from_input(input: FamilyInput) -> syn::Result<Self> {
         let FamilyInput {
+            pointers,
             axes,
             members,
             satellites,
@@ -369,15 +395,35 @@ impl Family {
             .into_iter()
             .map(|v| resolve_variant(v, &axis_index))
             .collect::<syn::Result<Vec<_>>>()?;
+        // An interned member has no discriminants and is ordered as declared,
+        // a plain one by its discriminants: the two have to agree.
+        let interned = resolved_members
+            .iter()
+            .any(|member| matches!(member.child, Child::Interned(_)));
+        if interned
+            && let Some(pair) = variants
+                .windows(2)
+                .find(|pair| pair[1].discriminant <= pair[0].discriminant)
+        {
+            return Err(syn::Error::new(
+                pair[1].ident.span(),
+                "discriminants must increase in declaration order in a family with an \
+                 interned member",
+            ));
+        }
 
-        Ok(Family {
+        let family = Family {
+            pointers,
+            node_attrs: crate::node::NodeAttrs::from_master(&master.attrs)?,
             master_ident,
             master_attrs: master.attrs,
             generics: master.generics,
             members: resolved_members,
             satellites: resolved_satellites,
             variants,
-        })
+        };
+        crate::node::check(&family)?;
+        Ok(family)
     }
 }
 

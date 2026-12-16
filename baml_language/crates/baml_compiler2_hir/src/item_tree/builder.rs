@@ -364,6 +364,7 @@ impl ItemTreeBuilder {
             id,
             TypeAlias {
                 name: ta.name.clone(),
+                generic_params: ta.generic_params.clone(),
                 type_expr: ta.type_expr.clone(),
                 span: ta.span,
                 docstring: ta.docstring.clone(),

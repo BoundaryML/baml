@@ -419,7 +419,7 @@ pub(crate) fn returns_never(db: &dyn crate::Db, function: FunctionRef<'_>) -> bo
     let ty = &baml_compiler2_hir_ty::callable::callable_signature(db, function).return_type;
     match ty {
         baml_type::Ty::Never => true,
-        baml_type::Ty::TypeAlias(head) => matches!(
+        baml_type::Ty::TypeAlias(head) | baml_type::Ty::GenericTypeAlias(head, ..) => matches!(
             crate::RuntimeLowering::of(db, head.root()).convert(ty),
             crate::DeclRuntimeTy::Never
         ),

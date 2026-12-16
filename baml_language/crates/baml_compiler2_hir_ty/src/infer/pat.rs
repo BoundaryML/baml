@@ -1953,7 +1953,10 @@ impl<'db> InferenceContext<'db> {
         unfolding: &mut Vec<Ty>,
         holders: &mut Vec<(Ty, ListHolding)>,
     ) -> bool {
-        if let InferTy::TypeAlias(_) = ty.kind() {
+        if matches!(
+            ty.kind(),
+            InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
+        ) {
             if unfolding.contains(ty) {
                 return true;
             }
@@ -2271,6 +2274,7 @@ fn tuple_pattern_is_open(ty: &Ty) -> bool {
             | InferTy::AssociatedTypeProjection { .. }
             | InferTy::InferVar { .. }
             | InferTy::TypeAlias(_)
+            | InferTy::GenericTypeAlias(..)
             | InferTy::Error
     )
 }
@@ -2300,7 +2304,7 @@ fn list_holding(ty: &Ty) -> Option<ListHolding> {
         | InferTy::InferVar { .. }
         | InferTy::Error => Some(ListHolding::AnyElements),
         // An alias that did not unfold: its shape is not known here.
-        InferTy::TypeAlias(_) => Some(ListHolding::AnyElements),
+        InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..) => Some(ListHolding::AnyElements),
         // A union an alias unfolded to: a caller that needs its members
         // unfolds it first; one that does not cannot tell.
         InferTy::Union(_) => Some(ListHolding::AnyElements),

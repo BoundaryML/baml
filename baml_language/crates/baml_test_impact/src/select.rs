@@ -204,6 +204,11 @@ impl Assumptions {
     }
 }
 
+/// The reason that every test of a package is selected when it uses another
+/// package, whatever changed.
+pub const USES_OTHER_PACKAGES: &str =
+    "it uses code of other packages, which is not analyzed for changes";
+
 /// Select the head tests a change from `base` to `head` can affect, under
 /// what the project vouches for.
 pub fn select(
@@ -220,7 +225,11 @@ pub fn select(
     }
     for (side, snapshot) in [("base", base), ("head", head)] {
         for reason in &snapshot.incomplete {
-            reasons.push(format!("{side}: {reason}"));
+            if reason != USES_OTHER_PACKAGES {
+                reasons.push(format!("{side}: {reason}"));
+            } else if !reasons.contains(reason) {
+                reasons.push(reason.clone());
+            }
         }
     }
     if !reasons.is_empty() {

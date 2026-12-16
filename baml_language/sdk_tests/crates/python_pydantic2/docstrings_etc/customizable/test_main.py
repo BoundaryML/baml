@@ -1,7 +1,7 @@
 """BAML `///` doc-comment lowering coverage.
 
 Asserts on the runtime `__doc__` of generated classes and enums so the
-rules in `ns_docs/types.baml` are pinned end-to-end (CST → AST → HIR →
+rules in `docs/types.baml` are pinned end-to-end (CST → AST → HIR →
 IR → codegen → import).
 """
 

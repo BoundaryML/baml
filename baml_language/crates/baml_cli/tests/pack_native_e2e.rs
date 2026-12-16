@@ -32,6 +32,7 @@ const STD_CRATES: &[&str] = &[
     "std_crypto",
     "std_csv",
     "std_toml",
+    "std_url",
     "std_yaml",
     "std_glob",
     "std_archive",
@@ -1421,5 +1422,103 @@ test "unreachable test using unimplemented builtin" {
     assert!(
         stderr.contains("UNIMPLEMENTED_NATIVE_STDLIB"),
         "expected UNIMPLEMENTED_NATIVE_STDLIB panic message, got stderr:\n{stderr}"
+    );
+}
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_baml_url_suite_and_tree_shaking() {
+    let built = ensure_native_built();
+
+    // 1. Smoke-test `baml test --native` with `baml.url` end-to-end (full API matrix lives in `cranelift_e2e.rs`).
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+test "url_smoke" {
+    let api = baml.url.parse("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html")
+        .join("../v2/items")
+        .append_query_pair("tag", "a&b");
+    assert.equal(api.as_str(), "https://example.com/docs/v2/items?tag=a%26b");
+    assert.equal(baml.json.decode<baml.url.Url>(baml.json.stringify(api)), api);
+    assert.equal(baml.http.Request.from_url(api).url, api.as_str());
+}
+"#,
+    );
+
+    let test_out = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            project.path().to_str().unwrap(),
+        ],
+    )
+    .output()
+    .expect("run baml test --native for baml.url");
+    assert!(
+        test_out.status.success(),
+        "baml test --native failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&test_out.stdout),
+        String::from_utf8_lossy(&test_out.stderr),
+    );
+    let stdout = String::from_utf8_lossy(&test_out.stdout);
+    assert!(stdout.contains("PASS root::url_smoke"), "{stdout}");
+
+    // 2. Verify a plain-string `baml.http.Request.from_url` packed binary does NOT link `std_url`.
+    let plain_proj = tempfile::tempdir().unwrap();
+    common::write_project(
+        plain_proj.path(),
+        r#"
+function main() -> string throws never {
+    let req = baml.http.Request.from_url("https://example.com/plain");
+    req.url
+}
+"#,
+    );
+    let out_bin = plain_proj.path().join("plain_http_req");
+    let pack_out = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "pack",
+            "main",
+            "--native",
+            "--project-dir",
+            plain_proj.path().to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ],
+    )
+    .output()
+    .expect("pack plain-string http caller");
+    assert!(
+        pack_out.status.success(),
+        "baml pack --native failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&pack_out.stdout),
+        String::from_utf8_lossy(&pack_out.stderr),
+    );
+    let run_out = run_native_binary(&out_bin, &[]);
+    assert!(run_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout).trim(),
+        "https://example.com/plain"
+    );
+    let nm_out = Command::new("nm")
+        .arg(&out_bin)
+        .output()
+        .expect("run nm on plain-http binary");
+    assert!(nm_out.status.success());
+    let symbols = String::from_utf8_lossy(&nm_out.stdout);
+    let std_url_syms: Vec<&str> = symbols
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().contains("std_url"))
+        .take(5)
+        .collect();
+    assert!(
+        std_url_syms.is_empty(),
+        "plain-string baml.http caller must NOT link std_url, found:\n{}",
+        std_url_syms.join("\n")
     );
 }

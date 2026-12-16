@@ -1,7 +1,7 @@
 //! Identity/interning coverage for generic instantiation expressions
 //! (`let f = foo<int>`).
 //!
-//! The runtime fixtures in `baml_src/ns_instantiation_expr/` assert *value*
+//! The runtime fixtures in `baml_src/instantiation_expr/` assert *value*
 //! equality via `==`, which (by design) also holds for distinct
 //! but structurally-equal copies — so it can't prove the pooled, pointer-stable
 //! identity that `foo<int> === foo<int>` is supposed to guarantee. BAML has no

@@ -1,5 +1,8 @@
 # BAML Language Releases
 
+> [!WARNING]
+> **BAML v0 maintenance:** BAML v0 code and release workflows live in [`BoundaryML/baml0`](https://github.com/BoundaryML/baml0), **not** this repository — however, shipped v0 Go, Rust, IDE, and playground installs still depend on historical `0.x.y` / `v0.x.y` tags and GitHub Releases on `BoundaryML/baml`. See [RELEASING.v0.md](../RELEASING.v0.md) before touching v0 tags, releases, or publishing credentials.
+
 To see the status of the latest ongoing release, visit the status page for [`release-baml-language.yml`](https://github.com/BoundaryML/baml/actions/workflows/release-baml-language.yml). Release failure/success is automatically posted to Slack.
 
 **The current oncall is responsible for getting a canary release out every Friday and for investigating all failed releases.**
@@ -47,6 +50,7 @@ Canary and nightly releases ship the language toolchain and SDKs under the selec
 
 - Toolchain: `baml toolchain use 0.18.0 -g`
   - CLI itself (per-architecture, packaged in the GitHub release).
+  - Native build support in each toolchain archive: runtime and stdlib static archives (`lib/<target>/`) and the standalone Rust SDK (`rust/`). Before publishing, `verify-native-toolchain` installs the candidate with the official installer and checks, tests, runs and packs `examples/rust_ext` with `--native`; see [docs/native-toolchain.md](docs/native-toolchain.md).
   - `pkg.boundaryml.com` release manifests: `/manifest/v1/canary.json`, `/manifest/v1/nightly.json`, and `/manifest/v1/version/<version>.json`.
 - VS Code extension: `.vsix` (platform independent, packaged in the GitHub release and toolchain archives).
 - BAML bridges

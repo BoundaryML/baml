@@ -7330,7 +7330,7 @@ impl BexVm {
                 vec![Value::object(self.alloc_string(message))],
             ),
             // Field order matches the `Timeout` class in
-            // `ns_errors/errors.baml`: message, duration, timeout_type.
+            // `errors/errors.baml`: message, duration, timeout_type.
             VmBamlError::Timeout {
                 message,
                 duration,
@@ -7363,7 +7363,7 @@ impl BexVm {
                 vec![Value::object(self.alloc_string(message))],
             ),
             // Field order matches the `HostCallable` class in
-            // `ns_errors/errors.baml`: message, class_name, language,
+            // `errors/errors.baml`: message, class_name, language,
             // traceback?, _handle. `traceback?` surfaces as `Null` when
             // absent; `language` is the empty string when absent (kept
             // non-null for class-field type consistency). `_handle` is the
@@ -7460,7 +7460,7 @@ impl BexVm {
     /// superseded while unwinding (or `Value::NULL` for a fresh error).
     ///
     /// Field order — error, `stack_trace`, cause — matches the class declared in
-    /// `ns_errors/error_context.baml` (the constructor ABI). Built when a
+    /// `errors/error_context.baml` (the constructor ABI). Built when a
     /// handler first lands a new error, whether or not it binds `ctx`.
     pub(crate) fn alloc_error_context(
         &mut self,
@@ -7536,7 +7536,7 @@ impl BexVm {
                 (PanicClass::NegativeBitShift, vec![msg])
             }
             // Field order matches the `HostContractViolation` class in
-            // `ns_panics/panics.baml`: message, class_name?, language?.
+            // `panics/panics.baml`: message, class_name?, language?.
             // The optionals surface as `Null` when absent.
             VmPanic::HostContractViolation {
                 message,

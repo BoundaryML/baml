@@ -28,7 +28,7 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
 #[path = "../../btel_bcs/tests/support/mod.rs"]
 mod cloud_protocol;
 
-const SOURCE: &str = include_str!("../../baml_tests/baml_src/ns_trace_logs/logs.baml");
+const SOURCE: &str = include_str!("../../baml_tests/baml_src/trace_logs/logs.baml");
 
 async fn execute(recording: TelemetryRecording, name: &str, live: bool) -> Arc<BexEngine> {
     let engine = Arc::new(

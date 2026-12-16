@@ -104,8 +104,13 @@ dependencies {
 `generateBaml` (group `baml`, `@CacheableTask`):
 
 - **Inputs** — `baml.toml`, every file under `srcDir/baml_src/` (path-sensitive,
-  so renames/deletes are tracked), and the resolved CLI version (`baml
-  --version`).
+  so renames/deletes are tracked), the ignore files (`.ignore`, `.gitignore`)
+  that can leave files out, and the resolved CLI version (`baml --version`). For
+  a package in a BAML workspace, the manifests and `baml_src/` folders of the
+  whole workspace count, because the package may use any of them. Not tracked:
+  dependencies outside the workspace or the package's folder, and a `.gitignore`
+  that is neither in the package's folder nor above it. Run `gradle generateBaml --rerun` after
+  changing one of those.
 - **Output** — `build/generated/sources/baml/java/main`. The generated files
   declare `package baml_sdk.*`, so the emitter writes them under a `baml_sdk/`
   subdirectory (`baml generate --project-dir <srcDir> -o <outputDir>/baml_sdk`) and that

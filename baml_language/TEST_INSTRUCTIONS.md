@@ -6,9 +6,9 @@ Answer one question first: **what is the test actually about?**
 
 | The subject of the test | Where it goes |
 |---|---|
-| BAML *behavior* — run code, assert a value or a catchable throw | `crates/baml_tests/baml_src/ns_<topic>/` as a `test` block |
+| BAML *behavior* — run code, assert a value or a catchable throw | `crates/baml_tests/baml_src/<topic>/` as a `test` block |
 | A compile **error** (or intentionally broken syntax) | `crates/baml_tests/projects/diagnostic_errors/` or `projects/broken_syntax/` |
-| Compiler IR — HIR/MIR/bytecode/diagnostics of code that compiles | `crates/baml_tests/baml_src/ns_fixtures/ns_<topic>/`; IR goldens are opt-in via `src/corpus_snapshot_policy.rs` |
+| Compiler IR — HIR/MIR/bytecode/diagnostics of code that compiles | `crates/baml_tests/baml_src/fixtures/<topic>/`; IR goldens are opt-in via `src/corpus_snapshot_policy.rs` |
 | Something only Rust can see — VM/heap/GC state, host arg marshalling, wall-clock timing, salsa invalidation, CLI/LSP/FFI surface | a Rust test in the owning crate |
 
 **The default is a BAML `test` block.** If you find yourself writing a Rust test
@@ -21,7 +21,7 @@ minutes and its replacement costs well under one.
 Writing one is just:
 
 ```baml
-// crates/baml_tests/baml_src/ns_<topic>/<topic>.baml
+// crates/baml_tests/baml_src/<topic>/<topic>.baml
 function add(a: int, b: int) -> int { a + b }
 
 test "adds two ints" {
@@ -109,8 +109,8 @@ Cursor-position fixtures live inline in each `baml_ide` feature module.
 If the repro **compiles cleanly** and you want its IR, add it to the fixture
 corpus:
 ```bash
-mkdir -p crates/baml_tests/baml_src/ns_fixtures/ns_my_repro/
-# ...write crates/baml_tests/baml_src/ns_fixtures/ns_my_repro/repro.baml
+mkdir -p crates/baml_tests/baml_src/fixtures/my_repro/
+# ...write crates/baml_tests/baml_src/fixtures/my_repro/repro.baml
 ```
 
 If the repro **must fail to compile**, add a project instead:
@@ -135,7 +135,7 @@ cargo insta test --test-runner=nextest --accept -p baml_tests
 ### 4. Inspect the output
 
 Selected fixture snapshots land in the mirrored snapshot tree,
-`crates/baml_tests/snapshots/baml_src/ns_fixtures/ns_my_repro/`:
+`crates/baml_tests/snapshots/baml_src/fixtures/my_repro/`:
 
 | Snapshot | Contents |
 |----------|----------|
@@ -358,7 +358,7 @@ bite first — everything else, `baml describe` it:
 
 `baml describe baml` (full picture) → sketch the program → `baml run -e` / `baml check`
 constantly for fast feedback → `baml describe <name>` whenever you need a signature →
-`baml test` → `baml fmt baml_src/*.baml` before finishing.
+`baml test` → `baml fmt` before finishing.
 
 ## Finding & reporting language bugs end-to-end
 

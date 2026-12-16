@@ -314,9 +314,9 @@ longer ones are unchanged.
 
 ### Snapshots and tests changed
 
-Accepted, each read: `ns_catch_throw` (bytecode, mir), `ns_function_call`
-(bytecode), `ns_json_parse_stringify_intrinsics` (bytecode),
-`ns_json_to_from_string_concrete` (mir), `ns_llm_quoted_prompt` (mir),
+Accepted, each read: `catch_throw` (bytecode, mir), `function_call`
+(bytecode), `json_parse_stringify_intrinsics` (bytecode),
+`json_to_from_string_concrete` (mir), `llm_quoted_prompt` (mir),
 `optional_defaults_emit_snapshot`, and three `compiler2_mir` optional-argument
 snapshots. All show a call replaced by its body.
 
@@ -461,9 +461,9 @@ parameter. Stopped here.
 
 ### Snapshots and budgets, second round
 
-- `ns_spawn_semantics/bytecode.snap`: `baml.spawn.Plan.new` is inlined, so a
+- `spawn_semantics/bytecode.snap`: `baml.spawn.Plan.new` is inlined, so a
   `spawn` builds its plan with `init_instance` instead of a call.
-- `ns_json_*`, `ns_llm_quoted_prompt`: results written in place.
+- `json_*`, `llm_quoted_prompt`: results written in place.
 - Two `compiler2_mir` snapshots: generic callees that do not read their
   frame are inlined.
 - `optimizer_binary_prefix::prefix_template`: 7 to 8 instructions. The
@@ -548,7 +548,7 @@ running and is not recorded here.
 - From source the refusal is hard to reach: a binding's `FreshCell` sits
   where the binding is declared, before any closure over it. It is covered
   by unit tests on hand-built MIR in `inline.rs`.
-- Snapshots: `ns_lambda_basic` (mir, bytecode) and `ns_lambda_owners`
+- Snapshots: `lambda_basic` (mir, bytecode) and `lambda_owners`
   (bytecode) show closure calls replaced by their bodies.
 
 ### Captured variables become plain locals again
@@ -558,7 +558,7 @@ no closure captures its variables. A captured local that no `MakeClosure`
 names any more loses its cell: `*_x` becomes `_x`, its `FreshCell`s go, and
 `is_captured` is cleared. The cleanup then runs once more. This is what lets
 scalar replacement and constant folding see through code that used a lambda
-(`ns_lambda_basic` now folds to a constant).
+(`lambda_basic` now folds to a constant).
 
 - It runs only in `lower_function_inlined`, after the first cleanup.
 - Dropping a `FreshCell` relies on every read being dominated by a write of

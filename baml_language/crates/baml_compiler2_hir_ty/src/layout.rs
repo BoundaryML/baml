@@ -941,3 +941,16 @@ pub fn alias_value<'db>(db: &'db dyn baml_compiler2_hir::Db, alias: AliasRef<'db
         DeclRef::External(alias) => extern_alias_row(db, alias).clone(),
     }
 }
+
+/// The generic parameters declared on `alias`, empty for non-generic aliases.
+pub fn alias_generic_params<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    alias: AliasRef<'db>,
+) -> Vec<ParamTy> {
+    match alias {
+        DeclRef::Source(alias) => crate::lower::type_alias_generic_frame(db, alias),
+        DeclRef::External(alias) => {
+            crate::extern_loc::extern_alias_generic_params(db, alias).to_vec()
+        }
+    }
+}
