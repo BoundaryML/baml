@@ -23,6 +23,7 @@
 //! each slice promotes the fixtures it turns green. TIR is not a harness
 //! backend; it only appears in the S15 differential sweep.
 
+pub mod alias;
 pub mod callable;
 pub mod coherence;
 pub mod defaults;

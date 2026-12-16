@@ -94,7 +94,6 @@ pub(crate) fn truthiness(ty: &Ty) -> Truthiness {
         | InferTy::TypeVar(..)
         | InferTy::AssociatedTypeProjection { .. }
         | InferTy::TypeAlias(..)
-        | InferTy::GenericTypeAlias(..)
         | InferTy::Never
         | InferTy::Error
         | InferTy::InferVar { .. } => Truthiness::Runtime,

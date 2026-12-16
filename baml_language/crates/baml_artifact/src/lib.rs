@@ -221,7 +221,10 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// package is found, so two packages with one interface are two entries.
 /// Version 52: the version a package claims moves from `BcuMeta` to
 /// `BcuModule`, so a release with the same interface keeps its `.bmeta`.
-pub const FORMAT_VERSION: u32 = 52;
+/// Version 53: a type in a package's interface never holds a use of a generic
+/// type alias: `Ty::GenericTypeAlias` is gone, and an exported type has the
+/// alias's body in its place.
+pub const FORMAT_VERSION: u32 = 53;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

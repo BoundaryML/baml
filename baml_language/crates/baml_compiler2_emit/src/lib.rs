@@ -800,7 +800,6 @@ mod tests {
             .expect("test file declares the interface");
         let aliases = baml_compiler2_mir::ResolvedAliases {
             aliases: HashMap::new(),
-            generic_aliases: HashMap::new(),
             recursive: HashSet::new(),
         };
         let cache = RuntimeLowering {

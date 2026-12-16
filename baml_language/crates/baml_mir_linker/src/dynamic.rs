@@ -60,24 +60,11 @@ pub fn link_dynamic(
     root_meta: &BcuMeta,
     root_bcu: &BcuModule,
 ) -> Result<LinkedDynamicProgram, MirLinkError> {
-    let slot_maps: Vec<Vec<Option<usize>>> = mounted
-        .iter()
-        .enumerate()
-        .map(|(i, pkg)| resolve_mounted_dep_slots(i, pkg.meta, mounted))
-        .collect();
     let mut stub_modules: Vec<BcuModule> = Vec::with_capacity(mounted.len());
     let mut per_pkg_impl_methods: Vec<Vec<(u32, u32, String)>> = Vec::with_capacity(mounted.len());
 
-    for (i, pkg) in mounted.iter().enumerate() {
-        let (stub, impl_methods) = stub_bcu_from_meta_in(
-            Some(MountedGraph {
-                pkg_idx: i,
-                mounted,
-                slot_maps: &slot_maps,
-            }),
-            pkg.meta,
-            pkg.kind,
-        );
+    for pkg in mounted {
+        let (stub, impl_methods) = stub_bcu_from_meta(pkg.meta, pkg.kind);
         stub_modules.push(stub);
         per_pkg_impl_methods.push(impl_methods);
     }
@@ -131,14 +118,6 @@ pub fn link_dynamic(
 /// Returns `(stub_module, impl_methods)` where each `impl_methods` entry is
 /// `(local_func_index, impl_index_in_meta, method_name)`.
 pub fn stub_bcu_from_meta(
-    meta: &BcuMeta,
-    kind: PackageKind,
-) -> (BcuModule, Vec<(u32, u32, String)>) {
-    stub_bcu_from_meta_in(None, meta, kind)
-}
-
-fn stub_bcu_from_meta_in(
-    ctx: Option<MountedGraph<'_>>,
     meta: &BcuMeta,
     kind: PackageKind,
 ) -> (BcuModule, Vec<(u32, u32, String)>) {
@@ -378,10 +357,6 @@ fn stub_bcu_from_meta_in(
     };
 
     let mut per_iface_rule_count: FxHashMap<TypeDefId, u32> = FxHashMap::default();
-    let alias_ctx = AliasContext {
-        root_meta: meta,
-        mounted: ctx,
-    };
     for exp_impl in &meta.rows.impls {
         let iface_tid = intern_wire_type(&exp_impl.interface.name);
         let rule_idx_slot = per_iface_rule_count.entry(iface_tid).or_insert(0);
@@ -390,27 +365,13 @@ fn stub_bcu_from_meta_in(
         let for_ty_pattern = wire_ty_to_template(
             &exp_impl.for_ty_pattern,
             &exp_impl.generic_params,
-            &alias_ctx,
-            None,
-            None,
-            0,
             &mut intern_wire_type,
         );
         let interface_args: Vec<TyTemplate> = exp_impl
             .interface
             .generics
             .iter()
-            .map(|t| {
-                wire_ty_to_template(
-                    t,
-                    &exp_impl.generic_params,
-                    &alias_ctx,
-                    None,
-                    None,
-                    0,
-                    &mut intern_wire_type,
-                )
-            })
+            .map(|t| wire_ty_to_template(t, &exp_impl.generic_params, &mut intern_wire_type))
             .collect();
         let generic_param_bounds: Vec<Vec<RuntimeInterfaceBound>> = exp_impl
             .param_bounds
@@ -419,12 +380,7 @@ fn stub_bcu_from_meta_in(
                 bounds
                     .iter()
                     .map(|b| {
-                        wire_iface_to_bound(
-                            b,
-                            &exp_impl.generic_params,
-                            &alias_ctx,
-                            &mut intern_wire_type,
-                        )
+                        wire_iface_to_bound(b, &exp_impl.generic_params, &mut intern_wire_type)
                     })
                     .collect()
             })
@@ -529,123 +485,9 @@ fn stub_local_func(key: FuncKey, func: &ExportedFunction<WireName>) -> LocalFunc
     }
 }
 
-#[derive(Clone, Copy)]
-struct MountedGraph<'a> {
-    pkg_idx: usize,
-    mounted: &'a [MountedPackageInput<'a>],
-    slot_maps: &'a [Vec<Option<usize>>],
-}
-
-struct AliasContext<'a> {
-    root_meta: &'a BcuMeta,
-    mounted: Option<MountedGraph<'a>>,
-}
-
-fn resolve_mounted_dep_slots(
-    pkg_idx: usize,
-    meta: &BcuMeta,
-    mounted: &[MountedPackageInput<'_>],
-) -> Vec<Option<usize>> {
-    let mut slots: Vec<Option<usize>> = vec![None; meta.dependencies.len() + 1];
-    slots[0] = Some(pkg_idx);
-    // BFS over `meta.dependencies` edges starting from slot 0 (SELF).
-    let mut queue = std::collections::VecDeque::new();
-    queue.push_back(DepSlot::SELF);
-    while let Some(slot) = queue.pop_front() {
-        let Some(cur_pkg) = slots[slot.0 as usize] else {
-            continue;
-        };
-        for edge in meta.dependencies.edges_of(slot) {
-            let target_slot = edge.to.0 as usize;
-            if target_slot >= slots.len() || slots[target_slot].is_some() {
-                continue;
-            }
-            if let Some(pkg_edge) = mounted[cur_pkg]
-                .edges
-                .iter()
-                .find(|e| e.name.as_str() == edge.name.as_str())
-            {
-                let target_idx = pkg_edge.target.raw() as usize;
-                if target_idx < mounted.len() {
-                    slots[target_slot] = Some(target_idx);
-                    queue.push_back(edge.to);
-                }
-            }
-        }
-    }
-    slots
-}
-
-impl<'a> AliasContext<'a> {
-    fn resolve_pkg(&self, cur_pkg: Option<usize>, slot: DepSlot) -> Option<usize> {
-        let graph = self.mounted?;
-        let cur = cur_pkg.unwrap_or(graph.pkg_idx);
-        graph
-            .slot_maps
-            .get(cur)
-            .and_then(|m| m.get(slot.0 as usize))
-            .copied()
-            .flatten()
-    }
-
-    fn meta_of(&self, pkg: Option<usize>) -> Option<&'a BcuMeta> {
-        match (pkg, self.mounted) {
-            (Some(idx), Some(graph)) => graph.mounted.get(idx).map(|m| m.meta),
-            (None, _) => Some(self.root_meta),
-            _ => None,
-        }
-    }
-
-    fn remap_to_root(&self, cur_pkg: Option<usize>, wn: &WireName) -> Option<WireName> {
-        let Some(graph) = self.mounted else {
-            return Some(wn.clone());
-        };
-        let cur = cur_pkg.unwrap_or(graph.pkg_idx);
-        if cur == graph.pkg_idx {
-            return Some(wn.clone());
-        }
-        let target_pkg = self.resolve_pkg(Some(cur), *wn.key())?;
-        let root_slot = graph.slot_maps[graph.pkg_idx]
-            .iter()
-            .position(|s| *s == Some(target_pkg))?;
-        let slot = DepSlot(u32::try_from(root_slot).ok()?);
-        Some(WireName::qualified(
-            slot,
-            wn.namespace().clone(),
-            wn.name().clone(),
-        ))
-    }
-
-    fn lookup_generic_alias(
-        &self,
-        cur_pkg: Option<usize>,
-        wn: &WireName,
-    ) -> Option<(Option<usize>, &'a [ParamTy], &'a Ty<WireName>)> {
-        let target_pkg = if self.mounted.is_some() {
-            Some(self.resolve_pkg(cur_pkg, *wn.key())?)
-        } else if *wn.key() == DepSlot::SELF {
-            None
-        } else {
-            return None;
-        };
-        let meta = self.meta_of(target_pkg)?;
-        let items = meta.rows.types.get(wn.namespace())?;
-        let exp = items.get(wn.name())?;
-        match exp {
-            ExportedType::TypeAlias {
-                generic_params,
-                resolved,
-                ..
-            } => Some((target_pkg, generic_params.as_slice(), resolved)),
-            _ => None,
-        }
-    }
-}
-
 fn wire_iface_to_bound(
     iface: &Interface<WireName>,
     generic_params: &[ParamTy],
-    alias_ctx: &AliasContext<'_>,
     intern: &mut impl FnMut(&WireName) -> TypeDefId,
 ) -> RuntimeInterfaceBound {
     RuntimeInterfaceBound {
@@ -653,41 +495,19 @@ fn wire_iface_to_bound(
         args: iface
             .generics
             .iter()
-            .map(|t| wire_ty_to_template(t, generic_params, alias_ctx, None, None, 0, intern))
+            .map(|t| wire_ty_to_template(t, generic_params, intern))
             .collect(),
         assoc: iface
             .associated_types
             .iter()
-            .map(|(n, t)| {
-                (
-                    n.clone(),
-                    wire_ty_to_template(t, generic_params, alias_ctx, None, None, 0, intern),
-                )
-            })
+            .map(|(n, t)| (n.clone(), wire_ty_to_template(t, generic_params, intern)))
             .collect(),
     }
 }
 
-fn intern_in_pkg(
-    alias_ctx: &AliasContext<'_>,
-    cur_pkg: Option<usize>,
-    wn: &WireName,
-    intern: &mut impl FnMut(&WireName) -> TypeDefId,
-) -> TypeDefId {
-    let mapped = alias_ctx
-        .remap_to_root(cur_pkg, wn)
-        .unwrap_or_else(|| wn.clone());
-    intern(&mapped)
-}
-
-#[allow(clippy::too_many_arguments)]
 fn wire_ty_to_template(
     ty: &Ty<WireName>,
     generic_params: &[ParamTy],
-    alias_ctx: &AliasContext<'_>,
-    cur_pkg: Option<usize>,
-    subst: Option<&[TyTemplate]>,
-    depth: u8,
     intern: &mut impl FnMut(&WireName) -> TypeDefId,
 ) -> TyTemplate {
     match ty {
@@ -699,125 +519,47 @@ fn wire_ty_to_template(
         Ty::Uint8Array => TyTemplate::Uint8Array,
         Ty::Bigint => TyTemplate::Bigint,
         Ty::Class(wn, args) => {
-            let tid = intern_in_pkg(alias_ctx, cur_pkg, wn, intern);
+            let tid = intern(wn);
             let args: Box<[TyTemplate]> = args
                 .iter()
-                .map(|a| {
-                    wire_ty_to_template(a, generic_params, alias_ctx, cur_pkg, subst, depth, intern)
-                })
+                .map(|a| wire_ty_to_template(a, generic_params, intern))
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
             TyTemplate::Class(tid, args)
         }
-        Ty::Enum(wn) => TyTemplate::Enum(intern_in_pkg(alias_ctx, cur_pkg, wn, intern)),
-        Ty::EnumVariant(wn, v) => {
-            TyTemplate::EnumVariant(intern_in_pkg(alias_ctx, cur_pkg, wn, intern), v.clone())
-        }
+        Ty::Enum(wn) => TyTemplate::Enum(intern(wn)),
+        Ty::EnumVariant(wn, v) => TyTemplate::EnumVariant(intern(wn), v.clone()),
         Ty::Interface(wn, generics, associated_types) => {
-            let tid = intern_in_pkg(alias_ctx, cur_pkg, wn, intern);
+            let tid = intern(wn);
             let args = generics
                 .iter()
-                .map(|a| {
-                    wire_ty_to_template(a, generic_params, alias_ctx, cur_pkg, subst, depth, intern)
-                })
+                .map(|a| wire_ty_to_template(a, generic_params, intern))
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
             let assoc = associated_types
                 .iter()
-                .map(|(n, t)| {
-                    (
-                        n.clone(),
-                        wire_ty_to_template(
-                            t,
-                            generic_params,
-                            alias_ctx,
-                            cur_pkg,
-                            subst,
-                            depth,
-                            intern,
-                        ),
-                    )
-                })
+                .map(|(n, t)| (n.clone(), wire_ty_to_template(t, generic_params, intern)))
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
             TyTemplate::Interface(tid, args, assoc)
         }
-        Ty::TypeAlias(wn) => TyTemplate::TypeAlias(intern_in_pkg(alias_ctx, cur_pkg, wn, intern)),
-        Ty::GenericTypeAlias(wn, args) => {
-            if depth < 32
-                && let Some((alias_pkg, alias_params, resolved)) =
-                    alias_ctx.lookup_generic_alias(cur_pkg, wn)
-            {
-                let expanded_args: Vec<TyTemplate> = args
-                    .iter()
-                    .map(|a| {
-                        wire_ty_to_template(
-                            a,
-                            generic_params,
-                            alias_ctx,
-                            cur_pkg,
-                            subst,
-                            depth + 1,
-                            intern,
-                        )
-                    })
-                    .collect();
-                return wire_ty_to_template(
-                    resolved,
-                    alias_params,
-                    alias_ctx,
-                    alias_pkg,
-                    Some(&expanded_args),
-                    depth + 1,
-                    intern,
-                );
-            }
-            TyTemplate::TypeAlias(intern_in_pkg(alias_ctx, cur_pkg, wn, intern))
-        }
-        Ty::List(e) => TyTemplate::List(Box::new(wire_ty_to_template(
-            e,
-            generic_params,
-            alias_ctx,
-            cur_pkg,
-            subst,
-            depth,
-            intern,
-        ))),
+        Ty::TypeAlias(wn) => TyTemplate::TypeAlias(intern(wn)),
+        Ty::List(e) => TyTemplate::List(Box::new(wire_ty_to_template(e, generic_params, intern))),
         Ty::Map { key, value } => TyTemplate::Map {
-            key: Box::new(wire_ty_to_template(
-                key,
-                generic_params,
-                alias_ctx,
-                cur_pkg,
-                subst,
-                depth,
-                intern,
-            )),
-            value: Box::new(wire_ty_to_template(
-                value,
-                generic_params,
-                alias_ctx,
-                cur_pkg,
-                subst,
-                depth,
-                intern,
-            )),
+            key: Box::new(wire_ty_to_template(key, generic_params, intern)),
+            value: Box::new(wire_ty_to_template(value, generic_params, intern)),
         },
         Ty::Tuple(elems) => TyTemplate::Tuple(
             elems
                 .iter()
-                .map(|e| {
-                    wire_ty_to_template(e, generic_params, alias_ctx, cur_pkg, subst, depth, intern)
-                })
+                .map(|e| wire_ty_to_template(e, generic_params, intern))
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
         ),
         Ty::Union(members) => TyTemplate::Union(
             members
                 .iter()
-                .map(|m| {
-                    wire_ty_to_template(m, generic_params, alias_ctx, cur_pkg, subst, depth, intern)
-                })
+                .map(|m| wire_ty_to_template(m, generic_params, intern))
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
         ),
@@ -832,57 +574,17 @@ fn wire_ty_to_template(
                 .iter()
                 .map(|p| TyTemplateFunctionParamTy {
                     name: p.name.clone(),
-                    ty: wire_ty_to_template(
-                        &p.ty,
-                        generic_params,
-                        alias_ctx,
-                        cur_pkg,
-                        subst,
-                        depth,
-                        intern,
-                    ),
+                    ty: wire_ty_to_template(&p.ty, generic_params, intern),
                     mode: p.mode,
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            ret: Box::new(wire_ty_to_template(
-                ret,
-                generic_params,
-                alias_ctx,
-                cur_pkg,
-                subst,
-                depth,
-                intern,
-            )),
-            throws: Box::new(wire_ty_to_template(
-                throws,
-                generic_params,
-                alias_ctx,
-                cur_pkg,
-                subst,
-                depth,
-                intern,
-            )),
+            ret: Box::new(wire_ty_to_template(ret, generic_params, intern)),
+            throws: Box::new(wire_ty_to_template(throws, generic_params, intern)),
         },
         Ty::Future(ok, throws) => TyTemplate::Future(
-            Box::new(wire_ty_to_template(
-                ok,
-                generic_params,
-                alias_ctx,
-                cur_pkg,
-                subst,
-                depth,
-                intern,
-            )),
-            Box::new(wire_ty_to_template(
-                throws,
-                generic_params,
-                alias_ctx,
-                cur_pkg,
-                subst,
-                depth,
-                intern,
-            )),
+            Box::new(wire_ty_to_template(ok, generic_params, intern)),
+            Box::new(wire_ty_to_template(throws, generic_params, intern)),
         ),
         Ty::Resource => TyTemplate::Resource,
         Ty::PromptAst => TyTemplate::PromptAst,
@@ -893,11 +595,6 @@ fn wire_ty_to_template(
                 .iter()
                 .position(|gp| gp.name() == p.name())
                 .unwrap_or(0);
-            if let Some(args) = subst
-                && let Some(arg) = args.get(slot)
-            {
-                return arg.clone();
-            }
             TyTemplate::TypeArgRef(u32::try_from(slot).expect("type param index fits u32"))
         }
         Ty::AssociatedTypeProjection {
@@ -905,50 +602,19 @@ fn wire_ty_to_template(
             interface,
             member,
         } => TyTemplate::AssociatedTypeProjection {
-            base: Box::new(wire_ty_to_template(
-                base,
-                generic_params,
-                alias_ctx,
-                cur_pkg,
-                subst,
-                depth,
-                intern,
-            )),
+            base: Box::new(wire_ty_to_template(base, generic_params, intern)),
             interface: Box::new(TyTemplateInterface {
-                name: intern_in_pkg(alias_ctx, cur_pkg, &interface.name, intern),
+                name: intern(&interface.name),
                 generics: interface
                     .generics
                     .iter()
-                    .map(|g| {
-                        wire_ty_to_template(
-                            g,
-                            generic_params,
-                            alias_ctx,
-                            cur_pkg,
-                            subst,
-                            depth,
-                            intern,
-                        )
-                    })
+                    .map(|g| wire_ty_to_template(g, generic_params, intern))
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
                 associated_types: interface
                     .associated_types
                     .iter()
-                    .map(|(n, t)| {
-                        (
-                            n.clone(),
-                            wire_ty_to_template(
-                                t,
-                                generic_params,
-                                alias_ctx,
-                                cur_pkg,
-                                subst,
-                                depth,
-                                intern,
-                            ),
-                        )
-                    })
+                    .map(|(n, t)| (n.clone(), wire_ty_to_template(t, generic_params, intern)))
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
             }),

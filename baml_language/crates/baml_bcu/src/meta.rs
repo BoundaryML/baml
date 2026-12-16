@@ -475,21 +475,18 @@ impl<N: Head> ExportedType<N> {
                     .collect(),
             ),
             ExportedType::Enum { qtn, .. } => Ty::Enum(qtn.clone()),
+            // An alias with parameters has no name of its own in a type: it
+            // is its body, here with its own parameters standing in it.
             ExportedType::TypeAlias {
                 qtn,
                 generic_params,
+                resolved,
                 ..
             } => {
                 if generic_params.is_empty() {
                     Ty::TypeAlias(qtn.clone())
                 } else {
-                    Ty::GenericTypeAlias(
-                        qtn.clone(),
-                        generic_params
-                            .iter()
-                            .map(|p| Ty::TypeVar(p.clone()))
-                            .collect(),
-                    )
+                    resolved.clone()
                 }
             }
             ExportedType::Interface { qtn, .. } => {

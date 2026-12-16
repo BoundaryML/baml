@@ -173,10 +173,7 @@ fn is_abstract_head(head: &InferTy) -> bool {
         InferTy::TypeVar(..) | InferTy::AssociatedTypeProjection { .. } => false,
         // Not decided here: an open variable stalls, an alias head is
         // expanded before this is asked, and an error was reported already.
-        InferTy::InferVar { .. }
-        | InferTy::TypeAlias(..)
-        | InferTy::GenericTypeAlias(..)
-        | InferTy::Error => false,
+        InferTy::InferVar { .. } | InferTy::TypeAlias(..) | InferTy::Error => false,
     }
 }
 

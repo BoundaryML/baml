@@ -366,7 +366,7 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
         | InferTy::Never
         | InferTy::Error
         | InferTy::InferVar { .. } => {}
-        InferTy::Class(_, args) | InferTy::GenericTypeAlias(_, args) => args.iter().for_each(visit),
+        InferTy::Class(_, args) => args.iter().for_each(visit),
         InferTy::Interface(_, args, assoc) => {
             args.iter().for_each(&mut visit);
             assoc.iter().for_each(|(_, ty)| visit(ty));
@@ -433,9 +433,6 @@ impl InferTy {
             | InferTy::InferVar { .. } => self.clone(),
             InferTy::Class(name, args) => {
                 InferTy::Class(name.clone(), args.iter().map(&mut f).collect())
-            }
-            InferTy::GenericTypeAlias(name, args) => {
-                InferTy::GenericTypeAlias(name.clone(), args.iter().map(&mut f).collect())
             }
             InferTy::Interface(name, args, assoc) => InferTy::Interface(
                 name.clone(),
@@ -565,9 +562,6 @@ impl Ty {
             crate::Ty::Resource => InferTy::Resource,
             crate::Ty::PromptAst => InferTy::PromptAst,
             crate::Ty::TypeAlias(name) => InferTy::TypeAlias(name.clone()),
-            crate::Ty::GenericTypeAlias(name, args) => {
-                InferTy::GenericTypeAlias(name.clone(), interned_all(args))
-            }
             crate::Ty::TypeVar(param) => InferTy::TypeVar(param.clone()),
             crate::Ty::AssociatedTypeProjection {
                 base,
@@ -660,9 +654,6 @@ impl Ty {
             InferTy::Resource => crate::Ty::Resource,
             InferTy::PromptAst => crate::Ty::PromptAst,
             InferTy::TypeAlias(name) => crate::Ty::TypeAlias(name.clone()),
-            InferTy::GenericTypeAlias(name, args) => {
-                crate::Ty::GenericTypeAlias(name.clone(), plain_all(args))
-            }
             InferTy::TypeVar(param) => crate::Ty::TypeVar(param.clone()),
             InferTy::AssociatedTypeProjection {
                 base,

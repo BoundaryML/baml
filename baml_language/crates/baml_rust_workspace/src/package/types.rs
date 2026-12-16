@@ -3,10 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use baml_bcu::{mangle_class_symbol, mangle_enum_symbol};
-use baml_type::{
-    FunctionParamMode, Literal, Name, QualifiedTypeName, is_synthetic_effect_param,
-    substitute_params,
-};
+use baml_type::{FunctionParamMode, Literal, Name, QualifiedTypeName, is_synthetic_effect_param};
 
 use crate::ident::to_pascal_case;
 
@@ -302,16 +299,12 @@ impl<'a> Types<'a> {
     // ── Aliases ──────────────────────────────────────────────────────────────
 
     /// What an alias stands for. `None` if it contains itself.
-    fn alias_body(&mut self, head: &TypeName, args: &[Ty]) -> Option<Ty> {
+    fn alias_body(&mut self, head: &TypeName) -> Option<Ty> {
         if self.is_recursive(head) {
             return None;
         }
         match self.exported(head)? {
-            ExportedType::TypeAlias {
-                generic_params,
-                resolved,
-                ..
-            } => Some(substitute_params(resolved, generic_params, args)),
+            ExportedType::TypeAlias { resolved, .. } => Some(resolved.clone()),
             _ => None,
         }
     }
@@ -380,7 +373,7 @@ impl<'a> Types<'a> {
             }
             Ty::Union(_) | Ty::Literal(..) => self.union(ty, place),
             Ty::TypeAlias(head) if self.is_json(head) => RustTy::Json,
-            Ty::TypeAlias(head) => match self.alias_body(head, &[]) {
+            Ty::TypeAlias(head) => match self.alias_body(head) {
                 // The enum of a union that has a name in BAML gets that name.
                 Some(body) => match self.path(head) {
                     Some(path) if is_union(&body) => {
@@ -393,10 +386,6 @@ impl<'a> Types<'a> {
                     }
                     _ => self.lower(&body, place),
                 },
-                None => RustTy::Any,
-            },
-            Ty::GenericTypeAlias(head, args) => match self.alias_body(head, args) {
-                Some(body) => self.lower(&body, place),
                 None => RustTy::Any,
             },
             Ty::Function {
@@ -546,11 +535,7 @@ impl<'a> Types<'a> {
         }
         match ty {
             Ty::Union(members) => members.iter().all(|member| self.flatten(member, seen, out)),
-            Ty::TypeAlias(head) if !self.is_json(head) => match self.alias_body(head, &[]) {
-                Some(body) => self.flatten(&body, seen, out),
-                None => false,
-            },
-            Ty::GenericTypeAlias(head, args) => match self.alias_body(head, args) {
+            Ty::TypeAlias(head) if !self.is_json(head) => match self.alias_body(head) {
                 Some(body) => self.flatten(&body, seen, out),
                 None => false,
             },
@@ -961,7 +946,7 @@ fn aliases_in(ty: &Ty) -> Vec<TypeName> {
 }
 
 fn visit_aliases(ty: &Ty, out: &mut Vec<TypeName>) {
-    if let Ty::TypeAlias(head) | Ty::GenericTypeAlias(head, _) = ty {
+    if let Ty::TypeAlias(head) = ty {
         out.push(head.clone());
     }
     ty.visit_children(&mut |child| visit_aliases(child, out));

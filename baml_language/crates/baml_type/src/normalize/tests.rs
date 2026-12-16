@@ -11,7 +11,6 @@ use crate::{DeclName, Freshness, FunctionParamTy, Literal, Name, Ty};
 #[derive(Default)]
 struct Ctx {
     aliases: HashMap<DeclName, Ty>,
-    generic_aliases: HashMap<DeclName, (Vec<ParamTy>, Ty)>,
     /// `(concrete nominal head, interface head)` membership facts.
     impls: Vec<(DeclName, DeclName)>,
     /// `(primitive name, interface head)` membership facts (e.g. `int: Compare`).
@@ -77,10 +76,6 @@ impl TypeContext for Ctx {
     fn alias_def(&self, name: &DeclName) -> Option<Ty> {
         self.alias_lookups.set(self.alias_lookups.get() + 1);
         self.aliases.get(name).cloned()
-    }
-
-    fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, Ty)> {
-        self.generic_aliases.get(name).cloned()
     }
 
     fn implements_interface(&self, concrete: &Ty, interface: &Interface) -> bool {
@@ -2303,63 +2298,6 @@ fn products_of_unions_and_unions_of_products_are_unrelated() {
     assert!(!is_subtype(&Ty::int(), &tuple(vec![Ty::int()]), &ctx));
 }
 
-#[test]
-fn opaque_generic_alias_carrying_rec_var_normalizes_and_renders_without_panicking() {
-    // `type Id<T> = T; type A = int | Id^257<A>[]` — the 257th nested `Id`
-    // exhausts `PROJECTION_REDUCTION_FUEL` (256) and stays as
-    // `NormalTy::OpaqueGenericAlias(Id, [RecVar(0)])`. Keeping its args as
-    // graph children in `mu.rs` preserves the binder edge so read-back and
-    // rendering fold `RecVar(0)` back to `A` instead of panicking in `into_ty`.
-    let mut ctx = Ctx::default();
-    let t = param(0, "T");
-    ctx.generic_aliases
-        .insert(qtn("Id"), (vec![t.clone()], Ty::TypeVar(t)));
-
-    let mut deep_id = alias("A");
-    for _ in 0..=PROJECTION_REDUCTION_FUEL {
-        deep_id = Ty::GenericTypeAlias(qtn("Id"), Box::new([deep_id]));
-    }
-    ctx.aliases
-        .insert(qtn("A"), union(vec![Ty::int(), list(deep_id)]));
-
-    let a = alias("A");
-    let rendered = ctx.normalize(&a);
-    assert!(equivalent(&a, &a, &ctx));
-    assert_eq!(
-        rendered,
-        union(vec![
-            Ty::int(),
-            list(Ty::GenericTypeAlias(qtn("Id"), Box::new([alias("A")]))),
-        ])
-    );
-
-    // Also cover an unresolved (unknown) generic alias directly holding a
-    // recursive alias: `type B = int | UnknownGeneric<B>[]`.
-    ctx.aliases.insert(
-        qtn("B"),
-        union(vec![
-            Ty::int(),
-            list(Ty::GenericTypeAlias(
-                qtn("UnknownGeneric"),
-                Box::new([alias("B")]),
-            )),
-        ]),
-    );
-    let b = alias("B");
-    let rendered_b = ctx.normalize(&b);
-    assert!(equivalent(&b, &rendered_b, &ctx));
-    assert_eq!(
-        rendered_b,
-        union(vec![
-            Ty::int(),
-            list(Ty::GenericTypeAlias(
-                qtn("UnknownGeneric"),
-                Box::new([alias("B")]),
-            )),
-        ])
-    );
-}
-
 // ── the order a context writes heads in ─────────────────────────────────────
 
 #[test]
@@ -2398,30 +2336,6 @@ fn a_context_s_head_order_is_the_order_normalize_writes_unions_in() {
     // The order changes what is written and no judgment.
     assert!(reversed.equivalent(&written, &own.normalize(&written)));
     assert!(reversed.is_subtype(&class("A"), &written));
-}
-
-#[test]
-fn an_unresolved_generic_alias_is_written_in_the_context_s_head_order() {
-    let reversed = Ctx {
-        writes_heads_reversed: true,
-        ..Ctx::default()
-    };
-    let unknown = |name: &str, arg: Ty| Ty::GenericTypeAlias(qtn(name), Box::new([arg]));
-    // By its head, then its arguments, and inside its arguments too.
-    let a_or_b = || union(vec![class("A"), class("B")]);
-    let b_or_a = || union(vec![class("B"), class("A")]);
-    assert_eq!(
-        reversed.normalize(&union(vec![
-            unknown("F", class("A")),
-            unknown("F", class("B")),
-            unknown("G", a_or_b()),
-        ])),
-        union(vec![
-            unknown("G", b_or_a()),
-            unknown("F", class("B")),
-            unknown("F", class("A")),
-        ])
-    );
 }
 
 #[test]

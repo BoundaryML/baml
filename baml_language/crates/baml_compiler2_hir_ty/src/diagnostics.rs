@@ -710,6 +710,9 @@ pub enum TirTypeError {
     /// (`(Box<_> as I).Item`): the subject decides which interface declares
     /// the member, so it cannot be left for inference.
     WildcardInProjectionSubject,
+    /// A `_` in an argument of a generic type alias (`Pair<_>`): the alias is
+    /// replaced by its body before inference runs.
+    WildcardInAliasArgument,
     /// An ordinary inference variable remained unresolved at writeback.
     TypeMustBeKnown {
         full_type: Ty,
@@ -961,6 +964,12 @@ pub enum TirTypeError {
     UnusedTypeAliasGenericParam {
         alias: Name,
         param: Name,
+    },
+    /// A use of a type alias whose replacement by the alias's body would
+    /// build a type of more than `limit` nodes.
+    TypeAliasUseTooLarge {
+        alias: Name,
+        limit: u64,
     },
     /// An associated type declared more than once on the same interface.
     DuplicateAssociatedType {
@@ -2122,6 +2131,11 @@ impl TirTypeError {
                     "`_` is not allowed in the subject of an associated-type projection: \
                      the subject decides which interface declares the member, so write it out"
                 ),
+                TirTypeError::WildcardInAliasArgument => write!(
+                    f,
+                    "`_` is not allowed in an argument of a generic type alias; \
+                     write the type explicitly"
+                ),
                 TirTypeError::CannotInferType => {
                     write!(f, "type inference failed; write the type explicitly")
                 }
@@ -2604,6 +2618,12 @@ impl TirTypeError {
                     write!(
                         f,
                         "unused generic type parameter `{param}` on type alias `{alias}`"
+                    )
+                }
+                TirTypeError::TypeAliasUseTooLarge { alias, limit } => {
+                    write!(
+                        f,
+                        "this use of type alias `{alias}` expands to a type of more than {limit} nodes"
                     )
                 }
                 TirTypeError::DuplicateAssociatedType { name } => {

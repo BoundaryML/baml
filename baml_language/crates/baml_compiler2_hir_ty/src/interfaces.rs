@@ -267,51 +267,6 @@ pub(crate) fn package_declared_aliases(
     }
 }
 
-/// Every generic type alias visible to `pkg_id` (its own plus its dependency
-/// closure's), mapped to `(generic_params, body)`.
-#[salsa::tracked(returns(ref))]
-pub fn package_resolved_generic_aliases(
-    db: &dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-) -> std::collections::HashMap<DeclName, (Vec<ParamTy>, Ty)> {
-    let mut aliases = std::collections::HashMap::new();
-    let mut packages = vec![pkg_id];
-    packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-        db, pkg_id,
-    ));
-    for pkg in packages {
-        for alias in crate::layout::package_aliases(db, pkg) {
-            let params = crate::layout::alias_generic_params(db, alias);
-            if !params.is_empty() {
-                aliases
-                    .entry(crate::layout::alias_head(db, alias))
-                    .or_insert_with(|| (params, crate::layout::alias_value(db, alias)));
-            }
-        }
-    }
-    aliases
-}
-
-/// The pre-normalized alias environment (non-generic + generic) consulted by
-/// coherence and overlap unification.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NormalizedAliasMap {
-    pub aliases: std::collections::HashMap<DeclName, Ty>,
-    pub generic_aliases: std::collections::HashMap<DeclName, (Vec<ParamTy>, Ty)>,
-}
-
-impl baml_type::unify::AliasMap for NormalizedAliasMap {
-    fn get(&self, name: &DeclName) -> Option<&Ty> {
-        self.aliases.get(name)
-    }
-
-    fn get_generic(&self, name: &DeclName) -> Option<(&[ParamTy], &Ty)> {
-        self.generic_aliases
-            .get(name)
-            .map(|(params, body)| (params.as_slice(), body))
-    }
-}
-
 /// Resolve an enum's full variant-name set (for `nf`'s complete-variant
 /// folding), or `None` if `qtn` is not an enum.
 pub fn enum_variant_names(
@@ -321,27 +276,19 @@ pub fn enum_variant_names(
     crate::facts::uncached_enum_variants(db, enum_qtn)
 }
 
-/// [`package_resolved_aliases`] + [`package_resolved_generic_aliases`] with
-/// every body folded toward the union canonical form the overlap machinery
-/// assumes (see `baml_type::unify`).
+/// [`package_resolved_aliases`] with every body folded toward the union
+/// canonical form the overlap machinery assumes (see `baml_type::unify`).
 #[salsa::tracked(returns(ref))]
 pub fn normalized_alias_map(
     db: &dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
-) -> NormalizedAliasMap {
+) -> std::collections::HashMap<DeclName, Ty> {
     let mut aliases = package_resolved_aliases(db, pkg_id).clone();
-    let mut generic_aliases = package_resolved_generic_aliases(db, pkg_id).clone();
     let enum_variants = |qtn: &DeclName| enum_variant_names(db, qtn);
     for body in aliases.values_mut() {
         *body = baml_type::unify::nf(body, &enum_variants);
     }
-    for (_, body) in generic_aliases.values_mut() {
-        *body = baml_type::unify::nf(body, &enum_variants);
-    }
-    NormalizedAliasMap {
-        aliases,
-        generic_aliases,
-    }
+    aliases
 }
 
 // ── Relocated module body ──────────────────────────────────────────────────
@@ -986,120 +933,6 @@ fn lower_interface_type_associated_bindings(
         .collect()
 }
 
-/// Outcome of matching a single `(pattern, concrete)` pair.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PatternMatch {
-    /// The pattern matched and recorded consistent variable bindings.
-    Matched,
-    /// The pattern provably does not match the concrete type.
-    Mismatch,
-    /// Alias expansion hit a cycle or safety limit before proving match or mismatch.
-    Exhausted,
-}
-
-/// Outcome of matching one or more `(pattern, concrete)` pairs into a shared
-/// binding set.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PatternMatchResult {
-    /// Every pair matched with a consistent binding set.
-    Matched(TypeBindings),
-    /// At least one pair provably failed to match.
-    Mismatch,
-    /// Alias expansion hit a cycle or safety limit before deciding the match.
-    Exhausted,
-}
-
-/// Total alias expansions allowed across one pattern match or head unfold.
-/// High enough for deep finite nesting (e.g. `Wrap^65<T>`) while bounding
-/// guarded cycles (`Loop<T> = Loop<T>[]`).
-pub(crate) const MAX_ALIAS_STEPS: usize = 512;
-
-/// Unfold alias heads at the current structural position.
-///
-/// Tracks instantiated alias types in `head_active` for this head chain only
-/// (fresh at every structural descent), catching exact cycles immediately while
-/// allowing finite nested applications of the same alias (`Id<Id<T>>`), while
-/// `steps` bounds total expansions across the whole match (stopping growing and
-/// guarded cycles like `Bad<T> = Bad<T[]>` and `Loop<T> = Loop<T>[]`). Returns
-/// `None` on cycle/budget exhaustion.
-pub(super) fn expand_alias_head_for_match<'a>(
-    ty: &'a Ty,
-    aliases: &AliasEquivCtx<'_>,
-    steps: &mut usize,
-) -> Option<std::borrow::Cow<'a, Ty>> {
-    if !matches!(ty, Ty::TypeAlias(_) | Ty::GenericTypeAlias(..)) {
-        return Some(std::borrow::Cow::Borrowed(ty));
-    }
-    let mut current = ty.clone();
-    let mut head_active: Vec<Ty> = Vec::new();
-    loop {
-        match &current {
-            Ty::TypeAlias(qtn) => {
-                let Some(next) = aliases.aliases.get(qtn) else {
-                    break;
-                };
-                if head_active.contains(&current) || *steps == 0 {
-                    return None;
-                }
-                *steps -= 1;
-                let next = next.clone();
-                head_active.push(std::mem::replace(&mut current, next));
-            }
-            Ty::GenericTypeAlias(qtn, args) => {
-                let Some((params, body)) = aliases.aliases.get_generic(qtn) else {
-                    break;
-                };
-                if params.len() != args.len() {
-                    break;
-                }
-                if head_active.contains(&current) || *steps == 0 {
-                    return None;
-                }
-                let expanded = crate::facts::bounded_substitute_ty(
-                    params,
-                    body,
-                    args,
-                    crate::facts::MAX_PLAIN_TY_NODES,
-                )?;
-                *steps -= 1;
-                head_active.push(std::mem::replace(&mut current, expanded));
-            }
-            _ => break,
-        }
-    }
-    Some(std::borrow::Cow::Owned(current))
-}
-
-/// Match several `(pattern, concrete)` pairs into one consistent set of
-/// bindings, threading them across every pair — a `generic_param` that occurs
-/// in more than one pattern must unify to the same type in all of them.
-///
-/// Distinguishes a proved mismatch from alias-expansion exhaustion so
-/// coherence callers never refute an overlap on an exhausted expansion.
-pub fn match_ty_patterns_checked(
-    pairs: &[(&Ty, &Ty)],
-    generic_params: &[ParamTy],
-    aliases: &AliasEquivCtx<'_>,
-) -> PatternMatchResult {
-    let mut bindings = TypeBindings::default();
-    let mut steps = MAX_ALIAS_STEPS;
-    for (pattern, concrete) in pairs {
-        match match_ty_pattern_into(
-            pattern,
-            concrete,
-            generic_params,
-            aliases,
-            &mut bindings,
-            &mut steps,
-        ) {
-            PatternMatch::Matched => {}
-            PatternMatch::Mismatch => return PatternMatchResult::Mismatch,
-            PatternMatch::Exhausted => return PatternMatchResult::Exhausted,
-        }
-    }
-    PatternMatchResult::Matched(bindings)
-}
-
 /// Match several `(pattern, concrete)` pairs into one consistent set of
 /// bindings, threading them across every pair — a `generic_param` that occurs
 /// in more than one pattern must unify to the same type in all of them.
@@ -1108,28 +941,22 @@ pub fn match_ty_patterns(
     generic_params: &[ParamTy],
     aliases: &AliasEquivCtx<'_>,
 ) -> Option<TypeBindings> {
-    match match_ty_patterns_checked(pairs, generic_params, aliases) {
-        PatternMatchResult::Matched(bindings) => Some(bindings),
-        PatternMatchResult::Mismatch | PatternMatchResult::Exhausted => None,
+    let mut bindings = TypeBindings::default();
+    for (pattern, concrete) in pairs {
+        match_ty_pattern_into(pattern, concrete, generic_params, aliases, &mut bindings)?;
     }
+    Some(bindings)
 }
 
-fn match_ty_pattern_into(
+/// Incrementally match `pattern` against `concrete`, recording type-variable bindings into
+/// `bindings` (params already bound must match consistently).
+pub fn match_ty_pattern_into(
     pattern: &Ty,
     concrete: &Ty,
     generic_params: &[ParamTy],
     aliases: &AliasEquivCtx<'_>,
     bindings: &mut TypeBindings,
-    steps: &mut usize,
-) -> PatternMatch {
-    // Expand the pattern's alias head first so nested generic aliases like
-    // `Box<Id<T>>` unfold into their underlying type and bind `T` without
-    // unnecessarily expanding the concrete side under a bare type variable.
-    let Some(pattern) = expand_alias_head_for_match(pattern, aliases, steps) else {
-        return PatternMatch::Exhausted;
-    };
-    let pattern = pattern.as_ref();
-
+) -> Option<()> {
     if let Ty::TypeVar(name) = pattern
         && generic_params.contains(name)
     {
@@ -1137,75 +964,57 @@ fn match_ty_pattern_into(
     }
 
     if !contains_bound_typevar(pattern, generic_params) && aliases.equivalent(pattern, concrete) {
-        return PatternMatch::Matched;
+        return Some(());
     }
 
     // A pattern position whose type variables are all *already bound* is no longer a
     // pattern — substitute the bindings and compare normalized. On mismatch fall
     // through: structural matching may still succeed by re-binding positions to
-    // equal values or unfolding deep aliases beyond `equivalent`'s head fuel.
+    // equal values.
     if contains_bound_typevar(pattern, generic_params) {
         let unbound =
             |param: &ParamTy| generic_params.contains(param) && !bindings.contains_key(param);
         if !baml_type_runtime::contains_typevar_where(pattern, &unbound) {
             let substituted = baml_type::unify::substitute_ty(pattern, bindings);
             if aliases.equivalent(&substituted, concrete) {
-                return PatternMatch::Matched;
+                return Some(());
             }
         }
     }
 
-    // The pattern has structure here, so unfold the concrete head before
-    // structural comparison.
-    let Some(concrete) = expand_alias_head_for_match(concrete, aliases, steps) else {
-        return PatternMatch::Exhausted;
-    };
-    let concrete = concrete.as_ref();
-
-    macro_rules! rec {
-        ($p:expr, $c:expr) => {
-            match_ty_pattern_into($p, $c, generic_params, aliases, bindings, steps)
-        };
-    }
-    macro_rules! try_match {
-        ($p:expr, $c:expr) => {
-            match rec!($p, $c) {
-                PatternMatch::Matched => {}
-                other => return other,
-            }
-        };
-    }
+    // The pattern has structure here, so the concrete side is matched for
+    // what an alias spelling it denotes.
+    let concrete = &baml_type::unify::expand_alias_head(concrete, aliases);
 
     match (pattern, concrete) {
         (Ty::Class(p_qtn, p_args), Ty::Class(c_qtn, c_args))
             if p_qtn == c_qtn && p_args.len() == c_args.len() =>
         {
             for (p, c) in p_args.iter().zip(c_args.iter()) {
-                try_match!(p, c);
+                match_ty_pattern_into(p, c, generic_params, aliases, bindings)?;
             }
-            PatternMatch::Matched
+            Some(())
         }
         (Ty::Interface(p_qtn, p_args, p_assoc), Ty::Interface(c_qtn, c_args, c_assoc))
             if p_qtn == c_qtn && p_args.len() == c_args.len() =>
         {
             for (p, c) in p_args.iter().zip(c_args.iter()) {
-                try_match!(p, c);
+                match_ty_pattern_into(p, c, generic_params, aliases, bindings)?;
             }
             for (name, concrete_ty) in c_assoc {
-                let Some((_, pattern_ty)) = p_assoc.iter().find(|(p_name, _)| p_name == name)
-                else {
-                    return PatternMatch::Mismatch;
-                };
-                try_match!(pattern_ty, concrete_ty);
+                let (_, pattern_ty) = p_assoc.iter().find(|(p_name, _)| p_name == name)?;
+                match_ty_pattern_into(pattern_ty, concrete_ty, generic_params, aliases, bindings)?;
             }
-            PatternMatch::Matched
+            Some(())
         }
-        (Ty::List(p), Ty::List(c)) => rec!(p, c),
+        (Ty::List(p), Ty::List(c)) => {
+            match_ty_pattern_into(p, c, generic_params, aliases, bindings)
+        }
         (Ty::Tuple(p), Ty::Tuple(c)) if p.len() == c.len() => {
             for (p, c) in p.iter().zip(c.iter()) {
-                try_match!(p, c);
+                match_ty_pattern_into(p, c, generic_params, aliases, bindings)?;
             }
-            PatternMatch::Matched
+            Some(())
         }
         (
             Ty::Map {
@@ -1215,31 +1024,24 @@ fn match_ty_pattern_into(
                 key: ck, value: cv, ..
             },
         ) => {
-            try_match!(pk, ck);
-            rec!(pv, cv)
+            match_ty_pattern_into(pk, ck, generic_params, aliases, bindings)?;
+            match_ty_pattern_into(pv, cv, generic_params, aliases, bindings)
         }
         (Ty::Future(pv, pe), Ty::Future(cv, ce)) => {
-            try_match!(pv, cv);
-            rec!(pe, ce)
+            match_ty_pattern_into(pv, cv, generic_params, aliases, bindings)?;
+            match_ty_pattern_into(pe, ce, generic_params, aliases, bindings)
         }
         (Ty::Union(p_members), Ty::Union(c_members)) if p_members.len() == c_members.len() => {
-            match_union_members(
-                p_members,
-                c_members,
-                generic_params,
-                aliases,
-                bindings,
-                steps,
-            )
+            match_union_members(p_members, c_members, generic_params, aliases, bindings)
         }
         (Ty::Int, Ty::Literal(Literal::Int(_), _))
         | (Ty::Bigint, Ty::Literal(Literal::Bigint(_), _))
         | (Ty::Float, Ty::Literal(Literal::Float(_), _))
         | (Ty::String, Ty::Literal(Literal::String(_), _))
-        | (Ty::Bool, Ty::Literal(Literal::Bool(_), _)) => PatternMatch::Matched,
+        | (Ty::Bool, Ty::Literal(Literal::Bool(_), _)) => Some(()),
         // An enum variant is a member of its enum's set, so a `for Side` impl (or a
         // blanket `for T`) applies to a `Side.Left` receiver.
-        (Ty::Enum(p_qtn), Ty::EnumVariant(c_qtn, _)) if p_qtn == c_qtn => PatternMatch::Matched,
+        (Ty::Enum(p_qtn), Ty::EnumVariant(c_qtn, _)) if p_qtn == c_qtn => Some(()),
         (
             Ty::Function {
                 params: p_params,
@@ -1259,14 +1061,16 @@ fn match_ty_pattern_into(
                 .zip(c_params.iter())
                 .all(|(p, c)| p.mode == c.mode) =>
         {
+            // Function values are realized: neither type carries generic binders,
+            // so match the param/ret/throws components directly.
             for (p, c) in p_params.iter().zip(c_params.iter()) {
-                try_match!(&p.ty, &c.ty);
+                match_ty_pattern_into(&p.ty, &c.ty, generic_params, aliases, bindings)?;
             }
-            try_match!(p_ret, c_ret);
-            rec!(p_throws, c_throws)
+            match_ty_pattern_into(p_ret, c_ret, generic_params, aliases, bindings)?;
+            match_ty_pattern_into(p_throws, c_throws, generic_params, aliases, bindings)
         }
-        _ if aliases.equivalent(pattern, concrete) => PatternMatch::Matched,
-        _ => PatternMatch::Mismatch,
+        _ if aliases.equivalent(pattern, concrete) => Some(()),
+        _ => None,
     }
 }
 
@@ -1276,63 +1080,46 @@ fn match_union_members(
     generic_params: &[ParamTy],
     aliases: &AliasEquivCtx<'_>,
     bindings: &mut TypeBindings,
-    steps: &mut usize,
-) -> PatternMatch {
+) -> Option<()> {
     let Some((pattern_head, pattern_tail)) = pattern_members.split_first() else {
-        return if concrete_members.is_empty() {
-            PatternMatch::Matched
-        } else {
-            PatternMatch::Mismatch
-        };
+        return concrete_members.is_empty().then_some(());
     };
 
-    let mut saw_exhausted = false;
     for idx in 0..concrete_members.len() {
         let mut trial_bindings = bindings.clone();
-        match match_ty_pattern_into(
+        if match_ty_pattern_into(
             pattern_head,
             &concrete_members[idx],
             generic_params,
             aliases,
             &mut trial_bindings,
-            steps,
-        ) {
-            PatternMatch::Matched => {}
-            PatternMatch::Mismatch => continue,
-            PatternMatch::Exhausted => {
-                saw_exhausted = true;
-                continue;
-            }
+        )
+        .is_none()
+        {
+            continue;
         }
 
-        let remaining: Vec<_> = concrete_members
+        let remaining = concrete_members
             .iter()
             .enumerate()
-            .filter(|(i, _)| *i != idx)
-            .map(|(_, m)| m.clone())
-            .collect();
-        match match_union_members(
+            .filter(|(member_idx, _)| *member_idx != idx)
+            .map(|(_, member)| member.clone())
+            .collect::<Vec<_>>();
+        if match_union_members(
             pattern_tail,
             &remaining,
             generic_params,
             aliases,
             &mut trial_bindings,
-            steps,
-        ) {
-            PatternMatch::Matched => {
-                *bindings = trial_bindings;
-                return PatternMatch::Matched;
-            }
-            PatternMatch::Mismatch => {}
-            PatternMatch::Exhausted => saw_exhausted = true,
+        )
+        .is_some()
+        {
+            *bindings = trial_bindings;
+            return Some(());
         }
     }
 
-    if saw_exhausted {
-        PatternMatch::Exhausted
-    } else {
-        PatternMatch::Mismatch
-    }
+    None
 }
 
 fn bind_type_var(
@@ -1340,13 +1127,13 @@ fn bind_type_var(
     concrete: &Ty,
     bindings: &mut TypeBindings,
     aliases: &AliasEquivCtx<'_>,
-) -> PatternMatch {
+) -> Option<()> {
     match bindings.get(param) {
-        Some(existing) if aliases.equivalent(existing, concrete) => PatternMatch::Matched,
-        Some(_) => PatternMatch::Mismatch,
+        Some(existing) if aliases.equivalent(existing, concrete) => Some(()),
+        Some(_) => None,
         None => {
             bindings.insert(param.clone(), concrete.clone());
-            PatternMatch::Matched
+            Some(())
         }
     }
 }
@@ -1820,25 +1607,44 @@ fn collect_type_generic_bound_errors<'db>(
             }
             seen_aliases.remove(qtn);
         }
-        baml_type::LoweringTy::GenericTypeAlias(qtn, args) => {
-            for arg in args {
-                collect_type_generic_bound_errors(db, facts, arg, seen_aliases, errors);
-            }
-            if let Some(Definition::TypeAlias(alias)) = facts.definition_of(qtn) {
-                let params = crate::lower::type_alias_generic_frame(db, alias);
-                let declared = crate::lower::type_alias_generic_bounds(db, alias);
-                check_head_args(db, facts, &params, &declared, args, errors);
-            } else if let Some(crate::package_interface::ExportedType::TypeAlias {
-                generic_params,
-                generic_param_bounds,
-                ..
-            }) = crate::package_interface::mounted_type_row(db, qtn)
-            {
-                let declared = row_param_bounds(generic_params, generic_param_bounds);
-                check_head_args(db, facts, generic_params, &declared, args, errors);
-            }
-        }
         _ => {}
+    }
+}
+
+/// The arguments of one use of the alias `alias` against the bounds the
+/// alias declares on its parameters. The arguments themselves are not looked
+/// into: [`type_generic_bound_errors`] judges those wherever they end up.
+pub fn alias_use_bound_errors(
+    db: &dyn baml_compiler2_hir::Db,
+    scope_bounds: &rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>>,
+    alias: &DeclName,
+    args: &[baml_type::LoweringTy],
+) -> Vec<TirTypeError> {
+    let facts = crate::facts::Facts::judging(db, scope_bounds.clone());
+    let mut errors = Vec::new();
+    check_alias_args(db, &facts, alias, args, &mut errors);
+    errors
+}
+
+fn check_alias_args(
+    db: &dyn baml_compiler2_hir::Db,
+    facts: &crate::facts::Facts<'_>,
+    alias: &DeclName,
+    args: &[baml_type::LoweringTy],
+    errors: &mut Vec<TirTypeError>,
+) {
+    if let Some(Definition::TypeAlias(alias)) = facts.definition_of(alias) {
+        let params = crate::lower::type_alias_generic_frame(db, alias);
+        let declared = crate::lower::type_alias_generic_bounds(db, alias);
+        check_head_args(db, facts, &params, &declared, args, errors);
+    } else if let Some(crate::package_interface::ExportedType::TypeAlias {
+        generic_params,
+        generic_param_bounds,
+        ..
+    }) = crate::package_interface::mounted_type_row(db, alias)
+    {
+        let declared = row_param_bounds(generic_params, generic_param_bounds);
+        check_head_args(db, facts, generic_params, &declared, args, errors);
     }
 }
 
@@ -2038,7 +1844,7 @@ pub fn determine_member_interface_with_facts(
     let explicit = match explicit_interface {
         None => None,
         Some(iface_ty) => {
-            let iface_ty = facts.unfold_alias(iface_ty, 64);
+            let iface_ty = facts.unfold_alias(iface_ty);
             match iface_ty.as_interface() {
                 Some(interface) => Some(interface),
                 None if projection_poisoned(&iface_ty) => {
@@ -2152,7 +1958,7 @@ fn determine_interface<'db>(
             container: AssocContainer::Interface(qualifier.name.clone()),
         };
     }
-    let base = facts.unfold_alias(base.clone(), 64);
+    let base = facts.unfold_alias(base.clone());
     match &base {
         Ty::Interface(qtn, args, assoc) => {
             let root = baml_type::Interface::new(qtn.clone(), args.clone(), assoc.clone());
@@ -2190,7 +1996,6 @@ fn determine_interface<'db>(
         Ty::Class(..)
         | Ty::Enum(..)
         | Ty::TypeAlias(..)
-        | Ty::GenericTypeAlias(..)
         | Ty::List(..)
         | Ty::Map { .. }
         | Ty::Tuple(..)
@@ -3013,165 +2818,19 @@ mod tests {
         assert_eq!(bindings.get(&param("T")), Some(&int()));
     }
 
-    #[derive(Default)]
-    struct TestAliasMap {
-        aliases: std::collections::HashMap<DeclName, Ty>,
-        generic: std::collections::HashMap<DeclName, (Vec<ParamTy>, Ty)>,
-    }
-
-    impl baml_type::unify::AliasMap for TestAliasMap {
-        fn get(&self, name: &DeclName) -> Option<&Ty> {
-            self.aliases.get(name)
-        }
-
-        fn get_generic(&self, name: &DeclName) -> Option<(&[ParamTy], &Ty)> {
-            self.generic
-                .get(name)
-                .map(|(params, body)| (params.as_slice(), body))
-        }
-    }
-
     #[test]
-    fn match_ty_pattern_expands_nested_generic_alias_in_pattern_and_concrete() {
-        let mut aliases = TestAliasMap::default();
-        let id_qtn = qtn(&[], "Id");
-        let wrap_qtn = qtn(&[], "Wrap");
-        let int_list_qtn = qtn(&[], "IntList");
-        aliases
-            .generic
-            .insert(id_qtn.clone(), (vec![param("T")], type_var("T")));
-        aliases.generic.insert(
-            wrap_qtn.clone(),
-            (vec![param("T")], Ty::List(Box::new(type_var("T")))),
-        );
-        aliases
-            .aliases
-            .insert(int_list_qtn.clone(), Ty::List(Box::new(int())));
-
-        let pattern = class(
-            &[],
-            "Box",
-            vec![Ty::GenericTypeAlias(
-                id_qtn.clone(),
-                Box::new([type_var("T")]),
-            )],
-        );
-        let actual = class(&[], "Box", vec![int()]);
-        let params = vec![param("T")];
+    fn match_ty_pattern_unfolds_an_alias_inside_the_concrete_type() {
+        let int_list = qtn(&[], "IntList");
+        let aliases =
+            std::collections::HashMap::from([(int_list.clone(), Ty::List(Box::new(int())))]);
+        let pattern = class(&[], "Box", vec![Ty::List(Box::new(type_var("T")))]);
+        let actual = class(&[], "Box", vec![Ty::TypeAlias(int_list)]);
         let bindings = match_ty_patterns(
             &[(&pattern, &actual)],
-            &params,
+            &[param("T")],
             &crate::test_heads::alias_ctx(&aliases),
         )
-        .expect("nested generic alias in pattern should expand and bind T");
+        .expect("`Box<T[]>` matches `Box<IntList>`");
         assert_eq!(bindings.get(&param("T")), Some(&int()));
-
-        let double_id_pattern = class(
-            &[],
-            "Box",
-            vec![Ty::GenericTypeAlias(
-                id_qtn.clone(),
-                Box::new([Ty::GenericTypeAlias(id_qtn, Box::new([type_var("T")]))]),
-            )],
-        );
-        let PatternMatchResult::Matched(double_bindings) = match_ty_patterns_checked(
-            &[(&double_id_pattern, &actual)],
-            &params,
-            &crate::test_heads::alias_ctx(&aliases),
-        ) else {
-            panic!("Box<Id<Id<T>>> should match Box<int> without tripping head cycle guard");
-        };
-        assert_eq!(double_bindings.get(&param("T")), Some(&int()));
-
-        let wrap_pattern = class(
-            &[],
-            "Box",
-            vec![Ty::GenericTypeAlias(wrap_qtn, Box::new([type_var("T")]))],
-        );
-        let alias_actual = class(&[], "Box", vec![Ty::TypeAlias(int_list_qtn)]);
-        let wrap_bindings = match_ty_patterns(
-            &[(&wrap_pattern, &alias_actual)],
-            &params,
-            &crate::test_heads::alias_ctx(&aliases),
-        )
-        .expect("nested generic alias in pattern should match nested alias in concrete");
-        assert_eq!(wrap_bindings.get(&param("T")), Some(&int()));
-    }
-
-    #[test]
-    fn match_ty_pattern_handles_65_nested_wrap_aliases() {
-        let mut aliases = TestAliasMap::default();
-        let wrap_qtn = qtn(&[], "Wrap");
-        aliases.generic.insert(
-            wrap_qtn.clone(),
-            (vec![param("T")], Ty::List(Box::new(type_var("T")))),
-        );
-        let nest = |mut ty: Ty, n: usize, f: fn(Ty) -> Ty| {
-            for _ in 0..n {
-                ty = f(ty);
-            }
-            ty
-        };
-        let mut nested_wrap = type_var("T");
-        for _ in 0..65 {
-            nested_wrap = Ty::GenericTypeAlias(wrap_qtn.clone(), Box::new([nested_wrap]));
-        }
-        let pattern = class(&[], "Box", vec![nested_wrap]);
-        let actual = class(&[], "Box", vec![nest(int(), 65, |t| Ty::List(Box::new(t)))]);
-        let shorter = class(&[], "Box", vec![nest(int(), 64, |t| Ty::List(Box::new(t)))]);
-        let ctx = crate::test_heads::alias_ctx(&aliases);
-        let params = [param("T")];
-
-        let PatternMatchResult::Matched(bindings) =
-            match_ty_patterns_checked(&[(&pattern, &actual)], &params, &ctx)
-        else {
-            panic!("expected Box<Wrap^65<T>> to match 65 list layers");
-        };
-        assert_eq!(bindings.get(&param("T")), Some(&int()));
-        assert_eq!(
-            match_ty_patterns_checked(&[(&pattern, &shorter)], &params, &ctx),
-            PatternMatchResult::Mismatch
-        );
-    }
-
-    #[test]
-    fn match_ty_pattern_terminates_on_cyclic_generic_alias() {
-        let mut aliases = TestAliasMap::default();
-        let (loop_qtn, bad_qtn) = (qtn(&[], "Loop"), qtn(&[], "Bad"));
-        aliases.generic.insert(
-            loop_qtn.clone(),
-            (
-                vec![param("T")],
-                Ty::List(Box::new(Ty::GenericTypeAlias(
-                    loop_qtn.clone(),
-                    Box::new([type_var("T")]),
-                ))),
-            ),
-        );
-        aliases.generic.insert(
-            bad_qtn.clone(),
-            (
-                vec![param("T")],
-                Ty::GenericTypeAlias(
-                    bad_qtn.clone(),
-                    Box::new([Ty::List(Box::new(type_var("T")))]),
-                ),
-            ),
-        );
-        let ctx = crate::test_heads::alias_ctx(&aliases);
-        let params = [param("T")];
-        let pattern = Ty::GenericTypeAlias(loop_qtn.clone(), Box::new([type_var("T")]));
-        let actual = Ty::GenericTypeAlias(loop_qtn, Box::new([int()]));
-        assert_eq!(
-            match_ty_patterns_checked(&[(&pattern, &actual)], &params, &ctx),
-            PatternMatchResult::Exhausted
-        );
-        assert!(match_ty_patterns(&[(&pattern, &actual)], &params, &ctx).is_none());
-
-        let bad_pattern = Ty::GenericTypeAlias(bad_qtn, Box::new([type_var("T")]));
-        assert_eq!(
-            match_ty_patterns_checked(&[(&bad_pattern, &int())], &params, &ctx),
-            PatternMatchResult::Exhausted
-        );
     }
 }
