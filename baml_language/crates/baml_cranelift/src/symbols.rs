@@ -891,6 +891,12 @@ mod tests {
             "baml_native_plan/src/reach.rs",
             "baml_native_plan/src/heap_ops.rs",
             "baml_bcu/src/mir/heap_op.rs",
+            "baml_wasm/src/lower/values.rs",
+            "baml_wasm/src/lower/calls.rs",
+            "baml_wasm/src/lower/heap_ops.rs",
+            "baml_wasm/src/lower/func.rs",
+            "baml_wasm/src/lower/places.rs",
+            "baml_wasm/src/lower/statics.rs",
         ]
         .into_iter()
         .map(|file| {

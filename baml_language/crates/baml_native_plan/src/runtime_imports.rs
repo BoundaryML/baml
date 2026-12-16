@@ -207,6 +207,7 @@ macro_rules! with_runtime_imports {
             DriverResume / driver_resume : Anchored "baml_rt_driver_resume" (Ptr, Value, Value, Value, Ptr) -> (I8) [Bool], RESUMABLE, Always;
 
             StringConcat / string_concat : Anchored "baml_rt_string_concat" (Ptr, Value, Value, Ptr) -> () [Out], GC, Always;
+            StringConcatMany / string_concat_many : Anchored "baml_rt_string_concat_many" (Ptr, Ptr, Usize, Ptr) -> () [Out], GC, Always;
             StringLen / string_len : Leaf "baml_rt_string_len" (Value) -> (I64) [Int], NONE, Always;
             StringByteLen / string_byte_len : Leaf "baml_rt_string_byte_len" (Value) -> (I64) [Int], NONE, Always;
             StringSlice / string_slice : Anchored "baml_rt_string_slice" (Ptr, Value, I64, I64, Ptr) -> () [Out], GC, Always;

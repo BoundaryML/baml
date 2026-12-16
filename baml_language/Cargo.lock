@@ -1229,6 +1229,25 @@ name = "baml_version"
 version = "0.0.0-beta"
 
 [[package]]
+name = "baml_wasm"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_bcu",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "baml_type",
+ "bex2_abi",
+ "bex2_heap_types",
+ "borsh",
+ "rustc-hash 2.1.2",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "wasm-encoder",
+ "wasmparser",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
