@@ -272,10 +272,10 @@ const _: () = {
 // Rust tests: the words of a value cannot be observed from BAML.
 #[cfg(test)]
 mod tests {
-    use std::{mem, ptr::NonNull};
+    use std::ptr::NonNull;
 
     use super::Value;
-    use crate::{Object, SharedValue, ThinPtr, TruncatedTypeTag};
+    use crate::{SharedValue, ThinPtr, TruncatedTypeTag};
 
     #[test]
     fn a_value_is_read_as_the_kind_it_was_made() {
@@ -305,10 +305,8 @@ mod tests {
     #[expect(unsafe_code)]
     fn a_value_that_points_at_an_object_gives_the_pointer_back() {
         let mut target = [0_u64; 2];
-        // SAFETY: a `ThinPtr` is a transparent wrapper of the address.
-        let object = unsafe {
-            mem::transmute::<NonNull<[u64; 2]>, ThinPtr<Object>>(NonNull::from(&mut target))
-        };
+        // SAFETY: `target` is valid for the duration of this test.
+        let object = unsafe { ThinPtr::from_addr(NonNull::from(&mut target).cast()) };
         // SAFETY: nothing here reads what the tag says the object is.
         let value = unsafe { Value::object(TruncatedTypeTag::OMITTED, object) };
         assert_eq!(value.to_words()[1], object.addr().as_ptr() as u64);
@@ -329,10 +327,8 @@ mod tests {
         assert!(Value::NULL.with_panic().is_panic());
 
         let mut target = [0_u64; 2];
-        // SAFETY: a `ThinPtr` is a transparent wrapper of the address.
-        let object = unsafe {
-            mem::transmute::<NonNull<[u64; 2]>, ThinPtr<Object>>(NonNull::from(&mut target))
-        };
+        // SAFETY: `target` is valid for the duration of this test.
+        let object = unsafe { ThinPtr::from_addr(NonNull::from(&mut target).cast()) };
         let tag = TruncatedTypeTag::from_raw(5);
         assert!(tag.is_object());
         assert!(!tag.is_immediate());

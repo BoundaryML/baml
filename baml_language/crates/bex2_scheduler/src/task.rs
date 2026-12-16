@@ -875,8 +875,8 @@ pub struct SwitchFrame {
     pub x26: usize,      // +64
     pub x27: usize,      // +72
     pub x28: usize,      // +80
-    pub res_hdr: usize,  // +88  x0 on resume
-    pub res_pay: usize,  // +96  x1 on resume
+    pub res_hdr: u64,    // +88  x0 on resume
+    pub res_pay: u64,    // +96  x1 on resume
     pub pad: usize,      // +104 aligns d8..d15 to 16 bytes
     pub d8: u64,         // +112
     pub d9: u64,         // +120
@@ -915,8 +915,8 @@ pub struct SwitchFrame {
     pub r12: usize,      // +8
     pub r13: usize,      // +16
     pub r14: usize,      // +24
-    pub res_hdr: usize,  // +32  rax on resume
-    pub res_pay: usize,  // +40  rdx on resume
+    pub res_hdr: u64,    // +32  rax on resume
+    pub res_pay: u64,    // +40  rdx on resume
     pub fp_ctrl: u64,    // +48  mxcsr | x87_fcw
     pub pad: usize,      // +56
     pub saved_fp: usize, // +64  saved rbp
@@ -951,8 +951,8 @@ pub struct SwitchFrame {
     pub r12: usize,          // +184
     pub r13: usize,          // +192
     pub r14: usize,          // +200
-    pub res_hdr: usize,      // +208
-    pub res_pay: usize,      // +216
+    pub res_hdr: u64,        // +208
+    pub res_pay: u64,        // +216
     pub fp_ctrl: u64,        // +224
     pub pad: usize,          // +232
     pub saved_fp: usize,     // +240
@@ -980,8 +980,8 @@ const _: () = {
 pub struct SwitchFrame {
     pub saved_fp: usize,
     pub ret_pc: usize,
-    pub res_hdr: usize,
-    pub res_pay: usize,
+    pub res_hdr: u64,
+    pub res_pay: u64,
 }
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -1367,8 +1367,8 @@ impl BexTask {
         debug_assert!(self.has_switch_frame && self.sp != 0);
         // SAFETY: Caller guarantees `self.sp` points to a valid `SwitchFrame`.
         let frame = unsafe { &mut *(self.sp as *mut SwitchFrame) };
-        frame.res_hdr = r0;
-        frame.res_pay = r1;
+        frame.res_hdr = r0 as u64;
+        frame.res_pay = r1 as u64;
         self.switch_frame_has_result_value = false;
     }
 
@@ -1852,7 +1852,7 @@ unsafe fn visit_single_task_roots(
         // Determine the frame-pointer bound for the topmost compiled segment.
         let top_seg = (*task).saved_anchor_head;
         let top_stop_fp = if !top_seg.is_null() {
-            (*top_seg).stop_fp
+            (*top_seg).stop_fp.get()
         } else {
             (*task).boot_fp
         };
@@ -1871,17 +1871,17 @@ unsafe fn visit_single_task_roots(
         // If nested inside indirect calls (`lower_indirect_call` -> `TrampolineFn`),
         // also walk every outer `AnchorSegment` linked from `saved_anchor_head.prev`.
         if !top_seg.is_null() {
-            let mut seg = (*top_seg).prev.cast_const();
+            let mut seg = (*top_seg).prev.get().cast_const();
             while !seg.is_null() {
                 walk_compiled_segment(
                     stack_maps,
-                    (*seg).anchor_sp,
-                    (*seg).anchor_pc,
-                    (*seg).anchor_fp,
-                    (*seg).stop_fp,
+                    (*seg).anchor_sp.get(),
+                    (*seg).anchor_pc.get(),
+                    (*seg).anchor_fp.get(),
+                    (*seg).stop_fp.get(),
                     visitor,
                 );
-                seg = (*seg).prev.cast_const();
+                seg = (*seg).prev.get().cast_const();
             }
         }
 
@@ -1951,7 +1951,7 @@ unsafe fn verify_parked_task_has_no_nursery_refs(
         }
         let top_seg = (*task).saved_anchor_head;
         let top_stop_fp = if !top_seg.is_null() {
-            (*top_seg).stop_fp
+            (*top_seg).stop_fp.get()
         } else {
             (*task).boot_fp
         };
@@ -1968,13 +1968,13 @@ unsafe fn verify_parked_task_has_no_nursery_refs(
             while !seg.is_null() {
                 walk_compiled_segment(
                     stack_maps,
-                    (*seg).anchor_sp,
-                    (*seg).anchor_pc,
-                    (*seg).anchor_fp,
-                    (*seg).stop_fp,
+                    (*seg).anchor_sp.get(),
+                    (*seg).anchor_pc.get(),
+                    (*seg).anchor_fp.get(),
+                    (*seg).stop_fp.get(),
                     &mut checker,
                 );
-                seg = (*seg).prev.cast_const();
+                seg = (*seg).prev.get().cast_const();
             }
         }
     }

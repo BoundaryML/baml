@@ -4346,12 +4346,12 @@ unsafe fn init_step_out<'a>(step: *mut HookStepOut) -> &'a mut HookStepOut {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_driver_resume(
     worker: *mut OSWorker,
-    state_hdr: usize,
-    state_pay: usize,
-    roots_hdr: usize,
-    roots_pay: usize,
-    ret_hdr: usize,
-    ret_pay: usize,
+    state_hdr: u64,
+    state_pay: u64,
+    roots_hdr: u64,
+    roots_pay: u64,
+    ret_hdr: u64,
+    ret_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4417,10 +4417,10 @@ pub unsafe extern "C" fn baml_rt_driver_resume(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_value_eq_start(
     worker: *mut OSWorker,
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
+    lhs_hdr: u64,
+    lhs_pay: u64,
+    rhs_hdr: u64,
+    rhs_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4471,8 +4471,8 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_value_to_string_start(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4514,8 +4514,8 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4545,8 +4545,8 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     const CHAIN_SEP: &str = "\n\nDuring handling of the above error, another error occurred:\n\n";
@@ -4613,10 +4613,10 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_join_start(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
-    sep_hdr: usize,
-    sep_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
+    sep_hdr: u64,
+    sep_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4654,8 +4654,8 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_eprintln_start(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4731,10 +4731,10 @@ fn start_map_op_driver(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_has_start(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4757,10 +4757,10 @@ pub unsafe extern "C" fn baml_rt_map_has_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_get_or_null_start(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4783,10 +4783,10 @@ pub unsafe extern "C" fn baml_rt_map_get_or_null_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_get_start(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4810,12 +4810,12 @@ pub unsafe extern "C" fn baml_rt_map_get_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_set_start(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
-    val_hdr: usize,
-    val_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    val_hdr: u64,
+    val_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4841,10 +4841,10 @@ pub unsafe extern "C" fn baml_rt_map_set_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_remove_start(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4867,12 +4867,12 @@ pub unsafe extern "C" fn baml_rt_map_remove_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
-    key_hdr: usize,
-    key_pay: usize,
-    def_hdr: usize,
-    def_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    def_hdr: u64,
+    def_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4900,10 +4900,10 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
     worker: *mut OSWorker,
     ordering_enum: Option<ThinPtr<EnumObject>>,
     compare_iface: Option<ThinPtr<InterfaceObject>>,
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
+    lhs_hdr: u64,
+    lhs_pay: u64,
+    rhs_hdr: u64,
+    rhs_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4942,10 +4942,10 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
     worker: *mut OSWorker,
     hasher_iface: Option<ThinPtr<InterfaceObject>>,
     equals_iface: Option<ThinPtr<InterfaceObject>>,
-    val_hdr: usize,
-    val_pay: usize,
-    state_hdr: usize,
-    state_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
+    state_hdr: u64,
+    state_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -4991,10 +4991,10 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op_start(
     worker: *mut OSWorker,
     op_ifaces: *const Option<ThinPtr<InterfaceObject>>,
     op_tag: i64,
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
+    lhs_hdr: u64,
+    lhs_pay: u64,
+    rhs_hdr: u64,
+    rhs_pay: u64,
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
@@ -5079,8 +5079,8 @@ pub(crate) unsafe fn start_json_parse_from_str(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_json_parse_start(
     worker: *mut OSWorker,
-    json_hdr: usize,
-    json_pay: usize,
+    json_hdr: u64,
+    json_pay: u64,
     aliased: i64,
     ty: *const TypeObject,
     step: *mut HookStepOut,
@@ -5117,8 +5117,8 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_json_to_start(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     aliased: i64,
     ty: *const TypeObject,
     skip_top_custom_hook: i64,
@@ -5190,11 +5190,11 @@ fn start_json_encode(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_json_stringify_start(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     aliased: i64,
-    indent_hdr: usize,
-    indent_pay: usize,
+    indent_hdr: u64,
+    indent_pay: u64,
     omit_nulls: i64,
     step: *mut HookStepOut,
 ) -> u8 {
@@ -5220,8 +5220,8 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_json_from_start(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     aliased: i64,
     omit_nulls: i64,
     skip_top_custom_hook: i64,

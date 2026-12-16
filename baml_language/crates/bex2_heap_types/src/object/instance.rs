@@ -10,8 +10,8 @@ use std::{
 };
 
 use crate::{
-    ClassObject, ObjectHeader, ObjectTail, RootVisitor, SharedValue, ThinAccess, ThinPtr,
-    TypeObject, TypeTag,
+    AbiMutPtr, AbiOptRef, ClassObject, ObjectHeader, ObjectTail, RootVisitor, SharedValue,
+    ThinAccess, ThinPtr, TypeObject, TypeTag,
 };
 
 #[derive(ThinAccess)]
@@ -121,16 +121,16 @@ pub struct RustPayloadVTable {
 /// Exact 16-byte layout (`data` + `Option<&'static RustPayloadVTable>`).
 #[repr(C)]
 pub struct RustInstanceData {
-    data: *mut c_void,
-    vtable: Option<&'static RustPayloadVTable>,
+    data: AbiMutPtr<c_void>,
+    vtable: AbiOptRef<'static, RustPayloadVTable>,
 }
 const _: () = assert!(::core::mem::size_of::<RustInstanceData>() == 16);
 const _: () = assert!(::core::mem::align_of::<RustInstanceData>() == 8);
 
 impl RustInstanceData {
     pub const EMPTY: Self = Self {
-        data: ptr::null_mut(),
-        vtable: None,
+        data: AbiMutPtr::null(),
+        vtable: AbiOptRef::none(),
     };
 
     /// # Safety
@@ -144,17 +144,20 @@ impl RustInstanceData {
     ///   worker threads.
     #[expect(unsafe_code)]
     pub const unsafe fn new(data: *mut c_void, vtable: Option<&'static RustPayloadVTable>) -> Self {
-        Self { data, vtable }
+        Self {
+            data: AbiMutPtr::new(data),
+            vtable: AbiOptRef::new(vtable),
+        }
     }
 
     #[inline]
     pub const fn data(&self) -> *mut c_void {
-        self.data
+        self.data.get()
     }
 
     #[inline]
     pub const fn vtable(&self) -> Option<&'static RustPayloadVTable> {
-        self.vtable
+        self.vtable.get()
     }
 }
 
@@ -310,10 +313,10 @@ unsafe impl Sync for RustInstanceData {}
 impl Drop for RustInstanceData {
     #[expect(unsafe_code)]
     fn drop(&mut self) {
-        if let Some(vtable) = self.vtable {
+        if let Some(vtable) = self.vtable.get() {
             // SAFETY: caller paired `vtable` with `data` and `Drop` runs once
             // when the owning `RustInstanceObject` is entombed.
-            unsafe { (vtable.drop_fn)(self.data) };
+            unsafe { (vtable.drop_fn)(self.data.get()) };
         }
     }
 }

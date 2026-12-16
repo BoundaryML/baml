@@ -489,7 +489,7 @@ pub unsafe fn future_settle_with_release(
 
     // Detach task handle now that the future is terminal.
     // SAFETY: `future` is valid; Release synchronizes with `cancel_future`'s Acquire load.
-    unsafe { (*future).task.store(ptr::null_mut(), Ordering::Release) };
+    unsafe { (*future).task.store(0, Ordering::Release) };
 
     let mut cur = waiter_head;
     while cur != 0 {

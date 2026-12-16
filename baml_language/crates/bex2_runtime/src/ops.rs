@@ -5232,10 +5232,10 @@ pub unsafe fn virtual_field_set(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_concat(
     worker: *mut OSWorker,
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe {
@@ -5252,13 +5252,13 @@ pub unsafe extern "C" fn baml_rt_string_concat(
 
 /// Returns the UTF-8 character count of a BAML string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_string_len(val_hdr: usize, val_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_string_len(val_hdr: u64, val_pay: u64) -> i64 {
     unsafe { string_len(value_from_parts(val_hdr, val_pay)) }
 }
 
 /// Returns the UTF-8 byte length of a BAML string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_string_byte_len(val_hdr: usize, val_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_string_byte_len(val_hdr: u64, val_pay: u64) -> i64 {
     unsafe { string_byte_len(value_from_parts(val_hdr, val_pay)) }
 }
 
@@ -5266,8 +5266,8 @@ pub unsafe extern "C" fn baml_rt_string_byte_len(val_hdr: usize, val_pay: usize)
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_slice(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     start: i64,
     end: i64,
     out: *mut Value,
@@ -5282,8 +5282,8 @@ pub unsafe extern "C" fn baml_rt_string_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_chars(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe { string_chars(&mut *worker, value_from_parts(val_hdr, val_pay)) };
@@ -5294,12 +5294,7 @@ pub unsafe extern "C" fn baml_rt_string_chars(
 
 /// Compares two BAML strings for UTF-8 byte equality.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_string_eq(
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
-) -> bool {
+pub unsafe extern "C" fn baml_rt_string_eq(a_hdr: u64, a_pay: u64, b_hdr: u64, b_pay: u64) -> bool {
     unsafe {
         string_eq(
             value_from_parts(a_hdr, a_pay),
@@ -5310,12 +5305,7 @@ pub unsafe extern "C" fn baml_rt_string_eq(
 
 /// Lexicographically compares two BAML strings, returning `-1` (`a < b`), `0` (`==`), or `1` (`>`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_string_cmp(
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
-) -> i64 {
+pub unsafe extern "C" fn baml_rt_string_cmp(a_hdr: u64, a_pay: u64, b_hdr: u64, b_pay: u64) -> i64 {
     let sa = unsafe { read_str(value_from_parts(a_hdr, a_pay)) }.unwrap_or("");
     let sb = unsafe { read_str(value_from_parts(b_hdr, b_pay)) }.unwrap_or("");
     match sa.cmp(sb) {
@@ -5327,7 +5317,7 @@ pub unsafe extern "C" fn baml_rt_string_cmp(
 
 /// Returns the length of an `ArrayObject`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: usize, arr_pay: usize) -> i64 {
+pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: u64, arr_pay: u64) -> i64 {
     unsafe { array_len(value_from_parts(arr_hdr, arr_pay)) }
 }
 
@@ -5335,8 +5325,8 @@ pub unsafe extern "C" fn baml_rt_array_len(arr_hdr: usize, arr_pay: usize) -> i6
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_get(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     index: i64,
     out: *mut Value,
 ) {
@@ -5350,11 +5340,11 @@ pub unsafe extern "C" fn baml_rt_array_get(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_set(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     index: i64,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
 ) {
     unsafe {
         array_set(
@@ -5370,10 +5360,10 @@ pub unsafe extern "C" fn baml_rt_array_set(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_push(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
-    val_hdr: usize,
-    val_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
+    val_hdr: u64,
+    val_pay: u64,
 ) -> i64 {
     unsafe {
         array_push(
@@ -5408,8 +5398,8 @@ pub unsafe extern "C" fn baml_rt_task_stack(worker: *mut OSWorker) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_pop(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe { array_pop(&mut *worker, value_from_parts(arr_hdr, arr_pay)) };
@@ -5420,11 +5410,7 @@ pub unsafe extern "C" fn baml_rt_array_pop(
 
 /// Clears all elements from an array (`len = 0`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_array_clear(
-    worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
-) {
+pub unsafe extern "C" fn baml_rt_array_clear(worker: *mut OSWorker, arr_hdr: u64, arr_pay: u64) {
     unsafe {
         array_clear(&mut *worker, value_from_parts(arr_hdr, arr_pay));
     }
@@ -5434,8 +5420,8 @@ pub unsafe extern "C" fn baml_rt_array_clear(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_slice(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     start: i64,
     end: i64,
     out: *mut Value,
@@ -5450,8 +5436,8 @@ pub unsafe extern "C" fn baml_rt_array_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_reverse(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe { array_reverse(&mut *worker, value_from_parts(arr_hdr, arr_pay)) };
@@ -5464,10 +5450,10 @@ pub unsafe extern "C" fn baml_rt_array_reverse(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_concat(
     worker: *mut OSWorker,
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe {
@@ -5539,7 +5525,7 @@ pub unsafe fn is_truthy(mut val: Value) -> bool {
 
 /// Leaf non-allocating runtime truthiness check (`UnaryOp::Truthy` / `UnaryOp::Not`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_is_truthy(val_hdr: usize, val_pay: usize) -> u8 {
+pub unsafe extern "C" fn baml_rt_is_truthy(val_hdr: u64, val_pay: u64) -> u8 {
     u8::from(unsafe { is_truthy(value_from_parts(val_hdr, val_pay)) })
 }
 
@@ -5547,8 +5533,8 @@ pub unsafe extern "C" fn baml_rt_is_truthy(val_hdr: usize, val_pay: usize) -> u8
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_is_type(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     ty: *const TypeObject,
 ) -> bool {
     unsafe { is_type(&mut *worker, value_from_parts(val_hdr, val_pay), ty) }
@@ -5561,8 +5547,8 @@ pub unsafe extern "C" fn baml_rt_is_type(
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn baml_rt_virtual_resolve(
     worker: *mut OSWorker,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     iface: Option<ThinPtr<InterfaceObject>>,
     iface_type_args: *const Value,
     n_iface_args: usize,
@@ -5590,8 +5576,8 @@ pub unsafe extern "C" fn baml_rt_virtual_resolve(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_virtual_field_get(
     worker: *mut OSWorker,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     iface: Option<ThinPtr<InterfaceObject>>,
     field_idx: u32,
     out: *mut Value,
@@ -5613,12 +5599,12 @@ pub unsafe extern "C" fn baml_rt_virtual_field_get(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_virtual_field_set(
     worker: *mut OSWorker,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     iface: Option<ThinPtr<InterfaceObject>>,
     field_idx: u32,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
 ) {
     unsafe {
         virtual_field_set(
@@ -5639,7 +5625,7 @@ pub unsafe extern "C" fn baml_rt_virtual_field_set(
 /// `baml.errors.Context` (retargeting any active `preserve_error_context` transfer
 /// or chaining onto `worker.ext.handling_ctx`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_throw(worker: *mut OSWorker, val_hdr: usize, val_pay: usize) {
+pub unsafe extern "C" fn baml_rt_throw(worker: *mut OSWorker, val_hdr: u64, val_pay: u64) {
     unsafe { (*worker).raise_exception(value_from_parts(val_hdr, val_pay)) };
 }
 
@@ -5647,10 +5633,10 @@ pub unsafe extern "C" fn baml_rt_throw(worker: *mut OSWorker, val_hdr: usize, va
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_rethrow(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
-    ctx_hdr: usize,
-    ctx_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
+    ctx_hdr: u64,
+    ctx_pay: u64,
 ) {
     unsafe {
         (*worker).rethrow_exception(
@@ -5734,8 +5720,8 @@ pub(crate) unsafe fn format_stack_trace_value(trace_val: Value) -> String {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_stack_trace_to_string(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6044,10 +6030,10 @@ pub unsafe extern "C" fn baml_rt_bigint_from_le_bytes(
 pub unsafe extern "C" fn baml_rt_bigint_binop(
     worker: *mut OSWorker,
     op: u32,
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
+    lhs_hdr: u64,
+    lhs_pay: u64,
+    rhs_hdr: u64,
+    rhs_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6069,10 +6055,10 @@ pub unsafe extern "C" fn baml_rt_bigint_binop(
 /// Compares two `BigInt` values without allocating, returning `-1` (`lhs < rhs`), `0` (`==`), or `1` (`>`).
 #[unsafe(no_mangle)]
 pub extern "C" fn baml_rt_bigint_cmp(
-    lhs_hdr: usize,
-    lhs_pay: usize,
-    rhs_hdr: usize,
-    rhs_pay: usize,
+    lhs_hdr: u64,
+    lhs_pay: u64,
+    rhs_hdr: u64,
+    rhs_pay: u64,
 ) -> i64 {
     let mut sa = [0u64; 1];
     let mut sb = [0u64; 1];
@@ -6101,8 +6087,8 @@ pub extern "C" fn baml_rt_bigint_cmp(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bigint_neg(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6175,10 +6161,10 @@ pub unsafe extern "C" fn baml_rt_bytes_zeroes(worker: *mut OSWorker, size: i64, 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_concat(
     worker: *mut OSWorker,
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
+    a_hdr: u64,
+    a_pay: u64,
+    b_hdr: u64,
+    b_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6215,8 +6201,8 @@ fn clamp_slice_index(idx: i64, len: usize) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_slice(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     start: i64,
     end: i64,
     out: *mut Value,
@@ -6242,8 +6228,8 @@ pub unsafe extern "C" fn baml_rt_bytes_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_to_utf8(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6260,8 +6246,8 @@ pub unsafe extern "C" fn baml_rt_string_to_utf8(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_from_utf8(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -6287,8 +6273,8 @@ pub unsafe extern "C" fn baml_rt_string_from_utf8(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_bytes_to_string_lossy(
     worker: *mut OSWorker,
-    hdr: usize,
-    pay: usize,
+    hdr: u64,
+    pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
@@ -7652,8 +7638,8 @@ unsafe fn deep_copy_rehash_map(
 pub unsafe extern "C" fn baml_rt_array_filled(
     worker: *mut OSWorker,
     len: i64,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     elem_ty: Option<ThinPtr<TypeObject>>,
     out: *mut Value,
 ) {
@@ -7669,8 +7655,8 @@ pub unsafe extern "C" fn baml_rt_array_filled(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_remove_at(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     index: i64,
     out: *mut Value,
 ) {
@@ -7685,10 +7671,10 @@ pub unsafe extern "C" fn baml_rt_array_remove_at(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_insert(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
-    item_hdr: usize,
-    item_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
+    item_hdr: u64,
+    item_pay: u64,
     index: i64,
 ) -> i64 {
     unsafe {
@@ -7706,12 +7692,12 @@ pub unsafe extern "C" fn baml_rt_array_insert(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_splice(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     start: i64,
     count: i64,
-    replace_hdr: usize,
-    replace_pay: usize,
+    replace_hdr: u64,
+    replace_pay: u64,
 ) {
     unsafe {
         array_splice(
@@ -7726,7 +7712,7 @@ pub unsafe extern "C" fn baml_rt_array_splice(
 
 /// Clears all entries from a `MapObject` (`len = 0`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: usize, map_pay: usize) {
+pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: u64, map_pay: u64) {
     unsafe { map_clear(&mut *worker, value_from_parts(map_hdr, map_pay)) };
 }
 
@@ -7734,8 +7720,8 @@ pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: usize
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_entries(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
     out: *mut Value,
 ) {
     let res = unsafe { map_entries(&mut *worker, value_from_parts(map_hdr, map_pay)) };
@@ -7748,8 +7734,8 @@ pub unsafe extern "C" fn baml_rt_map_entries(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_entry_at(
     worker: *mut OSWorker,
-    map_hdr: usize,
-    map_pay: usize,
+    map_hdr: u64,
+    map_pay: u64,
     index: i64,
     out: *mut Value,
 ) {
@@ -7761,11 +7747,7 @@ pub unsafe extern "C" fn baml_rt_map_entry_at(
 
 /// Sorts a [`BytesObject`] (`uint8array`) in place, ascending.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_bytes_sort(
-    worker: *mut OSWorker,
-    bytes_hdr: usize,
-    bytes_pay: usize,
-) {
+pub unsafe extern "C" fn baml_rt_bytes_sort(worker: *mut OSWorker, bytes_hdr: u64, bytes_pay: u64) {
     unsafe { bytes_sort(&mut *worker, value_from_parts(bytes_hdr, bytes_pay)) };
 }
 
@@ -7773,8 +7755,8 @@ pub unsafe extern "C" fn baml_rt_bytes_sort(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_deep_copy(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     out: *mut Value,
 ) {
     let res = unsafe { deep_copy(&mut *worker, value_from_parts(val_hdr, val_pay)) };
@@ -7787,7 +7769,7 @@ pub unsafe extern "C" fn baml_rt_deep_copy(
 /// returns `1` iff this call transitioned the flag from unset to set (BEP-042 /
 /// BEP-093 run-once `baml.Cleanup` finalizer guard).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: usize, obj_pay: usize) -> u64 {
+pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: u64, obj_pay: u64) -> u64 {
     let val = value_from_parts(obj_hdr, obj_pay);
     let Some(obj) = val.as_ptr() else {
         return 1;
@@ -7798,7 +7780,7 @@ pub unsafe extern "C" fn baml_rt_cleanup_begin(obj_hdr: usize, obj_pay: usize) -
 /// Returns `1` iff `arr` is empty or its first element is a primitive sortable
 /// domain (`int`, `float`, `bool`, `bigint`, or `string`), `0` otherwise.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: usize, arr_pay: usize) -> u64 {
+pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: u64, arr_pay: u64) -> u64 {
     let val = value_from_parts(arr_hdr, arr_pay);
     if unsafe { value_layout(val) } != Some(ObjectLayout::Array) {
         return 0;
@@ -7843,10 +7825,10 @@ pub unsafe extern "C" fn baml_rt_array_is_primitive(arr_hdr: usize, arr_pay: usi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_preserve_error_context(
     worker: *mut OSWorker,
-    src_hdr: usize,
-    src_pay: usize,
-    dst_hdr: usize,
-    dst_pay: usize,
+    src_hdr: u64,
+    src_pay: u64,
+    dst_hdr: u64,
+    dst_pay: u64,
 ) {
     if worker.is_null() {
         return;
@@ -7889,8 +7871,8 @@ enum PrimitiveSortDomain {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_primitive_sort(
     worker: *mut OSWorker,
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };

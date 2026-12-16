@@ -5527,7 +5527,7 @@ function main_test() -> CliResult {
 
 #[test]
 fn e2e_static_metadata_fidelity_from_real_baml() {
-    use std::{ffi::c_void, ptr};
+    use std::ffi::c_void;
 
     use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
@@ -5693,24 +5693,24 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     }
     let fn_ptrs = vec![dummy_fn as *const u8; fn_ptr_count];
     let tables = StaticRuntimeTables {
-        classes_ptr: ptr::null_mut(),
+        classes_ptr: bex2_heap_types::AbiMutPtr::null(),
         class_count: 0,
-        enums_ptr: ptr::null_mut(),
+        enums_ptr: bex2_heap_types::AbiMutPtr::null(),
         enum_count: 0,
-        variants_ptr: ptr::null_mut(),
+        variants_ptr: bex2_heap_types::AbiMutPtr::null(),
         variant_count: 0,
-        interfaces_ptr: ptr::null_mut(),
+        interfaces_ptr: bex2_heap_types::AbiMutPtr::null(),
         interface_count: 0,
-        types_ptr: ptr::null_mut(),
+        types_ptr: bex2_heap_types::AbiMutPtr::null(),
         type_count: 0,
-        funcs_ptr: ptr::null_mut(),
+        funcs_ptr: bex2_heap_types::AbiMutPtr::null(),
         func_count: 0,
-        strings_ptr: ptr::null_mut(),
+        strings_ptr: bex2_heap_types::AbiMutPtr::null(),
         string_count: 0,
-        export_type_patches_ptr: ptr::null(),
+        export_type_patches_ptr: bex2_heap_types::AbiPtr::null(),
         export_type_patch_count: 0,
-        class_symbol_slots_ptr: ptr::null(),
-        enum_symbol_slots_ptr: ptr::null(),
+        class_symbol_slots_ptr: bex2_heap_types::AbiPtr::null(),
+        enum_symbol_slots_ptr: bex2_heap_types::AbiPtr::null(),
     };
 
     let program = unsafe {

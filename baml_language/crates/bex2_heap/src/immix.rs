@@ -6,9 +6,10 @@
 //! Zero header bits are added to `bex2_heap_types::ObjectHeader`!
 
 use crate::{
-    card_table::{CARD_CLEAN, CardTable},
+    addr::{AddrRange, HeapAddr},
+    card_table::CardTable,
     proofs::StwGuard,
-    va_arena::HeapVaLayout,
+    va_arena::{HeapVaLayout, OldGenBacking},
 };
 
 /// Log2 of an Immix block size (`1 << 15 == 32 KiB`).
@@ -311,11 +312,11 @@ impl ImmixPool {
     }
 }
 
-/// Immix Old-Gen space managing `[old_base, old_end)` in 32 KiB blocks.
+/// Immix Old-Gen space managing 32 KiB blocks over a target-specific
+/// [`OldGenBacking`] (contiguous VA on native, demand-grown 1 MiB chunks on wasm32).
 pub struct ImmixSpace {
-    pub old_base: usize,
-    pub old_end: usize,
-    /// Number of blocks committed per OS chunk (64 = 2 MiB for standard heaps, 8 = 256 KiB for compact).
+    backing: OldGenBacking,
+    /// Number of blocks committed per chunk (64 = 2 MiB native, 32 = 1 MiB wasm, 8 = 256 KiB compact).
     chunk_blocks: usize,
     /// Metadata for every committed block `[0 .. blocks.len())`.
     pub blocks: Vec<ImmixBlockMeta>,
@@ -334,13 +335,10 @@ pub struct ImmixSpace {
 }
 
 impl ImmixSpace {
-    pub fn new(old_base: usize, old_end: usize, compact: bool) -> Self {
-        debug_assert_eq!(old_base & (IMMIX_BLOCK_SIZE - 1), 0);
-        debug_assert_eq!(old_end & (IMMIX_BLOCK_SIZE - 1), 0);
+    pub fn new(va: &HeapVaLayout, compact: bool) -> Self {
         Self {
-            old_base,
-            old_end,
-            chunk_blocks: if compact { 8 } else { 64 },
+            backing: OldGenBacking::new(va),
+            chunk_blocks: OldGenBacking::default_chunk_blocks(compact),
             blocks: Vec::new(),
             free_blocks: Vec::new(),
             scan_pool: ImmixPool::new(false),
@@ -353,12 +351,13 @@ impl ImmixSpace {
 
     #[inline]
     pub fn contains(&self, addr: usize) -> bool {
-        addr >= self.old_base && addr < self.old_end
+        self.backing.contains(HeapAddr::new(addr))
     }
 
-    #[inline]
-    pub fn committed_end(&self) -> usize {
-        self.old_base + self.blocks.len() * IMMIX_BLOCK_SIZE
+    /// Returns all committed Old-Gen address ranges whose cards should be
+    /// cleaned after a Major GC.
+    pub fn committed_ranges(&self) -> Vec<AddrRange> {
+        self.backing.committed_ranges(self.blocks.len())
     }
 
     #[inline]
@@ -366,25 +365,25 @@ impl ImmixSpace {
         self.blocks.len() * IMMIX_BLOCK_SIZE
     }
 
-    /// Maximum number of 32 KiB blocks addressable in `[old_base, old_end)`.
+    /// Maximum number of 32 KiB blocks addressable in Old-Gen.
     #[inline]
     pub fn max_blocks(&self) -> usize {
-        (self.old_end - self.old_base) >> IMMIX_BLOCK_SHIFT
+        self.backing.max_blocks()
     }
 
-    /// Total free + uncommitted blocks still available before VA exhaustion.
+    /// Total free + uncommitted blocks still available before exhaustion.
     #[inline]
-    pub fn available_free_blocks(&self) -> usize {
-        self.max_blocks()
-            .saturating_sub(self.blocks.len())
+    pub fn available_free_blocks(&self, va: &HeapVaLayout) -> usize {
+        self.backing
+            .available_uncommitted_blocks(va, self.blocks.len())
             .saturating_add(self.free_blocks.len())
     }
 
     /// Returns `true` when remaining free/uncommitted Immix blocks are low enough
     /// that a Major GC should run to reclaim dead Old-Gen blocks proactively.
     #[inline]
-    pub fn is_near_exhaustion(&self) -> bool {
-        self.available_free_blocks() <= self.chunk_blocks
+    pub fn is_near_exhaustion(&self, va: &HeapVaLayout) -> bool {
+        self.available_free_blocks(va) <= self.chunk_blocks
     }
 
     #[inline]
@@ -397,8 +396,8 @@ impl ImmixSpace {
 
     #[inline]
     pub fn block_index(&self, addr: usize) -> usize {
-        debug_assert!(addr >= self.old_base && addr < self.committed_end());
-        (addr - self.old_base) >> IMMIX_BLOCK_SHIFT
+        self.backing
+            .block_index(HeapAddr::new(addr), self.blocks.len())
     }
 
     #[inline]
@@ -412,31 +411,67 @@ impl ImmixSpace {
     }
 
     /// Commits a new chunk of 32 KiB blocks from `va_layout` and commits + cleans
-    /// (`CARD_CLEAN`) their matching 512B card-table pages.
+    /// (`CARD_CLEAN`) their matching 512B card-table entries.
     fn commit_chunk(&mut self, va: &HeapVaLayout, cards: &CardTable) {
-        let max_blocks = (self.old_end - self.old_base) >> IMMIX_BLOCK_SHIFT;
         let cur = self.blocks.len();
-        assert!(
-            cur < max_blocks,
-            "bex2 Old-Gen Immix virtual address space exhausted ({max_blocks} blocks)"
-        );
-        let add = self.chunk_blocks.min(max_blocks - cur);
-        let chunk_start = self.old_base + cur * IMMIX_BLOCK_SIZE;
-        let chunk_len = add * IMMIX_BLOCK_SIZE;
-
-        va.va.commit(chunk_start, chunk_len);
-        cards.commit_for_heap_range(chunk_start, chunk_len, CARD_CLEAN);
+        let (chunk_start, add) = self.backing.commit_chunk(va, cards, cur, self.chunk_blocks);
 
         self.blocks.reserve(add);
         for i in 0..add {
-            let idx = cur + i;
-            let addr = self.old_base + idx * IMMIX_BLOCK_SIZE;
+            let addr = chunk_start.add(i * IMMIX_BLOCK_SIZE).as_usize();
             self.blocks.push(ImmixBlockMeta::new(addr));
-            // Push in reverse so lowest-addressed blocks pop first.
         }
+        // Push in reverse so lowest-addressed blocks pop first.
         for i in (0..add).rev() {
             self.free_blocks.push(cur + i);
         }
+    }
+
+    /// Returns `true` if `alloc_for_promotion` can satisfy a `size`-byte
+    /// promotion without exhausting the Old-Gen heap budget.
+    ///
+    /// On native targets `va.has_old_gen_budget()` is always `true`, so this
+    /// compiles down to a constant `true`. On wasm32, when the remaining heap
+    /// budget cannot commit a new page, this checks whether existing active,
+    /// recyclable, or free Immix blocks already have enough space.
+    #[inline]
+    pub fn has_promotion_headroom(&self, size: usize, is_noscan: bool, va: &HeapVaLayout) -> bool {
+        if va.has_old_gen_budget() || !self.free_blocks.is_empty() {
+            return true;
+        }
+        let pool = if is_noscan {
+            &self.noscan_pool
+        } else {
+            &self.scan_pool
+        };
+        if pool.active_block.is_some() && pool.cursor + size <= pool.limit {
+            return true;
+        }
+        let lines_needed = size.div_ceil(IMMIX_LINE_SIZE);
+        let has_free_run = |blk: &ImmixBlockMeta, start_line: usize| -> bool {
+            let mut l = start_line;
+            while l < LINES_PER_BLOCK {
+                while l < LINES_PER_BLOCK && blk.line_mark_table[l] != 0 {
+                    l += 1;
+                }
+                let run_start = l;
+                while l < LINES_PER_BLOCK && blk.line_mark_table[l] == 0 {
+                    l += 1;
+                }
+                if l - run_start >= lines_needed {
+                    return true;
+                }
+            }
+            false
+        };
+        if let Some(blk_idx) = pool.active_block
+            && has_free_run(&self.blocks[blk_idx], pool.next_line)
+        {
+            return true;
+        }
+        pool.recyclable
+            .iter()
+            .any(|&blk_idx| has_free_run(&self.blocks[blk_idx], 0))
     }
 
     /// Bump-allocates `size` bytes (16B-aligned, `<= 8 KiB`) into the appropriate

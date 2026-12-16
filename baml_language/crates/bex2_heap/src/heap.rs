@@ -382,10 +382,22 @@ pub struct Heap {
     ever_registered_cleanup: AtomicBool,
     /// Off-heap bytes allocated via `BytesObject` / `StringObject` since the last GC (Minor or Major).
     pub(crate) external_bytes_since_gc: AtomicUsize,
+    /// Off-heap bytes surviving in Nursery across a Minor GC (cleared on Major GC).
+    pub(crate) young_external_bytes_live: AtomicUsize,
     /// Off-heap bytes promoted to Old-Gen or allocated in LOS since the last Major GC.
     pub(crate) old_external_bytes_since_major: AtomicUsize,
     /// Off-heap bytes that survived the last Major GC.
     pub(crate) external_bytes_live: AtomicUsize,
+    /// Live GC wrapper refcounts for off-heap backing-buffer pointers currently
+    /// counted against `external_bytes_hard_limit` (populated only when
+    /// `external_bytes_hard_limit().is_some()`, empty on native production builds).
+    ///
+    /// Entries are decremented and removed during STW when dead wrappers are
+    /// extracted into `DeferredDrop` (strictly before `PendingEntombs` drops
+    /// and frees the backing), preventing address-reuse ABA across Minor GC.
+    tracked_external_backings: Mutex<std::collections::HashMap<usize, usize>>,
+    #[cfg(test)]
+    test_external_bytes_hard_limit: AtomicUsize,
     /// Immortal interned [`TypeObject`] arena (deduplicated, never moved or collected).
     type_interner: Mutex<TypeInterner>,
     /// Registered `PackageArena`s (for GC root tracing and teardown release).
@@ -433,14 +445,10 @@ impl Heap {
             slot.base = va.nursery_base + i * slot_stride;
         }
 
-        let immix = ImmixSpace::new(va.old_base, va.old_end, compact);
-        let large_object_space = LargeObjectSpace::new(va.large_object_base, va.large_object_end);
+        let immix = ImmixSpace::new(&va, compact);
+        let large_object_space = LargeObjectSpace::new(&va);
 
-        let min_major_trigger = if compact {
-            (aligned_initial * 4).max(64 * 1024)
-        } else {
-            32 * 1024 * 1024
-        };
+        let min_major_trigger = va.min_major_trigger(compact, aligned_initial);
 
         let mut spaces = GenSpaces {
             active_slot: 0,
@@ -457,9 +465,7 @@ impl Heap {
         let start = spaces.active_nursery_start();
         let end = spaces.active_nursery_end();
 
-        let stress_gc = std::env::var("BAML_GC_STRESS")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+        let stress_gc = crate::clock::env_flag("BAML_GC_STRESS");
 
         Self {
             va,
@@ -483,8 +489,12 @@ impl Heap {
             finalizer_queue: FinalizerQueue::new(),
             ever_registered_cleanup: AtomicBool::new(false),
             external_bytes_since_gc: AtomicUsize::new(0),
+            young_external_bytes_live: AtomicUsize::new(0),
             old_external_bytes_since_major: AtomicUsize::new(0),
             external_bytes_live: AtomicUsize::new(0),
+            tracked_external_backings: Mutex::new(std::collections::HashMap::new()),
+            #[cfg(test)]
+            test_external_bytes_hard_limit: AtomicUsize::new(0),
             type_interner: Mutex::new(TypeInterner::new()),
             arenas: Mutex::new(Vec::new()),
             dirty_traced_payloads: Mutex::new(Vec::new()),
@@ -792,11 +802,33 @@ impl Heap {
     // Allocation & Pressure Heuristics
     // ========================================================================
 
+    #[inline]
+    const fn owned_gc_threshold() -> usize {
+        HeapVaLayout::owned_gc_threshold()
+    }
+
+    #[inline]
+    fn external_bytes_gc_threshold(&self) -> usize {
+        self.va.external_bytes_gc_threshold()
+    }
+
+    /// Number of `RustInstanceObject`s allocated since the last GC.
+    #[inline]
+    pub fn owned_since_gc(&self) -> usize {
+        self.owned_since_gc.load(Ordering::Relaxed)
+    }
+
+    /// Number of `RustInstanceObject`s promoted to Old-Gen since the last Major GC.
+    #[inline]
+    pub fn old_owned_since_major(&self) -> usize {
+        self.old_owned_since_major.load(Ordering::Relaxed)
+    }
+
     /// Returns `true` if enough `RustInstanceObject`s have been allocated to warrant a GC.
     #[inline]
     pub fn should_collect_for_owned(&self) -> bool {
         let live = self.owned_live_after_gc.load(Ordering::Relaxed);
-        let limit = OWNED_GC_THRESHOLD.max(live.saturating_mul(2));
+        let limit = Self::owned_gc_threshold().max(live.saturating_mul(2));
         self.owned_since_gc.load(Ordering::Relaxed) >= limit
     }
 
@@ -805,7 +837,9 @@ impl Heap {
     #[inline]
     pub fn should_collect_for_external(&self) -> bool {
         let live = self.external_bytes_live.load(Ordering::Relaxed);
-        let limit = EXTERNAL_BYTES_GC_THRESHOLD.max(live.saturating_mul(2));
+        let limit = self
+            .external_bytes_gc_threshold()
+            .max(live.saturating_mul(2));
         self.external_bytes_since_gc.load(Ordering::Relaxed) >= limit
     }
 
@@ -815,7 +849,7 @@ impl Heap {
     pub(crate) fn should_run_major_after_minor(&self, stw: &StwGuard<'_>) -> bool {
         let _ = stw;
         let spaces = unsafe { &*self.spaces.get() };
-        if spaces.immix.is_near_exhaustion() {
+        if spaces.immix.is_near_exhaustion(&self.va) {
             return true;
         }
         let large_object_since = self
@@ -831,12 +865,14 @@ impl Heap {
             return true;
         }
         let ext_live = self.external_bytes_live.load(Ordering::Relaxed);
-        let ext_limit = EXTERNAL_BYTES_GC_THRESHOLD.max(ext_live.saturating_mul(2));
+        let ext_limit = self
+            .external_bytes_gc_threshold()
+            .max(ext_live.saturating_mul(2));
         if self.old_external_bytes_since_major.load(Ordering::Relaxed) >= ext_limit {
             return true;
         }
         let owned_live = self.owned_live_after_gc.load(Ordering::Relaxed);
-        let owned_limit = OWNED_GC_THRESHOLD.max(owned_live.saturating_mul(2));
+        let owned_limit = Self::owned_gc_threshold().max(owned_live.saturating_mul(2));
         self.old_owned_since_major.load(Ordering::Relaxed) >= owned_limit
     }
 
@@ -845,9 +881,11 @@ impl Heap {
     /// proactive Major GC before allocating in LOS (`NB-69`).
     #[inline]
     pub fn should_collect_major_for_large_object(&self, aligned_size: usize) -> bool {
+        let page = os_page_size();
+        let mapped_len = aligned_size.saturating_add(page - 1) & !(page - 1);
         let trigger = self.major_gc_trigger.load(Ordering::Acquire);
         let since = self.large_object_bytes_since_major.load(Ordering::Relaxed);
-        since.saturating_add(aligned_size) >= trigger
+        since.saturating_add(mapped_len) >= trigger
     }
 
     /// Attempts to allocate a `> LARGE_OBJECT_THRESHOLD` object directly in the non-moving
@@ -858,10 +896,12 @@ impl Heap {
         debug_assert!(
             aligned_size > LARGE_OBJECT_THRESHOLD && aligned_size.is_multiple_of(VALUE_ALIGN)
         );
+        let page = os_page_size();
+        let mapped_len = aligned_size.checked_add(page - 1)? & !(page - 1);
         let mut los = self.large_object_space.lock().unwrap();
         let ptr = los.try_alloc(aligned_size, is_noscan, &self.va, &self.cards)?;
         self.large_object_bytes_since_major
-            .fetch_add(aligned_size, Ordering::Relaxed);
+            .fetch_add(mapped_len, Ordering::Relaxed);
         Some(ptr)
     }
 
@@ -869,7 +909,12 @@ impl Heap {
     /// Object Space (thread-safe via `los` mutex).
     pub fn alloc_large_object(&self, aligned_size: usize, is_noscan: bool) -> *mut u8 {
         self.try_alloc_large_object(aligned_size, is_noscan)
-            .expect("bex2 Large Object Space virtual address space exhausted")
+            .unwrap_or_else(|| {
+                crate::va_arena::heap_exhausted(
+                    "large object space",
+                    format_args!("requested {aligned_size} bytes"),
+                )
+            })
     }
 
     /// Interns an immutable [`TypeObject`] with an optional `canonical_id` in this
@@ -1085,6 +1130,107 @@ impl Heap {
     pub(crate) fn record_external_bytes(&self, byte_len: usize) {
         self.external_bytes_since_gc
             .fetch_add(byte_len, Ordering::Relaxed);
+    }
+
+    /// Conservative upper bound of all live external bytes (last Major GC survivors
+    /// plus young survivors, promoted bytes, and new allocations since Major GC).
+    #[inline]
+    pub(crate) fn estimated_external_bytes_live(&self) -> usize {
+        self.external_bytes_live
+            .load(Ordering::Relaxed)
+            .saturating_add(self.old_external_bytes_since_major.load(Ordering::Relaxed))
+            .saturating_add(self.young_external_bytes_live.load(Ordering::Relaxed))
+            .saturating_add(self.external_bytes_since_gc.load(Ordering::Relaxed))
+    }
+
+    /// Hard cap on live external bytes (`Some(max_bytes)` on wasm32, `None` on
+    /// native production builds; overridable in unit tests).
+    #[inline]
+    pub(crate) fn external_bytes_hard_limit(&self) -> Option<usize> {
+        #[cfg(test)]
+        {
+            let override_limit = self.test_external_bytes_hard_limit.load(Ordering::Relaxed);
+            if override_limit != 0 {
+                return Some(override_limit);
+            }
+        }
+        self.va.external_bytes_hard_limit()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_external_bytes_hard_limit(&self, max_bytes: usize) {
+        self.test_external_bytes_hard_limit
+            .store(max_bytes, Ordering::Relaxed);
+    }
+
+    /// Returns `true` if `backing_ptr` is currently held by at least one live
+    /// GC wrapper counted against this heap's external-byte cap (always `false`
+    /// on native production builds where no hard cap exists).
+    #[inline]
+    pub(crate) fn is_external_backing_tracked(&self, backing_ptr: usize) -> bool {
+        if self.external_bytes_hard_limit().is_none() {
+            return false;
+        }
+        self.tracked_external_backings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(&backing_ptr)
+    }
+
+    /// Increments the live-wrapper refcount for `backing_ptr` and returns
+    /// `true` if another live GC wrapper already held this backing (no-op
+    /// returning `false` on native production builds).
+    #[inline]
+    pub(crate) fn track_external_backing(&self, backing_ptr: usize) -> bool {
+        if self.external_bytes_hard_limit().is_none() {
+            return false;
+        }
+        let mut map = self
+            .tracked_external_backings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let count = map.entry(backing_ptr).or_insert(0);
+        let was_tracked = *count > 0;
+        *count += 1;
+        was_tracked
+    }
+
+    /// Decrements the live-wrapper refcount for `backing_ptr` during STW
+    /// extraction, removing the entry when it reaches `0` strictly before
+    /// post-STW `Drop` can free and reuse the backing address (no-op on native
+    /// production builds).
+    #[inline]
+    pub(crate) fn untrack_external_backing(&self, backing_ptr: usize) {
+        if self.external_bytes_hard_limit().is_none() {
+            return;
+        }
+        let mut map = self
+            .tracked_external_backings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = map.entry(backing_ptr) {
+            let count = entry.get_mut();
+            if *count <= 1 {
+                entry.remove();
+            } else {
+                *count -= 1;
+            }
+        }
+    }
+
+    /// Replaces the tracked external-backing refcounts with the exact live
+    /// wrapper counts observed during Major GC (no-op on native production builds).
+    #[inline]
+    pub(crate) fn replace_tracked_external_backings(
+        &self,
+        live: std::collections::HashMap<usize, usize>,
+    ) {
+        if self.external_bytes_hard_limit().is_some() {
+            *self
+                .tracked_external_backings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = live;
+        }
     }
 
     #[inline]

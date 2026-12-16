@@ -4,7 +4,6 @@
 use std::{
     mem::{align_of, needs_drop, size_of},
     ptr::{self, NonNull},
-    sync::RwLock,
 };
 
 use baml_type::{
@@ -1221,7 +1220,7 @@ pub unsafe fn materialize_static_metadata(
             (&raw mut (*prefix).namespace_path)
                 .write(iface.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).static_rules).write(static_rules);
-            (&raw mut (*prefix).dynamic_rules).write(RwLock::new(None));
+            (&raw mut (*prefix).dynamic_rules).write(bex2_heap_types::DynamicRules::new(None));
             (&raw mut (*prefix).method_count).write(method_count);
             (&raw mut (*prefix).structural_default).write(iface.structural_default);
             let methods_ptr = (&raw mut (*prefix).methods).cast::<InterfaceMethod>();
@@ -1407,73 +1406,122 @@ pub unsafe fn materialize_static_metadata(
 
     // Pass 3: Populate writable runtime tables and apply export type patches.
     if tables.class_count > 0 {
-        assert_eq!(tables.class_count, class_ptrs.len());
+        assert_eq!(
+            bex2_heap_types::usize_from_u64(tables.class_count),
+            class_ptrs.len()
+        );
         assert!(!tables.classes_ptr.is_null());
         for (i, &ptr) in class_ptrs.iter().enumerate() {
             unsafe { tables.classes_ptr.add(i).write(Some(ptr)) };
             if !tables.class_symbol_slots_ptr.is_null() {
                 let slot = unsafe { tables.class_symbol_slots_ptr.add(i).read() };
                 if !slot.is_null() {
-                    unsafe { slot.write(ptr.addr().as_ptr().cast::<u8>().cast_const()) };
+                    unsafe {
+                        slot.write(bex2_heap_types::AbiPtr::new(
+                            ptr.addr().as_ptr().cast::<u8>().cast_const(),
+                        ));
+                    };
                 }
             }
         }
     }
     if tables.enum_count > 0 {
-        assert_eq!(tables.enum_count, enum_ptrs.len());
+        assert_eq!(
+            bex2_heap_types::usize_from_u64(tables.enum_count),
+            enum_ptrs.len()
+        );
         assert!(!tables.enums_ptr.is_null());
         for (i, &ptr) in enum_ptrs.iter().enumerate() {
             unsafe { tables.enums_ptr.add(i).write(Some(ptr)) };
             if !tables.enum_symbol_slots_ptr.is_null() {
                 let slot = unsafe { tables.enum_symbol_slots_ptr.add(i).read() };
                 if !slot.is_null() {
-                    unsafe { slot.write(ptr.addr().as_ptr().cast::<u8>().cast_const()) };
+                    unsafe {
+                        slot.write(bex2_heap_types::AbiPtr::new(
+                            ptr.addr().as_ptr().cast::<u8>().cast_const(),
+                        ));
+                    };
                 }
             }
         }
     }
     if tables.variant_count > 0 {
-        assert_eq!(tables.variant_count, variant_ptrs.len());
+        assert_eq!(
+            bex2_heap_types::usize_from_u64(tables.variant_count),
+            variant_ptrs.len()
+        );
         assert!(!tables.variants_ptr.is_null());
         for (i, &ptr) in variant_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<EnumVariantObject>().as_ptr().cast_const();
-            unsafe { tables.variants_ptr.add(i).write(raw) };
+            unsafe {
+                tables
+                    .variants_ptr
+                    .add(i)
+                    .write(bex2_heap_types::AbiPtr::new(raw));
+            };
         }
     }
     if tables.interface_count > 0 {
-        assert_eq!(tables.interface_count, iface_ptrs.len());
+        assert_eq!(
+            bex2_heap_types::usize_from_u64(tables.interface_count),
+            iface_ptrs.len()
+        );
         assert!(!tables.interfaces_ptr.is_null());
         for (i, &ptr) in iface_ptrs.iter().enumerate() {
             unsafe { tables.interfaces_ptr.add(i).write(Some(ptr)) };
         }
     }
     if tables.type_count > 0 {
-        assert_eq!(tables.type_count, type_ptrs.len());
+        assert_eq!(
+            bex2_heap_types::usize_from_u64(tables.type_count),
+            type_ptrs.len()
+        );
         assert!(!tables.types_ptr.is_null());
         for (i, &ptr) in type_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<TypeObject>().as_ptr().cast_const();
-            unsafe { tables.types_ptr.add(i).write(raw) };
+            unsafe {
+                tables
+                    .types_ptr
+                    .add(i)
+                    .write(bex2_heap_types::AbiPtr::new(raw));
+            };
         }
     }
     if tables.func_count > 0 {
-        assert_eq!(tables.func_count, func_ptrs.len());
+        assert_eq!(
+            bex2_heap_types::usize_from_u64(tables.func_count),
+            func_ptrs.len()
+        );
         assert!(!tables.funcs_ptr.is_null());
         for (i, &ptr) in func_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<RawFunctionObject>().as_ptr().cast_const();
-            unsafe { tables.funcs_ptr.add(i).write(raw) };
+            unsafe {
+                tables
+                    .funcs_ptr
+                    .add(i)
+                    .write(bex2_heap_types::AbiPtr::new(raw));
+            };
         }
     }
     if tables.string_count > 0 {
-        assert_eq!(tables.string_count, string_ptrs.len());
+        assert_eq!(
+            bex2_heap_types::usize_from_u64(tables.string_count),
+            string_ptrs.len()
+        );
         assert!(!tables.strings_ptr.is_null());
         for (i, &ptr) in string_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<StringObject>().as_ptr().cast_const();
-            unsafe { tables.strings_ptr.add(i).write(raw) };
+            unsafe {
+                tables
+                    .strings_ptr
+                    .add(i)
+                    .write(bex2_heap_types::AbiPtr::new(raw));
+            };
         }
     }
     if tables.export_type_patch_count > 0 {
         assert!(!tables.export_type_patches_ptr.is_null());
-        for i in 0..tables.export_type_patch_count {
+        for i in 0..(bex2_heap_types::usize_from_u64(tables.export_type_patch_count)) {
             let patch = unsafe { tables.export_type_patches_ptr.add(i).read() };
             assert!(!patch.target_slot.is_null());
             let ty_raw = type_ptrs[patch.type_idx as usize]
@@ -1481,7 +1529,11 @@ pub unsafe fn materialize_static_metadata(
                 .cast::<TypeObject>()
                 .as_ptr()
                 .cast_const();
-            unsafe { patch.target_slot.write(ty_raw) };
+            unsafe {
+                patch
+                    .target_slot
+                    .write(bex2_heap_types::AbiPtr::new(ty_raw));
+            };
         }
     }
 

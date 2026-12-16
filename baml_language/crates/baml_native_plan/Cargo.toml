@@ -31,4 +31,4 @@ rustc-hash = { workspace = true }
 baml_mir_linker = { workspace = true, features = [ "testing" ] }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

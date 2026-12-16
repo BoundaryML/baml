@@ -15,9 +15,9 @@ pub use bex2_heap::{
     truncate_class_tag, truncate_enum_tag,
 };
 use bex2_heap_types::{
-    ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, Ref, RustInstanceObject,
-    SmallStringObject, StringObject, StringSliceObject, ThinPtr, TruncatedTypeTag, TypeObject,
-    Value, ValueHeaderFlags,
+    AbiFn, AbiPtr, AbiUsize, ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout,
+    Ref, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinPtr,
+    TruncatedTypeTag, TypeObject, Value, ValueHeaderFlags,
 };
 
 // ============================================================================
@@ -85,6 +85,36 @@ pub type TrampolineFn = unsafe extern "C" fn(
     type_arg_count: usize,
 );
 
+/// A [`Value`] returned from an `extern "C"` runtime function as its two
+/// 64-bit words.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValueParts {
+    /// The header word.
+    pub hdr: u64,
+    /// The payload word.
+    pub pay: u64,
+}
+
+impl ValueParts {
+    /// Splits `value` into its two words.
+    #[inline]
+    pub const fn from_value(value: Value) -> Self {
+        let (hdr, pay) = value_to_parts(value);
+        Self { hdr, pay }
+    }
+
+    /// Reassembles the value.
+    ///
+    /// # Safety
+    /// `self.hdr` and `self.pay` must satisfy [`Value::from_words`]: in
+    /// particular, object tags must carry a valid non-null heap pointer.
+    #[inline]
+    pub const unsafe fn to_value(self) -> Value {
+        value_from_parts(self.hdr, self.pay)
+    }
+}
+
 /// Program global initialization routine called once before invoking user entrypoints.
 pub type ProgramInitFn = unsafe extern "C" fn(worker: *mut c_void);
 
@@ -114,7 +144,7 @@ pub struct HookStepOut {
     /// GC-rooted `ArrayObject` holding live heap roots referenced by the driver state.
     pub roots: Value,
     /// Compiled [`TrampolineFn`] entry point to invoke via `call_indirect`.
-    pub fn_ptr: *const c_void,
+    pub fn_ptr: AbiPtr<c_void>,
     /// Number of value arguments populated in `args` (`0..=2`).
     pub argc: u64,
     /// Inline value argument buffer passed as `args` (`&step.args[0]`) to [`TrampolineFn`].
@@ -132,7 +162,7 @@ impl HookStepOut {
     pub const ZERO: Self = Self {
         state_or_result: Value::NULL,
         roots: Value::NULL,
-        fn_ptr: ptr::null(),
+        fn_ptr: AbiPtr::null(),
         argc: 0,
         args: [Value::NULL; 2],
         type_arg_count: 0,
@@ -143,10 +173,14 @@ impl HookStepOut {
     /// Populates `self` as a completed step returning `result` and returns [`HOOK_STEP_DONE`].
     #[inline]
     pub fn write_done(&mut self, result: Value) -> u8 {
-        *self = Self {
-            state_or_result: result,
-            ..Self::ZERO
-        };
+        self.state_or_result = result;
+        self.roots = Value::NULL;
+        self.fn_ptr = AbiPtr::null();
+        self.argc = 0;
+        self.args = [Value::NULL; 2];
+        self.type_arg_count = 0;
+        self.pad = 0;
+        self.type_args_arr = Value::NULL;
         HOOK_STEP_DONE
     }
 
@@ -160,15 +194,14 @@ impl HookStepOut {
         type_args_arr: Value,
         type_arg_count: usize,
     ) -> u8 {
-        self.write_call(
-            Value::NULL,
-            Value::NULL,
-            fn_ptr,
-            args,
-            argc,
-            type_args_arr,
-            type_arg_count,
-        );
+        self.state_or_result = Value::NULL;
+        self.roots = Value::NULL;
+        self.fn_ptr = AbiPtr::new(fn_ptr);
+        self.argc = argc as u64;
+        self.args = args;
+        self.type_arg_count = type_arg_count as u64;
+        self.pad = 0;
+        self.type_args_arr = type_args_arr;
         HOOK_STEP_TAIL_CALL
     }
 
@@ -185,16 +218,14 @@ impl HookStepOut {
         type_args_arr: Value,
         type_arg_count: usize,
     ) -> u8 {
-        *self = Self {
-            state_or_result: state,
-            roots,
-            fn_ptr,
-            argc: argc as u64,
-            args,
-            type_arg_count: type_arg_count as u64,
-            pad: 0,
-            type_args_arr,
-        };
+        self.state_or_result = state;
+        self.roots = roots;
+        self.fn_ptr = AbiPtr::new(fn_ptr);
+        self.argc = argc as u64;
+        self.args = args;
+        self.type_arg_count = type_arg_count as u64;
+        self.pad = 0;
+        self.type_args_arr = type_args_arr;
         HOOK_STEP_CALL
     }
 }
@@ -226,11 +257,18 @@ const _: () = {
 /// Both slices point into [`crate::WorkerRuntimeHeader::call_args`].
 #[repr(C)]
 pub struct PreparedCallArgs {
-    pub args: *const Value,
-    pub arg_count: usize,
-    pub type_args: *const Value,
-    pub type_arg_count: usize,
+    pub args: AbiPtr<Value>,
+    pub arg_count: u64,
+    pub type_args: AbiPtr<Value>,
+    pub type_arg_count: u64,
 }
+
+const _: () = {
+    assert!(size_of::<PreparedCallArgs>() == 32);
+    assert!(offset_of!(PreparedCallArgs, arg_count) == 8);
+    assert!(offset_of!(PreparedCallArgs, type_args) == 16);
+    assert!(offset_of!(PreparedCallArgs, type_arg_count) == 24);
+};
 
 pub const PREPARED_CALL_ARGS_SIZE: usize = size_of::<PreparedCallArgs>();
 pub const PREPARED_CALL_ARGS_ARGS_OFFSET: usize = offset_of!(PreparedCallArgs, args);
@@ -308,18 +346,17 @@ const _: () = assert!((Value::NULL.with_panic().to_words()[0] & TYPE_ID_MASK) ==
 pub const PANIC_BIT: u64 = (ValueHeaderFlags::IS_PANIC.bits() as u64) << 56;
 const _: () = assert!(Value::NULL.with_panic().to_words()[0] == PANIC_BIT);
 
-/// Reconstructs a [`Value`] from its `(header, payload)` register pair.
+/// Reconstructs a [`Value`] from its `(header, payload)` word pair.
 #[inline]
-pub const fn value_from_parts(header: usize, payload: usize) -> Value {
-    unsafe { Value::from_words([header as u64, payload as u64]) }
+pub const fn value_from_parts(header: u64, payload: u64) -> Value {
+    unsafe { Value::from_words([header, payload]) }
 }
 
-/// Splits a [`Value`] into its `(header, payload)` register pair.
+/// Splits a [`Value`] into its `(header, payload)` word pair.
 #[inline]
-#[allow(clippy::cast_possible_truncation)]
-pub const fn value_to_parts(val: Value) -> (usize, usize) {
+pub const fn value_to_parts(val: Value) -> (u64, u64) {
     let [h, p] = val.to_words();
-    (h as usize, p as usize)
+    (h, p)
 }
 
 /// Returns the raw 64-bit payload word of `val`.
@@ -530,9 +567,9 @@ pub fn string_slice_as_str(ss: &StringSliceObject) -> &str {
 #[repr(C)]
 #[expect(clippy::pub_underscore_fields)]
 pub struct ExportedParam {
-    pub name_ptr: *const u8,
-    pub name_len: usize,
-    pub ty: *const TypeObject,
+    pub name_ptr: AbiPtr<u8>,
+    pub name_len: u64,
+    pub ty: AbiPtr<TypeObject>,
     /// `1` if the parameter has a default expression and accepts `Value::OMITTED`.
     pub has_default: u8,
     pub _pad: [u8; 7],
@@ -544,14 +581,14 @@ unsafe impl Sync for ExportedParam {}
 /// Descriptor for a single exported BAML function.
 #[repr(C)]
 pub struct ExportedFunc {
-    pub name_ptr: *const u8,
-    pub name_len: usize,
-    pub doc_ptr: *const u8,
-    pub doc_len: usize,
-    pub trampoline: TrampolineFn,
-    pub params_ptr: *const ExportedParam,
-    pub param_count: usize,
-    pub return_ty: *const TypeObject,
+    pub name_ptr: AbiPtr<u8>,
+    pub name_len: u64,
+    pub doc_ptr: AbiPtr<u8>,
+    pub doc_len: u64,
+    pub trampoline: AbiFn<TrampolineFn>,
+    pub params_ptr: AbiPtr<ExportedParam>,
+    pub param_count: u64,
+    pub return_ty: AbiPtr<TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -560,9 +597,9 @@ unsafe impl Sync for ExportedFunc {}
 /// Descriptor for a named exported BAML type.
 #[repr(C)]
 pub struct ExportedType {
-    pub name_ptr: *const u8,
-    pub name_len: usize,
-    pub ty: *const TypeObject,
+    pub name_ptr: AbiPtr<u8>,
+    pub name_len: u64,
+    pub ty: AbiPtr<TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -571,10 +608,10 @@ unsafe impl Sync for ExportedType {}
 /// Descriptor for a program global slot.
 #[repr(C)]
 pub struct ExportedGlobal {
-    pub name_ptr: *const u8,
-    pub name_len: usize,
-    pub slot_index: usize,
-    pub ty: *const TypeObject,
+    pub name_ptr: AbiPtr<u8>,
+    pub name_len: u64,
+    pub slot_index: u64,
+    pub ty: AbiPtr<TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -586,12 +623,12 @@ unsafe impl Sync for ExportedGlobal {}
 pub struct ExportTable {
     pub version: u32,
     pub _pad: u32,
-    pub funcs_ptr: *const ExportedFunc,
-    pub func_count: usize,
-    pub types_ptr: *const ExportedType,
-    pub type_count: usize,
-    pub globals_ptr: *const ExportedGlobal,
-    pub global_count: usize,
+    pub funcs_ptr: AbiPtr<ExportedFunc>,
+    pub func_count: u64,
+    pub types_ptr: AbiPtr<ExportedType>,
+    pub type_count: u64,
+    pub globals_ptr: AbiPtr<ExportedGlobal>,
+    pub global_count: u64,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -600,9 +637,9 @@ unsafe impl Sync for ExportTable {}
 /// Mapping from a CLI subcommand name to an index in [`ExportTable::funcs_ptr`].
 #[repr(C)]
 pub struct PackTarget {
-    pub subcommand_ptr: *const u8,
-    pub subcommand_len: usize,
-    pub func_index: usize,
+    pub subcommand_ptr: AbiPtr<u8>,
+    pub subcommand_len: u64,
+    pub func_index: u64,
 }
 
 // SAFETY: pack dispatch tables live in read-only static memory.
@@ -615,10 +652,10 @@ pub struct PackDispatch {
     /// One of [`PACK_MODE_LIBRARY`], [`PACK_MODE_SINGLE`], or [`PACK_MODE_SUBCOMMANDS`].
     pub mode: u32,
     pub _pad: u32,
-    pub program_name_ptr: *const u8,
-    pub program_name_len: usize,
-    pub targets_ptr: *const PackTarget,
-    pub target_count: usize,
+    pub program_name_ptr: AbiPtr<u8>,
+    pub program_name_len: u64,
+    pub targets_ptr: AbiPtr<PackTarget>,
+    pub target_count: u64,
 }
 
 // SAFETY: pack dispatch tables live in read-only static memory.
@@ -629,20 +666,132 @@ unsafe impl Sync for PackDispatch {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnwindEntry {
     /// Return address immediately following a potentially-throwing call site.
-    pub call_ret_pc: usize,
+    pub call_ret_pc: AbiUsize,
     /// Landing-pad address inside the same function.
-    pub handler_pc: usize,
+    pub handler_pc: AbiUsize,
 }
 
 /// Sorted call-site unwind table emitted under [`UNWIND_TABLE_SYMBOL`].
 #[repr(C)]
 pub struct UnwindTable {
-    pub entries_ptr: *const UnwindEntry,
-    pub entry_count: usize,
+    pub entries_ptr: AbiPtr<UnwindEntry>,
+    pub entry_count: u64,
 }
 
 // SAFETY: unwind tables live in read-only static memory.
 unsafe impl Sync for UnwindTable {}
+
+pub const EXPORTED_PARAM_NAME_PTR_OFFSET: usize = offset_of!(ExportedParam, name_ptr);
+pub const EXPORTED_PARAM_NAME_LEN_OFFSET: usize = offset_of!(ExportedParam, name_len);
+pub const EXPORTED_PARAM_TY_OFFSET: usize = offset_of!(ExportedParam, ty);
+pub const EXPORTED_PARAM_HAS_DEFAULT_OFFSET: usize = offset_of!(ExportedParam, has_default);
+pub const EXPORTED_PARAM_SIZE: usize = size_of::<ExportedParam>();
+
+const _: () = assert!(EXPORTED_PARAM_NAME_PTR_OFFSET == 0);
+const _: () = assert!(EXPORTED_PARAM_NAME_LEN_OFFSET == 8);
+const _: () = assert!(EXPORTED_PARAM_TY_OFFSET == 16);
+const _: () = assert!(EXPORTED_PARAM_HAS_DEFAULT_OFFSET == 24);
+const _: () = assert!(EXPORTED_PARAM_SIZE == 32);
+
+pub const EXPORTED_FUNC_NAME_PTR_OFFSET: usize = offset_of!(ExportedFunc, name_ptr);
+pub const EXPORTED_FUNC_NAME_LEN_OFFSET: usize = offset_of!(ExportedFunc, name_len);
+pub const EXPORTED_FUNC_DOC_PTR_OFFSET: usize = offset_of!(ExportedFunc, doc_ptr);
+pub const EXPORTED_FUNC_DOC_LEN_OFFSET: usize = offset_of!(ExportedFunc, doc_len);
+pub const EXPORTED_FUNC_TRAMPOLINE_OFFSET: usize = offset_of!(ExportedFunc, trampoline);
+pub const EXPORTED_FUNC_PARAMS_PTR_OFFSET: usize = offset_of!(ExportedFunc, params_ptr);
+pub const EXPORTED_FUNC_PARAM_COUNT_OFFSET: usize = offset_of!(ExportedFunc, param_count);
+pub const EXPORTED_FUNC_RETURN_TY_OFFSET: usize = offset_of!(ExportedFunc, return_ty);
+pub const EXPORTED_FUNC_SIZE: usize = size_of::<ExportedFunc>();
+
+const _: () = assert!(EXPORTED_FUNC_NAME_PTR_OFFSET == 0);
+const _: () = assert!(EXPORTED_FUNC_NAME_LEN_OFFSET == 8);
+const _: () = assert!(EXPORTED_FUNC_DOC_PTR_OFFSET == 16);
+const _: () = assert!(EXPORTED_FUNC_DOC_LEN_OFFSET == 24);
+const _: () = assert!(EXPORTED_FUNC_TRAMPOLINE_OFFSET == 32);
+const _: () = assert!(EXPORTED_FUNC_PARAMS_PTR_OFFSET == 40);
+const _: () = assert!(EXPORTED_FUNC_PARAM_COUNT_OFFSET == 48);
+const _: () = assert!(EXPORTED_FUNC_RETURN_TY_OFFSET == 56);
+const _: () = assert!(EXPORTED_FUNC_SIZE == 64);
+
+pub const EXPORTED_TYPE_NAME_PTR_OFFSET: usize = offset_of!(ExportedType, name_ptr);
+pub const EXPORTED_TYPE_NAME_LEN_OFFSET: usize = offset_of!(ExportedType, name_len);
+pub const EXPORTED_TYPE_TY_OFFSET: usize = offset_of!(ExportedType, ty);
+pub const EXPORTED_TYPE_SIZE: usize = size_of::<ExportedType>();
+
+const _: () = assert!(EXPORTED_TYPE_NAME_PTR_OFFSET == 0);
+const _: () = assert!(EXPORTED_TYPE_NAME_LEN_OFFSET == 8);
+const _: () = assert!(EXPORTED_TYPE_TY_OFFSET == 16);
+const _: () = assert!(EXPORTED_TYPE_SIZE == 24);
+
+pub const EXPORTED_GLOBAL_NAME_PTR_OFFSET: usize = offset_of!(ExportedGlobal, name_ptr);
+pub const EXPORTED_GLOBAL_NAME_LEN_OFFSET: usize = offset_of!(ExportedGlobal, name_len);
+pub const EXPORTED_GLOBAL_SLOT_INDEX_OFFSET: usize = offset_of!(ExportedGlobal, slot_index);
+pub const EXPORTED_GLOBAL_TY_OFFSET: usize = offset_of!(ExportedGlobal, ty);
+pub const EXPORTED_GLOBAL_SIZE: usize = size_of::<ExportedGlobal>();
+
+const _: () = assert!(EXPORTED_GLOBAL_NAME_PTR_OFFSET == 0);
+const _: () = assert!(EXPORTED_GLOBAL_NAME_LEN_OFFSET == 8);
+const _: () = assert!(EXPORTED_GLOBAL_SLOT_INDEX_OFFSET == 16);
+const _: () = assert!(EXPORTED_GLOBAL_TY_OFFSET == 24);
+const _: () = assert!(EXPORTED_GLOBAL_SIZE == 32);
+
+pub const EXPORT_TABLE_VERSION_OFFSET: usize = offset_of!(ExportTable, version);
+pub const EXPORT_TABLE_FUNCS_PTR_OFFSET: usize = offset_of!(ExportTable, funcs_ptr);
+pub const EXPORT_TABLE_FUNC_COUNT_OFFSET: usize = offset_of!(ExportTable, func_count);
+pub const EXPORT_TABLE_TYPES_PTR_OFFSET: usize = offset_of!(ExportTable, types_ptr);
+pub const EXPORT_TABLE_TYPE_COUNT_OFFSET: usize = offset_of!(ExportTable, type_count);
+pub const EXPORT_TABLE_GLOBALS_PTR_OFFSET: usize = offset_of!(ExportTable, globals_ptr);
+pub const EXPORT_TABLE_GLOBAL_COUNT_OFFSET: usize = offset_of!(ExportTable, global_count);
+pub const EXPORT_TABLE_SIZE: usize = size_of::<ExportTable>();
+
+const _: () = assert!(EXPORT_TABLE_VERSION_OFFSET == 0);
+const _: () = assert!(EXPORT_TABLE_FUNCS_PTR_OFFSET == 8);
+const _: () = assert!(EXPORT_TABLE_FUNC_COUNT_OFFSET == 16);
+const _: () = assert!(EXPORT_TABLE_TYPES_PTR_OFFSET == 24);
+const _: () = assert!(EXPORT_TABLE_TYPE_COUNT_OFFSET == 32);
+const _: () = assert!(EXPORT_TABLE_GLOBALS_PTR_OFFSET == 40);
+const _: () = assert!(EXPORT_TABLE_GLOBAL_COUNT_OFFSET == 48);
+const _: () = assert!(EXPORT_TABLE_SIZE == 56);
+
+pub const PACK_TARGET_SUBCOMMAND_PTR_OFFSET: usize = offset_of!(PackTarget, subcommand_ptr);
+pub const PACK_TARGET_SUBCOMMAND_LEN_OFFSET: usize = offset_of!(PackTarget, subcommand_len);
+pub const PACK_TARGET_FUNC_INDEX_OFFSET: usize = offset_of!(PackTarget, func_index);
+pub const PACK_TARGET_SIZE: usize = size_of::<PackTarget>();
+
+const _: () = assert!(PACK_TARGET_SUBCOMMAND_PTR_OFFSET == 0);
+const _: () = assert!(PACK_TARGET_SUBCOMMAND_LEN_OFFSET == 8);
+const _: () = assert!(PACK_TARGET_FUNC_INDEX_OFFSET == 16);
+const _: () = assert!(PACK_TARGET_SIZE == 24);
+
+pub const PACK_DISPATCH_MODE_OFFSET: usize = offset_of!(PackDispatch, mode);
+pub const PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET: usize = offset_of!(PackDispatch, program_name_ptr);
+pub const PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET: usize = offset_of!(PackDispatch, program_name_len);
+pub const PACK_DISPATCH_TARGETS_PTR_OFFSET: usize = offset_of!(PackDispatch, targets_ptr);
+pub const PACK_DISPATCH_TARGET_COUNT_OFFSET: usize = offset_of!(PackDispatch, target_count);
+pub const PACK_DISPATCH_SIZE: usize = size_of::<PackDispatch>();
+
+const _: () = assert!(PACK_DISPATCH_MODE_OFFSET == 0);
+const _: () = assert!(PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET == 8);
+const _: () = assert!(PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET == 16);
+const _: () = assert!(PACK_DISPATCH_TARGETS_PTR_OFFSET == 24);
+const _: () = assert!(PACK_DISPATCH_TARGET_COUNT_OFFSET == 32);
+const _: () = assert!(PACK_DISPATCH_SIZE == 40);
+
+pub const UNWIND_ENTRY_CALL_RET_PC_OFFSET: usize = offset_of!(UnwindEntry, call_ret_pc);
+pub const UNWIND_ENTRY_HANDLER_PC_OFFSET: usize = offset_of!(UnwindEntry, handler_pc);
+pub const UNWIND_ENTRY_SIZE: usize = size_of::<UnwindEntry>();
+
+const _: () = assert!(UNWIND_ENTRY_CALL_RET_PC_OFFSET == 0);
+const _: () = assert!(UNWIND_ENTRY_HANDLER_PC_OFFSET == 8);
+const _: () = assert!(UNWIND_ENTRY_SIZE == 16);
+
+pub const UNWIND_TABLE_ENTRIES_PTR_OFFSET: usize = offset_of!(UnwindTable, entries_ptr);
+pub const UNWIND_TABLE_ENTRY_COUNT_OFFSET: usize = offset_of!(UnwindTable, entry_count);
+pub const UNWIND_TABLE_SIZE: usize = size_of::<UnwindTable>();
+
+const _: () = assert!(UNWIND_TABLE_ENTRIES_PTR_OFFSET == 0);
+const _: () = assert!(UNWIND_TABLE_ENTRY_COUNT_OFFSET == 8);
+const _: () = assert!(UNWIND_TABLE_SIZE == 16);
 
 /// Binary arithmetic / bitwise operator tag shared between `baml_cranelift`
 /// and `bex2_runtime` (`baml_rt_bigint_binop` & `dispatch_binary_op_fast`).

@@ -18,7 +18,6 @@ use std::{
     ffi::c_void,
     ptr::{self, NonNull},
     sync::{OnceLock, atomic::Ordering},
-    time::Instant,
 };
 
 #[cfg(feature = "checks")]
@@ -50,11 +49,7 @@ const _: () = assert!(std::mem::size_of::<Option<ThinPtr<Object>>>() == WORD_SIZ
 
 fn gc_stats_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("BAML_GC_STATS")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
-    })
+    *ENABLED.get_or_init(|| crate::clock::env_flag("BAML_GC_STATS"))
 }
 
 /// Requested Stop-The-World collection scope.
@@ -279,6 +274,9 @@ pub struct CollectOutcome {
     pub large_object_live_bytes: usize,
     pub dirty_cards_scanned: usize,
     pub defrag_blocks_evacuated: usize,
+    /// `true` when Minor GC kept aged Nursery survivors in `to-space` because
+    /// Old-Gen had no remaining budget before sweeping dead LOS/Old-Gen chunks.
+    deferred_promotion: bool,
     pub pause_ns: u64,
     /// Optional preformatted `BAML_GC_STATS=1` line printed strictly **post-STW**
     /// (inside `in_native`) so `Stderr::lock()` can never deadlock stopped peers.
@@ -360,12 +358,13 @@ pub fn collect_stop_the_world_with_mode(
     needed: usize,
     mode: GcMode,
 ) -> CollectOutcome {
-    let t0 = Instant::now();
+    let clock = crate::clock::capture_clock();
+    let t0 = clock.now();
 
     let mut outcome = match mode {
         GcMode::Minor => {
             let minor_out = collect_minor_stw(heap, stw, roots, needed);
-            if heap.should_run_major_after_minor(stw) {
+            if minor_out.deferred_promotion || heap.should_run_major_after_minor(stw) {
                 let mut major_out = collect_major_stw(heap, stw, roots, needed, minor_out);
                 major_out.is_major = true;
                 major_out
@@ -385,6 +384,7 @@ pub fn collect_stop_the_world_with_mode(
                 large_object_live_bytes: 0,
                 dirty_cards_scanned: 0,
                 defrag_blocks_evacuated: 0,
+                deferred_promotion: false,
                 pause_ns: 0,
                 stats_line: None,
             };
@@ -392,8 +392,10 @@ pub fn collect_stop_the_world_with_mode(
         }
     };
 
-    #[allow(clippy::cast_possible_truncation)]
-    let pause_ns = t0.elapsed().as_nanos() as u64;
+    let pause_ns = match (t0, clock.now()) {
+        (Some(start), Some(end)) => end.saturating_sub(start),
+        _ => 0,
+    };
     outcome.pause_ns = pause_ns;
 
     if gc_stats_enabled() {
@@ -457,6 +459,7 @@ pub unsafe fn walk_compiled_segment(
     }
 }
 
+#[cfg(not(stackless))]
 unsafe fn walk_stack_with(
     maps: &StackMaps,
     anchor_head: *const AnchorSegment,
@@ -466,14 +469,14 @@ unsafe fn walk_stack_with(
     while !seg.is_null() {
         let (stop_fp, sp, pc, fp) = unsafe {
             (
-                (*seg).stop_fp,
-                (*seg).anchor_sp,
-                (*seg).anchor_pc,
-                (*seg).anchor_fp,
+                (*seg).stop_fp.get(),
+                (*seg).anchor_sp.get(),
+                (*seg).anchor_pc.get(),
+                (*seg).anchor_fp.get(),
             )
         };
         unsafe { walk_compiled_segment(maps, sp, pc, fp, stop_fp, visitor) };
-        seg = unsafe { (*seg).prev.cast_const() };
+        seg = unsafe { (*seg).prev.get().cast_const() };
     }
 }
 
@@ -516,7 +519,17 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
     // 2. Every registered Mutator's stack anchors, root_values, external_roots, and Ext roots.
     for mutator in roots.mutators {
         set_gc_root_origin("mutator_stack");
-        unsafe { walk_stack_with(roots.stack_maps, mutator.anchor_head, visitor) };
+        #[cfg(not(stackless))]
+        unsafe {
+            walk_stack_with(roots.stack_maps, mutator.anchor_head, visitor);
+        }
+        #[cfg(stackless)]
+        if let Some(running_stack) = crate::frames::running_stack_fn() {
+            unsafe {
+                let stack = running_stack(mutator.ext_ptr);
+                crate::frames::walk_frame_stack(stack.top_fp, stack.stack_base, visitor);
+            }
+        }
 
         set_gc_root_origin("mutator_root_values");
         if !mutator.root_values_ptr.is_null() {
@@ -921,27 +934,73 @@ unsafe fn validate_value_slot(
 }
 
 #[inline]
+fn deferred_drop_external_backing(deferred: &DeferredDrop) -> Option<usize> {
+    match deferred {
+        DeferredDrop::String(s) => s.text.as_ref().map(|t| t.as_ptr() as usize),
+        DeferredDrop::StringSlice(s) => s.text.as_ref().map(|t| t.as_ptr() as usize),
+        DeferredDrop::Bytes(b) => {
+            let sl = b.as_atomic_slice();
+            (!sl.is_empty()).then_some(sl.as_ptr() as usize)
+        }
+        DeferredDrop::BytesArc(a) => (!a.is_empty()).then_some(a.as_ptr() as usize),
+        DeferredDrop::Type(_)
+        | DeferredDrop::RustInstance(_)
+        | DeferredDrop::HostClosureHandle(_) => None,
+    }
+}
+
+#[inline]
+fn droppable_external_backing(obj: ThinPtr<Object>) -> Option<(usize, usize)> {
+    let layout = unsafe { obj.as_ref() }.layout();
+    match layout {
+        ObjectLayout::String => unsafe { obj.cast::<StringObject>().as_ref() }
+            .text
+            .as_ref()
+            .map(|text| (text.as_ptr() as usize, text.byte_len())),
+        ObjectLayout::StringSlice => unsafe { obj.cast::<StringSliceObject>().as_ref() }
+            .text
+            .as_ref()
+            .map(|text| (text.as_ptr() as usize, text.byte_len())),
+        ObjectLayout::Bytes => {
+            let bytes = unsafe { obj.cast::<BytesObject>().as_ref() };
+            let slice = bytes.as_atomic_slice();
+            (!slice.is_empty()).then_some((slice.as_ptr() as usize, slice.len()))
+        }
+        _ => None,
+    }
+}
+
+#[inline]
 fn account_live_droppable(
     obj: ThinPtr<Object>,
     live_ext_bytes: &mut usize,
     live_owned: &mut usize,
+    seen_backings: &mut std::collections::HashSet<usize>,
 ) {
-    let layout = unsafe { obj.as_ref() }.layout();
-    match layout {
-        ObjectLayout::String => {
-            #[allow(clippy::cast_possible_truncation)]
-            let len = unsafe { obj.cast::<StringObject>().as_ref() }.byte_len as usize;
-            *live_ext_bytes = live_ext_bytes.saturating_add(len);
+    if let Some((ptr, byte_len)) = droppable_external_backing(obj) {
+        if seen_backings.insert(ptr) {
+            *live_ext_bytes = live_ext_bytes.saturating_add(byte_len);
         }
-        ObjectLayout::Bytes => {
-            #[allow(clippy::cast_possible_truncation)]
-            let len = unsafe { obj.cast::<BytesObject>().as_ref() }.len as usize;
-            *live_ext_bytes = live_ext_bytes.saturating_add(len);
+    } else if unsafe { obj.as_ref() }.layout() == ObjectLayout::RustInstance {
+        *live_owned += 1;
+    }
+}
+
+#[inline]
+fn account_live_droppable_counted(
+    obj: ThinPtr<Object>,
+    live_ext_bytes: &mut usize,
+    live_owned: &mut usize,
+    seen_backings: &mut std::collections::HashMap<usize, usize>,
+) {
+    if let Some((ptr, byte_len)) = droppable_external_backing(obj) {
+        let count = seen_backings.entry(ptr).or_insert(0);
+        if *count == 0 {
+            *live_ext_bytes = live_ext_bytes.saturating_add(byte_len);
         }
-        ObjectLayout::RustInstance => {
-            *live_owned += 1;
-        }
-        _ => {}
+        *count += 1;
+    } else if unsafe { obj.as_ref() }.layout() == ObjectLayout::RustInstance {
+        *live_owned += 1;
     }
 }
 
@@ -959,6 +1018,7 @@ struct MinorCopier<'a> {
     to_end: usize,
     to_alloc: usize,
     promoted_bytes: usize,
+    deferred_promotion: bool,
     promoted_scan_queue: Vec<usize>,
 }
 
@@ -987,10 +1047,28 @@ impl MinorCopier<'_> {
         let size = unsafe { obj_ptr.as_ref() }.size_in_bytes();
         debug_assert!(size >= VALUE_ALIGN && size % VALUE_ALIGN == 0);
 
-        let should_promote = old_addr < self.age_mark || self.to_alloc + size > self.to_end;
+        let fits_in_to = self.to_alloc + size <= self.to_end;
+        let is_noscan = is_noscan_layout(layout);
+        let wants_promote = old_addr < self.age_mark || !fits_in_to;
+        let should_promote = if wants_promote && fits_in_to {
+            let spaces = unsafe { &*self.heap.spaces.get() };
+            if spaces
+                .immix
+                .has_promotion_headroom(size, is_noscan, &self.heap.va)
+            {
+                true
+            } else {
+                // Keep in Nursery `to_space` for this Minor GC and escalate
+                // immediately to Major GC so dead LOS/Old-Gen chunks can be
+                // swept before promoting.
+                self.deferred_promotion = true;
+                false
+            }
+        } else {
+            wants_promote
+        };
 
         let new_addr = if should_promote {
-            let is_noscan = is_noscan_layout(layout);
             let spaces = unsafe { &mut *self.heap.spaces.get() };
             let dst = spaces.immix.alloc_for_promotion(
                 self.stw,
@@ -1154,6 +1232,7 @@ fn collect_minor_stw(
         large_object_live_bytes: 0,
         dirty_cards_scanned: 0,
         defrag_blocks_evacuated: 0,
+        deferred_promotion: false,
         pause_ns: 0,
         stats_line: None,
     };
@@ -1187,6 +1266,7 @@ fn collect_minor_stw(
         to_end: to_start + to_size,
         to_alloc: to_start,
         promoted_bytes: 0,
+        deferred_promotion: false,
         promoted_scan_queue: Vec::new(),
     };
 
@@ -1410,8 +1490,12 @@ fn collect_minor_stw(
     // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
     // so `from_slot` can be recycled and poisoned immediately with zero STW blocking.
     let mut deferred_drops = Vec::new();
+    let mut surviving_young_ext_bytes = 0usize;
+    let mut surviving_young_owned = 0usize;
+    let mut seen_young_backings = std::collections::HashSet::new();
     let mut promoted_ext_bytes = 0usize;
     let mut promoted_owned = 0usize;
+    let mut seen_promoted_backings = std::collections::HashSet::new();
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
@@ -1424,21 +1508,51 @@ fn collect_minor_stw(
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
                     let fwd_addr = fwd.addr().as_ptr() as usize;
                     if copier.in_to(fwd_addr) {
+                        account_live_droppable(
+                            fwd,
+                            &mut surviving_young_ext_bytes,
+                            &mut surviving_young_owned,
+                            &mut seen_young_backings,
+                        );
                         surviving_young.push(fwd);
                     } else {
-                        account_live_droppable(fwd, &mut promoted_ext_bytes, &mut promoted_owned);
+                        account_live_droppable(
+                            fwd,
+                            &mut promoted_ext_bytes,
+                            &mut promoted_owned,
+                            &mut seen_promoted_backings,
+                        );
                         old_drops.push(fwd);
                     }
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(old_ptr) } {
+                    if let Some(ptr) = deferred_drop_external_backing(&deferred) {
+                        heap.untrack_external_backing(ptr);
+                    }
                     deferred_drops.push(deferred);
                 }
             } else if heap.in_large_object_space(addr) {
-                account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
+                account_live_droppable(
+                    old_ptr,
+                    &mut promoted_ext_bytes,
+                    &mut promoted_owned,
+                    &mut seen_promoted_backings,
+                );
                 large_object_drops.push(old_ptr);
             } else if heap.in_old(addr) {
-                account_live_droppable(old_ptr, &mut promoted_ext_bytes, &mut promoted_owned);
+                account_live_droppable(
+                    old_ptr,
+                    &mut promoted_ext_bytes,
+                    &mut promoted_owned,
+                    &mut seen_promoted_backings,
+                );
                 old_drops.push(old_ptr);
             } else {
+                account_live_droppable(
+                    old_ptr,
+                    &mut surviving_young_ext_bytes,
+                    &mut surviving_young_owned,
+                    &mut seen_young_backings,
+                );
                 surviving_young.push(old_ptr);
             }
         };
@@ -1456,10 +1570,14 @@ fn collect_minor_stw(
         *young_drops = surviving_young;
     }
 
-    // All young droppables were just swept: clear young pressure counters and
-    // charge only droppables promoted into Old-Gen/LOS toward Major escalation.
+    // All young droppables were just swept: clear young pressure counters,
+    // record surviving young external bytes for external-byte cap enforcement,
+    // and charge droppables promoted into Old-Gen/LOS toward Major escalation.
+    let _ = surviving_young_owned;
     heap.owned_since_gc.store(0, Ordering::Relaxed);
     heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
+    heap.young_external_bytes_live
+        .store(surviving_young_ext_bytes, Ordering::Relaxed);
     if promoted_owned > 0 {
         heap.old_owned_since_major
             .fetch_add(promoted_owned, Ordering::Relaxed);
@@ -1471,6 +1589,7 @@ fn collect_minor_stw(
 
     let young_live = copier.to_alloc.saturating_sub(to_start);
     let promoted_bytes = copier.promoted_bytes;
+    let deferred_promotion = copier.deferred_promotion;
     let new_age_mark = copier.to_alloc;
     drop(copier);
 
@@ -1479,11 +1598,12 @@ fn collect_minor_stw(
     let _ = from_slot;
     #[cfg(feature = "gc_verifier")]
     heap.poison_nursery_slot(stw, from_slot);
-    deferred_drops.extend(
-        std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap())
-            .into_iter()
-            .map(DeferredDrop::BytesArc),
-    );
+    for arc in std::mem::take(&mut *heap.retired_cow_bytes.lock().unwrap()) {
+        if !arc.is_empty() {
+            heap.untrack_external_backing(arc.as_ptr() as usize);
+        }
+        deferred_drops.push(DeferredDrop::BytesArc(arc));
+    }
     if !deferred_drops.is_empty() {
         outcome.pending_entombs.push(PendingEntombs {
             drops: deferred_drops,
@@ -1511,6 +1631,7 @@ fn collect_minor_stw(
     outcome.old_committed_bytes = old_committed;
     outcome.large_object_live_bytes = large_object_live;
     outcome.dirty_cards_scanned = dirty_cards_scanned;
+    outcome.deferred_promotion = deferred_promotion;
     outcome
 }
 
@@ -1743,6 +1864,8 @@ fn collect_major_stw(
     needed: usize,
     mut outcome: CollectOutcome,
 ) -> CollectOutcome {
+    let major_budget_guard = heap.va.begin_major_gc_budget();
+
     let (from_slot, to_slot, from_start, from_end, to_start, to_size) = {
         let spaces = heap.spaces_mut(stw);
         let from_slot = spaces.active_slot;
@@ -1868,6 +1991,7 @@ fn collect_major_stw(
     // so every Nursery slot, Immix block, and LOS extent can be classified and reclaimed immediately.
     let mut live_ext_bytes = 0usize;
     let mut live_owned = 0usize;
+    let mut seen_live_backings = std::collections::HashMap::new();
     let mut deferred_drops = Vec::new();
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
@@ -1880,7 +2004,12 @@ fn collect_major_stw(
             let addr = ptr.addr().as_ptr() as usize;
             if addr >= from_start && addr < from_end {
                 if let Some(fwd) = unsafe { read_forwarded(addr) } {
-                    account_live_droppable(fwd, &mut live_ext_bytes, &mut live_owned);
+                    account_live_droppable_counted(
+                        fwd,
+                        &mut live_ext_bytes,
+                        &mut live_owned,
+                        &mut seen_live_backings,
+                    );
                     surviving_old.push(fwd);
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
                     deferred_drops.push(deferred);
@@ -1889,7 +2018,12 @@ fn collect_major_stw(
                 let spaces = unsafe { &*heap.spaces.get() };
                 let blk_idx = spaces.immix.block_index(addr);
                 if spaces.immix.block(blk_idx).is_marked(addr) {
-                    account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                    account_live_droppable_counted(
+                        ptr,
+                        &mut live_ext_bytes,
+                        &mut live_owned,
+                        &mut seen_live_backings,
+                    );
                     surviving_old.push(ptr);
                 } else if let Some(deferred) = unsafe { extract_deferred_drop(ptr) } {
                     deferred_drops.push(deferred);
@@ -1901,7 +2035,12 @@ fn collect_major_stw(
                 };
                 match is_marked {
                     Some(true) => {
-                        account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                        account_live_droppable_counted(
+                            ptr,
+                            &mut live_ext_bytes,
+                            &mut live_owned,
+                            &mut seen_live_backings,
+                        );
                         surviving_large_objects.push(ptr);
                     }
                     Some(false) => {
@@ -1912,7 +2051,12 @@ fn collect_major_stw(
                     None => {}
                 }
             } else {
-                account_live_droppable(ptr, &mut live_ext_bytes, &mut live_owned);
+                account_live_droppable_counted(
+                    ptr,
+                    &mut live_ext_bytes,
+                    &mut live_owned,
+                    &mut seen_live_backings,
+                );
                 surviving_old.push(ptr);
             }
         };
@@ -1944,9 +2088,11 @@ fn collect_major_stw(
     heap.old_owned_since_major.store(0, Ordering::Relaxed);
     heap.external_bytes_live
         .store(live_ext_bytes, Ordering::Relaxed);
+    heap.young_external_bytes_live.store(0, Ordering::Relaxed);
     heap.external_bytes_since_gc.store(0, Ordering::Relaxed);
     heap.old_external_bytes_since_major
         .store(0, Ordering::Relaxed);
+    heap.replace_tracked_external_backings(seen_live_backings);
 
     // 5. Sync `object_start_bitmap = mark_bitmap` on every live Immix block
     //    (erases ALL dead objects, even those sharing a 128B line with a live neighbor!).
@@ -2109,11 +2255,12 @@ fn collect_major_stw(
         spaces.immix.release_surplus_free_pages(&heap.va);
 
         // Clean ALL committed Old-Gen cards to `CARD_CLEAN` (zero Nursery pointers exist!).
-        let old_base = spaces.immix.old_base;
-        let old_committed_end = spaces.immix.committed_end();
         let committed = spaces.immix.committed_bytes();
-        if old_committed_end > old_base {
-            heap.cards.clean_range(stw, old_base, old_committed_end);
+        let ranges = spaces.immix.committed_ranges();
+        let _ = spaces;
+        for range in ranges {
+            heap.cards
+                .clean_range(stw, range.base.as_usize(), range.end.as_usize());
         }
         (total_old_live, committed)
     };
@@ -2128,11 +2275,14 @@ fn collect_major_stw(
         }
         res
     };
+    major_budget_guard.finish(old_committed_bytes >> crate::immix::IMMIX_BLOCK_SHIFT);
     heap.large_object_bytes_since_major
         .store(0, Ordering::Relaxed);
 
     // 8. Immediately retire & poison `from_slot` and queue extracted drops + STW-deferred
     // CoW `BytesObject` backing arcs for post-STW `in_native`.
+    // (`replace_tracked_external_backings` in step 4 already computed exact live counts
+    // excluding retired CoW arcs, so do not untrack them again here.)
     let _ = from_slot;
     #[cfg(feature = "gc_verifier")]
     heap.poison_nursery_slot(stw, from_slot);
