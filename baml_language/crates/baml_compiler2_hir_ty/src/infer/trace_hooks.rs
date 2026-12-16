@@ -98,15 +98,15 @@ fn checked_declaration<'db>(
         .map(Name::as_str)
         .collect::<Vec<_>>()
         .join(".");
-    let invalid = |reason: String| TirDiagnostic {
-        error: TirTypeError::InvalidTraceHook {
-            message: format!(
-                "Invalid trace hook `{hook_name}` for function `{target_name}`.\n{reason}"
-            ),
-        },
-        severity: DiagnosticSeverity::Error,
-        primary: DiagnosticLocation::Span(span),
-        related: Vec::new(),
+    let invalid = |reason: String| {
+        TirDiagnostic::error(
+            TirTypeError::InvalidTraceHook {
+                message: format!(
+                    "Invalid trace hook `{hook_name}` for function `{target_name}`.\n{reason}"
+                ),
+            },
+            DiagnosticLocation::Span(span),
+        )
     };
     let target_body = baml_compiler2_hir::body::function_body(db, function);
     let baml_compiler2_hir::body::FunctionBody::Expr(target_body) = target_body.as_ref() else {

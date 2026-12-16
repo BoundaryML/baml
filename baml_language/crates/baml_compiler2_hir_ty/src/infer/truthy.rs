@@ -144,12 +144,11 @@ impl<'db> InferenceContext<'db> {
                     | Expr::Call { .. }
             ))
         .then(|| format!("{name}()"));
-        TirDiagnostic {
-            error: TirTypeError::UncalledFunctionInCondition { name, suggestion },
-            severity: DiagnosticSeverity::Warning,
-            primary: DiagnosticLocation::Expr(expr),
-            related: Vec::new(),
-        }
+        TirDiagnostic::new(
+            TirTypeError::UncalledFunctionInCondition { name, suggestion },
+            DiagnosticSeverity::Warning,
+            DiagnosticLocation::Expr(expr),
+        )
     }
 
     /// Type a branch condition (`if`/`while`/guard) and return what each
@@ -276,7 +275,7 @@ impl<'db> InferenceContext<'db> {
             Truthiness::AlwaysFalsy => false,
             Truthiness::Runtime => return,
         };
-        self.report(super::PendingDiag::ConditionAlwaysConst {
+        self.report_pending(super::PendingDiag::ConditionAlwaysConst {
             expr: condition,
             ty: resolved,
             always_true,

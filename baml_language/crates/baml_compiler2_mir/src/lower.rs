@@ -106,7 +106,7 @@ struct ArmedDefer {
 
 // ─── Type conversion: TIR RuntimeTy → baml_type::RuntimeTy ────────────────────────────────
 
-use baml_type::{FunctionParamTy as Tir2FunctionParamTy, Ty as Tir2Ty, normalize::TypeContext};
+use baml_type::{Ty as Tir2Ty, normalize::TypeContext};
 
 /// Build the [`ResolvedAliases`] type-alias environment for a package: every
 /// alias visible to it (its own plus its dependency closure's), whichever lane
@@ -3752,48 +3752,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         match ty {
             Tir2Ty::TypeVar(param) if is_slotless_effect_param(&param) => Tir2Ty::Unknown,
             Tir2Ty::Literal(lit, _freshness) => Tir2Ty::Literal(lit, baml_type::Freshness::Regular),
-            Tir2Ty::Class(name, args) => {
-                Tir2Ty::Class(name, args.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Interface(name, args, bindings) => Tir2Ty::Interface(
-                name,
-                args.into_iter().map(Self::runtime_ready_ty).collect(),
-                bindings
-                    .into_iter()
-                    .map(|(name, ty)| (name, Self::runtime_ready_ty(ty)))
-                    .collect(),
-            ),
-            Tir2Ty::List(inner) => Tir2Ty::List(Box::new(Self::runtime_ready_ty(*inner))),
-            Tir2Ty::Map { key, value } => Tir2Ty::Map {
-                key: Box::new(Self::runtime_ready_ty(*key)),
-                value: Box::new(Self::runtime_ready_ty(*value)),
-            },
-            Tir2Ty::Union(types) => {
-                Tir2Ty::Union(types.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Tuple(types) => {
-                Tir2Ty::Tuple(types.into_iter().map(Self::runtime_ready_ty).collect())
-            }
-            Tir2Ty::Function {
-                params,
-                ret,
-                throws,
-            } => Tir2Ty::Function {
-                params: params
-                    .into_iter()
-                    .map(|param| Tir2FunctionParamTy {
-                        name: param.name,
-                        ty: Self::runtime_ready_ty(param.ty),
-                        mode: param.mode,
-                    })
-                    .collect(),
-                ret: Box::new(Self::runtime_ready_ty(*ret)),
-                throws: Box::new(Self::runtime_ready_ty(*throws)),
-            },
-            Tir2Ty::Future(value, error) => Tir2Ty::Future(
-                Box::new(Self::runtime_ready_ty(*value)),
-                Box::new(Self::runtime_ready_ty(*error)),
-            ),
             Tir2Ty::AssociatedTypeProjection {
                 base,
                 interface,
@@ -3807,7 +3765,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 interface: Box::new(interface.map_tys(|ty| Self::runtime_ready_ty(ty.clone()))),
                 member,
             },
-            other => other,
+            mut other => {
+                other.visit_children_mut(&mut |child| {
+                    *child = Self::runtime_ready_ty(std::mem::replace(child, Tir2Ty::Unknown));
+                });
+                other
+            }
         }
     }
 

@@ -60,8 +60,6 @@ pub enum LoweringDiagKind {
         /// "Did you mean" candidates, each a fully qualified `root...` path.
         suggestions: Box<[Name]>,
     },
-    /// A map key type without a `baml.Hash` implementation.
-    InvalidMapKey { key: baml_type::Ty },
     /// A type error already in the shared vocabulary (projection
     /// determination, existential completeness), carried through the
     /// sink verbatim.
@@ -2601,12 +2599,7 @@ pub fn lowering_diag_error(kind: &LoweringDiagKind) -> crate::diagnostics::TirTy
     use crate::diagnostics::TirTypeError;
     match kind {
         LoweringDiagKind::Unresolved { name, suggestions } => {
-            crate::diagnostics::removed_reflect_spelling(name).unwrap_or(
-                TirTypeError::UnresolvedType {
-                    name: name.clone(),
-                    suggestions: suggestions.clone(),
-                },
-            )
+            crate::diagnostics::unresolved_type(name.clone(), suggestions.clone())
         }
         LoweringDiagKind::WrongArgCount {
             name,
@@ -2617,9 +2610,6 @@ pub fn lowering_diag_error(kind: &LoweringDiagKind) -> crate::diagnostics::TirTy
             expected: *expected,
             got: *got,
         },
-        LoweringDiagKind::InvalidMapKey { key } => {
-            TirTypeError::InvalidMapKeyType { key: key.clone() }
-        }
         LoweringDiagKind::Projection(error) => (**error).clone(),
         LoweringDiagKind::FnTypeMissingThrows => TirTypeError::FunctionTypeMissingThrows,
         // The position's own report is the specific one (an interface

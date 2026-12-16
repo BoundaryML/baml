@@ -21,7 +21,7 @@ use baml_base::{LangRoots, Literal, Name};
 use rustc_hash::FxHashMap;
 
 use crate::{
-    DeclName, FunctionParamTy, Head, ParamTy, Ty,
+    DeclName, Head, ParamTy, Ty,
     normalize::{TypeContext as _, WellKnownHead, well_known_decl},
 };
 
@@ -213,44 +213,14 @@ pub const MAX_UNIFY_DEPTH: usize = 256;
 /// structure (constructor args, union members, interface args and associated
 /// bindings, function components).
 ///
-/// NOTE: the total wildcard predates the per-item-arm convention; in particular an
-/// `AssociatedTypeProjection` falls through it and is treated as variable-free even
-/// when its base mentions a param — callers that need realized inputs guard with
-/// `RealizedTy::try_from` as well.
+/// NOTE: an `AssociatedTypeProjection` is not descended into, so it is treated as
+/// variable-free even when its base mentions a param — callers that need realized
+/// inputs guard with `RealizedTy::try_from` as well.
 pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => generic_params.contains(name),
-        Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
-            args.iter()
-                .any(|arg| contains_bound_typevar(arg, generic_params))
-        }
-        Ty::Interface(_, args, associated_bindings) => {
-            args.iter()
-                .any(|arg| contains_bound_typevar(arg, generic_params))
-                || associated_bindings
-                    .iter()
-                    .any(|(_, ty)| contains_bound_typevar(ty, generic_params))
-        }
-        Ty::List(inner) => contains_bound_typevar(inner, generic_params),
-        Ty::Map {
-            key: k, value: v, ..
-        }
-        | Ty::Future(k, v) => {
-            contains_bound_typevar(k, generic_params) || contains_bound_typevar(v, generic_params)
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|FunctionParamTy { ty, .. }| contains_bound_typevar(ty, generic_params))
-                || contains_bound_typevar(ret, generic_params)
-                || contains_bound_typevar(throws, generic_params)
-        }
-        _ => false,
+        Ty::AssociatedTypeProjection { .. } => false,
+        _ => ty.any_child(|child| contains_bound_typevar(child, generic_params)),
     }
 }
 
@@ -262,46 +232,7 @@ pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
 pub fn all_typevars_within(ty: &Ty, vars: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => vars.contains(name),
-        Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
-            args.iter().all(|arg| all_typevars_within(arg, vars))
-        }
-        Ty::Interface(_, args, associated_bindings) => {
-            args.iter().all(|arg| all_typevars_within(arg, vars))
-                && associated_bindings
-                    .iter()
-                    .all(|(_, ty)| all_typevars_within(ty, vars))
-        }
-        Ty::List(inner) => all_typevars_within(inner, vars),
-        Ty::Map {
-            key: k, value: v, ..
-        }
-        | Ty::Future(k, v) => all_typevars_within(k, vars) && all_typevars_within(v, vars),
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .all(|FunctionParamTy { ty, .. }| all_typevars_within(ty, vars))
-                && all_typevars_within(ret, vars)
-                && all_typevars_within(throws, vars)
-        }
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            all_typevars_within(base, vars)
-                && interface
-                    .generics
-                    .iter()
-                    .all(|arg| all_typevars_within(arg, vars))
-                && interface
-                    .associated_types
-                    .iter()
-                    .all(|(_, ty)| all_typevars_within(ty, vars))
-        }
-        _ => true,
+        _ => !ty.any_child(|child| !all_typevars_within(child, vars)),
     }
 }
 
@@ -313,56 +244,10 @@ pub fn var_under_union(param: &ParamTy, ty: &Ty) -> bool {
     fn occurs(param: &ParamTy, ty: &Ty, in_union: bool) -> bool {
         match ty {
             Ty::TypeVar(candidate) => in_union && candidate == param,
-            Ty::Union(members) => members.iter().any(|m| occurs(param, m, true)),
-            Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Tuple(args) => {
-                args.iter().any(|a| occurs(param, a, in_union))
+            _ => {
+                let in_union = in_union || matches!(ty, Ty::Union(_));
+                ty.any_child(|child| occurs(param, child, in_union))
             }
-            Ty::Interface(_, args, assoc) => {
-                args.iter().any(|a| occurs(param, a, in_union))
-                    || assoc.iter().any(|(_, t)| occurs(param, t, in_union))
-            }
-            Ty::List(inner) => occurs(param, inner, in_union),
-            Ty::Map {
-                key: k, value: v, ..
-            }
-            | Ty::Future(k, v) => occurs(param, k, in_union) || occurs(param, v, in_union),
-            Ty::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                occurs(param, base, in_union)
-                    || interface.tys().any(|ty| occurs(param, ty, in_union))
-            }
-            Ty::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                params
-                    .iter()
-                    .any(|FunctionParamTy { ty, .. }| occurs(param, ty, in_union))
-                    || occurs(param, ret, in_union)
-                    || occurs(param, throws, in_union)
-            }
-            // Leaf types hold no nested type, so no variable occurs in them. Listed
-            // explicitly (no total wildcard) so a new `Ty` variant must be classified.
-            Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Uint8Array
-            | Ty::Literal(..)
-            | Ty::Enum(..)
-            | Ty::EnumVariant(..)
-            | Ty::Type
-            | Ty::Resource
-            | Ty::PromptAst
-            | Ty::TypeAlias(..)
-            | Ty::Unknown
-            | Ty::Never
-            | Ty::Error => false,
         }
     }
     occurs(param, ty, false)
@@ -419,15 +304,8 @@ pub fn var_under_union_with_aliases(param: &ParamTy, ty: &Ty, aliases: &AliasEqu
                 args.iter()
                     .any(|a| occurs(param, a, in_union, aliases, visiting, generic_fuel))
             }
-            other => {
-                let mut found = false;
-                other.visit_children(&mut |child| {
-                    if !found {
-                        found = occurs(param, child, in_union, aliases, visiting, generic_fuel);
-                    }
-                });
-                found
-            }
+            other => other
+                .any_child(|child| occurs(param, child, in_union, aliases, visiting, generic_fuel)),
         }
     }
     let mut visiting = Vec::new();
@@ -451,32 +329,8 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             members.iter().map(|m| nf(m, enum_variants)).collect(),
             enum_variants,
         ),
-        Ty::List(inner) => Ty::List(Box::new(nf(inner, enum_variants))),
-        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(|e| nf(e, enum_variants)).collect()),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(nf(key, enum_variants)),
-            value: Box::new(nf(value, enum_variants)),
-        },
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(nf(value, enum_variants)),
-            Box::new(nf(error, enum_variants)),
-        ),
-        Ty::Class(name, args) => Ty::Class(
-            name.clone(),
-            args.iter().map(|a| nf(a, enum_variants)).collect(),
-        ),
-        Ty::GenericTypeAlias(name, args) => Ty::GenericTypeAlias(
-            name.clone(),
-            args.iter().map(|a| nf(a, enum_variants)).collect(),
-        ),
-        Ty::Interface(name, args, bindings) => Ty::Interface(
-            name.clone(),
-            args.iter().map(|a| nf(a, enum_variants)).collect(),
-            bindings
-                .iter()
-                .map(|(n, t)| (n.clone(), nf(t, enum_variants)))
-                .collect(),
-        ),
+        // The qualifier is rebuilt through `Interface::map_tys`, which re-sorts
+        // its bindings by name.
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -486,23 +340,7 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             interface: Box::new(interface.map_tys(|t| nf(t, enum_variants))),
             member: member.clone(),
         },
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: params
-                .iter()
-                .map(|p| FunctionParamTy {
-                    name: p.name.clone(),
-                    ty: nf(&p.ty, enum_variants),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(nf(ret, enum_variants)),
-            throws: Box::new(nf(throws, enum_variants)),
-        },
-        _ => ty.clone(),
+        _ => ty.map_children(&mut |child| nf(child, enum_variants)),
     }
 }
 
@@ -1076,15 +914,8 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
         return replacement;
     }
     match ty {
-        Ty::List(inner) => Ty::List(Box::new(rewrite_ty(inner, rewrite))),
-        Ty::Map { key: k, value: v } => Ty::Map {
-            key: Box::new(rewrite_ty(k, rewrite)),
-            value: Box::new(rewrite_ty(v, rewrite)),
-        },
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(rewrite_ty(value, rewrite)),
-            Box::new(rewrite_ty(error, rewrite)),
-        ),
+        // The qualifier is rebuilt through `Interface::map_tys`, which re-sorts
+        // its bindings by name.
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -1097,49 +928,10 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
         Ty::Union(members) => {
             normalize_union_members(members.iter().map(|m| rewrite_ty(m, rewrite)))
         }
-        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(|e| rewrite_ty(e, rewrite)).collect()),
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            // Function values are realized: a function type carries no generics of
-            // its own, only free typevars from the enclosing context — so there is
-            // nothing to shadow and the rewrite recurses uniformly.
-            Ty::Function {
-                params: params
-                    .iter()
-                    .map(|param| FunctionParamTy {
-                        name: param.name.clone(),
-                        ty: rewrite_ty(&param.ty, rewrite),
-                        mode: param.mode,
-                    })
-                    .collect(),
-                ret: Box::new(rewrite_ty(ret, rewrite)),
-                throws: Box::new(rewrite_ty(throws, rewrite)),
-            }
-        }
-        Ty::Class(name, type_args) => {
-            let rebuilt_args: Box<[Ty<N>]> =
-                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
-            Ty::Class(name.clone(), rebuilt_args)
-        }
-        Ty::GenericTypeAlias(name, type_args) => {
-            let rebuilt_args: Box<[Ty<N>]> =
-                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
-            Ty::GenericTypeAlias(name.clone(), rebuilt_args)
-        }
-        Ty::Interface(name, type_args, associated_bindings) => {
-            let rebuilt_args: Box<[Ty<N>]> =
-                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
-            let rebuilt_bindings = associated_bindings
-                .iter()
-                .map(|(name, ty)| (name.clone(), rewrite_ty(ty, rewrite)))
-                .collect();
-            Ty::Interface(name.clone(), rebuilt_args, rebuilt_bindings)
-        }
-        // All other types are leaves (primitives, enums, etc.) — pass through.
-        _ => ty.clone(),
+        // Function values are realized: a function type carries no generics of
+        // its own, only free typevars from the enclosing context — so there is
+        // nothing to shadow and the rewrite recurses uniformly.
+        _ => ty.map_children(&mut |child| rewrite_ty(child, rewrite)),
     }
 }
 
@@ -1679,248 +1471,390 @@ mod tests {
         assert!(!contains_bound_typevar(&ty, &[param("U")]));
     }
 
-    #[test]
-    fn union_overlap_both_bare_vars_is_yes() {
-        // Each bare variable can absorb the other side, so a common instance
-        // always exists.
-        let vars = vec![param("T"), param("V")];
+    /// The operation a table case runs: `unify_into` or `cover`, which share a
+    /// signature.
+    type OverlapOp = fn(&Ty, &Ty, &[ParamTy], &AliasEquivCtx<'_>, &mut TypeBindings) -> Overlap;
+
+    /// `op(x, y)` over the named unification variables, with no aliases and
+    /// no prior bindings.
+    fn overlap_of(op: OverlapOp, x: &Ty, y: &Ty, vars: &[&str]) -> Overlap {
+        let vars: Vec<ParamTy> = vars.iter().map(|v| param(v)).collect();
         let aliases = std::collections::HashMap::default();
         let mut bindings = TypeBindings::default();
-        let xs = vec![Ty::int(), Ty::type_var("T")];
-        let ys = vec![Ty::string(), Ty::type_var("V")];
-        assert_eq!(
-            unify_union_members(
-                &xs,
-                &ys,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
+        op(
+            x,
+            y,
+            &vars,
+            &crate::test_roots::alias_ctx(&aliases),
+            &mut bindings,
+        )
     }
 
     #[test]
-    fn union_overlap_variable_absorbs_extra_members_is_yes() {
-        // `{int, T}` vs `{int, string, Foo}`: instantiating `T = string | Foo`
-        // makes them the same union — a *provable* overlap, not indeterminate.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let xs = vec![Ty::int(), Ty::type_var("T")];
-        let ys = vec![Ty::int(), Ty::string(), crate::test_roots::class("Foo")];
-        assert_eq!(
-            unify_union_members(
-                &xs,
-                &ys,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn union_overlap_unmatchable_rigid_member_is_no() {
-        // `{int, T}` vs `{string, Foo}`: `int` matches no member on the right and
-        // `T` cannot make it appear there, so there is no common instance.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let xs = vec![Ty::int(), Ty::type_var("T")];
-        let ys = vec![Ty::string(), crate::test_roots::class("Foo")];
-        assert_eq!(
-            unify_union_members(
-                &xs,
-                &ys,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::No
-        );
-    }
-
-    #[test]
-    fn union_overlap_shared_rigid_members_extracted_is_yes() {
-        // `{A1, A2, T}` vs `{A1, ..., A9}`: A1 and A2 each have a unique candidate,
-        // so unit propagation peels them with no search and `T` absorbs the rest —
-        // a proven overlap even though the candidate set is large.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let xs = vec![
-            crate::test_roots::class("A1"),
-            crate::test_roots::class("A2"),
-            Ty::type_var("T"),
-        ];
-        let ys: Vec<Ty> = (1..=9)
-            .map(|i| crate::test_roots::class(&format!("A{i}")))
-            .collect();
-        assert_eq!(
-            unify_union_members(
-                &xs,
-                &ys,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn union_overlap_linear_large_residual_is_yes() {
-        // `{List<T>, List<U>, V}` vs `{List<A1>, ..., List<A9>}`: `T` and `U` are
-        // independent (each in one member), so covering is many-to-one and a witness
-        // exists (e.g. `T=U=A1`, with `V` absorbing the rest) — a *provable* overlap,
-        // not an NP-hard cap. The search finds it in a few steps.
-        let vars = vec![param("T"), param("U"), param("V")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let xs = vec![
-            Ty::list(Ty::type_var("T")),
-            Ty::list(Ty::type_var("U")),
-            Ty::type_var("V"),
-        ];
-        let ys: Vec<Ty> = (1..=9)
-            .map(|i| Ty::list(crate::test_roots::class(&format!("A{i}"))))
-            .collect();
-        assert_eq!(
-            unify_union_members(
-                &xs,
-                &ys,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn union_overlap_collapsing_members_is_yes() {
-        // `{List<T>, List<U>, List<W>}` vs `{List<A1>, List<A2>}` (no bare var):
-        // idempotency lets two members collapse, so `T=A1, U=A2, W=A1` makes the unions
-        // equal. An injective matcher (the old model) wrongly rejected this; covering
-        // (many-to-one, mutual) accepts it.
-        let vars = vec![param("T"), param("U"), param("W")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let xs = vec![
-            Ty::list(Ty::type_var("T")),
-            Ty::list(Ty::type_var("U")),
-            Ty::list(Ty::type_var("W")),
-        ];
-        let ys = vec![
-            Ty::list(crate::test_roots::class("A1")),
-            Ty::list(crate::test_roots::class("A2")),
-        ];
-        assert_eq!(
-            unify_union_members(
-                &xs,
-                &ys,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn union_overlap_oversized_search_is_unknown() {
-        // Unknown via the *breadth* of the candidate set (contrast the pigeonhole test,
-        // which is Unknown via search *depth*): `{Pair<T,A1>, Pair<T,A2>}` share `T`, and
-        // the candidates pair `A1`/`A2` with disjoint left classes so no single `T`
-        // works — but just scanning the huge candidate list exhausts the step budget
-        // before the search can prove it ⇒ Unknown.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
+    fn union_overlap_cases() {
+        let class = crate::test_roots::class;
         let pair = |a: Ty, b: Ty| crate::test_roots::class_with_args("Pair", vec![a, b]);
-        let a1 = || crate::test_roots::class("A1");
-        let a2 = || crate::test_roots::class("A2");
-        let xs = vec![pair(Ty::type_var("T"), a1()), pair(Ty::type_var("T"), a2())];
-        let mut ys: Vec<Ty> = Vec::new();
+        let t = || Ty::type_var("T");
+        let a1_to_a9 = || (1..=9).map(|i| class(&format!("A{i}")));
+        let mut oversized: Vec<Ty> = Vec::new();
         for i in 0..2050 {
-            ys.push(pair(crate::test_roots::class(&format!("L{i}")), a1()));
-            ys.push(pair(crate::test_roots::class(&format!("R{i}")), a2()));
+            oversized.push(pair(class(&format!("L{i}")), class("A1")));
+            oversized.push(pair(class(&format!("R{i}")), class("A2")));
         }
-        assert_eq!(
-            unify_union_members(
+        /// (case, variables, xs, ys, expected)
+        type Case = (
+            &'static str,
+            &'static [&'static str],
+            Vec<Ty>,
+            Vec<Ty>,
+            Overlap,
+        );
+        let cases: Vec<Case> = vec![
+            // Each bare variable can absorb the other side, so a common instance
+            // always exists.
+            (
+                "both_bare_vars",
+                &["T", "V"],
+                vec![Ty::int(), t()],
+                vec![Ty::string(), Ty::type_var("V")],
+                Overlap::Yes,
+            ),
+            // `{int, T}` vs `{int, string, Foo}`: instantiating `T = string | Foo`
+            // makes them the same union — a *provable* overlap, not indeterminate.
+            (
+                "variable_absorbs_extra_members",
+                &["T"],
+                vec![Ty::int(), t()],
+                vec![Ty::int(), Ty::string(), class("Foo")],
+                Overlap::Yes,
+            ),
+            // `{int, T}` vs `{string, Foo}`: `int` matches no member on the right and
+            // `T` cannot make it appear there, so there is no common instance.
+            (
+                "unmatchable_rigid_member",
+                &["T"],
+                vec![Ty::int(), t()],
+                vec![Ty::string(), class("Foo")],
+                Overlap::No,
+            ),
+            // `{A1, A2, T}` vs `{A1, ..., A9}`: A1 and A2 each have a unique candidate,
+            // so unit propagation peels them with no search and `T` absorbs the rest —
+            // a proven overlap even though the candidate set is large.
+            (
+                "shared_rigid_members_extracted",
+                &["T"],
+                vec![class("A1"), class("A2"), t()],
+                a1_to_a9().collect(),
+                Overlap::Yes,
+            ),
+            // `{List<T>, List<U>, V}` vs `{List<A1>, ..., List<A9>}`: `T` and `U` are
+            // independent (each in one member), so covering is many-to-one and a witness
+            // exists (e.g. `T=U=A1`, with `V` absorbing the rest) — a *provable* overlap,
+            // not an NP-hard cap. The search finds it in a few steps.
+            (
+                "linear_large_residual",
+                &["T", "U", "V"],
+                vec![
+                    Ty::list(t()),
+                    Ty::list(Ty::type_var("U")),
+                    Ty::type_var("V"),
+                ],
+                a1_to_a9().map(Ty::list).collect(),
+                Overlap::Yes,
+            ),
+            // `{List<T>, List<U>, List<W>}` vs `{List<A1>, List<A2>}` (no bare var):
+            // idempotency lets two members collapse, so `T=A1, U=A2, W=A1` makes the unions
+            // equal. An injective matcher (the old model) wrongly rejected this; covering
+            // (many-to-one, mutual) accepts it.
+            (
+                "collapsing_members",
+                &["T", "U", "W"],
+                vec![
+                    Ty::list(t()),
+                    Ty::list(Ty::type_var("U")),
+                    Ty::list(Ty::type_var("W")),
+                ],
+                vec![Ty::list(class("A1")), Ty::list(class("A2"))],
+                Overlap::Yes,
+            ),
+            // Unknown via the *breadth* of the candidate set (contrast the pigeonhole test,
+            // which is Unknown via search *depth*): `{Pair<T,A1>, Pair<T,A2>}` share `T`, and
+            // the candidates pair `A1`/`A2` with disjoint left classes so no single `T`
+            // works — but just scanning the huge candidate list exhausts the step budget
+            // before the search can prove it ⇒ Unknown.
+            (
+                "oversized_search",
+                &["T"],
+                vec![pair(t(), class("A1")), pair(t(), class("A2"))],
+                oversized,
+                Overlap::Unknown,
+            ),
+            // `{1, T}` vs `{int, string}`: the literal `1` is a *subtype* of `int`, so it is
+            // covered (covering uses subtype, not equality), and `T` absorbs the rest.
+            (
+                "literal_covered_by_base",
+                &["T"],
+                vec![int_literal(1), t()],
+                vec![Ty::int(), Ty::string()],
+                Overlap::Yes,
+            ),
+            // `{int, T}` vs `{1, string}`: subtyping is directional — `int` is *not* a
+            // subtype of the literal `1`, and `T` is on the left, so nothing covers `int`.
+            (
+                "base_not_covered_by_literal",
+                &["T"],
+                vec![Ty::int(), t()],
+                vec![int_literal(1), Ty::string()],
+                Overlap::No,
+            ),
+        ];
+        for (case, vars, xs, ys, expected) in cases {
+            let vars: Vec<ParamTy> = vars.iter().map(|v| param(v)).collect();
+            let aliases = std::collections::HashMap::default();
+            let mut bindings = TypeBindings::default();
+            let got = unify_union_members(
                 &xs,
                 &ys,
                 &vars,
                 &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Unknown
-        );
+                &mut bindings,
+            );
+            assert_eq!(got, expected, "union overlap case `{case}`");
+        }
     }
 
     #[test]
-    fn union_overlap_literal_covered_by_base_is_yes() {
-        // `{1, T}` vs `{int, string}`: the literal `1` is a *subtype* of `int`, so it is
-        // covered (covering uses subtype, not equality), and `T` absorbs the rest.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let xs = vec![int_literal(1), Ty::type_var("T")];
-        let ys = vec![Ty::int(), Ty::string()];
-        assert_eq!(
-            unify_union_members(
-                &xs,
-                &ys,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
+    fn overlap_without_aliases_cases() {
+        let class = crate::test_roots::class;
+        let t = || Ty::type_var("T");
+        let func = |param: Ty| Ty::Function {
+            params: Box::new([crate::FunctionParamTy::required(None, param)]),
+            ret: Box::new(Ty::int()),
+            throws: Box::new(never()),
+        };
+        let item = |ty: Ty| interface_with_assoc("I", vec![("Item", ty)]);
+        let projection = Ty::AssociatedTypeProjection {
+            base: Box::new(t()),
+            interface: Box::new(
+                interface("Iter", vec![])
+                    .as_interface()
+                    .expect("interface() builds an existential"),
             ),
-            Overlap::Yes
+            member: Name::new("Item"),
+        };
+        /// (case, operation, variables, x, y, expected)
+        type Case = (
+            &'static str,
+            OverlapOp,
+            &'static [&'static str],
+            Ty,
+            Ty,
+            Overlap,
         );
-    }
-
-    #[test]
-    fn union_overlap_base_not_covered_by_literal_is_no() {
-        // `{int, T}` vs `{1, string}`: subtyping is directional — `int` is *not* a
-        // subtype of the literal `1`, and `T` is on the left, so nothing covers `int`.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let xs = vec![Ty::int(), Ty::type_var("T")];
-        let ys = vec![int_literal(1), Ty::string()];
-        assert_eq!(
-            unify_union_members(
-                &xs,
-                &ys,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::No
-        );
-    }
-
-    #[test]
-    fn interface_distinct_associated_binding_is_disjoint() {
-        // `I<Item=int>` and `I<Item=string>` are distinct existential types — the
-        // associated binding is part of the type's identity (one `impl I` per concrete
-        // type ⇒ one `Item`), so they are provably disjoint.
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let a = interface_with_assoc("I", vec![("Item", Ty::int())]);
-        let b = interface_with_assoc("I", vec![("Item", Ty::string())]);
-        assert_eq!(
-            unify_into(
-                &a,
-                &b,
+        let cases: Vec<Case> = vec![
+            // `I<Item=int>` and `I<Item=string>` are distinct existential types — the
+            // associated binding is part of the type's identity (one `impl I` per concrete
+            // type ⇒ one `Item`), so they are provably disjoint.
+            (
+                "interface_distinct_associated_binding_is_disjoint",
+                unify_into,
                 &[],
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
+                item(Ty::int()),
+                item(Ty::string()),
+                Overlap::No,
             ),
-            Overlap::No
-        );
+            // `implements I for true | false` and `implements I for bool` name the
+            // same subject: `nf` folds the complete literal pair, so unification
+            // reports the overlap that the (normalize-aligned) coherence gate now
+            // forwards here instead of dropping on the raw union head.
+            (
+                "complete_bool_literal_union_subject_overlaps_bool",
+                unify_into,
+                &[],
+                Ty::bool(),
+                Ty::Union(Box::new([bool_literal(true), bool_literal(false)])),
+                Overlap::Yes,
+            ),
+            // Same-name interfaces are decided precisely by `unify_into`, so `cover` does not
+            // fall back to the conservative `Yes` — `I<Item=int>` does not cover `I<Item=string>`.
+            (
+                "cover_distinct_interface_binding_is_not_conservative",
+                cover,
+                &[],
+                item(Ty::int()),
+                item(Ty::string()),
+                Overlap::No,
+            ),
+            // Whether a concrete class implements an interface needs the impl registry, which
+            // the solver does not yet consult here, so `cover` conservatively reports a
+            // possible overlap (`Yes`) — never a wrong `No`.
+            (
+                "cover_class_vs_interface_is_conservative_yes",
+                cover,
+                &[],
+                class("A"),
+                interface("I", vec![]),
+                Overlap::Yes,
+            ),
+            // `(T) -> int` vs `(int) -> int` unifies at `T = int` — before the Function
+            // arm this fell to the disjoint fallback, so coherence admitted two impls that
+            // dispatch would both match.
+            (
+                "var_bearing_function_arg_unifies_not_disjoint",
+                unify_into,
+                &["T"],
+                func(t()),
+                func(Ty::int()),
+                Overlap::Yes,
+            ),
+            // A projection could stand for any type, so under the possible-worlds view
+            // it *could* coincide with the opposing type — answer `Yes` (conservatively
+            // reject as overlapping), never `No` (which would admit an overlapping pair) and
+            // not `Unknown` (which is only for search-budget exhaustion).
+            (
+                "projection_conservatively_overlaps_not_disjoint",
+                unify_into,
+                &[],
+                projection,
+                Ty::int(),
+                Overlap::Yes,
+            ),
+            // `Cmp.Less | T` opposite `Cmp`: the var could complete the enum
+            // (`T = Cmp.Equal | Cmp.More`), so it is conservatively a possible overlap.
+            (
+                "union_with_var_conservatively_overlaps_enum",
+                unify_into,
+                &["T"],
+                Ty::union(vec![enum_variant("Cmp", "Less"), t()]),
+                enum_ty("Cmp"),
+                Overlap::Yes,
+            ),
+            // No bare variable to complete the enum, and the partial variant set is a strict
+            // subset of `Cmp`, so the two are disjoint.
+            (
+                "ground_partial_enum_union_is_disjoint_from_enum",
+                unify_into,
+                &[],
+                Ty::union(vec![
+                    enum_variant("Cmp", "Less"),
+                    enum_variant("Cmp", "Equal"),
+                ]),
+                enum_ty("Cmp"),
+                Overlap::No,
+            ),
+            // `C | T` opposite the single type `C`: at `T = C` idempotency collapses the
+            // union to `C`, so they share the instance `C`. This is the union-vs-non-union
+            // analogue of `union_overlap_cases`' `collapsing_members`; routing the non-union
+            // operand through covering (as the singleton `{C}`) is what catches it.
+            (
+                "union_with_var_vs_single_class_overlaps_via_collapse",
+                unify_into,
+                &["T"],
+                Ty::union(vec![class("C"), t()]),
+                class("C"),
+                Overlap::Yes,
+            ),
+            // `1 | T` opposite `int`: at `T = int` the literal `1 <: int` collapses, so the
+            // union equals `int` — decided precisely by `cover`'s `literal <: base` oracle.
+            (
+                "union_with_literal_and_var_vs_base_overlaps_via_collapse",
+                unify_into,
+                &["T"],
+                Ty::union(vec![int_literal(1), t()]),
+                Ty::int(),
+                Overlap::Yes,
+            ),
+            // `D | T` opposite `C` (`C ≠ D`): the union always contains `D`, which no
+            // instantiation of `T` removes, so it can never equal `C`. Routing through
+            // covering keeps this precise (`No`), not a conservative over-reject.
+            (
+                "union_with_var_vs_unrelated_single_is_disjoint",
+                unify_into,
+                &["T"],
+                Ty::union(vec![class("D"), t()]),
+                class("C"),
+                Overlap::No,
+            ),
+            // `unknown` is the inhabited top type, so a unification variable binds to it: a
+            // blanket `Box<T>` overlaps `Box<unknown>` at `T = unknown`. The old bail that
+            // lumped `Unknown` in with the error sentinel wrongly rejected this.
+            (
+                "variable_binds_to_unknown",
+                unify_into,
+                &["T"],
+                t(),
+                Ty::unknown(),
+                Overlap::Yes,
+            ),
+            // `unknown` is a distinct atomic type under invariance, compared by equality:
+            // `Box<unknown>` and `Box<int>` do not overlap, matching how the runtime
+            // resolver matches `unknown` (only an `unknown` value inhabits `Box<unknown>`).
+            (
+                "unknown_is_disjoint_from_distinct_concrete",
+                unify_into,
+                &[],
+                Ty::unknown(),
+                Ty::int(),
+                Overlap::No,
+            ),
+        ];
+        for (case, op, vars, x, y, expected) in cases {
+            assert_eq!(overlap_of(op, &x, &y, vars), expected, "case `{case}`");
+        }
+    }
+
+    #[test]
+    fn nf_cases() {
+        let cmp = |variant: &str| enum_variant("Cmp", variant);
+        let wrap = |arg: Ty| crate::test_roots::class_with_args("Wrap", vec![arg]);
+        // (case, input, normal form)
+        let cases = [
+            (
+                "drops_never_and_collapses",
+                Ty::union(vec![Ty::int(), never()]),
+                Ty::int(),
+            ),
+            (
+                "subsumes_literal_by_base",
+                Ty::union(vec![int_literal(1), Ty::int()]),
+                Ty::int(),
+            ),
+            (
+                "folds_complete_bool",
+                Ty::union(vec![bool_literal(true), bool_literal(false)]),
+                Ty::bool(),
+            ),
+            (
+                "folds_complete_enum",
+                Ty::union(vec![cmp("Less"), cmp("Equal"), cmp("More")]),
+                enum_ty("Cmp"),
+            ),
+            // Two of `Cmp`'s three variants — not a complete base, so not folded to `Cmp`.
+            // `nf` canonicalizes member order, so the result lists the variants sorted
+            // (`Equal` before `Less`), independent of the input order.
+            (
+                "keeps_partial_enum",
+                Ty::union(vec![cmp("Less"), cmp("Equal")]),
+                Ty::union(vec![cmp("Equal"), cmp("Less")]),
+            ),
+            (
+                "absorbs_unknown",
+                Ty::union(vec![Ty::int(), Ty::unknown()]),
+                Ty::unknown(),
+            ),
+            (
+                "recurses_into_arguments",
+                wrap(Ty::union(vec![Ty::int(), never()])),
+                wrap(Ty::int()),
+            ),
+        ];
+        for (case, input, expected) in cases {
+            assert_eq!(
+                nf(&input, &stub_enum_variants),
+                expected,
+                "nf case `{case}`"
+            );
+        }
     }
 
     #[test]
@@ -2023,26 +1957,6 @@ mod tests {
     }
 
     #[test]
-    fn complete_bool_literal_union_subject_overlaps_bool() {
-        // `implements I for true | false` and `implements I for bool` name the
-        // same subject: `nf` folds the complete literal pair, so unification
-        // reports the overlap that the (normalize-aligned) coherence gate now
-        // forwards here instead of dropping on the raw union head.
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        assert_eq!(
-            unify_into(
-                &Ty::bool(),
-                &Ty::Union(Box::new([bool_literal(true), bool_literal(false)])),
-                &[],
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings,
-            ),
-            Overlap::Yes,
-        );
-    }
-
-    #[test]
     fn distinct_recursive_alias_subjects_are_disjoint() {
         // Genuinely different recursive trees (`type R = Box<R>` vs
         // `type S = Box<Pair<S, int>>`) differ at a finite depth, so the
@@ -2081,66 +1995,6 @@ mod tests {
     }
 
     #[test]
-    fn cover_distinct_interface_binding_is_not_conservative() {
-        // Same-name interfaces are decided precisely by `unify_into`, so `cover` does not
-        // fall back to the conservative `Yes` — `I<Item=int>` does not cover `I<Item=string>`.
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let a = interface_with_assoc("I", vec![("Item", Ty::int())]);
-        let b = interface_with_assoc("I", vec![("Item", Ty::string())]);
-        assert_eq!(
-            cover(
-                &a,
-                &b,
-                &[],
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::No
-        );
-    }
-
-    #[test]
-    fn cover_class_vs_interface_is_conservative_yes() {
-        // Whether a concrete class implements an interface needs the impl registry, which
-        // the solver does not yet consult here, so `cover` conservatively reports a
-        // possible overlap (`Yes`) — never a wrong `No`.
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let a = crate::test_roots::class("A");
-        let b = interface("I", vec![]);
-        assert_eq!(
-            cover(
-                &a,
-                &b,
-                &[],
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn nf_drops_never_and_collapses() {
-        assert_eq!(
-            nf(&Ty::union(vec![Ty::int(), never()]), &stub_enum_variants),
-            Ty::int()
-        );
-    }
-
-    #[test]
-    fn nf_subsumes_literal_by_base() {
-        assert_eq!(
-            nf(
-                &Ty::union(vec![int_literal(1), Ty::int()]),
-                &stub_enum_variants
-            ),
-            Ty::int()
-        );
-    }
-
-    #[test]
     fn alias_body_normalization_makes_alias_equal_to_its_folded_form() {
         // An alias whose body is normalized at map-build (`type TF = true | false` →
         // `bool`) must unify with `bool` — otherwise `Bar<TF>` vs `Bar<bool>` is
@@ -2165,266 +2019,6 @@ mod tests {
                 &mut bindings,
             ),
             Overlap::Yes,
-        );
-    }
-
-    #[test]
-    fn var_bearing_function_arg_unifies_not_disjoint() {
-        // `(T) -> int` vs `(int) -> int` unifies at `T = int` — before the Function
-        // arm this fell to the disjoint fallback, so coherence admitted two impls that
-        // dispatch would both match.
-        fn func(param: Ty) -> Ty {
-            Ty::Function {
-                params: Box::new([crate::FunctionParamTy::required(None, param)]),
-                ret: Box::new(Ty::int()),
-                throws: Box::new(never()),
-            }
-        }
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        assert_eq!(
-            unify_into(
-                &func(Ty::type_var("T")),
-                &func(Ty::int()),
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings,
-            ),
-            Overlap::Yes,
-        );
-    }
-
-    #[test]
-    fn projection_conservatively_overlaps_not_disjoint() {
-        // A projection could stand for any type, so under the possible-worlds view
-        // it *could* coincide with the opposing type — answer `Yes` (conservatively
-        // reject as overlapping), never `No` (which would admit an overlapping pair) and
-        // not `Unknown` (which is only for search-budget exhaustion).
-        let proj = Ty::AssociatedTypeProjection {
-            base: Box::new(Ty::type_var("T")),
-            interface: Box::new(
-                interface("Iter", vec![])
-                    .as_interface()
-                    .expect("interface() builds an existential"),
-            ),
-            member: Name::new("Item"),
-        };
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        assert_eq!(
-            unify_into(
-                &proj,
-                &Ty::int(),
-                &[],
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes,
-        );
-    }
-
-    #[test]
-    fn nf_folds_complete_bool() {
-        assert_eq!(
-            nf(
-                &Ty::union(vec![bool_literal(true), bool_literal(false)]),
-                &stub_enum_variants
-            ),
-            Ty::bool()
-        );
-    }
-
-    #[test]
-    fn nf_folds_complete_enum() {
-        let all = Ty::union(vec![
-            enum_variant("Cmp", "Less"),
-            enum_variant("Cmp", "Equal"),
-            enum_variant("Cmp", "More"),
-        ]);
-        assert_eq!(nf(&all, &stub_enum_variants), enum_ty("Cmp"));
-    }
-
-    #[test]
-    fn nf_keeps_partial_enum() {
-        // Two of `Cmp`'s three variants — not a complete base, so not folded to `Cmp`.
-        // `nf` canonicalizes member order, so the result lists the variants sorted
-        // (`Equal` before `Less`), independent of the input order.
-        let partial = Ty::union(vec![
-            enum_variant("Cmp", "Less"),
-            enum_variant("Cmp", "Equal"),
-        ]);
-        let canonical = Ty::union(vec![
-            enum_variant("Cmp", "Equal"),
-            enum_variant("Cmp", "Less"),
-        ]);
-        assert_eq!(nf(&partial, &stub_enum_variants), canonical);
-    }
-
-    #[test]
-    fn nf_absorbs_unknown() {
-        assert_eq!(
-            nf(
-                &Ty::union(vec![Ty::int(), Ty::unknown()]),
-                &stub_enum_variants
-            ),
-            Ty::unknown()
-        );
-    }
-
-    #[test]
-    fn nf_recurses_into_arguments() {
-        let wrapped =
-            crate::test_roots::class_with_args("Wrap", vec![Ty::union(vec![Ty::int(), never()])]);
-        assert_eq!(
-            nf(&wrapped, &stub_enum_variants),
-            crate::test_roots::class_with_args("Wrap", vec![Ty::int()])
-        );
-    }
-
-    #[test]
-    fn union_with_var_conservatively_overlaps_enum() {
-        // `Cmp.Less | T` opposite `Cmp`: the var could complete the enum
-        // (`T = Cmp.Equal | Cmp.More`), so it is conservatively a possible overlap.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let u = Ty::union(vec![enum_variant("Cmp", "Less"), Ty::type_var("T")]);
-        assert_eq!(
-            unify_into(
-                &u,
-                &enum_ty("Cmp"),
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn ground_partial_enum_union_is_disjoint_from_enum() {
-        // No bare variable to complete the enum, and the partial variant set is a strict
-        // subset of `Cmp`, so the two are disjoint.
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let u = Ty::union(vec![
-            enum_variant("Cmp", "Less"),
-            enum_variant("Cmp", "Equal"),
-        ]);
-        assert_eq!(
-            unify_into(
-                &u,
-                &enum_ty("Cmp"),
-                &[],
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::No
-        );
-    }
-
-    #[test]
-    fn union_with_var_vs_single_class_overlaps_via_collapse() {
-        // `C | T` opposite the single type `C`: at `T = C` idempotency collapses the
-        // union to `C`, so they share the instance `C`. This is the union-vs-non-union
-        // analogue of `union_overlap_collapsing_members_is_yes`; routing the non-union
-        // operand through covering (as the singleton `{C}`) is what catches it.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let c = || crate::test_roots::class("C");
-        let u = Ty::union(vec![c(), Ty::type_var("T")]);
-        assert_eq!(
-            unify_into(
-                &u,
-                &c(),
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn union_with_literal_and_var_vs_base_overlaps_via_collapse() {
-        // `1 | T` opposite `int`: at `T = int` the literal `1 <: int` collapses, so the
-        // union equals `int` — decided precisely by `cover`'s `literal <: base` oracle.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let u = Ty::union(vec![int_literal(1), Ty::type_var("T")]);
-        assert_eq!(
-            unify_into(
-                &u,
-                &Ty::int(),
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn union_with_var_vs_unrelated_single_is_disjoint() {
-        // `D | T` opposite `C` (`C ≠ D`): the union always contains `D`, which no
-        // instantiation of `T` removes, so it can never equal `C`. Routing through
-        // covering keeps this precise (`No`), not a conservative over-reject.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        let u = Ty::union(vec![crate::test_roots::class("D"), Ty::type_var("T")]);
-        let c = crate::test_roots::class("C");
-        assert_eq!(
-            unify_into(
-                &u,
-                &c,
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::No
-        );
-    }
-
-    #[test]
-    fn variable_binds_to_unknown() {
-        // `unknown` is the inhabited top type, so a unification variable binds to it: a
-        // blanket `Box<T>` overlaps `Box<unknown>` at `T = unknown`. The old bail that
-        // lumped `Unknown` in with the error sentinel wrongly rejected this.
-        let vars = vec![param("T")];
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        assert_eq!(
-            unify_into(
-                &Ty::type_var("T"),
-                &Ty::unknown(),
-                &vars,
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::Yes
-        );
-    }
-
-    #[test]
-    fn unknown_is_disjoint_from_distinct_concrete() {
-        // `unknown` is a distinct atomic type under invariance, compared by equality:
-        // `Box<unknown>` and `Box<int>` do not overlap, matching how the runtime
-        // resolver matches `unknown` (only an `unknown` value inhabits `Box<unknown>`).
-        let aliases = std::collections::HashMap::default();
-        let mut bindings = TypeBindings::default();
-        assert_eq!(
-            unify_into(
-                &Ty::unknown(),
-                &Ty::int(),
-                &[],
-                &crate::test_roots::alias_ctx(&aliases),
-                &mut bindings
-            ),
-            Overlap::No
         );
     }
 

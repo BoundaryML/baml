@@ -17,7 +17,7 @@ use std::cell::OnceCell;
 use baml_base::{Name, Span};
 pub use baml_type::unify::Overlap;
 use baml_type::{
-    DeclName, FunctionParamTy, ParamTy, RealizedTy, Ty,
+    DeclName, ParamTy, RealizedTy, Ty,
     interned::{ClosedInterface, InferInterface},
     normalize::TypeContext as _,
     unify::{
@@ -499,43 +499,6 @@ fn renamed_subject<B>(
 fn substitute_plain(ty: &Ty, bindings: &TypeBindings) -> Ty {
     match ty {
         Ty::TypeVar(param) => bindings.get(param).cloned().unwrap_or_else(|| ty.clone()),
-        Ty::Union(members) => Ty::Union(
-            members
-                .iter()
-                .map(|m| substitute_plain(m, bindings))
-                .collect(),
-        ),
-        Ty::Tuple(elements) => Ty::Tuple(
-            elements
-                .iter()
-                .map(|e| substitute_plain(e, bindings))
-                .collect(),
-        ),
-        Ty::Class(name, args) => Ty::Class(
-            name.clone(),
-            args.iter().map(|a| substitute_plain(a, bindings)).collect(),
-        ),
-        Ty::GenericTypeAlias(name, args) => Ty::GenericTypeAlias(
-            name.clone(),
-            args.iter().map(|a| substitute_plain(a, bindings)).collect(),
-        ),
-        Ty::Interface(name, args, assoc) => Ty::Interface(
-            name.clone(),
-            args.iter().map(|a| substitute_plain(a, bindings)).collect(),
-            assoc
-                .iter()
-                .map(|(n, t)| (n.clone(), substitute_plain(t, bindings)))
-                .collect(),
-        ),
-        Ty::List(inner) => Ty::List(Box::new(substitute_plain(inner, bindings))),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(substitute_plain(key, bindings)),
-            value: Box::new(substitute_plain(value, bindings)),
-        },
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(substitute_plain(value, bindings)),
-            Box::new(substitute_plain(error, bindings)),
-        ),
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -545,22 +508,6 @@ fn substitute_plain(ty: &Ty, bindings: &TypeBindings) -> Ty {
             interface: Box::new(interface.map_tys(|t| substitute_plain(t, bindings))),
             member: member.clone(),
         },
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: params
-                .iter()
-                .map(|p| FunctionParamTy {
-                    name: p.name.clone(),
-                    ty: substitute_plain(&p.ty, bindings),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(substitute_plain(ret, bindings)),
-            throws: Box::new(substitute_plain(throws, bindings)),
-        },
-        _ => ty.clone(),
+        _ => ty.map_children(&mut |child| substitute_plain(child, bindings)),
     }
 }

@@ -27,7 +27,6 @@ use baml_bcu::{
         },
     },
 };
-use baml_type::RuntimeFunctionParamTy;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -1521,29 +1520,6 @@ fn substitute_runtime_ty(
             *unbound = true;
             ty.clone()
         }
-        RuntimeTy::List(inner) => RuntimeTy::List(Box::new(substitute_runtime_ty(
-            impl_index,
-            inner,
-            param_names,
-            args,
-            unbound,
-        ))),
-        RuntimeTy::Map { key, value } => RuntimeTy::Map {
-            key: Box::new(substitute_runtime_ty(
-                impl_index,
-                key,
-                param_names,
-                args,
-                unbound,
-            )),
-            value: Box::new(substitute_runtime_ty(
-                impl_index,
-                value,
-                param_names,
-                args,
-                unbound,
-            )),
-        },
         RuntimeTy::Union(members) => {
             let substituted: Vec<RuntimeTy> = members
                 .iter()
@@ -1551,79 +1527,6 @@ fn substitute_runtime_ty(
                 .collect();
             normalize_runtime_union(substituted)
         }
-        RuntimeTy::Tuple(members) => RuntimeTy::Tuple(
-            members
-                .iter()
-                .map(|m| substitute_runtime_ty(impl_index, m, param_names, args, unbound))
-                .collect(),
-        ),
-        RuntimeTy::Class(id, targs) => RuntimeTy::Class(
-            *id,
-            targs
-                .iter()
-                .map(|a| substitute_runtime_ty(impl_index, a, param_names, args, unbound))
-                .collect(),
-        ),
-        RuntimeTy::Interface(id, targs, assoc) => RuntimeTy::Interface(
-            *id,
-            targs
-                .iter()
-                .map(|a| substitute_runtime_ty(impl_index, a, param_names, args, unbound))
-                .collect(),
-            assoc
-                .iter()
-                .map(|(n, t)| {
-                    (
-                        n.clone(),
-                        substitute_runtime_ty(impl_index, t, param_names, args, unbound),
-                    )
-                })
-                .collect(),
-        ),
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-        } => RuntimeTy::Function {
-            params: params
-                .iter()
-                .map(|p| RuntimeFunctionParamTy {
-                    name: p.name.clone(),
-                    ty: substitute_runtime_ty(impl_index, &p.ty, param_names, args, unbound),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(substitute_runtime_ty(
-                impl_index,
-                ret,
-                param_names,
-                args,
-                unbound,
-            )),
-            throws: Box::new(substitute_runtime_ty(
-                impl_index,
-                throws,
-                param_names,
-                args,
-                unbound,
-            )),
-        },
-        RuntimeTy::Future(val, err) => RuntimeTy::Future(
-            Box::new(substitute_runtime_ty(
-                impl_index,
-                val,
-                param_names,
-                args,
-                unbound,
-            )),
-            Box::new(substitute_runtime_ty(
-                impl_index,
-                err,
-                param_names,
-                args,
-                unbound,
-            )),
-        ),
         RuntimeTy::AssociatedTypeProjection {
             base,
             interface,
@@ -1682,22 +1585,9 @@ fn substitute_runtime_ty(
                 member: member.clone(),
             }
         }
-        RuntimeTy::Int
-        | RuntimeTy::Bigint
-        | RuntimeTy::Float
-        | RuntimeTy::String
-        | RuntimeTy::Bool
-        | RuntimeTy::Null
-        | RuntimeTy::Uint8Array
-        | RuntimeTy::Literal(..)
-        | RuntimeTy::Enum(_)
-        | RuntimeTy::EnumVariant(_, _)
-        | RuntimeTy::Type
-        | RuntimeTy::Resource
-        | RuntimeTy::PromptAst
-        | RuntimeTy::TypeAlias(_)
-        | RuntimeTy::Unknown
-        | RuntimeTy::Never => ty.clone(),
+        _ => ty.map_children(&mut |child| {
+            substitute_runtime_ty(impl_index, child, param_names, args, unbound)
+        }),
     }
 }
 

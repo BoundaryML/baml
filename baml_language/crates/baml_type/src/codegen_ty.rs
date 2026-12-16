@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::{CodegenFunctionParamTy, CodegenTy, Freshness, Ty};
+use crate::{CodegenTy, Freshness, Ty};
 
 impl CodegenTy {
     /// Normalize a compiler type at the code-generation boundary.
@@ -14,64 +14,14 @@ impl CodegenTy {
     #[must_use]
     pub fn canonicalize(self) -> Self {
         match self {
-            Self::Int => Self::Int,
-            Self::Bigint => Self::Bigint,
-            Self::Float => Self::Float,
-            Self::String => Self::String,
-            Self::Bool => Self::Bool,
-            Self::Null => Self::Null,
-            Self::Uint8Array => Self::Uint8Array,
-            Self::Media(kind) => Self::Media(kind),
             Self::Literal(literal, _) => Self::Literal(literal, Freshness::Regular),
-            Self::Class(name, args) => {
-                Self::Class(name, args.into_iter().map(Self::canonicalize).collect())
-            }
-            Self::Interface(name, generics, associated_types) => Self::Interface(
-                name,
-                generics.into_iter().map(Self::canonicalize).collect(),
-                associated_types
-                    .into_iter()
-                    .map(|(name, ty)| (name, ty.canonicalize()))
-                    .collect(),
-            ),
-            Self::Enum(name) => Self::Enum(name),
-            Self::EnumVariant(name, variant) => Self::EnumVariant(name, variant),
-            Self::List(inner) => Self::List(Box::new(inner.canonicalize())),
-            Self::Map { key, value } => Self::Map {
-                key: Box::new(key.canonicalize()),
-                value: Box::new(value.canonicalize()),
-            },
             Self::Union(members) => canonical_union(members),
-            Self::Tuple(elements) => {
-                Self::Tuple(elements.into_iter().map(Self::canonicalize).collect())
+            mut other => {
+                other.visit_children_mut(&mut |child| {
+                    *child = std::mem::replace(child, Self::Never).canonicalize();
+                });
+                other
             }
-            Self::Function {
-                params,
-                ret,
-                throws,
-            } => Self::Function {
-                params: params
-                    .into_iter()
-                    .map(|param| CodegenFunctionParamTy {
-                        name: param.name,
-                        ty: param.ty.canonicalize(),
-                        mode: param.mode,
-                    })
-                    .collect(),
-                ret: Box::new(ret.canonicalize()),
-                throws: Box::new(throws.canonicalize()),
-            },
-            Self::Future(value, error) => Self::Future(
-                Box::new(value.canonicalize()),
-                Box::new(error.canonicalize()),
-            ),
-            Self::Type => Self::Type,
-            Self::Resource => Self::Resource,
-            Self::PromptAst => Self::PromptAst,
-            Self::TypeAlias(name) => Self::TypeAlias(name),
-            Self::TypeVar(name) => Self::TypeVar(name),
-            Self::Unknown => Self::Unknown,
-            Self::Never => Self::Never,
         }
     }
 }

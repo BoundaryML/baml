@@ -32,7 +32,10 @@ use super::{
     Expectation, InferenceContext, Suppress,
     flow::{CondFacts, TestPosition},
 };
-use crate::exhaustiveness::{Ctor, DPat, PatCtx, compute_match_usefulness};
+use crate::{
+    diagnostics::{DiagnosticLocation as At, TirTypeError},
+    exhaustiveness::{Ctor, DPat, PatCtx, compute_match_usefulness},
+};
 
 /// One lowered pattern: the matrix row piece, the refined scrutinee type
 /// the arm body sees, and two type-only verdicts:
@@ -58,6 +61,29 @@ pub(super) struct PatternOutcome {
 }
 
 impl<'db> InferenceContext<'db> {
+    /// The interface's declared field names, whichever lane declares it;
+    /// `None` when `qtn` names no interface.
+    fn interface_field_names(&self, qtn: &baml_type::DeclName) -> Option<Vec<baml_type::Name>> {
+        use baml_compiler2_hir::contributions::Definition;
+        Some(match self.facts.definition_of(qtn) {
+            Some(Definition::Interface(interface)) => {
+                baml_compiler2_hir::item_data::interface_data(self.db, interface)
+                    .fields
+                    .iter()
+                    .map(|field| field.name.clone())
+                    .collect()
+            }
+            _ => crate::extern_loc::extern_interface_row(
+                self.db,
+                crate::extern_loc::mounted_interface_loc(self.db, qtn)?,
+            )
+            .fields
+            .iter()
+            .map(|(name, ..)| name.clone())
+            .collect(),
+        })
+    }
+
     /// Match typing: lower every arm's pattern against the scrutinee,
     /// narrow the scrutinee binding per arm, type the bodies against the
     /// branch expectation, then run the usefulness matrix over the
@@ -114,10 +140,10 @@ impl<'db> InferenceContext<'db> {
             }
             if owed {
                 let full_type = self.plain_finalized(&scrut_resolved);
-                self.report(super::PendingDiag::ScrutineeTypeMustBeKnown {
-                    expr: scrutinee,
-                    full_type,
-                });
+                self.report(
+                    At::Expr(scrutinee),
+                    TirTypeError::TypeMustBeKnown { full_type },
+                );
             }
         }
         let mut scrut_binding = self.narrowable_binding(body, scrutinee);
@@ -203,7 +229,13 @@ impl<'db> InferenceContext<'db> {
         // verdicts are noise - same suppression as an errored pattern.
         any_pattern_error |= self.journals.pending_diags[pending_before..]
             .iter()
-            .any(|pending| matches!(pending, super::PendingDiag::UnknownPatternField { .. }));
+            .any(|pending| {
+                matches!(
+                    pending,
+                    super::PendingDiag::Report { error, .. }
+                        if matches!(error.as_ref(), TirTypeError::UnknownClassPatternField { .. })
+                )
+            });
 
         if scrut_resolved.has_error() {
             return Ty::error();
@@ -222,19 +254,18 @@ impl<'db> InferenceContext<'db> {
             // With every arm guarded, a value whose guards all fail reaches
             // no arm, and nothing names a narrower witness than `_`.
             let Some((_, later)) = matrix_arm_bodies.split_first() else {
-                self.report(super::PendingDiag::NonExhaustiveMatch {
-                    expr: match_expr,
-                    scrutinee: scrut_resolved.clone(),
-                    missing: vec!["_".to_string()],
-                });
+                self.report(
+                    At::Expr(match_expr),
+                    TirTypeError::NonExhaustiveMatch {
+                        scrutinee_type: scrut_resolved.clone(),
+                        missing_cases: vec!["_".to_string()],
+                    },
+                );
                 self.result.non_exhaustive_matches.insert(match_expr);
                 return Ty::error();
             };
             for &arm_body in later {
-                self.report(super::PendingDiag::UnreachableArm {
-                    expr: arm_body,
-                    warning: false,
-                });
+                self.report(At::Expr(arm_body), TirTypeError::UnreachableArm);
             }
             if !units.is_empty() {
                 self.unjudged_units.insert(match_expr, units);
@@ -251,10 +282,7 @@ impl<'db> InferenceContext<'db> {
                 break;
             }
             if let Some(&arm_body) = matrix_arm_bodies.get(arm.0) {
-                self.report(super::PendingDiag::UnreachableArm {
-                    expr: arm_body,
-                    warning: false,
-                });
+                self.report(At::Expr(arm_body), TirTypeError::UnreachableArm);
             }
         }
         if !report.missing.is_empty() {
@@ -265,11 +293,13 @@ impl<'db> InferenceContext<'db> {
                 .iter()
                 .map(|w| crate::exhaustiveness::render_witness_pat(self.db, &self.viewpoint(), w))
                 .collect();
-            self.report(super::PendingDiag::NonExhaustiveMatch {
-                expr: match_expr,
-                scrutinee: scrut_resolved.clone(),
-                missing,
-            });
+            self.report(
+                At::Expr(match_expr),
+                TirTypeError::NonExhaustiveMatch {
+                    scrutinee_type: scrut_resolved.clone(),
+                    missing_cases: missing,
+                },
+            );
             self.result.non_exhaustive_matches.insert(match_expr);
             return Ty::error();
         }
@@ -391,10 +421,12 @@ impl<'db> InferenceContext<'db> {
             && !resolved.has_error()
             && !resolved.has_infer()
         {
-            self.report(super::PendingDiag::RefutableLet {
-                pat: pattern,
-                context: crate::diagnostics::IrrefutableContextKind::Let,
-            });
+            self.report(
+                At::Pat(pattern),
+                TirTypeError::RefutablePatternInLet {
+                    context: crate::diagnostics::IrrefutableContextKind::Let,
+                },
+            );
         }
     }
 
@@ -685,12 +717,14 @@ impl<'db> InferenceContext<'db> {
                                 }
                                 Some(existing) if *existing == ty => {}
                                 Some(existing) => {
-                                    self.report(super::PendingDiag::OrBindingConflict {
-                                        pat,
-                                        name: name.clone(),
-                                        first: existing.clone(),
-                                        other: ty.clone(),
-                                    });
+                                    self.report(
+                                        At::Pat(pat),
+                                        TirTypeError::OrPatternBindingTypeMismatch {
+                                            name: name.clone(),
+                                            first_type: existing.clone(),
+                                            other_type: ty.clone(),
+                                        },
+                                    );
                                 }
                             }
                         }
@@ -829,10 +863,12 @@ impl<'db> InferenceContext<'db> {
                 && !self.open_classes_owned(scrut)
             {
                 for param in &data.generic_params {
-                    self.report(super::PendingDiag::UninferredPatternTypeParam {
-                        pat,
-                        name: param.name.clone(),
-                    });
+                    self.report(
+                        At::Pat(pat),
+                        TirTypeError::CannotInferTypeParameter {
+                            name: param.name.clone(),
+                        },
+                    );
                 }
             }
             let adopted = adopted.unwrap_or_else(|| super::obligations::InterfaceInstantiation {
@@ -866,10 +902,12 @@ impl<'db> InferenceContext<'db> {
                 continue;
             }
             if !scrut.has_error() && !self.open_classes_owned(scrut) {
-                self.report(super::PendingDiag::UninferredPatternAssociatedType {
-                    pat,
-                    name: assoc.name.clone(),
-                });
+                self.report(
+                    At::Pat(pat),
+                    TirTypeError::CannotInferAssociatedType {
+                        name: assoc.name.clone(),
+                    },
+                );
             }
             pins.push((assoc.name.clone(), Ty::error()));
         }
@@ -995,11 +1033,13 @@ impl<'db> InferenceContext<'db> {
                 // itself; under a silent test the chain is quiet too) and a
                 // rejected rest, reported for a plain test, silent or not.
                 if !self.suppressed(Suppress::OrPattern) && !self.suppressed(Suppress::RestReject) {
-                    self.report(super::PendingDiag::TupleTypeTestNeverMatches {
-                        pat,
-                        scrutinee: scrut.clone(),
-                        tested: pat_ty.clone(),
-                    });
+                    self.report(
+                        At::Pat(pat),
+                        TirTypeError::TupleTypeTestNeverMatches {
+                            scrutinee: scrut.clone(),
+                            tested: pat_ty.clone(),
+                        },
+                    );
                 }
             } else {
                 self.check_pattern_type_overlap(pat, scrut, pat_ty);
@@ -1042,7 +1082,7 @@ impl<'db> InferenceContext<'db> {
             return;
         }
         if self.provably_disjoint(scrut, pat_ty) {
-            self.report(super::PendingDiag::PatternScrutMismatch {
+            self.report_pending(super::PendingDiag::PatternScrutMismatch {
                 pat,
                 expected: scrut.clone(),
                 found: pat_ty.clone(),
@@ -1378,17 +1418,18 @@ impl<'db> InferenceContext<'db> {
             // E0002 at the pattern, as for a type pattern; fields lower
             // against the sentinel.
             if definition.is_none() {
-                self.report(super::PendingDiag::UnresolvedPatternName {
-                    pat,
-                    name: baml_type::Name::new(
-                        class_path
-                            .iter()
-                            .map(baml_type::Name::as_str)
-                            .collect::<Vec<_>>()
-                            .join("."),
-                    ),
-                    suggestions: self.lower.type_suggestions(class_path),
-                });
+                let name = baml_type::Name::new(
+                    class_path
+                        .iter()
+                        .map(baml_type::Name::as_str)
+                        .collect::<Vec<_>>()
+                        .join("."),
+                );
+                let suggestions = self.lower.type_suggestions(class_path);
+                self.report(
+                    At::Pat(pat),
+                    crate::diagnostics::unresolved_type(name, suggestions),
+                );
             }
             for &(_, field_pat) in field_pats {
                 self.lower_pattern(body, field_pat, &Ty::error());
@@ -1406,10 +1447,12 @@ impl<'db> InferenceContext<'db> {
         // A generic class destructure must WRITE its type arguments (the
         // ratified rule; inference from the scrutinee is not offered).
         if generic_count > 0 && !self.type_refs.pattern_class_args.contains_key(&pat) {
-            self.report(super::PendingDiag::GenericDestructureNoArgs {
-                pat,
-                class_name: qtn.name().clone(),
-            });
+            self.report(
+                At::Pat(pat),
+                TirTypeError::GenericClassDestructureRequiresTypeArgs {
+                    class_name: qtn.name().clone(),
+                },
+            );
         }
 
         let written: Vec<Ty> = self
@@ -1458,12 +1501,18 @@ impl<'db> InferenceContext<'db> {
                 None => {
                     // Unknown field (E0007); sub-bindings still record
                     // (as Error).
-                    self.report(super::PendingDiag::UnknownPatternField {
-                        pat,
-                        class_name: qtn.clone(),
-                        field_name: name.clone(),
-                        declared: declared.iter().map(|(field, _)| field.clone()).collect(),
-                    });
+                    let suggestions = crate::diagnostics::similar_name_suggestions(
+                        name,
+                        declared.iter().map(|(field, _)| field),
+                    );
+                    self.report(
+                        At::Pat(pat),
+                        TirTypeError::UnknownClassPatternField {
+                            class_name: qtn.clone(),
+                            field_name: name.clone(),
+                            suggestions,
+                        },
+                    );
                     self.lower_pattern(body, *field_pat, &Ty::error());
                 }
             }
@@ -1633,7 +1682,7 @@ impl<'db> InferenceContext<'db> {
             this.lower_tuple_elements(body, elements, &error_slots, &Ty::error());
         });
         if !self.dead_pattern_is_quiet() && !structure.has_error() && !structure.has_infer() {
-            self.report(super::PendingDiag::PatternScrutMismatch {
+            self.report_pending(super::PendingDiag::PatternScrutMismatch {
                 pat,
                 expected: scrut.clone(),
                 found: Ty::tuple(vec![Ty::intern(InferTy::Unknown); arity]),
@@ -1753,10 +1802,12 @@ impl<'db> InferenceContext<'db> {
                 && !self.dead_pattern_is_quiet()
                 && !matches!(effective.kind(), InferTy::Never);
             if reported {
-                self.report(super::PendingDiag::ListPatternNeverMatches {
-                    pat,
-                    scrutinee: scrut.clone(),
-                });
+                self.report(
+                    At::Pat(pat),
+                    TirTypeError::ListPatternNeverMatches {
+                        scrutinee: scrut.clone(),
+                    },
+                );
                 Ty::error()
             } else {
                 Ty::never()
@@ -1804,7 +1855,7 @@ impl<'db> InferenceContext<'db> {
             // rule) - including a bind CHAIN whose tail is structural.
             let shape_ok = rest_pattern_shape_ok(body, rest_pat);
             if !shape_ok && !self.suppressed(Suppress::RestReject) {
-                self.report(super::PendingDiag::RestNotBinding { pat: rest_pat });
+                self.report(At::Pat(rest_pat), TirTypeError::RestSubPatternNotBinding);
             }
             // The rest binds the sliced middle: a list of the element.
             // A rejected subtree still lowers so its bindings record
@@ -1821,7 +1872,7 @@ impl<'db> InferenceContext<'db> {
                     && !rest_ty.has_error()
                     && !self.provably_disjoint(&rest_ty, &found)
                 {
-                    self.report(super::PendingDiag::PatternScrutMismatch {
+                    self.report_pending(super::PendingDiag::PatternScrutMismatch {
                         pat: rest_pat,
                         expected: rest_ty,
                         found,
@@ -2300,24 +2351,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
         let Some(Definition::Class(class)) = facts.definition_of(class_qtn) else {
             return None;
         };
-        // The interface's declared field list, whichever lane declares it.
-        let iface_fields: Vec<baml_type::Name> = match facts.definition_of(iface_qtn) {
-            Some(Definition::Interface(iface_loc)) => {
-                baml_compiler2_hir::item_data::interface_data(db, iface_loc)
-                    .fields
-                    .iter()
-                    .map(|field| field.name.clone())
-                    .collect()
-            }
-            _ => {
-                let interface = crate::extern_loc::mounted_interface_loc(db, iface_qtn)?;
-                crate::extern_loc::extern_interface_row(db, interface)
-                    .fields
-                    .iter()
-                    .map(|(name, ..)| name.clone())
-                    .collect()
-            }
-        };
+        let iface_fields = self.infer.interface_field_names(iface_qtn)?;
         // The impl by which THIS realized class type implements THIS realized
         // interface — selected like every other impl goal, so a class that
         // implements one interface at several argument lists (`Foo<int>` and
@@ -2398,30 +2432,13 @@ impl PatCtx for HirPatCtx<'_, '_> {
     /// The struct-view field types of an existential column, in declared
     /// order - the same member instantiation field access uses.
     fn interface_field_types(&self, iface_ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        use baml_compiler2_hir::contributions::Definition;
         let baml_type::Ty::Interface(qtn, args, pins) = iface_ty else {
             return Vec::new();
         };
-        // The interface's declared field list, whichever lane declares it;
-        // each field's type comes from the same member lookup either way.
-        let field_names: Vec<baml_type::Name> = match self.infer.facts.definition_of(qtn) {
-            Some(Definition::Interface(interface)) => {
-                baml_compiler2_hir::item_data::interface_data(self.infer.db, interface)
-                    .fields
-                    .iter()
-                    .map(|field| field.name.clone())
-                    .collect()
-            }
-            _ => match crate::extern_loc::mounted_interface_loc(self.infer.db, qtn) {
-                Some(interface) => {
-                    crate::extern_loc::extern_interface_row(self.infer.db, interface)
-                        .fields
-                        .iter()
-                        .map(|(name, ..)| name.clone())
-                        .collect()
-                }
-                None => return Vec::new(),
-            },
+        // Each field's type comes from the same member lookup, whichever
+        // lane declares the interface.
+        let Some(field_names) = self.infer.interface_field_names(qtn) else {
+            return Vec::new();
         };
         let head = Ty::from_plain(iface_ty);
         let target = InferInterface::new(

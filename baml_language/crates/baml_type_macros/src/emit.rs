@@ -231,6 +231,13 @@ impl Mutability {
         }
     }
 
+    fn child_method(self) -> Ident {
+        match self {
+            Mutability::Shared => format_ident!("visit_children"),
+            Mutability::Unique => format_ident!("visit_children_mut"),
+        }
+    }
+
     /// `iter` / `iter_mut`, and `as_ref` / `as_mut`.
     fn iter(self) -> Ident {
         match self {
@@ -689,20 +696,47 @@ fn gen_child_walkers(family: &Family, member: &Member, child_idx: usize) -> Toke
     let (impl_g, ty_g, where_c) = family.generics.split_for_impl();
     let (read_impl_g, read_ty) = crate::node::readable(family, &family.generics, name);
     let (_, read_child) = crate::node::readable(family, &family.generics, child);
-    let visits = member_variants(family, member).map(|v| child_visit_arm(family, v));
+    let try_shared_arms = member_variants(family, member).map(|v| child_try_visit_arm(family, v));
+    let unique_arms =
+        member_variants(family, member).map(|v| child_visit_arm(family, v, Mutability::Unique));
     let maps = member_variants(family, member).map(|v| child_map_arm(family, name, v));
     let (visit_doc, map_doc) = child_docs(child);
     quote! {
         impl #read_impl_g #read_ty #where_c {
             #[doc = #visit_doc]
-            pub fn visit_children<F: ::core::ops::FnMut(&#read_child)>(&self, f: &mut F) {
+            pub fn try_visit_children<
+                B,
+                F: ::core::ops::FnMut(&#read_child) -> ::core::ops::ControlFlow<B>,
+            >(
+                &self,
+                f: &mut F,
+            ) -> ::core::ops::ControlFlow<B> {
                 match self {
-                    #(#visits)*
+                    #(#try_shared_arms)*
                 }
+            }
+
+            #[doc = #visit_doc]
+            #[inline]
+            pub fn visit_children<F: ::core::ops::FnMut(&#read_child)>(&self, f: &mut F) {
+                let _ = self.try_visit_children(&mut |child| {
+                    f(child);
+                    ::core::ops::ControlFlow::<::core::convert::Infallible>::Continue(())
+                });
             }
         }
 
         impl #impl_g #name #ty_g #where_c {
+            #[doc = #visit_doc]
+            pub fn visit_children_mut<F: ::core::ops::FnMut(&mut #child #ty_g)>(
+                &mut self,
+                f: &mut F,
+            ) {
+                match self {
+                    #(#unique_arms)*
+                }
+            }
+
             #[doc = #map_doc]
             pub fn map_children<F: ::core::ops::FnMut(&#child #ty_g) -> #child #ty_g>(
                 &self,
@@ -726,32 +760,66 @@ fn gen_sat_child_walkers(
 ) -> TokenStream {
     let child = &member.name;
     let (impl_g, ty_g, where_c) = sat.generics.split_for_impl();
-    let visits: Vec<TokenStream> = sat
-        .fields
-        .iter()
-        .filter_map(|field| {
-            let fid = field.ident.as_ref()?;
-            child_visit_expr(family, &field.ty, quote!((&self.#fid)))
-        })
-        .collect();
     let inits = sat.fields.iter().filter_map(|field| {
         let fid = field.ident.as_ref()?;
         let expr = child_map_expr(family, &field.ty, quote!((&self.#fid)));
         Some(quote!(#fid: #expr))
     });
     let (visit_doc, map_doc) = child_docs(child);
+    let try_shared: Vec<TokenStream> = sat
+        .fields
+        .iter()
+        .filter_map(|field| {
+            let fid = field.ident.as_ref()?;
+            let place = Mutability::Shared.field_place(quote!(self), fid);
+            child_try_visit_expr(family, &field.ty, place)
+        })
+        .collect();
+    let unique: Vec<TokenStream> = sat
+        .fields
+        .iter()
+        .filter_map(|field| {
+            let fid = field.ident.as_ref()?;
+            let place = Mutability::Unique.field_place(quote!(self), fid);
+            child_visit_expr(family, &field.ty, place, Mutability::Unique)
+        })
+        .collect();
     let (read_impl_g, read_ty) = crate::node::readable(family, &sat.generics, sat_name);
     // The child is a member, declared with the family's generics.
     let (_, read_child) = crate::node::readable(family, &family.generics, child);
     quote! {
         impl #read_impl_g #read_ty #where_c {
             #[doc = #visit_doc]
+            pub fn try_visit_children<
+                B,
+                F: ::core::ops::FnMut(&#read_child) -> ::core::ops::ControlFlow<B>,
+            >(
+                &self,
+                f: &mut F,
+            ) -> ::core::ops::ControlFlow<B> {
+                #(#try_shared)*
+                ::core::ops::ControlFlow::Continue(())
+            }
+
+            #[doc = #visit_doc]
+            #[inline]
             pub fn visit_children<F: ::core::ops::FnMut(&#read_child)>(&self, f: &mut F) {
-                #(#visits)*
+                let _ = self.try_visit_children(&mut |child| {
+                    f(child);
+                    ::core::ops::ControlFlow::<::core::convert::Infallible>::Continue(())
+                });
             }
         }
 
         impl #impl_g #sat_name #ty_g #where_c {
+            #[doc = #visit_doc]
+            pub fn visit_children_mut<F: ::core::ops::FnMut(&mut #child #ty_g)>(
+                &mut self,
+                f: &mut F,
+            ) {
+                #(#unique)*
+            }
+
             #[doc = #map_doc]
             pub fn map_children<F: ::core::ops::FnMut(&#child #ty_g) -> #child #ty_g>(
                 &self,
@@ -784,8 +852,67 @@ fn bears_children(family: &Family, ty: &syn::Type) -> bool {
     mentions(ty, &family.master_ident) || family.satellites.iter().any(|s| mentions(ty, &s.name))
 }
 
+/// One short-circuiting visiting arm, binding only the fields that hold a child.
+fn child_try_visit_arm(family: &Family, v: &MVariant) -> TokenStream {
+    let id = &v.ident;
+    let skip = match &v.fields {
+        Fields::Unit => quote!(),
+        Fields::Unnamed(_) => quote!((..)),
+        Fields::Named(_) => quote!({ .. }),
+    };
+    let empty = quote! { Self::#id #skip => ::core::ops::ControlFlow::Continue(()), };
+    match &v.fields {
+        Fields::Unit => empty,
+        Fields::Named(named) => {
+            let mut binds = Vec::new();
+            let mut visits = Vec::new();
+            for field in &named.named {
+                let Some(fid) = field.ident.as_ref() else {
+                    continue;
+                };
+                if let Some(visit) = child_try_visit_expr(family, &field.ty, quote!(#fid)) {
+                    binds.push(quote!(#fid));
+                    visits.push(visit);
+                }
+            }
+            if visits.is_empty() {
+                return empty;
+            }
+            quote! {
+                Self::#id { #(#binds,)* .. } => {
+                    #(#visits)*
+                    ::core::ops::ControlFlow::Continue(())
+                }
+            }
+        }
+        Fields::Unnamed(unnamed) => {
+            let mut pats = Vec::new();
+            let mut visits = Vec::new();
+            for (i, field) in unnamed.unnamed.iter().enumerate() {
+                let b = format_ident!("f{}", i);
+                match child_try_visit_expr(family, &field.ty, quote!(#b)) {
+                    Some(visit) => {
+                        pats.push(quote!(#b));
+                        visits.push(visit);
+                    }
+                    None => pats.push(quote!(_)),
+                }
+            }
+            if visits.is_empty() {
+                return empty;
+            }
+            quote! {
+                Self::#id ( #(#pats),* ) => {
+                    #(#visits)*
+                    ::core::ops::ControlFlow::Continue(())
+                }
+            }
+        }
+    }
+}
+
 /// One visiting arm, binding only the fields that hold a child.
-fn child_visit_arm(family: &Family, v: &MVariant) -> TokenStream {
+fn child_visit_arm(family: &Family, v: &MVariant, m: Mutability) -> TokenStream {
     let id = &v.ident;
     let skip = match &v.fields {
         Fields::Unit => quote!(),
@@ -802,7 +929,7 @@ fn child_visit_arm(family: &Family, v: &MVariant) -> TokenStream {
                 let Some(fid) = field.ident.as_ref() else {
                     continue;
                 };
-                if let Some(visit) = child_visit_expr(family, &field.ty, quote!(#fid)) {
+                if let Some(visit) = child_visit_expr(family, &field.ty, quote!(#fid), m) {
                     binds.push(quote!(#fid));
                     visits.push(visit);
                 }
@@ -817,7 +944,7 @@ fn child_visit_arm(family: &Family, v: &MVariant) -> TokenStream {
             let mut visits = Vec::new();
             for (i, field) in unnamed.unnamed.iter().enumerate() {
                 let b = format_ident!("f{}", i);
-                match child_visit_expr(family, &field.ty, quote!(#b)) {
+                match child_visit_expr(family, &field.ty, quote!(#b), m) {
                     Some(visit) => {
                         pats.push(quote!(#b));
                         visits.push(visit);
@@ -864,32 +991,39 @@ fn child_map_arm(family: &Family, name: &Ident, v: &MVariant) -> TokenStream {
     }
 }
 
-/// A statement visiting every child behind `place` (a shared reference), or
-/// `None` when the type holds none.
-fn child_visit_expr(family: &Family, ty: &syn::Type, place: TokenStream) -> Option<TokenStream> {
+/// A short-circuiting statement visiting every child behind `place` (a shared
+/// reference), or `None` when the type holds none.
+fn child_try_visit_expr(
+    family: &Family,
+    ty: &syn::Type,
+    place: TokenStream,
+) -> Option<TokenStream> {
     if !bears_children(family, ty) {
         return None;
     }
     if let Some(id) = crate::convert::path_head(ty) {
-        // A child itself: the leaf this walk exists to reach.
         if *id == family.master_ident {
-            return Some(quote! { f(#place); });
+            return Some(quote! { f(#place)?; });
         }
-        // A satellite carries its own walker.
         if family.satellites.iter().any(|s| s.name == *id) {
-            return Some(quote! { #place.visit_children(f); });
+            return Some(quote! { #place.try_visit_children(f)?; });
         }
     }
     if let Some(inner) = crate::convert::boxed_slice_arg(ty) {
-        let items = crate::node::read_many(family, &place);
-        let body = child_visit_expr(family, inner, quote!(__child_item))?;
+        let items = Mutability::Shared.slice(family, &place);
+        let body = child_try_visit_expr(family, inner, quote!(__child_item))?;
         return Some(quote! { for __child_item in #items.iter() { #body } });
     }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Box") {
-        return child_visit_expr(family, inner, crate::node::read_one(family, &place));
+        let inner_place = Mutability::Shared.deref_box(family, &place);
+        return child_try_visit_expr(family, inner, inner_place);
+    }
+    if let Some(inner) = crate::convert::wrapper_arg(ty, "Vec") {
+        let body = child_try_visit_expr(family, inner, quote!(__child_item))?;
+        return Some(quote! { for __child_item in #place.iter() { #body } });
     }
     if let Some(inner) = crate::convert::wrapper_arg(ty, "Option") {
-        let body = child_visit_expr(family, inner, quote!(__child_item))?;
+        let body = child_try_visit_expr(family, inner, quote!(__child_item))?;
         return Some(quote! {
             if let ::core::option::Option::Some(__child_item) = #place.as_ref() { #body }
         });
@@ -901,7 +1035,66 @@ fn child_visit_expr(family: &Family, ty: &syn::Type, place: TokenStream) -> Opti
             .enumerate()
             .filter_map(|(i, et)| {
                 let idx = Index::from(i);
-                child_visit_expr(family, et, quote!((&#place.#idx)))
+                child_try_visit_expr(family, et, Mutability::Shared.tuple_elem(&place, &idx))
+            })
+            .collect();
+        return (!parts.is_empty()).then(|| quote! { #(#parts)* });
+    }
+    Some(crate::convert::unsupported(ty))
+}
+
+/// A statement visiting every child behind `place` (a shared reference), or
+/// `None` when the type holds none.
+fn child_visit_expr(
+    family: &Family,
+    ty: &syn::Type,
+    place: TokenStream,
+    m: Mutability,
+) -> Option<TokenStream> {
+    if !bears_children(family, ty) {
+        return None;
+    }
+    if let Some(id) = crate::convert::path_head(ty) {
+        // A child itself: the leaf this walk exists to reach.
+        if *id == family.master_ident {
+            return Some(quote! { f(#place); });
+        }
+        // A satellite carries its own walker.
+        if family.satellites.iter().any(|s| s.name == *id) {
+            let method = m.child_method();
+            return Some(quote! { #place.#method(f); });
+        }
+    }
+    if let Some(inner) = crate::convert::boxed_slice_arg(ty) {
+        let iter = m.iter();
+        let items = m.slice(family, &place);
+        let body = child_visit_expr(family, inner, quote!(__child_item), m)?;
+        return Some(quote! { for __child_item in #items.#iter() { #body } });
+    }
+    if let Some(inner) = crate::convert::wrapper_arg(ty, "Box") {
+        let inner_place = m.deref_box(family, &place);
+        return child_visit_expr(family, inner, inner_place, m);
+    }
+    if let Some(inner) = crate::convert::wrapper_arg(ty, "Vec") {
+        let iter = m.iter();
+        let body = child_visit_expr(family, inner, quote!(__child_item), m)?;
+        return Some(quote! { for __child_item in #place.#iter() { #body } });
+    }
+    if let Some(inner) = crate::convert::wrapper_arg(ty, "Option") {
+        let body = child_visit_expr(family, inner, quote!(__child_item), m)?;
+        let opt = m.opt();
+        return Some(quote! {
+            if let ::core::option::Option::Some(__child_item) = #place.#opt() { #body }
+        });
+    }
+    if let syn::Type::Tuple(t) = ty {
+        let parts: Vec<TokenStream> = t
+            .elems
+            .iter()
+            .enumerate()
+            .filter_map(|(i, et)| {
+                let idx = Index::from(i);
+                child_visit_expr(family, et, m.tuple_elem(&place, &idx), m)
             })
             .collect();
         return (!parts.is_empty()).then(|| quote! { #(#parts)* });

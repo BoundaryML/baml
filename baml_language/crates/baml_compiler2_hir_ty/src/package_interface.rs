@@ -1133,39 +1133,7 @@ pub fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel:
                 member: member.clone(),
             }
         }
-        Ty::List(inner) => Ty::List(Box::new(recurse(inner))),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(recurse(key)),
-            value: Box::new(recurse(value)),
-        },
-        Ty::Future(value, error) => Ty::Future(Box::new(recurse(value)), Box::new(recurse(error))),
-        Ty::Union(members) => Ty::Union(members.iter().map(recurse).collect()),
-        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(recurse).collect()),
-        Ty::Class(name, args) => Ty::Class(name.clone(), args.iter().map(recurse).collect()),
-        Ty::Interface(name, args, pins) => Ty::Interface(
-            name.clone(),
-            args.iter().map(recurse).collect(),
-            pins.iter()
-                .map(|(pin, t)| (pin.clone(), recurse(t)))
-                .collect(),
-        ),
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: params
-                .iter()
-                .map(|param| FunctionParamTy {
-                    name: param.name.clone(),
-                    ty: recurse(&param.ty),
-                    mode: param.mode,
-                })
-                .collect(),
-            ret: Box::new(recurse(ret)),
-            throws: Box::new(recurse(throws)),
-        },
-        other => other.clone(),
+        _ => ty.map_children(&mut |child| recurse(child)),
     }
 }
 

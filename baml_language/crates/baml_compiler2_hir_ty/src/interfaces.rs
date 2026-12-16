@@ -1742,67 +1742,6 @@ fn collect_type_generic_bound_errors<'db>(
 ) {
     use baml_type::normalize::TypeContext as _;
     match ty {
-        baml_type::LoweringTy::Class(qtn, args) => {
-            for arg in args {
-                collect_type_generic_bound_errors(db, facts, arg, seen_aliases, errors);
-            }
-            // The head's declared bounds: its source declaration's, or its
-            // served package's row's, which carries them the same way.
-            if let Some(Definition::Class(class)) = facts.definition_of(qtn) {
-                let params = crate::lower::class_generic_frame(db, class);
-                let declared = crate::lower::class_generic_bounds(db, class);
-                check_head_args(db, facts, &params, &declared, args, errors);
-            } else if let Some(class) = crate::extern_loc::mounted_class_loc(db, qtn) {
-                let row = crate::extern_loc::extern_class_row(db, class);
-                let declared = row_param_bounds(row.generic_params, row.generic_param_bounds);
-                check_head_args(db, facts, row.generic_params, &declared, args, errors);
-            }
-        }
-        baml_type::LoweringTy::Interface(qtn, args, pins) => {
-            for arg in args {
-                collect_type_generic_bound_errors(db, facts, arg, seen_aliases, errors);
-            }
-            for (_, pin) in pins {
-                collect_type_generic_bound_errors(db, facts, pin, seen_aliases, errors);
-            }
-            if let Some(Definition::Interface(iface)) = facts.definition_of(qtn) {
-                let params = crate::lower::interface_declared_params(db, iface);
-                let declared = interface_declared_param_bounds(db, iface);
-                check_head_args(db, facts, &params, &declared, args, errors);
-            } else if let Some(iface) = crate::extern_loc::mounted_interface_loc(db, qtn) {
-                let row = crate::extern_loc::extern_interface_row(db, iface);
-                let declared = row_param_bounds(row.generic_params, row.param_bounds);
-                check_head_args(db, facts, row.generic_params, &declared, args, errors);
-            }
-        }
-        baml_type::LoweringTy::List(inner) => {
-            collect_type_generic_bound_errors(db, facts, inner, seen_aliases, errors);
-        }
-        baml_type::LoweringTy::Map { key, value, .. } => {
-            collect_type_generic_bound_errors(db, facts, key, seen_aliases, errors);
-            collect_type_generic_bound_errors(db, facts, value, seen_aliases, errors);
-        }
-        baml_type::LoweringTy::Union(members) | baml_type::LoweringTy::Tuple(members) => {
-            for member in members {
-                collect_type_generic_bound_errors(db, facts, member, seen_aliases, errors);
-            }
-        }
-        baml_type::LoweringTy::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            for param in params {
-                collect_type_generic_bound_errors(db, facts, &param.ty, seen_aliases, errors);
-            }
-            collect_type_generic_bound_errors(db, facts, ret, seen_aliases, errors);
-            collect_type_generic_bound_errors(db, facts, throws, seen_aliases, errors);
-        }
-        baml_type::LoweringTy::Future(value, error) => {
-            collect_type_generic_bound_errors(db, facts, value, seen_aliases, errors);
-            collect_type_generic_bound_errors(db, facts, error, seen_aliases, errors);
-        }
         baml_type::LoweringTy::TypeAlias(qtn) => {
             if !seen_aliases.insert(qtn.clone()) {
                 return;
@@ -1819,11 +1758,42 @@ fn collect_type_generic_bound_errors<'db>(
                 );
             }
             seen_aliases.remove(qtn);
+            return;
+        }
+        // A projection's components are not walked.
+        baml_type::LoweringTy::AssociatedTypeProjection { .. } => return,
+        _ => ty.visit_children(&mut |child| {
+            collect_type_generic_bound_errors(db, facts, child, seen_aliases, errors);
+        }),
+    }
+    // Each head's arguments are checked against its declared bounds after
+    // the arguments' own.
+    match ty {
+        baml_type::LoweringTy::Class(qtn, args) => {
+            // The head's declared bounds: its source declaration's, or its
+            // served package's row's, which carries them the same way.
+            if let Some(Definition::Class(class)) = facts.definition_of(qtn) {
+                let params = crate::lower::class_generic_frame(db, class);
+                let declared = crate::lower::class_generic_bounds(db, class);
+                check_head_args(db, facts, &params, &declared, args, errors);
+            } else if let Some(class) = crate::extern_loc::mounted_class_loc(db, qtn) {
+                let row = crate::extern_loc::extern_class_row(db, class);
+                let declared = row_param_bounds(row.generic_params, row.generic_param_bounds);
+                check_head_args(db, facts, row.generic_params, &declared, args, errors);
+            }
+        }
+        baml_type::LoweringTy::Interface(qtn, args, _) => {
+            if let Some(Definition::Interface(iface)) = facts.definition_of(qtn) {
+                let params = crate::lower::interface_declared_params(db, iface);
+                let declared = interface_declared_param_bounds(db, iface);
+                check_head_args(db, facts, &params, &declared, args, errors);
+            } else if let Some(iface) = crate::extern_loc::mounted_interface_loc(db, qtn) {
+                let row = crate::extern_loc::extern_interface_row(db, iface);
+                let declared = row_param_bounds(row.generic_params, row.param_bounds);
+                check_head_args(db, facts, row.generic_params, &declared, args, errors);
+            }
         }
         baml_type::LoweringTy::GenericTypeAlias(qtn, args) => {
-            for arg in args {
-                collect_type_generic_bound_errors(db, facts, arg, seen_aliases, errors);
-            }
             if let Some(Definition::TypeAlias(alias)) = facts.definition_of(qtn) {
                 let params = crate::lower::type_alias_generic_frame(db, alias);
                 let declared = crate::lower::type_alias_generic_bounds(db, alias);

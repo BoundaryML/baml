@@ -1065,32 +1065,6 @@ fn strip_required_param_names(ty: &RuntimeTy) -> RuntimeTy {
             ret: Box::new(strip_required_param_names(ret)),
             throws: Box::new(strip_required_param_names(throws)),
         },
-        RuntimeTy::List(inner) => RuntimeTy::List(Box::new(strip_required_param_names(inner))),
-        RuntimeTy::Map { key, value } => RuntimeTy::Map {
-            key: Box::new(strip_required_param_names(key)),
-            value: Box::new(strip_required_param_names(value)),
-        },
-        RuntimeTy::Union(members) => {
-            RuntimeTy::Union(members.iter().map(strip_required_param_names).collect())
-        }
-        RuntimeTy::Tuple(members) => {
-            RuntimeTy::Tuple(members.iter().map(strip_required_param_names).collect())
-        }
-        RuntimeTy::Class(id, args) => {
-            RuntimeTy::Class(*id, args.iter().map(strip_required_param_names).collect())
-        }
-        RuntimeTy::Interface(id, args, assoc) => RuntimeTy::Interface(
-            *id,
-            args.iter().map(strip_required_param_names).collect(),
-            assoc
-                .iter()
-                .map(|(n, t)| (n.clone(), strip_required_param_names(t)))
-                .collect(),
-        ),
-        RuntimeTy::Future(val, err) => RuntimeTy::Future(
-            Box::new(strip_required_param_names(val)),
-            Box::new(strip_required_param_names(err)),
-        ),
         RuntimeTy::AssociatedTypeProjection {
             base,
             interface,
@@ -1112,7 +1086,7 @@ fn strip_required_param_names(ty: &RuntimeTy) -> RuntimeTy {
             )),
             member: member.clone(),
         },
-        _ => ty.clone(),
+        _ => ty.map_children(&mut strip_required_param_names),
     }
 }
 

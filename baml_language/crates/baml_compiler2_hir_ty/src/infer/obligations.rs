@@ -480,7 +480,7 @@ impl<'db> InferenceContext<'db> {
                     ) != Some(true)
                 {
                     // Named as the user wrote it: the judgment widened.
-                    self.report(super::PendingDiag::BoundedArgNotConcrete {
+                    self.report_pending(super::PendingDiag::BoundedArgNotConcrete {
                         expr: at,
                         arg: subject,
                         bound: interface,
@@ -888,7 +888,7 @@ impl<'db> InferenceContext<'db> {
             )
         });
         if !already {
-            self.report(super::PendingDiag::DoesNotImplement {
+            self.report_pending(super::PendingDiag::DoesNotImplement {
                 expr: at,
                 value: subject,
                 interface,
@@ -947,7 +947,7 @@ impl<'db> InferenceContext<'db> {
             // the selection would have decided.
             self.taint_goal_vars(&ty, &interface);
             let interface = interface.existential();
-            self.report(super::PendingDiag::AmbiguousImplementation {
+            self.report_pending(super::PendingDiag::AmbiguousImplementation {
                 expr: at,
                 value: ty,
                 interface,

@@ -761,51 +761,7 @@ impl<H: Head> NormalTy<H> {
         match self {
             NormalTy::Mu { .. } => true,
             // A free `RecVar` cannot occur without its binder in a closed term.
-            NormalTy::RecVar(_) => false,
-            NormalTy::List(inner) => inner.contains_mu(),
-            NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
-                key.contains_mu() || value.contains_mu()
-            }
-            NormalTy::Union(members) | NormalTy::Tuple(members) => {
-                members.iter().any(NormalTy::contains_mu)
-            }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(NormalTy::contains_mu)
-            }
-            NormalTy::Interface(_, args, bindings) => {
-                args.iter().any(NormalTy::contains_mu)
-                    || bindings.iter().any(|(_, t)| t.contains_mu())
-            }
-            NormalTy::Function {
-                params,
-                ret,
-                throws,
-            } => {
-                params.iter().any(|p| p.ty.contains_mu())
-                    || ret.contains_mu()
-                    || throws.contains_mu()
-            }
-            NormalTy::AssociatedTypeProjection {
-                base, interface, ..
-            } => base.contains_mu() || interface.contains_mu(),
-            NormalTy::Int
-            | NormalTy::Bigint
-            | NormalTy::Float
-            | NormalTy::String
-            | NormalTy::Bool
-            | NormalTy::Null
-            | NormalTy::Uint8Array
-            | NormalTy::Type
-            | NormalTy::Resource
-            | NormalTy::PromptAst
-            | NormalTy::Literal(_)
-            | NormalTy::Enum(_)
-            | NormalTy::EnumVariant(_, _)
-            | NormalTy::TypeVar(_)
-            | NormalTy::OpaqueAlias(_)
-            | NormalTy::Never
-            | NormalTy::Unknown
-            | NormalTy::Error => false,
+            _ => self.any_child(NormalTy::contains_mu),
         }
     }
 }
@@ -901,42 +857,13 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::AssociatedTypeProjection { .. }
             | NormalTy::OpaqueAlias(_)
             | NormalTy::OpaqueGenericAlias(..) => false,
-            NormalTy::Int
-            | NormalTy::Bigint
-            | NormalTy::Float
-            | NormalTy::String
-            | NormalTy::Bool
-            | NormalTy::Null
-            | NormalTy::Uint8Array
-            | NormalTy::Type
-            | NormalTy::Resource
-            | NormalTy::PromptAst
-            | NormalTy::Literal(_)
-            | NormalTy::Enum(_)
-            | NormalTy::EnumVariant(..)
-            // The `unknown` top type is a determined, user-written type.
-            | NormalTy::Unknown
-            // `never` is a determined (empty) type, not an inference hole.
-            | NormalTy::Never
-            // A μ-bound recursion variable refers to its enclosing (ground) μ-type.
-            | NormalTy::RecVar(_) => true,
-            NormalTy::List(inner) | NormalTy::Mu { body: inner, .. } => inner.is_ground(),
-            NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
-                key.is_ground() && value.is_ground()
-            }
-            NormalTy::Union(members) | NormalTy::Tuple(members) => {
-                members.iter().all(NormalTy::is_ground)
-            }
-            NormalTy::Class(_, args) | NormalTy::Interface(_, args, _) => {
-                args.iter().all(NormalTy::is_ground)
-            }
-            NormalTy::Function {
-                params,
-                ret,
-                throws,
-            } => {
-                params.iter().all(|p| p.ty.is_ground()) && ret.is_ground() && throws.is_ground()
-            }
+            // Only an interface's generic arguments are asked, not its bindings.
+            NormalTy::Interface(_, args, _) => args.iter().all(NormalTy::is_ground),
+            // Every leaf is ground: the `unknown` top type is a determined,
+            // user-written type, `never` a determined (empty) type rather than an
+            // inference hole, and a μ-bound recursion variable refers to its
+            // enclosing (ground) μ-type.
+            _ => !self.any_child(|child| !child.is_ground()),
         }
     }
 
@@ -1477,53 +1404,7 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::RecVar(v) => v == var,
             // A nested μ shadowing the same name rebinds it; stop descending.
             NormalTy::Mu { binder: v, body } => v != var && body.mentions_rec_var(var),
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(|a| a.mentions_rec_var(var))
-            }
-            NormalTy::Interface(_, args, bindings) => {
-                args.iter().any(|a| a.mentions_rec_var(var))
-                    || bindings.iter().any(|(_, t)| t.mentions_rec_var(var))
-            }
-            NormalTy::List(inner) => inner.mentions_rec_var(var),
-            NormalTy::Map { key, value } => {
-                key.mentions_rec_var(var) || value.mentions_rec_var(var)
-            }
-            NormalTy::Union(members) | NormalTy::Tuple(members) => {
-                members.iter().any(|m| m.mentions_rec_var(var))
-            }
-            NormalTy::Function {
-                params,
-                ret,
-                throws,
-            } => {
-                params.iter().any(|p| p.ty.mentions_rec_var(var))
-                    || ret.mentions_rec_var(var)
-                    || throws.mentions_rec_var(var)
-            }
-            NormalTy::Future(value, error) => {
-                value.mentions_rec_var(var) || error.mentions_rec_var(var)
-            }
-            NormalTy::AssociatedTypeProjection {
-                base, interface, ..
-            } => base.mentions_rec_var(var) || interface.mentions_rec_var(var),
-            NormalTy::Int
-            | NormalTy::Bigint
-            | NormalTy::Float
-            | NormalTy::String
-            | NormalTy::Bool
-            | NormalTy::Null
-            | NormalTy::Uint8Array
-            | NormalTy::Type
-            | NormalTy::Resource
-            | NormalTy::PromptAst
-            | NormalTy::Literal(_)
-            | NormalTy::Enum(_)
-            | NormalTy::EnumVariant(_, _)
-            | NormalTy::TypeVar(_)
-            | NormalTy::OpaqueAlias(_)
-            | NormalTy::Never
-            | NormalTy::Unknown
-            | NormalTy::Error => false,
+            _ => self.any_child(|child| child.mentions_rec_var(var)),
         }
     }
 
@@ -1677,92 +1558,9 @@ impl<H: Head> NormalTy<H, Named> {
                     });
                 NormalTy::RecVar(index as u32)
             }
-            NormalTy::Class(qn, args) => NormalTy::Class(
-                qn,
-                args.into_iter()
-                    .map(|a| a.resolve_binders(stack, saw_mu))
-                    .collect(),
-            ),
-            NormalTy::Interface(qn, args, bindings) => NormalTy::Interface(
-                qn,
-                args.into_iter()
-                    .map(|a| a.resolve_binders(stack, saw_mu))
-                    .collect(),
-                bindings
-                    .into_iter()
-                    .map(|(n, t)| (n, t.resolve_binders(stack, saw_mu)))
-                    .collect(),
-            ),
-            NormalTy::List(inner) => NormalTy::List(Box::new(inner.resolve_binders(stack, saw_mu))),
-            NormalTy::Map { key, value } => NormalTy::Map {
-                key: Box::new(key.resolve_binders(stack, saw_mu)),
-                value: Box::new(value.resolve_binders(stack, saw_mu)),
-            },
-            NormalTy::Union(members) => NormalTy::Union(
-                members
-                    .into_iter()
-                    .map(|m| m.resolve_binders(stack, saw_mu))
-                    .collect(),
-            ),
-            NormalTy::Tuple(elements) => NormalTy::Tuple(
-                elements
-                    .into_iter()
-                    .map(|e| e.resolve_binders(stack, saw_mu))
-                    .collect(),
-            ),
-            NormalTy::Function {
-                params,
-                ret,
-                throws,
-            } => NormalTy::Function {
-                params: params
-                    .into_iter()
-                    .map(|p| NormalParam {
-                        name: p.name,
-                        ty: p.ty.resolve_binders(stack, saw_mu),
-                        mode: p.mode,
-                    })
-                    .collect(),
-                ret: Box::new(ret.resolve_binders(stack, saw_mu)),
-                throws: Box::new(throws.resolve_binders(stack, saw_mu)),
-            },
-            NormalTy::Future(value, error) => NormalTy::Future(
-                Box::new(value.resolve_binders(stack, saw_mu)),
-                Box::new(error.resolve_binders(stack, saw_mu)),
-            ),
-            NormalTy::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-            } => NormalTy::AssociatedTypeProjection {
-                base: Box::new(base.resolve_binders(stack, saw_mu)),
-                interface: Box::new(interface.resolve_binders(stack, saw_mu)),
-                member,
-            },
-            NormalTy::Int => NormalTy::Int,
-            NormalTy::Bigint => NormalTy::Bigint,
-            NormalTy::Float => NormalTy::Float,
-            NormalTy::String => NormalTy::String,
-            NormalTy::Bool => NormalTy::Bool,
-            NormalTy::Null => NormalTy::Null,
-            NormalTy::Uint8Array => NormalTy::Uint8Array,
-            NormalTy::Type => NormalTy::Type,
-            NormalTy::Resource => NormalTy::Resource,
-            NormalTy::PromptAst => NormalTy::PromptAst,
-            NormalTy::Literal(lit) => NormalTy::Literal(lit),
-            NormalTy::Enum(qn) => NormalTy::Enum(qn),
-            NormalTy::EnumVariant(qn, v) => NormalTy::EnumVariant(qn, v),
-            NormalTy::TypeVar(name) => NormalTy::TypeVar(name),
-            NormalTy::OpaqueAlias(qn) => NormalTy::OpaqueAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn,
-                args.into_iter()
-                    .map(|a| a.resolve_binders(stack, saw_mu))
-                    .collect(),
-            ),
-            NormalTy::Never => NormalTy::Never,
-            NormalTy::Unknown => NormalTy::Unknown,
-            NormalTy::Error => NormalTy::Error,
+            other => other
+                .map_children(&mut |child| child.resolve_binders(stack, saw_mu))
+                .unwrap_or_else(|_| unreachable!("binders and back-references are matched above")),
         }
     }
 }
@@ -1781,12 +1579,6 @@ impl<H: Head> NormalTy<H> {
         assumptions: &mut HashSet<(NormalTy<H>, NormalTy<H>)>,
     ) -> NormalTy<H> {
         match self {
-            NormalTy::Class(qn, args) => NormalTy::Class(
-                qn,
-                args.into_iter()
-                    .map(|a| a.canonicalize(ctx, saw_mu, assumptions))
-                    .collect(),
-            ),
             NormalTy::Interface(qn, args, bindings) => {
                 let mut bindings: Vec<_> = bindings
                     .into_iter()
@@ -1801,26 +1593,6 @@ impl<H: Head> NormalTy<H> {
                     bindings,
                 )
             }
-            NormalTy::List(inner) => {
-                NormalTy::List(Box::new(inner.canonicalize(ctx, saw_mu, assumptions)))
-            }
-            NormalTy::Map { key, value } => NormalTy::Map {
-                key: Box::new(key.canonicalize(ctx, saw_mu, assumptions)),
-                value: Box::new(value.canonicalize(ctx, saw_mu, assumptions)),
-            },
-            NormalTy::Future(value, error) => NormalTy::Future(
-                Box::new(value.canonicalize(ctx, saw_mu, assumptions)),
-                Box::new(error.canonicalize(ctx, saw_mu, assumptions)),
-            ),
-            NormalTy::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-            } => NormalTy::AssociatedTypeProjection {
-                base: Box::new(base.canonicalize(ctx, saw_mu, assumptions)),
-                interface: Box::new(interface.canonicalize(ctx, saw_mu, assumptions)),
-                member,
-            },
             NormalTy::Function {
                 params,
                 ret,
@@ -1881,31 +1653,11 @@ impl<H: Head> NormalTy<H> {
                     NormalTy::Tuple(elements)
                 }
             }
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn,
-                args.into_iter()
-                    .map(|a| a.canonicalize(ctx, saw_mu, assumptions))
-                    .collect(),
-            ),
-            leaf @ (NormalTy::Int
-            | NormalTy::Bigint
-            | NormalTy::Float
-            | NormalTy::String
-            | NormalTy::Bool
-            | NormalTy::Null
-            | NormalTy::Uint8Array
-            | NormalTy::Type
-            | NormalTy::Resource
-            | NormalTy::PromptAst
-            | NormalTy::Literal(_)
-            | NormalTy::Enum(_)
-            | NormalTy::EnumVariant(..)
-            | NormalTy::RecVar(_)
-            | NormalTy::TypeVar(_)
-            | NormalTy::OpaqueAlias(_)
-            | NormalTy::Never
-            | NormalTy::Unknown
-            | NormalTy::Error) => leaf,
+            // Nominal and container arguments canonicalize in place; leaves and
+            // back-references are already canonical.
+            other => other
+                .map_children(&mut |child| child.canonicalize(ctx, saw_mu, assumptions))
+                .unwrap_or_else(|rec_var| rec_var),
         }
     }
 
@@ -2541,51 +2293,7 @@ impl<H: Head> NormalTy<H> {
         }
         match self {
             NormalTy::Mu { body, .. } => spine_has_rec(body, 0) || body.has_unguarded_mu(),
-            NormalTy::RecVar(_) => false,
-            NormalTy::List(inner) => inner.has_unguarded_mu(),
-            NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
-                key.has_unguarded_mu() || value.has_unguarded_mu()
-            }
-            NormalTy::Union(members) | NormalTy::Tuple(members) => {
-                members.iter().any(NormalTy::has_unguarded_mu)
-            }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(NormalTy::has_unguarded_mu)
-            }
-            NormalTy::Interface(_, args, bindings) => {
-                args.iter().any(NormalTy::has_unguarded_mu)
-                    || bindings.iter().any(|(_, t)| t.has_unguarded_mu())
-            }
-            NormalTy::Function {
-                params,
-                ret,
-                throws,
-            } => {
-                params.iter().any(|p| p.ty.has_unguarded_mu())
-                    || ret.has_unguarded_mu()
-                    || throws.has_unguarded_mu()
-            }
-            NormalTy::AssociatedTypeProjection {
-                base, interface, ..
-            } => base.has_unguarded_mu() || interface.has_unguarded_mu(),
-            NormalTy::Int
-            | NormalTy::Bigint
-            | NormalTy::Float
-            | NormalTy::String
-            | NormalTy::Bool
-            | NormalTy::Null
-            | NormalTy::Uint8Array
-            | NormalTy::Type
-            | NormalTy::Resource
-            | NormalTy::PromptAst
-            | NormalTy::Literal(_)
-            | NormalTy::Enum(_)
-            | NormalTy::EnumVariant(_, _)
-            | NormalTy::TypeVar(_)
-            | NormalTy::OpaqueAlias(_)
-            | NormalTy::Never
-            | NormalTy::Unknown
-            | NormalTy::Error => false,
+            _ => self.any_child(NormalTy::has_unguarded_mu),
         }
     }
 
@@ -2705,55 +2413,15 @@ impl<H: Head> NormalTy<H> {
         match self {
             NormalTy::RecVar(i) => *i >= depth,
             NormalTy::Mu { body, .. } => body.has_free_rec_var(depth + 1),
-            NormalTy::List(inner) => inner.has_free_rec_var(depth),
-            NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
-                key.has_free_rec_var(depth) || value.has_free_rec_var(depth)
-            }
-            NormalTy::Union(members) | NormalTy::Tuple(members) => {
-                members.iter().any(|m| m.has_free_rec_var(depth))
-            }
-            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
-                args.iter().any(|a| a.has_free_rec_var(depth))
-            }
-            NormalTy::Interface(_, args, bindings) => {
-                args.iter().any(|a| a.has_free_rec_var(depth))
-                    || bindings.iter().any(|(_, t)| t.has_free_rec_var(depth))
-            }
-            NormalTy::Function {
-                params,
-                ret,
-                throws,
-            } => {
-                params.iter().any(|p| p.ty.has_free_rec_var(depth))
-                    || ret.has_free_rec_var(depth)
-                    || throws.has_free_rec_var(depth)
-            }
-            NormalTy::AssociatedTypeProjection {
-                base, interface, ..
-            } => base.has_free_rec_var(depth) || interface.has_free_rec_var(depth),
-            NormalTy::Int
-            | NormalTy::Bigint
-            | NormalTy::Float
-            | NormalTy::String
-            | NormalTy::Bool
-            | NormalTy::Null
-            | NormalTy::Uint8Array
-            | NormalTy::Type
-            | NormalTy::Resource
-            | NormalTy::PromptAst
-            | NormalTy::Literal(_)
-            | NormalTy::Enum(_)
-            | NormalTy::EnumVariant(_, _)
-            | NormalTy::TypeVar(_)
-            | NormalTy::OpaqueAlias(_)
-            | NormalTy::Never
-            | NormalTy::Unknown
-            | NormalTy::Error => false,
+            _ => self.any_child(|child| child.has_free_rec_var(depth)),
         }
     }
 
     /// Replace every `RecVar` bound by the binder `depth` levels out with
     /// `replacement` (which must be closed — see [`Self::unfold`]).
+    ///
+    /// Borrows `self` rather than cloning `body` up front and re-walking by
+    /// value, so unfolding a recursive type allocates each node once.
     fn replace_rec_var(&self, depth: u32, replacement: &NormalTy<H>) -> NormalTy<H> {
         match self {
             NormalTy::RecVar(i) if *i == depth => replacement.clone(),
@@ -2761,41 +2429,49 @@ impl<H: Head> NormalTy<H> {
                 binder: binder.clone(),
                 body: Box::new(body.replace_rec_var(depth + 1, replacement)),
             },
-            NormalTy::Class(qn, args) => NormalTy::Class(
-                qn.clone(),
-                args.iter()
-                    .map(|a| a.replace_rec_var(depth, replacement))
-                    .collect(),
-            ),
-            NormalTy::Interface(qn, args, bindings) => NormalTy::Interface(
-                qn.clone(),
-                args.iter()
-                    .map(|a| a.replace_rec_var(depth, replacement))
-                    .collect(),
+            // Leaves and non-matching indices clone directly; containers
+            // rebuild each direct child once.
+            other => other.map_children_ref(&mut |child| child.replace_rec_var(depth, replacement)),
+        }
+    }
+
+    /// Rebuild a canonical term from a shared reference, mapping each direct
+    /// child through `f` in a single pass without cloning the input tree first.
+    #[inline]
+    fn map_children_ref(&self, f: &mut impl FnMut(&Self) -> Self) -> Self {
+        let mut many = |items: &[Self]| items.iter().map(&mut *f).collect();
+        match self {
+            NormalTy::Class(head, args) => NormalTy::Class(head.clone(), many(args)),
+            NormalTy::OpaqueGenericAlias(head, args) => {
+                NormalTy::OpaqueGenericAlias(head.clone(), many(args))
+            }
+            NormalTy::Union(members) => NormalTy::Union(many(members)),
+            NormalTy::Tuple(elements) => NormalTy::Tuple(many(elements)),
+            NormalTy::Interface(head, args, bindings) => NormalTy::Interface(
+                head.clone(),
+                many(args),
                 bindings
                     .iter()
-                    .map(|(n, t)| (n.clone(), t.replace_rec_var(depth, replacement)))
+                    .map(|(name, ty)| (name.clone(), f(ty)))
                     .collect(),
             ),
-            NormalTy::List(inner) => {
-                NormalTy::List(Box::new(inner.replace_rec_var(depth, replacement)))
-            }
+            NormalTy::List(inner) => NormalTy::List(Box::new(f(inner))),
             NormalTy::Map { key, value } => NormalTy::Map {
-                key: Box::new(key.replace_rec_var(depth, replacement)),
-                value: Box::new(value.replace_rec_var(depth, replacement)),
+                key: Box::new(f(key)),
+                value: Box::new(f(value)),
             },
-            NormalTy::Union(members) => NormalTy::Union(
-                members
-                    .iter()
-                    .map(|m| m.replace_rec_var(depth, replacement))
-                    .collect(),
-            ),
-            NormalTy::Tuple(elements) => NormalTy::Tuple(
-                elements
-                    .iter()
-                    .map(|e| e.replace_rec_var(depth, replacement))
-                    .collect(),
-            ),
+            NormalTy::Future(value, error) => {
+                NormalTy::Future(Box::new(f(value)), Box::new(f(error)))
+            }
+            NormalTy::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+            } => NormalTy::AssociatedTypeProjection {
+                base: Box::new(f(base)),
+                interface: Box::new(f(interface)),
+                member: member.clone(),
+            },
             NormalTy::Function {
                 params,
                 ret,
@@ -2803,35 +2479,19 @@ impl<H: Head> NormalTy<H> {
             } => NormalTy::Function {
                 params: params
                     .iter()
-                    .map(|p| NormalParam {
-                        name: p.name.clone(),
-                        ty: p.ty.replace_rec_var(depth, replacement),
-                        mode: p.mode,
+                    .map(|param| NormalParam {
+                        name: param.name.clone(),
+                        ty: f(&param.ty),
+                        mode: param.mode,
                     })
                     .collect(),
-                ret: Box::new(ret.replace_rec_var(depth, replacement)),
-                throws: Box::new(throws.replace_rec_var(depth, replacement)),
+                ret: Box::new(f(ret)),
+                throws: Box::new(f(throws)),
             },
-            NormalTy::Future(value, error) => NormalTy::Future(
-                Box::new(value.replace_rec_var(depth, replacement)),
-                Box::new(error.replace_rec_var(depth, replacement)),
-            ),
-            NormalTy::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-            } => NormalTy::AssociatedTypeProjection {
-                base: Box::new(base.replace_rec_var(depth, replacement)),
-                interface: Box::new(interface.replace_rec_var(depth, replacement)),
-                member: member.clone(),
+            NormalTy::Mu { binder, body } => NormalTy::Mu {
+                binder: binder.clone(),
+                body: Box::new(f(body)),
             },
-            NormalTy::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
-                qn.clone(),
-                args.iter()
-                    .map(|a| a.replace_rec_var(depth, replacement))
-                    .collect(),
-            ),
-            // Leaves and non-matching indices are untouched.
             NormalTy::RecVar(_)
             | NormalTy::Int
             | NormalTy::Bigint
@@ -2852,6 +2512,140 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Unknown
             | NormalTy::Error => self.clone(),
         }
+    }
+}
+
+impl<H: Head, P: MuPhase<H>> NormalTy<H, P> {
+    /// Whether `pred` holds for a direct child, in declaration order: an
+    /// interface's arguments before its bindings, a function's parameters
+    /// before its return and throws, a projection's base before its qualifier,
+    /// a μ's body. Stops at the first child that answers yes.
+    #[inline]
+    fn any_child(&self, mut pred: impl FnMut(&Self) -> bool) -> bool {
+        match self {
+            NormalTy::Class(_, items)
+            | NormalTy::OpaqueGenericAlias(_, items)
+            | NormalTy::Union(items)
+            | NormalTy::Tuple(items) => items.iter().any(pred),
+            NormalTy::Interface(_, args, bindings) => {
+                args.iter().any(&mut pred) || bindings.iter().any(|(_, ty)| pred(ty))
+            }
+            NormalTy::List(inner) | NormalTy::Mu { body: inner, .. } => pred(inner),
+            NormalTy::Map {
+                key: first,
+                value: second,
+            }
+            | NormalTy::Future(first, second)
+            | NormalTy::AssociatedTypeProjection {
+                base: first,
+                interface: second,
+                ..
+            } => pred(first) || pred(second),
+            NormalTy::Function {
+                params,
+                ret,
+                throws,
+            } => params.iter().any(|param| pred(&param.ty)) || pred(ret) || pred(throws),
+            NormalTy::Int
+            | NormalTy::Bigint
+            | NormalTy::Float
+            | NormalTy::String
+            | NormalTy::Bool
+            | NormalTy::Null
+            | NormalTy::Uint8Array
+            | NormalTy::Type
+            | NormalTy::Resource
+            | NormalTy::PromptAst
+            | NormalTy::Literal(_)
+            | NormalTy::Enum(_)
+            | NormalTy::EnumVariant(..)
+            | NormalTy::RecVar(_)
+            | NormalTy::TypeVar(_)
+            | NormalTy::OpaqueAlias(_)
+            | NormalTy::Never
+            | NormalTy::Unknown
+            | NormalTy::Error => false,
+        }
+    }
+
+    /// Rebuild with each direct child replaced by `f`'s answer (in
+    /// [`Self::any_child`] order), moving to phase `Q`. A μ-binder and a
+    /// back-reference carry phase-specific payloads, so they come back
+    /// unchanged as `Err`.
+    #[inline]
+    fn map_children<Q: MuPhase<H>>(
+        self,
+        f: &mut impl FnMut(Self) -> NormalTy<H, Q>,
+    ) -> Result<NormalTy<H, Q>, Self> {
+        let mut many = |items: Vec<Self>| items.into_iter().map(&mut *f).collect();
+        Ok(match self {
+            NormalTy::Mu { .. } | NormalTy::RecVar(_) => return Err(self),
+            NormalTy::Class(head, args) => NormalTy::Class(head, many(args)),
+            NormalTy::OpaqueGenericAlias(head, args) => {
+                NormalTy::OpaqueGenericAlias(head, many(args))
+            }
+            NormalTy::Union(members) => NormalTy::Union(many(members)),
+            NormalTy::Tuple(elements) => NormalTy::Tuple(many(elements)),
+            NormalTy::Interface(head, args, bindings) => {
+                let args = many(args);
+                let bindings = bindings
+                    .into_iter()
+                    .map(|(name, ty)| (name, f(ty)))
+                    .collect();
+                NormalTy::Interface(head, args, bindings)
+            }
+            NormalTy::List(inner) => NormalTy::List(Box::new(f(*inner))),
+            NormalTy::Map { key, value } => NormalTy::Map {
+                key: Box::new(f(*key)),
+                value: Box::new(f(*value)),
+            },
+            NormalTy::Future(value, error) => {
+                NormalTy::Future(Box::new(f(*value)), Box::new(f(*error)))
+            }
+            NormalTy::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+            } => NormalTy::AssociatedTypeProjection {
+                base: Box::new(f(*base)),
+                interface: Box::new(f(*interface)),
+                member,
+            },
+            NormalTy::Function {
+                params,
+                ret,
+                throws,
+            } => NormalTy::Function {
+                params: params
+                    .into_iter()
+                    .map(|param| NormalParam {
+                        name: param.name,
+                        ty: f(param.ty),
+                        mode: param.mode,
+                    })
+                    .collect(),
+                ret: Box::new(f(*ret)),
+                throws: Box::new(f(*throws)),
+            },
+            NormalTy::Int => NormalTy::Int,
+            NormalTy::Bigint => NormalTy::Bigint,
+            NormalTy::Float => NormalTy::Float,
+            NormalTy::String => NormalTy::String,
+            NormalTy::Bool => NormalTy::Bool,
+            NormalTy::Null => NormalTy::Null,
+            NormalTy::Uint8Array => NormalTy::Uint8Array,
+            NormalTy::Type => NormalTy::Type,
+            NormalTy::Resource => NormalTy::Resource,
+            NormalTy::PromptAst => NormalTy::PromptAst,
+            NormalTy::Literal(lit) => NormalTy::Literal(lit),
+            NormalTy::Enum(head) => NormalTy::Enum(head),
+            NormalTy::EnumVariant(head, variant) => NormalTy::EnumVariant(head, variant),
+            NormalTy::TypeVar(param) => NormalTy::TypeVar(param),
+            NormalTy::OpaqueAlias(head) => NormalTy::OpaqueAlias(head),
+            NormalTy::Never => NormalTy::Never,
+            NormalTy::Unknown => NormalTy::Unknown,
+            NormalTy::Error => NormalTy::Error,
+        })
     }
 }
 

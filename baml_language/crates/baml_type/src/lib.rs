@@ -225,18 +225,29 @@ pub fn flat_union<T: PartialEq>(
 
 /// Does `pred` hold for `ty` or any type nested inside it?
 pub fn contains_ty_where<N: Clone>(ty: &Ty<N>, pred: &dyn Fn(&Ty<N>) -> bool) -> bool {
-    if pred(ty) {
-        return true;
-    }
-    let mut found = false;
-    ty.visit_children(&mut |child| found = found || contains_ty_where(child, pred));
-    found
+    pred(ty) || ty.any_child(|child| contains_ty_where(child, pred))
 }
 
 /// Does `ty` carry the error-recovery sentinel `Ty::Error` anywhere in its
 /// structure?
 pub fn contains_error<N: Clone>(ty: &Ty<N>) -> bool {
     contains_ty_where(ty, &|t| matches!(t, Ty::Error))
+}
+
+impl<N: Clone> Ty<N> {
+    /// Whether `pred` holds for a direct child type: asked in
+    /// [`Self::visit_children`] order, stopping at the first that answers yes.
+    #[inline]
+    pub fn any_child(&self, mut pred: impl FnMut(&Ty<N>) -> bool) -> bool {
+        self.try_visit_children(&mut |child| {
+            if pred(child) {
+                core::ops::ControlFlow::Break(())
+            } else {
+                core::ops::ControlFlow::Continue(())
+            }
+        })
+        .is_break()
+    }
 }
 
 impl<N: Clone + PartialEq> Ty<N> {
@@ -636,69 +647,21 @@ impl<N: Clone> LoweringTy<N> {
         matches!(self, LoweringTy::Null)
     }
 
-    /// Deep node predicate: does any node in this tree satisfy `pred`?
-    ///
-    /// The plain members carry no intern-time flags, so containment
-    /// questions walk. A hand-written traversal until the `ty_family!`
-    /// macro generates per-member child visitors.
+    /// Deep node predicate: does any node in this tree satisfy `pred`? Asked
+    /// pre-order, children in [`Self::visit_children`] order, stopping at the
+    /// first node that answers yes.
     pub fn any_node(&self, pred: &mut impl FnMut(&LoweringTy<N>) -> bool) -> bool {
         if pred(self) {
             return true;
         }
-        match self {
-            LoweringTy::List(inner) => inner.any_node(pred),
-            LoweringTy::Map { key, value, .. } => key.any_node(pred) || value.any_node(pred),
-            LoweringTy::Union(members) | LoweringTy::Tuple(members) => {
-                members.iter().any(|member| member.any_node(pred))
+        self.try_visit_children(&mut |child| {
+            if child.any_node(pred) {
+                core::ops::ControlFlow::Break(())
+            } else {
+                core::ops::ControlFlow::Continue(())
             }
-            LoweringTy::Class(_, args) | LoweringTy::GenericTypeAlias(_, args) => {
-                args.iter().any(|arg| arg.any_node(pred))
-            }
-            LoweringTy::Interface(_, args, pins) => {
-                args.iter().any(|arg| arg.any_node(pred))
-                    || pins.iter().any(|(_, ty)| ty.any_node(pred))
-            }
-            LoweringTy::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                params.iter().any(|param| param.ty.any_node(pred))
-                    || ret.any_node(pred)
-                    || throws.any_node(pred)
-            }
-            LoweringTy::Future(value, error) => value.any_node(pred) || error.any_node(pred),
-            LoweringTy::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                base.any_node(pred)
-                    || interface.generics.iter().any(|arg| arg.any_node(pred))
-                    || interface
-                        .associated_types
-                        .iter()
-                        .any(|(_, ty)| ty.any_node(pred))
-            }
-            LoweringTy::Int
-            | LoweringTy::Bigint
-            | LoweringTy::Float
-            | LoweringTy::String
-            | LoweringTy::Bool
-            | LoweringTy::Null
-            | LoweringTy::Uint8Array
-            | LoweringTy::Literal(..)
-            | LoweringTy::Enum(..)
-            | LoweringTy::EnumVariant(..)
-            | LoweringTy::Type
-            | LoweringTy::Resource
-            | LoweringTy::PromptAst
-            | LoweringTy::TypeAlias(..)
-            | LoweringTy::TypeVar(..)
-            | LoweringTy::Unknown
-            | LoweringTy::Never
-            | LoweringTy::Error
-            | LoweringTy::Infer => false,
-        }
+        })
+        .is_break()
     }
 
     /// Whether any node is the `_` inference hole.
@@ -719,24 +682,6 @@ impl<N: Clone> LoweringTy<N> {
 
     fn needs_function_result_parens(&self) -> bool {
         matches!(self, LoweringTy::Function { .. })
-    }
-}
-
-impl<N: Clone + HeadDisplay> LoweringTy<N> {
-    fn fmt_as_postfix_base(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.needs_postfix_parens() {
-            write!(f, "({self})")
-        } else {
-            write!(f, "{self}")
-        }
-    }
-
-    fn fmt_as_function_result(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.needs_function_result_parens() {
-            write!(f, "({self})")
-        } else {
-            write!(f, "{self}")
-        }
     }
 }
 
@@ -805,6 +750,16 @@ pub trait TyRenderStrategy<N = DefaultCompilerHead> {
 
     /// Render a type-variable name (`T`, or a synthetic effect param).
     fn type_var(&self, name: &Name) -> String;
+
+    /// The error-recovery sentinel's spelling.
+    fn error(&self) -> &'static str {
+        "!error"
+    }
+
+    /// Whether a function type names its parameters (`name: T`, `name?: T`).
+    fn param_names(&self) -> bool {
+        true
+    }
 }
 
 impl Ty<TypeName> {
@@ -925,9 +880,13 @@ impl<N: Clone> LoweringTy<N> {
                     .map(|param| {
                         let ty = param.ty.render_with(s);
                         match (&param.name, param.mode) {
-                            (Some(name), FunctionParamMode::Optional) => format!("{name}?: {ty}"),
-                            (Some(name), FunctionParamMode::Required) => format!("{name}: {ty}"),
-                            (None, _) => ty,
+                            (Some(name), FunctionParamMode::Optional) if s.param_names() => {
+                                format!("{name}?: {ty}")
+                            }
+                            (Some(name), FunctionParamMode::Required) if s.param_names() => {
+                                format!("{name}: {ty}")
+                            }
+                            _ => ty,
                         }
                     })
                     .collect();
@@ -960,7 +919,7 @@ impl<N: Clone> LoweringTy<N> {
             // strings feed canonical dumps and must stay byte-identical.
             LoweringTy::Resource => "ai.Resource".to_string(),
             LoweringTy::PromptAst => "ai.Prompt".to_string(),
-            LoweringTy::Error => "!error".to_string(),
+            LoweringTy::Error => s.error().to_string(),
             // The written inference hole renders as written.
             LoweringTy::Infer => "_".to_string(),
             // Like the opaque leaves above: the WRITABLE spelling. Bare
@@ -1050,137 +1009,36 @@ impl<N: Clone> Interface<N> {
     }
 }
 
-// BUG: this is a THIRD rendering, distinct from both `render_canonical` and
-// `render_user_facing`. It elides the reserved `user` package like the
-// user-facing renderer, but diverges from it on `Ty::Error` (`<error>` vs
-// `!error`), `Ty::Future` (`future<..>` vs `Future<..>`), and synthetic effect
-// params (raw `__effect_param_N` vs `callback`). Diagnostics that interpolate
-// a `Ty` directly therefore get *almost* the user-facing string — which is why
-// the divergence keeps going unnoticed until one of those variants shows up.
-// The fix is to converge `Display` onto `render_user_facing` (or delete it and
-// force an explicit renderer at every site); until then, diagnostics must call
-// `render_user_facing()` rather than interpolate.
+/// [`Display`](fmt::Display)'s rendering: compact head names
+/// ([`HeadDisplay`]), `<error>` for the sentinel, raw type-variable names, and
+/// function parameters by type only. It elides the reserved `user` package like
+/// [`Ty::render_user_facing`] but differs from it on `Error`, on synthetic
+/// effect params (raw `__effect_param_N`, not `callback`) and on parameter
+/// names, so diagnostics must call `render_user_facing()` rather than
+/// interpolate a type.
+struct DisplayRender;
+
+impl<N: HeadDisplay> TyRenderStrategy<N> for DisplayRender {
+    fn qtn(&self, qtn: &N) -> String {
+        qtn.head_display_name()
+    }
+
+    fn type_var(&self, name: &Name) -> String {
+        name.to_string()
+    }
+
+    fn error(&self) -> &'static str {
+        "<error>"
+    }
+
+    fn param_names(&self) -> bool {
+        false
+    }
+}
+
 impl<N: Clone + HeadDisplay> fmt::Display for LoweringTy<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            LoweringTy::Int => write!(f, "int"),
-            LoweringTy::Float => write!(f, "float"),
-            LoweringTy::String => write!(f, "string"),
-            LoweringTy::Bool => write!(f, "bool"),
-            LoweringTy::Null => write!(f, "null"),
-            LoweringTy::Uint8Array => write!(f, "uint8array"),
-            LoweringTy::Literal(lit, _) => match lit {
-                Literal::Int(i) => write!(f, "{i}"),
-                Literal::Bigint(n) => write!(f, "{n}n"),
-                Literal::Float(s) => write!(f, "{s}"),
-                Literal::String(s) => write!(f, "{s:?}"),
-                Literal::Bool(b) => write!(f, "{b}"),
-            },
-            LoweringTy::Bigint => write!(f, "bigint"),
-            LoweringTy::Class(tn, args) | LoweringTy::GenericTypeAlias(tn, args) => {
-                write!(f, "{}", tn.head_display_name())?;
-                if !args.is_empty() {
-                    write!(f, "<")?;
-                    for (i, arg) in args.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{arg}")?;
-                    }
-                    write!(f, ">")?;
-                }
-                Ok(())
-            }
-            LoweringTy::Interface(tn, args, associated_bindings) => {
-                write!(f, "{}", tn.head_display_name())?;
-                if !args.is_empty() || !associated_bindings.is_empty() {
-                    write!(f, "<")?;
-                    let mut first = true;
-                    for arg in args {
-                        if !first {
-                            write!(f, ", ")?;
-                        }
-                        first = false;
-                        write!(f, "{arg}")?;
-                    }
-                    for (name, ty) in associated_bindings {
-                        if !first {
-                            write!(f, ", ")?;
-                        }
-                        first = false;
-                        write!(f, "{name} = {ty}")?;
-                    }
-                    write!(f, ">")?;
-                }
-                Ok(())
-            }
-            LoweringTy::Enum(tn) => write!(f, "{}", tn.head_display_name()),
-            LoweringTy::EnumVariant(tn, variant) => {
-                write!(f, "{}.{variant}", tn.head_display_name())
-            }
-            LoweringTy::TypeAlias(tn) => write!(f, "{}", tn.head_display_name()),
-            LoweringTy::List(inner) => {
-                inner.fmt_as_postfix_base(f)?;
-                write!(f, "[]")
-            }
-            LoweringTy::Map { key, value, .. } => write!(f, "map<{key}, {value}>"),
-            LoweringTy::Tuple(elements) => {
-                let parts: Vec<_> = elements.iter().map(ToString::to_string).collect();
-                write!(f, "{}", render_tuple(&parts))
-            }
-            LoweringTy::Union(types) => {
-                // `?` is sugar that exists only in source/lowering; after that a
-                // nullable type is a plain union and renders as `T | null`.
-                // Function members are parenthesized so a nullable callback reads
-                // as `((..) -> ..) | null`, not a function with `throws .. | null`.
-                let parts: Vec<std::string::String> = types
-                    .iter()
-                    .map(|ty| {
-                        let rendered = ty.to_string();
-                        if matches!(ty, LoweringTy::Function { .. }) {
-                            format!("({rendered})")
-                        } else {
-                            rendered
-                        }
-                    })
-                    .collect();
-                write!(f, "{}", parts.join(" | "))
-            }
-            LoweringTy::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                let param_strs: Vec<std::string::String> =
-                    params.iter().map(|p| p.ty.to_string()).collect();
-                write!(f, "({}) -> ", param_strs.join(", "))?;
-                ret.fmt_as_function_result(f)?;
-                write!(f, " throws {throws}")
-            }
-            LoweringTy::Unknown => write!(f, "unknown"),
-            LoweringTy::Future(value, error) => {
-                // The writable spelling — lowercase `future<…>` resolves
-                // nowhere, and a diagnostic must not teach it.
-                write!(f, "baml.future.Future<{value}, {error}>")
-            }
-            LoweringTy::TypeVar(name) => write!(f, "{name}"),
-            LoweringTy::AssociatedTypeProjection {
-                base,
-                interface,
-                member,
-                ..
-            } => write!(f, "({base} as {}).{member}", interface.to_ty()),
-            LoweringTy::Never => write!(f, "never"),
-            LoweringTy::Error => write!(f, "<error>"),
-            LoweringTy::Infer => write!(f, "_"),
-
-            // Opaque leaf types: render identically to `render_with` so the two
-            // renderers never diverge.
-            LoweringTy::Type => write!(f, "reflect.Type"),
-            LoweringTy::Resource => write!(f, "ai.Resource"),
-            LoweringTy::PromptAst => write!(f, "ai.Prompt"),
-        }
+        f.write_str(&self.render_with(&DisplayRender))
     }
 }
 

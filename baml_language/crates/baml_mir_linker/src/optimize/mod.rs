@@ -42,7 +42,6 @@ use baml_bcu::{
         memory::{ClobberModel, IndexTraps},
     },
 };
-use baml_type::RuntimeFunctionParamTy;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -568,48 +567,9 @@ pub(crate) fn normalize_runtime_union(members: Vec<RuntimeTy>) -> RuntimeTy {
 /// Recursively canonicalize every union inside `ty`.
 pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
     match ty {
-        RuntimeTy::List(inner) => RuntimeTy::List(Box::new(canonicalize_runtime_ty(*inner))),
-        RuntimeTy::Map { key, value } => RuntimeTy::Map {
-            key: Box::new(canonicalize_runtime_ty(*key)),
-            value: Box::new(canonicalize_runtime_ty(*value)),
-        },
         RuntimeTy::Union(members) => {
             normalize_runtime_union(members.into_iter().map(canonicalize_runtime_ty).collect())
         }
-        RuntimeTy::Tuple(members) => {
-            RuntimeTy::Tuple(members.into_iter().map(canonicalize_runtime_ty).collect())
-        }
-        RuntimeTy::Class(id, args) => {
-            RuntimeTy::Class(id, args.into_iter().map(canonicalize_runtime_ty).collect())
-        }
-        RuntimeTy::Interface(id, args, assoc) => RuntimeTy::Interface(
-            id,
-            args.into_iter().map(canonicalize_runtime_ty).collect(),
-            assoc
-                .into_iter()
-                .map(|(n, t)| (n, canonicalize_runtime_ty(t)))
-                .collect(),
-        ),
-        RuntimeTy::Function {
-            params,
-            ret,
-            throws,
-        } => RuntimeTy::Function {
-            params: params
-                .into_iter()
-                .map(|p| RuntimeFunctionParamTy {
-                    name: p.name,
-                    ty: canonicalize_runtime_ty(p.ty),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(canonicalize_runtime_ty(*ret)),
-            throws: Box::new(canonicalize_runtime_ty(*throws)),
-        },
-        RuntimeTy::Future(val, err) => RuntimeTy::Future(
-            Box::new(canonicalize_runtime_ty(*val)),
-            Box::new(canonicalize_runtime_ty(*err)),
-        ),
         RuntimeTy::AssociatedTypeProjection {
             base,
             interface,
@@ -631,7 +591,12 @@ pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
             )),
             member,
         },
-        other => other,
+        mut other => {
+            other.visit_children_mut(&mut |child| {
+                *child = canonicalize_runtime_ty(std::mem::replace(child, RuntimeTy::Unknown));
+            });
+            other
+        }
     }
 }
 

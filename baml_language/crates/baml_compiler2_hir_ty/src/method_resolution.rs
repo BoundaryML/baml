@@ -1109,66 +1109,41 @@ pub(crate) fn member_on_interface<'db>(
     name: &Name,
     existential: bool,
 ) -> Option<InterfaceMember<'db>> {
-    if let Some(interface) = mounted_interface_loc(db, &target.name) {
-        let row = extern_interface_row(db, interface);
-        let instantiation = interface_instantiation(receiver, target, row.generic_params.len())?;
-        if let Some(index) = row.fields.iter().position(|(field, ..)| field == name) {
-            let field_ty = declared_interface_field_ty(db, DeclRef::External(interface), index);
-            return Some(InterfaceMember {
-                ty: crate::lower::substitute_params(&field_ty, &instantiation),
-                is_method: false,
-                pending_own: None,
-                declarer: MemberDeclarer::VirtualField {
-                    interface: DeclRef::External(interface),
-                    realized: target.clone(),
-                    field_index: u32::try_from(index)
-                        .expect("mounted interface field count fits u32"),
-                },
-            });
-        }
-        // The row lives in a served package (the loc above proved it), so
-        // the ungated mint is the honest one here.
-        if let Some(method) = extern_interface_method(db, &target.name, name) {
-            let callable = DeclRef::External(method);
-            if existential && callable_breaks_one_self(db, callable) {
+    // Whichever lane declares the interface: its ref, frame width, the index
+    // of a field named `name` in its OWN declared field list, and (for source
+    // interfaces) its already-fetched item data so method lookup reuses it.
+    let (interface, generic_count, field_index, source_data) =
+        if let Some(interface) = mounted_interface_loc(db, &target.name) {
+            let row = extern_interface_row(db, interface);
+            (
+                DeclRef::External(interface),
+                row.generic_params.len(),
+                row.fields.iter().position(|(field, ..)| field == name),
+                None,
+            )
+        } else {
+            let Some(Definition::Interface(interface)) = facts.definition_of(&target.name) else {
                 return None;
-            }
-            let pending_own =
-                (!callable_signature(db, callable).generic_params.is_empty()).then(|| {
-                    PendingOwnGenerics {
-                        callable,
-                        prefix: instantiation.clone(),
-                        arms: None,
-                    }
-                });
-            return Some(InterfaceMember {
-                ty: instantiate_callable_signature(db, callable, &instantiation),
-                is_method: true,
-                pending_own,
-                declarer: MemberDeclarer::VirtualMethod {
-                    interface: DeclRef::External(interface),
-                    realized: target.clone(),
-                    method: callable,
-                },
-            });
-        }
-        return None;
-    }
-    let Some(Definition::Interface(interface)) = facts.definition_of(&target.name) else {
-        return None;
-    };
-    let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let instantiation = interface_instantiation(receiver, target, data.generic_params.len())?;
+            };
+            let data = baml_compiler2_hir::item_data::interface_data(db, interface);
+            (
+                DeclRef::Source(interface),
+                data.generic_params.len(),
+                data.fields.iter().position(|field| field.name == *name),
+                Some(data),
+            )
+        };
+    let instantiation = interface_instantiation(receiver, target, generic_count)?;
 
     // Fields first (mirroring the class path's field-before-method).
-    if let Some(index) = data.fields.iter().position(|field| field.name == *name) {
-        let field_ty = declared_interface_field_ty(db, DeclRef::Source(interface), index);
+    if let Some(index) = field_index {
+        let field_ty = declared_interface_field_ty(db, interface, index);
         return Some(InterfaceMember {
             ty: crate::lower::substitute_params(&field_ty, &instantiation),
             is_method: false,
             pending_own: None,
             declarer: MemberDeclarer::VirtualField {
-                interface: DeclRef::Source(interface),
+                interface,
                 realized: target.clone(),
                 // The index space every implementation is baked against
                 // is the interface's OWN declared field list, not the
@@ -1182,39 +1157,36 @@ pub(crate) fn member_on_interface<'db>(
     // Methods - default and required alike: ONE item kind, one
     // signature road (r-a's shape; `body: None` is body lowering's
     // business, never resolution's).
-    if let Some(&method) = data
-        .methods
-        .iter()
-        .find(|&&method| baml_compiler2_hir::item_data::function_data(db, method).name == *name)
-    {
-        let callable = DeclRef::Source(method);
-        if existential && callable_breaks_one_self(db, callable) {
-            return None;
-        }
-        // The interface frame is the receiver's business; the method's
-        // OWN generics (frame suffix, `map<R, E2>`, `seen<U>`) are the
-        // call site's - hand them back for turbofish/fresh-var filling.
-        let pending_own =
-            (!callable_signature(db, callable).generic_params.is_empty()).then(|| {
-                PendingOwnGenerics {
-                    callable,
-                    prefix: instantiation.clone(),
-                    arms: None,
-                }
-            });
-        return Some(InterfaceMember {
-            ty: instantiate_callable_signature(db, callable, &instantiation),
-            is_method: true,
-            pending_own,
-            declarer: MemberDeclarer::VirtualMethod {
-                interface: DeclRef::Source(interface),
-                realized: target.clone(),
-                method: callable,
-            },
-        });
+    let callable = match source_data {
+        // The row lives in a served package (the loc above proved it), so
+        // the ungated mint is the honest one here.
+        None => DeclRef::External(extern_interface_method(db, &target.name, name)?),
+        Some(data) => DeclRef::Source(*data.methods.iter().find(|&&method| {
+            baml_compiler2_hir::item_data::function_data(db, method).name == *name
+        })?),
+    };
+    if existential && callable_breaks_one_self(db, callable) {
+        return None;
     }
-
-    None
+    // The interface frame is the receiver's business; the method's
+    // OWN generics (frame suffix, `map<R, E2>`, `seen<U>`) are the
+    // call site's - hand them back for turbofish/fresh-var filling.
+    let pending_own =
+        (!callable_signature(db, callable).generic_params.is_empty()).then(|| PendingOwnGenerics {
+            callable,
+            prefix: instantiation.clone(),
+            arms: None,
+        });
+    Some(InterfaceMember {
+        ty: instantiate_callable_signature(db, callable, &instantiation),
+        is_method: true,
+        pending_own,
+        declarer: MemberDeclarer::VirtualMethod {
+            interface,
+            realized: target.clone(),
+            method: callable,
+        },
+    })
 }
 
 /// The declared type of the field at `index` in an interface's own field
@@ -1596,18 +1568,18 @@ fn interface_member_rows<'db>(
     existential: bool,
 ) -> Vec<(Name, bool, bool, MemberDecl<'db>)> {
     let mut rows = Vec::new();
+    let field_row = |interface, index, name: &Name| {
+        (
+            name.clone(),
+            false,
+            false,
+            MemberDecl::InterfaceField { interface, index },
+        )
+    };
     if let Some(interface) = crate::extern_loc::mounted_interface_loc(db, &target.name) {
         let row = crate::extern_loc::extern_interface_row(db, interface);
         for (index, (name, ..)) in row.fields.iter().enumerate() {
-            rows.push((
-                name.clone(),
-                false,
-                false,
-                MemberDecl::InterfaceField {
-                    interface: DeclRef::External(interface),
-                    index,
-                },
-            ));
+            rows.push(field_row(DeclRef::External(interface), index, name));
         }
         for exported in row.required_methods.iter().chain(row.default_methods) {
             let method = extern_interface_method(db, interface.head(db), &exported.name)
@@ -1629,15 +1601,7 @@ fn interface_member_rows<'db>(
     };
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
     for (index, field) in data.fields.iter().enumerate() {
-        rows.push((
-            field.name.clone(),
-            false,
-            false,
-            MemberDecl::InterfaceField {
-                interface: DeclRef::Source(interface),
-                index,
-            },
-        ));
+        rows.push(field_row(DeclRef::Source(interface), index, &field.name));
     }
     for (name, is_static, method) in declared_methods(db, &data.methods) {
         if existential && callable_breaks_one_self(db, DeclRef::Source(method)) {

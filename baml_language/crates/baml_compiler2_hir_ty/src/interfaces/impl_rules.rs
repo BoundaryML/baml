@@ -1794,89 +1794,20 @@ pub fn get_implements_block<'db>(
     }
 }
 
-/// Collect the package of every qualified type name occurring in `ty`.
+/// Collect the package of every qualified type name occurring in `ty`, in
+/// first-occurrence order.
 fn collect_ty_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
-    let push = |qtn: &DeclName, out: &mut Vec<baml_base::SourceRoot>| {
-        if !out.contains(&qtn.root()) {
-            out.push(qtn.root());
-        }
-    };
-    match ty {
-        Ty::Class(qtn, args) | Ty::GenericTypeAlias(qtn, args) => {
-            push(qtn, out);
-            for a in args {
-                collect_ty_packages(a, out);
-            }
-        }
-        Ty::Interface(qtn, args, assoc) => {
-            push(qtn, out);
-            for a in args {
-                collect_ty_packages(a, out);
-            }
-            for (_, t) in assoc {
-                collect_ty_packages(t, out);
-            }
-        }
-        Ty::Enum(qtn) | Ty::EnumVariant(qtn, _) | Ty::TypeAlias(qtn) => push(qtn, out),
-        Ty::List(inner) => {
-            collect_ty_packages(inner, out);
-        }
-        Ty::Map { key, value, .. } | Ty::Future(key, value) => {
-            collect_ty_packages(key, out);
-            collect_ty_packages(value, out);
-        }
-        Ty::Union(members) | Ty::Tuple(members) => {
-            for m in members {
-                collect_ty_packages(m, out);
-            }
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            for p in params {
-                collect_ty_packages(&p.ty, out);
-            }
-            collect_ty_packages(ret, out);
-            collect_ty_packages(throws, out);
-        }
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            collect_ty_packages(base, out);
-            collect_interface_packages(interface, out);
-        }
-        // No qualified name: primitives, literals, type variables, sentinels.
-        Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::TypeVar(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => {}
-    }
+    ty.visit_heads(&mut |head: &DeclName| push_package(head, out));
 }
 
 /// [`collect_ty_packages`] for an interface constraint.
 fn collect_interface_packages(iface: &baml_type::Interface, out: &mut Vec<baml_base::SourceRoot>) {
-    if !out.contains(&iface.name.root()) {
-        out.push(iface.name.root());
-    }
-    for g in &iface.generics {
-        collect_ty_packages(g, out);
-    }
-    for (_, t) in &iface.associated_types {
-        collect_ty_packages(t, out);
+    iface.visit_heads(&mut |head: &DeclName| push_package(head, out));
+}
+
+fn push_package(head: &DeclName, out: &mut Vec<baml_base::SourceRoot>) {
+    if !out.contains(&head.root()) {
+        out.push(head.root());
     }
 }
 

@@ -486,7 +486,6 @@ impl ProjectDatabase {
 pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diagnostic> {
     let file_id = file.file_id(db);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
 
     // ── 1. Parse errors ───────────────────────────────────────────────────────
     //
@@ -615,14 +614,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                         baml_compiler2_hir_ty::lower::signature_lowering_diagnostics(db, func_loc),
                     )
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
+                diagnostics.push(tir_error_to_diagnostic_for_file(
+                    db,
+                    file,
                     error,
                     range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                ));
             }
             for diagnostic in
                 baml_compiler2_hir_ty::infer::trace_hooks::declaration_diagnostics(db, func_loc)
@@ -654,14 +652,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                         no_values: *no_values,
                         kept: findings.kept.clone(),
                     };
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
+                    diagnostics.push(tir_error_to_diagnostic_for_file(
+                        db,
+                        file,
                         error,
                         range,
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                    ));
                 }
             }
         }
@@ -691,14 +688,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             let annotation = baml_compiler2_hir_ty::lower::let_lowering_diagnostics(db, let_loc);
             if tainted_decl {
                 for (range, error) in annotation {
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
+                    diagnostics.push(tir_error_to_diagnostic_for_file(
+                        db,
+                        file,
                         error,
                         range,
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                    ));
                 }
                 continue;
             }
@@ -734,14 +730,9 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 })
                 .chain(throws)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
-                    error,
-                    range,
-                    severity,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                diagnostics.push(tir_error_to_diagnostic_for_file(
+                    db, file, error, range, severity,
+                ));
             }
         }
         // CLASS generic-bound diagnostics.
@@ -749,14 +740,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             for (range, error) in
                 baml_compiler2_hir_ty::lower::class_lowering_diagnostics(db, class_loc)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
+                diagnostics.push(tir_error_to_diagnostic_for_file(
+                    db,
+                    file,
                     error,
                     range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                ));
             }
         }
         // `@json` ATTRIBUTE errors: a declaration's own, and each union its
@@ -821,14 +811,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             }
         }
         for (range, error) in errors {
-            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                message: error.render(&vp),
+            diagnostics.push(tir_error_to_diagnostic_for_file(
+                db,
+                file,
                 error,
                 range,
-                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                related: Vec::new(),
-            };
-            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+            ));
         }
         // LLM OUTPUT field warnings: an optional field an LLM function's
         // output reaches, which a model can never fill (E0185), at the
@@ -856,14 +845,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     let error = TirTypeError::LlmOutputFieldAlwaysNull {
                         field: field.name.clone(),
                     };
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
+                    diagnostics.push(tir_error_to_diagnostic_for_file(
+                        db,
+                        file,
                         error,
-                        range: source_map.type_refs.span(field.type_ref),
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                        source_map.type_refs.span(field.type_ref),
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                    ));
                 }
             }
         }
@@ -872,14 +860,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             for (range, error) in
                 baml_compiler2_hir_ty::lower::interface_lowering_diagnostics(db, iface_loc)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
+                diagnostics.push(tir_error_to_diagnostic_for_file(
+                    db,
+                    file,
                     error,
                     range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                ));
             }
         }
     }
@@ -903,14 +890,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 .cloned()
                 .chain(untagged.map(|error| (declaration_span, error)))
         {
-            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                message: error.render(&vp),
+            diagnostics.push(tir_error_to_diagnostic_for_file(
+                db,
+                file,
                 error,
                 range,
-                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                related: Vec::new(),
-            };
-            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+            ));
         }
     }
 
@@ -1204,12 +1190,9 @@ dependency's `{partner}`)"
             for (error, loc) in &mounted_structural {
                 for span in impl_diagnostic_spans(loc, sm) {
                     diagnostics.push(
-                        Diagnostic::error(
-                            tir_type_error_to_diagnostic_id(error),
-                            error.render(&vp),
-                        )
-                        .with_primary_span(span)
-                        .with_phase(DiagnosticPhase::Type),
+                        Diagnostic::error(error.diagnostic_id(), error.render(&vp))
+                            .with_primary_span(span)
+                            .with_phase(DiagnosticPhase::Type),
                     );
                 }
             }
@@ -1228,7 +1211,7 @@ dependency's `{partner}`)"
         for (error, loc) in structural.into_iter().flatten().chain(signatures) {
             for span in impl_diagnostic_spans(loc, sm) {
                 diagnostics.push(
-                    Diagnostic::error(tir_type_error_to_diagnostic_id(error), error.render(&vp))
+                    Diagnostic::error(error.diagnostic_id(), error.render(&vp))
                         .with_primary_span(span)
                         .with_phase(DiagnosticPhase::Type),
                 );
@@ -1877,6 +1860,29 @@ fn tir_rendered_to_diagnostic_for_file(
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
 }
 
+/// [`tir_rendered_to_diagnostic_for_file`] for an error found outside a body,
+/// with no related notes. The rendered `message` is not read on this path:
+/// the source-aware text replaces it.
+fn tir_error_to_diagnostic_for_file(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    error: TirTypeError,
+    range: TextRange,
+    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity,
+) -> Diagnostic {
+    tir_rendered_to_diagnostic_for_file(
+        db,
+        file,
+        baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
+            error,
+            message: String::new(),
+            range,
+            severity,
+            related: Vec::new(),
+        },
+    )
+}
+
 fn new_tir_diagnostic(
     vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
     error: &TirTypeError,
@@ -1895,23 +1901,32 @@ fn new_tir_diagnostic(
             .with_primary(span, label)
             .with_phase(DiagnosticPhase::Type);
     }
-    if let TirTypeError::ComputedGenericArgumentRequiresLetType { name } = error {
-        return runtime_type::computed_generic_argument_requires_let_type(name.as_str())
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::BoundedLetTypeRequiresElse { name } = error {
-        return runtime_type::bounded_let_type_requires_else(name.as_str())
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::LetTypePendingOperand = error {
-        return runtime_type::let_type_pending_operand()
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::CannotConstructReflectionKind { class_name } = error {
-        return runtime_type::cannot_construct_reflection_kind(&vp.path(class_name))
+    // The errors whose whole diagnostic the shared runtime-type vocabulary
+    // spells, at the primary span.
+    let runtime = match error {
+        TirTypeError::ComputedGenericArgumentRequiresLetType { name } => Some(
+            runtime_type::computed_generic_argument_requires_let_type(name.as_str()),
+        ),
+        TirTypeError::BoundedLetTypeRequiresElse { name } => {
+            Some(runtime_type::bounded_let_type_requires_else(name.as_str()))
+        }
+        TirTypeError::LetTypePendingOperand => Some(runtime_type::let_type_pending_operand()),
+        TirTypeError::CannotConstructReflectionKind { class_name } => Some(
+            runtime_type::cannot_construct_reflection_kind(&vp.path(class_name)),
+        ),
+        TirTypeError::CannotConstructBuiltinCompanion {
+            class_name,
+            companion,
+        } => Some(runtime_type::cannot_construct_builtin_companion(
+            &vp.path(class_name),
+            companion.builtin,
+            companion.origin,
+            companion.carries_methods,
+        )),
+        _ => None,
+    };
+    if let Some(diagnostic) = runtime {
+        return diagnostic
             .with_primary_span(span)
             .with_phase(DiagnosticPhase::Type);
     }
@@ -1940,20 +1955,6 @@ fn new_tir_diagnostic(
             .with_primary(span, label)
             .with_phase(DiagnosticPhase::Type);
     }
-    if let TirTypeError::CannotConstructBuiltinCompanion {
-        class_name,
-        companion,
-    } = error
-    {
-        return runtime_type::cannot_construct_builtin_companion(
-            &vp.path(class_name),
-            companion.builtin,
-            companion.origin,
-            companion.carries_methods,
-        )
-        .with_primary_span(span)
-        .with_phase(DiagnosticPhase::Type);
-    }
     if matches!(
         error,
         TirTypeError::TypeMismatch { .. }
@@ -1971,7 +1972,7 @@ fn new_tir_diagnostic(
             .with_primary(span, message)
             .with_phase(DiagnosticPhase::Type);
     }
-    let id = tir_type_error_to_diagnostic_id(error);
+    let id = error.diagnostic_id();
     let headline = match error {
         TirTypeError::ImplicitUnit { .. } => Some("missing value"),
         _ => None,
@@ -2076,403 +2077,49 @@ fn rich_source_aware_tir_type_error_message(
                 .type_expr(ty(found))
                 .text(after)
         }
-        _ => DiagnosticText::from(source_aware_tir_type_error_message(db, file, error)),
-    }
-}
-
-fn source_aware_tir_type_error_message(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    error: &TirTypeError,
-) -> String {
-    let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
-    match error {
-        TirTypeError::TypeMismatch { expected, got } => {
-            format!("type mismatch: expected {}, got {}", ty(expected), ty(got))
-        }
-        TirTypeError::UnresolvedMember {
-            base_type: Ty::Unknown,
-            member,
-        } => {
-            format!("cannot access field `{member}` on `unknown`")
-        }
-        TirTypeError::UnresolvedMember { base_type, member } => {
-            format!("type `{}` has no member `{member}`", ty(base_type))
-        }
-        TirTypeError::NotCallable { ty: callee_ty } => {
-            format!(
-                "`{}` is not a function — it cannot be called",
-                ty(callee_ty)
-            )
-        }
-        TirTypeError::NotIterable { ty: iter_ty } => {
-            format!("cannot iterate over type `{}`", ty(iter_ty))
-        }
-        TirTypeError::NotIndexable { ty: index_ty } => {
-            format!("type `{}` is not indexable", ty(index_ty))
-        }
-        TirTypeError::InvalidBinaryOp { op, lhs, rhs } => {
-            format!(
-                "operator `{op}` cannot be applied to `{}` and `{}`",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
-        TirTypeError::InvalidUnaryOp { op, operand } => {
-            format!("operator `{op}` cannot be applied to `{}`", ty(operand))
-        }
-        TirTypeError::OrderingDifferentTypes { op, lhs, rhs } => {
-            format!(
-                "cannot order `{}` and `{}` with `{op}`: ordering requires both operands \
-                 to have the same type",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
-        TirTypeError::OrderingRequiresCompare { op, ty: operand_ty } => {
-            format!(
-                "`{}` does not implement `Compare`, so it cannot be ordered with `{op}`",
-                ty(operand_ty)
-            )
-        }
-        TirTypeError::ComparisonAlwaysDisjoint { op, lhs, rhs } => {
-            let always = if matches!(op, baml_compiler2_ast::BinaryOp::Ne) {
-                "true"
-            } else {
-                "false"
-            };
-            format!(
-                "`{}` and `{}` share no value, so this comparison is always {always}",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
         TirTypeError::NonExhaustiveMatch {
             scrutinee_type,
             missing_cases,
-        } => {
-            if missing_cases.is_empty() {
-                format!("non-exhaustive match on type {}", ty(scrutinee_type))
-            } else {
-                format!(
-                    "non-exhaustive match on type {}; missing: {}",
-                    ty(scrutinee_type),
-                    missing_cases.join(", ")
-                )
-            }
-        }
+        } => DiagnosticText::from(if missing_cases.is_empty() {
+            format!("non-exhaustive match on type {}", ty(scrutinee_type))
+        } else {
+            format!(
+                "non-exhaustive match on type {}; missing: {}",
+                ty(scrutinee_type),
+                missing_cases.join(", ")
+            )
+        }),
         TirTypeError::NonExhaustiveCatchAll {
             keyword,
             caught_type,
             missing_cases,
-        } => {
-            if missing_cases.is_empty() {
-                format!("non-exhaustive {keyword} on type {}", ty(caught_type))
-            } else {
-                format!(
-                    "non-exhaustive {keyword} on type {}; missing: {}",
-                    ty(caught_type),
-                    missing_cases.join(", ")
-                )
-            }
-        }
+        } => DiagnosticText::from(if missing_cases.is_empty() {
+            format!("non-exhaustive {keyword} on type {}", ty(caught_type))
+        } else {
+            format!(
+                "non-exhaustive {keyword} on type {}; missing: {}",
+                ty(caught_type),
+                missing_cases.join(", ")
+            )
+        }),
         TirTypeError::OrPatternBindingTypeMismatch {
             name,
             first_type,
             other_type,
-        } => {
-            format!(
-                "or-pattern binding `{name}` has conflicting types: {} and {}",
-                ty(first_type),
-                ty(other_type)
-            )
-        }
-        TirTypeError::ThrowsContractViolation {
-            declared,
-            extra,
-            unknown_help,
-        } => {
-            let help = unknown_help.as_ref().map_or_else(String::new, |help| {
-                baml_compiler2_hir_ty::diagnostics::unknown_throws_violation_help(
-                    declared, help, &ty,
-                )
-            });
-            format!(
-                "declared throws is `{}`, but this function may also throw `{}`{help}",
-                ty(declared),
-                ty(extra)
-            )
-        }
-        TirTypeError::CallbackThrowsContractViolation {
-            callback_name,
-            declared,
-            concrete_throws,
-        } => {
-            if let Some(concrete_throws) = concrete_throws {
-                format!(
-                    "this body may throw through callback `{callback_name}`, but declared throws is `{}`. Add `throws {}` to the callback, catch the call, or make the callback non-throwing.",
-                    ty(declared),
-                    ty(concrete_throws)
-                )
-            } else {
-                format!(
-                    "this body may throw through callback `{callback_name}`, but declared throws is `{}`. The callback type does not say what it can throw. If `{callback_name}` is an infallible host callback, annotate it with `throws never`; otherwise catch the call or let the enclosing function declare/propagate the callback's throws.",
-                    ty(declared)
-                )
-            }
-        }
+        } => DiagnosticText::from(format!(
+            "or-pattern binding `{name}` has conflicting types: {} and {}",
+            ty(first_type),
+            ty(other_type)
+        )),
         // Both spellings that write an interface qualifier report here:
         // `x.upcast<T>()` and `(Base as T).item`.
-        TirTypeError::InvalidInterfaceUpcastTarget { target } => {
-            format!("expected an interface qualifier, got {}", ty(target))
-        }
-        _ => error.render(&baml_compiler2_hir_ty::render::Viewpoint::for_file(
-            db, file,
+        TirTypeError::InvalidInterfaceUpcastTarget { target } => DiagnosticText::from(format!(
+            "expected an interface qualifier, got {}",
+            ty(target)
         )),
-    }
-}
-
-/// Map a `TirTypeError` to an approximate `DiagnosticId` for structural items.
-///
-/// This is used when we have access to the typed `TirTypeError` (for class field
-/// and type alias diagnostics) rather than just the rendered string.
-fn tir_type_error_to_diagnostic_id(
-    error: &baml_compiler2_hir_ty::diagnostics::TirTypeError,
-) -> DiagnosticId {
-    use baml_compiler2_hir_ty::diagnostics::TirTypeError;
-    match error {
-        TirTypeError::InvalidTraceHook { .. } | TirTypeError::InvalidTrustMeBroBody { .. } => {
-            DiagnosticId::MalformedAttribute
-        }
-        TirTypeError::TypeMismatch { .. } | TirTypeError::ListPatternNeverMatches { .. } => {
-            DiagnosticId::TypeMismatch
-        }
-        TirTypeError::UnresolvedMember { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::UnionMemberNoCommonInterface { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::UnionMemberAssociatedTypeConflict { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::UnknownClassField { .. } | TirTypeError::UnknownClassPatternField { .. } => {
-            DiagnosticId::NoSuchField
-        }
-        TirTypeError::UnknownClassPropertyShorthand { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::MissingRequiredClassFields { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::UnresolvedName { .. } | TirTypeError::UnresolvedPropertyShorthand { .. } => {
-            DiagnosticId::UnknownVariable
-        }
-        TirTypeError::ComputedGenericArgumentRequiresLetType { name } => {
-            runtime_type::computed_generic_argument_requires_let_type(name.as_str()).id
-        }
-        TirTypeError::BoundedLetTypeRequiresElse { name } => {
-            runtime_type::bounded_let_type_requires_else(name.as_str()).id
-        }
-        TirTypeError::LetTypePendingOperand => runtime_type::let_type_pending_operand().id,
-        TirTypeError::MountedPackageCallUnsupported { path } => {
-            runtime_type::mounted_package_call_unsupported(path.as_str()).id
-        }
-        TirTypeError::InvalidAssignmentTarget { .. } => DiagnosticId::InvalidSyntax,
-        TirTypeError::InvalidRegexPattern { .. } => DiagnosticId::InvalidRegexPattern,
-        TirTypeError::CannotConstructReflectionKind { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::CannotConstructAlias { .. }
-        | TirTypeError::ConstructedTypeParameter { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::CannotConstructBuiltinCompanion { .. } => {
-            DiagnosticId::CannotConstructBuiltinCompanion
-        }
-        TirTypeError::DeadCode { .. } => DiagnosticId::UnreachableCode,
-        TirTypeError::ConditionAlwaysConstant { .. }
-        | TirTypeError::UncalledFunctionInCondition { .. } => DiagnosticId::ConditionAlwaysConstant,
-        TirTypeError::UnitExpected { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::SpreadTypeMismatch { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
-        TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
-        TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
-        TirTypeError::ExplicitCleanupCall => DiagnosticId::ExplicitCleanupCall,
-        TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
-        TirTypeError::InvalidMapKeyType { .. } => DiagnosticId::InvalidMapKeyType,
-        TirTypeError::InvalidBinaryOp { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::OrderingDifferentTypes { .. }
-        | TirTypeError::OrderingRequiresCompare { .. }
-        | TirTypeError::ComparisonAlwaysDisjoint { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::InvalidUnaryOp { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::UnresolvedType { .. } => DiagnosticId::UnknownType,
-        TirTypeError::ItemShadowsPackage { .. } => DiagnosticId::UnknownVariable,
-        TirTypeError::RemovedReflectSpelling { .. } => DiagnosticId::RemovedFeature,
-        TirTypeError::NonInterfaceProjectionQualifier => DiagnosticId::TypeMismatch,
-        TirTypeError::TupleElementNotAssignable | TirTypeError::FunctionFieldNeedsParens => {
-            DiagnosticId::TypeMismatch
-        }
-        TirTypeError::TupleIndexOutOfRange { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::TupleTypeTestNeverMatches { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::UnknownAssociatedType { .. } => DiagnosticId::UnknownType,
-        TirTypeError::AmbiguousAssociatedTypeProjection { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::ArgumentCountMismatch { .. }
-        | TirTypeError::PositionalArgumentAfterNamed
-        | TirTypeError::DuplicateNamedArgument { .. }
-        | TirTypeError::UnknownNamedArgument { .. }
-        | TirTypeError::TraceUnsupportedCall
-        | TirTypeError::DefaultedParamPassedPositionally { .. }
-        | TirTypeError::MissingRequiredArgument { .. } => DiagnosticId::ArgumentCountMismatch,
-        TirTypeError::RequiredParamAfterDefault { .. }
-        | TirTypeError::SelfParamDefault
-        | TirTypeError::SelfParamOutsideMethod
-        | TirTypeError::DefaultParamForwardReference { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::ImplicitUnit { .. } => DiagnosticId::MissingReturnExpression,
-        TirTypeError::AliasCycle { .. } => DiagnosticId::AliasCycle,
-        TirTypeError::ClassCycle { .. } => DiagnosticId::ClassCycle,
-        TirTypeError::NonExhaustiveMatch { .. } | TirTypeError::NonExhaustiveCatchAll { .. } => {
-            DiagnosticId::NonExhaustiveMatch
-        }
-        TirTypeError::UnreachableArm => DiagnosticId::UnreachableArm,
-        TirTypeError::OrPatternBindingTypeMismatch { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::GenericClassDestructureRequiresTypeArgs { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::RestSubPatternNotBinding => DiagnosticId::TypeMismatch,
-        TirTypeError::RefutablePatternInLet { .. } => DiagnosticId::RefutablePatternInLet,
-        TirTypeError::IrrefutablePatternInIfLet => DiagnosticId::IrrefutablePatternInIfLet,
-        TirTypeError::LetElseMustDiverge { .. } => DiagnosticId::LetElseMustDiverge,
-        TirTypeError::IrrefutablePatternInLetElse => DiagnosticId::IrrefutablePatternInLetElse,
-        TirTypeError::IrrefutablePatternInWhileLet => DiagnosticId::IrrefutablePatternInWhileLet,
-        TirTypeError::InvalidCatchBindingType { .. } => DiagnosticId::InvalidCatchBindingType,
-        TirTypeError::DeferControlFlowEscape { .. } => DiagnosticId::DeferControlFlowEscape,
-        TirTypeError::LoopControlOutsideLoop { .. } => DiagnosticId::LoopControlOutsideLoop,
-        TirTypeError::LoopControlInLoopHeader { .. } => DiagnosticId::LoopControlInLoopHeader,
-        TirTypeError::ThrowsContractViolation { .. }
-        | TirTypeError::CallbackThrowsContractViolation { .. } => {
-            DiagnosticId::ThrowsContractViolation
-        }
-        TirTypeError::ExtraneousThrowsDeclaration { .. }
-        | TirTypeError::ImpreciseUnknownThrows { .. } => DiagnosticId::ThrowsContractExtraneous,
-        TirTypeError::CannotInferTypeParameter { .. }
-        | TirTypeError::CannotInferAssociatedType { .. }
-        | TirTypeError::ConflictingTypeArguments { .. } => DiagnosticId::UnknownType,
-        TirTypeError::CannotInferLambdaParamType { .. } => DiagnosticId::UnknownType,
-        TirTypeError::WrongNumberOfTypeArgs { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::TypeIsNotGeneric { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::GenericFunctionValueNotSpecialized { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::WrongTypeArgArity { .. } => DiagnosticId::ArgumentCountMismatch,
-        TirTypeError::ScopedTypeEscapesBlock { .. } => DiagnosticId::ScopedTypeEscapesBlock,
-        TirTypeError::CannotConstructOpaqueClass { .. } => DiagnosticId::CannotConstructOpaqueClass,
-        // Optional chaining diagnostics
-        TirTypeError::UnnecessaryOptionalChaining { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::UnnecessaryNullCoalesce { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::SuggestNullCoalesce { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::NullCoalesceWithNull { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::NullableMemberAccess { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::TaggedTagNotAFunction { .. } => DiagnosticId::NotCallable,
-        TirTypeError::TaggedTagNotMarked { .. } | TirTypeError::TaggedTagBadBodyParam { .. } => {
-            DiagnosticId::TypeMismatch
-        }
-        TirTypeError::InterpolatedValueMaybeNull { .. }
-        | TirTypeError::RoleMarkerInUntaggedTemplate { .. }
-        | TirTypeError::OutputFormatNotCalled => DiagnosticId::TypeMismatch,
-        TirTypeError::AmbiguousInterfaceMethod { .. } => DiagnosticId::AmbiguousInterfaceMethod,
-        TirTypeError::AmbiguousInterfaceField { .. } => DiagnosticId::AmbiguousInterfaceField,
-        TirTypeError::InterfaceFieldRequiresProjection { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::InterfaceFieldRequiresQualifiedConstruction { .. } => {
-            DiagnosticId::NoSuchField
-        }
-        TirTypeError::InvalidInterfaceUpcastTarget { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::InterfaceMemberRequiresReceiver { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::InvalidSelfCallThroughInterface { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::SelflessMethodNeedsConcreteSelf { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::SelflessInstanceMember { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::ErasedSelfMethodValue { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::DefaultOnRequiredMethod { .. } => DiagnosticId::DefaultOnRequiredMethod,
-        TirTypeError::BareDefaultKeyword => DiagnosticId::BareDefaultKeyword,
-        TirTypeError::TypeDoesNotImplementInterface { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::BlanketBoundNotSatisfied { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::GenericBoundNotInterface { .. } => DiagnosticId::GenericBoundNotInterface,
-        // Builtin interfaces (BEP-062, E0153/E0154).
-        TirTypeError::BuiltinInterfaceNotImplementable { .. } => {
-            DiagnosticId::BuiltinInterfaceNotImplementable
-        }
-        TirTypeError::BuiltinInterfaceNotABound { .. } => DiagnosticId::BuiltinInterfaceNotABound,
-        // A `_` placeholder in a non-inferable position.
-        TirTypeError::CannotInferType | TirTypeError::WildcardInProjectionSubject => {
-            DiagnosticId::WildcardTypeNotAllowed
-        }
-        TirTypeError::TypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
-        TirTypeError::ReceiverTypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
-        TirTypeError::AmbiguousImplementation { .. } => DiagnosticId::TypeMustBeKnown,
-        // Generic-parameter / associated-type declaration hygiene.
-        TirTypeError::TypeParamShadowed { .. }
-        | TirTypeError::TypeParamShadowedImplParam { .. }
-        | TirTypeError::DuplicateGenericParam { .. }
-        | TirTypeError::UnusedTypeAliasGenericParam { .. }
-        | TirTypeError::DuplicateAssociatedType { .. }
-        | TirTypeError::AssociatedTypeConflictsWithGenericParam { .. } => {
-            DiagnosticId::DuplicateField
-        }
-        // Generic type-argument constraints.
-        TirTypeError::BoundedTypeArgNotConcrete { .. }
-        | TirTypeError::MissingAssociatedTypeBindings { .. }
-        | TirTypeError::AmbiguousInterfacePatternBindings { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::InterfaceProjectionBase { .. } => DiagnosticId::InterfaceProjectionBase,
-        // `$init` effect rules.
-        TirTypeError::InitIoNotAllowed { .. } => DiagnosticId::InitIoNotAllowed,
-        TirTypeError::InitSuspendNotAllowed { .. } => DiagnosticId::InitSuspendNotAllowed,
-        TirTypeError::InitThrowNotHandled { .. } => DiagnosticId::InitThrowNotHandled,
-        TirTypeError::LlmOutputMemberDropped { .. } => DiagnosticId::LlmOutputMemberDropped,
-        TirTypeError::LlmOutputFieldAlwaysNull { .. } => DiagnosticId::LlmOutputFieldAlwaysNull,
-        TirTypeError::JsonAttributesWithOverride { .. }
-        | TirTypeError::JsonRestFieldType { .. }
-        | TirTypeError::JsonRestRenamed { .. }
-        | TirTypeError::JsonRestRepeated { .. }
-        | TirTypeError::JsonAttributeSkipped { .. }
-        | TirTypeError::JsonFallbackFieldNotLiteral { .. }
-        | TirTypeError::JsonFallbackNoTag { .. }
-        | TirTypeError::JsonFallbackUntaggedMember { .. }
-        | TirTypeError::JsonFallbackOverlap { .. } => DiagnosticId::InvalidJsonAttribute,
-        // Global variables.
-        TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
-        TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
-        TirTypeError::GlobalInitializationCycle { .. } => DiagnosticId::GlobalInitializationCycle,
-        // Interface impl conformance (BEP-044, E0113–E0139): tir2 owns these and
-        // check.rs surfaces them via `check_interfaces`.
-        TirTypeError::MissingInterfaceMethod { .. } => DiagnosticId::MissingInterfaceMethod,
-        TirTypeError::OutOfBodyImplementsInClassOnlyInterface { .. } => {
-            DiagnosticId::OutOfBodyImplementsInClassOnlyInterface
-        }
-        TirTypeError::RustClassImplementsCleanup { .. } => DiagnosticId::RustClassImplementsCleanup,
-        TirTypeError::UnknownInterfaceMember { .. } => DiagnosticId::UnknownInterfaceMember,
-        TirTypeError::MissingInterfaceField { .. } => DiagnosticId::MissingInterfaceField,
-        TirTypeError::InterfaceFieldTypeMismatch { .. } => DiagnosticId::InterfaceFieldTypeMismatch,
-        TirTypeError::InterfaceMethodSignatureMismatch { .. }
-        | TirTypeError::InterfaceMethodAddsGenericBound { .. } => {
-            DiagnosticId::InterfaceMethodSignatureMismatch
-        }
-        TirTypeError::MissingRequiredInterface { .. } => DiagnosticId::MissingRequiredInterface,
-        TirTypeError::ImplTargetNotInterface { .. } => DiagnosticId::NotAnInterface,
-        TirTypeError::ImplTargetNotConcrete { .. } => DiagnosticId::ImplTargetNotConcrete,
-        TirTypeError::UnconstrainedImplTypeParam { .. } => DiagnosticId::UnconstrainedImplTypeParam,
-        TirTypeError::ImplViolatesOrphanRule { .. } => DiagnosticId::ImplViolatesOrphanRule,
-        TirTypeError::UnknownInterfaceFieldLink { .. } => DiagnosticId::UnknownInterfaceFieldLink,
-        TirTypeError::UnknownClassFieldInInterfaceLink { .. } => {
-            DiagnosticId::UnknownClassFieldInInterfaceLink
-        }
-        TirTypeError::DuplicateInterfaceFieldLink { .. } => {
-            DiagnosticId::DuplicateInterfaceFieldLink
-        }
-        TirTypeError::SelfInInterfaceField { .. } => DiagnosticId::SelfInInterfaceField,
-        TirTypeError::SelfInAssociatedTypeDefault { .. } => {
-            DiagnosticId::SelfInAssociatedTypeDefault
-        }
-        TirTypeError::InterfaceRequiresNonInterface { .. } => {
-            DiagnosticId::InterfaceRequiresNonInterface
-        }
-        // The `requires` graph is the trait-model successor to `extends`; it shares E0118.
-        TirTypeError::InterfaceRequiresCycle { .. } => DiagnosticId::InterfaceExtendsCycle,
-        // Associated-binding hygiene and cyclic/throwless impl-header
-        // well-formedness have no dedicated codes yet; surface as generic type
-        // errors.
-        TirTypeError::UnknownAssociatedTypeBinding { .. }
-        | TirTypeError::DuplicateAssociatedTypeBinding { .. }
-        | TirTypeError::MissingImplAssociatedTypeBinding { .. }
-        | TirTypeError::AssociatedTypeBindingsOnImplementsTarget { .. }
-        | TirTypeError::AssociatedTypeBindingViolatesBound { .. }
-        | TirTypeError::AssociatedTypeDefaultViolatesBound { .. }
-        | TirTypeError::CyclicImplHeader => DiagnosticId::TypeMismatch,
-        TirTypeError::InterfaceMethodMissingThrows { .. } => {
-            DiagnosticId::InterfaceMethodMissingThrows
-        }
-        TirTypeError::FunctionTypeMissingThrows => DiagnosticId::FunctionTypeMissingThrows,
+        _ => DiagnosticText::from(error.render(
+            &baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file),
+        )),
     }
 }
 
