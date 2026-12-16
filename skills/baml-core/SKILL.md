@@ -21,6 +21,7 @@ It largely behaves like something between TypeScript and Rust: the syntax reads 
 brew install baml                # CLI binary: `baml`
 
 baml init                        # new project (baml.toml + baml_src/)
+baml init --workspace            # several packages, or a repo that has other code too
 baml help <command>              # CLI options and examples
 baml describe baml.json          # reference for any module/type/method/signature/keyword
 baml describe Array --limit 120  #   (Array, String, Map, assert, match, patterns, spawn, python, ...)
@@ -42,6 +43,38 @@ baml <command> --output-format json  # one JSON document on stdout, status on st
 
 - `baml pack` can create a binary.
 - **Call BAML from Python / TS.** Declare a `[generator.<name>]` in `baml.toml`, run `baml generate`, then import the typed `baml_sdk`. Install + usage: `baml describe python` / `baml describe typescript` / `baml describe baml_sdk`. The selected toolchain must match the installed language bridge; use `baml toolchain use <channel-or-version>` to select it. Keep AI-related things and workflow logic in BAML as much as possible.
+
+## Workspaces
+
+Use one for several BAML packages, or to add BAML to a repo with several parts. One package needs only `baml init`.
+
+```text
+baml.workspace.toml              # marks the top; may be empty
+apps/triage/{baml.toml,baml_src/}      # things you run; nothing can depend on an app
+packages/tickets/{baml.toml,baml_src/} # code that packages share
+web/  data/  packages/ui-kit/    # other code can sit anywhere, and is ignored
+```
+
+```bash
+baml init --workspace            # at the top; also creates a first app, named like the folder
+baml new tickets                 # packages/tickets/
+baml new --app triage            # apps/triage/
+baml init                        # inside an existing folder of packages/ or apps/: makes it a package
+```
+
+- **Names** have lowercase letters, digits and `_`. `baml new my-tools` makes the folder `my-tools` and the package `my_tools`.
+- **Dependencies** go in the `baml.toml` of the package that uses them, and code uses that name: `tickets.Ticket`.
+
+```toml
+[dependencies]
+tickets = { path = "../../packages/tickets" }   # from an app; from a package: "../tickets"
+```
+
+- **Only `baml_src/` is read.** A `.baml` file in no package is an error (move it, delete it, or ignore it with `.gitignore`); one next to a `baml_src/` is skipped with a warning.
+- **From the top**, `baml check`, `test`, `fmt` and `generate` cover every package; `-p <package>` picks one. `baml run`, `pack`, `codequality`, `generate add`, and `describe` for a package's own names need `-p <package>`. Inside a package's folder, all of them act on that package.
+- **`baml test` in a git repo runs only the tests that your uncommitted changes can affect.** `baml test --all` runs everything.
+- **Paths.** A generator's `output_dir` is relative to its package's `baml.toml`. Relative paths in a program resolve from the folder where the command runs, also with `-p`.
+- **Recordings.** `baml run` and `baml test` write to `.baml/` in each package. Add `.baml/` to `.gitignore`.
 
 ## Language essentials
 
@@ -75,7 +108,6 @@ The rest of the language:
 - **Tuples.** `let pair: (int, string) = (1, "a");` groups values with fixed, individually typed slots. Read with `pair.0` / `pair.1`, or destructure with `let (let n, let s) = pair;`. Slots cannot be reassigned. A one-element tuple needs a trailing comma: `(int,)` / `(1,)`.
 - **Strings.** Backtick strings interpolate `${...}`; the old `#" "#` syntax is removed. Escape with `` \` `` / `\${`; nest with extra backticks.
 - **Namespaces = folders, no imports.** A project's `.baml` files are in its `baml_src/`, and only there. Files directly in `baml_src/` are the `root` namespace, and every folder of BAML files inside it is a namespace named exactly like the folder: `baml_src/billing/` is `root.billing`, `baml_src/billing/stripe/` is `root.billing.stripe`. So folder names must be BAML names, and not keywords (`tests/`, not `test/`). A folder starting with `_` is not a namespace: its files belong to the namespace around it. A folder with its own `baml.toml` is a separate package. Same namespace = same scope: files share definitions with no import. To reach *another* namespace, use the **absolute** path `root.<ns>.<name>` (for example, `root.llm.Response`). Run a target by its namespace-relative path (`baml run agent.main`), but `baml run -e` evaluates in the root scope, so reach in with the absolute form: `baml run -e 'root.agent.main()'`. Keep namespaces as flat as practical, like Go packages.
-- **Workspaces = several packages.** A folder with a `baml.workspace.toml` (it may be empty) is the top. Packages are only the direct children of `apps/` (nothing can depend on them) and `packages/`. `baml init --workspace` starts one, and `baml new auth` / `baml new --app web` add to it. A package lists what it uses under `[dependencies]` (`auth = { path = "../auth" }`, or `auth = { workspace = true }` for an entry in `baml.workspace.toml`) and refers to it by that name: `auth.User`. At the top, `baml check`, `test`, `fmt` and `generate` cover every package; `baml run`, `pack` and `describe` need `-p <package>`.
 - **Logging.** BAML has `log.info(..)`, `log.debug(..)`, `log.warn(..)`, and `log.error(..)`.
 - **Reflection.** BAML has full reflection: `reflect.Type.of<T>()`, function signatures, `reflect.call_any`, and classes and enums built at runtime. `reflect.Package.current().globals()` maps each global (clients included) to its value; `get_global<T>(name)` / `find_global<T>(name)` read one by name. Explore it with `baml describe reflect`.
 
