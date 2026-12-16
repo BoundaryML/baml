@@ -3,7 +3,7 @@
 //! Layered directly on `bex2_heap_types` internally while presenting a completely
 //! safe, borrow-checked public API (`Gc<'s>`, `Ref<'a, M>`, `Root<'s, M>`,
 //! `AsyncCx<'s>`, `AsyncGc<'s, 'gc>`, `AsyncRoot<'s, M>`, `ArrayBuilder`,
-//! `MapBuilder`, `BytesLease`, `StrLease`) with zero raw pointers and zero
+//! `MapBuilder`, `BamlBytes`, `BamlStr`) with zero raw pointers and zero
 //! `bex2_heap_types` re-exports.
 
 #![allow(unsafe_code, clippy::missing_safety_doc)]
@@ -39,6 +39,7 @@ use call::{CallOutcome, CallTask};
 #[cfg(feature = "serde")]
 pub use serde;
 
+pub mod api;
 mod call;
 pub mod host;
 
@@ -136,9 +137,9 @@ pub struct BamlCtx {
 /// mutator to copy-on-write into a fresh buffer instead of mutating these bytes
 /// in place.
 #[derive(Clone, Default)]
-pub struct BytesLease(Option<bex2_heap_types::ThinArc<[u8]>>);
+pub struct BamlBytes(Option<bex2_heap_types::ThinArc<[u8]>>);
 
-impl BytesLease {
+impl BamlBytes {
     #[inline]
     pub const fn empty() -> Self {
         Self(None)
@@ -288,7 +289,7 @@ macro_rules! impl_slice_lease {
 }
 
 impl_slice_lease!(
-    BytesLease,
+    BamlBytes,
     slice: [u8],
     owned: Vec<u8>,
     as_slice: as_slice,
@@ -318,22 +319,26 @@ enum StrLeaseRepr {
 /// allocation for `SmallStringObject` values and a single atomic increment for
 /// heap `StringObject` / `StringSliceObject` values.
 #[derive(Clone)]
-pub struct StrLease(StrLeaseRepr);
+pub struct BamlStr(StrLeaseRepr);
 
-/// Deprecated hidden alias kept for checked-in `std_*` crates.
+/// Names that the standard library crates use.
 #[doc(hidden)]
-pub type SmallStr = StrLease;
+pub type SmallStr = BamlStr;
+#[doc(hidden)]
+pub type StrLease = BamlStr;
+#[doc(hidden)]
+pub type BytesLease = BamlBytes;
 
-const _: () = assert!(size_of::<StrLease>() == 32);
+const _: () = assert!(size_of::<BamlStr>() == 32);
 
-impl Default for StrLease {
+impl Default for BamlStr {
     #[inline]
     fn default() -> Self {
         Self::empty()
     }
 }
 
-impl StrLease {
+impl BamlStr {
     #[inline]
     pub const fn empty() -> Self {
         Self(StrLeaseRepr::Inline {
@@ -363,7 +368,7 @@ impl StrLease {
             StrLeaseRepr::Inline { len, buf } => {
                 let n = usize::from(*len).min(buf.len());
                 // SAFETY: `StrLeaseRepr::Inline` is private and only constructed
-                // from validated UTF-8 `SmallStringObject` bytes or `StrLease::empty()`.
+                // from validated UTF-8 `SmallStringObject` bytes or `BamlStr::empty()`.
                 unsafe { std::str::from_utf8_unchecked(&buf[..n]) }
             }
             StrLeaseRepr::Full(shared) => shared.as_ref(),
@@ -378,7 +383,7 @@ impl StrLease {
 }
 
 impl_slice_lease!(
-    StrLease,
+    BamlStr,
     slice: str,
     owned: String,
     as_slice: as_str,
@@ -387,14 +392,14 @@ impl_slice_lease!(
     serde_ser: serialize_str
 );
 
-impl AsRef<[u8]> for StrLease {
+impl AsRef<[u8]> for BamlStr {
     #[inline]
     fn as_ref(&self) -> &[u8] {
         self.as_str().as_bytes()
     }
 }
 
-impl fmt::Display for StrLease {
+impl fmt::Display for BamlStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self.as_str(), f)
     }
@@ -785,14 +790,14 @@ impl<'s> Root<'s, Bytes> {
         ok.then_some(out)
     }
 
-    /// Sets the byte at `idx` in place (copy-on-write safe if a [`BytesLease`] is held).
+    /// Sets the byte at `idx` in place (copy-on-write safe if a [`BamlBytes`] is held).
     /// Returns `false` if `idx` is out of bounds (non-panicking).
     #[inline]
     pub fn set(&self, gc: &mut Gc<'s>, idx: usize, byte: u8) -> bool {
         unsafe { ffi::baml_native_rt_bytes_set(gc.ctx, self.slot, idx, byte) != 0 }
     }
 
-    /// Writes `bytes` starting at `offset` (copy-on-write safe if a [`BytesLease`] is held).
+    /// Writes `bytes` starting at `offset` (copy-on-write safe if a [`BamlBytes`] is held).
     /// Returns `false` if `offset + bytes.len()` exceeds the buffer length (non-panicking).
     #[inline]
     pub fn write_at(&self, gc: &mut Gc<'s>, offset: usize, bytes: &[u8]) -> bool {
@@ -856,7 +861,7 @@ pub enum ValueKind<'a> {
     Int(i64),
     Float(f64),
     Str(&'a str),
-    Bytes(BytesLease),
+    Bytes(BamlBytes),
     Bigint(Ref<'a, Bigint>),
     Array(Ref<'a, Array<Any>>),
     Map(Ref<'a, Map<Any, Any>>),
@@ -944,7 +949,7 @@ impl<'a> Ref<'a, Any> {
     }
 
     #[inline]
-    pub fn as_bytes(self) -> Option<BytesLease> {
+    pub fn as_bytes(self) -> Option<BamlBytes> {
         if __glue::value_layout(self.raw) == Some(bex2_heap_types::ObjectLayout::Bytes) {
             Some(unsafe { __glue::borrow_bytes(self.raw) })
         } else {
@@ -1013,7 +1018,7 @@ impl<'a> Ref<'a, Str> {
 
 impl Ref<'_, Bytes> {
     #[inline]
-    pub fn as_bytes(self) -> BytesLease {
+    pub fn as_bytes(self) -> BamlBytes {
         unsafe { __glue::borrow_bytes(self.raw) }
     }
 }
@@ -1162,7 +1167,7 @@ impl<'s> Gc<'s> {
     }
 
     #[inline]
-    pub fn bytes(&self, root: &Root<'s, Bytes>) -> BytesLease {
+    pub fn bytes(&self, root: &Root<'s, Bytes>) -> BamlBytes {
         unsafe { __glue::borrow_bytes(self.get_root_raw(root)) }
     }
 
@@ -1568,7 +1573,7 @@ impl<'s> AsyncCx<'s> {
         Call0Future {
             // SAFETY: `func` is a root of this operation that holds a function
             // without parameters.
-            task: unsafe { CallTask::start(self.op_ptr, func.slot, || []) },
+            task: unsafe { CallTask::start(self.op_ptr, func.slot, |_| Vec::new()) },
             _marker: PhantomData,
         }
     }
@@ -1620,7 +1625,7 @@ impl<'s, 'gc> AsyncGc<'s, 'gc> {
     }
 
     #[inline]
-    pub fn bytes(&self, root: &AsyncRoot<'s, Bytes>) -> BytesLease {
+    pub fn bytes(&self, root: &AsyncRoot<'s, Bytes>) -> BamlBytes {
         unsafe { __glue::borrow_bytes(self.get_async_raw(root)) }
     }
 
@@ -1779,23 +1784,7 @@ impl<'s> Type<'s> {
     /// Formats this runtime type as a human-readable BAML type string.
     #[inline]
     pub fn display(self, gc: &Gc<'s>) -> String {
-        unsafe extern "C" fn write_str(out: *mut c_void, ptr: *const u8, len: usize) {
-            let s = unsafe { &mut *out.cast::<String>() };
-            if !ptr.is_null() && len > 0 {
-                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-                s.push_str(&String::from_utf8_lossy(bytes));
-            }
-        }
-        let mut out = String::new();
-        unsafe {
-            ffi::baml_native_rt_type_display(
-                gc.ctx,
-                self.slot,
-                (&raw mut out).cast::<c_void>(),
-                write_str,
-            );
-        }
-        out
+        unsafe { __glue::type_display(gc.ctx, self.slot) }
     }
 
     /// Returns `true` if `val` satisfies this runtime type (`val is T`).
@@ -1892,7 +1881,7 @@ const _: fn() = || {
     fn assert_sync<T: Sync>() {}
     fn assert_send_sync_static<T: Send + Sync + 'static>() {}
 
-    assert_send_sync_static::<BytesLease>();
+    assert_send_sync_static::<BamlBytes>();
     assert_send_sync_static::<SmallStr>();
     assert_send::<AsyncCx<'_>>();
     assert_send::<AsyncRoot<'_, Str>>();
@@ -2139,6 +2128,13 @@ mod ffi {
             is_panic: bool,
         );
         pub(crate) fn baml_native_rt_throw_panic(ctx: *mut BamlCtx, ptr: *const u8, len: usize);
+        pub(crate) fn baml_native_rt_alloc_panic(
+            ctx: *mut BamlCtx,
+            class: usize,
+            fields: *const RawVal,
+            len: usize,
+            out: *mut RawVal,
+        );
         pub(crate) fn baml_native_rt_enter_native(ctx: *mut BamlCtx);
         pub(crate) fn baml_native_rt_exit_native(ctx: *mut BamlCtx);
         pub(crate) fn baml_native_rt_allow_gc(ctx: *mut BamlCtx);
@@ -2163,6 +2159,7 @@ mod ffi {
         pub(crate) fn baml_native_rt_async_root_mark(op_ptr: *mut c_void) -> u32;
         pub(crate) fn baml_native_rt_async_root_pop_to(op_ptr: *mut c_void, mark: u32);
         pub(crate) fn baml_native_rt_async_root_free(op_ptr: *mut c_void, slot: u32);
+        pub(crate) fn baml_native_rt_async_id(op_ptr: *mut c_void) -> u64;
         pub(crate) fn baml_native_rt_waker_clone(data: *const c_void) -> *const c_void;
         pub(crate) fn baml_native_rt_waker_wake(data: *const c_void);
         pub(crate) fn baml_native_rt_waker_wake_by_ref(data: *const c_void);
@@ -2196,9 +2193,9 @@ pub mod __glue {
     };
 
     use super::{
-        Any, Arc, Array, AsyncCx, AsyncRoot, AsyncThrown, AsyncType, BamlCtx, BigInt, Bigint,
-        Bytes, BytesLease, Context, Future, Infallible, Json, ManuallyDrop, PhantomData, Pin, Poll,
-        PollCtxGuard, RawWaker, RawWakerVTable, Ref, Root, RustClassBacking, Str, StrLease, Thrown,
+        Any, Arc, Array, AsyncCx, AsyncRoot, AsyncThrown, AsyncType, BamlBytes, BamlCtx, BamlStr,
+        BigInt, Bigint, Bytes, Context, Future, Infallible, Json, ManuallyDrop, PhantomData, Pin,
+        Poll, PollCtxGuard, RawWaker, RawWakerVTable, Ref, Root, RustClassBacking, Str, Thrown,
         Type, TypeId, Waker, c_void, ffi,
     };
 
@@ -2337,6 +2334,22 @@ pub mod __glue {
         unsafe { type_compound(ctx, 3, elem_tys) }
     }
 
+    /// The type in root `slot`, as it is written in BAML.
+    pub unsafe fn type_display(ctx: *mut BamlCtx, slot: usize) -> String {
+        unsafe extern "C" fn write_str(out: *mut c_void, ptr: *const u8, len: usize) {
+            let s = unsafe { &mut *out.cast::<String>() };
+            if !ptr.is_null() && len > 0 {
+                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                s.push_str(&String::from_utf8_lossy(bytes));
+            }
+        }
+        let mut out = String::new();
+        unsafe {
+            ffi::baml_native_rt_type_display(ctx, slot, (&raw mut out).cast::<c_void>(), write_str);
+        }
+        out
+    }
+
     pub unsafe trait __ToRawVal<C: __BamlCtxMarker = BamlCtx> {
         unsafe fn to_raw(self, ctx: *mut C) -> RawVal;
 
@@ -2420,8 +2433,8 @@ pub mod __glue {
         () => (),
         String => Str,
         Vec<u8> => Bytes,
-        StrLease => Str,
-        BytesLease => Bytes,
+        BamlStr => Str,
+        BamlBytes => Bytes,
         Json => Any,
         BigInt => Bigint,
     );
@@ -2432,8 +2445,8 @@ pub mod __glue {
         (),
         String,
         Vec<u8>,
-        StrLease,
-        BytesLease,
+        BamlStr,
+        BamlBytes,
         Json,
         BigInt,
     );
@@ -2615,26 +2628,26 @@ pub mod __glue {
         }
     }
 
-    unsafe impl __FromRawVal for StrLease {
+    unsafe impl __FromRawVal for BamlStr {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
             unsafe { snapshot_str_lease(raw) }
         }
     }
-    unsafe impl __ToRawVal for StrLease {
+    unsafe impl __ToRawVal for BamlStr {
         #[inline]
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
             unsafe { self.as_str().to_raw(ctx) }
         }
     }
 
-    unsafe impl __FromRawVal for BytesLease {
+    unsafe impl __FromRawVal for BamlBytes {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
             unsafe { borrow_bytes(raw) }
         }
     }
-    unsafe impl __ToRawVal for BytesLease {
+    unsafe impl __ToRawVal for BamlBytes {
         #[inline]
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
             unsafe { self.as_slice().to_raw(ctx) }
@@ -3025,34 +3038,34 @@ pub mod __glue {
         }
     }
 
-    /// Snapshots a BAML string into a 32-byte `StrLease` (`NB-86`), safe to
+    /// Snapshots a BAML string into a 32-byte `BamlStr` (`NB-86`), safe to
     /// hold across `IN_NATIVE` / STW GC with zero heap allocation for `SmallString`.
     #[inline]
-    pub unsafe fn snapshot_str_lease(raw: RawVal) -> StrLease {
+    pub unsafe fn snapshot_str_lease(raw: RawVal) -> BamlStr {
         let layout = value_layout(raw).expect("BEP-092 type mismatch: expected BAML string object");
         let ptr = value_as_raw_ptr(raw);
         match layout {
             ObjectLayout::SmallString => {
                 let obj = unsafe { &*ptr.cast::<SmallStringObject>() };
                 let len = obj.len.min(29);
-                StrLease(super::StrLeaseRepr::Inline { len, buf: obj.text })
+                BamlStr(super::StrLeaseRepr::Inline { len, buf: obj.text })
             }
             ObjectLayout::String => {
                 let obj = unsafe { &*ptr.cast::<StringObject>() };
                 match &obj.text {
-                    Some(shared) => StrLease(super::StrLeaseRepr::Full(shared.clone())),
-                    None => StrLease::empty(),
+                    Some(shared) => BamlStr(super::StrLeaseRepr::Full(shared.clone())),
+                    None => BamlStr::empty(),
                 }
             }
             ObjectLayout::StringSlice => {
                 let obj = unsafe { &*ptr.cast::<StringSliceObject>() };
                 match &obj.text {
-                    Some(shared) => StrLease(super::StrLeaseRepr::Slice {
+                    Some(shared) => BamlStr(super::StrLeaseRepr::Slice {
                         text: shared.clone(),
                         start: obj.offset,
                         len: obj.byte_len,
                     }),
-                    None => StrLease::empty(),
+                    None => BamlStr::empty(),
                 }
             }
             other => panic!("BEP-092 type mismatch: expected BAML string, got {other:?}"),
@@ -3062,7 +3075,7 @@ pub mod __glue {
     /// Back-compat alias kept for checked-in `std_*` glue crates.
     #[doc(hidden)]
     #[inline]
-    pub unsafe fn snapshot_small_str(raw: RawVal) -> StrLease {
+    pub unsafe fn snapshot_small_str(raw: RawVal) -> BamlStr {
         unsafe { snapshot_str_lease(raw) }
     }
 
@@ -3121,7 +3134,7 @@ pub mod __glue {
     }
 
     #[inline]
-    pub unsafe fn borrow_bytes(raw: RawVal) -> BytesLease {
+    pub unsafe fn borrow_bytes(raw: RawVal) -> BamlBytes {
         let layout = value_layout(raw);
         assert_eq!(
             layout,
@@ -3130,7 +3143,7 @@ pub mod __glue {
         );
         let ptr = value_as_raw_ptr(raw);
         let obj = unsafe { &*ptr.cast::<BytesObject>() };
-        BytesLease(obj.clone_arc())
+        BamlBytes(obj.clone_arc())
     }
 
     #[inline]
@@ -3194,6 +3207,17 @@ pub mod __glue {
         let st = storage?;
         let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
         Some(unsafe { (*data.add(idx)).get_relaxed() })
+    }
+
+    /// The first item of a list and how many there are, at one moment.
+    pub(crate) unsafe fn array_items(raw: RawVal) -> (*const SharedValue, usize) {
+        match unsafe { snapshot_array(raw) } {
+            (len, Some(storage)) => {
+                let storage = storage.addr().as_ptr().cast::<u8>();
+                (unsafe { array_storage_data_ptr(storage) }, len)
+            }
+            (_, None) => (ptr::null(), 0),
+        }
     }
 
     #[inline]
@@ -3785,8 +3809,15 @@ pub mod __glue {
 
     // ── Rust Class Helpers ───────────────────────────────────────────────────
 
+    /// The class of a `rust class` object.
+    pub(crate) unsafe fn rust_instance_class(raw: RawVal) -> *const u8 {
+        let object = NonNull::new(value_as_raw_ptr(raw).cast::<()>()).expect("null object");
+        let object = unsafe { ThinPtr::<RustInstanceObject>::from_addr(object) };
+        unsafe { *object.as_ref().class() }.addr().as_ptr().cast()
+    }
+
     #[inline]
-    unsafe fn rust_class_payload(
+    pub(crate) unsafe fn rust_class_payload(
         raw: RawVal,
     ) -> (*const c_void, Option<&'static RustPayloadVTable>) {
         let layout = value_layout(raw);
@@ -4707,7 +4738,7 @@ mod tests {
     fn layout_and_str_lease_invariants() {
         assert_eq!(size_of::<__glue::RawVal>(), 16);
         assert_eq!(align_of::<__glue::RawVal>(), 16);
-        assert_eq!(size_of::<StrLease>(), 32);
+        assert_eq!(size_of::<BamlStr>(), 32);
 
         let small = SmallStringObject::new("héllo🌍").expect("small string fits");
         let small_val = obj_val(&raw const small);
@@ -4775,8 +4806,8 @@ mod tests {
         assert!((&Probe::<AsyncType<'_>>(PhantomData)).is_send());
         assert!((&Probe::<AsyncType<'_>>(PhantomData)).is_sync());
         assert!((&Probe::<AsyncThrown<'_>>(PhantomData)).is_send());
-        assert!((&Probe::<BytesLease>(PhantomData)).is_send());
-        assert!((&Probe::<StrLease>(PhantomData)).is_send());
+        assert!((&Probe::<BamlBytes>(PhantomData)).is_send());
+        assert!((&Probe::<BamlStr>(PhantomData)).is_send());
 
         // Strict !Send + !Sync negative checks (`NB-82`, `NB-85`, `NB-90`):
         assert!(!(&Probe::<Gc<'_>>(PhantomData)).is_send());
@@ -5088,9 +5119,9 @@ mod tests {
         assert_eq!(BigInt(vec![0xff]).to_i64(), Some(-1));
         assert_eq!(BigInt::from_i64(7).as_le_bytes(), &7_i64.to_le_bytes());
 
-        // StrLease ergonomic traits
-        let s1 = StrLease::from("hello");
-        let s2 = StrLease::from(String::from("hello"));
+        // BamlStr ergonomic traits
+        let s1 = BamlStr::from("hello");
+        let s2 = BamlStr::from(String::from("hello"));
         assert_eq!(s1, s2);
         assert_eq!(s1, "hello");
         assert_eq!(s1, String::from("hello"));
@@ -5110,9 +5141,9 @@ mod tests {
             0
         );
 
-        // BytesLease ergonomic traits
-        let b1 = BytesLease::from(&[1_u8, 2, 3][..]);
-        let b2 = BytesLease::from(vec![1_u8, 2, 3]);
+        // BamlBytes ergonomic traits
+        let b1 = BamlBytes::from(&[1_u8, 2, 3][..]);
+        let b2 = BamlBytes::from(vec![1_u8, 2, 3]);
         assert_eq!(b1, b2);
         assert_eq!(b1, &[1_u8, 2, 3][..]);
         assert_eq!(Vec::<u8>::from(b1), vec![1, 2, 3]);

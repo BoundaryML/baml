@@ -8,7 +8,7 @@ use std::{
 
 use bex2_heap_types::StartedCall;
 
-use crate::{__glue::RawVal, ExitNativeGuard, current_poll_ctx, ffi};
+use crate::{__glue::RawVal, BamlCtx, ExitNativeGuard, current_poll_ctx, ffi};
 
 /// Root slot of what a [`CallTask`] finished with.
 pub(crate) enum CallOutcome {
@@ -23,6 +23,10 @@ pub(crate) struct CallTask {
     state: CallState,
     waker: Arc<CallWaker>,
 }
+
+// SAFETY: The scheduler pointer in `StartedCall` is only used to poll, on the
+// worker that polls the operation, and to cancel, which any thread may do.
+unsafe impl Send for CallTask {}
 
 enum CallState {
     /// The call could not start. Holds the slot of the panic.
@@ -64,15 +68,15 @@ unsafe extern "C" fn drop_call_waker(ctx: *mut c_void) {
 
 impl CallTask {
     /// Starts the BAML function in root `func_slot` of `op_ptr`. `args` runs
-    /// where heap values may be read, and must not allocate.
+    /// where heap values may be read and created.
     ///
     /// # Safety
     /// `op_ptr` must be the operation being polled, `func_slot` must hold a
     /// function, and `args` must return values that fit its parameters.
-    pub(crate) unsafe fn start<const N: usize>(
+    pub(crate) unsafe fn start(
         op_ptr: usize,
         func_slot: u32,
-        args: impl FnOnce() -> [RawVal; N],
+        args: impl FnOnce(*mut BamlCtx) -> Vec<RawVal>,
     ) -> Self {
         let ctx = current_poll_ctx();
         assert!(
@@ -82,7 +86,7 @@ impl CallTask {
         let waker = Arc::new(CallWaker::default());
         let mut started = StartedCall::default();
         let _running = ExitNativeGuard::enter(ctx);
-        let args = args();
+        let args = args(ctx);
         // SAFETY: By the caller's contract. The runtime takes over one
         // reference to `waker`.
         let ok = unsafe {

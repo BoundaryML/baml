@@ -7,7 +7,7 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicPtr, Ordering},
+        atomic::{AtomicPtr, AtomicU64, Ordering},
     },
 };
 
@@ -1014,6 +1014,22 @@ pub unsafe extern "C" fn baml_native_rt_throw_panic(
     w.throw_panic(RtPanic::UserPanic(msg));
 }
 
+/// Creates an instance of the `baml.panics` class with index `class` in
+/// [`WellKnownClass`], whose fields are `fields`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_alloc_panic(
+    worker: *mut OSWorker,
+    class: usize,
+    fields: *const Value,
+    len: usize,
+    out: *mut Value,
+) {
+    let class = WellKnownClass::ALL[class];
+    assert!(class.is_panic() && class.field_names().len() == len);
+    let fields = unsafe { std::slice::from_raw_parts(fields, len) };
+    unsafe { *out = (*worker).alloc_well_known_with_fields(class, fields) };
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_enter_native(worker: *mut OSWorker) {
     unsafe { (*worker).enter_native() };
@@ -1128,7 +1144,11 @@ impl AsyncOpOwner {
     }
 }
 
+static NEXT_ASYNC_OP_ID: AtomicU64 = AtomicU64::new(1);
+
 struct NativeAsyncOp {
+    /// Differs from that of every other operation, finished ones included.
+    id: u64,
     wake_handle: Arc<NativeWakeHandle>,
     fut_ptr: *mut c_void,
     poll_fn: NativeAsyncPollFn,
@@ -1274,6 +1294,7 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
     };
     let prev_op = unsafe { owner.get() };
     let op = Box::new(NativeAsyncOp {
+        id: NEXT_ASYNC_OP_ID.fetch_add(1, Ordering::Relaxed),
         wake_handle,
         fut_ptr,
         poll_fn,
@@ -1349,6 +1370,13 @@ pub unsafe extern "C" fn baml_native_rt_async_root_free(op_ptr: *mut c_void, slo
     let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
     op.roots[slot as usize] = Value::NULL;
     op.free_roots.push(slot);
+}
+
+/// Returns a number that no other operation has, or had.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_async_id(op_ptr: *mut c_void) -> u64 {
+    assert!(!op_ptr.is_null(), "null NativeAsyncOp in async_id");
+    unsafe { (*op_ptr.cast::<NativeAsyncOp>()).id }
 }
 
 /// Stores an immediate synchronous completion result for `Bep092CallAbi::Async`
