@@ -394,8 +394,9 @@ fn refuse_unread_files(start: &Path, location: &workspace::Location) -> Result<(
 }
 
 /// The folder of the package `from` (or cwd when omitted) is in, or of the only
-/// package of its workspace. Reads no more than it has to, so it works for
-/// commands that don't load the package's sources.
+/// package of its workspace. `None` if there are several, also when some of
+/// them can't be loaded. Reads no more than it has to, so it works for commands
+/// that don't load the package's sources.
 pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathBuf>> {
     let (start, location) = locate(from)?;
     if from.is_some() {
@@ -407,8 +408,8 @@ pub(crate) fn find_project_root_from(from: Option<&Path>) -> Result<Option<PathB
     let Some(top) = location.workspace else {
         return Ok(None);
     };
-    let mut packages = workspace::load_workspace(&NativeFiles, &top).packages;
-    Ok((packages.len() == 1).then(|| packages.remove(0).root))
+    let mut packages = workspace::package_folders(&NativeFiles, &top);
+    Ok((packages.len() == 1).then(|| packages.remove(0)))
 }
 
 /// Whether `from` (or cwd when omitted) is in a package or a workspace.
@@ -417,11 +418,13 @@ pub(crate) fn is_in_project(from: Option<&Path>) -> Result<bool> {
     Ok(location.package.is_some() || location.workspace.is_some())
 }
 
-/// [`find_project_root_from`], where a workspace with several packages is an
-/// error that asks for the one `command` should act on.
+/// [`find_project_root_from`], where the top of a workspace has to be in order,
+/// and several packages are an error that asks for the one `command` should act
+/// on.
 pub(crate) fn one_project_root(from: Option<&Path>, command: &str) -> Result<Option<PathBuf>> {
     let root = find_project_root_from(from)?;
-    if root.is_none() && locate(from)?.1.workspace.is_some() {
+    let (_, location) = locate(from)?;
+    if location.package.is_none() && location.workspace.is_some() {
         return Scope::open(from)?
             .one(None, command)
             .map(|package| Some(package.root));
@@ -1575,6 +1578,28 @@ mod workspace_tests {
             find_project_root_from(Some(&project.root())).unwrap(),
             Some(project.root().join("apps/web"))
         );
+    }
+
+    /// A package that can't be loaded still counts, so the other one is not
+    /// taken for the only one.
+    #[test]
+    fn a_broken_package_does_not_make_the_other_one_the_only_one() {
+        let project = Project::new(&[
+            ("baml.workspace.toml", ""),
+            ("apps/app/baml.toml", "[package]\nname = \"app\"\n"),
+            ("apps/app/baml_src/main.baml", MAIN),
+            ("packages/auth/baml.toml", "[package]\nname = \"au-th\"\n"),
+            ("packages/auth/baml_src/main.baml", MAIN),
+        ]);
+        let top = project.root();
+        assert_eq!(find_project_root_from(Some(&top)).unwrap(), None);
+        let error = one_project_root(Some(&top), "baml local recordings query").unwrap_err();
+        assert!(error.to_string().contains("name = \"au_th\""), "{error}");
+
+        // So does a folder that only lacks its `baml.toml`.
+        fs::remove_file(top.join("packages/auth/baml.toml")).unwrap();
+        let error = one_project_root(Some(&top), "baml local recordings query").unwrap_err();
+        assert!(error.to_string().contains("has no `baml.toml`"), "{error}");
     }
 
     #[test]
