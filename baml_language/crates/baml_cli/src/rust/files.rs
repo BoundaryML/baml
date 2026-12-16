@@ -8,12 +8,15 @@ use baml_db::{
     canonicalize_lossy,
     project_resolution::{BAML_TOML, project_source_root},
 };
-use baml_rust_workspace::package::types_crate_name;
+use baml_rust_workspace::{mod_lines::update_mod_lines, package::types_crate_name};
 
 use super::{
-    CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_VERSION, project::RustPackage, read, read_toml,
-    relative, slashes, write,
+    CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_VERSION,
+    project::{RustPackage, Written},
+    read, read_toml, relative, slashes, write,
 };
+
+use crate::reporter::print_warning_once;
 
 const TOOLCHAIN_TOML: &str = "rust-toolchain.toml";
 const LIB_PATH: &str = "baml_src/lib.rs";
@@ -28,7 +31,7 @@ pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result
     let mut create = |path: PathBuf, text: &str| -> Result<()> {
         if !path.exists() {
             write(&path, text)?;
-            package.created.push(path);
+            package.written.push((Written::Created, path));
         }
         Ok(())
     };
@@ -37,7 +40,8 @@ pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result
         let root = package.home.join(CARGO_TOML);
         create(root.clone(), WORKSPACE_MANIFEST)?;
         let text = read(&root)?;
-        let listed = list_in_workspace(&text, &slashes(&member), &types)
+        let is_new = !package.dir.join(CARGO_TOML).exists();
+        let listed = list_in_workspace(&text, &slashes(&member), &types, is_new)
             .with_context(|| format!("cannot add `{}` to {}", package.name, root.display()))?;
         if listed != text {
             write(&root, &listed)?;
@@ -49,6 +53,26 @@ pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result
         &package_manifest(&package.crate_name, &types, is_in_workspace),
     )?;
     create(project_source_root(&package.dir).join(LIB_RS), starter)
+}
+
+/// Lists `files`, which are the other `.rs` files of the package, in its
+/// `lib.rs`.
+pub(super) fn list_modules(package: &mut RustPackage, files: &[PathBuf]) -> Result<()> {
+    let source_dir = project_source_root(&package.dir);
+    let lines = update_mod_lines(&source_dir, files)?;
+    // Where a link leads to, so that the link stays.
+    let lib_rs = canonicalize_lossy(&source_dir.join(LIB_RS));
+    if lines.lib_rs != read(&lib_rs)? {
+        write(&lib_rs, &lines.lib_rs)?;
+        package.written.push((Written::Updated, lib_rs));
+    }
+    for file in lines.unlisted {
+        print_warning_once(format_args!(
+            "Rust does not compile {}, because no `mod` line leads there",
+            source_dir.join(file).display()
+        ));
+    }
+    Ok(())
 }
 
 const WORKSPACE_MANIFEST: &str = "\
@@ -105,8 +129,8 @@ fn toolchain_toml() -> String {
 }
 
 /// Adds a package to the root `Cargo.toml` if it is not there. Everything else
-/// in the file stays as it is.
-fn list_in_workspace(text: &str, member: &str, types: &str) -> Result<String> {
+/// in the file stays as it is. A new package also needs the lints to be there.
+fn list_in_workspace(text: &str, member: &str, types: &str, is_new: bool) -> Result<String> {
     let mut document: toml_edit::DocumentMut = text.parse()?;
     let workspace = document
         .entry("workspace")
@@ -135,6 +159,10 @@ fn list_in_workspace(text: &str, member: &str, types: &str) -> Result<String> {
         source.insert("path", format!("{GENERATED_DIR}/{types}").into());
         dependencies.insert(types, toml_edit::value(source));
     }
+    if is_new && !workspace.contains_key("lints") {
+        let mut default: toml_edit::DocumentMut = WORKSPACE_MANIFEST.parse()?;
+        workspace.insert("lints", std::mem::take(&mut default["workspace"]["lints"]));
+    }
     Ok(document.to_string())
 }
 
@@ -147,9 +175,7 @@ const CARGO_GLOB: glob::MatchOptions = glob::MatchOptions {
 
 // ── Reading ──────────────────────────────────────────────────────────────────
 
-/// The `Cargo.toml` of a home, if it has the crates that baml generates.
-/// Another one has nothing to do with BAML, such as that of an app that BAML
-/// was added to.
+/// The `Cargo.toml` of a home.
 pub(super) struct HomeManifest {
     pub(super) table: toml::Table,
     /// The generated crates it lists, such as `baml_auth`.
@@ -157,13 +183,8 @@ pub(super) struct HomeManifest {
 }
 
 impl HomeManifest {
-    pub(super) fn read(home: &Path) -> Result<Option<Self>> {
-        let path = home.join(CARGO_TOML);
-        // Most of them are another project's, and may even be broken.
-        if !path.is_file() || !read(&path)?.contains(GENERATED_DIR) {
-            return Ok(None);
-        }
-        let table = read_toml(&path)?;
+    pub(super) fn read(home: &Path) -> Result<Self> {
+        let table = read_toml(&home.join(CARGO_TOML))?;
         let generated = [table.get("workspace"), Some(&table.clone().into())]
             .into_iter()
             .flatten()
@@ -172,7 +193,7 @@ impl HomeManifest {
             .filter_map(|dependency| dependency.get("path")?.as_str())
             .filter_map(|path| plain(path).strip_prefix(GENERATED_DIR).ok().map(slashes))
             .collect();
-        Ok(Some(Self { table, generated }))
+        Ok(Self { table, generated })
     }
 }
 
@@ -276,6 +297,14 @@ pub(super) fn check_dependencies(
     if !is_in_workspace {
         return Ok(());
     }
+    if manifest.table.contains_key("workspace") {
+        bail!(
+            "{} has a `[workspace]` of its own, but the package is in the workspace {}. Remove \
+             the line `[workspace]`",
+            path.display(),
+            package.home.display()
+        );
+    }
 
     let root = package.home.join(CARGO_TOML);
     let shared = if root.is_file() {
@@ -286,8 +315,28 @@ pub(super) fn check_dependencies(
     let shared = shared
         .get("workspace")
         .and_then(|workspace| workspace.get("dependencies"));
+    let generated = format!("{GENERATED_DIR}/{types}");
+    let is_wrong = |path: &str| plain(path) != Path::new(&generated);
+    if shared
+        .and_then(|shared| shared.get(&types)?.get("path")?.as_str())
+        .is_some_and(is_wrong)
+    {
+        bail!(
+            "{} has the wrong path for `{types}`. Change the line to:\n\n  \
+             {types} = {{ path = \"{generated}\" }}\n",
+            root.display()
+        );
+    }
     for (name, dependency) in manifest.dependencies() {
         let is_shared = dependency.get("workspace") == Some(&true.into());
+        if *name == types && !is_shared {
+            bail!(
+                "{} has its own path for `{types}`, which is now in {}. Change the line to:\n\n  \
+                 {types} = {{ workspace = true }}\n",
+                path.display(),
+                package.home.join(GENERATED_DIR).display()
+            );
+        }
         if !is_shared || dependency.get("features").is_some() {
             bail!(
                 "{} sets its own {} of `{name}`\n\nIn {} add:\n  [workspace.dependencies]\n  \
@@ -354,18 +403,27 @@ mod tests {
     fn listing_a_package_keeps_the_rest_of_the_file() {
         let before = "# ours\n[workspace]\nmembers = [\"tools\"] # by hand\n\n\
                       [workspace.dependencies]\nserde = \"1\"\n";
-        let after = list_in_workspace(before, "packages/auth", "baml_auth").unwrap();
+        let after = list_in_workspace(before, "packages/auth", "baml_auth", false).unwrap();
         assert_eq!(
             after,
             "# ours\n[workspace]\nmembers = [\"tools\", \"packages/auth\"] # by hand\n\n\
              [workspace.dependencies]\nserde = \"1\"\n\
              baml_auth = { path = \".baml/rust/generated/baml_auth\" }\n"
         );
-        let again = list_in_workspace(&after, "packages/auth", "baml_auth").unwrap();
+        let again = list_in_workspace(&after, "packages/auth", "baml_auth", false).unwrap();
         assert_eq!(again, after);
 
         let pattern = "[workspace]\nmembers = [\"packages/*\"]\n";
-        let after = list_in_workspace(pattern, "packages/auth", "baml_auth").unwrap();
+        let after = list_in_workspace(pattern, "packages/auth", "baml_auth", false).unwrap();
         assert!(after.starts_with(pattern), "{after}");
+    }
+
+    #[test]
+    fn a_new_package_finds_the_lints_it_inherits() {
+        let list = |text| list_in_workspace(text, "a", "baml_a", true).unwrap();
+        let lints = "[workspace.lints.rust]\nrefining_impl_trait = \"allow\"\n";
+        assert!(list("[workspace]\n").contains(lints));
+        let own = "[workspace]\nlints.rust.unused = \"deny\"\n";
+        assert!(!list(own).contains("refining_impl_trait"));
     }
 }

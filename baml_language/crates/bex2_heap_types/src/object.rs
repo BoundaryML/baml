@@ -1194,6 +1194,7 @@ mod tests {
             clone_fn: None,
             share_fn: None,
             traced: None,
+            drops_user_code: false,
         };
 
         let drops = AtomicUsize::new(0);

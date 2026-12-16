@@ -302,7 +302,7 @@ impl Signatures<'_> {
         match self.syntax.paths {
             Paths::Full(_) => quote!(Self::#name),
             Paths::Short(_) => {
-                let name = rust_ident(&path.name);
+                let name = self.syntax.struct_name(path);
                 quote!(#name)
             }
         }
@@ -323,7 +323,7 @@ pub(super) fn starter_impl(
         this: (item.owner == Owner::RustClass).then_some(path),
     };
     let types = classes.iter().map(|(name, class)| {
-        let class = rust_ident(&class.name);
+        let class = syntax.struct_name(class);
         quote!(type #name = #class;)
     });
     let functions = item.functions.iter().map(|function| {
@@ -332,7 +332,7 @@ pub(super) fn starter_impl(
         quote!(#signature { baml_todo!(#path) })
     });
     let target = match item.owner {
-        Owner::RustClass => rust_ident(&path.name),
+        Owner::RustClass => syntax.struct_name(path),
         _ => package.clone(),
     };
     let root = rust_ident(TRAITS_MODULE);

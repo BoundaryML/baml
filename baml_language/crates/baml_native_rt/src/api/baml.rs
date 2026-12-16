@@ -140,7 +140,10 @@ impl<'s> Baml<'s> {
         unsafe { self.hold_new(|roots| __glue::alloc_bytes_raw(roots.ctx, bytes)) }
     }
 
+    /// # Panics
+    /// If `len` is more than any allocation can have, like `vec![0; len]`.
     pub fn alloc_bytes_zeroed(&mut self, len: usize) -> Handle<'s, Bytes> {
+        assert!(isize::try_from(len).is_ok(), "capacity overflow");
         // SAFETY: As for `alloc_owned`.
         unsafe {
             self.hold_new(|roots| {

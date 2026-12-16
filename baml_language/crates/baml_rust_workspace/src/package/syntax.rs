@@ -2,11 +2,11 @@
 
 use std::{cell::RefCell, collections::BTreeSet};
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Ident, TokenStream};
 use quote::quote;
 
 use super::types::{Item, ItemPath, RustTy, Types};
-use crate::ident::rust_ident;
+use crate::ident::{rust_ident, to_pascal_case};
 
 /// Names that code for a package is likely to use for something else.
 const COMMON_NAMES: &[&str] = &[
@@ -17,6 +17,7 @@ const COMMON_NAMES: &[&str] = &[
     "AsyncBaml",
     "Baml",
     "BamlBytes",
+    "BamlPackage",
     "BamlStr",
     "BigInt",
     "Box",
@@ -55,6 +56,7 @@ const COMMON_NAMES: &[&str] = &[
     "ToString",
     "Type",
     "Vec",
+    "impls",
 ];
 
 /// How a value of the type is held.
@@ -146,11 +148,27 @@ impl<'a> Syntax<'a> {
         }
     }
 
+    /// What the starter code calls the struct of a Rust class.
+    pub(super) fn struct_name(&self, class: &ItemPath) -> Ident {
+        let name = &class.name;
+        if !COMMON_NAMES.contains(&name.as_str()) && self.types.rust_classes_named(name) <= 1 {
+            return rust_ident(name);
+        }
+        let parts = class.modules.iter().chain([name]);
+        let mut longer: String = parts.map(|part| to_pascal_case(part)).collect();
+        while self.types.items.keys().any(|item| item.name == longer)
+            || self.types.rust_classes_named(&longer) > 0
+        {
+            longer.push('_');
+        }
+        rust_ident(&longer)
+    }
+
     /// Whether the last part of the path could also mean something else.
     fn is_ambiguous(&self, path: &ItemPath) -> bool {
         let mut items = self.types.items.keys();
         COMMON_NAMES.contains(&path.name.as_str())
-            || self.types.has_rust_class_named(&path.name)
+            || self.types.rust_classes_named(&path.name) > 0
             || items.any(|other| other != path && other.name == path.name)
     }
 
@@ -279,11 +297,11 @@ impl<'a> Syntax<'a> {
         match form {
             Form::Name | Form::Owned => name.clone(),
             Form::Field(lifetime) | Form::Read(lifetime) => {
-                let (object, lifetime) = (self.api("Ref"), self.lifetime(lifetime));
+                let (object, lifetime) = (self.api("Ref"), lifetime_token(lifetime));
                 quote!(#object<#lifetime, #name>)
             }
             Form::Held(lifetime) => {
-                let (object, lifetime) = (self.api("Handle"), self.lifetime(lifetime));
+                let (object, lifetime) = (self.api("Handle"), lifetime_token(lifetime));
                 quote!(#object<#lifetime, #name>)
             }
             Form::Given => {
@@ -291,12 +309,6 @@ impl<'a> Syntax<'a> {
                 quote!(&#object<'_, #name>)
             }
         }
-    }
-
-    #[allow(clippy::unused_self, reason = "the other parts of a type need it")]
-    fn lifetime(&self, name: &str) -> TokenStream {
-        let lifetime = syn::Lifetime::new(&format!("'{name}"), proc_macro2::Span::call_site());
-        quote!(#lifetime)
     }
 
     fn union(&self, path: &ItemPath, form: Form<'_>) -> TokenStream {
@@ -310,4 +322,9 @@ impl<'a> Syntax<'a> {
         let objects = union.objects().map(|(_, ty)| self.ty(ty, form));
         quote!(#name<#(#objects),*>)
     }
+}
+
+fn lifetime_token(name: &str) -> TokenStream {
+    let lifetime = syn::Lifetime::new(&format!("'{name}"), proc_macro2::Span::call_site());
+    quote!(#lifetime)
 }

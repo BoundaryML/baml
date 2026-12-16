@@ -96,6 +96,7 @@ impl<T: Send + 'static> BoxPayloadVTableStorage<T> {
         clone_fn: None,
         share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 }
 

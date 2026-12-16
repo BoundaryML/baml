@@ -82,6 +82,11 @@ pub unsafe trait BamlType: Sized + 'static {
 ///
 /// # Safety
 /// `matches` may return `true` only if [`BamlType::Ref`] can decode the value.
+#[diagnostic::on_unimplemented(
+    message = "`cast` cannot check for `{Self}`",
+    note = "a list, map or tuple does not say cheaply what is in it. Cast to `Array<Any>` or \
+            `Map<Str, Any>`, and then cast each item"
+)]
 pub unsafe trait Cast: BamlType {
     /// # Safety
     /// `raw` must be a live value, and the collector must not run.
@@ -162,12 +167,23 @@ pub unsafe trait Class: BamlType {
     fn class() -> *const u8;
 }
 
-/// The struct behind a `rust class`.
-///
-/// # Safety
-/// `class` must be the BAML class that this struct implements.
-pub unsafe trait RustClass: Send + Sync + 'static {
-    fn class() -> *const u8;
+/// The struct behind a `rust class`. Safe to implement, because each object
+/// also knows which struct is in it, and that is checked.
+pub trait RustClass: Send + Sync + 'static {
+    fn class() -> RustClassObject;
+}
+
+/// The runtime's object for a `rust class`.
+#[derive(Clone, Copy)]
+pub struct RustClassObject(*const u8);
+
+impl RustClassObject {
+    /// # Safety
+    /// `class` must be such an object.
+    #[must_use]
+    pub unsafe fn new(class: *const u8) -> Self {
+        Self(class)
+    }
 }
 
 /// Decodes for code that reads in place until `'a` ends.

@@ -1476,6 +1476,9 @@ impl BexScheduler {
         } else if let Some(nf_ptr) = item.as_native_future() {
             self.run_native_future_step(slot, worker, nf_ptr);
         }
+        if !self.runtime.heap.user_drops.is_empty() {
+            worker.in_native(|| self.runtime.heap.user_drops.run());
+        }
     }
 
     /// Polls one [`NativeFutureTask`] directly on `worker.scheduler_sp` inside
@@ -3025,6 +3028,7 @@ impl BexScheduler {
         t.park_arg = 0;
 
         force_major_gc(worker);
+        worker.in_native(|| self.runtime.heap.user_drops.finish());
 
         // Inside `run_finalizer_queue` or any transitive child spawned by a `cleanup()` hook:
         // return immediately to avoid self-deadlock / transitive child deadlock.

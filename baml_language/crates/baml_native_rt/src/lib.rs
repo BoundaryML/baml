@@ -2056,6 +2056,11 @@ mod ffi {
             out: *mut RawVal,
         );
         pub(crate) fn baml_native_rt_enter_native(ctx: *mut BamlCtx);
+        pub(crate) fn baml_native_rt_on_thread_stack(
+            ctx: *mut BamlCtx,
+            run: unsafe extern "C" fn(*mut c_void),
+            data: *mut c_void,
+        );
         pub(crate) fn baml_native_rt_exit_native(ctx: *mut BamlCtx);
         pub(crate) fn baml_native_rt_allow_gc(ctx: *mut BamlCtx);
         pub(crate) fn baml_native_rt_should_yield(ctx: *mut BamlCtx) -> u8;
@@ -3824,7 +3829,7 @@ pub mod __glue {
     pub struct NotWritten(pub String);
 
     /// Raises the BAML panic for a Rust function that unwound with `payload`.
-    unsafe fn throw_unwind(ctx: *mut BamlCtx, payload: &(dyn std::any::Any + Send)) {
+    unsafe fn throw_unwind(ctx: *mut BamlCtx, payload: Box<dyn std::any::Any + Send>) {
         let (message, is_todo) = if let Some(s) = payload.downcast_ref::<&str>() {
             ((*s).to_owned(), false)
         } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -3839,6 +3844,7 @@ pub mod __glue {
             ffi::baml_native_rt_take_and_throw_deferred_panic(ptr::null_mut());
             ffi::baml_native_rt_throw_panic(ctx, message.as_ptr(), message.len(), is_todo);
         }
+        bex2_heap_types::drop_panic(payload);
     }
 
     /// RAII guard restoring the worker GC root stack mark on exit or unwind (`NB-75`, `NB-92`).
@@ -3882,7 +3888,7 @@ pub mod __glue {
                 }
             }
             Err(payload) => {
-                unsafe { throw_unwind(ctx, &*payload) };
+                unsafe { throw_unwind(ctx, payload) };
                 R::default()
             }
         }
@@ -3902,7 +3908,7 @@ pub mod __glue {
                 }
             }
             Err(payload) => unsafe {
-                throw_unwind(ctx, &*payload);
+                throw_unwind(ctx, payload);
                 write_out(out, RawVal::NULL);
             },
         }
@@ -3926,7 +3932,7 @@ pub mod __glue {
                 }
             }
             Err(payload) => {
-                unsafe { throw_unwind(ctx, &*payload) };
+                unsafe { throw_unwind(ctx, payload) };
                 ptr::null_mut()
             }
         }
@@ -4122,7 +4128,7 @@ pub mod __glue {
                     }
                     Err(payload) => {
                         unsafe {
-                            throw_unwind(ctx, &*payload);
+                            throw_unwind(ctx, payload);
                             write_out(out, RawVal::NULL);
                         }
                         ASYNC_THREW
@@ -4131,7 +4137,7 @@ pub mod __glue {
             }
             Err(payload) => {
                 unsafe {
-                    throw_unwind(ctx, &*payload);
+                    throw_unwind(ctx, payload);
                     write_out(out, RawVal::NULL);
                 }
                 ASYNC_THREW

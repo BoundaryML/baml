@@ -441,3 +441,16 @@ pub fn safepoint_poll(worker: &mut OSWorker) -> u8 {
     };
     u8::from(sched.worker_should_yield(worker))
 }
+
+/// Calls `run(data)`. Without stacks to switch between, every task already runs
+/// on that of the thread.
+///
+/// # Safety
+/// As for `run`.
+pub unsafe fn call_on_thread_stack(
+    _worker: *mut OSWorker,
+    run: unsafe extern "C" fn(*mut core::ffi::c_void),
+    data: *mut core::ffi::c_void,
+) {
+    unsafe { run(data) };
+}

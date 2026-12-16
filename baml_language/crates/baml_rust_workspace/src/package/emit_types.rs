@@ -182,15 +182,27 @@ fn owned_class(
 /// `Report::new(baml, &user, score)`, for an object that contains existing ones.
 fn constructor(syntax: &Syntax<'_>, name: &Ident, fields: &[Field<'_>]) -> TokenStream {
     let count = Literal::usize_unsuffixed(fields.len());
-    let params = fields.iter().map(|Field { rust_name, ty, .. }| {
+    let mut used = ["baml", "roots"].map(str::to_owned).into();
+    let args: Vec<Ident> = fields
+        .iter()
+        .map(|Field { rust_name, .. }| {
+            let name = rust_name.to_string();
+            let arg = unique(name.clone(), &mut used);
+            if arg == name {
+                rust_name.clone()
+            } else {
+                format_ident!("{arg}")
+            }
+        })
+        .collect();
+    let params = fields.iter().zip(&args).map(|(Field { ty, .. }, arg)| {
         let ty = syntax.ty(ty, Form::Given);
-        quote!(#rust_name: #ty)
+        quote!(#arg: #ty)
     });
-    let values = fields.iter().map(
-        |Field {
-             rust_name, name, ..
-         }| quote!(.field::<#name>(#rust_name)),
-    );
+    let values = fields
+        .iter()
+        .zip(&args)
+        .map(|(Field { name, .. }, arg)| quote!(.field::<#name>(#arg)));
     quote! {
         impl #name {
             /// Creates the object, with one argument per field.
@@ -298,6 +310,9 @@ fn emit_union(syntax: &Syntax<'_>, path: &ItemPath, union: &UnionItem) -> TokenS
         quote!(Debug, Clone)
     };
     let is_owned = objects.is_empty() || union.is_ownable;
+    let cast = union
+        .can_be_cast_to(syntax.types)
+        .then(|| quote!(crate::glue::union_cast!(#name);));
     let doc = format!(" The union `{}`.", path.dotted());
     quote! {
         #[doc = #doc]
@@ -312,6 +327,7 @@ fn emit_union(syntax: &Syntax<'_>, path: &ItemPath, union: &UnionItem) -> TokenS
             literals { #(#literals)* }
             owned: #is_owned
         });
+        #cast
     }
 }
 
@@ -328,6 +344,12 @@ fn matcher(syntax: &Syntax<'_>, ty: &RustTy) -> TokenStream {
         RustTy::RustClass { path, .. } => {
             let symbol = format_ident!("{}", syntax.types.symbol_of_rust_class(path));
             quote!(|raw| crate::glue::is_instance_of_class(raw, crate::glue::symbol!(#symbol)))
+        }
+        RustTy::Enum(path) | RustTy::Union(path)
+            if matches!(syntax.types.items.get(path), Some(Item::Union(_))) =>
+        {
+            let name = syntax.ty(ty, Form::Name);
+            quote!(<#name>::is_variant)
         }
         _ => {
             let name = syntax.ty(ty, Form::Name);

@@ -24,11 +24,11 @@ mod sdk;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result};
-use baml_rust_workspace::write_file_if_changed_atomic;
+use baml_rust_workspace::{slashes, write_file_if_changed_atomic};
 
 pub(crate) use build::{build, check};
 pub(crate) use cargo::Rustfmt;
-pub(crate) use project::{RustPackage, home_of, sync, sync_all};
+pub(crate) use project::{RustPackage, Written, home_of, sync, sync_all};
 
 /// The Rust that baml's prebuilt runtime was compiled with. Code from another
 /// version may not link with it.
@@ -117,11 +117,6 @@ fn relative(from: &Path, to: &Path) -> PathBuf {
     }
     let up = from.components().skip(shared).map(|_| Component::ParentDir);
     up.chain(to.components().skip(shared)).collect()
-}
-
-/// A path for a TOML file, which has `/` on Windows too.
-fn slashes(path: &Path) -> String {
-    path.display().to_string().replace('\\', "/")
 }
 
 #[cfg(test)]

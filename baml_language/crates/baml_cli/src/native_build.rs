@@ -5,7 +5,7 @@
 //! function of a package, [`rust`] compiles that package's Rust at the same
 //! time. Otherwise no Rust tool runs.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 use baml_cranelift::{CompileOptions, CompileRoots, PackMode, RuntimeProfile, TargetTriple};
@@ -40,7 +40,7 @@ pub(crate) struct NativeBuildConfig<'a> {
     pub reporter: &'a Reporter,
 }
 
-/// Checks that every item of the package at `root` can be compiled to machine
+/// Checks that every item of the root package can be compiled to machine
 /// code. Does not touch the disk.
 pub(crate) fn check_native_readonly(linked: &LinkedMirProgram) -> Result<()> {
     let roots = CompileRoots::root_package(linked);
@@ -82,7 +82,8 @@ pub(crate) fn build_native_artifact(
     };
 
     let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
-    let packages = reachable_rust(db, root, linked, roots)?;
+    let home = rust::home_of(db, root)?;
+    let packages = reachable_rust(db, root, &home, linked, roots)?;
     let (object, extras) = if packages.is_empty() {
         config
             .reporter
@@ -97,7 +98,6 @@ pub(crate) fn build_native_artifact(
             "Compiling",
             format!("BAML and the Rust of {}", names.join(", ")),
         );
-        let home = rust::home_of(&absolute(root.path(db))?);
         let (object, extras) = std::thread::scope(|scope| {
             let baml = scope.spawn(compile);
             let rust = rust::build(&packages, &home, output_kind, config);
@@ -136,15 +136,12 @@ pub(crate) fn build_native_artifact(
     Ok(std::fs::metadata(output_path).map_or(0, |metadata| metadata.len()))
 }
 
-fn absolute(path: &Path) -> Result<PathBuf> {
-    Ok(baml_db::canonicalize_lossy(&std::path::absolute(path)?))
-}
-
 /// The packages whose Rust functions the program can reach, with their crates
 /// written to disk.
 fn reachable_rust(
     db: &ProjectDatabase,
     root: SourceRoot,
+    home: &Path,
     linked: &LinkedMirProgram,
     roots: &CompileRoots,
 ) -> Result<Vec<RustPackage>> {
@@ -171,7 +168,7 @@ fn reachable_rust(
                 .iter()
                 .any(|name| *name == package.display_name.as_str())
         {
-            match rust::sync(db, source)? {
+            match rust::sync(db, source, home)? {
                 Some(package) => packages.push(package),
                 None => bail!("package `{}` has no Rust files", package.display_name),
             }

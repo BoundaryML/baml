@@ -554,8 +554,8 @@ impl<T: RustClass> From<Arc<T>> for RustObject {
     fn from(value: Arc<T>) -> Self {
         Self {
             data: Arc::into_raw(value).cast(),
-            vtable: bex2_heap_types::arc_payload_vtable::<T>(),
-            class: T::class(),
+            vtable: bex2_heap_types::user_payload_vtable::<T>(),
+            class: T::class().0,
         }
     }
 }

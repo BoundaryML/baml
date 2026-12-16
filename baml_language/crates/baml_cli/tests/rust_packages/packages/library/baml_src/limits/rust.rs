@@ -1,0 +1,67 @@
+use std::sync::{Arc, Mutex, PoisonError};
+
+use baml_library::{Baml, impls, root::limits::Item};
+
+use crate::Package;
+
+static ENTRIES: Mutex<i64> = Mutex::new(0);
+
+pub struct Entry;
+
+impl impls::root::limits::Entry for Entry {
+    fn add() -> Arc<Self> {
+        *ENTRIES.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        Arc::new(Self)
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        *ENTRIES.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+    }
+}
+
+pub struct Bomb;
+
+impl impls::root::limits::Bomb for Bomb {
+    fn make() -> Arc<Self> {
+        Arc::new(Self)
+    }
+}
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("a bomb went off, as the test wants");
+    }
+}
+
+impl impls::root::limits::Namespace for Package {
+    type Bomb = Bomb;
+    type Entry = Entry;
+
+    fn use_stack(kilobytes: i64) -> i64 {
+        let mut block = [0_u8; 1024];
+        std::hint::black_box(&mut block)[7] = 1;
+        match kilobytes {
+            0 => 0,
+            _ => i64::from(block[7]) + Self::use_stack(kilobytes - 1),
+        }
+    }
+
+    fn make_items(baml: &mut Baml<'_>, count: i64) -> i64 {
+        let _entries = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+        for id in 0..count {
+            Item::new(baml, id);
+            baml.allow_gc();
+        }
+        count
+    }
+
+    fn entries() -> i64 {
+        *ENTRIES.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn panic_with_bomb() -> i64 {
+        std::panic::panic_any(Bomb)
+    }
+}

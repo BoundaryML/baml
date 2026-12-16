@@ -22,13 +22,19 @@ use baml_rust_workspace::package::{
 };
 
 use super::{
-    CARGO_TOML, GENERATED_DIR, LIB_RS,
+    CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_DIR,
     files::{self, HomeManifest, PackageManifest},
     package::generate,
     relative,
     sdk::resolve_rust_sdk,
     write,
 };
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Written {
+    Created,
+    Updated,
+}
 
 /// A package whose Rust crates are on disk.
 #[derive(Debug, Clone)]
@@ -41,8 +47,8 @@ pub(crate) struct RustPackage {
     pub(crate) home: PathBuf,
     /// The `name` in its `Cargo.toml`.
     pub(crate) crate_name: String,
-    /// Files that baml created just now, for the user to edit.
-    pub(crate) created: Vec<PathBuf>,
+    /// The files of the user that baml created or updated just now.
+    pub(crate) written: Vec<(Written, PathBuf)>,
 }
 
 impl RustPackage {
@@ -54,16 +60,26 @@ impl RustPackage {
     }
 }
 
-/// The top of the workspace that the package in `dir` is in, or `dir`.
-pub(crate) fn home_of(dir: &Path) -> PathBuf {
-    dir.ancestors()
-        .find(|folder| folder.join(BAML_WORKSPACE_TOML).is_file())
-        .unwrap_or(dir)
-        .to_path_buf()
+/// The top of the workspace that the package at `root` is in, or its folder.
+pub(crate) fn home_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf> {
+    let dir = dir_of(db, root)?;
+    let top = dir
+        .ancestors()
+        .find(|folder| folder.join(BAML_WORKSPACE_TOML).is_file());
+    Ok(top.unwrap_or(&dir).to_path_buf())
 }
 
-/// [`sync`] for the packages at `roots` and every package that they use.
-pub(crate) fn sync_all(db: &ProjectDatabase, roots: &[SourceRoot]) -> Result<Vec<RustPackage>> {
+fn dir_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf> {
+    Ok(canonicalize_lossy(&std::path::absolute(root.path(db))?))
+}
+
+/// [`sync`] for the packages at `roots`, which all have the home `home`, and
+/// every package that they use.
+pub(crate) fn sync_all(
+    db: &ProjectDatabase,
+    roots: &[SourceRoot],
+    home: &Path,
+) -> Result<Vec<RustPackage>> {
     let lang = lang_roots(db);
     let mut all: Vec<SourceRoot> = Vec::new();
     for root in roots {
@@ -75,30 +91,28 @@ pub(crate) fn sync_all(db: &ProjectDatabase, roots: &[SourceRoot]) -> Result<Vec
     }
     let packages: Vec<RustPackage> = all
         .into_iter()
-        .filter_map(|package| sync(db, package).transpose())
+        .filter_map(|package| sync(db, package, home).transpose())
         .collect::<Result<_>>()?;
-    for home in homes(&packages) {
+    if !packages.is_empty() {
         complete(home)?;
     }
     Ok(packages)
 }
 
-pub(super) fn homes(packages: &[RustPackage]) -> Vec<&Path> {
-    let mut homes: Vec<&Path> = packages.iter().map(|package| &*package.home).collect();
-    homes.sort_unstable();
-    homes.dedup();
-    homes
-}
-
 /// Writes the Rust crates of the package at `root`, and the files it needs to
-/// start with. `None` if it has no Rust.
-pub(crate) fn sync(db: &ProjectDatabase, root: SourceRoot) -> Result<Option<RustPackage>> {
+/// start with. `None` if it has no Rust. An error if it has, and is not a part
+/// of the project at `home`, because its files are not ours to change.
+pub(crate) fn sync(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    home: &Path,
+) -> Result<Option<RustPackage>> {
     // Most packages have no Rust, and for those this has to cost nothing.
     let may_have_rust = root
         .files(db)
         .iter()
         .any(|file| file.text(db).contains("rust"));
-    let dir = canonicalize_lossy(&std::path::absolute(root.path(db))?);
+    let dir = dir_of(db, root)?;
     let manifest = match PackageManifest::read(&dir) {
         Ok(manifest) => manifest,
         Err(error) if may_have_rust => return Err(error),
@@ -113,7 +127,8 @@ pub(crate) fn sync(db: &ProjectDatabase, root: SourceRoot) -> Result<Option<Rust
         .clone();
     // The user's `Cargo.toml` refers to the generated crate, so that has to
     // stay after the last Rust function is gone.
-    if !bcu.has_rust() && manifest.is_none() {
+    let is_ours = home_of(db, root)? == home;
+    if !bcu.has_rust() && (manifest.is_none() || !is_ours) {
         return Ok(None);
     }
 
@@ -123,15 +138,26 @@ pub(crate) fn sync(db: &ProjectDatabase, root: SourceRoot) -> Result<Option<Rust
             dir.display()
         );
     };
-    let home = home_of(&dir);
+    if !is_ours {
+        bail!(
+            "the package `{name}` in {} has Rust code and is outside this project, which does not \
+             work yet. Move it into {}",
+            dir.display(),
+            if home.join(BAML_WORKSPACE_TOML).is_file() {
+                home.join("packages").display().to_string()
+            } else {
+                "a workspace together with this project".to_owned()
+            }
+        );
+    }
     let mut package = RustPackage {
         crate_name: manifest
             .as_ref()
             .map_or_else(|| name.clone(), |manifest| manifest.name.clone()),
         dir,
-        home,
+        home: home.to_path_buf(),
         name,
-        created: Vec::new(),
+        written: Vec::new(),
     };
     files::check_toolchain(&package.home)?;
     if let Some(manifest) = &manifest {
@@ -155,34 +181,48 @@ pub(crate) fn sync(db: &ProjectDatabase, root: SourceRoot) -> Result<Option<Rust
         user_crate_name: package.crate_name.clone(),
         types_crate: Path::new("..").join(types_crate_name(&package.name)),
     };
-    let generated = generate(
-        db,
-        root,
-        &package.name,
-        &bcu,
-        rust_files(&project_source_root(&package.dir))?,
-        &locations,
-    )?;
+    let generated = generate(db, root, &package.name, &bcu, &locations)?;
+    let _lock = lock(&package.home)?;
     files::create_missing(&mut package, &generated.starter)?;
+    let source_dir = project_source_root(&package.dir);
+    files::list_modules(&mut package, &rust_files(&source_dir)?)?;
     write_crate(&package.home, &generated.types)?;
     write_crate(&package.home, &generated.connectors)?;
     Ok(Some(package))
 }
 
+/// Keeps other baml processes from changing the files of this home until the
+/// result is dropped. They would undo each other's changes to the root
+/// `Cargo.toml`.
+fn lock(home: &Path) -> Result<fs::File> {
+    let folder = home.join(RUST_DIR);
+    fs::create_dir_all(&folder)
+        .with_context(|| format!("cannot create the folder {}", folder.display()))?;
+    let path = folder.join("lock");
+    let file =
+        fs::File::create(&path).with_context(|| format!("cannot open {}", path.display()))?;
+    match file.lock() {
+        // Some network drives have no locks.
+        Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
+            Err(error).with_context(|| format!("cannot lock {}", path.display()))
+        }
+        _ => Ok(file),
+    }
+}
+
 /// Makes the Cargo workspace at `home` one that Cargo can load, and returns its
-/// `Cargo.toml` if baml uses that.
+/// `Cargo.toml`.
 ///
 /// Cargo reads every package of a workspace, also those that this command did
 /// not look at. After a fresh clone their generated crates are missing.
-pub(super) fn complete(home: &Path) -> Result<Option<HomeManifest>> {
+pub(super) fn complete(home: &Path) -> Result<HomeManifest> {
+    let _lock = lock(home)?;
     write(&home.join(".baml/.gitignore"), "*\n")?;
+    // `cargo fmt` also goes through the generated crates.
+    let no_format = "disable_all_formatting = true\n";
+    write(&home.join(".baml/rustfmt.toml"), no_format)?;
     let folder = home.join(GENERATED_DIR);
-    // Before the manifest, because another baml process may add a package now.
-    // It lists that first.
-    let before = folders_in(&folder)?;
-    let Some(manifest) = HomeManifest::read(home)? else {
-        return Ok(None);
-    };
+    let manifest = HomeManifest::read(home)?;
     for name in &manifest.generated {
         if folder.join(name).join(CARGO_TOML).is_file() {
             continue;
@@ -193,7 +233,7 @@ pub(super) fn complete(home: &Path) -> Result<Option<HomeManifest>> {
         }
     }
     // A package that was renamed or removed leaves its crates behind.
-    for path in before {
+    for path in folders_in(&folder)? {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let is_used = manifest
             .generated
@@ -204,7 +244,7 @@ pub(super) fn complete(home: &Path) -> Result<Option<HomeManifest>> {
                 .with_context(|| format!("cannot delete {}", path.display()))?;
         }
     }
-    Ok(Some(manifest))
+    Ok(manifest)
 }
 
 fn write_crate(home: &Path, krate: &GeneratedCrate) -> Result<()> {

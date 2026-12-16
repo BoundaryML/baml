@@ -14,6 +14,8 @@ class Odd {
     type: string,
     read: int,
     clone: int,
+    baml: int,
+    roots: int,
 }
 
 class Box<T> {
@@ -120,11 +122,15 @@ testset "reading objects" {
             type: "t",
             read: 1,
             clone: 2,
+            baml: 3,
+            roots: 4,
         });
         assert.equal(result, Odd {
             type: "tt",
             read: 2,
             clone: 1,
+            baml: 4,
+            roots: 3,
         })
     }
     test "recursive types and unknown" {

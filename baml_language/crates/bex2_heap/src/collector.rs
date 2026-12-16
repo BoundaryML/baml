@@ -17,7 +17,10 @@
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::{OnceLock, atomic::Ordering},
+    sync::{
+        Mutex, MutexGuard, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[cfg(feature = "checks")]
@@ -142,6 +145,64 @@ enum DeferredDrop {
 // `RealizedTy<TypeHead>`, `RustInstanceData`) dropped after STW resumes.
 unsafe impl Send for DeferredDrop {}
 
+impl DeferredDrop {
+    fn runs_user_code(&self) -> bool {
+        let vtable = match self {
+            Self::RustInstance(data) => data.vtable(),
+            _ => None,
+        };
+        vtable.is_some_and(|vtable| vtable.drops_user_code)
+    }
+}
+
+/// Dead structs of users, whose `Drop` runs between two turns of a task. Then no
+/// function on that thread can hold a lock that it waits for.
+#[derive(Default)]
+pub struct UserDrops {
+    waiting: Mutex<Vec<DeferredDrop>>,
+    has_waiting: AtomicBool,
+    running: Mutex<()>,
+}
+
+impl UserDrops {
+    fn add(&self, drops: Vec<DeferredDrop>) {
+        if !drops.is_empty() {
+            let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            waiting.extend(drops);
+            self.has_waiting.store(true, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        !self.has_waiting.load(Ordering::Acquire)
+    }
+
+    /// Runs them, unless another worker does that already. The caller has to be
+    /// [`in_native`](crate::Mutator::in_native).
+    pub fn run(&self) {
+        if let Ok(turn) = self.running.try_lock() {
+            self.run_all(&turn);
+        }
+    }
+
+    /// Runs them, and waits for those that another worker runs.
+    pub fn finish(&self) {
+        self.run_all(&self.running.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    fn run_all(&self, _turn: &MutexGuard<'_, ()>) {
+        while !self.is_empty() {
+            let drops = {
+                let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+                self.has_waiting.store(false, Ordering::Release);
+                std::mem::take(&mut *waiting)
+            };
+            drop(drops);
+        }
+    }
+}
+
 /// Overwrites the first 16 bytes of a dead heap object with a freed
 /// [`TombstoneObject`] (`header = Tombstone`, `reserved = [0; 6]`, `forward = None`).
 #[inline]
@@ -256,9 +317,15 @@ impl PendingEntombs {
         self.drops.is_empty()
     }
 
-    /// Drops every extracted dead resource outside the STW pause.
-    pub fn entomb_all(self, _heap: &Heap) {
-        drop(self.drops);
+    /// Drops every extracted dead resource outside the STW pause, except those
+    /// that have to wait in [`Heap::user_drops`].
+    pub fn entomb_all(self, heap: &Heap) {
+        let (user, others): (Vec<_>, Vec<_>) = self
+            .drops
+            .into_iter()
+            .partition(DeferredDrop::runs_user_code);
+        heap.user_drops.add(user);
+        drop(others);
     }
 }
 

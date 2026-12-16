@@ -33,6 +33,16 @@ pub(super) enum Owner {
     RustClass,
 }
 
+impl Owner {
+    /// The Rust classes that this trait has the structs of.
+    pub(super) fn rust_classes(&self) -> &[ItemPath] {
+        match self {
+            Self::Namespace { classes } => classes,
+            Self::Class | Self::RustClass => &[],
+        }
+    }
+}
+
 /// How much a function can do with BAML's objects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -93,6 +103,9 @@ pub(super) fn traits(
         for (name, ty) in declared {
             if is_rust_class(ty) {
                 let class = types.own_path(namespace, name.as_str());
+                if class.name == NAMESPACE_TRAIT {
+                    return Err(PackageError::ClassNamedNamespace(class.dotted()));
+                }
                 let Owner::Namespace { classes } =
                     &mut namespace_trait(&mut traits, types, namespace).owner
                 else {

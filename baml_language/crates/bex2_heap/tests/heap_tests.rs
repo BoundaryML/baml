@@ -519,6 +519,7 @@ fn rust_instance_entomb_runs_strictly_post_stw_and_never_on_survivors() {
         clone_fn: None,
         share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     let mut mutator = Mutator::standalone(8 * 1024);
@@ -826,6 +827,7 @@ fn all_heap_layouts_survive_cheney_copy_and_tombstone_forwarding() {
         clone_fn: None,
         share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     let mut mutator = Mutator::standalone(16 * 1024);
@@ -1112,6 +1114,7 @@ fn cleanup_instances_revived_before_entomb_and_rooted_across_nested_gc() {
         clone_fn: None,
         share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     fn on_enqueued(ctx: *const c_void) {
@@ -1970,6 +1973,7 @@ fn gen_immix_generational_droppables_skip_old_on_minor_and_reclaim_on_major() {
         clone_fn: None,
         share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
     YOUNG_DROPPED.store(false, Ordering::SeqCst);
     OLD_DROPPED.store(false, Ordering::SeqCst);
@@ -2152,6 +2156,7 @@ fn major_gc_dead_droppable_never_skips_cards_on_immediate_minor_and_major_gc() {
         clone_fn: None,
         share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
     DROPPED.store(0, Ordering::SeqCst);
 

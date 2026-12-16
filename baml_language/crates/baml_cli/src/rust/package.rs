@@ -3,7 +3,7 @@
 //! [`baml_rust_workspace::package`] writes the code. This module asks the
 //! compiler what the package has.
 
-use std::{collections::HashMap, convert::Infallible, path::PathBuf};
+use std::{collections::HashMap, convert::Infallible};
 
 use anyhow::{Context as _, Result};
 use baml_bcu::{BcuModule, FuncKey, mangle_package_id, mir::MirFunctionKind};
@@ -26,7 +26,6 @@ pub(crate) fn generate(
     root: SourceRoot,
     name: &str,
     bcu: &BcuModule,
-    rust_files: Vec<PathBuf>,
     locations: &Locations,
 ) -> Result<GeneratedPackage> {
     let lang = lang_roots(db);
@@ -79,7 +78,6 @@ pub(crate) fn generate(
         own: ids[&root],
         packages,
         functions: rust_functions(bcu),
-        rust_files,
     };
     generate_package(&input, locations)
         .with_context(|| format!("cannot generate the Rust code of package `{name}`"))

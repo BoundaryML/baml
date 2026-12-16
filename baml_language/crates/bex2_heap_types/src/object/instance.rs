@@ -1,7 +1,8 @@
 use std::{
-    any::TypeId,
+    any::{Any, TypeId},
     ffi::c_void,
     marker::PhantomData,
+    panic::{AssertUnwindSafe, catch_unwind},
     ptr,
     sync::{
         Arc, Weak,
@@ -117,6 +118,10 @@ pub struct RustPayloadVTable {
     /// `None` if only the BAML object may own it.
     pub share_fn: Option<unsafe extern "C" fn(*const c_void)>,
     pub traced: Option<&'static TracedPayloadOps>,
+    /// Whether `drop_fn` runs code of a user. It may wait for a lock that a
+    /// function further up the stack holds, so it cannot run wherever the
+    /// collector happens to start.
+    pub drops_user_code: bool,
 }
 
 /// Type-erased, vtable-typed payload stored inline in [`RustInstanceObject`].
@@ -174,7 +179,12 @@ impl<T: Send + Sync + 'static> ArcPayloadVTableStorage<T> {
     unsafe extern "C" fn drop_arc(ptr: *mut c_void) {
         if !ptr.is_null() {
             // SAFETY: `ptr` was produced by `Arc::<T>::into_raw`.
-            unsafe { drop(Arc::from_raw(ptr.cast::<T>())) };
+            let value = unsafe { Arc::from_raw(ptr.cast::<T>()) };
+            // The panic hook has printed the message, and no caller is there
+            // to handle it.
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
+                drop_panic(payload);
+            }
         }
     }
 
@@ -190,7 +200,24 @@ impl<T: Send + Sync + 'static> ArcPayloadVTableStorage<T> {
         clone_fn: None,
         share_fn: Some(Self::share_arc),
         traced: None,
+        drops_user_code: false,
     };
+}
+
+struct UserPayloadVTableStorage<T>(PhantomData<T>);
+
+impl<T: Send + Sync + 'static> UserPayloadVTableStorage<T> {
+    const VTABLE: RustPayloadVTable = RustPayloadVTable {
+        drops_user_code: ::core::mem::needs_drop::<T>(),
+        ..ArcPayloadVTableStorage::<T>::VTABLE
+    };
+}
+
+/// Drops what a panic carries, whose own `Drop` can panic again.
+pub fn drop_panic(payload: Box<dyn Any + Send>) {
+    if let Err(again) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        ::core::mem::forget(again);
+    }
 }
 
 struct ArcPayloadCloneableVTableStorage<T>(PhantomData<T>);
@@ -212,6 +239,7 @@ impl<T: Clone + Send + Sync + 'static> ArcPayloadCloneableVTableStorage<T> {
         clone_fn: Some(Self::clone_arc),
         share_fn: Some(ArcPayloadVTableStorage::<T>::share_arc),
         traced: None,
+        drops_user_code: false,
     };
 }
 
@@ -291,6 +319,7 @@ impl<T: TraceRustPayload> ArcPayloadTracedVTableStorage<T> {
         // An owner outside the BAML heap could not keep its values alive.
         share_fn: None,
         traced: Some(&Self::TRACED_OPS),
+        drops_user_code: false,
     };
 }
 
@@ -299,6 +328,12 @@ impl<T: TraceRustPayload> ArcPayloadTracedVTableStorage<T> {
 #[inline]
 pub const fn arc_payload_vtable<T: Send + Sync + 'static>() -> &'static RustPayloadVTable {
     &ArcPayloadVTableStorage::<T>::VTABLE
+}
+
+/// [`arc_payload_vtable`] for the struct of a user's `rust class`.
+#[inline]
+pub const fn user_payload_vtable<T: Send + Sync + 'static>() -> &'static RustPayloadVTable {
+    &UserPayloadVTableStorage::<T>::VTABLE
 }
 
 /// Returns a `'static` [`RustPayloadVTable`] for a `Clone` payload stored as

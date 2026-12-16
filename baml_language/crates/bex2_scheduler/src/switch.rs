@@ -28,6 +28,27 @@ use crate::task::{
     PARK_OP_YIELD,
 };
 
+/// Calls `run(data)` on the stack of the worker's thread, which is larger than
+/// that of a task and has a guard page. There `run` cannot call compiled code or
+/// suspend.
+///
+/// # Safety
+/// `worker` must be the running one, and `run` must not unwind.
+pub unsafe fn call_on_thread_stack(
+    worker: *mut OSWorker,
+    run: unsafe extern "C" fn(*mut core::ffi::c_void),
+    data: *mut core::ffi::c_void,
+) {
+    unsafe {
+        if (&*worker).ext.current_task.is_null() {
+            // Not in a task, so this is that stack already.
+            run(data);
+        } else {
+            call_on_scheduler_stack(worker, run, data);
+        }
+    }
+}
+
 /// Cold fatal abort reached from `return_to_scheduler` if compiled code ever
 /// attempts to suspend outside an active `BexTask` (`current_task == null`) or
 /// with Rust frames on the task stack (`rust_depth != 0`) (`NB-93`/`NB-94`).
@@ -114,6 +135,28 @@ mod aarch64_impl {
 
             SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
             TASK_SP_OFF = const BEX_TASK_SP_OFFSET,
+        );
+    }
+
+    /// Calls `run(data)` below `worker.scheduler_sp` while the scheduler waits there
+    /// for the task to return, and then goes back to the task's stack.
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn call_on_scheduler_stack(
+        worker: *mut OSWorker,
+        run: unsafe extern "C" fn(*mut core::ffi::c_void),
+        data: *mut core::ffi::c_void,
+    ) {
+        naked_asm!(
+            "stp x29, x30, [sp, #-16]!",
+            "mov x29, sp",
+            "ldr x9, [x0, #{SCHED_SP_OFF}]",
+            "mov sp, x9",
+            "mov x0, x2",
+            "blr x1",
+            "mov sp, x29",
+            "ldp x29, x30, [sp], #16",
+            "ret",
+            SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
         );
     }
 
@@ -494,7 +537,8 @@ pub use aarch64_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
     baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
+    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack, enter_task,
+    return_to_scheduler,
 };
 
 // ============================================================================
@@ -557,6 +601,28 @@ mod x86_64_sysv_impl {
 
             SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
             TASK_SP_OFF = const BEX_TASK_SP_OFFSET,
+        );
+    }
+
+    /// Calls `run(data)` below `worker.scheduler_sp` while the scheduler waits there
+    /// for the task to return, and then goes back to the task's stack.
+    #[unsafe(naked)]
+    pub unsafe extern "C" fn call_on_scheduler_stack(
+        worker: *mut OSWorker,
+        run: unsafe extern "C" fn(*mut core::ffi::c_void),
+        data: *mut core::ffi::c_void,
+    ) {
+        naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            // `enter_task` left it aligned to 16 bytes.
+            "mov rsp, [rdi + {SCHED_SP_OFF}]",
+            "mov rdi, rdx",
+            "call rsi",
+            "mov rsp, rbp",
+            "pop rbp",
+            "ret",
+            SCHED_SP_OFF = const OS_WORKER_SCHEDULER_SP_OFFSET,
         );
     }
 
@@ -889,7 +955,8 @@ pub use x86_64_sysv_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
     baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
+    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack, enter_task,
+    return_to_scheduler,
 };
 
 // ============================================================================
@@ -902,6 +969,15 @@ mod stub_impl {
 
     pub unsafe extern "C" fn enter_task(_worker: *mut OSWorker, _task: *mut BexTask) {
         unimplemented!("bex2_scheduler enter_task not yet implemented on this target");
+    }
+
+    /// No tasks with stacks of their own run on this target.
+    pub unsafe extern "C" fn call_on_scheduler_stack(
+        _worker: *mut OSWorker,
+        run: unsafe extern "C" fn(*mut core::ffi::c_void),
+        data: *mut core::ffi::c_void,
+    ) {
+        unsafe { run(data) };
     }
 
     pub unsafe extern "C" fn return_to_scheduler() {
@@ -992,5 +1068,6 @@ pub use stub_impl::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
     baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
+    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_scheduler_stack, enter_task,
+    return_to_scheduler,
 };

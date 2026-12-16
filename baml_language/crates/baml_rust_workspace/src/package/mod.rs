@@ -13,7 +13,7 @@ mod syntax;
 mod types;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, HashMap},
     fmt::Write as _,
     path::{Path, PathBuf},
 };
@@ -28,7 +28,10 @@ use syntax::{Paths, Syntax};
 use types::{ItemPath, Types};
 pub use types::{PackageId, PackageInterface, TypeName, VisiblePackage};
 
-use crate::ident::{cargo_slug, format_rust, rust_ident};
+use crate::{
+    ident::{cargo_slug, format_rust, rust_ident},
+    mod_lines, slashes,
+};
 
 /// The generated crate of package `auth` is `baml_auth`.
 const TYPES_PREFIX: &str = "baml_";
@@ -47,8 +50,6 @@ pub struct PackageInput<'a> {
     /// The package itself and everything it depends on.
     pub packages: HashMap<PackageId, VisiblePackage<'a>>,
     pub functions: Vec<RustFunction<'a>>,
-    /// Every `.rs` file except `lib.rs`, relative to the folder that has it.
-    pub rust_files: Vec<PathBuf>,
 }
 
 /// A `rust function` of the package, as the compiler describes it.
@@ -112,12 +113,15 @@ pub enum PackageError {
     #[error("`{0}` is both a namespace and a type, which Rust does not allow. Rename one of them")]
     NamespaceNamedLikeType(String),
     #[error(
-        "a package with Rust functions cannot have a dependency named `{TRAITS_MODULE}`. Give it \
-         another name in `baml.toml`"
+        "a package with Rust functions cannot have a dependency named `{0}`. Give it another name \
+         in `baml.toml`"
     )]
-    DependencyNamedImpls,
-    #[error("`{file}` cannot be a Rust module, because `{name}` is not a valid name in Rust")]
-    InvalidFileName { file: String, name: String },
+    DependencyName(String),
+    #[error(
+        "`{0}` cannot be used in a package with Rust functions, because Rust already has a type \
+         with that name. Rename it"
+    )]
+    NamedLikePrimitive(String),
 }
 
 /// The name of the crate with the types of `package`.
@@ -148,12 +152,9 @@ pub fn generate_package(
     input: &PackageInput<'_>,
     locations: &Locations,
 ) -> Result<GeneratedPackage, PackageError> {
-    let has_dependency = |name: &str| {
-        let mut packages = input.packages.values();
-        packages.any(|package| package.module.as_deref() == Some(name))
-    };
-    if has_dependency(TRAITS_MODULE) {
-        return Err(PackageError::DependencyNamedImpls);
+    let mut modules = input.packages.values().filter_map(|p| p.module.as_deref());
+    if let Some(taken) = modules.find(|name| [TRAITS_MODULE, "glue"].contains(name)) {
+        return Err(PackageError::DependencyName(taken.to_owned()));
     }
     let mut types = Types::new(input.own, &input.packages);
     types.add_own_types();
@@ -169,7 +170,7 @@ pub fn generate_package(
                     "Cargo.toml".into(),
                     types_manifest(&types_name, &locations.runtime),
                 ),
-                ("src/lib.rs".into(), types_crate(input, &types, &traits)?),
+                ("src/lib.rs".into(), types_crate(&types, &traits)?),
             ]),
             name: types_name.clone(),
         },
@@ -264,19 +265,10 @@ fn connectors_manifest(name: &str, types_name: &str, locations: &Locations) -> S
     )
 }
 
-/// A path as TOML has it on every platform.
-fn slashes(path: &Path) -> String {
-    path.display().to_string().replace('\\', "/")
-}
-
 /// What the connectors call the package's own crate, whatever its name is.
 const USER_CRATE: &str = "user_crate";
 
-fn types_crate(
-    input: &PackageInput<'_>,
-    types: &Types<'_>,
-    traits: &Traits,
-) -> Result<String, PackageError> {
+fn types_crate(types: &Types<'_>, traits: &Traits) -> Result<String, PackageError> {
     let syntax = Syntax::full(types, quote!(crate));
     let mut data = Module::default();
     for (path, item) in &types.items {
@@ -287,6 +279,10 @@ fn types_crate(
     if let Some(path) = types.items.keys().find(|path| data.has(path)) {
         return Err(PackageError::NamespaceNamedLikeType(path.dotted()));
     }
+    let is_primitive = |path: &&ItemPath| ["bool", "f64", "i64"].contains(&&*path.name);
+    if let Some(path) = types.items.keys().find(is_primitive) {
+        return Err(PackageError::NamedLikePrimitive(path.dotted()));
+    }
     let mut implemented = Module::default();
     for (path, item) in traits {
         implemented
@@ -294,6 +290,19 @@ fn types_crate(
             .items
             .push(emit_traits::emit_trait(&syntax, traits, path, item));
     }
+    if let Some(path) = traits.keys().find(|path| implemented.has(path)) {
+        return Err(PackageError::NamespaceNamedLikeType(path.dotted()));
+    }
+    let classes = traits.values().flat_map(|item| item.owner.rust_classes());
+    let class_objects = classes.map(|class| {
+        let symbol = format_ident!("{}", types.symbol_of_rust_class(class));
+        quote! {
+            #[doc(hidden)]
+            pub fn #symbol() -> crate::glue::RustClassObject {
+                unsafe { crate::glue::RustClassObject::new(crate::glue::symbol!(#symbol)) }
+            }
+        }
+    });
     let throws = emit_types::throws(&syntax);
     let (data, implemented) = (data.emit(), implemented.emit());
     let impls = format_ident!("{TRAITS_MODULE}");
@@ -321,9 +330,10 @@ fn types_crate(
         /// Rust methods.
         pub mod #impls {
             #implemented
+            #(#class_objects)*
         }
     });
-    let macros = macros(input, traits, types)?;
+    let macros = macros(traits, types);
     Ok(format!("{DO_NOT_EDIT}{code}\n{macros}"))
 }
 
@@ -380,12 +390,7 @@ impl Module {
 // ── Macros ───────────────────────────────────────────────────────────────────
 
 /// `baml_todo!` and `link!`, which run in the package's own crate.
-fn macros(
-    input: &PackageInput<'_>,
-    traits: &Traits,
-    types: &Types<'_>,
-) -> Result<String, PackageError> {
-    let modules = rust_modules(&input.rust_files)?;
+fn macros(traits: &Traits, types: &Types<'_>) -> String {
     let krate = quote!($crate);
     let namespace_of = |class: &ItemPath| {
         let path = ItemPath {
@@ -414,10 +419,9 @@ fn macros(
                 let symbol = types.symbol_of_rust_class(class);
                 let _ = writeln!(
                     body,
-                    "        #[allow(unsafe_code)]\n        \
-                     unsafe impl $crate::glue::RustClass for <$package as {}>::{class_name} {{\n            \
-                     fn class() -> *const u8 {{\n                \
-                     $crate::glue::symbol!({symbol})\n            }}\n        }}",
+                    "        impl $crate::glue::RustClass for <$package as {}>::{class_name} {{\n            \
+                     fn class() -> $crate::glue::RustClassObject {{\n                \
+                     $crate::{TRAITS_MODULE}::{symbol}()\n            }}\n        }}",
                     spell(&namespace),
                 );
                 continue;
@@ -441,7 +445,7 @@ fn macros(
         }
     }
 
-    Ok(format!(
+    format!(
         r#"/// Marks a Rust function that is not written yet. Calling it raises the BAML
 /// panic `baml.panics.Todo`.
 #[cfg(not(feature = "{STRICT_FEATURE}"))]
@@ -461,8 +465,8 @@ macro_rules! baml_todo {{
     }};
 }}
 
-/// Defines the struct that implements the package's functions, includes its
-/// other `.rs` files, and checks that nothing is missing.
+/// Defines the struct that implements the package's functions, and checks that
+/// nothing is missing.
 #[macro_export]
 macro_rules! link {{
     ($(#[$attribute:meta])* $visibility:vis struct $package:ident $(;)?) => {{
@@ -472,68 +476,15 @@ macro_rules! link {{
         #[doc(hidden)]
         pub type {PACKAGE_ALIAS} = $package;
 
-{modules}{body}    }};
+{body}    }};
 }}
 "#
-    ))
+    )
 }
 
 /// A path without the spaces that tokens get.
 fn spell(path: &TokenStream) -> String {
     path.to_string().replace(' ', "")
-}
-
-/// The `mod` lines for the package's `.rs` files. A file `oauth.rs` or
-/// `oauth/mod.rs` declares what is in `oauth/` itself, as everywhere in Rust.
-fn rust_modules(files: &[PathBuf]) -> Result<String, PackageError> {
-    #[derive(Default)]
-    struct Folder {
-        files: BTreeSet<String>,
-        folders: BTreeMap<String, Folder>,
-    }
-
-    fn write(folder: &Folder, depth: usize, out: &mut String) {
-        let indent = "    ".repeat(depth + 2);
-        for file in &folder.files {
-            let _ = writeln!(out, "{indent}pub mod {};", rust_ident(file));
-        }
-        for (name, inner) in &folder.folders {
-            if folder.files.contains(name) {
-                continue;
-            }
-            let name = rust_ident(name);
-            if inner.files.contains("mod") {
-                let _ = writeln!(out, "{indent}pub mod {name};");
-                continue;
-            }
-            let _ = writeln!(out, "{indent}pub mod {name} {{");
-            write(inner, depth + 1, out);
-            let _ = writeln!(out, "{indent}}}");
-        }
-    }
-
-    let mut root = Folder::default();
-    for file in files {
-        let path = file.with_extension("");
-        let mut names = Vec::new();
-        for name in path.iter().map(|name| name.to_string_lossy()) {
-            if name != "mod" && rust_ident(&name) != *name {
-                return Err(PackageError::InvalidFileName {
-                    file: file.display().to_string(),
-                    name: name.into_owned(),
-                });
-            }
-            names.push(name.into_owned());
-        }
-        let Some(last) = names.pop() else { continue };
-        let folder = names.into_iter().fold(&mut root, |folder, name| {
-            folder.folders.entry(name).or_default()
-        });
-        folder.files.insert(last);
-    }
-    let mut out = String::new();
-    write(&root, 0, &mut out);
-    Ok(out)
 }
 
 // ── Starter code ─────────────────────────────────────────────────────────────
@@ -548,13 +499,9 @@ fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
         .collect();
     let structs: Vec<TokenStream> = traits
         .values()
-        .filter_map(|item| match &item.owner {
-            Owner::Namespace { classes } => Some(classes),
-            _ => None,
-        })
-        .flatten()
+        .flat_map(|item| item.owner.rust_classes())
         .map(|class| {
-            let name = rust_ident(&class.name);
+            let name = syntax.struct_name(class);
             quote!(pub struct #name;)
         })
         .collect();
@@ -565,7 +512,7 @@ fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
     let mut uses = uses.into_inner();
     let arc = uses.remove("Arc").then(|| {
         quote!(
-            use ::std::sync::Arc;
+            use std::sync::Arc;
         )
     });
     uses.insert(TRAITS_MODULE.to_owned());
@@ -576,12 +523,15 @@ fn starter(types: &Types<'_>, traits: &Traits, types_name: &str) -> String {
         .iter()
         .map(|path| syn::parse_str::<syn::UseTree>(path).expect("the path of an item"));
     let crate_name = rust_ident(types_name);
-    let head = format_rust(&quote! {
+    let mut out = format_rust(&quote! {
         #arc
         use #crate_name::{#(#uses),*};
     });
-    let mut out = head.replace("use ::std", "use std");
-    let _ = write!(out, "\n{crate_name}::link!(pub struct {package});\n");
+    let _ = write!(
+        out,
+        "\n{crate_name}::link!(pub struct {package});\n\n{}",
+        mod_lines::EMPTY
+    );
     for part in structs.iter().chain(&impls) {
         let part = format_rust(part);
         for (index, line) in part.lines().enumerate() {

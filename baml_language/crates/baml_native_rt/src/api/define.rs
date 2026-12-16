@@ -205,8 +205,11 @@ macro_rules! __baml_union {
             }
         }
 
-        unsafe impl $crate::api::glue::Cast for $name {
-            unsafe fn matches(raw: $crate::api::glue::RawVal) -> bool {
+        impl $name {
+            /// Which values of the union's own type there are. A list is only
+            /// known to be one, and not what is in it.
+            #[doc(hidden)]
+            pub unsafe fn is_variant(raw: $crate::api::glue::RawVal) -> bool {
                 unsafe {
                     false
                         $(|| ($object_matches)(raw))*
@@ -272,6 +275,19 @@ macro_rules! __baml_union {
             $($object: $object_ty, $object_matches;)*
             $($value: $value_ty, $value_matches;)*
         } { $($literal = $text;)* });
+    };
+}
+
+/// For a union whose variants can all be told from any other value.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __baml_union_cast {
+    ($name:ident) => {
+        unsafe impl $crate::api::glue::Cast for $name {
+            unsafe fn matches(raw: $crate::api::glue::RawVal) -> bool {
+                unsafe { Self::is_variant(raw) }
+            }
+        }
     };
 }
 

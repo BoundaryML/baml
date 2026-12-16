@@ -137,6 +137,31 @@ impl Progress {
     }
 }
 
+/// What Cargo prints before each crate or step, such as `   Compiling serde`,
+/// gets lost between the errors.
+pub(super) fn without_progress(stderr: &str) -> String {
+    let is_progress = |line: &&str| {
+        let mut words = line.split_whitespace();
+        line.starts_with("  ")
+            && words.next().is_some_and(|word| {
+                [
+                    "Blocking",
+                    "Compiling",
+                    "Downloaded",
+                    "Downloading",
+                    "Locking",
+                    "Updating",
+                ]
+                .contains(&word)
+            })
+    };
+    stderr
+        .lines()
+        .filter(|line| !is_progress(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 // ── Result ───────────────────────────────────────────────────────────────────
 
 /// The result of a successful build.

@@ -259,29 +259,147 @@ fn two_builds_at_the_same_time() {
 }
 
 #[test]
-fn another_cargo_project_stays_as_it_is() {
+fn a_package_outside_the_project_is_never_changed() {
     let project = Project::empty();
-    project.add_package("auth/", "auth");
-    project.write("auth/baml_src/lib.rs", &name_function("auth"));
+    project.add_package("packages/auth/", "auth");
     project.write(
-        "app/baml.toml",
-        "[package]\nname = \"app\"\n\n[dependencies]\nauth = { path = \"../auth\" }\n",
+        "apps/app/baml.toml",
+        "[package]\nname = \"app\"\n\n[dependencies]\nauth = { path = \"../../packages/auth\" }\n",
     );
     project.write(
-        "app/baml_src/main.baml",
+        "apps/app/baml_src/main.baml",
         "function main() -> string { auth.hash(\"app\") }\n",
     );
-    let manifest = "[package]\nname = \"server\"\n\n[dependencies]\nno-such-library = \"1\"\n";
-    project.write("app/Cargo.toml", manifest);
+    let expected = ["`auth`", "outside this project"];
+    project.fails("apps/app", &["check"], &expected);
+    project.fails("apps/app", &["run", "main", "--native"], &expected);
+    let everything = format!("{}/**/*.*", project.path("").display());
+    let files = glob::glob(&everything).unwrap().map(Result::unwrap);
+    assert_eq!(files.filter(|path| path.is_file()).count(), 4);
 
-    let printed = project.works("app", &["run", "main", "--native"]);
+    project.write("baml.workspace.toml", "");
+    project.write("packages/auth/baml_src/lib.rs", &name_function("auth"));
+    let printed = project.works("apps/app", &["run", "main", "--native"]);
     assert!(printed.contains("auth app"), "{printed}");
-    assert_eq!(
-        fs::read_to_string(project.path("app/Cargo.toml")).unwrap(),
-        manifest
+}
+
+#[test]
+fn a_new_file_gets_a_mod_line() {
+    let project = Project::new();
+    project.works("", &["check"]);
+    let lib_rs = || fs::read_to_string(project.path("baml_src/lib.rs")).unwrap();
+    let before = lib_rs();
+
+    project.write(
+        "baml_src/oauth/github.rs",
+        "pub fn f() -> i64 { \"text\" }\n",
     );
-    assert!(!project.path("app/Cargo.lock").exists());
-    assert!(project.path("app/.baml/.gitignore").is_file());
+    project.fails("", &["check", "--rust"], &["Updated", "github.rs:1"]);
+    let modules = "pub mod oauth {\n    pub mod github;\n}\n// </baml>\n";
+    assert_eq!(lib_rs(), before.replace("// </baml>\n", modules));
+
+    fs::remove_dir_all(project.path("baml_src/oauth")).unwrap();
+    project.works("", &["check", "--rust"]);
+    assert_eq!(lib_rs(), before);
+
+    let without = before.replace(
+        "// <baml> Written by baml. Edits in here are replaced.\n",
+        "",
+    );
+    project.write(
+        "baml_src/lib.rs",
+        &without.replace("// </baml>\n", "mod listed;\n"),
+    );
+    let own = lib_rs();
+    project.write("baml_src/listed.rs", "");
+    project.write("baml_src/forgotten.rs", "");
+    let printed = project.works("", &["check"]);
+    assert!(
+        printed.contains("forgotten.rs, because no `mod`"),
+        "{printed}"
+    );
+    assert!(!printed.contains("listed.rs,"), "{printed}");
+    assert_eq!(lib_rs(), own);
+}
+
+#[test]
+fn starter_code_for_names_that_rust_uses_too() {
+    let project = Project::new();
+    let classes = "rust class Session { rust function id(self) -> int }\n\
+                   rust class Handle { rust function id(self) -> int }\n\
+                   rust class Package { rust function id(self) -> int }\n";
+    project.write(
+        "baml_src/main.baml",
+        &format!(
+            "{classes}class User {{ name: string }}\n\
+             //rust:async\nrust function save(user: User, session: Session) -> Session\n"
+        ),
+    );
+    project.write("baml_src/oauth/oauth.baml", classes);
+    project.works("", &["check", "--rust"]);
+
+    project.write("baml_src/Namespace/main.baml", classes);
+    project.fails("", &["check"], &["Namespace", "Rename"]);
+}
+
+#[test]
+fn a_workspace_that_has_cargo_files_already() {
+    let project = Project::empty();
+    project.write("baml.workspace.toml", "");
+    let manifest = "# ours\n[workspace]\nresolver = \"2\"\nmembers = [\"tools\"]\n";
+    project.write("Cargo.toml", manifest);
+    project.write("tools/Cargo.toml", "[package]\nname = \"tools\"\n");
+    project.write("tools/src/lib.rs", "");
+    project.add_package("packages/auth/", "auth");
+    project.works("", &["check", "--rust"]);
+    project.fails(
+        "",
+        &["run", "-p", "auth", "main", "--native"],
+        &["`root.hash` isn't written yet"],
+    );
+}
+
+#[test]
+fn a_package_that_moves_into_a_workspace() {
+    let project = Project::empty();
+    project.add_package("packages/auth/", "auth");
+    project.works("packages/auth", &["check"]);
+    project.write("baml.workspace.toml", "");
+
+    let manifest = "packages/auth/Cargo.toml";
+    project.fails("", &["check"], &["Remove the line `[workspace]`"]);
+    project.replace(manifest, "[workspace]", "#");
+    let line = "baml_auth = { workspace = true }";
+    project.fails("", &["check"], &[line]);
+    let old_line = "baml_auth = { path = \".baml/rust/generated/baml_auth\" }";
+    project.replace(manifest, old_line, line);
+    project.works("", &["check", "--rust"]);
+
+    project.replace("Cargo.toml", "\".baml", "\"packages/auth/.baml");
+    project.fails("", &["check"], &["the wrong path", old_line]);
+}
+
+#[test]
+fn checks_at_the_same_time_add_every_package() {
+    let project = Project::empty();
+    project.write("baml.workspace.toml", "");
+    let names = ["one", "two", "three", "four"];
+    for name in names {
+        project.add_package(&format!("packages/{name}/"), name);
+    }
+    std::thread::scope(|scope| {
+        for name in names {
+            let project = &project;
+            scope.spawn(move || project.works("", &["check", "-p", name]));
+        }
+    });
+    let manifest = fs::read_to_string(project.path("Cargo.toml")).unwrap();
+    for name in names {
+        assert!(
+            manifest.contains(&format!("\nbaml_{name} = ")),
+            "{manifest}"
+        );
+    }
 }
 
 #[test]

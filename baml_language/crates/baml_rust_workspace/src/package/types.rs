@@ -113,6 +113,15 @@ pub(super) struct UnionItem {
     pub(super) is_ownable: bool,
 }
 
+impl UnionItem {
+    pub(super) fn can_be_cast_to(&self, types: &Types<'_>) -> bool {
+        self.variants.iter().all(|(_, ty)| match ty {
+            VariantTy::Value(ty) => ty.can_be_cast_to(types),
+            _ => true,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum VariantTy {
     Str(String),
@@ -201,8 +210,9 @@ impl<'a> Types<'a> {
         &self.rust_classes[path]
     }
 
-    pub(super) fn has_rust_class_named(&self, name: &str) -> bool {
-        self.rust_classes.keys().any(|path| path.name == name)
+    pub(super) fn rust_classes_named(&self, name: &str) -> usize {
+        let names = self.rust_classes.keys().map(|path| &path.name);
+        names.filter(|other| *other == name).count()
     }
 
     /// Adds every class and enum that the package declares.
@@ -261,7 +271,7 @@ impl<'a> Types<'a> {
 
     /// What an alias stands for. `None` if it contains itself.
     fn alias_body(&mut self, head: &TypeName, args: &[Ty]) -> Option<Ty> {
-        if self.is_recursive(head, &mut HashSet::new()) {
+        if self.is_recursive(head) {
             return None;
         }
         match self.exported(head)? {
@@ -274,25 +284,27 @@ impl<'a> Types<'a> {
         }
     }
 
-    fn is_recursive(&mut self, head: &TypeName, above: &mut HashSet<TypeName>) -> bool {
+    /// Whether an alias leads back to itself.
+    fn is_recursive(&mut self, head: &TypeName) -> bool {
         if let Some(&known) = self.recursive_aliases.get(head) {
             return known;
         }
-        let Some(ExportedType::TypeAlias { resolved, .. }) = self.exported(head) else {
-            return false;
-        };
-        if !above.insert(head.clone()) {
-            return true;
+        let mut seen = HashSet::new();
+        let mut next = vec![head.clone()];
+        let mut is_recursive = false;
+        while let Some(alias) = next.pop() {
+            let Some(ExportedType::TypeAlias { resolved, .. }) = self.exported(&alias) else {
+                continue;
+            };
+            for inner in aliases_in(resolved) {
+                is_recursive |= inner == *head;
+                if !self.is_json(&inner) && seen.insert(inner.clone()) {
+                    next.push(inner);
+                }
+            }
         }
-        let recursive = aliases_in(resolved)
-            .iter()
-            .any(|alias| !self.is_json(alias) && self.is_recursive(alias, above));
-        above.remove(head);
-        // A `false` found below a cycle may only mean that the cycle was cut.
-        if recursive || above.is_empty() {
-            self.recursive_aliases.insert(head.clone(), recursive);
-        }
-        recursive
+        self.recursive_aliases.insert(head.clone(), is_recursive);
+        is_recursive
     }
 
     // ── Types ────────────────────────────────────────────────────────────────
@@ -758,6 +770,19 @@ impl RustTy {
             Self::Map(key, value) => key.is_ownable(item) && value.is_ownable(item),
             Self::Tuple(items) => items.iter().all(|ty| ty.is_ownable(item)),
             Self::Any | Self::Func { .. } | Self::Never => false,
+            _ => true,
+        }
+    }
+
+    /// Whether looking at a value is enough to know that it has this type. A
+    /// list does not say cheaply what is in it, and Rust could add a wrong item.
+    pub(super) fn can_be_cast_to(&self, types: &Types<'_>) -> bool {
+        match self {
+            Self::List(_) | Self::Map(..) | Self::Tuple(_) => false,
+            Self::Enum(path) | Self::Union(path) => match types.items.get(path) {
+                Some(Item::Union(union)) => union.can_be_cast_to(types),
+                _ => true,
+            },
             _ => true,
         }
     }

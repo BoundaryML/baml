@@ -69,6 +69,8 @@ impl impls::root::objects::Namespace for Package {
             r#type: format!("{0}{0}", odd.r#type()).into(),
             read: odd.clone_(),
             clone: odd.read_(),
+            baml: odd.roots(),
+            roots: odd.baml(),
         }
     }
 

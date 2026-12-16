@@ -1125,6 +1125,17 @@ pub unsafe extern "C" fn baml_native_rt_exit_native(worker: *mut OSWorker) {
     unsafe { (*worker).exit_native() };
 }
 
+/// Calls `run` on the stack of the worker's thread. For a call from compiled
+/// code, which has told the collector where its own frame is.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_on_thread_stack(
+    worker: *mut OSWorker,
+    run: unsafe extern "C" fn(*mut c_void),
+    data: *mut c_void,
+) {
+    unsafe { bex2_scheduler::call_on_thread_stack(worker, run, data) };
+}
+
 /// Lets the collector run now if it is waiting. May move every heap object.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_allow_gc(worker: *mut OSWorker) {

@@ -630,6 +630,7 @@ static COUNT_OWNED_DROP_VTABLE: RustPayloadVTable = RustPayloadVTable {
     clone_fn: None,
     share_fn: None,
     traced: None,
+    drops_user_code: false,
 };
 
 #[test]
@@ -2568,6 +2569,7 @@ fn array_pop_does_not_keep_popped_element_alive_past_gc() {
         clone_fn: None,
         share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     POPPED_DROPS.store(0, Ordering::SeqCst);
@@ -2758,6 +2760,7 @@ fn static_metadata_lookup_rust_instance_and_twos_complement_bigint() {
         clone_fn: None,
         share_fn: None,
         traced: None,
+        drops_user_code: false,
     };
 
     let m = meta();

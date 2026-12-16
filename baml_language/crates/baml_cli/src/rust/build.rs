@@ -20,7 +20,7 @@ use super::{
     cargo::Cargo,
     files::HomeManifest,
     output::{self, Compiled},
-    project::{RustPackage, complete, homes},
+    project::{RustPackage, complete},
     read, relative, slashes, write,
 };
 use crate::{
@@ -39,14 +39,9 @@ pub(crate) fn build(
 ) -> Result<ExtraLinkInputs> {
     let started = Instant::now();
     let cargo = Cargo::find(config.rust)?;
-    for other in homes(packages) {
-        complete(other)?;
-    }
-    let home_manifest = complete(home)?;
-    let program = Program::write(packages, home, home_manifest.as_ref(), config.rust.strict)?;
-    if home_manifest.is_some() {
-        lock(&cargo, home, &program.dir, config.rust.locked)?;
-    }
+    let manifest = complete(home)?;
+    let program = Program::write(packages, home, &manifest, config.rust.strict)?;
+    lock(&cargo, home, &program.dir, config.rust.locked)?;
 
     let triple = config.target_triple;
     let is_cross = triple != native_link::host_target_triple();
@@ -77,7 +72,7 @@ pub(crate) fn build(
     };
     let output = cargo.run(command, output::run_with_progress)?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = output::without_progress(&String::from_utf8_lossy(&output.stderr));
         let hint = is_cross
             .then(|| cross_c_compiler_hint(triple, &stderr))
             .flatten()
@@ -101,46 +96,40 @@ pub(crate) fn build(
 }
 
 /// Runs `cargo check` on the Rust that the users of `packages` wrote.
-pub(crate) fn check(packages: &[RustPackage], options: RustOptions) -> Result<()> {
+pub(crate) fn check(packages: &[RustPackage], home: &Path, options: RustOptions) -> Result<()> {
     if packages.is_empty() {
         return Ok(());
     }
     let cargo = Cargo::find(options)?;
-    for home in homes(packages) {
-        let in_home: Vec<&RustPackage> = packages.iter().filter(|p| p.home == home).collect();
-        let ids = in_home
-            .iter()
-            .map(|package| package_id(package))
-            .collect::<Result<Vec<_>>>()?;
-        let command = || {
-            let mut command = cargo.command(home);
-            command.args(["check", "--quiet"]);
-            if console::colors_enabled_stderr() {
-                command.args(["--color", "always"]);
-            }
-            if options.locked {
-                command.arg("--locked");
-            }
-            for (package, id) in in_home.iter().zip(&ids) {
-                command.args(["--package", id]);
-                if options.strict {
-                    let types = types_crate_name(&package.name);
-                    command.args(["--features", &format!("{types}/{STRICT_FEATURE}")]);
-                }
-            }
-            command
-        };
-        let output = cargo.run(command, |mut command| command.output())?;
-        let messages = String::from_utf8_lossy(&output.stderr);
-        if !messages.trim().is_empty() {
-            #[expect(clippy::print_stderr, reason = "the messages of the Rust compiler")]
-            {
-                eprintln!("{}", messages.trim_end());
+    let ids: Vec<String> = packages.iter().map(package_id).collect::<Result<_>>()?;
+    let command = || {
+        let mut command = cargo.command(home);
+        command.args(["check", "--quiet"]);
+        if console::colors_enabled_stderr() {
+            command.args(["--color", "always"]);
+        }
+        if options.locked {
+            command.arg("--locked");
+        }
+        for (package, id) in packages.iter().zip(&ids) {
+            command.args(["--package", id]);
+            if options.strict {
+                let types = types_crate_name(&package.name);
+                command.args(["--features", &format!("{types}/{STRICT_FEATURE}")]);
             }
         }
-        if !output.status.success() {
-            bail!("the Rust code does not compile");
+        command
+    };
+    let output = cargo.run(command, |mut command| command.output())?;
+    let messages = String::from_utf8_lossy(&output.stderr);
+    if !messages.trim().is_empty() {
+        #[expect(clippy::print_stderr, reason = "the messages of the Rust compiler")]
+        {
+            eprintln!("{}", messages.trim_end());
         }
+    }
+    if !output.status.success() {
+        bail!("the Rust code does not compile");
     }
     Ok(())
 }
@@ -168,7 +157,7 @@ impl Program {
     fn write(
         packages: &[RustPackage],
         home: &Path,
-        manifest: Option<&HomeManifest>,
+        manifest: &HomeManifest,
         strict: bool,
     ) -> Result<Self> {
         check_names(packages)?;
@@ -212,10 +201,10 @@ impl Program {
             [workspace]
         };
         file.insert("dependencies".into(), dependencies.into());
-        let profile = manifest.and_then(|manifest| manifest.table.get("profile"));
+        let profile = manifest.table.get("profile");
         let user_crates: Vec<&str> = packages.iter().map(|p| &*p.crate_name).collect();
         file.insert("profile".into(), profiles(profile, &user_crates)?.into());
-        if let Some(patch) = manifest.and_then(|manifest| manifest.table.get("patch")) {
+        if let Some(patch) = manifest.table.get("patch") {
             file.insert("patch".into(), with_absolute_paths(patch, home));
         }
         let file = format!("# {DO_NOT_EDIT}\n{}", toml::to_string(&file)?);

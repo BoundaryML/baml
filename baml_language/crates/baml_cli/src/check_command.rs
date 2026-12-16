@@ -16,7 +16,7 @@ use crate::{
     output::{Command, CommandContext, Outcome},
     project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
-    rust::{self, RustOptions},
+    rust::{self, RustOptions, Written},
 };
 
 /// Check BAML source files for compiler errors.
@@ -114,15 +114,20 @@ impl Command for CheckArgs {
             return Ok(Outcome::new((), ExitCode::Failure));
         };
 
-        let packages = rust::sync_all(&db, &roots)?;
+        let home = rust::home_of(&db, roots[0])?;
+        let packages = rust::sync_all(&db, &roots, &home)?;
         for package in &packages {
-            for path in &package.created {
-                reporter.status("Created", path.display().to_string());
+            for (written, path) in &package.written {
+                let verb = match written {
+                    Written::Created => "Created",
+                    Written::Updated => "Updated",
+                };
+                reporter.status(verb, path.display().to_string());
             }
         }
         if self.rust {
             reporter.spin("Checking", format!("{what} and their Rust"));
-            rust::check(&packages, self.rust_options)?;
+            rust::check(&packages, &home, self.rust_options)?;
         } else if !packages.is_empty() {
             crate::reporter::print_note("run `baml check --rust` to check the Rust code too");
         }

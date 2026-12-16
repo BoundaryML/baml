@@ -4,10 +4,17 @@
 //! library, whose generated code is checked in.
 
 mod ident;
+pub mod mod_lines;
 pub mod package;
 pub mod std_crates;
 
 use std::{fs, io, io::Write as _, path::Path};
+
+/// A path for a TOML file, which has `/` on Windows too.
+#[must_use]
+pub fn slashes(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
 
 /// Writes a file unless it already has this content, so that its modification
 /// time only moves when there is something to compile again.
