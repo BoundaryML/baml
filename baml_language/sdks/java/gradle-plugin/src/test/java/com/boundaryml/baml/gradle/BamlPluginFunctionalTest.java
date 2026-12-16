@@ -190,6 +190,22 @@ class BamlPluginFunctionalTest {
         assertGenerate(TaskOutcome.SUCCESS, env);
     }
 
+    /** The version that counts is the one the CLI has in the package's folder. */
+    @Test
+    void theToolchainOfThePackageFolderCounts() throws IOException {
+        writeConsumer(
+            "build.gradle.kts", "bot/baml.toml", "srcDir.set(layout.projectDirectory.dir(\"bot\"))");
+        writeFile("bot/baml_src/main.baml", "function one() -> int { 1 }\n");
+        writeFile("bot/selected-toolchain", "one\n");
+        Map<String, String> env = envWithFakeBamlOnPath();
+
+        assertGenerate(TaskOutcome.SUCCESS, env);
+        assertGenerate(TaskOutcome.UP_TO_DATE, env);
+
+        writeFile("bot/selected-toolchain", "two\n");
+        assertGenerate(TaskOutcome.SUCCESS, env);
+    }
+
     private void writeConsumer(String script, String manifest, String settings) throws IOException {
         writeSettings("consumer");
         writeFile(script, "plugins {\n    id(\"com.boundaryml.baml\")\n}\n"
@@ -580,7 +596,8 @@ class BamlPluginFunctionalTest {
     }
 
     /**
-     * A minimal stand-in for the real CLI: answers {@code --version} and, for
+     * A minimal stand-in for the real CLI: answers {@code --version} with what
+     * {@code selected-toolchain} in its working directory says, and, for
      * {@code generate ... -o <dir>}, writes a self-contained {@code baml_sdk}
      * tree (one {@code Baml.java} in package {@code baml_sdk} + an
      * {@code inlinedbaml.b64}) — deliberately free of any {@code baml_bridge}
@@ -591,7 +608,7 @@ class BamlPluginFunctionalTest {
         + "set -euo pipefail\n"
         + "\n"
         + "if [ \"${1:-}\" = \"--version\" ]; then\n"
-        + "  echo \"baml 0.0.0-testfixture\"\n"
+        + "  echo \"baml 0.0.0-testfixture $(cat selected-toolchain 2>/dev/null || true)\"\n"
         + "  exit 0\n"
         + "fi\n"
         + "\n"

@@ -108,6 +108,7 @@ public class BamlPlugin implements Plugin<Project> {
 
         ProviderFactory providers = project.getProviders();
         Provider<String> executable = extension.getBamlExecutable();
+        File projectDir = project.getProjectDir();
 
         TaskProvider<GenerateBamlTask> generateBaml = project.getTasks().register(
             TASK_NAME, GenerateBamlTask.class, task -> {
@@ -119,7 +120,8 @@ public class BamlPlugin implements Plugin<Project> {
                 // Version resolved lazily at input-snapshot time (execution
                 // phase), never at configuration. Empty when the CLI is missing.
                 task.getBamlVersion().set(
-                    providers.provider(() -> resolveVersion(executable.get())));
+                    providers.provider(() -> resolveVersion(
+                        executable.get(), projectDir, extension.getSrcDir().get().getAsFile())));
                 task.getSrcDir().set(extension.getSrcDir());
                 task.getBamlToml().set(extension.getSrcDir().file("baml.toml"));
                 task.getBamlSources().from(
@@ -419,14 +421,21 @@ public class BamlPlugin implements Plugin<Project> {
     }
 
     /**
-     * Runs {@code <executable> --version} and returns its trimmed stdout, or an
+     * Runs {@code <executable> --version} in the package's folder, where the CLI
+     * finds the toolchain that {@code baml.toml} or {@code baml.workspace.toml}
+     * selects for generation, and returns its trimmed stdout, or an
      * empty string if the executable is missing or exits non-zero. Never throws:
      * the empty-string sentinel is what makes {@link GenerateBamlTask} fail at
      * execution (with an install hint) rather than at configuration.
      */
-    static String resolveVersion(String executable) {
+    static String resolveVersion(String executable, File projectDir, File packageDir) {
+        // A path is relative to the project, as it is for generation.
+        String command = executable.contains(File.separator) && !new File(executable).isAbsolute()
+            ? new File(projectDir, executable).getPath()
+            : executable;
         try {
-            Process process = new ProcessBuilder(executable, "--version")
+            Process process = new ProcessBuilder(command, "--version")
+                .directory(packageDir.isDirectory() ? packageDir : projectDir)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start();
             byte[] stdout;
