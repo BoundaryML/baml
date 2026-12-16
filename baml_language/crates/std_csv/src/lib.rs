@@ -2393,9 +2393,8 @@ fn to_json_value(v: RawVal, depth: usize) -> Result<serde_json::Value, ()> {
             Ok(serde_json::Value::Array(arr))
         }
         Some(ObjectLayout::Map) => {
-            let entries = unsafe { __glue::map_entries(v) };
-            let mut map = serde_json::Map::with_capacity(entries.len());
-            for (k, val, _hash) in entries {
+            let mut map = serde_json::Map::with_capacity(unsafe { __glue::map_len(v) });
+            for (k, val, _hash) in unsafe { __glue::map_entries(v) } {
                 let key = match __glue::value_layout(k) {
                     Some(
                         ObjectLayout::SmallString

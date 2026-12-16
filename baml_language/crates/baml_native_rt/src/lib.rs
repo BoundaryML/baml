@@ -1055,11 +1055,9 @@ impl<'a, K: ?Sized, V: ?Sized> Ref<'a, Map<K, V>> {
         self.len() == 0
     }
 
-    /// Every entry the map has now, in insertion order. Later changes to the
-    /// map do not show up in it.
-    pub fn entries(self) -> impl ExactSizeIterator<Item = (Ref<'a, K>, Ref<'a, V>)> {
+    /// The entries of the map in insertion order.
+    pub fn entries(self) -> impl Iterator<Item = (Ref<'a, K>, Ref<'a, V>)> {
         unsafe { __glue::map_entries(self.raw) }
-            .into_iter()
             .map(|(k, v, _hash)| (Ref::from_raw(k), Ref::from_raw(v)))
     }
 }
@@ -2111,11 +2109,11 @@ pub mod __glue {
 
     use bex2_heap_types::{
         ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, ClassObject, EnumObject,
-        EnumVariantObject, InstanceObject, LangPackage, MapEntry, MapObject, Object, ObjectHeader,
-        PackageKind, RustInstanceObject, RustPayloadVTable, SharedValue, SmallStringObject,
-        StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr, TombstoneObject,
-        TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
-        atomic_load_u128_relaxed, try_lock_object, unlock_object,
+        EnumVariantObject, InstanceObject, LangPackage, MapEntries, MapObject, Object,
+        ObjectHeader, PackageKind, RustInstanceObject, RustPayloadVTable, SharedValue,
+        SmallStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
+        TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
+        atomic_load_u128_relaxed,
     };
 
     use super::{
@@ -3159,31 +3157,10 @@ pub mod __glue {
         matches!(key_type.ty, baml_type::RealizedTy::String)
     }
 
-    /// Every entry the map had at one moment during the call, in insertion
-    /// order, even if other tasks are changing the map.
-    pub unsafe fn map_entries(raw: RawVal) -> Vec<MapEntry> {
-        // Enough for a writer that is already active to finish.
-        const LOCK_FREE_TRIES: usize = 16;
-
-        let map = unsafe { map_object(raw) };
-        let mut entries = Vec::new();
-        for _ in 0..LOCK_FREE_TRIES {
-            if unsafe { MapObject::try_snapshot(map, &mut entries) } {
-                return entries;
-            }
-            std::hint::spin_loop();
-        }
-        // The map changes faster than it can be read, so stop the writers.
-        // This must not poll a safepoint while it waits, because the collector
-        // would move the objects behind every live `Ref`. Waiting is still
-        // safe: the holder of the lock never allocates or runs the collector.
-        while !unsafe { try_lock_object(map.cast()) } {
-            std::thread::yield_now();
-        }
-        let complete = unsafe { MapObject::copy_entries(map, &mut entries) };
-        unsafe { unlock_object(map.cast()) };
-        assert!(complete, "a locked BAML map is inconsistent");
-        entries
+    /// The entries of a map in insertion order, read in place. The collector
+    /// must not run while the iterator is in use.
+    pub unsafe fn map_entries(raw: RawVal) -> MapEntries {
+        unsafe { MapObject::entries(map_object(raw)) }
     }
 
     #[inline]
@@ -3257,10 +3234,11 @@ pub mod __glue {
         fk: impl Fn(*mut BamlCtx, RawVal) -> K,
         fv: impl Fn(*mut BamlCtx, RawVal) -> V,
     ) -> Vec<(K, V)> {
-        unsafe { map_entries(raw) }
-            .into_iter()
-            .map(|(k, v, _hash)| (fk(ctx, k), fv(ctx, v)))
-            .collect()
+        let mut items = Vec::with_capacity(unsafe { map_len(raw) });
+        items.extend(
+            unsafe { map_entries(raw) }.map(|(key, value, _hash)| (fk(ctx, key), fv(ctx, value))),
+        );
+        items
     }
 
     pub unsafe fn alloc_map_typed_with<K, V>(
@@ -4718,8 +4696,7 @@ mod tests {
         let map_val = obj_val(&raw const map_obj);
         assert_eq!(unsafe { __glue::map_len(map_val) }, 2);
         let entries: Vec<_> = unsafe { __glue::map_entries(map_val) }
-            .iter()
-            .map(|(k, v, hash)| (k.as_int(), v.as_int(), *hash))
+            .map(|(k, v, hash)| (k.as_int(), v.as_int(), hash))
             .collect();
         assert_eq!(
             entries,

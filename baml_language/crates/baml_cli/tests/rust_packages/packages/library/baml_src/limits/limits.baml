@@ -22,6 +22,21 @@ rust class Bomb {
 
 rust function panic_with_bomb() -> int
 
+// Reads the map `times` times, and counts entries whose value is not the key.
+rust function wrong_entries(numbers: map<int, string>, times: int) -> int
+
+rust function keys(numbers: map<int, string>) -> int[]
+
+function change(numbers: map<int, string>, times: int) -> void {
+    for (let i = 0; i < times; i += 1) {
+        for (let key in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
+            numbers.set(key, `${key}`);
+            numbers.delete(key - 3);
+        }
+        numbers.clear();
+    }
+}
+
 function below(levels: int) -> int {
     if (levels == 0) {
         return use_stack(100);
@@ -44,6 +59,29 @@ testset "the stack" {
     test "does not depend on how deep BAML is" {
         let task = spawn { below(1000) };
         assert.equal(await task, 100)
+    }
+}
+
+testset "a map" {
+    test "gives the keys it has now, in the order they were added" {
+        let numbers: map<int, string> = { 3: "3", 1: "1", 2: "2" };
+        numbers.delete(1);
+        numbers.set(4, "4");
+        numbers.set(1, "1");
+        assert.equal(keys(numbers), [3, 2, 4, 1]);
+        numbers.clear();
+        assert.equal(keys(numbers), [])
+    }
+    test "can be read while other tasks change it" {
+        let numbers: map<int, string> = {};
+        let writers = [1, 2].map((_) -> { spawn { change(numbers, 3000) } });
+        let readers = [1, 2].map((_) -> { spawn { wrong_entries(numbers, 300000) } });
+        for (let writer in writers) {
+            await writer;
+        }
+        for (let reader in readers) {
+            assert.equal(await reader, 0);
+        }
     }
 }
 

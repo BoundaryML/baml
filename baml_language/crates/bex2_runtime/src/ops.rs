@@ -7938,7 +7938,7 @@ fn key_reaches_cloned_identity(
             }
             Some(ObjectLayout::Map) => {
                 let map_ptr = value_as_raw_ptr(v).cast::<MapObject>();
-                let _ = unsafe { MapObject::copy_entries(map_ptr, &mut map_buf) };
+                unsafe { MapObject::copy_entries(map_ptr, &mut map_buf) };
                 for &(mk, mv, _) in &map_buf {
                     stack.push(mk);
                     stack.push(mv);

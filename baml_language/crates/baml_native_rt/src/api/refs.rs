@@ -1,8 +1,8 @@
 //! Reading objects in place.
 
-use std::{fmt, iter::FusedIterator, marker::PhantomData, ops::Deref, vec};
+use std::{fmt, iter::FusedIterator, marker::PhantomData, ops::Deref};
 
-use bex2_heap_types::{MapEntry, SharedValue};
+use bex2_heap_types::{MapEntries, SharedValue};
 
 use super::{
     Any, Array, BamlBytes, BamlStr, BamlType, Bytes, Cast, Class, Decode, Map, Names, Reading, Str,
@@ -244,11 +244,12 @@ impl<'a, K: BamlType, V: BamlType> Ref<'a, Map<K, V>> {
         self.len() == 0
     }
 
-    /// The entries the map has now, in the order they were added.
+    /// The entries, in the order they were added. One added or removed
+    /// meanwhile may be missed.
     pub fn iter(self) -> MapIter<'a, K, V> {
         MapIter {
             // SAFETY: The value is a live map.
-            entries: unsafe { __glue::map_entries(self.raw) }.into_iter(),
+            entries: unsafe { __glue::map_entries(self.raw) },
             _type: PhantomData,
         }
     }
@@ -260,7 +261,9 @@ impl<'a, K: BamlType, V: BamlType> Ref<'a, Map<K, V>> {
         reason = "`ToOwned` would return another `Ref`"
     )]
     pub fn to_owned(&self) -> Vec<(K::Ref<'a>, V::Ref<'a>)> {
-        self.iter().collect()
+        let mut entries = Vec::with_capacity(self.len());
+        entries.extend(self.iter());
+        entries
     }
 }
 
@@ -293,9 +296,9 @@ impl<'a, K: BamlType, V: BamlType> IntoIterator for Ref<'a, Map<K, V>> {
     }
 }
 
-/// The entries of a map.
+/// The entries of a map, read in place.
 pub struct MapIter<'a, K, V> {
-    entries: vec::IntoIter<MapEntry>,
+    entries: MapEntries,
     _type: PhantomData<Ref<'a, Map<K, V>>>,
 }
 
@@ -315,7 +318,6 @@ impl<'a, K: BamlType, V: BamlType> Iterator for MapIter<'a, K, V> {
     }
 }
 
-impl<K: BamlType, V: BamlType> ExactSizeIterator for MapIter<'_, K, V> {}
 impl<K: BamlType, V: BamlType> FusedIterator for MapIter<'_, K, V> {}
 
 // ── Any ──────────────────────────────────────────────────────────────────────

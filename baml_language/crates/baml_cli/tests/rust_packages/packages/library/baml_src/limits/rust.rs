@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
-use baml_library::{Baml, impls, root::limits::Item};
+use baml_library::{Baml, Map, Ref, Str, impls, root::limits::Item};
 
 use crate::Package;
 
@@ -46,6 +46,17 @@ impl impls::root::limits::Namespace for Package {
             0 => 0,
             _ => i64::from(block[7]) + Self::use_stack(kilobytes - 1),
         }
+    }
+
+    fn wrong_entries(numbers: Ref<'_, Map<i64, Str>>, times: i64) -> i64 {
+        let entries = (0..times).flat_map(|_| numbers.iter());
+        entries
+            .filter(|(key, value)| value.parse() != Ok(*key))
+            .count() as i64
+    }
+
+    fn keys(numbers: Ref<'_, Map<i64, Str>>) -> Vec<i64> {
+        numbers.iter().map(|(key, _)| key).collect()
     }
 
     fn make_items(baml: &mut Baml<'_>, count: i64) -> i64 {

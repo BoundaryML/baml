@@ -1,4 +1,5 @@
 use std::{
+    iter::FusedIterator,
     ptr,
     sync::atomic::{AtomicU32, AtomicU64, Ordering, fence},
 };
@@ -81,45 +82,56 @@ impl MapObject {
             return false;
         }
         // SAFETY: the caller's contract.
-        let complete = unsafe { Self::copy_entries(map, out) };
+        unsafe { Self::copy_entries(map, out) };
         // Pairs with the fence a writer issues after it takes the lock: a read
         // above that saw its change makes the lock or the new epoch visible.
         fence(Ordering::SeqCst);
-        complete
-            && !header
-                .flags
-                .load(Ordering::Acquire)
-                .contains(ObjectHeaderFlags::LOCKED)
+        !header
+            .flags
+            .load(Ordering::Acquire)
+            .contains(ObjectHeaderFlags::LOCKED)
             && epoch.load(Ordering::Relaxed) == before
     }
 
-    /// Copies the live entries of `map` into `out` in insertion order. Returns
-    /// `false` if the parts of the map do not fit together, which only a
-    /// writer in progress can cause.
-    ///
-    /// The entries are those of one moment only if no writer is active, so the
-    /// caller holds the lock of the map or checks afterwards, as
-    /// [`try_snapshot`](Self::try_snapshot) does.
+    /// Replaces `out` with what [`entries`](Self::entries) gives.
     ///
     /// # Safety
     ///
     /// As for [`try_snapshot`](Self::try_snapshot).
     #[expect(unsafe_code)]
-    pub unsafe fn copy_entries(map: *const Self, out: &mut Vec<MapEntry>) -> bool {
+    pub unsafe fn copy_entries(map: *const Self, out: &mut Vec<MapEntry>) {
         out.clear();
-        // SAFETY: the caller's contract. Writers store these fields atomically,
-        // and `entries` and `index` together in one 16-byte store.
-        let (len, used, backing) = unsafe {
-            (
+        // SAFETY: the caller's contract. Writers store `len` atomically.
+        unsafe {
+            out.reserve(
                 (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) as usize,
-                (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) as usize,
-                atomic_load_u128_relaxed((&raw const (*map).entries).cast()),
+            );
+            out.extend(Self::entries(map));
+        }
+    }
+
+    /// The live entries of `map` in insertion order, read in place.
+    ///
+    /// Takes no lock, so it is safe while a writer is active, but it may then
+    /// miss an entry, or give one that was just removed. Every key and value
+    /// it gives is one the map had.
+    ///
+    /// # Safety
+    ///
+    /// `map` must point to a live map, and the collector must not run while
+    /// the iterator is in use.
+    #[expect(unsafe_code)]
+    pub unsafe fn entries(map: *const Self) -> MapEntries {
+        // SAFETY: the caller's contract. Writers store `entries` and `index`
+        // together in one 16-byte store, and `used` atomically after it.
+        let (backing, used) = unsafe {
+            let backing = atomic_load_u128_relaxed((&raw const (*map).entries).cast());
+            fence(Ordering::Acquire);
+            (
+                backing,
+                (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed),
             )
         };
-        fence(Ordering::Acquire);
-        if len == 0 || used == 0 {
-            return true;
-        }
         #[expect(
             clippy::cast_possible_truncation,
             reason = "the pointer is in the low half"
@@ -130,33 +142,74 @@ impl MapObject {
             ptr::slice_from_raw_parts(ptr::with_exposed_provenance::<MapRecord>(address), 0)
                 as *const MapEntriesObject;
         // SAFETY: the map points to an entries object, which stays in memory
-        // until the collector runs, even after the map stops using it.
-        let capacity = unsafe {
-            (&*(&raw const (*entries).capacity).cast::<AtomicU64>()).load(Ordering::Relaxed)
-        };
-        let Ok(capacity) = usize::try_from(capacity) else {
-            return false;
-        };
-        if used > capacity {
-            return false;
-        }
-        out.reserve(len);
-        // SAFETY: there are `capacity` records and then as many hashes, and
-        // `used` is no more than that. Writers store both atomically.
+        // until the collector runs, even after the map stops using it. There
+        // are `capacity` records and then as many hashes.
         unsafe {
+            let capacity =
+                (&*(&raw const (*entries).capacity).cast::<AtomicU64>()).load(Ordering::Relaxed);
+            #[expect(clippy::cast_possible_truncation, reason = "the records are in memory")]
+            let capacity = capacity as usize;
             let records = (&raw const (*entries).records).cast::<MapRecord>();
-            let hashes = records.add(capacity).cast::<AtomicU32>();
-            for i in 0..used {
-                let hash = (*hashes.add(i)).load(Ordering::Acquire);
-                if hash != 0 {
-                    let record = &*records.add(i);
-                    out.push((record.key.get_relaxed(), record.value.get_relaxed(), hash));
-                }
+            MapEntries {
+                records,
+                hashes: records.add(capacity).cast(),
+                // `used` may be of a larger table that was just replaced.
+                left: capacity.min(used as usize),
             }
         }
-        true
     }
 }
+
+/// The iterator of [`MapObject::entries`].
+///
+/// It reads the table the map had at the start. A map that grows moves to a
+/// new table, and the records of the old one stay as they were.
+pub struct MapEntries {
+    records: *const MapRecord,
+    hashes: *const AtomicU32,
+    /// How many records were not read yet, deleted ones included.
+    left: usize,
+}
+
+impl Iterator for MapEntries {
+    type Item = MapEntry;
+
+    #[inline]
+    #[expect(unsafe_code)]
+    fn next(&mut self) -> Option<MapEntry> {
+        while self.left > 0 {
+            // SAFETY: `left` records and hashes were not read yet, and they
+            // stay in place, as `MapObject::entries` requires. Writers store
+            // all of them atomically.
+            let (record, hash) = unsafe {
+                let next = (&*self.records, &*self.hashes);
+                self.records = self.records.add(1);
+                self.hashes = self.hashes.add(1);
+                next
+            };
+            self.left -= 1;
+            let before = hash.load(Ordering::Acquire);
+            if before == 0 {
+                continue;
+            }
+            let entry = (record.key.get_relaxed(), record.value.get_relaxed(), before);
+            // Removing a key clears its hash first, and a record is never used
+            // again. So if the hash is still there, neither read above was of
+            // the null that replaces a removed key or value.
+            fence(Ordering::Acquire);
+            if hash.load(Ordering::Relaxed) != 0 {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, Some(self.left))
+    }
+}
+
+impl FusedIterator for MapEntries {}
 
 // SAFETY: nothing in this crate reads the counts, the entries or the index
 // of a map to decide what memory to touch.
