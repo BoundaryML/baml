@@ -2661,75 +2661,17 @@ unsafe fn map_collect_seqlock_candidates(
     false
 }
 
-/// Speculative single snapshot attempt of all live `(key, value, hash)` entries under an
-/// epoch seqlock read window. Caller validates `(flags & LOCKED) == 0 && e1 == e2` after a
-/// full fence before trusting `out`.
-unsafe fn map_snapshot_entries_attempt(
-    map: *const MapObject,
-    out: &mut Vec<(Value, Value, u32)>,
-) -> bool {
-    out.clear();
-    let len =
-        unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) } as usize;
-    let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
-        as usize;
-    let (entries_ptr, _) = unsafe { snapshot_map_backing(map) };
-    if len == 0 || used == 0 {
-        return true;
-    }
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe {
-        (&*entries_raw
-            .add(bex2_abi::MAP_ENTRIES_CAPACITY_OFFSET)
-            .cast::<AtomicU64>())
-            .load(Ordering::Relaxed) as usize
-    };
-    if cap == 0 || used > cap {
-        return false;
-    }
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-    out.reserve(len);
-    for i in 0..used {
-        let h = unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
-        if h == 0 {
-            continue;
-        }
-        let rec = unsafe { &*records.add(i) };
-        out.push((rec.key.get_relaxed(), rec.value.get_relaxed(), h));
-    }
-    true
-}
-
 /// Consistent seqlock snapshot of all live `(key, value, hash)` entries in insertion order.
 /// Zero atomic writes on uncontended reads; safepoint-aware backoff on writer contention.
 pub(crate) unsafe fn snapshot_map_entries_rooted(
     w: &mut OSWorker,
     r_map: usize,
 ) -> Vec<(Value, Value, u32)> {
-    let mut out: Vec<(Value, Value, u32)> = Vec::new();
+    let mut out = Vec::new();
     let mut spins: u32 = 0;
     loop {
-        let map_ptr = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
-        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
-            spins = spins.wrapping_add(1);
-            if spins < 16 {
-                std::hint::spin_loop();
-            } else {
-                w.poll_safepoint();
-                std::thread::yield_now();
-                spins = 0;
-            }
-            continue;
-        }
-        let ok = unsafe { map_snapshot_entries_attempt(map_ptr, &mut out) };
-        fence(Ordering::SeqCst);
-        let f2 = flags_atom.load(Ordering::Acquire);
-        let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+        let map = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
+        if unsafe { MapObject::try_snapshot(map, &mut out) } {
             return out;
         }
         spins = spins.wrapping_add(1);
@@ -7938,8 +7880,7 @@ fn key_reaches_cloned_identity(
             }
             Some(ObjectLayout::Map) => {
                 let map_ptr = value_as_raw_ptr(v).cast::<MapObject>();
-                map_buf.clear();
-                let _ = unsafe { map_snapshot_entries_attempt(map_ptr, &mut map_buf) };
+                let _ = unsafe { MapObject::copy_entries(map_ptr, &mut map_buf) };
                 for &(mk, mv, _) in &map_buf {
                     stack.push(mk);
                     stack.push(mv);

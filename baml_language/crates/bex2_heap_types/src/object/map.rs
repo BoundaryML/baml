@@ -1,9 +1,15 @@
-use std::sync::atomic::AtomicU32;
+use std::{
+    ptr,
+    sync::atomic::{AtomicU32, AtomicU64, Ordering, fence},
+};
 
 use crate::{
-    ObjectHeader, ObjectLayout, ObjectTail, SharedValue, ThinAccess, ThinPtr, TypeObject,
-    WritableLayout,
+    ObjectHeader, ObjectHeaderFlags, ObjectLayout, ObjectTail, SharedValue, ThinAccess, ThinPtr,
+    TypeObject, Value, WritableLayout, atomic_load_u128_relaxed,
 };
+
+/// A live entry of a map: its key, its value and the hash of its key.
+pub type MapEntry = (Value, Value, u32);
 
 /// A `map<K, V>`: a table in insertion order.
 ///
@@ -48,6 +54,107 @@ impl MapObject {
             mask: 0,
             epoch: AtomicU32::new(0),
         }
+    }
+
+    /// Copies the live entries of `map` into `out` in insertion order, if no
+    /// writer changes the map meanwhile. Returns `false` if one does, and then
+    /// `out` holds nothing to rely on.
+    ///
+    /// Takes no lock and never waits: the caller decides how to wait before it
+    /// tries again, because only the caller knows if it may let the collector
+    /// run.
+    ///
+    /// # Safety
+    ///
+    /// `map` must point to a live map, and the collector must not run during
+    /// the call.
+    #[expect(unsafe_code)]
+    pub unsafe fn try_snapshot(map: *const Self, out: &mut Vec<MapEntry>) -> bool {
+        // SAFETY: the caller's contract. Writers change both fields atomically.
+        let (header, epoch) = unsafe { (&(*map).header, &(*map).epoch) };
+        let before = epoch.load(Ordering::Acquire);
+        if header
+            .flags
+            .load(Ordering::Acquire)
+            .contains(ObjectHeaderFlags::LOCKED)
+        {
+            return false;
+        }
+        // SAFETY: the caller's contract.
+        let complete = unsafe { Self::copy_entries(map, out) };
+        // Pairs with the fence a writer issues after it takes the lock: a read
+        // above that saw its change makes the lock or the new epoch visible.
+        fence(Ordering::SeqCst);
+        complete
+            && !header
+                .flags
+                .load(Ordering::Acquire)
+                .contains(ObjectHeaderFlags::LOCKED)
+            && epoch.load(Ordering::Relaxed) == before
+    }
+
+    /// Copies the live entries of `map` into `out` in insertion order. Returns
+    /// `false` if the parts of the map do not fit together, which only a
+    /// writer in progress can cause.
+    ///
+    /// The entries are those of one moment only if no writer is active, so the
+    /// caller holds the lock of the map or checks afterwards, as
+    /// [`try_snapshot`](Self::try_snapshot) does.
+    ///
+    /// # Safety
+    ///
+    /// As for [`try_snapshot`](Self::try_snapshot).
+    #[expect(unsafe_code)]
+    pub unsafe fn copy_entries(map: *const Self, out: &mut Vec<MapEntry>) -> bool {
+        out.clear();
+        // SAFETY: the caller's contract. Writers store these fields atomically,
+        // and `entries` and `index` together in one 16-byte store.
+        let (len, used, backing) = unsafe {
+            (
+                (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) as usize,
+                (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) as usize,
+                atomic_load_u128_relaxed((&raw const (*map).entries).cast()),
+            )
+        };
+        fence(Ordering::Acquire);
+        if len == 0 || used == 0 {
+            return true;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the pointer is in the low half"
+        )]
+        let address = backing as u64 as usize;
+        // The tail length only matters for a reference, and none is made.
+        let entries =
+            ptr::slice_from_raw_parts(ptr::with_exposed_provenance::<MapRecord>(address), 0)
+                as *const MapEntriesObject;
+        // SAFETY: the map points to an entries object, which stays in memory
+        // until the collector runs, even after the map stops using it.
+        let capacity = unsafe {
+            (&*(&raw const (*entries).capacity).cast::<AtomicU64>()).load(Ordering::Relaxed)
+        };
+        let Ok(capacity) = usize::try_from(capacity) else {
+            return false;
+        };
+        if used > capacity {
+            return false;
+        }
+        out.reserve(len);
+        // SAFETY: there are `capacity` records and then as many hashes, and
+        // `used` is no more than that. Writers store both atomically.
+        unsafe {
+            let records = (&raw const (*entries).records).cast::<MapRecord>();
+            let hashes = records.add(capacity).cast::<AtomicU32>();
+            for i in 0..used {
+                let hash = (*hashes.add(i)).load(Ordering::Acquire);
+                if hash != 0 {
+                    let record = &*records.add(i);
+                    out.push((record.key.get_relaxed(), record.value.get_relaxed(), hash));
+                }
+            }
+        }
+        true
     }
 }
 

@@ -1051,10 +1051,12 @@ impl<'a, K: ?Sized, V: ?Sized> Ref<'a, Map<K, V>> {
         self.len() == 0
     }
 
-    #[inline]
-    pub fn entry(self, idx: usize) -> Option<(Ref<'a, K>, Ref<'a, V>)> {
-        unsafe { __glue::map_entry(self.raw, idx) }
-            .map(|(k, v)| (Ref::from_raw(k), Ref::from_raw(v)))
+    /// Every entry the map has now, in insertion order. Later changes to the
+    /// map do not show up in it.
+    pub fn entries(self) -> impl ExactSizeIterator<Item = (Ref<'a, K>, Ref<'a, V>)> {
+        unsafe { __glue::map_entries(self.raw) }
+            .into_iter()
+            .map(|(k, v, _hash)| (Ref::from_raw(k), Ref::from_raw(v)))
     }
 }
 
@@ -1189,16 +1191,6 @@ impl<'s> Gc<'s> {
     #[inline]
     pub fn map_len<K: ?Sized, V: ?Sized>(&self, root: &Root<'s, Map<K, V>>) -> usize {
         unsafe { __glue::map_len(self.get_root_raw(root)) }
-    }
-
-    #[inline]
-    pub fn map_entry<'a, K: ?Sized, V: ?Sized>(
-        &'a self,
-        root: &Root<'s, Map<K, V>>,
-        idx: usize,
-    ) -> Option<(Ref<'a, K>, Ref<'a, V>)> {
-        unsafe { __glue::map_entry(self.get_root_raw(root), idx) }
-            .map(|(k, v)| (Ref::from_raw(k), Ref::from_raw(v)))
     }
 
     #[inline]
@@ -2316,11 +2308,11 @@ pub mod __glue {
 
     use bex2_heap_types::{
         ArrayObject, ArrayStorageObject, BigIntObject, BytesObject, ClassObject, EnumObject,
-        EnumVariantObject, InstanceObject, LangPackage, MapEntriesObject, MapObject, MapRecord,
-        Object, ObjectHeader, PackageKind, RustInstanceObject, RustPayloadVTable, SharedValue,
-        SmallStringObject, StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr,
-        TombstoneObject, TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
-        atomic_load_u128_relaxed,
+        EnumVariantObject, InstanceObject, LangPackage, MapEntry, MapObject, Object, ObjectHeader,
+        PackageKind, RustInstanceObject, RustPayloadVTable, SharedValue, SmallStringObject,
+        StringObject, StringSliceObject, TAG_TRUNC_ENUM, ThinPtr, TombstoneObject,
+        TruncatedTypeTag, TupleObject, TupleSlot, TypeObject, arc_payload_vtable,
+        atomic_load_u128_relaxed, try_lock_object, unlock_object,
     };
 
     use super::{
@@ -2358,7 +2350,6 @@ pub mod __glue {
     pub use bex2_heap_types::ObjectLayout;
 
     pub(crate) const ARRAY_STORAGE_DATA_OFFSET: usize = ArrayStorageObject::DATA_OFFSET;
-    pub(crate) const MAP_ENTRIES_RECORDS_OFFSET: usize = tail_offset_of!(MapEntriesObject, records);
     pub(crate) const TUPLE_DATA_OFFSET: usize = tail_offset_of!(TupleObject, data);
     pub(crate) const INSTANCE_SLOTS_OFFSET: usize = tail_offset_of!(InstanceObject, slots);
     pub(crate) const BIGINT_LIMBS_OFFSET: usize = tail_offset_of!(BigIntObject, limbs);
@@ -3088,19 +3079,6 @@ pub mod __glue {
     }
 
     #[inline]
-    pub(crate) unsafe fn map_entries_records_ptr(raw: *mut u8) -> *mut MapRecord {
-        unsafe { raw.add(MAP_ENTRIES_RECORDS_OFFSET).cast::<MapRecord>() }
-    }
-
-    #[inline]
-    pub(crate) unsafe fn map_entries_hashes_ptr(raw: *mut u8, cap: usize) -> *mut u32 {
-        unsafe {
-            raw.add(MAP_ENTRIES_RECORDS_OFFSET + cap * size_of::<MapRecord>())
-                .cast::<u32>()
-        }
-    }
-
-    #[inline]
     pub(crate) unsafe fn tuple_data_ptr(raw: *mut u8) -> *mut TupleSlot {
         unsafe { raw.add(TUPLE_DATA_OFFSET).cast::<TupleSlot>() }
     }
@@ -3339,48 +3317,47 @@ pub mod __glue {
     }
 
     #[inline]
-    pub unsafe fn map_len(raw: RawVal) -> usize {
+    unsafe fn map_object(raw: RawVal) -> *mut MapObject {
         let layout = value_layout(raw);
         assert_eq!(
             layout,
             Some(ObjectLayout::Map),
             "BEP-092 type mismatch: expected BAML map, got {layout:?}"
         );
-        let ptr = value_as_raw_ptr(raw);
-        unsafe { (*ptr.cast::<MapObject>()).len as usize }
+        value_as_raw_ptr(raw).cast::<MapObject>()
     }
 
     #[inline]
-    pub unsafe fn map_entry(raw: RawVal, idx: usize) -> Option<(RawVal, RawVal)> {
-        let layout = value_layout(raw);
-        assert_eq!(
-            layout,
-            Some(ObjectLayout::Map),
-            "BEP-092 type mismatch: expected BAML map, got {layout:?}"
-        );
-        let ptr = value_as_raw_ptr(raw);
-        let map = ptr.cast::<MapObject>();
-        let entries_ptr = unsafe { (*map).entries };
-        let cap = usize::try_from(unsafe { *entries_ptr.as_ref().capacity() }).unwrap_or(0);
-        if cap == 0 {
-            return None;
-        }
-        let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-        let used = (unsafe { (*map).used } as usize).min(cap);
-        let records = unsafe { map_entries_records_ptr(entries_raw) };
-        let hashes = unsafe { map_entries_hashes_ptr(entries_raw, cap) };
-        let mut seen = 0usize;
-        for i in 0..used {
-            let h = unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
-            if h != 0 {
-                if seen == idx {
-                    let rec = unsafe { &*records.add(i) };
-                    return Some((rec.key.get_relaxed(), rec.value.get_relaxed()));
-                }
-                seen += 1;
+    pub unsafe fn map_len(raw: RawVal) -> usize {
+        let map = unsafe { map_object(raw) };
+        unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) as usize }
+    }
+
+    /// Every entry the map had at one moment during the call, in insertion
+    /// order, even if other tasks are changing the map.
+    pub unsafe fn map_entries(raw: RawVal) -> Vec<MapEntry> {
+        // Enough for a writer that is already active to finish.
+        const LOCK_FREE_TRIES: usize = 16;
+
+        let map = unsafe { map_object(raw) };
+        let mut entries = Vec::new();
+        for _ in 0..LOCK_FREE_TRIES {
+            if unsafe { MapObject::try_snapshot(map, &mut entries) } {
+                return entries;
             }
+            std::hint::spin_loop();
         }
-        None
+        // The map changes faster than it can be read, so stop the writers.
+        // This must not poll a safepoint while it waits, because the collector
+        // would move the objects behind every live `Ref`. Waiting is still
+        // safe: the holder of the lock never allocates or runs the collector.
+        while !unsafe { try_lock_object(map.cast()) } {
+            std::thread::yield_now();
+        }
+        let complete = unsafe { MapObject::copy_entries(map, &mut entries) };
+        unsafe { unlock_object(map.cast()) };
+        assert!(complete, "a locked BAML map is inconsistent");
+        entries
     }
 
     #[inline]
@@ -3454,35 +3431,10 @@ pub mod __glue {
         fk: impl Fn(*mut BamlCtx, RawVal) -> K,
         fv: impl Fn(*mut BamlCtx, RawVal) -> V,
     ) -> Vec<(K, V)> {
-        let layout = value_layout(raw);
-        assert_eq!(
-            layout,
-            Some(ObjectLayout::Map),
-            "BEP-092 type mismatch: expected BAML map, got {layout:?}"
-        );
-        let ptr = value_as_raw_ptr(raw);
-        let map = ptr.cast::<MapObject>();
-        let len = unsafe { (*map).len as usize };
-        let entries_ptr = unsafe { (*map).entries };
-        let cap = usize::try_from(unsafe { *entries_ptr.as_ref().capacity() }).unwrap_or(0);
-        if cap == 0 {
-            return Vec::new();
-        }
-        let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-        let used = (unsafe { (*map).used } as usize).min(cap);
-        let records = unsafe { map_entries_records_ptr(entries_raw) };
-        let hashes = unsafe { map_entries_hashes_ptr(entries_raw, cap) };
-        let mut out = Vec::with_capacity(len);
-        for i in 0..used {
-            let h = unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
-            if h != 0 {
-                let rec = unsafe { &*records.add(i) };
-                let k = rec.key.get_relaxed();
-                let v = rec.value.get_relaxed();
-                out.push((fk(ctx, k), fv(ctx, v)));
-            }
-        }
-        out
+        unsafe { map_entries(raw) }
+            .into_iter()
+            .map(|(k, v, _hash)| (fk(ctx, k), fv(ctx, v)))
+            .collect()
     }
 
     pub unsafe fn alloc_map_typed_with<K, V>(
@@ -5066,7 +5018,7 @@ mod tests {
         // MapObject + MapEntriesObject (with a deleted tombstone in the middle)
         let cap = 3usize;
         let me_size = align_up_16(
-            __glue::MAP_ENTRIES_RECORDS_OFFSET
+            bex2_heap::MAP_ENTRIES_RECORDS_OFFSET
                 + cap * size_of::<MapRecord>()
                 + cap * size_of::<u32>(),
         );
@@ -5077,8 +5029,8 @@ mod tests {
             let prefix = ptr::slice_from_raw_parts_mut(me_raw.cast::<TombstoneObject>(), 0)
                 as *mut MapEntriesObject;
             (&raw mut (*prefix).capacity).write(cap as u64);
-            let recs = __glue::map_entries_records_ptr(me_raw);
-            let hashes = __glue::map_entries_hashes_ptr(me_raw, cap);
+            let recs = (&raw mut (*prefix).records).cast::<MapRecord>();
+            let hashes = recs.add(cap).cast::<u32>();
             recs.add(0).write(MapRecord {
                 key: SharedValue::new(Value::int(1)),
                 value: SharedValue::new(Value::int(100)),
@@ -5103,15 +5055,14 @@ mod tests {
         map_obj.used = 3;
         let map_val = obj_val(&raw const map_obj);
         assert_eq!(unsafe { __glue::map_len(map_val) }, 2);
+        let entries: Vec<_> = unsafe { __glue::map_entries(map_val) }
+            .iter()
+            .map(|(k, v, hash)| (k.as_int(), v.as_int(), *hash))
+            .collect();
         assert_eq!(
-            unsafe { __glue::map_entry(map_val, 0) }.map(|(k, v)| (k.as_int(), v.as_int())),
-            Some((Some(1), Some(100)))
+            entries,
+            [(Some(1), Some(100), 11), (Some(2), Some(200), 22)]
         );
-        assert_eq!(
-            unsafe { __glue::map_entry(map_val, 1) }.map(|(k, v)| (k.as_int(), v.as_int())),
-            Some((Some(2), Some(200)))
-        );
-        assert!(unsafe { __glue::map_entry(map_val, 2) }.is_none());
         unsafe { dealloc(me_raw, me_layout) };
 
         // TupleObject
