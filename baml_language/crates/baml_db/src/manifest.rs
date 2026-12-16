@@ -29,7 +29,7 @@ pub struct BamlToml {
     /// `[package]`. Optional at the type level so the lenient
     /// introspection / `[scripts]` paths can parse a manifest that hasn't
     /// declared a package; the strict loader still requires it (see
-    /// [`load_package`](crate::workspace::load_package)).
+    /// [`read_package`](crate::workspace::read_package)).
     pub package: Option<Package>,
 
     /// `[dependencies]` — the packages this package reaches, keyed by the
