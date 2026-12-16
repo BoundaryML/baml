@@ -703,6 +703,10 @@ fn unusable_shared_dependencies<'a>(
 /// file leaves out, if there are any.
 pub fn ignored_sources(files: &dyn ProjectFiles, root: &Path) -> Option<Problem> {
     let source_root = project_source_root(root);
+    let place = match locate(files, root).workspace {
+        Some(top) => from_top(&top, &source_root),
+        None => source_root.display().to_string(),
+    };
     let ignored = files.ignored_package_files(&source_root);
     let ignored: Vec<&Path> = ignored.iter().map(PathBuf::as_path).collect();
     let it = if ignored.len() == 1 { "it" } else { "them" };
@@ -710,10 +714,9 @@ pub fn ignored_sources(files: &dyn ProjectFiles, root: &Path) -> Option<Problem>
         Problem::new(
             root.join(BAML_TOML),
             format!(
-                "baml doesn't read {} in `{}`, because an ignore file such as `.gitignore` leaves \
+                "baml doesn't read {} in `{place}`, because an ignore file such as `.gitignore` leaves \
                  {it} out. Change that file if baml should read {it}.",
                 counted(&source_root, &ignored),
-                source_root.display(),
             ),
         )
     })

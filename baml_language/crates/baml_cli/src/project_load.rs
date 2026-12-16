@@ -8,7 +8,7 @@ use std::{
 use anyhow::{Context, Result};
 use baml_db::{
     BAML_SRC_DIR, BAML_TOML, Dependency, Name, ProjectDatabase, SourceRoot, SourceRootKind,
-    SourceRootSpec, discover_baml_files,
+    SourceRootSpec, canonicalize_lossy, discover_baml_files,
     manifest::{self, BamlToml},
     project_search_dir, project_source_root, resolve_project_search_start,
     workspace::{self, NativeFiles, Package, Problems},
@@ -563,7 +563,7 @@ fn resolve_dependencies(
     let mut walk = Walk {
         lenient,
         done: Vec::new(),
-        stack: vec![(root.to_path_buf(), package_name.to_string())],
+        stack: vec![(canonicalize_lossy(root), package_name.to_string())],
     };
     let edges = walk.edges(root, manifest)?;
     Ok((walk.done, edges))
@@ -632,9 +632,13 @@ fn read_package(package: Package, lenient: bool) -> Result<ResolvedProject> {
 /// for a package without one.
 fn leave_to_inner_packages(root: &Path, files: &mut Vec<(PathBuf, String)>, roots: &[PathBuf]) {
     let source_root = project_source_root(root);
-    let inner: Vec<&PathBuf> = roots
+    let resolved = canonicalize_lossy(&source_root);
+    let inner: Vec<PathBuf> = roots
         .iter()
-        .filter(|other| other.starts_with(&source_root))
+        .filter_map(|other| {
+            let other = canonicalize_lossy(other);
+            Some(source_root.join(other.strip_prefix(&resolved).ok()?))
+        })
         .collect();
     files.retain(|(path, _)| !inner.iter().any(|root| path.starts_with(root)));
 }
@@ -713,7 +717,8 @@ pub(crate) fn build_db_from_packages(
 ) -> (ProjectDatabase, Vec<SourceRoot>) {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
-    let mut roots: BTreeMap<&Path, SourceRoot> = BTreeMap::new();
+    // By resolved path: dependencies have those, and `packages` may not.
+    let mut roots: BTreeMap<PathBuf, SourceRoot> = BTreeMap::new();
 
     let add = |db: &mut ProjectDatabase,
                spec: SourceRootSpec,
@@ -748,16 +753,13 @@ pub(crate) fn build_db_from_packages(
                 package.manifest.as_deref(),
                 &package.files,
             );
-            roots.insert(&package.root, root);
+            roots.insert(canonicalize_lossy(&package.root), root);
             root
         })
         .collect();
     let mut dependencies: BTreeMap<&Path, &ResolvedDependency> = BTreeMap::new();
     for dependency in packages.iter().flat_map(|package| &package.dependencies) {
-        if !packages
-            .iter()
-            .any(|package| package.root == dependency.root)
-        {
+        if !roots.contains_key(&canonicalize_lossy(&dependency.root)) {
             dependencies.insert(&dependency.root, dependency);
         }
     }
@@ -769,7 +771,7 @@ pub(crate) fn build_db_from_packages(
             dependency.manifest.as_deref(),
             &dependency.files,
         );
-        roots.insert(&dependency.root, root);
+        roots.insert(canonicalize_lossy(&dependency.root), root);
     }
 
     let edges = packages
@@ -781,14 +783,15 @@ pub(crate) fn build_db_from_packages(
                 .map(|dependency| (&dependency.root, &dependency.dep_edges)),
         );
     for (from, edges) in edges {
+        let from = canonicalize_lossy(from);
         for (name, target) in edges {
             // Resolution has refused reserved names and cycles already, or left
             // them out.
             let _ = db.add_dependency(
-                roots[from.as_path()],
+                roots[&from],
                 Dependency {
                     name: Name::new(name),
-                    root: roots[target.as_path()],
+                    root: roots[&canonicalize_lossy(target)],
                 },
             );
         }
@@ -1529,6 +1532,51 @@ mod workspace_tests {
             "{unusable}"
         );
         assert!(unusable.ends_with("name = \"my_auth\""), "{unusable}");
+    }
+
+    /// The current folder can be spelled differently from a resolved path, as
+    /// on Windows, where only the latter has a `\\?\` prefix.
+    #[cfg(unix)]
+    #[test]
+    fn a_package_is_the_same_however_its_path_is_spelled() {
+        let project = Project::workspace();
+        let links = tempfile::tempdir().unwrap();
+        let top = links.path().join("top");
+        std::os::unix::fs::symlink(project.root(), &top).unwrap();
+        let load = |folder: &str| {
+            let package = workspace::load_package(&NativeFiles, &top.join(folder)).unwrap();
+            resolve_package(package)
+        };
+        let packages = [
+            load("apps/app").unwrap(),
+            load("packages/auth").unwrap(),
+            load("packages/search").unwrap(),
+        ];
+        let (db, roots) = build_db_from_packages(&packages);
+        assert_eq!(roots.len(), 3);
+        for user in [roots[0], roots[2]] {
+            let uses = user.dependencies(&db);
+            assert!(uses.iter().any(|dependency| dependency.root == roots[1]));
+        }
+
+        // One inside the other, without a manifest.
+        project.write(
+            "old/baml.toml",
+            &manifest("old", "x = { path = \"baml_src/x\" }"),
+        );
+        project.write("old/baml_src/x/baml_src/a.baml", "");
+        std::fs::remove_file(project.root().join("baml.workspace.toml")).unwrap();
+        let old = load("old").unwrap();
+        assert!(old.files.is_empty(), "{:?}", old.files);
+        assert_eq!(old.dependencies[0].files.len(), 1);
+        project.write("baml.workspace.toml", "");
+
+        project.write(
+            "packages/auth/baml.toml",
+            &manifest("auth", "search = { path = \"../search\" }"),
+        );
+        let error = format!("{:#}", load("packages/auth").err().unwrap());
+        assert!(error.contains("`auth -> search -> auth`"), "{error}");
     }
 
     #[test]
