@@ -2801,7 +2801,7 @@ function parse_dynamic_json() -> int {
     let out_base = tmp.path().join("host_compile");
     let pack = Command::new(baml_cli_bin())
         .args([
-            "pack",
+            "build",
             "--wasm",
             "--file",
             src.to_str().unwrap(),
