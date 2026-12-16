@@ -115,8 +115,6 @@ $RECYCLE.BIN/
 /dist
 /node_modules
 /out/
-engine/language_client_ruby/**/*.bundle
-engine/target/
 Icon
 Network Trash Folder
 Temporary Items
@@ -164,8 +162,6 @@ yarn.lock
 artifacts
 .direnv
 .rollup.cache
-typescript/apps/vscode-ext/dist/playground
-typescript/vscode-ext/packages/vscode/server/baml-cli
 jj-workflow.mdc
 
 # mise

@@ -15,6 +15,7 @@ mod ptr;
 mod root_visitor;
 mod shared_value;
 pub mod site_table;
+mod type_refs;
 mod type_tag;
 mod value;
 
@@ -24,6 +25,7 @@ pub use object::*;
 pub use ptr::*;
 pub use root_visitor::*;
 pub use shared_value::*;
+pub use type_refs::*;
 pub use type_tag::*;
 pub use value::*;
 
