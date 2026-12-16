@@ -1,11 +1,14 @@
 //! The Cargo files that belong to the user. baml creates each one once, and
 //! after that only reads it and adds new packages to the list in the root file.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use baml_db::project_resolution::{BAML_TOML, project_source_root};
-use baml_rust_workspace::{mod_lines::update_mod_lines, package::types_crate_name};
+use baml_rust_workspace::{
+    mod_lines::{update_mod_lines, without_dots},
+    package::types_crate_name,
+};
 
 use super::{
     CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_VERSION,
@@ -55,9 +58,14 @@ pub(super) fn create_missing(package: &mut RustPackage, starter: &str) -> Result
 /// `lib.rs`.
 pub(super) fn list_modules(package: &mut RustPackage, files: &[PathBuf]) -> Result<()> {
     let source_dir = project_source_root(&package.dir);
-    let lines = update_mod_lines(&source_dir, files)?;
     let lib_rs = source_dir.join(LIB_RS);
-    if lines.lib_rs != read(&lib_rs)? {
+    let before = read(&lib_rs)?;
+    let lines = update_mod_lines(&source_dir, files)?;
+    if lines.lib_rs != before {
+        if read(&lib_rs)? != before {
+            // An editor saved it in the meantime.
+            return list_modules(package, files);
+        }
         write_inside(&package.home, &lib_rs, &lines.lib_rs)?;
         package.written.push((Written::Updated, lib_rs));
     }
@@ -144,6 +152,17 @@ fn list_in_workspace(text: &str, member: &str, types: &str, is_new: bool) -> Res
     if !is_listed {
         members.push(member);
     }
+    // A member that is written out stays one, as in Cargo.
+    let paths = |list: &toml_edit::Array| -> Vec<PathBuf> {
+        let paths = list.iter().filter_map(toml_edit::Value::as_str);
+        paths.map(plain).collect()
+    };
+    let is_written_out = paths(members).contains(&plain(member));
+    let exclude = workspace.get("exclude").and_then(|list| list.as_array());
+    let mut excluded = exclude.map(paths).unwrap_or_default().into_iter();
+    if !is_written_out && excluded.any(|path| plain(member).starts_with(path)) {
+        bail!("`workspace.exclude` covers `{member}`. Change it, or put the package elsewhere");
+    }
     let dependencies = workspace
         .entry("dependencies")
         .or_insert_with(toml_edit::table)
@@ -188,7 +207,7 @@ impl HomeManifest {
             .chain(shared.into_iter().flatten())
             .filter_map(|(_, dependency)| dependency.get("path")?.as_str())
             // An absolute path replaces `home`.
-            .map(|path| home.join(plain(path)))
+            .map(|path| without_dots(&home.join(path)))
             .filter_map(|path| path.strip_prefix(&folder).ok().map(slashes))
             .collect();
         Ok(Self { table, generated })
@@ -238,10 +257,7 @@ fn dependencies(manifest: &toml::Table) -> impl Iterator<Item = (&String, &toml:
 
 /// Without the `.` in `./baml_src/lib.rs`.
 fn plain(path: &str) -> PathBuf {
-    Path::new(path)
-        .components()
-        .filter(|part| *part != Component::CurDir)
-        .collect()
+    without_dots(Path::new(path))
 }
 
 // ── Checks ───────────────────────────────────────────────────────────────────
@@ -435,6 +451,12 @@ mod tests {
         );
         let again = list_in_workspace(&after, "packages/auth", "baml_auth", false).unwrap();
         assert_eq!(again, after);
+
+        let excluded = "[workspace]\nmembers = [\"packages/*\"]\nexclude = [\"packages/auth\"]\n";
+        let error = list_in_workspace(excluded, "packages/auth", "baml_auth", false).unwrap_err();
+        assert!(error.to_string().contains("workspace.exclude"), "{error}");
+        let written_out = excluded.replace("packages/*", "packages/auth");
+        list_in_workspace(&written_out, "packages/auth", "baml_auth", false).unwrap();
 
         let pattern = "[workspace]\nmembers = [\"packages/*\"]\n";
         let after = list_in_workspace(pattern, "packages/auth", "baml_auth", false).unwrap();

@@ -117,7 +117,10 @@ fn write_inside(home: &Path, path: &Path, text: &str) -> Result<()> {
 /// because baml never changes anything outside it.
 fn resolve_inside(home: &Path, path: &Path) -> Result<PathBuf> {
     let target = canonicalize_lossy(path);
-    let Ok(inside) = target.strip_prefix(canonicalize_lossy(home)) else {
+    let inside = target.strip_prefix(canonicalize_lossy(home));
+    // A link that is left leads to something that does not exist.
+    let Some(inside) = inside.ok().filter(|_| !target.is_symlink()) else {
+        let target = std::fs::read_link(&target).unwrap_or(target);
         bail!(
             "baml has to write to {}, but a link leads from there to {}, outside this project. \
              Replace the link with a file or folder of its own",

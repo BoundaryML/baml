@@ -41,6 +41,10 @@ fn baml_tests_pass(workspace: &Path, options: &[&str]) {
     let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(workspace.file_name().unwrap());
     copy_sources(workspace, &copy);
     for command in [["check", "--rust"], ["test", "--native"]] {
+        // Compiled BAML cannot switch between tasks on Windows yet.
+        if cfg!(windows) && command[0] == "test" {
+            continue;
+        }
         let args = [&command, options].concat();
         let output = run(&copy, &args);
         assert!(output.status.success(), "{args:?}\n{}", text(&output));
@@ -59,10 +63,12 @@ fn copy_sources(from: &Path, to: &Path) {
     };
     fs::create_dir_all(to).unwrap();
     for old in sources_in(to) {
-        if from.join(old.file_name()).exists() {
+        let is_dir = old.file_type().unwrap().is_dir();
+        let new = from.join(old.file_name());
+        if new.exists() && new.is_dir() == is_dir {
             continue;
         }
-        if old.file_type().unwrap().is_dir() {
+        if is_dir {
             fs::remove_dir_all(old.path()).unwrap();
         } else {
             fs::remove_file(old.path()).unwrap();
@@ -291,6 +297,21 @@ fn rust_that_uses_the_rust_of_another_package() {
 }
 
 #[test]
+fn another_package_was_checked_by_an_older_baml() {
+    let project = Project::workspace();
+    // The second gets the name of the first one's generated crate.
+    project.add_package("packages/baml_auth/", "baml_auth");
+    project.works("", &["check"]);
+    let manifest = project.path(".baml/rust/generated/baml_search/Cargo.toml");
+    let current = fs::read_to_string(&manifest).unwrap();
+    let moved = current.replace("baml_native_rt\", features", "moved\", features");
+    assert_ne!(moved, current);
+    fs::write(&manifest, moved).unwrap();
+    project.works("packages/auth", &["check", "--rust"]);
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), current);
+}
+
+#[test]
 fn only_one_package_after_a_fresh_clone() {
     let project = Project::workspace();
     project.works("", &["check"]);
@@ -414,6 +435,9 @@ fn a_linked_output_folder_outside_the_project_stays_as_it_is() {
     project.fails("auth", &["check"], &["outside this project"]);
     let precious = fs::read_to_string(project.path("other/precious")).unwrap();
     assert_eq!(precious, "text");
+    fs::remove_file(project.path("other/precious")).unwrap();
+    project.fails("auth", &["check"], &["outside this project"]);
+    assert!(!project.path("other/precious").exists());
 }
 
 #[test]
@@ -477,6 +501,8 @@ fn a_new_file_gets_a_mod_line() {
     );
     let own = lib_rs();
     project.write("baml_src/listed.rs", "");
+    project.write("baml_src/.ignore", "scratch.rs\n");
+    project.write("baml_src/scratch.rs", "not Rust");
     project.write("baml_src/forgotten.rs", "");
     let printed = project.works("", &["check"]);
     assert!(
@@ -484,6 +510,7 @@ fn a_new_file_gets_a_mod_line() {
         "{printed}"
     );
     assert!(!printed.contains("listed.rs,"), "{printed}");
+    assert!(!printed.contains("scratch.rs"), "{printed}");
     assert_eq!(lib_rs(), own);
 }
 

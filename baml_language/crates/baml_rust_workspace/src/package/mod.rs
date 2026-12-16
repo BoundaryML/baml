@@ -130,6 +130,17 @@ pub fn types_crate_name(package: &str) -> String {
     format!("{TYPES_PREFIX}{}", cargo_slug(package))
 }
 
+/// The name that the crate of the user's own code gets in `package`. It never is
+/// the name of a generated crate, because Cargo allows each name once.
+#[must_use]
+pub fn user_crate_name(package: &str) -> String {
+    if package.starts_with(TYPES_PREFIX) || package.starts_with(CONNECTORS_PREFIX) {
+        format!("rust_{package}")
+    } else {
+        package.to_owned()
+    }
+}
+
 /// The name of the crate that connects `package` to compiled BAML.
 #[must_use]
 pub fn connectors_crate_name(package: &str) -> String {

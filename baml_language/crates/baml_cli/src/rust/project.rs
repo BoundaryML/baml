@@ -13,12 +13,12 @@ use baml_db::{
     baml_compiler2_emit::OptLevel,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
     baml_compiler2_mir::lower_package_local,
-    is_rust_file,
-    project_resolution::{BAML_TOML, BAML_WORKSPACE_TOML, project_source_root},
+    discover_rust_files,
+    project_resolution::{BAML_WORKSPACE_TOML, project_source_root},
 };
 use baml_rust_workspace::package::{
     GeneratedCrate, Locations, connectors_crate_name, connectors_of_types_crate, placeholder_crate,
-    types_crate_name,
+    types_crate_name, user_crate_name,
 };
 
 use super::{
@@ -162,7 +162,7 @@ pub(crate) fn sync(
     let mut package = RustPackage {
         crate_name: manifest
             .as_ref()
-            .map_or_else(|| name.clone(), |manifest| manifest.name.clone()),
+            .map_or_else(|| user_crate_name(&name), |manifest| manifest.name.clone()),
         dir,
         home: home.to_path_buf(),
         name,
@@ -194,7 +194,7 @@ pub(crate) fn sync(
     let _lock = lock(&package.home)?;
     files::create_missing(&mut package, &generated.starter)?;
     let source_dir = project_source_root(&package.dir);
-    files::list_modules(&mut package, &rust_files(&source_dir)?)?;
+    files::list_modules(&mut package, &rust_files(&source_dir))?;
     write_crate(&package.home, &generated.types)?;
     write_crate(&package.home, &generated.connectors)?;
     Ok(Some(package))
@@ -238,19 +238,24 @@ pub(super) fn complete(home: &Path) -> Result<HomeManifest> {
     write_inside(home, &home.join(".baml/rustfmt.toml"), no_format)?;
     let folder = home.join(GENERATED_DIR);
     let manifest = HomeManifest::read(home)?;
+    let start = format!("# {DO_NOT_EDIT}");
     for name in &manifest.generated {
         let krate = resolve_inside(home, &folder.join(name))?;
-        if krate.join(CARGO_TOML).is_file() && krate.join("src").join(LIB_RS).is_file() {
-            continue;
-        }
         let placeholder = placeholder_crate(name, &resolve_rust_sdk()?);
         for (path, text) in &placeholder.files {
-            write_if_missing(&resolve_inside(home, &krate.join(path))?, text)?;
+            let path = resolve_inside(home, &krate.join(path))?;
+            // The path to baml's own crate changes when baml is updated.
+            let is_old = path.ends_with(CARGO_TOML)
+                && fs::read_to_string(&path).is_ok_and(|old| old.starts_with(&start));
+            if is_old {
+                write_inside(home, &path, text)?;
+            } else {
+                write_if_missing(&path, text)?;
+            }
         }
     }
     // A package that was renamed or removed leaves its crates behind. Anything
     // that baml did not write stays.
-    let start = format!("# {DO_NOT_EDIT}");
     for path in entries_in(&folder)? {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let is_used = manifest
@@ -303,30 +308,11 @@ fn entries_in(folder: &Path) -> Result<Vec<PathBuf>> {
     Ok(entries.iter().map(fs::DirEntry::path).collect())
 }
 
-/// Every `.rs` file below `source_dir` except its `lib.rs`, in a fixed order.
-/// The files of a package inside this one are not its own.
-fn rust_files(source_dir: &Path) -> Result<Vec<PathBuf>> {
-    fn visit(dir: &Path, source_dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                if !path.join(BAML_TOML).is_file() {
-                    visit(&path, source_dir, out)?;
-                }
-            } else if is_rust_file(&path) {
-                let path = path
-                    .strip_prefix(source_dir)
-                    .expect("it was found below the folder");
-                out.push(path.to_path_buf());
-            }
-        }
-        Ok(())
-    }
-
-    let mut files = Vec::new();
-    visit(source_dir, source_dir, &mut files)
-        .with_context(|| format!("cannot read {}", source_dir.display()))?;
-    files.retain(|file| file != Path::new(LIB_RS));
-    files.sort();
-    Ok(files)
+/// The Rust files of the package except its `lib.rs`, as `baml fmt` finds them.
+fn rust_files(source_dir: &Path) -> Vec<PathBuf> {
+    discover_rust_files(source_dir)
+        .into_iter()
+        .filter_map(|file| Some(file.strip_prefix(source_dir).ok()?.to_path_buf()))
+        .filter(|file| file != Path::new(LIB_RS))
+        .collect()
 }

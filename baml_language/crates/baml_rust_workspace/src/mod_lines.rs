@@ -348,21 +348,27 @@ fn path_in(meta: &Meta) -> Option<String> {
 /// The `x.rs` of each `#[cfg_attr(unix, path = "x.rs")]`. Only Cargo knows which
 /// of them applies, so all of them count.
 fn conditional_paths(module: &ItemMod) -> Vec<String> {
-    let conditional = module.attrs.iter().filter_map(|attribute| {
-        let Meta::List(list) = &attribute.meta else {
-            return None;
+    let mut paths = Vec::new();
+    let mut next: Vec<Meta> = module.attrs.iter().map(|it| it.meta.clone()).collect();
+    while let Some(meta) = next.pop() {
+        let Meta::List(list) = &meta else {
+            continue;
         };
-        let is_conditional = list.path.is_ident("cfg_attr");
+        if !list.path.is_ident("cfg_attr") {
+            continue;
+        }
         let parse = Punctuated::<Meta, Token![,]>::parse_terminated;
-        is_conditional.then(|| list.parse_args_with(parse).ok())?
-    });
-    conditional
-        .flat_map(|parts| parts.into_iter().skip(1))
-        .filter_map(|meta| path_in(&meta))
-        .collect()
+        for part in list.parse_args_with(parse).into_iter().flatten().skip(1) {
+            paths.extend(path_in(&part));
+            next.push(part);
+        }
+    }
+    paths
 }
 
-fn without_dots(path: &Path) -> PathBuf {
+/// Without `.` and, where possible, `..`. Does not look at the disk.
+#[must_use]
+pub fn without_dots(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -515,7 +521,7 @@ mod tests {
             ("c.rs", ""),
         ];
         let mine = "#[cfg_attr(target_os = \"macos\", path = \"mac.rs\")]\n\
-                    #[cfg_attr(windows, allow(unused), path = \"other.rs\")]\nmod sys;\n";
+                    #[cfg_attr(windows, cfg_attr(test, path = \"other.rs\"))]\nmod sys;\n";
         let (updated, _) = update(&format!("{mine}{EMPTY}"), &files).unwrap();
         assert!(
             updated.ends_with("replaced.\npub mod c;\n// </baml>\n"),
