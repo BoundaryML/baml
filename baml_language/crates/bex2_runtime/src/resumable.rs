@@ -5148,14 +5148,16 @@ pub(crate) unsafe fn start_json_parse_from_str(
     step: &mut HookStepOut,
 ) -> u8 {
     let owned_ty = OwnedJsonTy::from_ptr(ty);
-    let serde_val: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(n) => n,
-        Err(e) => {
-            throw_json_parse_error(w, &format!("invalid JSON: {e}"));
+    match unsafe { crate::json_stream::parse_json_str_direct(w, raw, owned_ty.as_borrowed(), opts) }
+    {
+        Ok(val) => return step.write_done(val),
+        Err(crate::json_stream::DirectParseErr::Parse(msg)) => {
+            throw_json_parse_error(w, &msg);
             return step.write_done(Value::NULL);
         }
-    };
-    let json_node = match JsonNode::from_serde(serde_val) {
+        Err(crate::json_stream::DirectParseErr::Fallback) => {}
+    }
+    let json_node = match crate::json_stream::parse_json_str_to_node(raw) {
         Ok(n) => n,
         Err(msg) => {
             throw_json_parse_error(w, &msg);
@@ -5178,27 +5180,31 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     let step = unsafe { init_step_out(step) };
     let json_str = value_from_parts(json_hdr, json_pay);
     let owned_ty = OwnedJsonTy::from_ptr(ty);
-    let Some(raw) = (unsafe { read_str(json_str) }) else {
+    // Copy out of the GC heap before streaming allocations can trigger a moving GC.
+    let Some(raw) = (unsafe { read_str(json_str) }).map(str::to_owned) else {
         throw_json_parse_error(w, "expected string input");
         return step.write_done(Value::NULL);
     };
-    let serde_val: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(n) => n,
-        Err(e) => {
-            throw_json_parse_error(w, &format!("invalid JSON: {e}"));
+    let opts = JsonReadOpts {
+        aliased: aliased != 0,
+        skip_top_custom_hook: false,
+    };
+    match unsafe {
+        crate::json_stream::parse_json_str_direct(w, &raw, owned_ty.as_borrowed(), opts)
+    } {
+        Ok(val) => return step.write_done(val),
+        Err(crate::json_stream::DirectParseErr::Parse(msg)) => {
+            throw_json_parse_error(w, &msg);
             return step.write_done(Value::NULL);
         }
-    };
-    let json_node = match JsonNode::from_serde(serde_val) {
+        Err(crate::json_stream::DirectParseErr::Fallback) => {}
+    }
+    let json_node = match crate::json_stream::parse_json_str_to_node(&raw) {
         Ok(n) => n,
         Err(msg) => {
             throw_json_parse_error(w, &msg);
             return step.write_done(Value::NULL);
         }
-    };
-    let opts = JsonReadOpts {
-        aliased: aliased != 0,
-        skip_top_custom_hook: false,
     };
     start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
 }
@@ -5217,8 +5223,23 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let owned_ty = OwnedJsonTy::from_ptr(ty);
+    let opts = JsonReadOpts {
+        aliased: aliased != 0,
+        skip_top_custom_hook: skip_top_custom_hook != 0,
+    };
     let mark = w.root_mark();
     let r_val = w.push_root(val);
+    if let Some(decoded) = unsafe {
+        crate::json_stream::decode_baml_val_direct(
+            w,
+            w.get_root(r_val),
+            owned_ty.as_borrowed(),
+            opts,
+        )
+    } {
+        w.pop_roots_to(mark);
+        return step.write_done(decoded);
+    }
     let node_res = unsafe { JsonNode::from_baml_json(w, w.get_root(r_val)) };
     w.pop_roots_to(mark);
     let node = match node_res {
@@ -5227,10 +5248,6 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
             throw_json_decode_error(w, &err);
             return step.write_done(Value::NULL);
         }
-    };
-    let opts = JsonReadOpts {
-        aliased: aliased != 0,
-        skip_top_custom_hook: skip_top_custom_hook != 0,
     };
     start_json_parse_from_node_owned(w, node, owned_ty, opts, step)
 }

@@ -402,155 +402,153 @@ pub(crate) use bex2_abi::{
 ///
 /// Ordinary programs that only hash/compare strings, ints, classes, or HTTP
 /// header maps never touch first-class `TypeObject` canonical equivalence;
-/// routing `hash_canonical_ty` and `canonical_types_eq` through an optional
-/// hook on wasm32 lets `wasm-ld --gc-sections` dead-strip `baml_type::normalize`
-/// (~280 KiB) unless the program actually uses `baml.reflect`, `type` values,
-/// or runtime `is` checks (in which case `baml_wasm_register_hooks` calls
-/// [`install_type_algebra_hooks`]).
+/// Target-specific canonical type algebra:
+/// - On native targets: calls `RuntimeTypeContext` + `baml_type::normalize` directly.
+/// - On wasm32: handles plain template substitution inline and routes canonical
+///   normalization through an optional hook table installed by
+///   `baml_wasm_register_hooks`, letting `wasm-ld --gc-sections` dead-strip
+///   `baml_type::normalize` (~280 KiB) from apps that don't use reflection or `is`.
 #[cfg(target_family = "wasm")]
-type SubstTyFn =
-    fn(&OSWorker, &TyTemplate<TypeHead>, &[RealizedTy<TypeHead>]) -> RealizedTy<TypeHead>;
+mod type_algebra {
+    use std::hash::{Hash as _, Hasher as _};
 
-#[cfg(target_family = "wasm")]
-#[derive(Clone, Copy)]
-struct TypeAlgebraHooks {
-    hash: fn(&OSWorker, &RealizedTy<TypeHead>) -> u64,
-    eq: fn(&OSWorker, &RealizedTy<TypeHead>, &RealizedTy<TypeHead>) -> bool,
-    subst: SubstTyFn,
-}
+    use baml_type::{RealizedTy, TyTemplate};
+    use bex2_abi::OSWorker;
+    use bex2_heap_types::TypeHead;
 
-#[cfg(target_family = "wasm")]
-static TYPE_ALGEBRA_HOOKS: std::sync::Mutex<Option<TypeAlgebraHooks>> = std::sync::Mutex::new(None);
+    type SubstTyFn =
+        fn(&OSWorker, &TyTemplate<TypeHead>, &[RealizedTy<TypeHead>]) -> RealizedTy<TypeHead>;
 
-/// Installs canonical `baml_type::normalize` hashing, equivalence, and
-/// associated-type projection substitution hooks on wasm32.
-#[cfg(target_family = "wasm")]
-pub fn install_type_algebra_hooks() {
-    fn hash(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
-        use std::hash::{Hash as _, Hasher as _};
-        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-        let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        normal.hash(&mut hasher);
-        hasher.finish()
+    #[derive(Clone, Copy)]
+    struct TypeAlgebraHooks {
+        hash: fn(&OSWorker, &RealizedTy<TypeHead>) -> u64,
+        eq: fn(&OSWorker, &RealizedTy<TypeHead>, &RealizedTy<TypeHead>) -> bool,
+        subst: SubstTyFn,
     }
-    fn eq(w: &OSWorker, a: &RealizedTy<TypeHead>, b: &RealizedTy<TypeHead>) -> bool {
-        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-        baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+
+    static TYPE_ALGEBRA_HOOKS: std::sync::Mutex<Option<TypeAlgebraHooks>> =
+        std::sync::Mutex::new(None);
+
+    /// Installs canonical `baml_type::normalize` hashing, equivalence, and
+    /// associated-type projection substitution hooks on wasm32.
+    pub fn install_type_algebra_hooks() {
+        fn hash(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            normal.hash(&mut hasher);
+            hasher.finish()
+        }
+        fn eq(w: &OSWorker, a: &RealizedTy<TypeHead>, b: &RealizedTy<TypeHead>) -> bool {
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
+        }
+        fn subst(
+            w: &OSWorker,
+            tt: &TyTemplate<TypeHead>,
+            type_args: &[RealizedTy<TypeHead>],
+        ) -> RealizedTy<TypeHead> {
+            let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+            tt.substitute(type_args, &ctx)
+                .unwrap_or(RealizedTy::Unknown)
+        }
+        *TYPE_ALGEBRA_HOOKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(TypeAlgebraHooks { hash, eq, subst });
     }
-    fn subst(
+
+    fn subst_template_plain(
+        tt: &TyTemplate<TypeHead>,
+        type_args: &[RealizedTy<TypeHead>],
+    ) -> Option<RealizedTy<TypeHead>> {
+        Some(match tt {
+            TyTemplate::Null => RealizedTy::Null,
+            TyTemplate::Bool => RealizedTy::Bool,
+            TyTemplate::Int => RealizedTy::Int,
+            TyTemplate::Float => RealizedTy::Float,
+            TyTemplate::String => RealizedTy::String,
+            TyTemplate::Uint8Array => RealizedTy::Uint8Array,
+            TyTemplate::Bigint => RealizedTy::Bigint,
+            TyTemplate::Resource => RealizedTy::Resource,
+            TyTemplate::PromptAst => RealizedTy::PromptAst,
+            TyTemplate::Unknown => RealizedTy::Unknown,
+            TyTemplate::Never => RealizedTy::Never,
+            TyTemplate::Type => RealizedTy::Type,
+            TyTemplate::AssociatedTypeProjection { .. } => return None,
+            TyTemplate::TypeArgRef(idx) => type_args
+                .get(*idx as usize)
+                .cloned()
+                .unwrap_or(RealizedTy::Unknown),
+            TyTemplate::Literal(lit, fresh) => RealizedTy::Literal(lit.clone(), *fresh),
+            TyTemplate::Enum(h) => RealizedTy::Enum(*h),
+            TyTemplate::EnumVariant(h, v) => RealizedTy::EnumVariant(*h, v.clone()),
+            TyTemplate::TypeAlias(h) => RealizedTy::TypeAlias(*h),
+            TyTemplate::List(inner) => {
+                RealizedTy::List(Box::new(subst_template_plain(inner, type_args)?))
+            }
+            TyTemplate::Map { key, value } => RealizedTy::Map {
+                key: Box::new(subst_template_plain(key, type_args)?),
+                value: Box::new(subst_template_plain(value, type_args)?),
+            },
+            TyTemplate::Tuple(elems) => RealizedTy::Tuple(
+                elems
+                    .iter()
+                    .map(|e| subst_template_plain(e, type_args))
+                    .collect::<Option<Box<[_]>>>()?,
+            ),
+            TyTemplate::Union(members) => RealizedTy::Union(
+                members
+                    .iter()
+                    .map(|m| subst_template_plain(m, type_args))
+                    .collect::<Option<Box<[_]>>>()?,
+            ),
+            TyTemplate::Class(h, args) => RealizedTy::Class(
+                *h,
+                args.iter()
+                    .map(|a| subst_template_plain(a, type_args))
+                    .collect::<Option<Box<[_]>>>()?,
+            ),
+            TyTemplate::Interface(h, args, assoc) => RealizedTy::Interface(
+                *h,
+                args.iter()
+                    .map(|a| subst_template_plain(a, type_args))
+                    .collect::<Option<Box<[_]>>>()?,
+                assoc
+                    .iter()
+                    .map(|(n, t)| Some((n.clone(), subst_template_plain(t, type_args)?)))
+                    .collect::<Option<Box<[_]>>>()?,
+            ),
+            TyTemplate::Function {
+                params,
+                ret,
+                throws,
+            } => RealizedTy::Function {
+                params: params
+                    .iter()
+                    .map(|p| {
+                        Some(baml_type::RealizedFunctionParamTy {
+                            name: p.name.clone(),
+                            ty: subst_template_plain(&p.ty, type_args)?,
+                            mode: p.mode,
+                        })
+                    })
+                    .collect::<Option<Box<[_]>>>()?,
+                ret: Box::new(subst_template_plain(ret, type_args)?),
+                throws: Box::new(subst_template_plain(throws, type_args)?),
+            },
+            TyTemplate::Future(ok, err) => RealizedTy::Future(
+                Box::new(subst_template_plain(ok, type_args)?),
+                Box::new(subst_template_plain(err, type_args)?),
+            ),
+        })
+    }
+
+    pub(super) fn substitute_template_ty(
         w: &OSWorker,
         tt: &TyTemplate<TypeHead>,
         type_args: &[RealizedTy<TypeHead>],
     ) -> RealizedTy<TypeHead> {
-        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-        tt.substitute(type_args, &ctx)
-            .unwrap_or(RealizedTy::Unknown)
-    }
-    *TYPE_ALGEBRA_HOOKS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(TypeAlgebraHooks { hash, eq, subst });
-}
-
-/// Lightweight `TyTemplate` -> `RealizedTy` substitution for JSON decoding
-/// without pulling `RuntimeTypeContext` / `baml_type::normalize` (~280 KiB)
-/// into ordinary HTTP + JSON wasm apps.
-#[cfg(target_family = "wasm")]
-fn subst_template_plain(
-    tt: &TyTemplate<TypeHead>,
-    type_args: &[RealizedTy<TypeHead>],
-) -> Option<RealizedTy<TypeHead>> {
-    Some(match tt {
-        TyTemplate::Null => RealizedTy::Null,
-        TyTemplate::Bool => RealizedTy::Bool,
-        TyTemplate::Int => RealizedTy::Int,
-        TyTemplate::Float => RealizedTy::Float,
-        TyTemplate::String => RealizedTy::String,
-        TyTemplate::Uint8Array => RealizedTy::Uint8Array,
-        TyTemplate::Bigint => RealizedTy::Bigint,
-        TyTemplate::Resource => RealizedTy::Resource,
-        TyTemplate::PromptAst => RealizedTy::PromptAst,
-        TyTemplate::Unknown => RealizedTy::Unknown,
-        TyTemplate::Never => RealizedTy::Never,
-        TyTemplate::Type => RealizedTy::Type,
-        TyTemplate::AssociatedTypeProjection { .. } => return None,
-        TyTemplate::TypeArgRef(idx) => type_args
-            .get(*idx as usize)
-            .cloned()
-            .unwrap_or(RealizedTy::Unknown),
-        TyTemplate::Literal(lit, fresh) => RealizedTy::Literal(lit.clone(), *fresh),
-        TyTemplate::Enum(h) => RealizedTy::Enum(*h),
-        TyTemplate::EnumVariant(h, v) => RealizedTy::EnumVariant(*h, v.clone()),
-        TyTemplate::TypeAlias(h) => RealizedTy::TypeAlias(*h),
-        TyTemplate::List(inner) => {
-            RealizedTy::List(Box::new(subst_template_plain(inner, type_args)?))
-        }
-        TyTemplate::Map { key, value } => RealizedTy::Map {
-            key: Box::new(subst_template_plain(key, type_args)?),
-            value: Box::new(subst_template_plain(value, type_args)?),
-        },
-        TyTemplate::Tuple(elems) => RealizedTy::Tuple(
-            elems
-                .iter()
-                .map(|e| subst_template_plain(e, type_args))
-                .collect::<Option<Box<[_]>>>()?,
-        ),
-        TyTemplate::Union(members) => RealizedTy::Union(
-            members
-                .iter()
-                .map(|m| subst_template_plain(m, type_args))
-                .collect::<Option<Box<[_]>>>()?,
-        ),
-        TyTemplate::Class(h, args) => RealizedTy::Class(
-            *h,
-            args.iter()
-                .map(|a| subst_template_plain(a, type_args))
-                .collect::<Option<Box<[_]>>>()?,
-        ),
-        TyTemplate::Interface(h, args, assoc) => RealizedTy::Interface(
-            *h,
-            args.iter()
-                .map(|a| subst_template_plain(a, type_args))
-                .collect::<Option<Box<[_]>>>()?,
-            assoc
-                .iter()
-                .map(|(n, t)| Some((n.clone(), subst_template_plain(t, type_args)?)))
-                .collect::<Option<Box<[_]>>>()?,
-        ),
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => RealizedTy::Function {
-            params: params
-                .iter()
-                .map(|p| {
-                    Some(baml_type::RealizedFunctionParamTy {
-                        name: p.name.clone(),
-                        ty: subst_template_plain(&p.ty, type_args)?,
-                        mode: p.mode,
-                    })
-                })
-                .collect::<Option<Box<[_]>>>()?,
-            ret: Box::new(subst_template_plain(ret, type_args)?),
-            throws: Box::new(subst_template_plain(throws, type_args)?),
-        },
-        TyTemplate::Future(ok, err) => RealizedTy::Future(
-            Box::new(subst_template_plain(ok, type_args)?),
-            Box::new(subst_template_plain(err, type_args)?),
-        ),
-    })
-}
-
-/// Realizes a [`TyTemplate<TypeHead>`] by substituting `type_args`.
-pub(crate) fn substitute_template_ty(
-    w: &OSWorker,
-    tt: &TyTemplate<TypeHead>,
-    type_args: &[RealizedTy<TypeHead>],
-) -> RealizedTy<TypeHead> {
-    #[cfg(target_family = "wasm")]
-    {
         if let Some(realized) = subst_template_plain(tt, type_args) {
             return realized;
         }
@@ -562,21 +560,8 @@ pub(crate) fn substitute_template_ty(
         }
         RealizedTy::Unknown
     }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-        tt.substitute(type_args, &ctx)
-            .unwrap_or(RealizedTy::Unknown)
-    }
-}
 
-/// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
-/// `baml_type::normalize::normalize`, so equivalent types (`int | string` vs
-/// `string | int`, aliases vs targets) produce identical hashes.
-pub(crate) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
-    use std::hash::{Hash as _, Hasher as _};
-    #[cfg(target_family = "wasm")]
-    {
+    pub(super) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
         if let Some(hooks) = *TYPE_ALGEBRA_HOOKS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -587,24 +572,12 @@ pub(crate) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 
         ty.hash(&mut hasher);
         hasher.finish()
     }
-    #[cfg(not(target_family = "wasm"))]
-    {
-        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
-        let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        normal.hash(&mut hasher);
-        hasher.finish()
-    }
-}
 
-/// Canonical equivalence check for two [`RealizedTy<TypeHead>`] values.
-pub(crate) fn canonical_types_eq(
-    w: &OSWorker,
-    a: &RealizedTy<TypeHead>,
-    b: &RealizedTy<TypeHead>,
-) -> bool {
-    #[cfg(target_family = "wasm")]
-    {
+    pub(super) fn canonical_types_eq(
+        w: &OSWorker,
+        a: &RealizedTy<TypeHead>,
+        b: &RealizedTy<TypeHead>,
+    ) -> bool {
         if let Some(hooks) = *TYPE_ALGEBRA_HOOKS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -613,11 +586,70 @@ pub(crate) fn canonical_types_eq(
         }
         a == b
     }
-    #[cfg(not(target_family = "wasm"))]
-    {
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod type_algebra {
+    use std::hash::{Hash as _, Hasher as _};
+
+    use baml_type::{RealizedTy, TyTemplate};
+    use bex2_abi::OSWorker;
+    use bex2_heap_types::TypeHead;
+
+    pub(super) fn substitute_template_ty(
+        w: &OSWorker,
+        tt: &TyTemplate<TypeHead>,
+        type_args: &[RealizedTy<TypeHead>],
+    ) -> RealizedTy<TypeHead> {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        tt.substitute(type_args, &ctx)
+            .unwrap_or(RealizedTy::Unknown)
+    }
+
+    pub(super) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
+        let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
+        let normal = baml_type::normalize::normalize(ty.as_ty(), &ctx);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        normal.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub(super) fn canonical_types_eq(
+        w: &OSWorker,
+        a: &RealizedTy<TypeHead>,
+        b: &RealizedTy<TypeHead>,
+    ) -> bool {
         let ctx = crate::reflect::type_context::RuntimeTypeContext::from_worker(w);
         baml_type::normalize::TypeContext::equivalent(&ctx, a.as_ty(), b.as_ty())
     }
+}
+
+#[cfg(target_family = "wasm")]
+pub use type_algebra::install_type_algebra_hooks;
+
+/// Realizes a [`TyTemplate<TypeHead>`] by substituting `type_args`.
+pub(crate) fn substitute_template_ty(
+    w: &OSWorker,
+    tt: &TyTemplate<TypeHead>,
+    type_args: &[RealizedTy<TypeHead>],
+) -> RealizedTy<TypeHead> {
+    type_algebra::substitute_template_ty(w, tt, type_args)
+}
+
+/// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
+/// `baml_type::normalize::normalize`, so equivalent types (`int | string` vs
+/// `string | int`, aliases vs targets) produce identical hashes.
+pub(crate) fn hash_canonical_ty(w: &OSWorker, ty: &RealizedTy<TypeHead>) -> u64 {
+    type_algebra::hash_canonical_ty(w, ty)
+}
+
+/// Canonical equivalence check for two [`RealizedTy<TypeHead>`] values.
+pub(crate) fn canonical_types_eq(
+    w: &OSWorker,
+    a: &RealizedTy<TypeHead>,
+    b: &RealizedTy<TypeHead>,
+) -> bool {
+    type_algebra::canonical_types_eq(w, a, b)
 }
 
 /// Returns the method index of `"hash"` on `baml.ops.Equals`, if present.
@@ -5256,6 +5288,19 @@ pub unsafe fn resolve_virtual_trampoline(
         },
         _ => None,
     };
+    let vc_epoch =
+        crate::reflect::program_of(w).map_or(0, |p| p.dynamic_packages().virtual_cache_epoch());
+    if vc_epoch != 0 {
+        std::thread_local! {
+            static LAST_VC_EPOCH: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
+        }
+        let w_addr = std::ptr::from_ref(w) as usize;
+        let seen = LAST_VC_EPOCH.get();
+        if seen != (w_addr, vc_epoch) {
+            w.ext.virtual_cache.clear();
+            LAST_VC_EPOCH.set((w_addr, vc_epoch));
+        }
+    }
     if let Some(len) = key_len
         && let Some(VirtualCacheEntry { entry, frame }) = w.ext.virtual_cache.get(&key[..len])
     {
@@ -8174,6 +8219,627 @@ pub unsafe extern "C" fn baml_rt_array_splice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_clear(worker: *mut OSWorker, map_hdr: u64, map_pay: u64) {
     unsafe { map_clear(&mut *worker, value_from_parts(map_hdr, map_pay)) };
+}
+
+/// Fast non-resumable hash for hook-free primitive keys (`string`, `int`, `bool`, `null`).
+/// Matches [`hash_value_depth_fast`] bit-for-bit.
+#[inline]
+fn hash_prim_key(val: Value) -> u32 {
+    if let Some(i) = val.as_int() {
+        return fold_hash_u32(splitmix64(i.cast_unsigned()));
+    }
+    if let Some(b) = val.as_boolean() {
+        return fold_hash_u32(if b {
+            0x9e37_79b9_7f4a_7c15
+        } else {
+            0xbf58_476d_1ce4_e5b9
+        });
+    }
+    if val.is_null() {
+        return fold_hash_u32(0x517c_c1b7_2722_0a95);
+    }
+    unsafe { string_hash_u32(val) }
+}
+
+/// Fast equality for hook-free primitive keys (`string`, `int`, `bool`, `null`).
+#[inline]
+fn eq_prim_key(a: Value, b: Value) -> bool {
+    if a.to_words() == b.to_words() {
+        return true;
+    }
+    if let (Some(sa), Some(sb)) = (unsafe { read_str(a) }, unsafe { read_str(b) }) {
+        return sa == sb;
+    }
+    false
+}
+
+enum PrimProbe {
+    Found(Value),
+    NotFound,
+    Retry,
+}
+
+/// Zero-cost concurrency primitives for primitive-key map fast paths:
+/// - On `wasm32` (single-threaded): plain loads/stores and a no-op write guard.
+/// - On native (multi-threaded): `Acquire`/`Release` atomics, seqlock validation,
+///   and an RAII [`MapWriteGuard`] that unlocks on drop if the fast path bails.
+#[cfg(target_family = "wasm")]
+mod map_sync {
+    use std::sync::atomic::Ordering;
+
+    use bex2_abi::{OSWorker, value_as_raw_ptr};
+    use bex2_heap_types::{MapEntriesObject, MapIndexObject, MapObject, ThinPtr, Value};
+
+    use super::{PrimLookupOutcome, PrimProbe, map_probe_prim_once};
+
+    #[inline]
+    pub(super) unsafe fn snapshot_header(
+        map_ptr: *mut MapObject,
+    ) -> (
+        ThinPtr<MapEntriesObject>,
+        Option<ThinPtr<MapIndexObject>>,
+        usize,
+        usize,
+    ) {
+        let ep = unsafe { (*map_ptr).entries };
+        #[allow(clippy::cast_possible_truncation)]
+        let cap = unsafe { *ep.as_ref().capacity() } as usize;
+        (
+            ep,
+            unsafe { (*map_ptr).index },
+            unsafe { (*map_ptr).used } as usize,
+            cap,
+        )
+    }
+
+    #[inline]
+    pub(super) unsafe fn snapshot_index_bounds(
+        map_ptr: *mut MapObject,
+        idx_ptr: ThinPtr<MapIndexObject>,
+    ) -> (usize, usize) {
+        #[allow(clippy::cast_possible_truncation)]
+        let sc = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
+        (unsafe { (*map_ptr).mask } as usize, sc)
+    }
+
+    #[inline]
+    pub(super) unsafe fn load_slot(ptr: *const u64) -> u64 {
+        unsafe { *ptr }
+    }
+
+    #[inline]
+    pub(super) unsafe fn load_hash(ptr: *const u32) -> u32 {
+        unsafe { *ptr }
+    }
+
+    #[inline]
+    pub(super) unsafe fn store_hash(ptr: *mut u32, hash: u32) {
+        unsafe { *ptr = hash };
+    }
+
+    #[inline]
+    pub(super) unsafe fn publish_slot(ptr: *mut u64, slot: u64) {
+        unsafe { *ptr = slot };
+    }
+
+    #[inline]
+    pub(super) unsafe fn store_used_and_len(obj: *mut MapObject, used: u32, len: u32) {
+        unsafe {
+            (*obj).used = used;
+            (*obj).len = len;
+        }
+    }
+
+    #[inline]
+    pub(super) unsafe fn lookup_prim(
+        _worker: &mut OSWorker,
+        map: Value,
+        key: Value,
+        hash: u32,
+    ) -> PrimLookupOutcome {
+        let map_ptr = value_as_raw_ptr(map).cast::<MapObject>();
+        match unsafe { map_probe_prim_once(map_ptr, key, hash) } {
+            PrimProbe::Found(v) => PrimLookupOutcome::Found(v),
+            PrimProbe::NotFound | PrimProbe::Retry => PrimLookupOutcome::Missing(key),
+        }
+    }
+
+    pub(super) struct MapWriteGuard {
+        obj: *mut MapObject,
+    }
+
+    impl MapWriteGuard {
+        #[inline]
+        #[allow(clippy::unnecessary_wraps)]
+        pub(super) unsafe fn try_lock(raw: *mut u8) -> Option<Self> {
+            Some(Self {
+                obj: raw.cast::<MapObject>(),
+            })
+        }
+
+        #[inline]
+        pub(super) fn obj(&self) -> *mut MapObject {
+            self.obj
+        }
+
+        #[inline]
+        pub(super) fn commit(self) {
+            unsafe {
+                (*self.obj).epoch.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+mod map_sync {
+    use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+
+    use bex2_abi::{OSWorker, value_as_raw_ptr};
+    use bex2_heap_types::{
+        MapEntriesObject, MapIndexObject, MapObject, ObjectHeaderFlags, ThinPtr, Value,
+    };
+
+    use super::{
+        PrimLookupOutcome, PrimProbe, map_probe_prim_once, snapshot_map_backing, try_lock_object,
+        unlock_container, unlock_map_bump_version,
+    };
+
+    #[inline]
+    pub(super) unsafe fn snapshot_header(
+        map_ptr: *mut MapObject,
+    ) -> (
+        ThinPtr<MapEntriesObject>,
+        Option<ThinPtr<MapIndexObject>>,
+        usize,
+        usize,
+    ) {
+        let u =
+            unsafe { (&*(&raw const (*map_ptr).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
+                as usize;
+        let (ep, idx_opt) = unsafe { snapshot_map_backing(map_ptr) };
+        let ep_raw = ep.addr().as_ptr().cast::<u8>();
+        #[allow(clippy::cast_possible_truncation)]
+        let cap = unsafe {
+            (&*ep_raw
+                .add(bex2_abi::MAP_ENTRIES_CAPACITY_OFFSET)
+                .cast::<AtomicU64>())
+                .load(Ordering::Relaxed) as usize
+        };
+        (ep, idx_opt, u, cap)
+    }
+
+    #[inline]
+    pub(super) unsafe fn snapshot_index_bounds(
+        map_ptr: *mut MapObject,
+        idx_ptr: ThinPtr<MapIndexObject>,
+    ) -> (usize, usize) {
+        let m =
+            unsafe { (&*(&raw const (*map_ptr).mask).cast::<AtomicU32>()).load(Ordering::Relaxed) }
+                as usize;
+        let idx_raw = idx_ptr.addr().as_ptr().cast::<u8>();
+        #[allow(clippy::cast_possible_truncation)]
+        let sc = unsafe {
+            (&*idx_raw
+                .add(bex2_abi::MAP_INDEX_SLOT_COUNT_OFFSET)
+                .cast::<AtomicU64>())
+                .load(Ordering::Relaxed) as usize
+        };
+        (m, sc)
+    }
+
+    #[inline]
+    pub(super) unsafe fn load_slot(ptr: *const u64) -> u64 {
+        unsafe { (&*ptr.cast::<AtomicU64>()).load(Ordering::Acquire) }
+    }
+
+    #[inline]
+    pub(super) unsafe fn load_hash(ptr: *const u32) -> u32 {
+        unsafe { (&*ptr.cast::<AtomicU32>()).load(Ordering::Acquire) }
+    }
+
+    #[inline]
+    pub(super) unsafe fn store_hash(ptr: *mut u32, hash: u32) {
+        unsafe { (&*ptr.cast::<AtomicU32>()).store(hash, Ordering::Release) };
+    }
+
+    #[inline]
+    pub(super) unsafe fn publish_slot(ptr: *mut u64, slot: u64) {
+        fence(Ordering::Release);
+        unsafe { (&*ptr.cast::<AtomicU64>()).store(slot, Ordering::Release) };
+    }
+
+    #[inline]
+    pub(super) unsafe fn store_used_and_len(obj: *mut MapObject, used: u32, len: u32) {
+        unsafe {
+            (&*(&raw const (*obj).used).cast::<AtomicU32>()).store(used, Ordering::Release);
+            (&*(&raw const (*obj).len).cast::<AtomicU32>()).store(len, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub(super) unsafe fn lookup_prim(
+        worker: &mut OSWorker,
+        map: Value,
+        key: Value,
+        hash: u32,
+    ) -> PrimLookupOutcome {
+        let map_ptr = value_as_raw_ptr(map).cast::<MapObject>();
+        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
+        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
+        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) == 0 {
+            let attempt = unsafe { map_probe_prim_once(map_ptr, key, hash) };
+            fence(Ordering::SeqCst);
+            let f2 = flags_atom.load(Ordering::Acquire);
+            let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
+            if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+                match attempt {
+                    PrimProbe::Found(v) => return PrimLookupOutcome::Found(v),
+                    PrimProbe::NotFound => return PrimLookupOutcome::Missing(key),
+                    PrimProbe::Retry => {}
+                }
+            }
+        }
+        // Contended slow path: root across safepoint backoff.
+        let mark = worker.root_mark();
+        let r_map = worker.push_root(map);
+        let r_key = worker.push_root(key);
+        let mut spins: u32 = 0;
+        loop {
+            let mp = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
+            let fa = unsafe { AtomicU8::from_ptr(mp.cast::<u8>().add(1)) };
+            let e1 = unsafe { (*mp).epoch.load(Ordering::Acquire) };
+            if (fa.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) == 0 {
+                let k = worker.get_root(r_key);
+                let attempt = unsafe { map_probe_prim_once(mp, k, hash) };
+                fence(Ordering::SeqCst);
+                let f2 = fa.load(Ordering::Acquire);
+                let e2 = unsafe { (*mp).epoch.load(Ordering::Relaxed) };
+                if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+                    match attempt {
+                        PrimProbe::Found(v) => {
+                            worker.pop_roots_to(mark);
+                            return PrimLookupOutcome::Found(v);
+                        }
+                        PrimProbe::NotFound => {
+                            let relocated_key = worker.get_root(r_key);
+                            worker.pop_roots_to(mark);
+                            return PrimLookupOutcome::Missing(relocated_key);
+                        }
+                        PrimProbe::Retry => {}
+                    }
+                }
+            }
+            spins = spins.wrapping_add(1);
+            if spins < 16 {
+                std::hint::spin_loop();
+            } else {
+                worker.poll_safepoint();
+                std::thread::yield_now();
+                spins = 0;
+            }
+        }
+    }
+
+    pub(super) struct MapWriteGuard {
+        obj: *mut MapObject,
+    }
+
+    impl MapWriteGuard {
+        #[inline]
+        pub(super) unsafe fn try_lock(raw: *mut u8) -> Option<Self> {
+            if unsafe { try_lock_object(raw) } {
+                fence(Ordering::SeqCst);
+                Some(Self {
+                    obj: raw.cast::<MapObject>(),
+                })
+            } else {
+                None
+            }
+        }
+
+        #[inline]
+        pub(super) fn obj(&self) -> *mut MapObject {
+            self.obj
+        }
+
+        #[inline]
+        pub(super) fn commit(self) {
+            unsafe { unlock_map_bump_version(self.obj) };
+            std::mem::forget(self);
+        }
+    }
+
+    impl Drop for MapWriteGuard {
+        #[inline]
+        fn drop(&mut self) {
+            unsafe { unlock_container(self.obj) };
+        }
+    }
+}
+
+/// Single probe of `map_ptr` for a primitive key.
+#[inline]
+unsafe fn map_probe_prim_once(map_ptr: *mut MapObject, key: Value, hash: u32) -> PrimProbe {
+    let (entries_ptr, index_opt, used, cap) = unsafe { map_sync::snapshot_header(map_ptr) };
+    if cap == 0 {
+        return PrimProbe::NotFound;
+    }
+    if used > cap {
+        return PrimProbe::Retry;
+    }
+    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+    let records = unsafe { map_entries_records_ptr(entries_raw) };
+
+    if let Some(idx_ptr) = index_opt {
+        let (mask, slot_count) = unsafe { map_sync::snapshot_index_bounds(map_ptr, idx_ptr) };
+        if mask.checked_add(1) != Some(slot_count) || (slot_count & mask) != 0 {
+            return PrimProbe::Retry;
+        }
+        let slots = unsafe { map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>()) };
+        let mut bucket = (hash as usize) & mask;
+        for _ in 0..slot_count {
+            let slot = unsafe { map_sync::load_slot(slots.add(bucket)) };
+            if slot == 0 {
+                return PrimProbe::NotFound;
+            }
+            if slot != MAP_SLOT_TOMBSTONE && (slot & 0xFFFF_FFFF) == u64::from(hash) {
+                #[allow(clippy::cast_possible_truncation)]
+                let rec_idx = ((slot >> 32) - 1) as usize;
+                if rec_idx >= cap {
+                    return PrimProbe::Retry;
+                }
+                let rec = unsafe { &*records.add(rec_idx) };
+                if eq_prim_key(rec.key.get_relaxed(), key) {
+                    return PrimProbe::Found(rec.value.get_relaxed());
+                }
+            }
+            bucket = (bucket + 1) & mask;
+        }
+        return PrimProbe::Retry;
+    }
+
+    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
+    for i in 0..used {
+        let h = unsafe { map_sync::load_hash(hashes.add(i)) };
+        if h == hash {
+            let rec = unsafe { &*records.add(i) };
+            if eq_prim_key(rec.key.get_relaxed(), key) {
+                return PrimProbe::Found(rec.value.get_relaxed());
+            }
+        }
+    }
+    PrimProbe::NotFound
+}
+
+/// Result of a primitive-key map lookup.
+///
+/// On a miss, `Missing` carries the post-GC key value so callers that format
+/// `MapKeyNotFound` never dereference a stale pre-safepoint nursery address
+/// after a contended lookup.
+enum PrimLookupOutcome {
+    Found(Value),
+    Missing(Value),
+}
+
+/// Lock-free lookup of a primitive key in `map` (zero root pushes on uncontended reads).
+#[inline]
+unsafe fn map_lookup_prim(
+    worker: &mut OSWorker,
+    map: Value,
+    key: Value,
+    hash: u32,
+) -> PrimLookupOutcome {
+    unsafe { map_sync::lookup_prim(worker, map, key, hash) }
+}
+
+/// Fast non-resumable `Map.has` for statically-known primitive keys (`string`, `int`, `bool`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_has_prim(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+) -> i64 {
+    let w = unsafe { &mut *worker };
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return 0;
+    }
+    let key = value_from_parts(key_hdr, key_pay);
+    let hash = hash_prim_key(key);
+    i64::from(matches!(
+        unsafe { map_lookup_prim(w, map, key, hash) },
+        PrimLookupOutcome::Found(_)
+    ))
+}
+
+/// Fast non-resumable `map[key]` for statically-known primitive keys (`string`, `int`, `bool`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_get_prim(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map"));
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    }
+    let key = value_from_parts(key_hdr, key_pay);
+    let hash = hash_prim_key(key);
+    let missing_key = match unsafe { map_lookup_prim(w, map, key, hash) } {
+        PrimLookupOutcome::Found(found) => {
+            if !out.is_null() {
+                unsafe { *out = found };
+            }
+            return;
+        }
+        PrimLookupOutcome::Missing(relocated_key) => relocated_key,
+    };
+    // Cold miss path: keep the post-GC key rooted through error formatting.
+    let mark = w.root_mark();
+    let r_key = w.push_root(missing_key);
+    let k_str = unsafe { format_value_fast(w, w.get_root(r_key), false) }
+        .unwrap_or_else(|_| "<key>".to_owned());
+    w.pop_roots_to(mark);
+    w.throw_panic(RtPanic::MapKeyNotFound { key: &k_str });
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+}
+
+/// Attempts an allocation-free in-place update or capacity-available insert on a
+/// locked (or single-threaded wasm) `MapObject`.
+///
+/// Consumes `guard`: commits and unlocks on `Some(prev)`, or automatically
+/// unlocks via `Drop` on `None` when empty-init or rehash is needed.
+#[inline]
+unsafe fn map_set_prim_locked_no_alloc(
+    w: &mut OSWorker,
+    guard: map_sync::MapWriteGuard,
+    key: Value,
+    val: Value,
+    hash: u32,
+) -> Option<Value> {
+    let obj = guard.obj();
+    let entries_ptr = unsafe { (*obj).entries };
+    #[allow(clippy::cast_possible_truncation)]
+    let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
+    if cap == 0 {
+        return None;
+    }
+    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+    let used = unsafe { (*obj).used } as usize;
+    let records = unsafe { map_entries_records_ptr(entries_raw) };
+    let index_opt = unsafe { (*obj).index };
+
+    let bucket_opt = if let Some(idx_ptr) = index_opt {
+        let mask = unsafe { (*obj).mask } as usize;
+        let slots = unsafe { map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>()) };
+        let mut bucket = (hash as usize) & mask;
+        let mut first_tombstone = None;
+        loop {
+            let slot = unsafe { map_sync::load_slot(slots.add(bucket)) };
+            if slot == 0 {
+                break;
+            }
+            if slot == MAP_SLOT_TOMBSTONE {
+                if first_tombstone.is_none() {
+                    first_tombstone = Some(bucket);
+                }
+            } else if (slot & 0xFFFF_FFFF) == u64::from(hash) {
+                #[allow(clippy::cast_possible_truncation)]
+                let rec_idx = ((slot >> 32) - 1) as usize;
+                let rec = unsafe { &*records.add(rec_idx) };
+                if eq_prim_key(rec.key.get_relaxed(), key) {
+                    let prev = rec.value.get_relaxed();
+                    w.heap().store_slot(w.no_gc(), &rec.value, val);
+                    guard.commit();
+                    return Some(prev);
+                }
+            }
+            bucket = (bucket + 1) & mask;
+        }
+        Some(first_tombstone.unwrap_or(bucket))
+    } else {
+        let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
+        for i in 0..used {
+            if unsafe { *hashes.add(i) } == hash {
+                let rec = unsafe { &*records.add(i) };
+                if eq_prim_key(rec.key.get_relaxed(), key) {
+                    let prev = rec.value.get_relaxed();
+                    w.heap().store_slot(w.no_gc(), &rec.value, val);
+                    guard.commit();
+                    return Some(prev);
+                }
+            }
+        }
+        None
+    };
+
+    // Miss: insert in place if capacity & load factor allow (zero GC allocation).
+    let live = unsafe { (*obj).len } as usize;
+    #[allow(clippy::cast_possible_truncation)]
+    let needs_rehash = match index_opt {
+        Some(idx_ptr) => {
+            let slot_count = unsafe { *idx_ptr.as_ref().slot_count() } as usize;
+            used >= cap || (used + 1) * 10 > slot_count * 7
+        }
+        None => used >= cap,
+    };
+    if needs_rehash {
+        return None;
+    }
+    let Ok(used_u32) = u32::try_from(used) else {
+        return None;
+    };
+    let no_gc = w.no_gc();
+    unsafe {
+        let rec = &*records.add(used);
+        let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
+        w.heap().store_slot(no_gc, &rec.key, key);
+        w.heap().store_slot(no_gc, &rec.value, val);
+        map_sync::store_hash(hashes.add(used), hash);
+        if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
+            let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
+            map_sync::publish_slot(slots.add(bucket), pack_map_slot(hash, used_u32));
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        map_sync::store_used_and_len(obj, used_u32 + 1, (live + 1) as u32);
+    }
+    guard.commit();
+    Some(Value::NULL)
+}
+
+/// Fast non-resumable `map[key] = val` for statically-known primitive keys (`string`, `int`, `bool`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_set_prim(
+    worker: *mut OSWorker,
+    map_hdr: u64,
+    map_pay: u64,
+    key_hdr: u64,
+    key_pay: u64,
+    val_hdr: u64,
+    val_pay: u64,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        w.throw_panic(RtPanic::UserPanic("TypeError: expected map for set"));
+        if !out.is_null() {
+            unsafe { *out = Value::NULL };
+        }
+        return;
+    }
+    let key = value_from_parts(key_hdr, key_pay);
+    let val = value_from_parts(val_hdr, val_pay);
+    let hash = hash_prim_key(key);
+
+    // Uncontended, allocation-free fast path (zero root pushes; guard unlocks on bail).
+    if let Some(guard) = unsafe { map_sync::MapWriteGuard::try_lock(value_as_raw_ptr(map)) }
+        && let Some(prev) = unsafe { map_set_prim_locked_no_alloc(w, guard, key, val, hash) }
+    {
+        if !out.is_null() {
+            unsafe { *out = prev };
+        }
+        return;
+    }
+
+    // Cold path: empty init, rehash, or lock contention (roots across GC).
+    let prev = unsafe { map_set_fast(w, map, key, val) }.unwrap_or(Value::NULL);
+    if !out.is_null() {
+        unsafe { *out = prev };
+    }
 }
 
 /// Writes a flat `[key0, val0, key1, val1, ...]` array snapshot of `map` to `out`.

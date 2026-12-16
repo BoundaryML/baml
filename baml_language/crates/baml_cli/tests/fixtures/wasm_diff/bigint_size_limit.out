@@ -1,0 +1,15 @@
+status: 0
+--- stdout
+AllocFailure
+AllocFailure
+AllocFailure
+NegativeBitShift
+64
+70
+1000001
+268435455
+AllocFailure
+200000000
+AllocFailure
+200000060
+--- stderr

@@ -90,6 +90,7 @@ baml_native_plan = { path = "crates/baml_native_plan" }
 baml_native_rt = { path = "crates/baml_native_rt" }
 baml_cranelift = { path = "crates/baml_cranelift" }
 baml_wasm = { path = "crates/baml_wasm" }
+baml_wasm_compiler = { path = "crates/baml_wasm_compiler" }
 bex2_wasm = { path = "crates/bex2_wasm" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
 baml_linker = { path = "crates/baml_linker" }
@@ -590,8 +591,13 @@ lto = "fat"
 [profile.dist]
 inherits = "release"
 
+# Size-optimized static archive profile for wasm32 runtime and std_* crates.
+# Keeps symbols intact for `wasm-ld --gc-sections` while stripping debuginfo.
 [profile.wasm-runtime]
 inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
 

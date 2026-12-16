@@ -298,6 +298,10 @@ pub struct RunArgs {
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
 
+    /// Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js).
+    #[arg(long, help_heading = "Build options")]
+    pub wasm: bool,
+
     #[command(flatten)]
     pub native_flags: crate::pack_command::NativeBuildFlags,
 
@@ -462,10 +466,13 @@ impl RunArgs {
         // reject an explicit combination up front.
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
 
-        if self.native && self.hot {
-            crate::usage_bail!("`--native` and `--hot` are mutually exclusive.");
+        if self.native && self.wasm {
+            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
         }
-        self.native_flags.validate(self.native)?;
+        if (self.native || self.wasm) && self.hot {
+            crate::usage_bail!("`--native`/`--wasm` and `--hot` are mutually exclusive.");
+        }
+        self.native_flags.validate(self.native || self.wasm)?;
 
         if self.expression.is_some() && self.list {
             crate::usage_bail!(
@@ -480,7 +487,7 @@ impl RunArgs {
             // `-e -` reads stdin / `-e @file` reads file. Load once so
             // the engine compile and `argv[1]` see the same text.
             let expr_body = load_expression_source(expr_source)?;
-            return if self.native {
+            return if self.native || self.wasm {
                 self.run_native_expression(&expr_body, reporter)
             } else {
                 self.run_expression(&expr_body, reporter)
@@ -534,7 +541,7 @@ impl RunArgs {
             );
         }
 
-        if self.native {
+        if self.native || self.wasm {
             return self.run_native(reporter);
         }
 
@@ -584,12 +591,14 @@ impl RunArgs {
                 types: Vec::new(),
                 globals: Vec::new(),
             };
+            let entry_token = self.target_args.first().map(String::as_str).unwrap_or("");
             return self.compile_and_exec_native(
                 &db,
                 package,
                 &linked,
                 &roots,
                 &pack_mode,
+                entry_token,
                 &self.target_args,
                 reporter,
             );
@@ -661,6 +670,7 @@ impl RunArgs {
             &linked,
             &roots,
             &pack_mode,
+            target,
             &effective_args,
             reporter,
         )
@@ -699,7 +709,16 @@ impl RunArgs {
             func: entry.func_id,
             display_name: entry.display_name,
         };
-        self.compile_and_exec_native(&db, package, &linked, &roots, &pack_mode, &[], reporter)
+        self.compile_and_exec_native(
+            &db,
+            package,
+            &linked,
+            &roots,
+            &pack_mode,
+            expr_body,
+            &[],
+            reporter,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -710,32 +729,61 @@ impl RunArgs {
         linked: &baml_mir_linker::LinkedMirProgram,
         roots: &baml_cranelift::CompileRoots,
         pack_mode: &baml_cranelift::PackMode,
+        entry_token: &str,
         child_args: &[String],
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
-        let Some(exe) = crate::pack_command::compile_temp_native_exe(
-            "baml-run-native-",
-            "baml_run_native",
-            db,
-            package,
-            linked,
-            roots,
-            pack_mode,
-            &self.native_flags,
-            reporter,
-        )?
-        else {
-            return Ok(crate::ExitCode::Usage);
+        let status = if self.wasm {
+            let run_opts = crate::wasm_build::TempWasmRunOptions {
+                guest_argv: Some(self.build_argv(entry_token)),
+                output_format_json: matches!(self.output_format, OutputFormat::Json),
+            };
+            let Some(runner) = crate::wasm_build::compile_temp_wasm_runner(
+                "baml-run-wasm-",
+                "baml_run_wasm",
+                db,
+                package,
+                linked,
+                roots,
+                pack_mode,
+                &self.native_flags,
+                &run_opts,
+                reporter,
+            )?
+            else {
+                return Ok(crate::ExitCode::Usage);
+            };
+            let st = crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, child_args)?;
+            drop(runner);
+            st
+        } else {
+            let Some(exe) = crate::pack_command::compile_temp_native_exe(
+                "baml-run-native-",
+                "baml_run_native",
+                db,
+                package,
+                linked,
+                roots,
+                pack_mode,
+                &self.native_flags,
+                reporter,
+            )?
+            else {
+                return Ok(crate::ExitCode::Usage);
+            };
+            let st = std::process::Command::new(&exe.path)
+                .args(child_args)
+                .stdin(std::process::Stdio::inherit())
+                .stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .status()
+                .with_context(|| {
+                    format!("failed to execute native binary {}", exe.path.display())
+                })?;
+            // Drop temporary directory before returning or exiting.
+            drop(exe);
+            st
         };
-        let status = std::process::Command::new(&exe.path)
-            .args(child_args)
-            .stdin(std::process::Stdio::inherit())
-            .stdout(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::inherit())
-            .status()
-            .with_context(|| format!("failed to execute native binary {}", exe.path.display()))?;
-        // Drop temporary directory before returning or exiting.
-        drop(exe);
         if status.success() {
             return Ok(crate::ExitCode::Success);
         }
@@ -2438,6 +2486,7 @@ mod tests {
             shutdown: crate::shutdown::ShutdownArgs::default(),
             include_generated: false,
             native: false,
+            wasm: false,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             project_dir: None,
             target_args: Vec::new(),

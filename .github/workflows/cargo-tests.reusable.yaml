@@ -1459,6 +1459,124 @@ jobs:
           path: baml_language/target/cargo-timings/cargo-timing-test-wasm.html
           if-no-files-found: ignore
 
+  wasm-backend-e2e:
+    name: "wasm backend build & E2E (x86_64-unknown-linux-gnu)"
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..memory=high
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: false
+          persist-credentials: false
+
+      - name: "Backdate the git refs baml_artifact tracks"
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          if ! git show-ref --verify --quiet refs/heads/canary; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/canary "${b}"
+            echo "recreated refs/heads/canary at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
+
+      - name: "Install Rust toolchain"
+        run: |
+          set -euo pipefail
+          rustup show
+          for attempt in 1 2 3; do
+            if timeout 300 rustup target add wasm32-unknown-unknown; then
+              break
+            fi
+            echo "::warning::rustup target add wasm32 attempt $attempt stalled/failed; retrying" >&2
+            [ "$attempt" = 3 ] && { echo "::error::rustup target add wasm32 failed after 3 attempts"; exit 1; }
+            sleep 5
+          done
+        working-directory: baml_language
+
+      - name: "Install tools (mise)"
+        uses: ./.github/actions/setup-mise
+        with:
+          cache: "false"
+          install_args: "sccache direnv node cargo:cargo-nextest"
+
+      - name: "Verify sccache and node"
+        run: |
+          sccache --version
+          node --version
+
+      - name: "Load .envrc with direnv"
+        run: |
+          set -euo pipefail
+          direnv allow .envrc
+          direnv export gha >> "$GITHUB_ENV"
+
+      - name: "Fetch cargo dependencies"
+        run: |
+          cargo fetch
+          cargo fetch --target wasm32-unknown-unknown
+        working-directory: baml_language
+
+      - name: "Build wasm32 runtime and stdlib archives"
+        run: ./scripts/build-wasm-libs.sh --profile wasm-runtime
+        working-directory: baml_language
+
+      - name: "Clippy wasm32 runtime and stdlib crates"
+        run: |
+          cargo clippy --target wasm32-unknown-unknown \
+            -p bex2_heap_types -p bex2_heap -p bex2_abi -p bex2_blocking \
+            -p bex2_scheduler -p bex2_tokio_compat -p bex2_runtime -p baml_native_rt -p bex2_wasm \
+            -p std_fs -p std_http -p std_ws -p std_net -p std_process -p std_json -p std_archive \
+            -- -D warnings
+        working-directory: baml_language
+
+      - name: "Build baml_wasm_compiler sidecar for wasm32"
+        run: ./scripts/build-wasm-compiler.sh wasm-runtime
+        working-directory: baml_language
+
+      - name: "Run stackless scheduler adversarial and Wasm runtime unit tests"
+        run: |
+          RUSTFLAGS="--cfg baml_stackless" cargo nextest run -p bex2_scheduler --test stackless_tests --test stackless_adversarial_tests
+          cargo nextest run -p baml_wasm -p bex2_runtime --test dynamic_load_tests --test wasm_abi_drift
+          cargo nextest run -p baml_wasm_compiler --lib
+        working-directory: baml_language
+
+      - name: "Run Wasm CLI E2E and differential tests"
+        env:
+          BAML_WASM_E2E_REQUIRED: "1"
+        run: |
+          cargo build -p baml_cli --bin baml-cli
+          cargo nextest run -p baml_cli --test wasm_differential_e2e --test pack_wasm_e2e
+          ./target/debug/baml-cli test --wasm --project-dir ../examples/rust_ext/pkg_callbacks --all
+        working-directory: baml_language
+
+      - name: "Show sccache stats"
+        if: always()
+        run: sccache --show-stats
+
+      - name: "Dump sccache stats (json)"
+        if: always()
+        run: sccache --show-stats --stats-format json > sccache-stats-wasm-backend-e2e.json
+
+      - name: "Upload sccache stats"
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sccache-stats-wasm-backend-e2e
+          path: sccache-stats-wasm-backend-e2e.json
+          if-no-files-found: ignore
+
   # Size-gate jobs live in size-gate.reusable.yaml — they are intentionally
   # decoupled from cargo-tests so a violation never blocks the test workflow.
 
@@ -1575,6 +1693,7 @@ jobs:
       - cargo-test-windows
       - sdk-tests
       - cargo-test-wasm
+      - wasm-backend-e2e
       - cargo-doc
       - snapshot-tests
     steps:
@@ -1595,6 +1714,7 @@ jobs:
       - cargo-test-windows
       - sdk-tests
       - cargo-test-wasm
+      - wasm-backend-e2e
       - cargo-doc
       - snapshot-tests
     steps:

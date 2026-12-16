@@ -235,6 +235,10 @@ pub struct TestArgs {
     #[arg(long, help_heading = "Build options")]
     native: bool,
 
+    /// Compile and run tests as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js).
+    #[arg(long, help_heading = "Build options")]
+    wasm: bool,
+
     #[command(flatten)]
     native_flags: crate::pack_command::NativeBuildFlags,
 
@@ -266,6 +270,7 @@ impl FailFast {
 #[derive(Debug)]
 struct TestInvocation {
     native: bool,
+    wasm: bool,
     native_flags: crate::pack_command::NativeBuildFlags,
     list: bool,
     /// The revision to compare with: `--since`, else `HEAD` unless `--all`
@@ -585,7 +590,7 @@ impl TestArgs {
             }
         };
 
-        if invocation.native {
+        if invocation.native || invocation.wasm {
             drop(world);
             drop(diagnostics);
             return self
@@ -880,6 +885,10 @@ impl TestArgs {
         });
 
         let native = self.native || profile_args.as_ref().is_some_and(|p| p.test.native);
+        let wasm = self.wasm || profile_args.as_ref().is_some_and(|p| p.test.wasm);
+        if native && wasm {
+            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
+        }
         let native_flags = crate::pack_command::NativeBuildFlags {
             allow_todo: self.native_flags.allow_todo
                 || profile_args
@@ -888,10 +897,11 @@ impl TestArgs {
             runtime_lib: self.native_flags.runtime_lib.clone(),
             std_lib_dir: self.native_flags.std_lib_dir.clone(),
         };
-        native_flags.validate(native)?;
+        native_flags.validate(native || wasm)?;
 
         let invocation = TestInvocation {
             native,
+            wasm,
             native_flags,
             // Boolean flags compose naturally. Future value-taking scalar test
             // options should use clap value-source tracking so an explicit CLI
@@ -1079,47 +1089,80 @@ impl TestArgs {
             func: driver_target.func_id,
             display_name: driver_target.display_name,
         };
-        let Some(exe) = crate::pack_command::compile_temp_native_exe(
-            "baml-test-native-",
-            "baml_test_native",
-            &session.db,
-            session.package,
-            &linked,
-            &roots,
-            &pack_mode,
-            &invocation.native_flags,
-            reporter,
-        )?
-        else {
-            return Ok(ExitCode::Usage);
+        // 4-5. Build and run child test runner (either native binary or Node+wasm).
+        let (mut child, _temp_guard, exe_display) = if invocation.wasm {
+            let Some(runner) = crate::wasm_build::compile_temp_wasm_runner(
+                "baml-test-wasm-",
+                "baml_test_wasm",
+                &session.db,
+                session.package,
+                &linked,
+                &roots,
+                &pack_mode,
+                &invocation.native_flags,
+                &crate::wasm_build::TempWasmRunOptions::default(),
+                reporter,
+            )?
+            else {
+                return Ok(ExitCode::Usage);
+            };
+            reporter.spin(
+                if invocation.list {
+                    "Discovering"
+                } else {
+                    "Running"
+                },
+                "tests (wasm)",
+            );
+            let display = runner.entry_mjs.display().to_string();
+            let child = std::process::Command::new("node")
+                .arg(&runner.entry_mjs)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+                .with_context(|| format!("failed to execute wasm test runner {display}"))?;
+            (child, Box::new(runner) as Box<dyn std::any::Any>, display)
+        } else {
+            let Some(exe) = crate::pack_command::compile_temp_native_exe(
+                "baml-test-native-",
+                "baml_test_native",
+                &session.db,
+                session.package,
+                &linked,
+                &roots,
+                &pack_mode,
+                &invocation.native_flags,
+                reporter,
+            )?
+            else {
+                return Ok(ExitCode::Usage);
+            };
+            reporter.spin(
+                if invocation.list {
+                    "Discovering"
+                } else {
+                    "Running"
+                },
+                "tests",
+            );
+            let display = exe.path.display().to_string();
+            let child = std::process::Command::new(&exe.path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::inherit())
+                .spawn()
+                .with_context(|| format!("failed to execute native test binary {display}"))?;
+            (child, Box::new(exe) as Box<dyn std::any::Any>, display)
         };
-
-        // 5. Run child test binary streaming stdout line-by-line so unstructured
-        //    program prints never corrupt structured CLI output or buffer
-        //    unbounded stdout in memory.
-        reporter.spin(
-            if invocation.list {
-                "Discovering"
-            } else {
-                "Running"
-            },
-            "tests",
-        );
-        let exe_display = exe.path.display().to_string();
-        let mut child = std::process::Command::new(&exe.path)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::inherit())
-            .spawn()
-            .with_context(|| format!("failed to execute native test binary {exe_display}"))?;
-        let stdout = child.stdout.take().expect("piped native test stdout");
+        let stdout = child.stdout.take().expect("piped test stdout");
         let mut reader = std::io::BufReader::new(stdout);
         let read_res = framing.read_payload_from(&mut reader);
         drop(reader);
         let status = child
             .wait()
-            .with_context(|| format!("failed waiting for native test binary {exe_display}"))?;
-        drop(exe);
+            .with_context(|| format!("failed waiting for test runner {exe_display}"))?;
+        drop(_temp_guard);
         let framed = read_res.with_context(|| {
             format!("failed to read output from native test binary {exe_display}")
         })?;
@@ -2612,6 +2655,7 @@ args = ["--color", "never", "--log", "warn"]
         let framing = NativeTestFraming::fresh();
         let invocation = TestInvocation {
             native: true,
+            wasm: false,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             list: false,
             since: Some("HEAD".to_string()),

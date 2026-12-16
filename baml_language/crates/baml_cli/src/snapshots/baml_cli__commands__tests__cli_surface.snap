@@ -44,6 +44,7 @@ baml test
   --since <REV>
   --std-lib-dir <DIR> (hidden)
   --test-timeout <DURATION> [default: 5m]
+  --wasm [default: false]
   -F, --features <FEATURES>
   -i, --include <INCLUDE>
   -x, --exclude <EXCLUDE>
@@ -59,6 +60,7 @@ baml run
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --std-lib-dir <DIR> (hidden)
+  --wasm [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPRESSION>
   -f, --function <NAME>
@@ -75,6 +77,9 @@ baml pack
   --shared [default: false]
   --std-lib-dir <DIR> (hidden)
   --target <TRIPLE>
+  --wasm [default: false]
+  --wasm-embed [default: false]
+  --wasm-opt [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)
   -f, --function <NAME>

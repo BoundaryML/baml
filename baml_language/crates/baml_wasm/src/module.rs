@@ -1145,3 +1145,41 @@ pub fn validate_module(bytes: &[u8]) -> Result<(), EmitError> {
         .map_err(|e| EmitError::Validation(e.to_string()))?;
     Ok(())
 }
+
+/// Validates a linked WebAssembly module and verifies that it exports linear
+/// `memory` plus every required function name in `required_exports`.
+pub fn validate_module_exports(bytes: &[u8], required_exports: &[&str]) -> Result<(), EmitError> {
+    if bytes.is_empty() {
+        return Err(EmitError::Validation("empty WebAssembly module".into()));
+    }
+    validate_module(bytes)?;
+    let mut has_memory = false;
+    let mut exported_funcs = std::collections::HashSet::new();
+    for payload in wasmparser::Parser::new(0).parse_all(bytes) {
+        let payload = payload.map_err(|e| EmitError::Validation(e.to_string()))?;
+        if let wasmparser::Payload::ExportSection(reader) = payload {
+            for export in reader {
+                let export = export.map_err(|e| EmitError::Validation(e.to_string()))?;
+                if export.name == "memory" && export.kind == wasmparser::ExternalKind::Memory {
+                    has_memory = true;
+                }
+                if export.kind == wasmparser::ExternalKind::Func {
+                    exported_funcs.insert(export.name);
+                }
+            }
+        }
+    }
+    if !has_memory {
+        return Err(EmitError::Validation(
+            "WebAssembly module is missing required `memory` export".into(),
+        ));
+    }
+    for &req in required_exports {
+        if !exported_funcs.contains(req) {
+            return Err(EmitError::Validation(format!(
+                "WebAssembly module is missing required function export `{req}`"
+            )));
+        }
+    }
+    Ok(())
+}

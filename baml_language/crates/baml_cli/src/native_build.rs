@@ -442,6 +442,319 @@ pub(crate) fn build_native_artifact(
     })
 }
 
+/// Compile `linked` with `baml_wasm::compile_object` and link a standalone
+/// `.wasm` module at `output_wasm`, automatically reusing the BEP-092 Option A
+/// Cargo umbrella pipeline (`--target wasm32-unknown-unknown`) in parallel
+/// whenever the program reaches user/dependency Rust crates.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_wasm_linked_module(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    linked: &LinkedMirProgram,
+    roots: &CompileRoots,
+    pack_mode: Option<&baml_wasm::PackMode>,
+    output_wasm: &Path,
+    config: &NativeBuildConfig<'_>,
+    run_wasm_opt: bool,
+) -> Result<NativeBuildOutcome> {
+    let wasm_opts = baml_wasm::CompileOptions {
+        opt_level: crate::project_session::CLI_OPT_LEVEL,
+        profile: baml_wasm::RuntimeProfile::Release,
+        emit_names: config.profile == NativeBuildProfile::Dev,
+        preemption_polls: true,
+        export_functions: false,
+    };
+    let wasm_target = native_link::WASM_TARGET_TRIPLE;
+
+    let host_image = baml_wasm::reaches_runtime_compile(linked, roots)
+        .then(|| build_wasm_host_image(db, root, linked));
+    let compile_wasm_obj = || match &host_image {
+        Some(image) => baml_wasm::compile_object_with_image(
+            linked,
+            roots,
+            pack_mode,
+            &wasm_opts,
+            image.clone(),
+        ),
+        None => baml_wasm::compile_object(linked, roots, pack_mode, &wasm_opts),
+    };
+
+    let needed_user_crates = baml_cranelift::reachable_user_rust_crates(linked, roots);
+    let (wasm_obj, runtime_lib, extras) = if needed_user_crates.is_empty() {
+        config
+            .reporter
+            .spin("Compiling", format!("BAML ({wasm_target})"));
+        let wasm_obj = compile_wasm_obj().map_err(|e| anyhow!("wasm compilation failed: {e}"))?;
+        let runtime_lib = native_link::resolve_wasm_runtime_lib(config.runtime_lib)?;
+        (wasm_obj, runtime_lib, ExtraLinkInputs::default())
+    } else {
+        let packages = discover_ordinary_packages(db, root, Some(linked))?;
+        let sdk = resolve_rust_sdk()?;
+        let opts = CodegenOptions::with_runtime_dep(sdk.runtime_dep.clone());
+
+        let mut needed_by_pkg: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for needed in &needed_user_crates {
+            needed_by_pkg
+                .entry(needed.package_name.as_str())
+                .or_default()
+                .insert(needed.crate_name.as_str());
+        }
+
+        let mut umbrella_deps: Vec<UmbrellaDep> = Vec::new();
+        let mut extension_labels: Vec<String> = Vec::new();
+        let mut synced_manifests: Vec<(String, PathBuf)> = Vec::new();
+        let mut scaffolded_lib_files: Vec<PathBuf> = Vec::new();
+        let mut scaffolded_crates: Vec<String> = Vec::new();
+        let mut primary_native_dir: Option<PathBuf> = None;
+        let mut root_lockfile: Option<PathBuf> = None;
+        let mut matched_pkgs: BTreeSet<&str> = BTreeSet::new();
+
+        for pkg in &packages {
+            let Some(wanted_crates) = needed_by_pkg.get(pkg.canonical_name.as_str()) else {
+                continue;
+            };
+            matched_pkgs.insert(pkg.canonical_name.as_str());
+
+            let (plan, scaffolded) =
+                plan_and_sync_package(pkg, &opts, false)?.expect("skip_empty is false");
+
+            if primary_native_dir.is_none() || pkg.root == root {
+                primary_native_dir = Some(pkg.native_dir.clone());
+            }
+            if pkg.root == root {
+                let lock = pkg.native_dir.join("Cargo.lock");
+                if lock.is_file() {
+                    root_lockfile = Some(lock);
+                }
+            }
+
+            for rel in &scaffolded {
+                if let Some(crate_name) = scaffold_lib_rs_crate_name(rel)
+                    && wanted_crates.contains(crate_name)
+                {
+                    scaffolded_lib_files.push(pkg.native_dir.join(rel));
+                    if !scaffolded_crates.iter().any(|c| c == crate_name) {
+                        scaffolded_crates.push(crate_name.to_string());
+                    }
+                }
+            }
+
+            collect_umbrella_deps(&plan, &pkg.native_dir, wanted_crates, &mut umbrella_deps)?;
+            for &crate_name in wanted_crates {
+                if crate_name == "default" {
+                    extension_labels.push(pkg.workspace_pkg_name.clone());
+                } else {
+                    extension_labels.push(format!("{}::{crate_name}", pkg.workspace_pkg_name));
+                }
+            }
+            synced_manifests.push((
+                pkg.canonical_name.clone(),
+                pkg.native_dir.join("Cargo.toml"),
+            ));
+        }
+
+        for pkg_name in needed_by_pkg.keys() {
+            if !matched_pkgs.contains(pkg_name) {
+                anyhow::bail!(
+                    "compiled program requires Rust crate(s) from package `{pkg_name}`, \
+                     but no matching ordinary package source root was found in the workspace"
+                );
+            }
+        }
+
+        let primary_native_dir =
+            primary_native_dir.unwrap_or_else(|| root.path(db).join("baml_native"));
+
+        if !scaffolded_lib_files.is_empty() && !config.allow_todo {
+            print_scaffolded_next_steps(&scaffolded_lib_files);
+            return Ok(NativeBuildOutcome::Scaffolded {
+                generated_dir: primary_native_dir.join("generated"),
+                scaffolded_files: scaffolded_lib_files,
+                scaffolded_crates,
+            });
+        }
+
+        let runtime_lib = native_link::resolve_wasm_runtime_lib(config.runtime_lib)?;
+        let patch_sections = collect_and_merge_patches(&synced_manifests)?;
+
+        extension_labels.sort();
+        extension_labels.dedup();
+        config.reporter.spin(
+            "Compiling",
+            format!(
+                "BAML + Rust crates ({}) for {wasm_target} in parallel",
+                extension_labels.join(", ")
+            ),
+        );
+        let target_dir = primary_native_dir.join("target");
+        let (wasm_obj_res, extras_res) = std::thread::scope(|s| {
+            let baml_handle =
+                s.spawn(|| compile_wasm_obj().map_err(|e| anyhow!("wasm compilation failed: {e}")));
+            let cargo_res = build_umbrella_staticlib(
+                &umbrella_deps,
+                patch_sections,
+                root_lockfile.as_deref(),
+                &target_dir,
+                sdk.toolchain_channel.as_deref(),
+                wasm_target,
+                config.profile,
+                NativeOutputKind::Executable,
+                config.reporter,
+            );
+            let baml_res = baml_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("BAML wasm compilation thread panicked")));
+            (baml_res, cargo_res)
+        });
+        (wasm_obj_res?, runtime_lib, extras_res?)
+    };
+
+    let std_libs = native_link::resolve_wasm_std_libs(
+        wasm_obj.needed_rust_crates.iter().map(String::as_str),
+        config.std_lib_dir,
+        &runtime_lib,
+    )?;
+
+    config
+        .reporter
+        .spin("Linking", format!("wasm ({wasm_target})"));
+    native_link::link_wasm_artifact(
+        &wasm_obj,
+        &runtime_lib,
+        &std_libs,
+        &extras,
+        output_wasm,
+        config.profile == NativeBuildProfile::Release,
+        run_wasm_opt,
+        host_image.is_some(),
+        &wasm_obj.rust_fn_symbols,
+    )?;
+
+    let size_bytes = fs::metadata(output_wasm).map(|m| m.len()).unwrap_or(0);
+    Ok(NativeBuildOutcome::Built {
+        output_path: output_wasm.to_path_buf(),
+        size_bytes,
+    })
+}
+
+/// Serializes the host package metadata, type/global runtime IDs, and ordinary
+/// package sources needed by the sidecar `compiler.wasm` for
+/// `reflect.Package.compile`.
+fn build_wasm_host_image(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    linked: &LinkedMirProgram,
+) -> Vec<u8> {
+    let mut raw_roots = Vec::new();
+    for &pkg in world_roots(db, root) {
+        if pkg != root && pkg.files(db).is_empty() {
+            continue;
+        }
+        raw_roots.push(pkg);
+    }
+    let ordered_roots = program_order(db, root, &raw_roots);
+
+    let qualified_name = |ns: &[baml_db::Name], name: &baml_db::Name| -> String {
+        if ns.is_empty() {
+            name.as_str().to_owned()
+        } else {
+            let mut out = String::new();
+            for seg in ns {
+                out.push_str(seg.as_str());
+                out.push('.');
+            }
+            out.push_str(name.as_str());
+            out
+        }
+    };
+
+    let mut host_package_ids = serde_json::Map::new();
+    let mut packages = Vec::with_capacity(linked.packages.len());
+
+    for (idx, p) in linked.packages.iter().enumerate() {
+        let is_lang = matches!(p.kind, PackageKind::Language(_));
+        let name = p
+            .meta
+            .claimed
+            .name
+            .as_deref()
+            .unwrap_or(p.display_name.as_str())
+            .to_owned();
+        if let Some(claimed) = p.meta.claimed.name.as_deref() {
+            host_package_ids.insert(claimed.to_owned(), serde_json::Value::from(p.idx.raw()));
+        }
+
+        let mut type_defs = serde_json::Map::new();
+        for td_idx in p.type_def_range.clone() {
+            let (_, def) = &linked.type_defs[td_idx as usize];
+            type_defs.insert(
+                qualified_name(&def.namespace, &def.name),
+                serde_json::Value::from(td_idx),
+            );
+        }
+
+        let mut globals = serde_json::Map::new();
+        for g_idx in p.global_range.clone() {
+            let (_, g) = &linked.globals[g_idx as usize];
+            globals.insert(
+                qualified_name(&g.namespace, &g.name),
+                serde_json::Value::from(g_idx),
+            );
+        }
+
+        let edges: Vec<serde_json::Value> = if is_lang {
+            Vec::new()
+        } else {
+            p.edges
+                .iter()
+                .map(|e| serde_json::json!([e.name.as_str(), e.target.raw()]))
+                .collect()
+        };
+
+        let files: Vec<serde_json::Value> = if is_lang {
+            Vec::new()
+        } else if let Some(&pkg_root) = ordered_roots.get(idx) {
+            let base = pkg_root.path(db);
+            pkg_root
+                .files(db)
+                .iter()
+                .map(|f| {
+                    let abs = f.path(db);
+                    let rel = abs
+                        .strip_prefix(base)
+                        .unwrap_or(abs.as_path())
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    serde_json::json!([rel, f.text(db)])
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let exclude_tests = ordered_roots
+            .get(idx)
+            .is_some_and(|pkg_root| pkg_root.exclude_tests(db));
+
+        packages.push(serde_json::json!({
+            "id": p.idx.raw(),
+            "name": name,
+            "is_lang": is_lang,
+            "exclude_tests": exclude_tests,
+            "files": files,
+            "edges": edges,
+            "type_defs": type_defs,
+            "globals": globals,
+        }));
+    }
+
+    serde_json::to_vec(&serde_json::json!({
+        "host_package_ids": host_package_ids,
+        "packages": packages,
+    }))
+    .expect("host image serializes")
+}
+
 fn collect_umbrella_deps(
     plan: &RustWorkspacePlan,
     native_dir: &Path,

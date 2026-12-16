@@ -4,7 +4,7 @@
 
 use baml_bcu::{
     TypeDefId, WellKnownType,
-    mir::{CallHeapOp, InlineHeapOp, Place},
+    mir::{CallHeapOp, InlineHeapOp, Operand as MOp, Place, RuntimeTy},
 };
 use baml_native_plan::{
     heap_ops::{HeapLowering, Lowering, Opnd},
@@ -44,10 +44,29 @@ impl FnCx<'_, '_> {
     pub(crate) fn lower_inline_heap_op(
         &mut self,
         op: InlineHeapOp,
+        arg_ops: &[MOp],
         args: &[ValueLocal],
         dest: Option<&Place>,
     ) -> R<ValueLocal> {
-        self.lower_heap_op(op.lowering(), &[], args, dest, false)
+        let lowering = op.lowering();
+        if let Lowering::Rt {
+            rt: RtImport::ArrayPush,
+            ..
+        } = lowering
+            && args.len() >= 2
+        {
+            let known_list = arg_ops
+                .first()
+                .is_some_and(|a| matches!(self.static_operand_ty(a), Some(RuntimeTy::List(_))));
+            let needs_barrier = arg_ops.get(1).is_none_or(|v| {
+                !matches!(
+                    self.static_operand_ty(v),
+                    Some(RuntimeTy::Int | RuntimeTy::Bool | RuntimeTy::Float | RuntimeTy::Null)
+                )
+            });
+            return self.array_push_fast(args[0], args[1], false, known_list, needs_barrier);
+        }
+        self.lower_heap_op(lowering, &[], args, dest, false)
     }
 
     pub(crate) fn lower_call_heap_op(
@@ -91,6 +110,10 @@ impl FnCx<'_, '_> {
                 return self.emit_unimplemented_builtin(name);
             }
         };
+
+        if rt == RtImport::ArrayPush && args.len() >= 2 {
+            return self.array_push_fast(args[0], args[1], check_exc, false, true);
+        }
 
         let entry = rt.entry();
         let mut rt_args: Vec<A> = Vec::with_capacity(opnds.len());

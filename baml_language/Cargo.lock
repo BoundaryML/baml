@@ -451,6 +451,8 @@ dependencies = [
  "baml_test_impact",
  "baml_tests",
  "baml_version",
+ "baml_wasm",
+ "base64 0.22.1",
  "bcs_api",
  "bex_engine",
  "bex_events",
@@ -466,6 +468,7 @@ dependencies = [
  "console",
  "dunce",
  "find-msvc-tools",
+ "flate2",
  "gix",
  "hex",
  "indicatif",
@@ -1248,6 +1251,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "baml_wasm_compiler"
+version = "0.0.0-beta"
+dependencies = [
+ "baml_bcu",
+ "baml_db",
+ "baml_mir_linker",
+ "baml_native_plan",
+ "baml_wasm",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1418,6 +1435,7 @@ dependencies = [
  "borsh",
  "libc",
  "num-bigint",
+ "serde",
  "serde_json",
  "thiserror 2.0.18",
 ]
@@ -8143,6 +8161,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "num-bigint",
+ "serde",
  "serde_json",
  "std_common_bindings",
 ]

@@ -33,6 +33,7 @@ bex2_heap_types = { workspace = true }
 bex2_scheduler = { workspace = true, features = [ "c_abi" ] }
 borsh = { workspace = true }
 num-bigint = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
 thiserror = { workspace = true }
 

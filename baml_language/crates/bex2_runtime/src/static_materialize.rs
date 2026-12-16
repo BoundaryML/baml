@@ -368,7 +368,8 @@ impl MaterializedProgram {
 
     /// The package with runtime id `id`: a package of this program (honoring
     /// explicit host link-key runtime ids when configured, otherwise its index)
-    /// or one loaded at run time.
+    /// or one registered at run time (including a staged package executing
+    /// `$init` for lexical `reflect.Package.current()`).
     pub fn package_by_runtime_id(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
         self.dynamic.package_by_runtime_id(id, &self.packages)
     }
