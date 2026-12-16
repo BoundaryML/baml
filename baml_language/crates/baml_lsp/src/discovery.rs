@@ -33,14 +33,17 @@ pub struct DiscoveredRoot {
     pub files: Vec<PathBuf>,
 }
 
-/// Something about a project's files that has to change. `baml check` refuses
-/// to run until it does; the editor shows it and serves what it can.
+/// Something about a project's files that has to change, or looks like a
+/// mistake. `baml check` refuses to run or warns; the editor shows it and serves
+/// what it can.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LayoutProblem {
     /// The manifest to show it on. `None` if the problem is about another
     /// file, or one that doesn't exist.
     pub manifest: Option<PathBuf>,
     pub message: String,
+    /// Whether `baml check` only warns about it.
+    pub is_warning: bool,
 }
 
 /// What a folder leads to.
@@ -124,7 +127,7 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
         .collect();
     pending.extend(without_manifest);
     let mut problems: BTreeSet<LayoutProblem> = BTreeSet::new();
-    let mut found = |problem: workspace::Problem| {
+    let mut add = |problem: workspace::Problem, is_warning: bool| {
         let on_manifest = problem
             .path
             .file_name()
@@ -133,6 +136,7 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
         problems.insert(LayoutProblem {
             manifest: on_manifest.then_some(problem.path),
             message: problem.message,
+            is_warning,
         });
     };
 
@@ -160,7 +164,11 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
             .problems
             .into_iter()
             .chain(loaded.dependency_problems)
-            .for_each(&mut found);
+            .for_each(|problem| add(problem, false));
+        loaded
+            .warnings
+            .into_iter()
+            .for_each(|problem| add(problem, true));
     }
 
     let mut missing: BTreeSet<PathBuf> = BTreeSet::new();
@@ -173,7 +181,10 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
             Ok(package) => Some(package.manifest),
             Err(reported) => {
                 if !checked.contains(&root) {
-                    reported.0.into_iter().for_each(&mut found);
+                    reported
+                        .0
+                        .into_iter()
+                        .for_each(|problem| add(problem, false));
                 }
                 workspace::manifest_as_written(files, &root)
             }
@@ -191,11 +202,14 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
                     Err(problem) => {
                         missing.extend(workspace::dependency_target(files, &root, key, dependency));
                         if !checked.contains(&root) {
-                            found(problem);
+                            add(problem, false);
                         }
                     }
                 }
             }
+        }
+        if let Some(problem) = workspace::ignored_sources(files, &root) {
+            add(problem, true);
         }
         let files = files.package_files(&project_source_root(&root));
         roots.insert(root, DiscoveredRoot { spec, files });
@@ -269,6 +283,10 @@ impl ProjectFiles for NativeFs {
 
     fn package_files(&self, dir: &Path) -> Vec<PathBuf> {
         workspace::NativeFiles.package_files(dir)
+    }
+
+    fn ignored_package_files(&self, dir: &Path) -> Vec<PathBuf> {
+        workspace::NativeFiles.ignored_package_files(dir)
     }
 }
 
@@ -564,6 +582,27 @@ mod tests {
             problems,
             vec![(None, true), (Some(tree.at("apps/bot/baml.toml")), false)]
         );
+    }
+
+    #[test]
+    fn files_that_are_not_read_are_warnings_on_the_manifest() {
+        let tree = Tree::new(&[
+            ("baml.workspace.toml", ""),
+            ("packages/auth/baml.toml", "[package]\nname = \"auth\"\n"),
+            ("packages/auth/baml_src/a.baml", ""),
+            ("packages/auth/baml_src/env/b.baml", ""),
+            ("packages/auth/extra.baml", ""),
+            (".ignore", "env/\n"),
+        ]);
+        let problems = NativeFs.discover_roots(&tree.at("")).problems;
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        for problem in &problems {
+            assert!(problem.is_warning, "{problem:?}");
+            assert_eq!(
+                problem.manifest.as_deref(),
+                Some(tree.at("packages/auth/baml.toml").as_path())
+            );
+        }
     }
 
     #[test]

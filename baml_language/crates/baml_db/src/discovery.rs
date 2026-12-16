@@ -1,6 +1,7 @@
 //! File discovery utilities.
 
 use std::{
+    collections::HashSet,
     ffi::OsStr,
     path::{Path, PathBuf},
 };
@@ -16,9 +17,7 @@ use ignore::WalkBuilder;
 /// are sorted for deterministic ordering.
 pub fn discover_baml_files(root: &Path) -> Vec<PathBuf> {
     let mut builder = walker(root);
-    builder.filter_entry(|entry| {
-        entry.depth() == 0 || !entry.path().is_dir() || !entry.path().join(BAML_TOML).is_file()
-    });
+    stop_at_packages(&mut builder);
     collect_baml_files(&builder)
 }
 
@@ -26,6 +25,25 @@ pub fn discover_baml_files(root: &Path) -> Vec<PathBuf> {
 /// Walks like [`discover_baml_files`] otherwise.
 pub fn discover_baml_files_in_tree(dir: &Path) -> Vec<PathBuf> {
     collect_baml_files(&walker(dir))
+}
+
+/// The BAML files that [`discover_baml_files`] leaves out of `root` only because
+/// of an ignore file. Hidden ones are not among them.
+pub fn ignored_baml_files(root: &Path) -> Vec<PathBuf> {
+    let mut builder = walker(root);
+    builder.standard_filters(false).hidden(true);
+    stop_at_packages(&mut builder);
+    let read: HashSet<PathBuf> = discover_baml_files(root).into_iter().collect();
+    let mut files = collect_baml_files(&builder);
+    files.retain(|file| !read.contains(file));
+    files
+}
+
+/// Leave out every folder with its own `baml.toml`.
+fn stop_at_packages(builder: &mut WalkBuilder) {
+    builder.filter_entry(|entry| {
+        entry.depth() == 0 || !entry.path().is_dir() || !entry.path().join(BAML_TOML).is_file()
+    });
 }
 
 /// Every file below `dir` that the layout of a project depends on, without
@@ -104,6 +122,19 @@ mod tests {
         write(&root.join("not-baml.txt"));
 
         assert_eq!(discover_baml_files(root), vec![nested, top_level]);
+    }
+
+    #[test]
+    fn ignored_files_are_known_and_hidden_ones_are_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for file in ["main.baml", "env/a.baml", ".env/b.baml", "inner/c.baml"] {
+            write(&root.join(file));
+        }
+        fs::write(root.join("inner/baml.toml"), "").unwrap();
+        fs::write(root.join(".ignore"), "env/\n").unwrap();
+        assert_eq!(discover_baml_files(root), [root.join("main.baml")]);
+        assert_eq!(ignored_baml_files(root), [root.join("env/a.baml")]);
     }
 
     #[test]

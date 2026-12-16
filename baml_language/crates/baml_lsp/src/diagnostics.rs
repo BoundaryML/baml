@@ -374,13 +374,13 @@ pub fn publish_problems(state: &mut GlobalState) {
     for folder in gone {
         state.found.remove(&folder);
     }
-    let mut messages: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+    let mut messages: BTreeMap<PathBuf, BTreeSet<(bool, String)>> = BTreeMap::new();
     for problem in state.found.values().flat_map(|found| &found.problems) {
         if let Some(manifest) = &problem.manifest {
             messages
                 .entry(manifest.clone())
                 .or_default()
-                .insert(problem.message.clone());
+                .insert((problem.is_warning, problem.message.clone()));
         }
     }
     let before = std::mem::replace(
@@ -398,13 +398,17 @@ pub fn publish_problems(state: &mut GlobalState) {
         };
         let diagnostics: Vec<lsp_types::Diagnostic> = messages
             .into_iter()
-            .map(|message| lsp_types::Diagnostic {
+            .map(|(is_warning, message)| lsp_types::Diagnostic {
                 // The whole first line.
                 range: lsp_types::Range::new(
                     lsp_types::Position::new(0, 0),
                     lsp_types::Position::new(1, 0),
                 ),
-                severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+                severity: Some(if is_warning {
+                    lsp_types::DiagnosticSeverity::WARNING
+                } else {
+                    lsp_types::DiagnosticSeverity::ERROR
+                }),
                 source: Some("baml".to_owned()),
                 message,
                 ..lsp_types::Diagnostic::default()

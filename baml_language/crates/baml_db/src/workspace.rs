@@ -11,7 +11,7 @@
 //! language server and the browser agree.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fmt, io,
     path::{Component, Path, PathBuf},
@@ -46,6 +46,11 @@ pub trait ProjectFiles {
     fn project_files_below(&self, dir: &Path) -> Walked;
     /// The `.baml` files of the package whose source folder is `dir`, sorted.
     fn package_files(&self, dir: &Path) -> Vec<PathBuf>;
+    /// The `.baml` files that an ignore file leaves out of
+    /// [`Self::package_files`], sorted.
+    fn ignored_package_files(&self, _dir: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
 }
 
 /// What a walk through folders found.
@@ -104,11 +109,17 @@ impl ProjectFiles for NativeFiles {
     }
 
     fn project_files_below(&self, dir: &Path) -> Walked {
-        crate::discovery::project_files_below(dir, |_| false)
+        crate::discovery::project_files_below(dir, |path| {
+            path.file_name() == Some(OsStr::new("node_modules")) && path.is_dir()
+        })
     }
 
     fn package_files(&self, dir: &Path) -> Vec<PathBuf> {
         crate::discover_baml_files(dir)
+    }
+
+    fn ignored_package_files(&self, dir: &Path) -> Vec<PathBuf> {
+        crate::discovery::ignored_baml_files(dir)
     }
 }
 
@@ -418,8 +429,9 @@ pub fn name_for_folder(root: &Path) -> String {
 }
 
 /// The problem with a folder of a workspace that has BAML files but no
-/// `baml.toml`, with the whole file to create.
-pub fn missing_manifest(files: &dyn ProjectFiles, root: &Path) -> Problem {
+/// `baml.toml`, with the whole file to create. `baml_files` are the files to
+/// name.
+pub fn missing_manifest(files: &dyn ProjectFiles, root: &Path, baml_files: &[&Path]) -> Problem {
     let path = root.join(BAML_TOML);
     let source_root = project_source_root(root);
     let move_files = if files.is_dir(&source_root) {
@@ -430,9 +442,19 @@ pub fn missing_manifest(files: &dyn ProjectFiles, root: &Path) -> Problem {
             source_root.display()
         )
     };
+    let or_remove = if baml_files.is_empty() {
+        String::new()
+    } else {
+        let them = if baml_files.len() == 1 { "it" } else { "them" };
+        format!(
+            "\n\nIf the folder isn't meant to be a BAML package, move {} into one, or delete \
+             {them}.",
+            counted(root, baml_files)
+        )
+    };
     let message = format!(
         "`{}` has no `{BAML_TOML}`, which every package of a workspace needs. Create `{}` \
-         with:\n\n    [package]\n    name = \"{}\"{move_files}",
+         with:\n\n    [package]\n    name = \"{}\"{move_files}{or_remove}",
         root.display(),
         path.display(),
         name_for_folder(root),
@@ -453,6 +475,8 @@ pub struct Workspace {
     pub problems: Vec<Problem>,
     /// The `[dependencies]` that can't be used.
     pub dependency_problems: Vec<Problem>,
+    /// What looks like a mistake, but stops nothing.
+    pub warnings: Vec<Problem>,
 }
 
 /// The folders of the packages of the workspace at `root`.
@@ -548,14 +572,41 @@ pub fn load_workspace(files: &dyn ProjectFiles, root: &Path) -> Workspace {
     // A folder that only lacks its `baml.toml` gets one message, with the file
     // to create.
     for folder in &folders {
-        let count = stray.len();
-        stray.retain(|path| !path.starts_with(folder));
-        if stray.len() < count {
-            problems.push(missing_manifest(files, folder));
+        let (inside, rest): (Vec<&Path>, Vec<&Path>) =
+            stray.into_iter().partition(|path| path.starts_with(folder));
+        stray = rest;
+        if !inside.is_empty() {
+            problems.push(missing_manifest(files, folder, &inside));
         }
     }
     if !stray.is_empty() {
         problems.push(files_in_no_package(root, &stray));
+    }
+
+    let mut warnings = Vec::new();
+    for package in &package_roots {
+        let source_root = project_source_root(package);
+        let outside: Vec<&Path> = found
+            .files
+            .iter()
+            .map(PathBuf::as_path)
+            .filter(|path| path.extension() == Some(OsStr::new("baml")))
+            .filter(|path| path.starts_with(package) && !path.starts_with(&source_root))
+            .filter(|path| !misplaced.iter().any(|folder| path.starts_with(folder)))
+            .collect();
+        // Without the folder, loading the package says to make it.
+        if !outside.is_empty() && files.is_dir(&source_root) {
+            warnings.push(Problem::new(
+                package.join(BAML_TOML),
+                format!(
+                    "baml doesn't read {}, because a package's BAML files are in its \
+                     `{BAML_SRC_DIR}/`. Move {} into `{}/`.",
+                    counted(root, &outside),
+                    if outside.len() == 1 { "it" } else { "them" },
+                    from_top(root, &source_root)
+                ),
+            ));
+        }
     }
 
     let mut packages = Vec::new();
@@ -571,8 +622,27 @@ pub fn load_workspace(files: &dyn ProjectFiles, root: &Path) -> Workspace {
     }
     problems.extend(shared_names(root, &packages));
     let mut dependency_problems: Vec<Problem> = Vec::new();
+    let is_unreadable = |problem: &Problem| {
+        problem
+            .path
+            .parent()
+            .is_some_and(|folder| files.folders_in(folder).is_err())
+    };
+    let mut unusable: BTreeSet<&str> = BTreeSet::new();
+    for (key, problem) in manifest
+        .iter()
+        .flat_map(|manifest| unusable_shared_dependencies(files, root, manifest))
+    {
+        unusable.insert(key);
+        if !is_unreadable(&problem) {
+            dependency_problems.push(problem);
+        }
+    }
     for package in &packages {
         for (key, spec) in &package.manifest.dependencies {
+            if unusable.contains(key.as_str()) && spec.path.is_none() {
+                continue;
+            }
             // What the workspace file says is unknown, which is reported already.
             if manifest.is_none() && spec.workspace.is_some() {
                 continue;
@@ -584,6 +654,9 @@ pub fn load_workspace(files: &dyn ProjectFiles, root: &Path) -> Workspace {
             // What is wrong with another package is reported once.
             let elsewhere = problem.path != package.root.join(BAML_TOML)
                 && problem.path != root.join(BAML_WORKSPACE_TOML);
+            if is_unreadable(&problem) {
+                continue;
+            }
             let reported = elsewhere
                 && problems
                     .iter()
@@ -601,7 +674,49 @@ pub fn load_workspace(files: &dyn ProjectFiles, root: &Path) -> Workspace {
         packages,
         problems,
         dependency_problems,
+        warnings,
     }
+}
+
+/// The entries in the `[dependencies]` of the workspace at `root` that no
+/// package could use.
+fn unusable_shared_dependencies<'a>(
+    files: &dyn ProjectFiles,
+    root: &Path,
+    manifest: &'a WorkspaceToml,
+) -> Vec<(&'a str, Problem)> {
+    let path = root.join(BAML_WORKSPACE_TOML);
+    manifest
+        .dependencies
+        .keys()
+        .filter_map(|key| {
+            let problem = refuse_reserved(&path, key)
+                .and_then(|()| shared_dependency(root, key, root, manifest))
+                .and_then(|(base, written)| dependency_folder(files, &path, key, &base, &written))
+                .err()?;
+            Some((key.as_str(), problem))
+        })
+        .collect()
+}
+
+/// What to say about the `.baml` files of the package at `root` that an ignore
+/// file leaves out, if there are any.
+pub fn ignored_sources(files: &dyn ProjectFiles, root: &Path) -> Option<Problem> {
+    let source_root = project_source_root(root);
+    let ignored = files.ignored_package_files(&source_root);
+    let ignored: Vec<&Path> = ignored.iter().map(PathBuf::as_path).collect();
+    let it = if ignored.len() == 1 { "it" } else { "them" };
+    (!ignored.is_empty()).then(|| {
+        Problem::new(
+            root.join(BAML_TOML),
+            format!(
+                "baml doesn't read {} in `{}`, because an ignore file such as `.gitignore` leaves \
+                 {it} out. Change that file if baml should read {it}.",
+                counted(&source_root, &ignored),
+                source_root.display(),
+            ),
+        )
+    })
 }
 
 /// The files called `name`, each with its folder.
@@ -700,7 +815,8 @@ const NAMED_FILES: usize = 5;
 
 fn files_in_no_package(root: &Path, stray: &[&Path]) -> Problem {
     let advice = format!(
-        "Move {} into a package in `{APPS_DIR}/` or `{PACKAGES_DIR}/`, or delete {0}.",
+        "Move {} into a package in `{APPS_DIR}/` or `{PACKAGES_DIR}/`, or delete {0}. If baml isn't \
+         meant to read {0}, such as a test fixture, add {0} to a `.gitignore` or `.ignore` file.",
         if stray.len() == 1 { "it" } else { "them" }
     );
     let message = if let [file] = stray {
@@ -710,23 +826,44 @@ fn files_in_no_package(root: &Path, stray: &[&Path]) -> Problem {
             root.display()
         )
     } else {
-        let mut lines: Vec<String> = stray
-            .iter()
-            .take(NAMED_FILES)
-            .map(|file| format!("  - {}", from_top(root, file)))
-            .collect();
-        if stray.len() > NAMED_FILES {
-            lines.push(format!("  - and {} more", stray.len() - NAMED_FILES));
-        }
         format!(
             "{} `.baml` files are in no package of the workspace `{}`, so baml would never read \
              them:\n{}\n{advice}",
             stray.len(),
             root.display(),
-            lines.join("\n")
+            listed(root, stray)
         )
     };
     Problem::new(stray[0], message)
+}
+
+/// `files`, one to a line.
+fn listed(root: &Path, files: &[&Path]) -> String {
+    let mut lines: Vec<String> = files
+        .iter()
+        .take(NAMED_FILES)
+        .map(|file| format!("  - {}", from_top(root, file)))
+        .collect();
+    if files.len() > NAMED_FILES {
+        lines.push(format!("  - and {} more", files.len() - NAMED_FILES));
+    }
+    lines.join("\n")
+}
+
+/// `files` in a sentence: how many, and the first few.
+fn counted(root: &Path, files: &[&Path]) -> String {
+    let mut names: Vec<String> = files
+        .iter()
+        .take(NAMED_FILES)
+        .map(|file| format!("`{}`", from_top(root, file)))
+        .collect();
+    if let [only] = names.as_slice() {
+        return only.clone();
+    }
+    if files.len() > NAMED_FILES {
+        names.push(format!("{} more", files.len() - NAMED_FILES));
+    }
+    format!("{} `.baml` files ({})", files.len(), names.join(", "))
 }
 
 /// One problem for each name that more than one package has.
@@ -766,8 +903,8 @@ pub fn dependency_root(
     resolve_dependency(files, package, key, spec, None)
 }
 
-/// What to add so that `file` can use `name`, if that is a package in
-/// `packages/` of its workspace that its own package doesn't depend on.
+/// What to do so that `file` can use `name`, if that is another package of its
+/// workspace that its own package doesn't depend on.
 pub fn undeclared_package(files: &dyn ProjectFiles, file: &Path, name: &str) -> Option<String> {
     let location = locate(files, file);
     let (top, package) = (location.workspace?, location.package?);
@@ -777,12 +914,17 @@ pub fn undeclared_package(files: &dyn ProjectFiles, file: &Path, name: &str) -> 
     }
     let shared = top.join(PACKAGES_DIR);
     let found = package_folders(files, &top).into_iter().find(|folder| {
-        folder.parent() == Some(&shared)
-            && *folder != package
+        *folder != package
             && manifest_as_written(files, folder)
                 .and_then(|manifest| manifest.package?.name)
                 .is_some_and(|found| found == name)
     })?;
+    if found.parent() != Some(&shared) {
+        return Some(format!(
+            "`{name}` is an app of this workspace, and nothing can depend on an app. Move the code \
+             they share into a package in `{PACKAGES_DIR}/` and depend on that"
+        ));
+    }
     let leads_here = |root: &Path, key: &str, spec: &DependencySpec| {
         dependency_target(files, root, key, spec).is_some_and(|target| {
             files.real_path(&target).is_some()
@@ -853,13 +995,7 @@ fn resolve_dependency(
 ) -> Result<PathBuf, Problem> {
     let manifest_path = package.join(BAML_TOML);
     let problem = |message: String| Problem::new(&manifest_path, message);
-    if why_refused(key, Position::Dependency).is_some() {
-        return Err(problem(format!(
-            "dependency name `{key}` in `{}` is reserved",
-            manifest_path.display()
-        )));
-    }
-
+    refuse_reserved(&manifest_path, key)?;
     let (base, written) = match (spec.path.as_deref(), spec.workspace) {
         (Some(path), None) => (package.to_path_buf(), path.to_string()),
         (None, Some(true)) => match shared {
@@ -874,22 +1010,65 @@ fn resolve_dependency(
             )));
         }
     };
-    let joined = base.join(&written);
+    dependency_folder(files, &manifest_path, key, &base, &written)
+}
+
+fn refuse_reserved(manifest_path: &Path, key: &str) -> Result<(), Problem> {
+    if why_refused(key, Position::Dependency).is_none() {
+        return Ok(());
+    }
+    Err(Problem::new(
+        manifest_path,
+        format!(
+            "dependency name `{key}` in `{}` is reserved",
+            manifest_path.display()
+        ),
+    ))
+}
+
+/// The folder that `written`, the path of `key` in `manifest_path`, leads to
+/// from `base`, if a package can depend on it.
+fn dependency_folder(
+    files: &dyn ProjectFiles,
+    manifest_path: &Path,
+    key: &str,
+    base: &Path,
+    written: &str,
+) -> Result<PathBuf, Problem> {
+    let problem = |message: String| Problem::new(manifest_path, message);
+    let joined = base.join(written);
     let Some(found) = files.real_path(&joined) else {
         return Err(problem(format!(
-            "dependency `{key}` path `{written}` (resolved to `{}`) does not exist",
+            "dependency `{key}` in `{}` has the path `{written}` (resolved to `{}`), which does \
+             not exist",
+            manifest_path.display(),
             joined.display()
         )));
     };
     if !files.is_dir(&found) {
         return Err(problem(format!(
-            "dependency `{key}` path `{}` is not a directory",
+            "dependency `{key}` in `{}` has the path `{}`, which is not a directory",
+            manifest_path.display(),
             found.display()
         )));
     }
     let top = locate(files, &found).workspace;
+    if let Some(top) = &top
+        && !files.is_file(&found.join(BAML_TOML))
+        && ![APPS_DIR, PACKAGES_DIR]
+            .iter()
+            .any(|folder| found.parent() == Some(&top.join(folder)))
+    {
+        return Err(problem(format!(
+            "dependency `{key}` in `{}` leads to `{}/`, which is not a package. The packages that \
+             others can use are directly inside `{PACKAGES_DIR}/`. Create one there with \
+             `baml new <NAME>`, move the BAML files into it, and change the `path`.",
+            manifest_path.display(),
+            from_top(top, &found)
+        )));
+    }
     if top.is_some() && !files.is_file(&found.join(BAML_TOML)) {
-        let missing = missing_manifest(files, &found);
+        let missing = missing_manifest(files, &found, &[]);
         return Err(Problem {
             message: format!("dependency `{key}` can't be loaded: {missing}"),
             ..missing
@@ -1110,7 +1289,7 @@ mod tests {
     fn a_missing_manifest_is_given_in_full() {
         let project = Project::new(&[("my-shop/baml_src/a.baml", ""), ("flat/a.baml", "")]);
         let missing = |root: &str| {
-            let problem = missing_manifest(&NativeFiles, &project.root().join(root));
+            let problem = missing_manifest(&NativeFiles, &project.root().join(root), &[]);
             project.relative(&problem.message)
         };
         assert_eq!(
@@ -1450,16 +1629,131 @@ mod tests {
     }
 
     #[test]
+    fn a_dependency_outside_the_folders_for_packages_is_told_where_they_are() {
+        let project = workspace_with_dependency("", "docs = { path = \"../../docs\" }");
+        project.write("docs/notes.md", "");
+        let problem = project.problem();
+        assert!(problem.contains("leads to `docs/`"), "{problem}");
+        assert!(problem.contains("directly inside `packages/`"), "{problem}");
+        assert!(!problem.contains("[package]"), "{problem}");
+    }
+
+    #[test]
+    fn unusable_shared_dependencies_are_reported_before_a_package_uses_them() {
+        for (entry, expected) in [
+            ("gone = { path = \"packages/gone\" }", "does not exist"),
+            (
+                "web = { path = \"apps/web\" }",
+                "nothing can depend on an app",
+            ),
+            ("log = { path = \"packages/auth\" }", "is reserved"),
+            ("docs = { path = \"docs\" }", "directly inside `packages/`"),
+        ] {
+            let project = Project::new(&[
+                ("baml.workspace.toml", &format!("[dependencies]\n{entry}\n")),
+                ("apps/web/baml.toml", &named("web")),
+                ("apps/web/baml_src/a.baml", ""),
+                ("packages/auth/baml.toml", &named("auth")),
+                ("packages/auth/baml_src/a.baml", ""),
+                ("docs/notes.md", ""),
+            ]);
+            let problem = project.problem();
+            assert!(problem.contains(expected), "{entry}: {problem}");
+            assert!(problem.contains("baml.workspace.toml"), "{problem}");
+        }
+    }
+
+    #[test]
+    fn files_that_are_not_read_are_named() {
+        let project = Project::new(&[
+            ("baml.workspace.toml", ""),
+            ("packages/auth/baml.toml", &named("auth")),
+            ("packages/auth/baml_src/a.baml", ""),
+            ("packages/auth/baml_src/env/b.baml", ""),
+            ("packages/auth/.ignore", "env/\n"),
+            ("packages/auth/extra.baml", ""),
+        ]);
+        let workspace = load_workspace(&NativeFiles, &project.root());
+        assert!(workspace.problems.is_empty(), "{:?}", workspace.problems);
+        let [warning] = workspace.warnings.as_slice() else {
+            panic!("{:?}", workspace.warnings);
+        };
+        assert_eq!(
+            warning.message,
+            "baml doesn't read `packages/auth/extra.baml`, because a package's BAML files are in \
+             its `baml_src/`. Move it into `packages/auth/baml_src/`."
+        );
+        let auth = project.root().join("packages/auth");
+        let ignored = ignored_sources(&NativeFiles, &auth).unwrap().message;
+        assert!(ignored.contains("`env/b.baml`"), "{ignored}");
+        for index in 0..7 {
+            project.write(&format!("packages/auth/baml_src/env/{index}.baml"), "");
+        }
+        let ignored = ignored_sources(&NativeFiles, &auth).unwrap().message;
+        assert!(ignored.contains("8 `.baml` files ("), "{ignored}");
+        assert!(ignored.contains(", 3 more)"), "{ignored}");
+    }
+
+    #[test]
+    fn baml_files_outside_the_packages_can_be_moved_deleted_or_ignored() {
+        let project = Project::new(&[
+            ("baml.workspace.toml", ""),
+            ("node_modules/lib/baml.toml", ""),
+            ("node_modules/lib/baml_src/a.baml", ""),
+            ("docs/x.baml", ""),
+        ]);
+        let problem = project.problem();
+        assert!(problem.contains("`docs/x.baml`"), "{problem}");
+        assert!(problem.contains("`.gitignore` or `.ignore`"), "{problem}");
+        project.write(".ignore", "docs/\n");
+        assert!(project.problems().is_empty());
+        // In a folder that could be a package.
+        project.write("packages/ui-kit/src/a.baml", "");
+        let problem = project.problem();
+        assert!(problem.contains("name = \"ui_kit\""), "{problem}");
+        assert!(
+            problem.ends_with("move `src/a.baml` into one, or delete it."),
+            "{problem}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_dependency_is_one_problem() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = workspace_with_dependency("", "lib = { path = \"../lib\" }");
+        project.write("packages/lib/baml.toml", &named("lib"));
+        project.write("packages/lib/baml_src/a.baml", "");
+        let lib = project.root().join("packages/lib");
+        let set = |mode| {
+            std::fs::set_permissions(&lib, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        set(0o000);
+        // The superuser can read everything.
+        let readable = std::fs::read_dir(&lib).is_ok();
+        let problems = project.problems();
+        set(0o755);
+        if !readable {
+            assert_eq!(problems.len(), 1, "{problems:#?}");
+            assert!(!problems[0].contains("has no `baml.toml`"), "{problems:#?}");
+        }
+    }
+
+    #[test]
     fn only_a_dependency_in_a_workspace_needs_a_manifest() {
-        let project = Project::new(&[("app/baml.toml", ""), ("auth/baml_src/a.baml", "")]);
+        let project = Project::new(&[
+            ("packages/app/baml.toml", ""),
+            ("packages/auth/baml_src/a.baml", ""),
+        ]);
         let spec = manifest::parse("[dependencies]\nid = { path = \"../auth\" }").unwrap();
-        let app = project.root().join("app");
+        let app = project.root().join("packages/app");
         let found = || dependency_root(&NativeFiles, &app, "id", &spec.dependencies["id"]);
-        assert_eq!(found(), Ok(project.root().join("auth")));
+        assert_eq!(found(), Ok(project.root().join("packages/auth")));
         project.write("baml.workspace.toml", "");
         let message = project.relative(&found().unwrap_err().message);
         assert!(
-            message.starts_with("dependency `id` can't be loaded: `auth` has no `baml.toml`"),
+            message
+                .starts_with("dependency `id` can't be loaded: `packages/auth` has no `baml.toml`"),
             "{message}"
         );
     }

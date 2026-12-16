@@ -162,7 +162,10 @@ impl Scope {
     fn workspace(top: PathBuf, here: Option<PathBuf>, lenient: bool) -> Result<Self> {
         let loaded = workspace::load_workspace(&NativeFiles, &top);
         for warning in manifest::unknown_workspace_field_warnings(&loaded.manifest) {
-            crate::reporter::print_warning(format_args!("{warning}"));
+            crate::reporter::print_warning_once(warning);
+        }
+        for warning in &loaded.warnings {
+            crate::reporter::print_warning_once(warning);
         }
         let mut problems = loaded.problems;
         if !lenient {
@@ -494,6 +497,7 @@ impl ResolvedProject {
 /// unusable dependency is left out instead of being an error.
 fn resolve_dependencies(
     root: &Path,
+    package_name: &str,
     manifest: &BamlToml,
     lenient: bool,
 ) -> Result<(Vec<ResolvedDependency>, Vec<DepEdge>)> {
@@ -501,8 +505,9 @@ fn resolve_dependencies(
         lenient: bool,
         /// Finished packages, in the order they were finished.
         done: Vec<ResolvedDependency>,
-        /// The packages between the root and the one being read.
-        stack: Vec<PathBuf>,
+        /// The packages from the first one to the one being read, with their
+        /// names.
+        stack: Vec<(PathBuf, String)>,
     }
 
     impl Walk {
@@ -522,10 +527,17 @@ fn resolve_dependencies(
         }
 
         fn visit(&mut self, name: &str, root: PathBuf) -> Result<PathBuf> {
-            if self.stack.contains(&root) {
+            if let Some(start) = self.stack.iter().position(|(above, _)| *above == root) {
+                let names: Vec<&str> = self.stack[start..]
+                    .iter()
+                    .chain([&self.stack[start]])
+                    .map(|(_, name)| name.as_str())
+                    .collect();
                 anyhow::bail!(
-                    "dependency cycle detected involving `{name}` (`{}`)",
-                    root.display()
+                    "dependency cycle: `{}`. Packages can't depend on each other in a circle. \
+                     Remove one of these dependencies, or move the code they share into a package \
+                     of its own.",
+                    names.join(" -> ")
                 );
             }
             if self.done.iter().any(|done| done.root == root) {
@@ -533,7 +545,7 @@ fn resolve_dependencies(
             }
             let package = workspace::load_package(&NativeFiles, &root)
                 .with_context(|| format!("dependency `{name}` can't be loaded"))?;
-            self.stack.push(root.clone());
+            self.stack.push((root.clone(), package.name.clone()));
             let dep_edges = self.edges(&root, &package.manifest);
             self.stack.pop();
             let dep_edges = dep_edges?;
@@ -551,7 +563,7 @@ fn resolve_dependencies(
     let mut walk = Walk {
         lenient,
         done: Vec::new(),
-        stack: vec![root.to_path_buf()],
+        stack: vec![(root.to_path_buf(), package_name.to_string())],
     };
     let edges = walk.edges(root, manifest)?;
     Ok((walk.done, edges))
@@ -579,14 +591,21 @@ pub(crate) fn resolve_package(package: Package) -> Result<ResolvedProject> {
     // `nmae = ...`) warns rather than silently no-ops, but a
     // forward-compatible manifest still loads.
     for warning in manifest::unknown_field_warnings(&package.manifest) {
-        crate::reporter::print_warning(format_args!("{warning}"));
+        crate::reporter::print_warning_once(warning);
     }
-    read_package(package, false)
+    let resolved = read_package(package, false)?;
+    let dependencies = resolved.dependencies.iter().map(|found| &found.root);
+    for root in dependencies.chain([&resolved.root]) {
+        if let Some(warning) = workspace::ignored_sources(&NativeFiles, root) {
+            crate::reporter::print_warning_once(warning);
+        }
+    }
+    Ok(resolved)
 }
 
 fn read_package(package: Package, lenient: bool) -> Result<ResolvedProject> {
     let (mut dependencies, dep_edges) =
-        resolve_dependencies(&package.root, &package.manifest, lenient)?;
+        resolve_dependencies(&package.root, &package.name, &package.manifest, lenient)?;
     let mut files = read_sources(&package.root)?;
     let roots: Vec<PathBuf> = dependencies
         .iter()
@@ -1521,7 +1540,7 @@ mod workspace_tests {
             ("b/baml_src/b.baml", ""),
         ]);
         let error = format!("{:#}", project.open("a").err().unwrap());
-        assert!(error.contains("dependency cycle"), "{error}");
+        assert!(error.contains("dependency cycle: `a -> b -> a`"), "{error}");
     }
 
     // ── Workspaces ────────────────────────────────────────────────────────

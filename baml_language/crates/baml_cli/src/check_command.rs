@@ -155,8 +155,8 @@ pub(crate) fn refused_world_error(
     anyhow::anyhow!("{context}")
 }
 
-/// `diagnostics`, where the first unknown name of each package that is there but
-/// not in `[dependencies]` says what to add.
+/// `diagnostics`, where the first unknown name and the first unknown type of each
+/// package that is there but not in `[dependencies]` say what to do.
 fn with_undeclared_packages(
     diagnostics: &[Diagnostic],
     sources: &HashMap<FileId, String>,
@@ -181,7 +181,7 @@ fn with_undeclared_packages(
         }
         let file = file_paths.get(&span.file_id)?;
         workspace::undeclared_package(&NativeFiles, file, name)
-            .filter(|advice| given.insert(advice.clone()))
+            .filter(|advice| given.insert((diagnostic.id, advice.clone())))
     };
     diagnostics
         .iter()

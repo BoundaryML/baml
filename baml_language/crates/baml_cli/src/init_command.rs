@@ -66,6 +66,16 @@ impl Command for InitArgs {
         if let Some(package) = &location.package
             && *package != root
         {
+            if let Some(top) = &location.workspace {
+                anyhow::bail!(
+                    "`{}` is inside the package `{}`, and a package can't contain another one. \
+                     Nothing was changed. Run `baml new {name}` to create `{}` next to the other \
+                     packages of the workspace, or `baml new --app {name}` for something you run.",
+                    root.display(),
+                    package.display(),
+                    top.join(PACKAGES_DIR).join(&name).display()
+                );
+            }
             return Err(inside_a_package(package, &name, false));
         }
         if let Some(top) = &location.workspace {
@@ -85,6 +95,7 @@ impl Command for InitArgs {
             let packages = workspace::package_folders(&NativeFiles, &root);
             if let Some(stray) = discover_baml_files_in_tree(&root)
                 .iter()
+                .filter(|file| !is_installed(file, &root))
                 .find(|file| !packages.iter().any(|package| file.starts_with(package)))
             {
                 anyhow::bail!(
@@ -397,11 +408,17 @@ fn is_existing_app(root: &Path) -> bool {
 }
 
 /// Point out BAML files that are outside the package's `baml_src/`.
+/// Whether `file` is in a `node_modules/` below `root`, and so not the user's.
+fn is_installed(file: &Path, root: &Path) -> bool {
+    file.strip_prefix(root)
+        .is_ok_and(|path| path.iter().any(|part| part == "node_modules"))
+}
+
 fn warn_of_unread_files(layout: &Layout) {
     let source_root = project_source_root(&layout.package);
     if let Some(unread) = discover_baml_files_in_tree(&layout.package)
         .iter()
-        .find(|file| !file.starts_with(&source_root))
+        .find(|file| !file.starts_with(&source_root) && !is_installed(file, &layout.package))
     {
         crate::reporter::print_warning(format_args!(
             "`{}` is outside `{BAML_SRC_DIR}/`, so baml doesn't read it; move your BAML files there",
