@@ -1069,7 +1069,9 @@ jobs:
         run: rustup show
 
       - name: "Build local BAML CLI"
-        run: cargo build --manifest-path baml_language/Cargo.toml -p baml_cli --bin baml-cli
+        # Here, rustup picks the version in baml_language/rust-toolchain.toml.
+        working-directory: baml_language
+        run: cargo build -p baml_cli --bin baml-cli
 
       - name: "Run SDK parity analysis"
         run: tools/sdk-parity-lint/run --repo-root . --baseline baml_language/sdk_tests/crates/parity_analysis.md --output baml_language/sdk_tests/crates/parity_analysis.new.md
