@@ -30,6 +30,8 @@ pub struct TestName(&'static str);
 pub struct Handle(u32);
 
 ty_family! {
+    pointers baml_type::refs;
+
     axes { core, wide, hole, var }
 
     type Ty       { includes: [core, wide, hole], child: Self }

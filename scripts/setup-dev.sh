@@ -48,15 +48,6 @@ if command -v brew &> /dev/null; then
     fi
 fi
 
-# Install Python project dependencies
-if [ -f "integ-tests/python/pyproject.toml" ] && command -v uv &> /dev/null; then
-    echo -e "${YELLOW}📦 Installing Python project dependencies...${NC}"
-    cd integ-tests/python
-    uv sync --dev
-    cd - > /dev/null
-    echo -e "${GREEN}✅ Python dependencies installed${NC}"
-fi
-
 # Install Ruby bundler
 if command -v ruby &> /dev/null; then
     if ! gem list bundler -i &> /dev/null; then
@@ -154,14 +145,9 @@ echo -e "  maturin:     $(maturin --version 2>/dev/null | cut -d' ' -f2 || echo 
 echo ""
 echo -e "${GREEN}🎉 Development environment setup complete!${NC}"
 echo ""
-echo "You can now run:"
-echo "  pnpm dev              # Run everything with hot reloading"
-echo "  pnpm dev:vscode       # Run VSCode extension with all dependencies"
-echo "  pnpm dev:playground   # Run just the playground"
-echo ""
-echo "For VSCode extension debugging:"
-echo "  1. Run 'pnpm dev:vscode'"
-echo "  2. Press F5 in VSCode to launch the extension host"
+echo "You can now work in:"
+echo "  cd baml_language && cargo test --lib"
+echo "  cd typescript2 && pnpm install"
 
 echo ""
 echo -e "${YELLOW}⚠️  IMPORTANT: Please restart your shell or run 'source ~/.zshrc' or 'source ~/.bashrc' before continuing!${NC}"

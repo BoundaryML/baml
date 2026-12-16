@@ -1209,6 +1209,8 @@ dependencies = [
 name = "baml_type_macros"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_type",
+ "borsh",
  "proc-macro2",
  "quote",
  "syn 2.0.117",
