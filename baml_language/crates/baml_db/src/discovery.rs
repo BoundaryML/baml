@@ -47,18 +47,16 @@ fn stop_at_packages(builder: &mut WalkBuilder) {
 }
 
 /// Every file below `dir` that the layout of a project depends on, without
-/// looking in the folders that `skip` accepts. Walks like
+/// looking in folders called like one of `skip`. Walks like
 /// [`discover_baml_files`], except that links to folders are not followed (what
 /// they lead to is checked where it is) and that errors are returned.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn project_files_below(
-    dir: &Path,
-    skip: impl Fn(&Path) -> bool + Send + Sync + 'static,
-) -> crate::workspace::Walked {
+pub fn project_files_below(dir: &Path, skip: &'static [&'static str]) -> crate::workspace::Walked {
     let mut builder = walker(dir);
-    builder
-        .follow_links(false)
-        .filter_entry(move |entry| entry.depth() == 0 || !skip(entry.path()));
+    builder.follow_links(false).filter_entry(move |entry| {
+        let is_skipped = skip.iter().any(|name| entry.file_name() == *name);
+        entry.depth() == 0 || !is_skipped || !entry.path().is_dir()
+    });
     let mut walked = crate::workspace::Walked::default();
     for entry in builder.build() {
         match entry {

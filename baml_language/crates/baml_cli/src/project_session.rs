@@ -15,13 +15,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use baml_db::{
-    ProjectDatabase, SourceRoot, baml_compiler2_emit::OptLevel, project_search_dir,
-    workspace::Package,
-};
+use baml_db::{ProjectDatabase, SourceRoot, baml_compiler2_emit::OptLevel, project_search_dir};
 
 use crate::project_load::{
-    ResolvedProject, Scope, build_db_from_sources, resolve_leniently, resolve_package,
+    ResolvedProject, Scope, Selected, build_db_from_sources, resolve_leniently, resolve_package,
     resolve_search_start,
 };
 
@@ -43,10 +40,10 @@ impl ProjectSession {
     /// else the one `from` is in, else the only one. The session may still have
     /// zero files — commands own their empty-project error text.
     pub(crate) fn open(from: Option<&Path>, name: Option<&str>, command: &str) -> Result<Self> {
-        Self::open_package(Scope::open(from)?.one(name, command)?)
+        Self::open_package(&Scope::open(from)?.one(name, command)?)
     }
 
-    pub(crate) fn open_package(package: Package) -> Result<Self> {
+    pub(crate) fn open_package(package: &Selected) -> Result<Self> {
         Ok(Self::from_resolved(resolve_package(package)?))
     }
 
@@ -90,11 +87,11 @@ impl ProjectSession {
     }
 
     pub(crate) fn file_count(&self) -> usize {
-        self.resolved.files.len()
+        self.resolved.package.files.len()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.resolved.files.is_empty()
+        self.resolved.package.files.is_empty()
             && self
                 .resolved
                 .dependencies
@@ -103,13 +100,14 @@ impl ProjectSession {
     }
 
     pub(crate) fn root(&self) -> &PathBuf {
-        &self.resolved.root
+        &self.resolved.package.root
     }
 
     /// Whether any source would change under `baml fmt` — the shared input
     /// for `run`/`pack`'s format advisory.
     pub(crate) fn needs_format_hint(&self) -> bool {
         self.resolved
+            .package
             .files
             .iter()
             .any(|(_, source)| crate::run_command::source_needs_format_hint(source))

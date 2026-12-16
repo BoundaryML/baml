@@ -29,7 +29,7 @@ use crate::{
     mutation::SourceMutation,
     paths,
     position_codec::{PositionCodec, PositionCodecError},
-    state::{Applied, GlobalState, OpenDocument, SessionKey},
+    state::{Applied, Found, GlobalState, OpenDocument, SessionKey},
 };
 
 /// Whether documents under this root may carry editor overlays and be
@@ -348,29 +348,28 @@ impl GlobalState {
                     || self.is_provisional_root(&entry.path)
             })
         };
-        let mut folders: BTreeSet<&PathBuf> = self
-            .found
-            .iter()
-            .filter(|(folder, found)| {
-                let leads_to = |dir: &Path| {
-                    dir.starts_with(folder)
-                        || folder.starts_with(dir)
-                        || found.roots.contains(dir)
-                        || found.missing.iter().any(|missing| dir.starts_with(missing))
-                };
-                manifests.iter().any(|dir| leads_to(dir))
-                    || sources.iter().any(|file| {
-                        (!found.problems.is_empty() || !is_served(file))
-                            && file.ancestors().skip(1).any(&leads_to)
-                    })
+        let leads_to = |folder: &Path, found: &Found, dir: &Path| {
+            dir.starts_with(folder)
+                || folder.starts_with(dir)
+                || found.roots.contains(dir)
+                || found.missing.iter().any(|missing| dir.starts_with(missing))
+        };
+        let is_changed = |folder: &Path, found: &Found| {
+            manifests.iter().any(|dir| leads_to(folder, found, dir))
+                || sources.iter().any(|file| {
+                    (!found.problems.is_empty() || !is_served(file))
+                        && file
+                            .ancestors()
+                            .skip(1)
+                            .any(|dir| leads_to(folder, found, dir))
+                })
+        };
+        self.live_folders(None)
+            .filter(|(path, folder)| {
+                let found = folder.found.as_ref();
+                folder.is_running() || found.is_some_and(|found| is_changed(path, found))
             })
-            .map(|(folder, _)| folder)
-            .collect();
-        folders.extend(self.running_discoveries());
-        folders
-            .into_iter()
-            .filter(|folder| self.folder_is_live(folder, None))
-            .cloned()
+            .map(|(path, _)| path.clone())
             .collect()
     }
 }

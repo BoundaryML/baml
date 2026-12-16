@@ -412,7 +412,7 @@ impl Command for DescribeArgs {
         // Parallel index prime: describe queries the whole-package aggregates,
         // which otherwise derive serially.
         session.prime();
-        let (db, package, root) = (session.db, session.package, session.resolved.root);
+        let (db, package, root) = (session.db, session.package, session.resolved.package.root);
         let name = self.name.as_deref().unwrap_or("");
         let (found, status) = self.find(&db, package, name, json)?;
         Ok(Outcome::new(
@@ -440,7 +440,7 @@ impl DescribeArgs {
         }
         let session = ProjectSession::projectless(cx.project_dir.as_deref())?;
         session.prime();
-        let (db, package, root) = (session.db, session.package, session.resolved.root);
+        let (db, package, root) = (session.db, session.package, session.resolved.package.root);
         if dispatch(&db, package, name).is_none() {
             let files = baml_compiler2_hir::compiler2_all_files(&db);
             // A parameter or a field may share its name with anything.

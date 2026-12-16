@@ -13,7 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context as _, Result};
 use baml_db::{
     BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, discover_baml_files_in_tree, project_source_root,
-    workspace::{self, APPS_DIR, NativeFiles, PACKAGES_DIR, ProjectFiles as _},
+    workspace::{self, APPS_DIR, NativeFiles, PACKAGES_DIR, Place, ProjectFiles as _},
 };
 use clap::Args;
 
@@ -193,7 +193,7 @@ impl Command for NewArgs {
             if is_bare {
                 let folder = if self.app { APPS_DIR } else { PACKAGES_DIR };
                 target = top.join(folder).join(&self.path);
-            } else if self.app && parent != top.join(APPS_DIR) {
+            } else if self.app && Place::of(top, &target) != Place::App {
                 crate::usage_bail!(
                     "`--app` creates the package in `{APPS_DIR}/`; pass only its name, such as \
                      `baml new --app {name}`."
@@ -291,11 +291,7 @@ fn refuse_existing_project(root: &Path) -> Result<()> {
 /// Packages are only directly in `apps/` and `packages/` of the workspace at
 /// `top`.
 fn refuse_outside_package_folders(top: &Path, target: &Path) -> Result<()> {
-    let parent = target.parent();
-    if [APPS_DIR, PACKAGES_DIR]
-        .iter()
-        .any(|folder| parent == Some(&top.join(folder)))
-    {
+    if Place::of(top, target).holds_packages() {
         return Ok(());
     }
     anyhow::bail!(
@@ -308,12 +304,11 @@ fn refuse_outside_package_folders(top: &Path, target: &Path) -> Result<()> {
 }
 
 fn refuse_taken_name(top: &Path, name: &str) -> Result<()> {
-    let workspace = workspace::load_workspace(&NativeFiles, top);
-    if let Some(taken) = workspace
-        .packages
-        .iter()
-        .find(|package| package.name == name)
-    {
+    let taken = workspace::package_folders(&NativeFiles, top)
+        .into_iter()
+        .map(|folder| workspace::read_package(&NativeFiles, &folder))
+        .find(|package| package.problems.is_empty() && package.name == name);
+    if let Some(taken) = taken {
         anyhow::bail!(
             "`{}` is already called `{name}`, and two packages of a workspace can't share a \
              name. Pass `--name <NAME>` to call the new one something else.",
@@ -326,12 +321,12 @@ fn refuse_taken_name(top: &Path, name: &str) -> Result<()> {
 /// Why the package `new` can't be added inside the single package at `root`,
 /// and how to turn that into a workspace.
 fn inside_a_package(root: &Path, new: &str, app: bool) -> anyhow::Error {
-    let manifest = workspace::manifest_as_written(&NativeFiles, root);
-    let name = manifest
-        .as_ref()
-        .and_then(|manifest| manifest.package.as_ref()?.name.clone())
-        .filter(|name| workspace::why_not_a_package_name(name).is_none())
-        .unwrap_or_else(|| workspace::name_for_folder(root));
+    let package = workspace::read_package(&NativeFiles, root);
+    let name = if package.problems.is_empty() && package.text.is_some() {
+        package.name
+    } else {
+        workspace::name_for_folder(root)
+    };
     let mut steps = Vec::new();
     if !root.join(BAML_TOML).is_file() {
         steps.push(format!(
@@ -343,12 +338,8 @@ fn inside_a_package(root: &Path, new: &str, app: bool) -> anyhow::Error {
         "Move `{BAML_TOML}` and `{BAML_SRC_DIR}/` into `{APPS_DIR}/{name}/` if you run it, or \
          `{PACKAGES_DIR}/{name}/` if other packages use it."
     ));
-    if manifest.is_some_and(|manifest| {
-        manifest
-            .dependencies
-            .values()
-            .any(|dependency| dependency.path.is_some())
-    }) {
+    let mut dependencies = package.manifest.dependencies.values();
+    if dependencies.any(|dependency| dependency.path.is_some()) {
         steps.push(format!(
             "Update each `path` in its `{BAML_TOML}`, because the folder moved."
         ));
@@ -582,16 +573,17 @@ mod tests {
 
         /// `path` loads as a package called `name`.
         fn assert_package(&self, path: &str, name: &str) {
-            let package = workspace::load_package(&NativeFiles, &self.path(path)).unwrap();
+            let package = workspace::read_package(&NativeFiles, &self.path(path));
+            assert_eq!(package.problems, []);
             assert_eq!(package.name, name);
             assert!(!baml_db::discover_baml_files(&project_source_root(&package.root)).is_empty());
         }
 
         fn assert_workspace_works(&self, names: &[&str]) {
-            let workspace = workspace::load_workspace(&NativeFiles, &self.path(""));
+            let mut packages = workspace::Packages::new(&NativeFiles);
+            let workspace = packages.load_workspace(&self.path(""));
             assert_eq!(workspace.problems, []);
-            let found: Vec<_> = workspace
-                .packages
+            let found: Vec<_> = packages
                 .iter()
                 .map(|package| package.name.as_str())
                 .collect();

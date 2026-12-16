@@ -53,7 +53,7 @@ pub(crate) fn spawn(
         .stack_size(64 * 1024 * 1024)
         .spawn(move || {
             let baseline = (|| {
-                let root = dunce_canonical(&resolved.root)?;
+                let root = dunce_canonical(&resolved.package.root)?;
                 let (top, commit) = resolve(&root, &rev)?;
                 Ok::<_, anyhow::Error>((root, top, commit))
             })()
@@ -173,6 +173,7 @@ fn analyze(
 ) -> Result<Selection> {
     let pathspec = root.to_string_lossy().into_owned();
     let head: BTreeMap<PathBuf, &str> = resolved
+        .package
         .files
         .iter()
         .map(|(path, text)| Ok((dunce_canonical(path)?, text.as_str())))
@@ -442,7 +443,7 @@ fn changed_dependency(
         if !folder.starts_with(top) {
             return Ok(Some(format!(
                 "the dependency `{}` is outside the repository",
-                dependency.package_name
+                dependency.name
             )));
         }
         paths.push(folder);

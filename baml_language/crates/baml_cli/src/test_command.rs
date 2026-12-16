@@ -10,7 +10,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_db::workspace::NativeFiles;
 use baml_exec::log_output::{LogFilter, LogOutput};
 use bex_engine::{
     BexEngine, BexExternalValue, CancellationToken, FunctionCallContext,
@@ -23,7 +22,7 @@ use sys_native::CallId;
 use crate::{
     ExitCode,
     output::{Command, CommandContext, Outcome, Report, Style},
-    project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
+    project_load::{PackagesArgs, Scope, build_db_from_packages},
     project_session::ProjectSession,
     reporter::Reporter,
 };
@@ -653,19 +652,19 @@ impl TestArgs {
         let mut listed = false;
         let mut empty = Vec::new();
         let mut unfinished = Vec::new();
-        // The packages tried so far, and whether any has compile errors.
-        let mut tried = Vec::new();
+        // The packages loaded so far, and whether any has compile errors.
+        let mut loaded = Vec::new();
         let mut refused = false;
         let mut runs = runs.into_iter();
         while let Some((package, invocation)) = runs.next() {
-            if several {
-                tried.push(package.root.clone());
-            }
             let immediate = invocation.fail_fast == FailFast::Immediate;
             listed |= invocation.list;
             let (name, label) = (package.name.clone(), invocation.package.clone());
             let mut part = TestReport::default();
-            let ran = ProjectSession::open_package(package).and_then(|session| {
+            let ran = ProjectSession::open_package(&package).and_then(|session| {
+                if several {
+                    loaded.push(session.resolved.clone());
+                }
                 if session.is_empty() {
                     empty.push(session.root().display().to_string());
                     return Ok(None);
@@ -731,13 +730,7 @@ impl TestArgs {
 
         // 2. The compile errors, and one closing line for all of them.
         if refused {
-            // What can't be loaded has been reported.
-            let packages: Vec<_> = tried
-                .iter()
-                .filter_map(|root| baml_db::workspace::load_package(&NativeFiles, root).ok())
-                .filter_map(|package| resolve_package(package).ok())
-                .collect();
-            let (db, _) = build_db_from_packages(&packages);
+            let (db, _) = build_db_from_packages(&loaded);
             let mut errors = baml_db::collect_diagnostics(&db);
             errors.retain(|error| {
                 error.severity == baml_db::baml_compiler_diagnostics::Severity::Error
@@ -1256,7 +1249,7 @@ impl TestArgs {
         // 2. Synthesize pure-delimiter-framed native test driver (never uses
         //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
         let framing = NativeTestFraming::fresh();
-        let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.files);
+        let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.package.files);
         let driver_source = render_native_test_driver(
             &driver_fn_name,
             &framing,
@@ -1271,6 +1264,7 @@ impl TestArgs {
         );
         let occupied: Vec<PathBuf> = session
             .resolved
+            .package
             .files
             .iter()
             .map(|(p, _)| p.clone())

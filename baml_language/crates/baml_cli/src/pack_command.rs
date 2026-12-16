@@ -786,7 +786,8 @@ impl PackArgs {
         }
         Ok(Scope::open(self.project_dir.as_deref())?
             .one(None, "baml pack")?
-            .name)
+            .name
+            .clone())
     }
 }
 

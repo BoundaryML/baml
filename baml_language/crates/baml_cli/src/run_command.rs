@@ -2017,6 +2017,7 @@ pub(crate) fn expression_db(
     let mut project = ProjectSession::open_lenient(project_dir, None, "baml run")?;
     let files: Vec<PathBuf> = project
         .resolved
+        .package
         .files
         .iter()
         .map(|(path, _)| path.clone())

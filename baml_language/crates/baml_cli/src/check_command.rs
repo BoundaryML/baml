@@ -7,7 +7,7 @@ use anyhow::Result;
 use baml_db::{
     CheckedWorld, FileId, ProjectDatabase, ProjectDiagnostics, SourceRoot, WorldHasErrors,
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, render},
-    workspace::{self, NativeFiles},
+    workspace::{NativeFiles, Packages},
 };
 use clap::Args;
 
@@ -53,11 +53,11 @@ impl Command for CheckArgs {
         let reporter = Reporter::new();
         let packages = Scope::open(cx.project_dir.as_deref())?
             .many(&self.packages)?
-            .into_iter()
+            .iter()
             .map(resolve_package)
             .collect::<Result<Vec<_>>>()?;
         let no_files = packages.iter().all(|package| {
-            package.files.is_empty()
+            package.package.files.is_empty()
                 && package
                     .dependencies
                     .iter()
@@ -66,7 +66,7 @@ impl Command for CheckArgs {
         if no_files {
             let folders: Vec<_> = packages
                 .iter()
-                .map(|package| package.root.display().to_string())
+                .map(|package| package.package.root.display().to_string())
                 .collect();
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
@@ -74,7 +74,10 @@ impl Command for CheckArgs {
             ));
             return Ok(Outcome::new((), ExitCode::Failure));
         }
-        let file_count: usize = packages.iter().map(|package| package.files.len()).sum();
+        let file_count: usize = packages
+            .iter()
+            .map(|package| package.package.files.len())
+            .sum();
         let what = match packages.len() {
             1 => format!("{file_count} file(s)"),
             count => format!("{file_count} file(s) in {count} packages"),
@@ -163,6 +166,7 @@ fn with_undeclared_packages(
     file_paths: &HashMap<FileId, PathBuf>,
 ) -> Vec<Diagnostic> {
     let mut given = HashSet::new();
+    let mut packages = Packages::new(&NativeFiles);
     let mut advice_for = |diagnostic: &Diagnostic| {
         if !matches!(
             diagnostic.id,
@@ -180,7 +184,8 @@ fn with_undeclared_packages(
             return None;
         }
         let file = file_paths.get(&span.file_id)?;
-        workspace::undeclared_package(&NativeFiles, file, name)
+        packages
+            .undeclared(file, name)
             .filter(|advice| given.insert((diagnostic.id, advice.clone())))
     };
     diagnostics

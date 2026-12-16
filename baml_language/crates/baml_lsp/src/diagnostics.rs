@@ -365,17 +365,12 @@ pub fn publish_cleared(state: &GlobalState, paths: &[PathBuf]) {
 /// Show what is wrong with the layout on the manifests concerned, in every
 /// initialized session, and clear the manifests that are fine now.
 pub fn publish_problems(state: &mut GlobalState) {
-    let gone: Vec<PathBuf> = state
-        .found
-        .keys()
-        .filter(|folder| !state.folder_is_live(folder, None))
-        .cloned()
-        .collect();
-    for folder in gone {
-        state.found.remove(&folder);
-    }
+    state.drop_dead_folders();
     let mut messages: BTreeMap<PathBuf, BTreeSet<(bool, String)>> = BTreeMap::new();
-    for problem in state.found.values().flat_map(|found| &found.problems) {
+    let found = state
+        .live_folders(None)
+        .filter_map(|(_, folder)| folder.found.as_ref());
+    for problem in found.flat_map(|found| &found.problems) {
         if let Some(manifest) = &problem.manifest {
             messages
                 .entry(manifest.clone())

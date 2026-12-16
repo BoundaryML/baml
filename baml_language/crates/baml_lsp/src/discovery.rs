@@ -7,7 +7,7 @@
 //! and `baml check` load the same packages for the same directory.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeSet, HashSet},
     ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -16,7 +16,7 @@ use std::{
 use baml_base::{ClaimedIdentity, Name, SourceRootKind};
 use baml_db::{
     project_resolution::{BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, project_source_root},
-    workspace::{self, ProjectFiles},
+    workspace::{self, Packages, Problem, ProjectFiles},
 };
 
 use crate::{
@@ -102,40 +102,25 @@ pub fn workspace_root_spec(path: PathBuf) -> RootSpec {
 /// exists to help fix.
 pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     let here = workspace::locate(files, folder);
+    let mut packages = Packages::for_editor(files);
     // Where this can't look matters only in a workspace, whose loader says so.
-    let below = files.project_files_below(folder).files;
+    let below = packages.project_files_below(folder).files;
     let folders_with = |name: &'static str| {
         below
             .iter()
             .filter(move |path| path.file_name() == Some(OsStr::new(name)))
             .filter_map(|path| path.parent().map(Path::to_path_buf))
     };
-    let mut pending: BTreeSet<PathBuf> = here
-        .package
-        .iter()
-        .cloned()
-        .chain(folders_with(BAML_TOML))
-        .collect();
-    // Without a `baml.toml` a `baml_src/` makes a package by itself, but not
-    // inside another one.
-    let without_manifest: BTreeSet<PathBuf> = below
-        .iter()
-        .flat_map(|path| path.ancestors().skip(1))
-        .filter(|dir| dir.starts_with(folder) && dir.file_name() == Some(OsStr::new(BAML_SRC_DIR)))
-        .filter_map(|dir| dir.parent().map(Path::to_path_buf))
-        .filter(|root| workspace::locate(files, root).package.as_ref() == Some(root))
-        .collect();
-    pending.extend(without_manifest);
     let mut problems: BTreeSet<LayoutProblem> = BTreeSet::new();
-    let mut add = |problem: workspace::Problem, is_warning: bool| {
+    let mut add = |problem: &Problem, is_warning: bool| {
         let on_manifest = problem
             .path
             .file_name()
             .is_some_and(|name| name == BAML_TOML || name == BAML_WORKSPACE_TOML)
             && files.is_file(&problem.path);
         problems.insert(LayoutProblem {
-            manifest: on_manifest.then_some(problem.path),
-            message: problem.message,
+            manifest: on_manifest.then(|| problem.path.clone()),
+            message: problem.to_string(),
             is_warning,
         });
     };
@@ -144,82 +129,80 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
     // reports it.
     let tops: BTreeSet<PathBuf> = here
         .workspace
-        .iter()
-        .cloned()
+        .into_iter()
         .chain(folders_with(BAML_WORKSPACE_TOML))
         .collect();
-    let tops: Vec<&PathBuf> = tops
-        .iter()
-        .filter(|top| !top.ancestors().skip(1).any(|above| tops.contains(above)))
-        .collect();
-    // The packages whose problems the loader of their workspace reports.
-    let mut checked: HashSet<PathBuf> = HashSet::new();
+    // The packages whose problems are those of their workspace.
+    let mut members: HashSet<PathBuf> = HashSet::new();
     for top in &tops {
-        for package in workspace::package_folders(files, top) {
-            pending.insert(files.real_path(&package).unwrap_or_else(|| package.clone()));
-            checked.insert(package);
+        if top.ancestors().skip(1).any(|above| tops.contains(above)) {
+            continue;
         }
-        let loaded = workspace::load_workspace(files, top);
-        loaded
-            .problems
-            .into_iter()
-            .chain(loaded.dependency_problems)
-            .for_each(|problem| add(problem, false));
-        loaded
-            .warnings
-            .into_iter()
-            .for_each(|problem| add(problem, true));
+        let loaded = packages.load_workspace(top);
+        for problem in loaded.problems.iter().chain(&loaded.dependency_problems) {
+            add(problem, false);
+        }
+        for problem in &loaded.warnings {
+            add(problem, true);
+        }
+        members.extend(loaded.members);
+        // One that is a link is served from where it is.
+        for package in workspace::package_folders(files, top) {
+            packages.load(&files.real_path(&package).unwrap_or(package));
+        }
+    }
+    // Without a `baml.toml` a `baml_src/` makes a package by itself, but not
+    // inside another one.
+    let without_manifest = below
+        .iter()
+        .flat_map(|path| path.ancestors().skip(1))
+        .filter(|dir| dir.starts_with(folder) && dir.file_name() == Some(OsStr::new(BAML_SRC_DIR)))
+        .filter_map(|dir| dir.parent().map(Path::to_path_buf))
+        .filter(|root| workspace::locate(files, root).package.as_ref() == Some(root));
+    let loose: BTreeSet<PathBuf> = here
+        .package
+        .into_iter()
+        .chain(folders_with(BAML_TOML))
+        .chain(without_manifest)
+        .collect();
+    for root in &loose {
+        packages.load(root);
     }
 
     let mut missing: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut roots: BTreeMap<PathBuf, DiscoveredRoot> = BTreeMap::new();
-    while let Some(root) = pending.pop_first() {
-        if roots.contains_key(&root) {
-            continue;
-        }
-        // The loader of a workspace stops at what is wrong with a package
-        // itself, before its dependencies.
-        let mut dependencies_checked = checked.contains(&root);
-        let manifest = match workspace::load_package(files, &root) {
-            Ok(package) => Some(package.manifest),
-            Err(reported) => {
-                dependencies_checked = false;
-                if !checked.contains(&root) {
-                    reported
-                        .0
-                        .into_iter()
-                        .for_each(|problem| add(problem, false));
-                }
-                workspace::manifest_as_written(files, &root)
-            }
+    let mut roots = Vec::new();
+    for package in packages.iter() {
+        let claim = baml_db::manifest::claimed_identity(&package.manifest);
+        let mut spec = RootSpec {
+            self_name: claim.name.as_deref().map(Name::new),
+            claim,
+            ..workspace_root_spec(package.root.clone())
         };
-        let mut spec = workspace_root_spec(root.clone());
-        if let Some(manifest) = manifest {
-            spec.claim = baml_db::manifest::claimed_identity(&manifest);
-            spec.self_name = spec.claim.name.as_deref().map(Name::new);
-            for (key, dependency) in &manifest.dependencies {
-                match workspace::dependency_root(files, &root, key, dependency) {
-                    Ok(target) => {
-                        pending.insert(target.clone());
-                        spec.dependencies.push((Name::new(key), target));
-                    }
-                    Err(problem) => {
-                        missing.extend(workspace::dependency_target(files, &root, key, dependency));
-                        if !dependencies_checked {
-                            add(problem, false);
-                        }
-                    }
+        let mut unusable = Vec::new();
+        for dependency in &package.dependencies {
+            match &dependency.root {
+                Ok(root) => spec
+                    .dependencies
+                    .push((Name::new(&dependency.key), root.clone())),
+                Err(problem) => {
+                    missing.extend(dependency.written.clone());
+                    unusable.push(problem);
                 }
             }
         }
-        if let Some(problem) = workspace::ignored_sources(files, &root) {
-            add(problem, true);
+        if !members.contains(&package.root) {
+            for problem in package.problems.iter().chain(unusable) {
+                add(problem, false);
+            }
         }
-        let files = files.package_files(&project_source_root(&root));
-        roots.insert(root, DiscoveredRoot { spec, files });
+        if let Some(problem) = workspace::ignored_sources(files, &package.root) {
+            add(&problem, true);
+        }
+        let files = files.package_files(&project_source_root(&package.root));
+        roots.push(DiscoveredRoot { spec, files });
     }
     Discovery {
-        roots: roots.into_values().collect(),
+        roots,
         problems: problems.into_iter().collect(),
         missing,
     }
@@ -252,56 +235,13 @@ impl ProjectFs for NoFs {
 pub struct NativeFs;
 
 #[cfg(not(target_arch = "wasm32"))]
-impl ProjectFiles for NativeFs {
-    fn is_file(&self, path: &Path) -> bool {
-        workspace::NativeFiles.is_file(path)
-    }
-
-    fn is_dir(&self, path: &Path) -> bool {
-        workspace::NativeFiles.is_dir(path)
-    }
-
-    fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
-        workspace::NativeFiles.read_to_string(path)
-    }
-
-    fn real_path(&self, path: &Path) -> Option<PathBuf> {
-        workspace::NativeFiles.real_path(path)
-    }
-
-    fn folders_in(&self, dir: &Path) -> std::io::Result<Vec<PathBuf>> {
-        workspace::NativeFiles.folders_in(dir)
-    }
-
-    /// An editor may open any folder, so this never descends into folders
-    /// that are large and never hold projects, even when no `.gitignore`
-    /// names them.
-    fn project_files_below(&self, dir: &Path) -> workspace::Walked {
-        baml_db::project_files_below(dir, |path| {
-            path.file_name()
-                .and_then(OsStr::to_str)
-                .is_some_and(|name| matches!(name, "node_modules" | "target" | "dist"))
-                && path.is_dir()
-        })
-    }
-
-    fn package_files(&self, dir: &Path) -> Vec<PathBuf> {
-        workspace::NativeFiles.package_files(dir)
-    }
-
-    fn ignored_package_files(&self, dir: &Path) -> Vec<PathBuf> {
-        workspace::NativeFiles.ignored_package_files(dir)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 impl ProjectFs for NativeFs {
     fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
         std::fs::read_to_string(path)
     }
 
     fn discover_roots(&self, folder: &Path) -> Discovery {
-        discover(self, folder)
+        discover(&workspace::NativeFiles, folder)
     }
 }
 

@@ -348,7 +348,28 @@ pub struct Applied {
     pub roots_changed: bool,
 }
 
-/// What one folder led to when it was last discovered.
+/// A folder that projects were, or are being, looked for from.
+#[derive(Debug, Default)]
+pub(crate) struct Folder {
+    /// The host announced it. Never withdrawn, unlike a session's folders.
+    of_host: bool,
+    /// The `Workspace` root at this path was minted for an open document:
+    /// replaced when discovery finds the enclosing project, removed when its
+    /// last document closes.
+    is_provisional_root: bool,
+    /// The discovery running, if any. Only the latest one counts.
+    run: Option<u64>,
+    /// What it led to when it was last discovered.
+    pub(crate) found: Option<Found>,
+}
+
+impl Folder {
+    pub(crate) fn is_running(&self) -> bool {
+        self.run.is_some()
+    }
+}
+
+/// What one folder led to.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
     /// The paths of the roots.
@@ -374,23 +395,10 @@ pub struct GlobalState {
     stdlib_dir: Option<PathBuf>,
     open_documents: Arc<OpenDocuments>,
     root_state: HashMap<SourceRoot, RootState>,
-    /// Paths of `Workspace` roots minted by `didOpen` for a document under
-    /// no known root. They exist only to serve open documents: superseded
-    /// when discovery finds the enclosing project, removed when their last
-    /// document closes.
-    provisional_roots: HashSet<PathBuf>,
-    /// Folders the host process itself announced (`baml lsp --workspace`,
-    /// the roots `baml playground` was started on). Discovered like a
-    /// session's workspace folders and, unlike them, never withdrawn: they
-    /// cover their projects for the life of the process.
-    host_folders: Vec<PathBuf>,
-    /// What each discovered folder led to. A folder counts while it is a host
-    /// or session folder, or has an open document directly in it (see
-    /// [`GlobalState::folder_is_live`]), and keeps its roots served.
-    pub(crate) found: BTreeMap<PathBuf, Found>,
-    /// The latest discovery of each folder that has one running. Results of
-    /// earlier ones are dropped.
-    discovering: BTreeMap<PathBuf, u64>,
+    /// The folders that projects are looked for from. One counts while
+    /// [`GlobalState::folder_is_live`], and keeps what it led to served.
+    folders: BTreeMap<PathBuf, Folder>,
+    /// How many discoveries were started, to number them.
     discoveries: u64,
     /// The manifests that show a problem in the editors.
     pub(crate) problem_manifests: BTreeSet<PathBuf>,
@@ -439,10 +447,7 @@ impl GlobalState {
             stdlib_dir: stdlib_dir.map(|dir| paths::canonical_physical_path(&dir)),
             open_documents: Arc::default(),
             root_state: HashMap::new(),
-            provisional_roots: HashSet::new(),
-            host_folders: Vec::new(),
-            found: BTreeMap::new(),
-            discovering: BTreeMap::new(),
+            folders: BTreeMap::new(),
             discoveries: 0,
             problem_manifests: BTreeSet::new(),
             sessions: HashMap::new(),
@@ -725,21 +730,28 @@ impl GlobalState {
     /// Record that the `Workspace` root at `path` was minted for an open
     /// document rather than discovered.
     pub fn mark_provisional_root(&mut self, path: PathBuf) {
-        self.provisional_roots.insert(path);
+        self.folders.entry(path).or_default().is_provisional_root = true;
     }
 
     /// Forget the provisional status of `path` (it was discovered for real
     /// or removed).
-    pub fn unmark_provisional_root(&mut self, path: &Path) -> bool {
-        self.provisional_roots.remove(path)
+    pub fn unmark_provisional_root(&mut self, path: &Path) {
+        if let Some(folder) = self.folders.get_mut(path) {
+            folder.is_provisional_root = false;
+        }
     }
 
     pub fn is_provisional_root(&self, path: &Path) -> bool {
-        self.provisional_roots.contains(path)
+        self.folders
+            .get(path)
+            .is_some_and(|folder| folder.is_provisional_root)
     }
 
     pub fn provisional_roots(&self) -> impl Iterator<Item = &Path> + '_ {
-        self.provisional_roots.iter().map(PathBuf::as_path)
+        self.folders
+            .iter()
+            .filter(|(_, folder)| folder.is_provisional_root)
+            .map(|(path, _)| path.as_path())
     }
 
     // ── Folders ───────────────────────────────────────────────────────────
@@ -749,34 +761,60 @@ impl GlobalState {
     /// folder twice discovers it once.
     pub fn add_host_folder(&mut self, folder: &Path) {
         let folder = paths::canonical_physical_path(folder);
-        if self.host_folders.contains(&folder) {
+        let record = self.folders.entry(folder.clone()).or_default();
+        if std::mem::replace(&mut record.of_host, true) {
             return;
         }
         tracing::info!(path = %folder.display(), "discovering host folder");
-        self.host_folders.push(folder.clone());
         self.spawn_discovery(folder);
     }
 
     /// Number a new discovery of `folder`. It is the latest from now on.
     pub(crate) fn start_discovery(&mut self, folder: &Path) -> u64 {
         self.discoveries += 1;
-        self.discovering
-            .insert(folder.to_path_buf(), self.discoveries);
+        let record = self.folders.entry(folder.to_path_buf()).or_default();
+        record.run = Some(self.discoveries);
         self.discoveries
     }
 
     /// Whether discovery `run` of `folder` is the latest, so that its result
     /// counts.
     pub(crate) fn finish_discovery(&mut self, folder: &Path, run: u64) -> bool {
-        let is_latest = self.discovering.get(folder) == Some(&run);
-        if is_latest {
-            self.discovering.remove(folder);
-        }
-        is_latest
+        self.folders
+            .get_mut(folder)
+            .is_some_and(|record| record.run.take_if(|latest| *latest == run).is_some())
     }
 
-    pub(crate) fn running_discoveries(&self) -> impl Iterator<Item = &PathBuf> {
-        self.discovering.keys()
+    /// Record what `folder` led to. Returns what it led to before.
+    pub(crate) fn set_found(&mut self, folder: PathBuf, found: Found) -> Option<Found> {
+        self.folders.entry(folder).or_default().found.replace(found)
+    }
+
+    /// The folders that still count, with their records.
+    pub(crate) fn live_folders<'a>(
+        &'a self,
+        closing: Option<&'a Path>,
+    ) -> impl Iterator<Item = (&'a PathBuf, &'a Folder)> + 'a {
+        self.folders
+            .iter()
+            .filter(move |(path, _)| self.folder_is_live(path, closing))
+    }
+
+    /// The paths of the roots that a folder led to which still counts.
+    fn roots_of_live_folders(&self, closing: Option<&Path>) -> HashSet<PathBuf> {
+        self.live_folders(closing)
+            .filter_map(|(_, folder)| folder.found.as_ref())
+            .flat_map(|found| found.roots.iter().cloned())
+            .collect()
+    }
+
+    /// Forget the folders that no longer count.
+    pub(crate) fn drop_dead_folders(&mut self) {
+        let live: BTreeSet<PathBuf> = self
+            .live_folders(None)
+            .map(|(path, _)| path.clone())
+            .collect();
+        self.folders.retain(|path, _| live.contains(path));
     }
 
     /// Whether what `folder` led to is still wanted once `closing` (a document
@@ -784,14 +822,13 @@ impl GlobalState {
     /// session's workspace folder, the folder of an open document, or a
     /// provisional root that an open document is still in.
     pub(crate) fn folder_is_live(&self, folder: &Path, closing: Option<&Path>) -> bool {
-        self.host_folders
-            .iter()
-            .chain(
-                self.sessions
-                    .values()
-                    .flat_map(|session| &session.workspace_folders),
-            )
-            .any(|live| live == folder)
+        self.folders
+            .get(folder)
+            .is_some_and(|record| record.of_host)
+            || self
+                .sessions
+                .values()
+                .any(|session| session.workspace_folders.iter().any(|live| live == folder))
             || self
                 .open_documents
                 .keys()
@@ -808,12 +845,7 @@ impl GlobalState {
     /// a kept root that depends on it. A provisional root exists only for its
     /// documents.
     pub fn unretained_roots(&self, closing: Option<&Path>) -> Vec<PathBuf> {
-        let live: Vec<&Found> = self
-            .found
-            .iter()
-            .filter(|(folder, _)| self.folder_is_live(folder, closing))
-            .map(|(_, found)| found)
-            .collect();
+        let live = self.roots_of_live_folders(closing);
         let mut kept: HashSet<SourceRoot> = HashSet::new();
         let mut pending: Vec<SourceRoot> = self
             .roots
@@ -821,8 +853,7 @@ impl GlobalState {
             .filter(|entry| {
                 self.open_documents_under(&entry.path)
                     .any(|(open, _)| Some(open) != closing)
-                    || (!self.is_provisional_root(&entry.path)
-                        && live.iter().any(|found| found.roots.contains(&entry.path)))
+                    || (!self.is_provisional_root(&entry.path) && live.contains(&entry.path))
             })
             .map(|entry| entry.root)
             .collect();
@@ -841,12 +872,7 @@ impl GlobalState {
     /// A project that only its open documents keep is discovered from their
     /// folders, so that a change to its manifest is still seen.
     pub(crate) fn follow_open_documents(&mut self) {
-        let followed: HashSet<&PathBuf> = self
-            .found
-            .iter()
-            .filter(|(folder, _)| self.folder_is_live(folder, None))
-            .flat_map(|(_, found)| &found.roots)
-            .collect();
+        let followed = self.roots_of_live_folders(None);
         let folders: BTreeSet<PathBuf> = self
             .open_documents
             .keys()
@@ -856,7 +882,11 @@ impl GlobalState {
                 })
             })
             .filter_map(|path| path.parent().map(Path::to_path_buf))
-            .filter(|folder| !self.discovering.contains_key(folder))
+            .filter(|folder| {
+                self.folders
+                    .get(folder)
+                    .is_none_or(|record| !record.is_running())
+            })
             .collect();
         for folder in folders {
             self.spawn_discovery(folder);
@@ -1077,7 +1107,7 @@ impl GlobalState {
                         .cleared
                         .extend(state.fence.last_published().keys().cloned());
                 }
-                self.provisional_roots.remove(path);
+                self.unmark_provisional_root(path);
                 self.db.remove_source_root(root);
                 applied.roots_changed = true;
                 Ok(Vec::new())

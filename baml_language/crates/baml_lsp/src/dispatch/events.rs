@@ -206,7 +206,7 @@ impl GlobalState {
             .chain(applied.unlinked)
             .collect();
 
-        let before = self.found.insert(
+        let before = self.set_found(
             folder,
             Found {
                 roots: discovered,

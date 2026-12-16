@@ -10,7 +10,6 @@ use anyhow::{Context, Result, anyhow};
 use baml_db::{
     FileId, Span,
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
-    workspace::Package,
 };
 use baml_sdkgen_types::{
     GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType, SkipWarning,
@@ -28,7 +27,7 @@ use crate::{
     ExitCode,
     commands::release_version,
     output::{Command, CommandContext, Outcome},
-    project_load::{PackageArg, Scope},
+    project_load::{PackageArg, Scope, Selected},
     reporter::Reporter,
 };
 
@@ -149,7 +148,7 @@ impl AddGeneratorArgs {
         let taken = outputs_of(&scope.packages);
         let package = scope.one(name.map(String::as_str), "baml generate add")?;
         let toml_path = package.root.join("baml.toml");
-        let Some(content) = package.text else {
+        let Some(content) = &package.text else {
             anyhow::bail!(
                 "`{}` has no baml.toml; run `baml init` before adding a generator",
                 package.root.display()
@@ -182,7 +181,7 @@ impl AddGeneratorArgs {
         };
         let default = package.root.join(&client);
         if is_taken(&default) {
-            let first = free_generator_name(&baml_db::manifest::parse(&content)?);
+            let first = free_generator_name(&baml_db::manifest::parse(content)?);
             let folder = std::iter::once(first)
                 .chain((2..).map(|index| format!("client{index}")))
                 .find(|folder| !is_taken(&package.root.join(folder).join(&client)))
@@ -194,7 +193,7 @@ impl AddGeneratorArgs {
             ));
             generator.output_dir = Some(folder);
         }
-        let (updated, name) = add_generator_to_manifest(&content, &generator)
+        let (updated, name) = add_generator_to_manifest(content, &generator)
             .with_context(|| format!("failed to update {}", toml_path.display()))?;
         std::fs::write(&toml_path, updated)
             .with_context(|| format!("failed to write {}", toml_path.display()))?;
@@ -316,7 +315,7 @@ impl GenerateArgs {
             "Generating",
             format!("clients with CLI version: {}", release_version()),
         );
-        let code = if self.generate_package(package, &in_use, &reporter)? {
+        let code = if self.generate_package(&package, &in_use, &reporter)? {
             ExitCode::Success
         } else {
             ExitCode::Failure
@@ -328,7 +327,7 @@ impl GenerateArgs {
     /// why. `in_use` are the folders that packages write clients to.
     fn generate_package(
         &self,
-        package: Package,
+        package: &Selected,
         in_use: &[PathBuf],
         reporter: &Reporter,
     ) -> Result<bool> {
@@ -343,8 +342,8 @@ impl GenerateArgs {
             return Ok(false);
         }
         session.prime();
-        let name = session.resolved.name.clone();
-        let (mut db, package, from) = (session.db, session.package, session.resolved.root);
+        let name = session.resolved.package.name.clone();
+        let (mut db, package, from) = (session.db, session.package, session.resolved.package.root);
         // `SourceFile` paths are canonicalized by `ProjectDatabase`. Canonicalize
         // the root too so Windows short paths and `\\?\` paths can be relativized.
         let from = from
@@ -725,7 +724,7 @@ struct Output {
     dir: PathBuf,
 }
 
-fn outputs_of(packages: &[Package]) -> Vec<Output> {
+fn outputs_of(packages: &[Selected]) -> Vec<Output> {
     packages
         .iter()
         .flat_map(|package| {

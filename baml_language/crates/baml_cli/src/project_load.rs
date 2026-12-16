@@ -2,16 +2,17 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
+    ops::Deref,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use anyhow::{Context, Result};
 use baml_db::{
-    BAML_SRC_DIR, BAML_TOML, Dependency, Name, ProjectDatabase, SourceRoot, SourceRootKind,
-    SourceRootSpec, canonicalize_lossy, discover_baml_files,
-    manifest::{self, BamlToml},
+    BAML_SRC_DIR, BAML_TOML, ClaimedIdentity, Dependency, Name, ProjectDatabase, SourceRoot,
+    SourceRootKind, SourceRootSpec, canonicalize_lossy, discover_baml_files, manifest,
     project_search_dir, project_source_root, resolve_project_search_start,
-    workspace::{self, NativeFiles, Package, Problems},
+    workspace::{self, NativeFiles, Package, Packages, Problems},
 };
 
 /// `--file` and `--project-dir` both name a source location.
@@ -123,12 +124,49 @@ pub struct PackageArg {
     pub package: Option<String>,
 }
 
+/// One package, with every package it uses, as they are written.
+#[derive(Clone)]
+pub(crate) struct Selected {
+    root: PathBuf,
+    /// The top of its workspace.
+    workspace: Option<PathBuf>,
+    packages: Rc<Packages<'static>>,
+}
+
+impl Deref for Selected {
+    type Target = Package;
+
+    fn deref(&self) -> &Package {
+        self.packages.get(&self.root).expect("it has been read")
+    }
+}
+
+impl Selected {
+    /// The package at `root`, which is in no workspace.
+    pub(crate) fn alone(root: &Path) -> Self {
+        let mut packages = Packages::new(&NativeFiles);
+        packages.load(root);
+        Self {
+            root: root.to_path_buf(),
+            workspace: None,
+            packages: Rc::new(packages),
+        }
+    }
+
+    /// Refuse it if something in it has to change.
+    fn sound(self) -> Result<Self> {
+        if self.problems.is_empty() {
+            return Ok(self);
+        }
+        Err(Problems(self.problems.clone()).into())
+    }
+}
+
 /// The packages a command can act on from where it runs.
-#[derive(Debug)]
 pub(crate) struct Scope {
     /// The top of the workspace; `None` for a package that is in none.
     pub(crate) workspace: Option<PathBuf>,
-    pub(crate) packages: Vec<Package>,
+    pub(crate) packages: Vec<Selected>,
     /// The package `from` is in. Anywhere else in a workspace is its top.
     here: Option<PathBuf>,
 }
@@ -148,7 +186,7 @@ impl Scope {
             (Some(top), here) => Self::workspace(top.clone(), here.clone(), lenient)?,
             (None, Some(root)) => Self {
                 workspace: None,
-                packages: vec![workspace::load_package(&NativeFiles, root)?],
+                packages: vec![Selected::alone(root).sound()?],
                 here: Some(root.clone()),
             },
             (None, None) => return Ok(None),
@@ -160,8 +198,9 @@ impl Scope {
     }
 
     fn workspace(top: PathBuf, here: Option<PathBuf>, lenient: bool) -> Result<Self> {
-        let loaded = workspace::load_workspace(&NativeFiles, &top);
-        for warning in manifest::unknown_workspace_field_warnings(&loaded.manifest) {
+        let mut packages = Packages::new(&NativeFiles);
+        let loaded = packages.load_workspace(&top);
+        for warning in packages.unknown_workspace_fields(&top) {
             crate::reporter::print_warning_once(warning);
         }
         for warning in &loaded.warnings {
@@ -174,7 +213,7 @@ impl Scope {
         // Finding packages skips ignored files; a command run in an ignored
         // package still has to hear that it is in the wrong place.
         if let Some(here) = &here
-            && !loaded.packages.iter().any(|package| package.root == *here)
+            && !loaded.members.contains(here)
             && problems.is_empty()
         {
             problems.push(workspace::misplaced_package(&NativeFiles, &top, here));
@@ -182,9 +221,15 @@ impl Scope {
         if !problems.is_empty() {
             return Err(Problems(problems).into());
         }
+        let packages = Rc::new(packages);
+        let select = |root| Selected {
+            root,
+            workspace: Some(top.clone()),
+            packages: Rc::clone(&packages),
+        };
         Ok(Self {
-            workspace: Some(top),
-            packages: loaded.packages,
+            packages: loaded.members.into_iter().map(select).collect(),
+            workspace: Some(top.clone()),
             here,
         })
     }
@@ -198,7 +243,7 @@ impl Scope {
     }
 
     /// The package called `name`.
-    fn take(&mut self, name: &str) -> Result<Package> {
+    fn take(&mut self, name: &str) -> Result<Selected> {
         match self
             .packages
             .iter()
@@ -238,7 +283,7 @@ impl Scope {
 
     /// The one package a command acts on: the one called `name`, else the one
     /// `from` is in, else the only one. `command` is what the user typed.
-    pub(crate) fn one(mut self, name: Option<&str>, command: &str) -> Result<Package> {
+    pub(crate) fn one(mut self, name: Option<&str>, command: &str) -> Result<Selected> {
         self.refuse_empty()?;
         if let Some(name) = name {
             return self.take(name);
@@ -270,7 +315,7 @@ impl Scope {
 
     /// The packages a command acts on: the chosen ones, else the one `from` is
     /// in, else all of them.
-    pub(crate) fn many(mut self, chosen: &PackagesArgs) -> Result<Vec<Package>> {
+    pub(crate) fn many(mut self, chosen: &PackagesArgs) -> Result<Vec<Selected>> {
         self.refuse_empty()?;
         if chosen.packages.is_empty() {
             if let Some(here) = self.here.take()
@@ -425,148 +470,129 @@ pub(crate) fn is_in_project(from: Option<&Path>) -> Result<bool> {
 /// and several packages are an error that asks for the one `command` should act
 /// on.
 pub(crate) fn one_project_root(from: Option<&Path>, command: &str) -> Result<Option<PathBuf>> {
-    let root = find_project_root_from(from)?;
     let (_, location) = locate(from)?;
-    if location.package.is_none() && location.workspace.is_some() {
-        return Scope::open(from)?
-            .one(None, command)
-            .map(|package| Some(package.root));
+    if location.package.is_some() || location.workspace.is_none() {
+        return find_project_root_from(from);
     }
-    Ok(root)
+    let package = Scope::open(from)?.one(None, command)?;
+    Ok(Some(package.root.clone()))
 }
 
 type DepEdge = (String, PathBuf);
 
-/// One package reached through `[dependencies]`, with its sources read.
-#[derive(Clone)]
-pub(crate) struct ResolvedDependency {
-    /// Canonical root directory of the dependency package.
-    pub root: PathBuf,
-    /// `[package].name`, or the folder's name without a `baml.toml`.
-    pub package_name: String,
-    /// Raw `baml.toml` content when present.
-    pub manifest: Option<String>,
-    /// Discovered `.baml` files in discovery order.
-    pub files: Vec<(PathBuf, String)>,
-    /// Direct dependency edges `(edge_name, canonical_dep_root)`.
-    pub dep_edges: Vec<DepEdge>,
-}
-
-/// A package with every source read into memory but no [`ProjectDatabase`]
-/// built yet.
-///
-/// [`build_db_from_sources`] reuses these already-read contents instead of
-/// re-reading from disk.
-#[derive(Clone)]
-pub(crate) struct ResolvedProject {
+/// A package with its sources read.
+#[derive(Clone, Default)]
+pub(crate) struct ResolvedPackage {
     /// The folder holding `baml_src/`, and `baml.toml` when there is one; or,
     /// outside any project, the folder the command looked from.
     pub root: PathBuf,
     /// `[package].name`, or the folder's name without a `baml.toml`; empty
     /// outside any project.
     pub name: String,
-    /// The top of the workspace the package is in.
-    pub workspace: Option<PathBuf>,
-    /// `baml.toml` content when present.
-    pub manifest: Option<String>,
+    /// What its `baml.toml` says it is.
+    pub claim: ClaimedIdentity,
     /// Discovered `.baml` files with contents, in discovery (sorted) order.
     pub files: Vec<(PathBuf, String)>,
-    /// Everything reached through `[dependencies]`.
-    pub dependencies: Vec<ResolvedDependency>,
-    /// Direct dependency edges `(edge_name, canonical_dep_root)` on the root project.
+    /// Direct dependency edges `(edge_name, canonical_dep_root)`.
     pub dep_edges: Vec<DepEdge>,
+}
+
+impl ResolvedPackage {
+    fn read(package: &Package, dep_edges: Vec<DepEdge>) -> Result<Self> {
+        Ok(Self {
+            root: package.root.clone(),
+            name: package.name.clone(),
+            claim: manifest::claimed_identity(&package.manifest),
+            files: read_sources(&package.root)?,
+            dep_edges,
+        })
+    }
+}
+
+/// A package with every source it needs read into memory but no
+/// [`ProjectDatabase`] built yet.
+///
+/// [`build_db_from_sources`] reuses these already-read contents instead of
+/// re-reading from disk.
+#[derive(Clone, Default)]
+pub(crate) struct ResolvedProject {
+    pub package: ResolvedPackage,
+    /// The top of the workspace the package is in.
+    pub workspace: Option<PathBuf>,
+    /// Everything reached through `[dependencies]`, each after the ones it
+    /// reaches itself.
+    pub dependencies: Vec<ResolvedPackage>,
 }
 
 impl ResolvedProject {
     /// What a command that looked from `root` and found no project acts on.
     pub(crate) fn projectless(root: PathBuf) -> Self {
-        Self {
+        let package = ResolvedPackage {
             root,
-            name: String::new(),
-            workspace: None,
-            manifest: None,
-            files: Vec::new(),
-            dependencies: Vec::new(),
-            dep_edges: Vec::new(),
+            ..ResolvedPackage::default()
+        };
+        Self {
+            package,
+            ..Self::default()
         }
     }
 }
 
-/// Every package `root_package` reaches through `[dependencies]`, each after
-/// the ones it reaches itself, and the package's own edges. With `lenient`, an
-/// unusable dependency is left out instead of being an error.
-fn resolve_dependencies(
-    root: &Path,
-    package_name: &str,
-    manifest: &BamlToml,
+/// Reads the sources of the packages that one package uses.
+struct Walk<'a> {
+    packages: &'a Packages<'static>,
+    /// Leave out an unusable dependency instead of failing.
     lenient: bool,
-) -> Result<(Vec<ResolvedDependency>, Vec<DepEdge>)> {
-    struct Walk {
-        lenient: bool,
-        /// Finished packages, in the order they were finished.
-        done: Vec<ResolvedDependency>,
-        /// The packages from the first one to the one being read, with their
-        /// names.
-        stack: Vec<(PathBuf, String)>,
+    /// Finished packages, in the order they were finished.
+    done: Vec<ResolvedPackage>,
+    /// The packages from the first one to the one being read, with their names.
+    stack: Vec<(PathBuf, &'a str)>,
+}
+
+impl<'a> Walk<'a> {
+    fn edges(&mut self, package: &'a Package) -> Result<Vec<DepEdge>> {
+        let mut edges = Vec::new();
+        for dependency in &package.dependencies {
+            let target = match &dependency.root {
+                Ok(root) => self.visit(&dependency.key, root),
+                Err(problem) => Err(Problems(vec![problem.clone()]).into()),
+            };
+            match target {
+                Ok(target) => edges.push((dependency.key.clone(), target)),
+                Err(_) if self.lenient => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(edges)
     }
 
-    impl Walk {
-        fn edges(&mut self, package: &Path, manifest: &BamlToml) -> Result<Vec<DepEdge>> {
-            let mut edges = Vec::new();
-            for (name, spec) in &manifest.dependencies {
-                let target = workspace::dependency_root(&NativeFiles, package, name, spec)
-                    .map_err(|problem| Problems(vec![problem]).into())
-                    .and_then(|target| self.visit(name, target));
-                match target {
-                    Ok(target) => edges.push((name.clone(), target)),
-                    Err(_) if self.lenient => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(edges)
+    fn visit(&mut self, key: &str, root: &Path) -> Result<PathBuf> {
+        if let Some(start) = self.stack.iter().position(|(above, _)| above == root) {
+            let names: Vec<&str> = self.stack[start..]
+                .iter()
+                .chain([&self.stack[start]])
+                .map(|(_, name)| *name)
+                .collect();
+            anyhow::bail!(
+                "dependency cycle: `{}`. Packages can't depend on each other in a circle. \
+                 Remove one of these dependencies, or move the code they share into a package \
+                 of its own.",
+                names.join(" -> ")
+            );
         }
-
-        fn visit(&mut self, name: &str, root: PathBuf) -> Result<PathBuf> {
-            if let Some(start) = self.stack.iter().position(|(above, _)| *above == root) {
-                let names: Vec<&str> = self.stack[start..]
-                    .iter()
-                    .chain([&self.stack[start]])
-                    .map(|(_, name)| name.as_str())
-                    .collect();
-                anyhow::bail!(
-                    "dependency cycle: `{}`. Packages can't depend on each other in a circle. \
-                     Remove one of these dependencies, or move the code they share into a package \
-                     of its own.",
-                    names.join(" -> ")
-                );
+        if !self.done.iter().any(|done| done.root == root) {
+            let package = self.packages.get(root).expect("dependencies are read too");
+            if !package.problems.is_empty() {
+                return Err(anyhow::Error::new(Problems(package.problems.clone()))
+                    .context(format!("dependency `{key}` can't be loaded")));
             }
-            if self.done.iter().any(|done| done.root == root) {
-                return Ok(root);
-            }
-            let package = workspace::load_package(&NativeFiles, &root)
-                .with_context(|| format!("dependency `{name}` can't be loaded"))?;
-            self.stack.push((root.clone(), package.name.clone()));
-            let dep_edges = self.edges(&root, &package.manifest);
+            self.stack.push((root.to_path_buf(), &package.name));
+            let dep_edges = self.edges(package);
             self.stack.pop();
-            let dep_edges = dep_edges?;
-            self.done.push(ResolvedDependency {
-                files: read_sources(&root)?,
-                root: root.clone(),
-                package_name: package.name,
-                manifest: package.text,
-                dep_edges,
-            });
-            Ok(root)
+            self.done.push(ResolvedPackage::read(package, dep_edges?)?);
         }
+        Ok(root.to_path_buf())
     }
-
-    let mut walk = Walk {
-        lenient,
-        done: Vec::new(),
-        stack: vec![(canonicalize_lossy(root), package_name.to_string())],
-    };
-    let edges = walk.edges(root, manifest)?;
-    Ok((walk.done, edges))
 }
 
 /// The `.baml` files of the package at `root`, read across worker threads.
@@ -586,7 +612,7 @@ fn read_sources(root: &Path) -> Result<Vec<(PathBuf, String)>> {
 }
 
 /// Read `package` and everything it depends on into memory.
-pub(crate) fn resolve_package(package: Package) -> Result<ResolvedProject> {
+pub(crate) fn resolve_package(package: &Selected) -> Result<ResolvedProject> {
     // Unknown keys are advisory, not fatal: a typo (`[scriptz]`,
     // `nmae = ...`) warns rather than silently no-ops, but a
     // forward-compatible manifest still loads.
@@ -594,36 +620,35 @@ pub(crate) fn resolve_package(package: Package) -> Result<ResolvedProject> {
         crate::reporter::print_warning_once(warning);
     }
     let resolved = read_package(package, false)?;
-    let dependencies = resolved.dependencies.iter().map(|found| &found.root);
-    for root in dependencies.chain([&resolved.root]) {
-        if let Some(warning) = workspace::ignored_sources(&NativeFiles, root) {
+    for used in resolved.dependencies.iter().chain([&resolved.package]) {
+        if let Some(warning) = workspace::ignored_sources(&NativeFiles, &used.root) {
             crate::reporter::print_warning_once(warning);
         }
     }
     Ok(resolved)
 }
 
-fn read_package(package: Package, lenient: bool) -> Result<ResolvedProject> {
-    let (mut dependencies, dep_edges) =
-        resolve_dependencies(&package.root, &package.name, &package.manifest, lenient)?;
-    let mut files = read_sources(&package.root)?;
-    let roots: Vec<PathBuf> = dependencies
+fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
+    let mut walk = Walk {
+        packages: &selected.packages,
+        lenient,
+        done: Vec::new(),
+        stack: vec![(canonicalize_lossy(&selected.root), &selected.name)],
+    };
+    let dep_edges = walk.edges(selected)?;
+    let mut packages = walk.done;
+    packages.push(ResolvedPackage::read(selected, dep_edges)?);
+    let roots: Vec<PathBuf> = packages
         .iter()
-        .map(|dependency| dependency.root.clone())
-        .chain([package.root.clone()])
+        .map(|package| package.root.clone())
         .collect();
-    leave_to_inner_packages(&package.root, &mut files, &roots);
-    for dependency in &mut dependencies {
-        leave_to_inner_packages(&dependency.root, &mut dependency.files, &roots);
+    for package in &mut packages {
+        leave_to_inner_packages(&package.root, &mut package.files, &roots);
     }
     Ok(ResolvedProject {
-        files,
-        workspace: workspace::locate(&NativeFiles, &package.root).workspace,
-        root: package.root,
-        name: package.name,
-        manifest: package.text,
-        dependencies,
-        dep_edges,
+        package: packages.pop().expect("the package itself is last"),
+        workspace: selected.workspace.clone(),
+        dependencies: packages,
     })
 }
 
@@ -657,7 +682,11 @@ pub(crate) fn resolve_leniently(
             if from.is_some() {
                 refuse_unread_files(&start, &location)?;
             }
-            load_package_leniently(root)?
+            let package = Selected::alone(root);
+            if !project_source_root(root).is_dir() {
+                return Err(Problems(package.problems.clone()).into());
+            }
+            package
         }
         _ => match Scope::look(from, true)? {
             Some(scope) => scope.one(name, command)?,
@@ -665,25 +694,7 @@ pub(crate) fn resolve_leniently(
             None => return Ok(None),
         },
     };
-    read_package(package, true).map(Some)
-}
-
-fn load_package_leniently(root: &Path) -> Result<Package> {
-    let problems = match workspace::load_package(&NativeFiles, root) {
-        Ok(package) => return Ok(package),
-        Err(problems) => problems,
-    };
-    if !project_source_root(root).is_dir() {
-        return Err(problems.into());
-    }
-    let text = std::fs::read_to_string(root.join(BAML_TOML)).ok();
-    let manifest = text.as_deref().and_then(|text| manifest::parse(text).ok());
-    Ok(Package {
-        root: root.to_path_buf(),
-        text,
-        manifest: manifest.unwrap_or_default(),
-        name: workspace::name_for_folder(root),
-    })
+    read_package(&package, true).map(Some)
 }
 
 /// A fresh [`ProjectDatabase`] holding the embedded stdlib and one empty
@@ -720,24 +731,16 @@ pub(crate) fn build_db_from_packages(
     // By resolved path: dependencies have those, and `packages` may not.
     let mut roots: BTreeMap<PathBuf, SourceRoot> = BTreeMap::new();
 
-    let add = |db: &mut ProjectDatabase,
-               spec: SourceRootSpec,
-               manifest: Option<&str>,
-               files: &[(PathBuf, String)]| {
-        // A manifest that does not parse claims nothing: only introspection
-        // gets this far with one.
-        let claim = manifest
-            .and_then(|content| manifest::parse(content).ok())
-            .map(|manifest| manifest::claimed_identity(&manifest))
-            .unwrap_or_default();
+    let add = |db: &mut ProjectDatabase, spec: SourceRootSpec, package: &ResolvedPackage| {
         let source_root = db
-            .add_source_root(spec.claiming(claim))
+            .add_source_root(spec.claiming(package.claim.clone()))
             .unwrap_or_else(|err| unreachable!("each package is added once: {err}"));
         // Bulk registration: one root-file-list write instead of one per file
         // (the per-file path is O(files²) Vec copies + one salsa revision each).
         db.add_or_update_files_in(
             source_root,
-            files
+            package
+                .files
                 .iter()
                 .map(|(path, content)| (path.as_path(), content.as_str())),
         );
@@ -746,45 +749,33 @@ pub(crate) fn build_db_from_packages(
 
     let workspaces = packages
         .iter()
-        .map(|package| {
-            let root = add(
-                &mut db,
-                SourceRootSpec::new(&package.root, SourceRootKind::Workspace),
-                package.manifest.as_deref(),
-                &package.files,
-            );
+        .map(|ResolvedProject { package, .. }| {
+            let spec = SourceRootSpec::new(&package.root, SourceRootKind::Workspace);
+            let root = add(&mut db, spec, package);
             roots.insert(canonicalize_lossy(&package.root), root);
             root
         })
         .collect();
-    let mut dependencies: BTreeMap<&Path, &ResolvedDependency> = BTreeMap::new();
+    let mut dependencies: BTreeMap<&Path, &ResolvedPackage> = BTreeMap::new();
     for dependency in packages.iter().flat_map(|package| &package.dependencies) {
         if !roots.contains_key(&canonicalize_lossy(&dependency.root)) {
             dependencies.insert(&dependency.root, dependency);
         }
     }
     for dependency in dependencies.values() {
-        let root = add(
-            &mut db,
-            SourceRootSpec::new(&dependency.root, SourceRootKind::Dependency)
-                .named(Name::new(&dependency.package_name)),
-            dependency.manifest.as_deref(),
-            &dependency.files,
-        );
+        let spec = SourceRootSpec::new(&dependency.root, SourceRootKind::Dependency)
+            .named(Name::new(&dependency.name));
+        let root = add(&mut db, spec, dependency);
         roots.insert(canonicalize_lossy(&dependency.root), root);
     }
 
-    let edges = packages
+    let used = packages
         .iter()
-        .map(|package| (&package.root, &package.dep_edges))
-        .chain(
-            dependencies
-                .values()
-                .map(|dependency| (&dependency.root, &dependency.dep_edges)),
-        );
-    for (from, edges) in edges {
-        let from = canonicalize_lossy(from);
-        for (name, target) in edges {
+        .map(|project| &project.package)
+        .chain(dependencies.into_values());
+    for package in used {
+        let from = canonicalize_lossy(&package.root);
+        for (name, target) in &package.dep_edges {
             // Resolution has refused reserved names and cycles already, or left
             // them out.
             let _ = db.add_dependency(
@@ -813,7 +804,7 @@ pub(crate) fn one_project_dir(
             return Ok(from.map(Path::to_path_buf));
         }
     }
-    Ok(Some(Scope::open(from)?.one(name, command)?.root))
+    Ok(Some(Scope::open(from)?.one(name, command)?.root.clone()))
 }
 
 #[cfg(test)]
@@ -832,7 +823,7 @@ mod tests {
 
     impl LoadedProject {
         fn new(session: ProjectSession) -> Self {
-            let files = session.resolved.files.iter();
+            let files = session.resolved.package.files.iter();
             Self {
                 files: files.map(|(path, _)| path.clone()).collect(),
                 session,
@@ -840,7 +831,7 @@ mod tests {
         }
 
         fn root(&self) -> &Path {
-            &self.session.resolved.root
+            &self.session.resolved.package.root
         }
     }
 
@@ -857,7 +848,7 @@ mod tests {
     }
 
     fn resolve_project_name(from: Option<&Path>) -> Result<String> {
-        resolve_project_sources(from).map(|project| project.name)
+        resolve_project_sources(from).map(|project| project.package.name)
     }
 
     /// A project's files, relative to `root`.
@@ -981,10 +972,13 @@ mod tests {
         fs::write(child.join("baml_src/oauth/lib.baml"), "").unwrap();
 
         let resolved = resolve_project_sources(Some(&child)).unwrap();
-        assert_eq!(resolved.root, child);
-        assert_eq!(resolved.manifest, None);
-        assert_eq!(resolved.files.len(), 1);
-        assert_eq!(resolved.files[0].0, child.join("baml_src/oauth/lib.baml"));
+        assert_eq!(resolved.package.root, child);
+        assert_eq!(resolved.package.claim, ClaimedIdentity::default());
+        assert_eq!(resolved.package.files.len(), 1);
+        assert_eq!(
+            resolved.package.files[0].0,
+            child.join("baml_src/oauth/lib.baml")
+        );
     }
 
     /// A folder in `baml_src/` with its own `baml.toml` is another package.
@@ -1339,8 +1333,13 @@ mod tests {
         .unwrap();
 
         let strict = resolve_project_sources(Some(tmp.path())).unwrap();
-        assert_eq!(strict.files.len(), 1, "root files: {:?}", strict.files);
-        assert!(strict.files[0].0.ends_with("main.baml"));
+        assert_eq!(
+            strict.package.files.len(),
+            1,
+            "root files: {:?}",
+            strict.package.files
+        );
+        assert!(strict.package.files[0].0.ends_with("main.baml"));
         assert_eq!(strict.dependencies.len(), 1);
         assert_eq!(strict.dependencies[0].files.len(), 1);
         assert!(strict.dependencies[0].files[0].0.ends_with("lib.baml"));
@@ -1350,24 +1349,24 @@ mod tests {
             .session
             .resolved;
         assert_eq!(
-            lenient.files.len(),
+            lenient.package.files.len(),
             1,
             "lenient root files: {:?}",
-            lenient.files
+            lenient.package.files
         );
-        assert!(lenient.files[0].0.ends_with("main.baml"));
+        assert!(lenient.package.files[0].0.ends_with("main.baml"));
 
         // The dependency owns its files without a `baml.toml` too.
         fs::remove_file(dep_dir.join("baml.toml")).unwrap();
         let manifest_less = resolve_project_sources(Some(tmp.path())).unwrap();
-        assert_eq!(manifest_less.files.len(), 1);
+        assert_eq!(manifest_less.package.files.len(), 1);
         assert_eq!(manifest_less.dependencies[0].files.len(), 1);
 
         // Removing root `main.baml` leaves only dependency sources: the root
         // stays empty, yet the session is non-empty because `sub` has sources.
         fs::remove_file(tmp.path().join("baml_src/main.baml")).unwrap();
         let dep_only_session = ProjectSession::open(Some(tmp.path()), None, "baml run").unwrap();
-        assert!(dep_only_session.resolved.files.is_empty());
+        assert!(dep_only_session.resolved.package.files.is_empty());
         assert!(!dep_only_session.is_empty());
 
         // Removing the dependency source too makes the session genuinely empty.
@@ -1496,12 +1495,15 @@ mod workspace_tests {
                 packages: names.iter().map(ToString::to_string).collect(),
                 workspace,
             })?;
-            Ok(packages.into_iter().map(|package| package.name).collect())
+            Ok(packages
+                .iter()
+                .map(|package| package.name.clone())
+                .collect())
         }
 
         fn one(&self, from: &str, name: Option<&str>, command: &str) -> Result<String> {
             let scope = Scope::open(Some(&self.root().join(from)))?;
-            Ok(scope.one(name, command)?.name)
+            Ok(scope.one(name, command)?.name.clone())
         }
     }
 
@@ -1521,7 +1523,7 @@ mod workspace_tests {
         ]);
         let error = |project: &Project| format!("{:#}", project.open("app").err().unwrap());
         assert_eq!(
-            project.open("app").unwrap().resolved.dependencies[0].package_name,
+            project.open("app").unwrap().resolved.dependencies[0].name,
             "auth"
         );
 
@@ -1544,8 +1546,8 @@ mod workspace_tests {
         let top = links.path().join("top");
         std::os::unix::fs::symlink(project.root(), &top).unwrap();
         let load = |folder: &str| {
-            let package = workspace::load_package(&NativeFiles, &top.join(folder)).unwrap();
-            resolve_package(package)
+            let package = Selected::alone(&top.join(folder)).sound().unwrap();
+            resolve_package(&package)
         };
         let packages = [
             load("apps/app").unwrap(),
@@ -1567,7 +1569,7 @@ mod workspace_tests {
         project.write("old/baml_src/x/baml_src/a.baml", "");
         std::fs::remove_file(project.root().join("baml.workspace.toml")).unwrap();
         let old = load("old").unwrap();
-        assert!(old.files.is_empty(), "{:?}", old.files);
+        assert!(old.package.files.is_empty(), "{:?}", old.package.files);
         assert_eq!(old.dependencies[0].files.len(), 1);
         project.write("baml.workspace.toml", "");
 
@@ -1765,7 +1767,7 @@ mod workspace_tests {
             .many(&PackagesArgs::default())
             .unwrap()
             .into_iter()
-            .map(|package| resolve_package(package).unwrap())
+            .map(|package| resolve_package(&package).unwrap())
             .collect();
         let (db, roots) = build_db_from_packages(&packages);
         let kinds: Vec<_> = roots.iter().map(|root| root.kind(&db)).collect();

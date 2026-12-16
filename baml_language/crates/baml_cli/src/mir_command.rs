@@ -257,7 +257,8 @@ impl MirArgs {
         // print with `--package` or `--all-packages`.
         let project =
             crate::project_session::ProjectSession::open_lenient(project_dir, None, "baml mir")?;
-        if project.resolved.files.is_empty() && self.package.is_none() && !self.all_packages {
+        if project.resolved.package.files.is_empty() && self.package.is_none() && !self.all_packages
+        {
             anyhow::bail!("no `.baml` files found in {}", project.root().display());
         }
         Ok((project.db, project.package))
