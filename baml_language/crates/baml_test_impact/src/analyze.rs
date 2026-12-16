@@ -85,9 +85,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use text_size::{TextRange, TextSize};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::select::USES_OTHER_PACKAGES;
-use crate::snapshot::{
-    Fingerprint, ImpactSnapshot, RootKind, RootSnapshot, UNKNOWN_EFFECTS, io_of_effects,
+use crate::{
+    select::USES_OTHER_PACKAGES,
+    snapshot::{
+        Fingerprint, ImpactSnapshot, RootKind, RootSnapshot, UNKNOWN_EFFECTS, io_of_effects,
+    },
 };
 
 /// The analysis of one package at one revision.
