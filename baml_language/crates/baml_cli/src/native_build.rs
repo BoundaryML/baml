@@ -660,8 +660,14 @@ fn inspect_sdk_dir(dir: &Path) -> Option<ResolvedRustSdk> {
         let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let channel = read_toolchain_channel(&canonical)
             .or_else(|| canonical.parent().and_then(read_toolchain_channel));
+        // One absolute path shared by every package. Per-package
+        // `generated/.sdk` symlinks would give Cargo a different path to the
+        // same SDK crates for each package an umbrella build links, which it
+        // rejects as a lockfile collision. `generated/` is rebuilt on every
+        // sync and `Cargo.lock` records no paths, so nothing machine-specific
+        // is committed.
         return Some(ResolvedRustSdk {
-            runtime_dep: RuntimeDepSpec::SdkSymlink(canonical),
+            runtime_dep: RuntimeDepSpec::Path(canonical.join("baml_native_rt")),
             toolchain_channel: channel,
         });
     }
@@ -818,14 +824,24 @@ fn resolve_explicit_rustc_path(raw: PathBuf) -> Result<PathBuf> {
     }
 }
 
+fn render_rust_toolchain_toml(channel: &str, cross_target: Option<&str>) -> String {
+    match cross_target {
+        Some(triple) => format!("[toolchain]\nchannel = \"{channel}\"\ntargets = [\"{triple}\"]\n"),
+        None => format!("[toolchain]\nchannel = \"{channel}\"\n"),
+    }
+}
+
 /// Configure pinned `rustc` for the umbrella build:
 /// - If `rustup` is on `PATH` (and `BAML_RUSTC` is unset), write
-///   `rust-toolchain.toml` into `umbrella_dir` using `sdk_channel` or `"1.91.1"`.
+///   `rust-toolchain.toml` into `umbrella_dir` using `sdk_channel` or `"1.91.1"`,
+///   plus `targets = ["<cross_target>"]` when cross-compiling so rustup installs
+///   the target `rust-std` automatically on first use.
 /// - Otherwise, validate `BAML_RUSTC` or `PATH` `rustc --version >= 1.91.1`
 ///   and return the resolved `rustc` path.
 fn configure_rust_toolchain(
     umbrella_dir: &Path,
     sdk_channel: Option<&str>,
+    cross_target: Option<&str>,
 ) -> Result<Option<PathBuf>> {
     let explicit_rustc = native_link::non_empty_os_var(BAML_RUSTC_ENV)
         .map(PathBuf::from)
@@ -833,7 +849,7 @@ fn configure_rust_toolchain(
         .transpose()?;
     if explicit_rustc.is_none() && native_link::find_executable_in_path("rustup").is_some() {
         let channel = sdk_channel.unwrap_or(DEFAULT_TOOLCHAIN_CHANNEL);
-        let toolchain_toml = format!("[toolchain]\nchannel = \"{channel}\"\n");
+        let toolchain_toml = render_rust_toolchain_toml(channel, cross_target);
         write_file_atomic(
             &umbrella_dir.join("rust-toolchain.toml"),
             toolchain_toml.as_bytes(),
@@ -1016,7 +1032,9 @@ fn build_umbrella_staticlib(
     generate_umbrella_crate(&umbrella_dir, &spec)
         .context("failed to generate umbrella staticlib crate")?;
 
-    let explicit_rustc = configure_rust_toolchain(&umbrella_dir, sdk_channel)?;
+    let host_triple = native_link::host_target_triple();
+    let cross_target = (target_triple != host_triple).then_some(target_triple);
+    let explicit_rustc = configure_rust_toolchain(&umbrella_dir, sdk_channel, cross_target)?;
 
     let umbrella_lock = umbrella_dir.join("Cargo.lock");
     if !umbrella_lock.exists()
@@ -1025,8 +1043,6 @@ fn build_umbrella_staticlib(
         let _ = write_file_atomic(&umbrella_lock, lock_bytes);
     }
 
-    let host_triple = native_link::host_target_triple();
-    let cross_target = (target_triple != host_triple).then_some(target_triple);
     let started = Instant::now();
 
     // Try `--offline` first so cached/air-gapped builds never hit the network;
@@ -1060,8 +1076,12 @@ fn build_umbrella_staticlib(
         if !stderr.trim().is_empty() {
             eprintln!("{}", stderr.trim_end());
         }
+        let hint = cross_target
+            .and_then(|triple| cross_c_compiler_hint(triple, &stderr))
+            .map(|msg| format!("\n{msg}"))
+            .unwrap_or_default();
         anyhow::bail!(
-            "failed to compile native Rust extension(s) (cargo exited with {})",
+            "failed to compile native Rust extension(s) (cargo exited with {}){hint}",
             run.status
                 .code()
                 .map_or_else(|| "signal".to_string(), |c| c.to_string())
@@ -1385,6 +1405,11 @@ fn run_cargo_umbrella(
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
         .env_remove("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
+        // Avoid ambient LTO overrides (e.g. `CARGO_PROFILE_RELEASE_LTO=thin`)
+        // changing how `std` CGUs are emitted in the umbrella `staticlib`,
+        // which causes duplicate `std` symbols against `libbex2_runtime.a`.
+        .env_remove("CARGO_PROFILE_RELEASE_LTO")
+        .env_remove("CARGO_PROFILE_DEV_LTO")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1392,7 +1417,17 @@ fn run_cargo_umbrella(
         cmd.env("RUSTC", rustc);
     }
 
-    let mut child = cmd.spawn().context("failed to invoke `cargo rustc`")?;
+    let mut child = cmd.spawn().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            anyhow!(
+                "`cargo` was not found on PATH. Building BAML projects with native `rust` \
+                 declarations requires Rust: install it from https://rustup.rs (Homebrew's \
+                 `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`; add that to PATH)."
+            )
+        } else {
+            anyhow::Error::new(err).context("failed to invoke `cargo rustc`")
+        }
+    })?;
     let stdout = child.stdout.take().expect("piped cargo stdout");
     let stderr = child.stderr.take().expect("piped cargo stderr");
 
@@ -1489,6 +1524,23 @@ fn run_cargo_umbrella(
     })
 }
 
+fn cross_c_compiler_hint(target_triple: &str, stderr: &str) -> Option<String> {
+    let missing_c_tool = stderr.contains("failed to find tool")
+        || stderr.contains("ToolNotFound")
+        || (stderr.contains("cc::Build") && stderr.contains("not found"));
+    if !missing_c_tool {
+        return None;
+    }
+    let cc_var = format!("CC_{}", target_triple.replace('-', "_"));
+    let zig_target = target_triple.replace("-unknown-", "-");
+    Some(format!(
+        "hint: a Rust dependency compiles C/C++ code for `{target_triple}` via `cc`, \
+         which requires a cross C compiler. Install the target cross-compiler (e.g. \
+         `{target_triple}-gcc`) or set `{cc_var}=\"zig cc -target {zig_target}\"` \
+         (target-scoped so host build scripts and proc-macros keep using the host compiler)."
+    ))
+}
+
 fn should_retry_online(stderr_bytes: &[u8]) -> bool {
     let stderr = String::from_utf8_lossy(stderr_bytes);
     // Never retry online if rustc emitted a real Rust compile error.
@@ -1518,6 +1570,36 @@ mod tests {
             Some((1, 98, 0))
         );
         assert_eq!(parse_rustc_version("not rustc"), None);
+    }
+
+    #[test]
+    fn render_rust_toolchain_toml_includes_cross_target_only_when_cross_compiling() {
+        assert_eq!(
+            render_rust_toolchain_toml("1.98.0", None),
+            "[toolchain]\nchannel = \"1.98.0\"\n"
+        );
+        assert_eq!(
+            render_rust_toolchain_toml("1.98.0", Some("aarch64-unknown-linux-gnu")),
+            "[toolchain]\nchannel = \"1.98.0\"\ntargets = [\"aarch64-unknown-linux-gnu\"]\n"
+        );
+    }
+
+    #[test]
+    fn cross_c_compiler_hint_triggers_only_for_missing_cc_tool() {
+        let hint = cross_c_compiler_hint(
+            "aarch64-unknown-linux-gnu",
+            "error occurred in cc-rs: failed to find tool \"aarch64-linux-gnu-gcc\": No such file",
+        )
+        .expect("should produce hint");
+        assert!(hint.contains("CC_aarch64_unknown_linux_gnu"), "{hint}");
+        assert!(hint.contains("zig cc -target aarch64-linux-gnu"), "{hint}");
+        assert_eq!(
+            cross_c_compiler_hint(
+                "aarch64-unknown-linux-gnu",
+                "error[E0308]: mismatched types"
+            ),
+            None
+        );
     }
 
     #[test]
@@ -1647,7 +1729,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_rust_sdk_prefers_symlink_for_standalone_and_path_for_repo() {
+    fn resolve_rust_sdk_uses_one_absolute_path_for_standalone_and_repo() {
         let tmp = tempfile::tempdir().unwrap();
         let standalone = tmp.path().join("sdk_rust");
         fs::create_dir_all(standalone.join("baml_native_rt")).unwrap();
@@ -1664,7 +1746,14 @@ mod tests {
 
         let empty_env = ToolchainEnv::default();
         let sdk = resolve_rust_sdk_in(&empty_env, Some(&standalone), None).unwrap();
-        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
+        assert_eq!(
+            sdk.runtime_dep,
+            RuntimeDepSpec::Path(
+                fs::canonicalize(&standalone)
+                    .unwrap()
+                    .join("baml_native_rt")
+            )
+        );
         assert_eq!(sdk.toolchain_channel.as_deref(), Some("1.91.1"));
 
         let repo = tmp.path().join("repo");
@@ -1773,7 +1862,7 @@ mod tests {
             ..Default::default()
         };
         let sdk = resolve_rust_sdk_in(&tc_env, None, None).unwrap();
-        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
+        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::Path(_)));
 
         let home = tmp.path().join("home");
         fs::create_dir_all(home.join("toolchains/dev/rust/baml_native_rt")).unwrap();
@@ -1787,7 +1876,7 @@ mod tests {
             ..Default::default()
         };
         let sdk = resolve_rust_sdk_in(&home_env, None, None).unwrap();
-        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
+        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::Path(_)));
     }
 
     #[test]

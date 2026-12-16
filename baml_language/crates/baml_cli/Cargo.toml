@@ -102,6 +102,9 @@ wiremock = { workspace = true }
 [target.'cfg(unix)'.dev-dependencies]
 libc = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+find-msvc-tools = { workspace = true }
+
 [[bin]]
 name = "baml-cli"
 path = "src/main.rs"
