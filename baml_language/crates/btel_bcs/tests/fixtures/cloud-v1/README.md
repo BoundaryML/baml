@@ -201,13 +201,13 @@ protobuf content type.
 From `baml_language`:
 
 ```sh
-cargo +1.98.0 test --locked -p btel_bcs --test golden_uploads
+cargo test --locked -p btel_bcs --test golden_uploads
 ```
 
 To inspect current source encodings without overwriting any golden:
 
 ```sh
-cargo +1.98.0 test --locked -p btel_bcs --test golden_uploads \
+cargo test --locked -p btel_bcs --test golden_uploads \
   print_source_encodings -- --ignored --nocapture
 ```
 

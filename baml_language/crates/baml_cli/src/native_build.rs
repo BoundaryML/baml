@@ -47,8 +47,8 @@ use crate::{
 const RUST_SDK_DIR_ENV: &str = "BAML_RUST_SDK_DIR";
 const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
 const UMBRELLA_CRATE_NAME: &str = "baml_native_umbrella";
-const DEFAULT_TOOLCHAIN_CHANNEL: &str = "1.91.1";
-const MIN_RUSTC_VERSION: (u64, u64, u64) = (1, 91, 1);
+const DEFAULT_TOOLCHAIN_CHANNEL: &str = "1.100.1";
+const MIN_RUSTC_VERSION: (u64, u64, u64) = (1, 100, 0);
 
 /// Build profile controlling Cargo optimization for BEP-092 user Rust crates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -833,10 +833,10 @@ fn render_rust_toolchain_toml(channel: &str, cross_target: Option<&str>) -> Stri
 
 /// Configure pinned `rustc` for the umbrella build:
 /// - If `rustup` is on `PATH` (and `BAML_RUSTC` is unset), write
-///   `rust-toolchain.toml` into `umbrella_dir` using `sdk_channel` or `"1.91.1"`,
+///   `rust-toolchain.toml` into `umbrella_dir` using `sdk_channel` or [`DEFAULT_TOOLCHAIN_CHANNEL`],
 ///   plus `targets = ["<cross_target>"]` when cross-compiling so rustup installs
 ///   the target `rust-std` automatically on first use.
-/// - Otherwise, validate `BAML_RUSTC` or `PATH` `rustc --version >= 1.91.1`
+/// - Otherwise, validate `BAML_RUSTC` or `PATH` `rustc --version` against [`MIN_RUSTC_VERSION`]
 ///   and return the resolved `rustc` path.
 fn configure_rust_toolchain(
     umbrella_dir: &Path,

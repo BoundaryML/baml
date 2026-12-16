@@ -689,7 +689,7 @@ impl<'db> InferenceContext<'db> {
                                         pat,
                                         name: name.clone(),
                                         first: existing.clone(),
-                                        other: ty.clone(),
+                                        other: ty,
                                     });
                                 }
                             }

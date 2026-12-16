@@ -154,7 +154,7 @@ impl CallId {
     pub fn next() -> Self {
         CallId(
             NEXT_CALL_ID
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .unwrap_or(0),
         )
     }

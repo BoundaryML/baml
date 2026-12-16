@@ -8007,7 +8007,7 @@ impl BexEngine {
             }
             match vm.get_object(declaration) {
                 Object::Class(class) => surface.classes.push(bex_vm_types::RuntimeMountedClass {
-                    name: name.name.clone(),
+                    name: name.name,
                     docstring: class.docstring.clone(),
                     fields: class
                         .declared_fields()
@@ -8026,7 +8026,7 @@ impl BexEngine {
                         .collect::<Result<Vec<_>, EngineError>>()?,
                 }),
                 Object::Enum(enm) => surface.enums.push(bex_vm_types::RuntimeMountedEnum {
-                    name: name.name.clone(),
+                    name: name.name,
                     docstring: enm.docstring.clone(),
                     variants: enm
                         .variants

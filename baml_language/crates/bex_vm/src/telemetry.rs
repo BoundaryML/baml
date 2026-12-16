@@ -83,7 +83,7 @@ fn allocate_call_path_id(last: &AtomicU32) -> CallPathId {
     // Exhaustion stays terminal even if a caller catches the panic. A wrapping
     // fetch_add could otherwise reuse live IDs after the first overflow.
     let previous = last
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
             value.checked_add(1)
         })
         .expect("call-path identity space exhausted");
@@ -3828,7 +3828,7 @@ mod tests {
                 let clock = test_clock();
                 let function = function(FunctionKind::Bytecode, None);
                 let mut creator =
-                    TelemetryState::new_root(policies.clone(), clock.clone(), runtime.clone());
+                    TelemetryState::new_root(policies, clock.clone(), runtime.clone());
                 // A timing operation is promoted at completion, by a policy
                 // that asks for no capture.
                 if mode == InvocationMode::Timing {

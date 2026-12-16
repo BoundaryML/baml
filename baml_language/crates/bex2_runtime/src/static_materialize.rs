@@ -732,8 +732,8 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
     let needs_extra_json_type = json_alias_idx.is_some() && existing_json_type_idx.is_none();
 
     // Pass 1: Object slots (no drops yet).
-    for pi in 0..meta.packages.len() {
-        if binding.packages[pi].is_none() {
+    for bound in &binding.packages {
+        if bound.is_none() {
             sizer.reserve_raw(size_of::<PackageObject>(), align_of::<PackageObject>());
         }
     }
@@ -759,13 +759,13 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
             sizer.reserve_raw(interface_alloc_size(iface.method_names.len()), 16);
         }
     }
-    for ai in 0..meta.type_aliases.len() {
-        if binding.aliases[ai].is_none() {
+    for bound in &binding.aliases {
+        if bound.is_none() {
             sizer.reserve_raw(size_of::<TypeAliasObject>(), align_of::<TypeAliasObject>());
         }
     }
-    for fi in 0..meta.functions.len() {
-        if binding.functions[fi].is_none() {
+    for bound in &binding.functions {
+        if bound.is_none() {
             sizer.reserve_raw(
                 size_of::<RawFunctionObject>(),
                 align_of::<RawFunctionObject>(),
@@ -810,8 +810,8 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize
 
     // Pass 2b2: TypeAlias drop nodes.
     if const { needs_drop::<TypeAliasObject>() } {
-        for ai in 0..meta.type_aliases.len() {
-            if binding.aliases[ai].is_none() {
+        for bound in &binding.aliases {
+            if bound.is_none() {
                 sizer.reserve_drop();
             }
         }
@@ -1047,8 +1047,8 @@ pub(crate) unsafe fn materialize_bound(
     // point directly to their final `ThinPtr`s.
     let mut pkg_slots = Vec::with_capacity(meta.packages.len());
     let mut pkg_ptrs = Vec::with_capacity(meta.packages.len());
-    for pi in 0..meta.packages.len() {
-        if let Some(bound) = binding.packages[pi] {
+    for bound in &binding.packages {
+        if let Some(bound) = *bound {
             pkg_ptrs.push(bound);
             pkg_slots.push(None);
             continue;
@@ -1116,8 +1116,8 @@ pub(crate) unsafe fn materialize_bound(
 
     let mut alias_slots = Vec::with_capacity(meta.type_aliases.len());
     let mut alias_ptrs = Vec::with_capacity(meta.type_aliases.len());
-    for ai in 0..meta.type_aliases.len() {
-        if let Some(bound) = binding.aliases[ai] {
+    for bound in &binding.aliases {
+        if let Some(bound) = *bound {
             alias_ptrs.push(bound);
             alias_slots.push(None);
             continue;
@@ -1129,8 +1129,8 @@ pub(crate) unsafe fn materialize_bound(
 
     let mut func_slots = Vec::with_capacity(meta.functions.len());
     let mut func_ptrs = Vec::with_capacity(meta.functions.len());
-    for fi in 0..meta.functions.len() {
-        if let Some(bound) = binding.functions[fi] {
+    for bound in &binding.functions {
+        if let Some(bound) = *bound {
             func_ptrs.push(bound);
             func_slots.push(None);
             continue;

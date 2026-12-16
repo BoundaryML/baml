@@ -27,10 +27,6 @@ use crate::{BexVm, errors::VmRustFnError, package_load::StdlibClass};
 
 macro_rules! impl_as_type {
     ($kind:ident) => {
-        #[expect(
-            clippy::used_underscore_items,
-            reason = "the generated view accessor is named for the `_ty` field it reads"
-        )]
         fn _as_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
             let instance = vm.as_instance(r#type)?;
             let r#type = super::view::$kind {

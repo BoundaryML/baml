@@ -165,7 +165,7 @@ impl FunctionIdAllocator {
     pub fn allocate(&self) -> Result<FunctionId, FunctionIdExhausted> {
         let previous = self
             .last
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
                 last.checked_add(1)
             })
             .map_err(|_| FunctionIdExhausted)?;

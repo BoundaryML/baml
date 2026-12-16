@@ -181,7 +181,7 @@ impl<T: Send, S: Send> RingRegistry<T, S> {
             let index = inventory.pairs.len();
             let pair = Arc::new(Pair {
                 id: PairId(index),
-                processor: ProcessorId(index % self.shared.config.processors.get()),
+                processor: ProcessorId(index % self.shared.config.processors),
                 state: Padded(AtomicUsize::new(ACTIVE)),
                 timing: Ring::new(self.shared.config.timing_capacity.get()),
                 span: Ring::new(self.shared.config.span_capacity.get()),

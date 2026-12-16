@@ -24,7 +24,7 @@ The archives come from `scripts/baml-native-toolchain` (`build-libs`, `stage-sdk
 | Building | Needs |
 |---|---|
 | Pure-BAML programs for the host | a system C linker driver: Xcode Command Line Tools on macOS, `cc` (gcc or clang) on Linux, Visual Studio Build Tools (MSVC) on Windows |
-| Projects with `rust` items | the above, plus Rust via [rustup](https://rustup.rs). The SDK pins the Rust version that built the release (`rust/rust-toolchain.toml`; currently 1.98.0) and rustup installs it on first use. Without rustup, `BAML_RUSTC` or `rustc` on `PATH` must be at least 1.91.1. Cargo downloads crates.io dependencies on the first build. Homebrew's `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`, which must be on `PATH`. |
+| Projects with `rust` items | the above, plus Rust via [rustup](https://rustup.rs). The SDK pins the Rust version that built the release (`rust/rust-toolchain.toml`; currently 1.100.1) and rustup installs it on first use. Without rustup, `BAML_RUSTC` or `rustc` on `PATH` must be at least 1.100.0. Cargo downloads crates.io dependencies on the first build. Homebrew's `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`, which must be on `PATH`. |
 
 ## Cross-compiling (`--target <triple>`)
 

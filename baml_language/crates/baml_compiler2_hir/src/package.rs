@@ -511,7 +511,7 @@ pub fn package_items<'db>(db: &'db dyn crate::Db, root: SourceRoot) -> PackageIt
     for file in root.files(db) {
         let pkg_info = crate::file_package::file_package(db, *file);
         debug_assert_eq!(pkg_info.root, root);
-        ns_paths.insert(pkg_info.namespace_path.clone());
+        ns_paths.insert(pkg_info.namespace_path);
     }
 
     let mut namespaces: IndexMap<Vec<Name>, NamespaceItems<'db>> = IndexMap::new();

@@ -1905,7 +1905,7 @@ fn check_head_args(
             if !admissible {
                 errors.push(TirTypeError::BoundedTypeArgNotConcrete {
                     arg: actual.clone(),
-                    bound: Box::new([bound.clone()]),
+                    bound: Box::new([bound]),
                 });
             } else if !normalized_arg_implements_bound(facts, &arg, &bound) {
                 errors.push(TirTypeError::TypeMismatch {

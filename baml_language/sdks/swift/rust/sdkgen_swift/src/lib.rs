@@ -132,7 +132,7 @@ fn to_source_code_with_optional_metadata(
             Symbol::Class(class) => {
                 if !ctx.supported_classes.contains(&fqn) {
                     skips.push(diagnostics::Skip {
-                        fqn: fqn.clone(),
+                        fqn,
                         kind: "class",
                         reason: diagnostics::class_skip_reason(class, &ctx),
                         is_user: key.package().as_str() == "user",
@@ -143,7 +143,7 @@ fn to_source_code_with_optional_metadata(
                         Ok(rendered) => Some(rendered),
                         Err(reason) => {
                             skips.push(diagnostics::Skip {
-                                fqn: fqn.clone(),
+                                fqn,
                                 kind: "class",
                                 reason,
                                 is_user: key.package().as_str() == "user",
@@ -159,7 +159,7 @@ fn to_source_code_with_optional_metadata(
                     render_alias(alias, key, &ctx)
                 } else {
                     skips.push(diagnostics::Skip {
-                        fqn: fqn.clone(),
+                        fqn,
                         kind: "type alias",
                         reason: diagnostics::alias_skip_reason(alias, &ctx),
                         is_user: key.package().as_str() == "user",

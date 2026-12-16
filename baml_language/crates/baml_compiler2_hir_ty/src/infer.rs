@@ -13171,7 +13171,7 @@ impl<'db> InferenceContext<'db> {
             // to `e` (`Boom => e.m` sees `Boom`, not the whole set).
             let entry_flow = self.flow.clone();
             if let Some(binding) = self.binding_for_pattern(clause.binding) {
-                self.flow.insert(binding, outcome.matched_ty.clone());
+                self.flow.insert(binding, outcome.matched_ty);
             }
             self.set_diverges(Diverges::Maybe);
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
@@ -15924,7 +15924,7 @@ impl<'db> InferenceContext<'db> {
                         result
                             .type_mismatches
                             .entry(at)
-                            .or_insert((declared.clone().into_ty(), extra.clone().into_ty()));
+                            .or_insert((declared.into_ty(), extra.clone().into_ty()));
                         diags.push(TirDiagnostic {
                             error: TirTypeError::ThrowsContractViolation {
                                 declared: declared_plain,
