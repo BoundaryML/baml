@@ -402,8 +402,9 @@ impl Command for DescribeArgs {
             "baml describe",
         ) {
             Ok(session) => session,
-            // The standard library is the same whichever package is meant.
-            Err(error) if self.package.package.is_none() && error.is::<crate::UsageError>() => {
+            // The standard library is the same whichever package is meant, and
+            // whatever is wrong with them.
+            Err(error) if self.package.package.is_none() => {
                 return self.in_stdlib(cx, json)?.ok_or(error);
             }
             Err(error) => return Err(error),

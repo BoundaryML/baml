@@ -73,12 +73,15 @@ pub(crate) fn check(project: Option<&Path>) -> anyhow::Result<()> {
 /// install another copy at the top of the project and leave this one in use.
 fn install_command(dir: &Path) -> String {
     let dir = dir.display().to_string();
-    let quote = if dir.contains(char::is_whitespace) {
-        "\""
+    let is_plain = |c: char| c.is_alphanumeric() || "/\\:._-+@~".contains(c);
+    let dir = if dir.chars().all(is_plain) {
+        dir
+    } else if cfg!(windows) {
+        format!("\"{dir}\"")
     } else {
-        ""
+        format!("'{}'", dir.replace('\'', r"'\''"))
     };
-    format!("baml agent install --project-dir {quote}{dir}{quote}")
+    format!("baml agent install --project-dir {dir}")
 }
 
 /// `dir` is the folder the skill was found in.
@@ -191,7 +194,11 @@ mod tests {
             "{known}"
         );
         assert!(
-            known.contains("run `baml agent install --project-dir \"/my desk\"`"),
+            known.contains(if cfg!(windows) {
+                "run `baml agent install --project-dir \"/my desk\"`"
+            } else {
+                "run `baml agent install --project-dir '/my desk'`"
+            }),
             "{known}"
         );
         let hostile = skill_warning_message(

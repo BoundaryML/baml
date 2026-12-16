@@ -42,7 +42,7 @@ Examples:
     baml codequality --files
 
   Every function under one directory, by nesting depth:
-    baml codequality --functions --all --metrics nesting,cognitive agents
+    baml codequality --functions --all --metrics nesting,cognitive baml_src/agents
 
   One package of a workspace:
     baml codequality -p auth

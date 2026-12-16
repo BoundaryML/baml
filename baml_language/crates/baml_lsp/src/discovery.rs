@@ -177,9 +177,13 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
         if roots.contains_key(&root) {
             continue;
         }
+        // The loader of a workspace stops at what is wrong with a package
+        // itself, before its dependencies.
+        let mut dependencies_checked = checked.contains(&root);
         let manifest = match workspace::load_package(files, &root) {
             Ok(package) => Some(package.manifest),
             Err(reported) => {
+                dependencies_checked = false;
                 if !checked.contains(&root) {
                     reported
                         .0
@@ -201,7 +205,7 @@ pub fn discover(files: &dyn ProjectFiles, folder: &Path) -> Discovery {
                     }
                     Err(problem) => {
                         missing.extend(workspace::dependency_target(files, &root, key, dependency));
-                        if !checked.contains(&root) {
+                        if !dependencies_checked {
                             add(problem, false);
                         }
                     }

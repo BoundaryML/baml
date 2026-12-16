@@ -59,7 +59,7 @@ pub struct Walked {
     /// Sorted.
     pub files: Vec<PathBuf>,
     /// The places it could not look in, with why.
-    pub unreadable: Vec<String>,
+    pub unreadable: Vec<(PathBuf, String)>,
 }
 
 /// Whether the layout of a project depends on the file at `path`.
@@ -535,9 +535,14 @@ pub fn load_workspace(files: &dyn ProjectFiles, root: &Path) -> Workspace {
         .collect();
 
     let found = files.project_files_below(root);
-    if unreadable_folders.is_empty() {
-        problems.extend(found.unreadable.iter().map(|why| unreadable(root, why)));
-    }
+    // The walk could not read `apps/` and `packages/` either.
+    problems.extend(
+        found
+            .unreadable
+            .iter()
+            .filter(|(path, _)| !unreadable_folders.iter().any(|known| known.path == *path))
+            .map(|(path, why)| unreadable(path, why)),
+    );
     problems.extend(unreadable_folders);
 
     // A workspace inside this one is one mistake, whatever is in it.
@@ -1094,6 +1099,18 @@ fn dependency_folder(
             ..missing
         });
     }
+    // In its own workspace, the check of the layout says so.
+    if let Some(top) = &top
+        && locate(files, base).workspace.as_ref() != Some(top)
+        && found.parent() != Some(&top.join(APPS_DIR))
+        && found.parent() != Some(&top.join(PACKAGES_DIR))
+    {
+        return Err(problem(format!(
+            "dependency `{key}` in `{}` can't be loaded: {}",
+            manifest_path.display(),
+            misplaced_package(files, top, &found)
+        )));
+    }
     if top.is_some_and(|top| found.parent() == Some(&top.join(APPS_DIR))) {
         return Err(problem(format!(
             "dependency `{key}` in `{}` is an app (`{}`), and nothing can depend on an app. Move \
@@ -1514,6 +1531,31 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn every_folder_that_can_not_be_read_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folders = ["apps", "apps-old/secret"];
+        let project = Project::new(&[
+            ("baml.workspace.toml", ""),
+            ("apps/a.txt", ""),
+            ("apps-old/secret/a.txt", ""),
+        ]);
+        let set_mode = |mode| {
+            for folder in folders {
+                let path = project.root().join(folder);
+                fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+            }
+        };
+        set_mode(0o000);
+        // Root reads everything.
+        let is_readable = fs::read_dir(project.root().join("apps")).is_ok();
+        let problems = project.problems();
+        set_mode(0o755);
+        assert!(is_readable || problems.len() == 2, "{problems:#?}");
+    }
+
     #[test]
     fn a_file_in_no_package_is_an_error() {
         let project = Project::new(&[("baml.workspace.toml", ""), ("main.baml", "")]);
@@ -1656,6 +1698,21 @@ mod tests {
         assert!(problem.contains("leads to `docs/`"), "{problem}");
         assert!(problem.contains("directly inside `packages/`"), "{problem}");
         assert!(!problem.contains("[package]"), "{problem}");
+    }
+
+    #[test]
+    fn a_misplaced_package_of_another_workspace_can_not_be_used() {
+        let project = Project::new(&[
+            ("other/baml.workspace.toml", ""),
+            ("other/tools/lib/baml.toml", &named("lib")),
+            ("app/baml.toml", &named("app")),
+        ]);
+        let spec =
+            manifest::parse("[dependencies]\nlib = { path = \"../other/tools/lib\" }").unwrap();
+        let app = project.root().join("app");
+        let problem =
+            dependency_root(&NativeFiles, &app, "lib", &spec.dependencies["lib"]).unwrap_err();
+        assert!(problem.message.contains("in the wrong place"), "{problem}");
     }
 
     #[test]

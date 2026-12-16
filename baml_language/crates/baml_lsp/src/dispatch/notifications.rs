@@ -53,11 +53,21 @@ fn first_rejection(applied: Applied) -> Result<(), LspError> {
     }
 }
 
-/// A manifest or a `baml_src` directory: the packages may have changed with it.
+/// A manifest, a `baml_src` directory or an ignore file: the packages, or the
+/// files in them, may have changed with it.
 fn is_project_marker(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| [BAML_TOML, BAML_WORKSPACE_TOML, BAML_SRC_DIR].contains(&name))
+        .is_some_and(|name| {
+            [
+                BAML_TOML,
+                BAML_WORKSPACE_TOML,
+                BAML_SRC_DIR,
+                ".gitignore",
+                ".ignore",
+            ]
+            .contains(&name)
+        })
 }
 
 fn is_baml_source(path: &Path) -> bool {
@@ -306,6 +316,7 @@ impl GlobalState {
         if !goes {
             self.spawn_reload(vec![path.to_path_buf()]);
         }
+        self.follow_open_documents();
         diagnostics::publish_problems(self);
     }
 
@@ -324,15 +335,13 @@ impl GlobalState {
 
     /// The folders that a change to the manifests in `manifests`, or a BAML
     /// file of `sources` that appeared or went, can lead somewhere else. One
-    /// whose discovery is still running may have missed the change.
+    /// whose discovery is still running may have missed the change, and would
+    /// also put back the old text of a file that was only edited.
     fn folders_changed_by(
         &self,
         manifests: &BTreeSet<PathBuf>,
         sources: &BTreeSet<PathBuf>,
     ) -> Vec<PathBuf> {
-        if manifests.is_empty() && sources.is_empty() {
-            return Vec::new();
-        }
         let is_served = |file: &Path| {
             self.roots().root_for_path(file).is_some_and(|entry| {
                 file.starts_with(baml_db::project_source_root(&entry.path))
@@ -419,9 +428,8 @@ pub(super) fn did_change_watched_files(
         {
             continue;
         }
-        if change.typ == FileChangeType::DELETED
-            || (change.typ == FileChangeType::CREATED && state.file_text(&path).is_none())
-        {
+        // Also one that is open: until it was saved, its folder was not there.
+        if change.typ == FileChangeType::DELETED || change.typ == FileChangeType::CREATED {
             sources.insert(path.clone());
         }
         match change.typ {
@@ -432,10 +440,12 @@ pub(super) fn did_change_watched_files(
     }
     let applied = state.apply(batch);
     log_rejections(&applied, "didChangeWatchedFiles");
-    state.spawn_reload(reload);
-    for folder in state.folders_changed_by(&manifests, &sources) {
-        state.spawn_discovery(folder);
+    if !(manifests.is_empty() && sources.is_empty() && reload.is_empty()) {
+        for folder in state.folders_changed_by(&manifests, &sources) {
+            state.spawn_discovery(folder);
+        }
     }
+    state.spawn_reload(reload);
     Ok(())
 }
 
@@ -475,6 +485,7 @@ pub(super) fn did_change_workspace_folders(
     }
 
     state.release_roots("didChangeWorkspaceFolders");
+    state.follow_open_documents();
 
     for folder in added {
         state.spawn_discovery(folder);

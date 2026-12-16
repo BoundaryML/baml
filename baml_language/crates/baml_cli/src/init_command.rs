@@ -8,7 +8,7 @@
 // Everything is checked before anything is written, and one writer (`Layout`)
 // puts the files down.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use baml_db::{
@@ -185,7 +185,11 @@ impl Command for NewArgs {
         let location = workspace::locate(&NativeFiles, &parent);
         if let Some(top) = &location.workspace {
             // A bare name says what to call it; the workspace says where.
-            let is_bare = self.path.components().count() == 1;
+            let mut parts = self.path.components();
+            let is_bare = matches!(
+                (parts.next(), parts.next()),
+                (Some(Component::Normal(_)), None)
+            );
             if is_bare {
                 let folder = if self.app { APPS_DIR } else { PACKAGES_DIR };
                 target = top.join(folder).join(&self.path);
@@ -450,9 +454,11 @@ impl Layout {
             &self.package.join(BAML_TOML),
             &render_baml_toml(&self.name),
         )?;
-        // Files that are already there are the package's code.
-        if discover_baml_files_in_tree(&source_root).is_empty() {
-            write(&reporter, &source_root.join("main.baml"), STARTER_MAIN_BAML)?;
+        // Files that are already there are the package's code, also one that an
+        // ignore file hides.
+        let main = source_root.join("main.baml");
+        if discover_baml_files_in_tree(&source_root).is_empty() && !main.exists() {
+            write(&reporter, &main, STARTER_MAIN_BAML)?;
         }
         Ok(())
     }
@@ -683,6 +689,14 @@ mod tests {
         let folder = Folder::new(&[("app/baml_src/chat.baml", "// mine")]);
         folder.init("app", false).unwrap();
         assert_eq!(folder.files(), ["app/baml.toml", "app/baml_src/chat.baml"]);
+
+        // Also one that is not read.
+        let folder = Folder::new(&[
+            ("app/baml_src/main.baml", "// mine"),
+            ("app/baml_src/.ignore", "main.baml"),
+        ]);
+        folder.init("app", false).unwrap();
+        assert_eq!(folder.read("app/baml_src/main.baml"), "// mine");
 
         // In a workspace they would be in no package.
         for file in ["chat.baml", "baml_src/main.baml"] {

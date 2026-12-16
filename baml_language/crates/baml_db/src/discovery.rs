@@ -72,7 +72,17 @@ pub fn project_files_below(
                 if error
                     .io_error()
                     .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
-            Err(error) => walked.unreadable.push(error.to_string()),
+            Err(error) => {
+                let place = match &error {
+                    ignore::Error::WithPath { path, .. } => path.clone(),
+                    ignore::Error::WithDepth { err, .. } => match &**err {
+                        ignore::Error::WithPath { path, .. } => path.clone(),
+                        _ => dir.to_path_buf(),
+                    },
+                    _ => dir.to_path_buf(),
+                };
+                walked.unreadable.push((place, error.to_string()));
+            }
         }
     }
     walked.files.sort();

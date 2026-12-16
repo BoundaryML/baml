@@ -641,6 +641,7 @@ impl GlobalState {
             self.close_document(path);
         }
         self.release_roots("session closed");
+        self.follow_open_documents();
         paths
     }
 
@@ -835,6 +836,31 @@ impl GlobalState {
             .filter(|entry| !kept.contains(&entry.root))
             .map(|entry| entry.path.clone())
             .collect()
+    }
+
+    /// A project that only its open documents keep is discovered from their
+    /// folders, so that a change to its manifest is still seen.
+    pub(crate) fn follow_open_documents(&mut self) {
+        let followed: HashSet<&PathBuf> = self
+            .found
+            .iter()
+            .filter(|(folder, _)| self.folder_is_live(folder, None))
+            .flat_map(|(_, found)| &found.roots)
+            .collect();
+        let folders: BTreeSet<PathBuf> = self
+            .open_documents
+            .keys()
+            .filter(|path| {
+                self.roots.root_for_path(path).is_some_and(|entry| {
+                    !followed.contains(&entry.path) && !self.is_provisional_root(&entry.path)
+                })
+            })
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .filter(|folder| !self.discovering.contains_key(folder))
+            .collect();
+        for folder in folders {
+            self.spawn_discovery(folder);
+        }
     }
 
     // ── Roots ─────────────────────────────────────────────────────────────

@@ -121,8 +121,9 @@ fn the_error_about_an_outdated_skill_names_the_folder_it_is_in() {
     // Windows canonicalizes to a `\\?\` path, which messages don't show.
     let shown = web.to_str().unwrap().trim_start_matches(r"\\?\");
     let install = ["agent", "install", "--project-dir", shown];
+    // The folder is quoted if its name needs it.
     assert!(
-        stderr.contains(&format!("`baml {}`", install.join(" "))),
+        stderr.contains("`baml agent install --project-dir ") && stderr.contains(shown),
         "{stderr}"
     );
     let installed = command("off", &install, &web).output().unwrap();

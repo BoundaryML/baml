@@ -738,3 +738,60 @@ fn errors_show_where_a_file_is_in_the_workspace() {
         }
     }
 }
+
+/// The standard library can be read whatever is wrong with the packages.
+#[test]
+fn describe_finds_the_standard_library_in_a_broken_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    write(dir, "baml.workspace.toml", "");
+    for _ in ["no packages yet", "one with a bad name"] {
+        let (code, stdout, stderr) = run(dir, "", &["describe", "String.split"]);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(stdout.contains("method split"), "{stdout}");
+        let (code, _, stderr) = run(dir, "", &["describe", "Nothing.here"]);
+        assert_eq!(code, 1, "{stderr}");
+        assert!(stderr.contains("packages"), "{stderr}");
+        write(
+            dir,
+            "packages/auth/baml.toml",
+            "[package]\nname = \"au-th\"\n",
+        );
+        write(dir, "packages/auth/baml_src/a.baml", "");
+    }
+}
+
+#[test]
+fn new_needs_the_name_of_a_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    create_workspace(dir);
+    for path in [".", ".."] {
+        let (code, _, stderr) = run(dir, "docs", &["new", path]);
+        assert_eq!(code, 1, "{path}: {stderr}");
+    }
+    assert!(!dir.join("packages/baml.toml").exists());
+    assert!(!dir.join("baml.toml").exists());
+}
+
+/// The folder `generate add` chooses is free, whatever the generators are
+/// called.
+#[test]
+fn generate_add_chooses_a_free_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let python = "output_type = \"python/pydantic\"\nnaming_convention = \"language\"\n";
+    write(
+        dir,
+        "baml.toml",
+        &format!(
+            "[package]\nname = \"shop\"\n\n[generator.client1]\n{python}\n\
+             [generator.custom]\n{python}output_dir = \"client2\"\n"
+        ),
+    );
+    write(dir, "baml_src/a.baml", "class A {\n    x int\n}\n");
+    let (code, _, stderr) = run(dir, "", &["generate", "add", "typescript/node"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = run(dir, "", &["generate"]);
+    assert_eq!(code, 0, "{stderr}");
+}

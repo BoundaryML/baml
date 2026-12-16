@@ -2957,3 +2957,120 @@ fn reloading_a_root_leaves_open_files_of_inner_roots_alone() {
     assert!(!last_has_error(&h, s, "main.baml"));
     assert!(!last_has_error(&h, s, "inner/b.baml"));
 }
+
+/// A harness whose file reads wait until the test runs them.
+fn manual() -> (Arc<ManualExecutor>, Harness) {
+    let manual = Arc::new(ManualExecutor::default());
+    let executors = Executors {
+        requests: Arc::new(Inline),
+        diagnostics: Arc::new(Inline),
+        io: Arc::clone(&manual) as Arc<dyn Executor>,
+    };
+    (manual, Harness::with_executors(executors, None))
+}
+
+#[test]
+fn closing_the_first_document_keeps_the_discovery_for_the_second() {
+    let (manual, mut h) = manual();
+    h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"p\"\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/sub/b.baml"), "class B { x int }\n");
+    let s = SessionKey(1);
+    h.init_session_with_folders(s, &[], &[]);
+    let (a, b) = (h.uri("baml_src/a.baml"), h.uri("baml_src/sub/b.baml"));
+    h.open(s, &a, 1, "class A { x int }\n");
+    h.open(s, &b, 1, "class B { x int }\n");
+    h.close(s, &a);
+    manual.run_all();
+    h.settle();
+    assert_eq!(served(&h), [""]);
+    assert!(!h.state.is_provisional_root(&h.ws));
+    assert!(h.state.file_text(&h.ws.join("baml_src/a.baml")).is_some());
+}
+
+#[test]
+fn a_bad_name_does_not_hide_a_missing_dependency() {
+    let mut h = desk();
+    h.fs.write(
+        h.ws.join("apps/bot/baml.toml"),
+        "[package]\nname = \"my-bot\"\n[dependencies]\ngone = { path = \"../gone\" }\n",
+    );
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    h.settle();
+    let shown = h.sender(s).publications_for(&h.uri("apps/bot/baml.toml"));
+    let shown = format!("{:?}", shown.last().unwrap().diagnostics);
+    assert!(
+        shown.contains("my_bot") && shown.contains("gone"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_discovery_does_not_undo_a_newer_reload() {
+    let (manual, mut h) = manual();
+    h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"p\"\n");
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class Old { x int }\n");
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    manual.run_all();
+    h.settle();
+    watched(&mut h, s, "baml.toml", 2);
+    // It has read the old text, but reports only after the reload.
+    manual.run_all();
+    let late = h.state.events().try_recv().unwrap();
+    h.fs.write(h.ws.join("baml_src/a.baml"), "class New { x int }\n");
+    watched(&mut h, s, "baml_src/a.baml", 2);
+    manual.run_all();
+    while let Ok(event) = h.state.events().try_recv() {
+        h.state.handle_event(event);
+    }
+    h.state.handle_event(late);
+    h.settle();
+    let text = h.state.file_text(&h.ws.join("baml_src/a.baml")).unwrap();
+    assert!(text.contains("New"), "{text}");
+}
+
+#[test]
+fn a_package_kept_by_an_open_file_follows_its_manifest() {
+    let mut h = desk();
+    let s = SessionKey(1);
+    h.init_session(s, &[lsp_types::PositionEncodingKind::UTF16]);
+    h.settle();
+    let main = h.uri("apps/bot/baml_src/main.baml");
+    h.open(s, &main, 1, BOT);
+    h.notify(
+        s,
+        "workspace/didChangeWorkspaceFolders",
+        json!({ "event": {
+            "added": [],
+            "removed": [{ "uri": Url::from_file_path(&h.ws).unwrap(), "name": "ws" }],
+        } }),
+    )
+    .unwrap();
+    h.settle();
+    h.fs.write(
+        h.ws.join("apps/bot/baml.toml"),
+        "[package]\nname = \"bot\"\n",
+    );
+    watched(&mut h, s, "apps/bot/baml.toml", 2);
+    h.settle();
+    assert!(last_has_error(&h, s, "apps/bot/baml_src/main.baml"));
+}
+
+#[test]
+fn saving_the_first_source_file_clears_the_layout_error() {
+    let mut h = Harness::new();
+    h.fs.write(h.ws.join("baml.toml"), "[package]\nname = \"app\"\n");
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    h.settle();
+    let uri = h.uri("baml_src/main.baml");
+    h.open(s, &uri, 1, "class A { x int }\n");
+    h.settle();
+    h.fs.write(h.ws.join("baml_src/main.baml"), "class A { x int }\n");
+    watched(&mut h, s, "baml_src/main.baml", 1);
+    h.settle();
+    let shown = h.sender(s).publications_for(&h.uri("baml.toml"));
+    assert!(shown.last().unwrap().diagnostics.is_empty(), "{shown:?}");
+}

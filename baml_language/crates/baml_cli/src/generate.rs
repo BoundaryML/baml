@@ -175,12 +175,18 @@ impl AddGeneratorArgs {
             (_, None) => {}
         }
 
-        let default = package
-            .root
-            .join(package_name::relative_directory(self.output_type, None));
-        let default = baml_db::canonicalize_lossy(&default);
-        if taken.iter().any(|output| output.dir == default) {
-            let folder = free_generator_name(&baml_db::manifest::parse(&content)?);
+        let client = package_name::relative_directory(self.output_type, None);
+        let is_taken = |dir: &Path| {
+            let dir = baml_db::canonicalize_lossy(dir);
+            taken.iter().any(|output| output.dir == dir)
+        };
+        let default = package.root.join(&client);
+        if is_taken(&default) {
+            let first = free_generator_name(&baml_db::manifest::parse(&content)?);
+            let folder = std::iter::once(first)
+                .chain((2..).map(|index| format!("client{index}")))
+                .find(|folder| !is_taken(&package.root.join(folder).join(&client)))
+                .expect("there are more names than generators");
             crate::reporter::print_note(format_args!(
                 "another generator already writes to `{}`, so this one gets `output_dir = \
                  \"{folder}\"`",
