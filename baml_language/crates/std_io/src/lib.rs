@@ -12,59 +12,42 @@ mod glue;
 
 pub struct Natives;
 
-impl crate::bindings::io::Rust for Natives {
-    async fn input(
-        prompt: Option<String>,
-    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        os::input(prompt).await
-    }
-
-    async fn print(s: String) {
-        write_out(Stream::Stdout, s.as_bytes());
-    }
-
-    async fn eprint(s: String) {
-        write_out(Stream::Stderr, s.as_bytes());
-    }
-}
-
 #[derive(Clone, Copy)]
 enum Stream {
     Stdout,
     Stderr,
 }
 
-/// Writes to standard output or error and flushes. Errors are ignored, as
-/// `print` has no error channel.
+trait IoPlatform {
+    fn write_out(stream: Stream, bytes: &[u8]);
+
+    async fn input(
+        prompt: Option<String>,
+    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>;
+}
+
 #[cfg(not(target_family = "wasm"))]
-fn write_out(stream: Stream, bytes: &[u8]) {
-    use std::io::Write as _;
-
-    let _ = match stream {
-        Stream::Stdout => {
-            let mut out = std::io::stdout().lock();
-            out.write_all(bytes).and_then(|()| out.flush())
-        }
-        Stream::Stderr => {
-            let mut err = std::io::stderr().lock();
-            err.write_all(bytes).and_then(|()| err.flush())
-        }
-    };
-}
-
-/// On wasm, output goes to the host's `write` import.
+type Platform = os::Os;
 #[cfg(target_family = "wasm")]
-fn write_out(stream: Stream, bytes: &[u8]) {
-    use baml_native_rt::host;
+type Platform = web::Web;
 
-    let fd = match stream {
-        Stream::Stdout => host::FD_STDOUT,
-        Stream::Stderr => host::FD_STDERR,
-    };
-    host::write(fd, bytes);
+impl crate::bindings::io::Rust for Natives {
+    async fn input(
+        prompt: Option<String>,
+    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
+        Platform::input(prompt).await
+    }
+
+    async fn print(s: String) {
+        Platform::write_out(Stream::Stdout, s.as_bytes());
+    }
+
+    async fn eprint(s: String) {
+        Platform::write_out(Stream::Stderr, s.as_bytes());
+    }
 }
 
-/// Standard input on the operating system.
+/// Standard I/O on the operating system.
 #[cfg(not(target_family = "wasm"))]
 mod os {
     use std::{
@@ -76,20 +59,42 @@ mod os {
         task::{Context, Poll, Waker},
     };
 
-    pub(crate) async fn input(
-        prompt: Option<String>,
-    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        if let Some(p) = prompt {
-            let mut out = std::io::stdout().lock();
-            out.write_all(p.as_bytes())
-                .and_then(|()| out.flush())
-                .map_err(|e| crate::bindings::errors::Io::Owned {
-                    message: format!("Failed to write prompt to stdout: {e}"),
-                })?;
+    use super::{IoPlatform, Stream};
+
+    pub(crate) struct Os;
+
+    impl IoPlatform for Os {
+        /// Writes to standard output or error and flushes. Errors are ignored, as
+        /// `print` has no error channel.
+        fn write_out(stream: Stream, bytes: &[u8]) {
+            let _ = match stream {
+                Stream::Stdout => {
+                    let mut out = std::io::stdout().lock();
+                    out.write_all(bytes).and_then(|()| out.flush())
+                }
+                Stream::Stderr => {
+                    let mut err = std::io::stderr().lock();
+                    err.write_all(bytes).and_then(|()| err.flush())
+                }
+            };
         }
-        StdinHub::global().enqueue().await.map_err(|message| {
-            crate::bindings::OwnedThrow::Error(crate::bindings::errors::Io::Owned { message })
-        })
+
+        async fn input(
+            prompt: Option<String>,
+        ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>
+        {
+            if let Some(p) = prompt {
+                let mut out = std::io::stdout().lock();
+                out.write_all(p.as_bytes())
+                    .and_then(|()| out.flush())
+                    .map_err(|e| crate::bindings::errors::Io::Owned {
+                        message: format!("Failed to write prompt to stdout: {e}"),
+                    })?;
+            }
+            StdinHub::global().enqueue().await.map_err(|message| {
+                crate::bindings::OwnedThrow::Error(crate::bindings::errors::Io::Owned { message })
+            })
+        }
     }
 
     // ============================================================================
@@ -249,23 +254,41 @@ mod os {
     }
 }
 
-/// The WebAssembly runtime has no standard input: `input` raises
+/// On wasm, stdout/stderr go to the host's `write` import and `input` raises
 /// `HostUnavailable`.
-#[cfg(target_family = "wasm")]
-mod os {
-    #[allow(clippy::unused_async)]
-    pub(crate) async fn input(
-        _prompt: Option<String>,
-    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        Err(crate::bindings::OwnedThrow::Panic(
-            crate::bindings::OwnedPanic::HostUnavailable(
-                crate::bindings::panics::HostUnavailable::Owned {
-                    resource: "stdin".to_string(),
-                    message: "baml.io.input is not available in the WebAssembly runtime"
-                        .to_string(),
-                },
-            ),
-        ))
+#[cfg(any(target_family = "wasm", test))]
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod web {
+    use baml_native_rt::host;
+
+    use super::{IoPlatform, Stream};
+
+    pub(crate) struct Web;
+
+    impl IoPlatform for Web {
+        fn write_out(stream: Stream, bytes: &[u8]) {
+            let fd = match stream {
+                Stream::Stdout => host::FD_STDOUT,
+                Stream::Stderr => host::FD_STDERR,
+            };
+            host::write(fd, bytes);
+        }
+
+        #[allow(clippy::unused_async)]
+        async fn input(
+            _prompt: Option<String>,
+        ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>
+        {
+            Err(crate::bindings::OwnedThrow::Panic(
+                crate::bindings::OwnedPanic::HostUnavailable(
+                    crate::bindings::panics::HostUnavailable::Owned {
+                        resource: "stdin".to_string(),
+                        message: "baml.io.input is not available in the WebAssembly runtime"
+                            .to_string(),
+                    },
+                ),
+            ))
+        }
     }
 }
 

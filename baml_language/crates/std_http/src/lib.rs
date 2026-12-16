@@ -54,12 +54,8 @@ pub use native::{Natives, http};
 #[cfg(any(test, target_family = "wasm"))]
 #[cfg_attr(not(target_family = "wasm"), allow(unreachable_pub))]
 mod fetch;
-#[cfg(not(target_family = "wasm"))]
-use std::str::FromStr as _;
 use std::time::Duration;
 
-#[cfg(not(target_family = "wasm"))]
-use ::http::{HeaderName, HeaderValue, Method};
 use baml_native_rt::BigInt;
 #[cfg(target_family = "wasm")]
 pub use fetch::{Natives, http};
@@ -109,59 +105,6 @@ pub(crate) fn collect_response_headers<'a>(
         }
     }
     grouped
-}
-
-/// Validates and parses an HTTP method for `baml.http.{op}`.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn parse_http_method(method: &str, op: &str) -> Result<Method, String> {
-    if method.is_empty() {
-        return Err(format!("baml.http.{op}: Request.method cannot be empty"));
-    }
-    Method::from_str(method).map_err(|_| format!("baml.http.{op}: invalid HTTP method `{method}`"))
-}
-
-/// Parses an HTTP URL and validates that its scheme is `http` or `https`.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn validate_http_url(url_str: &str) -> Result<url::Url, String> {
-    let parsed = url::Url::parse(url_str)
-        .map_err(|e| format!("Failed to build HTTP request for '{url_str}': {e}"))?;
-    match parsed.scheme() {
-        "http" | "https" => Ok(parsed),
-        other => Err(format!(
-            "HTTP request to '{parsed}' failed: unsupported URL scheme '{other}'"
-        )),
-    }
-}
-
-/// Policy for proxy-only headers (`Proxy-Authorization`) during validation.
-#[cfg(not(target_family = "wasm"))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProxyHeaderPolicy {
-    /// Drop `Proxy-Authorization` before validating its value (origin-bound requests).
-    Strip,
-    /// Validate and preserve `Proxy-Authorization` (forward-proxy requests).
-    Preserve,
-}
-
-/// Validates HTTP header names and values, applying `proxy_policy` to
-/// `Proxy-Authorization` before parsing its value.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn validate_http_headers(
-    headers: &[(String, String)],
-    proxy_policy: ProxyHeaderPolicy,
-) -> Result<Vec<(HeaderName, HeaderValue)>, String> {
-    let mut out = Vec::with_capacity(headers.len());
-    for (k, v) in headers {
-        let name = HeaderName::from_bytes(k.as_bytes())
-            .map_err(|e| format!("Invalid HTTP header name '{k}': {e}"))?;
-        if name == ::http::header::PROXY_AUTHORIZATION && proxy_policy == ProxyHeaderPolicy::Strip {
-            continue;
-        }
-        let val = HeaderValue::from_str(v)
-            .map_err(|e| format!("Invalid HTTP header value for '{k}': {e}"))?;
-        out.push((name, val));
-    }
-    Ok(out)
 }
 
 /// Shared WHATWG-compliant incremental Server-Sent Events parser.

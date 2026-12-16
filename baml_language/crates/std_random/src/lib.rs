@@ -147,18 +147,49 @@ impl crate::bindings::random::ChaCha20::Rust for crate::random::ChaCha20 {
     }
 }
 
+trait RandomPlatform {
+    type Error: std::fmt::Display;
+
+    fn fill_entropy(buf: &mut [u8]) -> Result<(), Self::Error>;
+}
+
 #[cfg(not(target_family = "wasm"))]
-fn fill_entropy(buf: &mut [u8]) -> Result<(), getrandom::Error> {
-    getrandom::getrandom(buf)
+type Platform = os::Os;
+#[cfg(target_family = "wasm")]
+type Platform = web::Web;
+
+#[cfg(not(target_family = "wasm"))]
+mod os {
+    use super::RandomPlatform;
+
+    pub(crate) struct Os;
+
+    impl RandomPlatform for Os {
+        type Error = getrandom::Error;
+
+        fn fill_entropy(buf: &mut [u8]) -> Result<(), Self::Error> {
+            getrandom::getrandom(buf)
+        }
+    }
 }
 
 /// On wasm, entropy comes from the host's `random_fill` import
 /// (`crypto.getRandomValues`), which cannot fail.
-#[cfg(target_family = "wasm")]
-#[allow(clippy::unnecessary_wraps)]
-fn fill_entropy(buf: &mut [u8]) -> Result<(), std::convert::Infallible> {
-    baml_native_rt::host::random_fill(buf);
-    Ok(())
+#[cfg(any(target_family = "wasm", test))]
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+mod web {
+    use super::RandomPlatform;
+
+    pub(crate) struct Web;
+
+    impl RandomPlatform for Web {
+        type Error = std::convert::Infallible;
+
+        fn fill_entropy(buf: &mut [u8]) -> Result<(), Self::Error> {
+            baml_native_rt::host::random_fill(buf);
+            Ok(())
+        }
+    }
 }
 
 impl crate::bindings::random::SystemRandom::Rust for Natives {
@@ -180,7 +211,7 @@ impl crate::bindings::random::SystemRandom::Rust for Natives {
                 return Vec::new();
             }
         };
-        if let Err(e) = fill_entropy(&mut buf) {
+        if let Err(e) = Platform::fill_entropy(&mut buf) {
             panic!("SystemRandom.random: system entropy unavailable: {e}");
         }
         buf
@@ -188,7 +219,7 @@ impl crate::bindings::random::SystemRandom::Rust for Natives {
 
     async fn _random_int(_this: crate::bindings::random::SystemRandom::Owned) -> i64 {
         let mut buf = [0u8; 8];
-        if let Err(e) = fill_entropy(&mut buf) {
+        if let Err(e) = Platform::fill_entropy(&mut buf) {
             panic!("SystemRandom.random_int: system entropy unavailable: {e}");
         }
         i64::from_le_bytes(buf)
