@@ -327,7 +327,7 @@ fn expand_user_function_calls_in_graph<'db>(
                     continue;
                 }
                 let key = cfg_expansion_key(db, loc, &dispatch_bindings);
-                let cache_key = ctx.cache_key(key.clone());
+                let cache_key = ctx.cache_key(key);
                 let graph = if let Some(cached) = ctx.cache.get(&cache_key) {
                     cached.clone()
                 } else {

@@ -570,7 +570,7 @@ pub(crate) fn tuple_slots(
             baml_type::Ty::Tuple(elements) => return Some(elements.into_vec()),
             baml_type::Ty::TypeAlias(ref name) => {
                 let alias = baml_compiler2_hir_ty::layout::alias_ref_of(db, name)?;
-                ty = baml_compiler2_hir_ty::layout::alias_value(db, alias).clone();
+                ty = baml_compiler2_hir_ty::layout::alias_value(db, alias);
             }
             _ => return None,
         }
@@ -595,7 +595,7 @@ pub fn tuple_access_at(
                 let Some(alias) = baml_compiler2_hir_ty::layout::alias_ref_of(db, name) else {
                     return false;
                 };
-                ty = baml_compiler2_hir_ty::layout::alias_value(db, alias).clone();
+                ty = baml_compiler2_hir_ty::layout::alias_value(db, alias);
             } else {
                 return ty.is_null() || ty.is_nullable_union();
             }

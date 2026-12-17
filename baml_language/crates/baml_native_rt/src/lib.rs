@@ -2559,7 +2559,6 @@ pub mod __glue {
         f64,
         bool,
         (),
-        Infallible,
         String,
         Vec<u8>,
         StrLease,
@@ -2567,7 +2566,27 @@ pub mod __glue {
         Json,
         BigInt,
     );
-    impl_scalar_async_delegates!(i64, f64, bool, (), Infallible);
+    impl_scalar_async_delegates!(i64, f64, bool, ());
+
+    unsafe impl __IntoThrownRawVal for Infallible {
+        unsafe fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
+            match self {}
+        }
+    }
+    unsafe impl __AsyncToRawVal for Infallible {
+        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+            match self {}
+        }
+    }
+    unsafe impl __AsyncIntoThrownRawVal for Infallible {
+        unsafe fn async_into_thrown_raw(
+            self,
+            _ctx: *mut BamlCtx,
+            _op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            match self {}
+        }
+    }
 
     unsafe impl __FromRawVal for i64 {
         #[inline]

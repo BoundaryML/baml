@@ -29,7 +29,6 @@ borsh = { workspace = true }
 cranelift-codegen = { workspace = true, features = [ "arm64", "x86" ] }
 cranelift-frontend = { workspace = true }
 cranelift-module = { workspace = true }
-cranelift-native = { workspace = true }
 cranelift-object = { workspace = true }
 rayon = { workspace = true }
 rustc-hash = { workspace = true }

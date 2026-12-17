@@ -673,7 +673,6 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-module",
- "cranelift-native",
  "cranelift-object",
  "rayon",
  "rustc-hash 2.1.2",
@@ -1031,7 +1030,6 @@ dependencies = [
  "dirs",
  "flate2",
  "reqwest",
- "semver",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2768,18 +2766,6 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-control",
  "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "cranelift-native"
-version = "0.138.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "535c9b6e5695d2afc1e14c69003d67890b743f695ef23c14124d21b8b67603a7"
-dependencies = [
- "cranelift-codegen",
- "libc",
- "mach2",
- "target-lexicon",
 ]
 
 [[package]]
@@ -5486,12 +5472,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mach2"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
-
-[[package]]
 name = "maplit"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8046,6 +8026,7 @@ name = "std_core"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "num-bigint",
  "std_common_bindings",
 ]
@@ -8056,6 +8037,7 @@ version = "0.0.0-beta"
 dependencies = [
  "aes-gcm-siv",
  "baml_native_rt",
+ "bex2_runtime",
  "chacha20poly1305",
  "sha2 0.10.9",
  "std_common_bindings",
@@ -8067,6 +8049,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_heap_types",
+ "bex2_runtime",
  "num-bigint",
  "parking_lot",
  "serde_json",
@@ -8079,6 +8062,7 @@ name = "std_env"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "std_common_bindings",
 ]
 
@@ -8145,6 +8129,7 @@ name = "std_json"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "num-bigint",
  "serde_json",
  "std_common_bindings",
@@ -8200,6 +8185,7 @@ name = "std_regex"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "fancy-regex",
  "indexmap",
  "regex",
@@ -8212,6 +8198,7 @@ name = "std_sap"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "std_common_bindings",
 ]
 
@@ -8231,6 +8218,7 @@ name = "std_time"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "jiff",
  "num-bigint",
  "std_common_bindings",
@@ -8242,6 +8230,7 @@ name = "std_toml"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "indexmap",
  "num-bigint",
  "std_common_bindings",
@@ -8290,6 +8279,7 @@ name = "std_yaml"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "serde",
  "std_common_bindings",
  "yaml_serde",

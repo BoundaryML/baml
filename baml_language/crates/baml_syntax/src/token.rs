@@ -380,7 +380,6 @@ pub enum TokenKind {
     #[token("<=")]
     LessEquals,
     #[group(punct)]
-    #[group(punct)]
     #[token("<<")]
     LessLess,
     #[group(punct)]

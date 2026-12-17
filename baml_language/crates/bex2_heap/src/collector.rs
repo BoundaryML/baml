@@ -2419,12 +2419,11 @@ fn verify_immix_bitmaps_after_major(heap: &Heap, _stw: &StwGuard<'_>) {
             );
             let first_l = (addr - blk.start_addr) >> crate::immix::IMMIX_LINE_SHIFT;
             let last_l = (addr + size - 1 - blk.start_addr) >> crate::immix::IMMIX_LINE_SHIFT;
-            for l in first_l..=last_l {
-                assert_eq!(
-                    blk.line_mark_table[l], 1,
-                    "gc_verifier: object at {addr:#x} size={size} touches unmarked line {l}"
-                );
-            }
+            let unmarked = (first_l..=last_l).find(|&l| blk.line_mark_table[l] != 1);
+            assert_eq!(
+                unmarked, None,
+                "gc_verifier: object at {addr:#x} size={size} touches an unmarked line"
+            );
         });
     }
 }
