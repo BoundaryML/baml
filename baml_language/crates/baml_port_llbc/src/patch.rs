@@ -535,6 +535,8 @@ impl Patcher<'_> {
         Ok(())
     }
 
+    /// Patches `items`, whose child modules live in `dir` and whose `#[path]`s are
+    /// relative to `here`.
     fn items(
         &mut self,
         items: &mut Vec<syn::Item>,
@@ -570,7 +572,10 @@ impl Patcher<'_> {
                         self.sources.test_only.insert(child.clone());
                     }
                     if let Some((_, content)) = &mut m.content {
-                        self.items(content, &dir.join(&name), here, &child, child_test)?;
+                        // A `#[path]` inside an inline module is relative to the module's
+                        // directory, as its child modules are.
+                        let inner = dir.join(&name);
+                        self.items(content, &inner, &inner, &child, child_test)?;
                     } else if let Some(p) = self.cfg.path_attr(&m.attrs, true) {
                         let file = here.join(p);
                         let child_dir = file.parent().unwrap_or(here).to_owned();
@@ -949,6 +954,19 @@ mod tests {
         assert!(lib.contains("pub struct P(pub u8);"), "{lib}");
         assert!(u.contains("pub fn on_unix"), "{u}");
         assert!(sources.is_test_only("k::t"));
+    }
+
+    #[test]
+    fn a_path_in_an_inline_module_is_relative_to_its_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(&root, "mod raw {\n    #[path = \"mod.rs\"]\n    mod inner;\n}\n").unwrap();
+        std::fs::create_dir(dir.path().join("raw")).unwrap();
+        std::fs::write(dir.path().join("raw/mod.rs"), "fn f() {}\n").unwrap();
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        let inner = std::fs::read_to_string(dir.path().join("raw/mod.rs")).unwrap();
+        assert!(inner.contains("pub fn f()"), "{inner}");
     }
 
     #[test]
