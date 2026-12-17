@@ -107,6 +107,11 @@ impl impls::root::tasks::Namespace for Package {
         Ok(receiver.await)
     }
 
+    async fn forgets_tokio_spawn(_baml: &mut AsyncBaml<'_>) -> Result<(), Throws> {
+        tokio::time::sleep(Duration::ZERO).await;
+        Ok(())
+    }
+
     async fn was_cancelled(_baml: &mut AsyncBaml<'_>) -> Result<bool, Throws> {
         Ok(is_cancelled())
     }
