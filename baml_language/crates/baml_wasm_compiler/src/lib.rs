@@ -1288,7 +1288,7 @@ function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e;
         };
 
         // Pass 2 hits the dry-run cache and emits valid Wasm relocated to real bases.
-        let mut full = dry.clone();
+        let mut full = dry;
         full.dry_run = false;
         full.data_base = 0x0020_0000;
         full.table_base = 42;
