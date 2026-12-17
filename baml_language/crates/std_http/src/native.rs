@@ -27,7 +27,6 @@ use hyper::body::Incoming;
 use rustls::{ClientConfig, RootCertStore};
 
 use crate::{
-    ProxyHeaderPolicy,
     bindings::{
         AsyncGcThrow, AsyncPanic, OwnedThrow,
         errors::{InvalidArgument, Io, Timeout},
@@ -39,9 +38,57 @@ use crate::{
             ServerRequest, SseStream, TlsConfig,
         },
     },
-    collect_response_headers, duration_to_owned, optional_timeout_from_le_bytes, parse_http_method,
-    validate_http_headers, validate_http_url,
+    collect_response_headers, duration_to_owned, optional_timeout_from_le_bytes,
 };
+
+/// Validates and parses an HTTP method for `baml.http.{op}`.
+fn parse_http_method(method: &str, op: &str) -> Result<Method, String> {
+    if method.is_empty() {
+        return Err(format!("baml.http.{op}: Request.method cannot be empty"));
+    }
+    Method::from_str(method).map_err(|_| format!("baml.http.{op}: invalid HTTP method `{method}`"))
+}
+
+/// Parses an HTTP URL and validates that its scheme is `http` or `https`.
+fn validate_http_url(url_str: &str) -> Result<url::Url, String> {
+    let parsed = url::Url::parse(url_str)
+        .map_err(|e| format!("Failed to build HTTP request for '{url_str}': {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed),
+        other => Err(format!(
+            "HTTP request to '{parsed}' failed: unsupported URL scheme '{other}'"
+        )),
+    }
+}
+
+/// Policy for proxy-only headers (`Proxy-Authorization`) during validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProxyHeaderPolicy {
+    /// Drop `Proxy-Authorization` before validating its value (origin-bound requests).
+    Strip,
+    /// Validate and preserve `Proxy-Authorization` (forward-proxy requests).
+    Preserve,
+}
+
+/// Validates HTTP header names and values, applying `proxy_policy` to
+/// `Proxy-Authorization` before parsing its value.
+fn validate_http_headers(
+    headers: &[(String, String)],
+    proxy_policy: ProxyHeaderPolicy,
+) -> Result<Vec<(HeaderName, HeaderValue)>, String> {
+    let mut out = Vec::with_capacity(headers.len());
+    for (k, v) in headers {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|e| format!("Invalid HTTP header name '{k}': {e}"))?;
+        if name == PROXY_AUTHORIZATION && proxy_policy == ProxyHeaderPolicy::Strip {
+            continue;
+        }
+        let val = HeaderValue::from_str(v)
+            .map_err(|e| format!("Invalid HTTP header value for '{k}': {e}"))?;
+        out.push((name, val));
+    }
+    Ok(out)
+}
 
 const MAX_REDIRECTS: usize = 10;
 
