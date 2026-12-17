@@ -112,8 +112,12 @@ impl Cx<'_> {
     /// What a future that is the associated type `id` of a trait gives, as the
     /// trait declares: what an `async fn` of the trait returns is one.
     fn declared_output(&self, of: &TraitRef, id: AssocTypeId, g: &GenericParams) -> Option<B> {
-        let of = &of.trait_decl_ref;
-        let declared = self.k.trait_decls.get(of.id)?.types.get(id)?;
+        let declared = self
+            .k
+            .trait_decls
+            .get(of.trait_decl_ref.id)?
+            .types
+            .get(id)?;
         let mut clauses = declared.skip_binder.implied_clauses.iter();
         clauses.find(|c| self.item_key(c.trait_.skip_binder.id) == FUTURE)?;
         let mut named = declared.params.trait_type_constraints.iter();
@@ -122,7 +126,7 @@ impl Cx<'_> {
             let of = c.trait_ref.trait_decl_ref.id;
             (self.item_key(of) == FUTURE).then(|| c.ty.clone())
         })?;
-        let output = crate::inst::try_instantiate(output, &of.generics)?;
+        let output = crate::inst::try_instantiate_in_trait(output, of)?;
         Some(self.ty(&output, g))
     }
 

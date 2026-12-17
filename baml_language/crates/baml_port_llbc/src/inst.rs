@@ -141,6 +141,12 @@ pub(crate) fn try_instantiate<T: TyVisitable>(x: T, args: &GenericArgs) -> Optio
     bound(x).try_substitute(args).ok()
 }
 
+/// `x`, written inside a trait, for the use `of` of that trait; `None` as
+/// [`try_instantiate`] has it.
+pub(crate) fn try_instantiate_in_trait<T: TyVisitable>(x: T, of: &TraitRef) -> Option<T> {
+    bound(x).try_substitute_with_tref(of).ok()
+}
+
 /// The arguments at which `imp` is the impl for the type `of`; `None` when it
 /// is for other uses of that type. Only a use of the impl has the proofs of
 /// its bounds, so these arguments have unknown ones, which still say what

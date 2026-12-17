@@ -266,3 +266,30 @@ fn in_generic_types() {
     assert_eq!(block_on(Same(Box::pin(add(1, 2)))), 3);
     assert_eq!(block_on(combined()), Some(8));
 }
+
+trait Source {
+    type Item;
+    fn first(&self) -> Self::Item;
+    /// What it gives is in terms of the trait's own types.
+    async fn twice(&self) -> (Self::Item, Self::Item) {
+        (self.first(), self.first())
+    }
+}
+
+impl Source for One {
+    type Item = u32;
+    fn first(&self) -> u32 {
+        self.0
+    }
+}
+
+async fn pair<S: Source>(s: &S) -> (S::Item, S::Item) {
+    let both = s.twice();
+    both.await
+}
+
+#[test]
+fn of_trait_types() {
+    assert_eq!(block_on(pair(&One(4))), (4, 4));
+    assert_eq!(block_on(One(5).twice()), (5, 5));
+}
