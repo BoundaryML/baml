@@ -347,7 +347,22 @@ fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String>
     complete_lockfile(cargo, &versions, false)?;
     let after = only_libraries(&read(&versions.join(CARGO_LOCK))?);
     if home.join(CARGO_TOML).is_file() {
-        // The lockfile is of something else.
+        // The lockfile is of something else, so baml leaves it alone. It still
+        // has to have every library for `--locked`.
+        let added = added_libraries(&before, &after)?;
+        if locked && !added.is_empty() {
+            let more = match added.len() {
+                ..=3 => String::new(),
+                n => format!(" and {} more", n - 3),
+            };
+            bail!(
+                "`--locked` is set, and the program needs Rust libraries that are not in {}: \
+                 {}{more}. baml does not change that file, because the {CARGO_TOML} next to it \
+                 has nothing to do with BAML",
+                path.display(),
+                added[..added.len().min(3)].join(", ")
+            );
+        }
         return Ok(after);
     }
     if after != before {

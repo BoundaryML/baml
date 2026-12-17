@@ -141,7 +141,7 @@ impl OutsidePackage {
 
     /// Writes its folder in the project at `home`.
     pub(super) fn write(&self, home: &Path) -> Result<()> {
-        let folder = own_folder(home, &self.folder(home))?;
+        let folder = own_crate(home, &self.folder(home))?;
         let manifest = format!(
             "# {DO_NOT_EDIT}\n{}",
             toml::to_string(&self.cargo_toml(home)?)?
@@ -360,13 +360,17 @@ impl OutsidePackage {
         if path.parent() == Some(&self.home.join(GENERATED_DIR)) {
             let files = NativeFiles;
             let own = (self.dir.clone(), self.name.clone());
-            let uses = read_package(&files, &self.dir).dependencies.into_iter();
-            let uses = uses
-                .filter_map(|dependency| dependency.root.ok())
-                .map(|dir| {
-                    let name = read_package(&files, &dir).name;
-                    (dir, name)
-                });
+            let mut packages = Packages::new(&files);
+            let uses: Vec<PathBuf> = packages
+                .load(&self.dir)
+                .dependencies
+                .iter()
+                .filter_map(|dependency| dependency.root.clone().ok())
+                .collect();
+            let uses = uses.into_iter().map(|dir| {
+                let name = read_package(&files, &dir).name;
+                (dir, name)
+            });
             let file_name = path.file_name().unwrap_or_default();
             let found = std::iter::once(own)
                 .chain(uses)
@@ -425,10 +429,11 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         runtime.insert("features".into(), vec!["tokio"].into());
         runtime.insert("optional".into(), true.into());
         dependencies.insert("baml_native_rt".into(), runtime.into());
+        own_crate(&home.dir, &versions)?;
         for (package, name) in packages.iter().zip(&names) {
             let folder = versions.join(name);
             let manifest = package.versions_toml(&home.dir, &folder)?;
-            own_folder(&home.dir, &folder)?;
+            own_crate(&home.dir, &folder)?;
             write_crate(&home.dir, &folder, &manifest)?;
             let source = toml::Table::from_iter([("path".to_owned(), name.clone().into())]);
             dependencies.insert(format!("{VERSIONS_CRATE}_{name}"), source.into());
@@ -438,7 +443,6 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         if is_root {
             manifest.insert("workspace".into(), toml::Table::new().into());
         }
-        own_folder(&home.dir, &versions)?;
         write_crate(&home.dir, &versions, &manifest)?;
     }
     for folder in [versions, home.dir.join(OUTSIDE_DIR)] {
@@ -483,6 +487,21 @@ fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
         bail!(
             "baml has to write to {}, but the `{CARGO_TOML}` there is not from baml. Move that \
              folder somewhere else",
+            folder.display()
+        );
+    }
+    Ok(resolved)
+}
+
+/// [`own_folder`] for the folder of a crate that baml writes: it is new, empty
+/// or from baml.
+fn own_crate(home: &Path, folder: &Path) -> Result<PathBuf> {
+    let resolved = own_folder(home, folder)?;
+    let is_empty = fs::read_dir(folder).map_or(true, |mut entries| entries.next().is_none());
+    if !is_empty && !is_written_by_baml(folder) {
+        bail!(
+            "baml has to write to {}, but it has files that are not from baml. Move them \
+             somewhere else",
             folder.display()
         );
     }
@@ -643,8 +662,12 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let home = real_path(temp.path());
         let folder = home.join(OUTSIDE_DIR).join("auth");
-        own_folder(&home, &folder).unwrap();
+        own_crate(&home, &folder).unwrap();
         fs::create_dir_all(&folder).unwrap();
+        own_crate(&home, &folder).unwrap();
+        fs::write(folder.join("notes.txt"), "mine").unwrap();
+        let error = own_crate(&home, &folder).unwrap_err().to_string();
+        assert!(error.contains("files that are not from baml"), "{error}");
         fs::write(folder.join(CARGO_TOML), format!("# {DO_NOT_EDIT}\n")).unwrap();
         own_folder(&home, &folder).unwrap();
         fs::write(folder.join(CARGO_TOML), "[package]\n").unwrap();

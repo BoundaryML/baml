@@ -157,7 +157,8 @@ pub(crate) fn sync(
     // The user's `Cargo.toml` refers to the generated crate, so that has to
     // stay after the last Rust function is gone.
     let is_ours = is_ours(db, root, home);
-    if !bcu.has_rust() && !(has_manifest && is_ours) {
+    // A package with only a Rust library is needed if another one uses it.
+    if !bcu.has_rust() && !has_manifest {
         return Ok(None);
     }
     let manifest = manifest?;

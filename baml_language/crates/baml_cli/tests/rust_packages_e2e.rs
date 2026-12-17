@@ -639,6 +639,63 @@ fn outside_packages_that_use_each_other() {
 }
 
 #[test]
+fn what_outside_packages_need_from_their_authors_workspace() {
+    let project = Project::empty();
+    their_workspace(&project);
+    // A package with only a Rust library, which `auth` uses.
+    project.write(
+        "theirs/packages/helper/baml.toml",
+        "[package]\nname = \"helper\"\n",
+    );
+    project.write(
+        "theirs/packages/helper/baml_src/main.baml",
+        "function one() -> int { 1 }\n",
+    );
+    project.write(
+        "theirs/packages/helper/Cargo.toml",
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [lib]\npath = \"baml_src/lib.rs\"\n\n[dependencies]\nbaml_helper = { workspace = true }\n",
+    );
+    project.write(
+        "theirs/packages/helper/baml_src/lib.rs",
+        "pub const WORD: &str = \"helper\";\n",
+    );
+    // And a BAML package with Rust, whose generated crate `auth` uses.
+    project.add_package("theirs/packages/search/", "search");
+    project.replace(
+        "theirs/packages/auth/baml.toml",
+        "name = \"auth\"\n",
+        "name = \"auth\"\n\n[dependencies]\nhelper = { path = \"../helper\" }\n\
+         search = { path = \"../search\" }\n",
+    );
+    project.works("theirs", &["check"]);
+    project.replace(
+        "theirs/Cargo.toml",
+        "shared = { path = \"shared\" }\n",
+        "shared = { path = \"shared\" }\nhelper = { path = \"packages/helper\" }\n",
+    );
+    project.replace(
+        "theirs/packages/auth/Cargo.toml",
+        "shared = { workspace = true }\n",
+        "shared = { workspace = true }\nhelper = { workspace = true }\n\
+         baml_search = { workspace = true }\n",
+    );
+    project.replace(
+        "theirs/packages/auth/baml_src/lib.rs",
+        "baml_auth::link!(pub struct Package);",
+        "baml_auth::link!(pub struct Package);\nuse baml_search::impls as _;\n\
+         pub const HELPER: &str = helper::WORD;",
+    );
+    project.add_app(
+        "app/",
+        "auth = { path = \"../theirs/packages/auth\" }",
+        "auth.hash(\"app\")",
+    );
+    let printed = project.works("app", &["run", "main", "--native"]);
+    assert!(printed.contains("61 shared one 1.2.3 app"), "{printed}");
+}
+
+#[test]
 fn an_unfinished_outside_package_that_nothing_calls() {
     let project = Project::new();
     project.add_package("theirs/", "other");
@@ -654,6 +711,36 @@ fn an_unfinished_outside_package_that_nothing_calls() {
     project.replace("baml.toml", "\"theirs\"", &format!("\"{theirs}\""));
     let printed = project.works("", &["run", "main", "--native"]);
     assert!(printed.contains("auth hi"), "{printed}");
+
+    // With a `Cargo.toml` that has nothing to do with BAML, `--locked` has no
+    // `Cargo.lock` to check against.
+    let unrelated = Project::empty();
+    unrelated.write("baml.toml", "[package]\nname = \"app\"\n\n[dependencies]\n");
+    unrelated.replace(
+        "baml.toml",
+        "[dependencies]\n",
+        &format!(
+            "[dependencies]\nauth = {{ path = \"{}\" }}\n",
+            project.path("").display().to_string().replace('\\', "/")
+        ),
+    );
+    unrelated.write(
+        "baml_src/main.baml",
+        "function main() -> string { auth.main() }\n",
+    );
+    unrelated.write(
+        "Cargo.toml",
+        "[package]\nname = \"unrelated\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    unrelated.write("src/main.rs", "fn main() {}\n");
+    unrelated.fails(
+        "",
+        &["run", "main", "--native", "--locked"],
+        &["has nothing to do with BAML"],
+    );
+    let printed = unrelated.works("", &["run", "main", "--native"]);
+    assert!(printed.contains("auth hi"), "{printed}");
+    assert!(!unrelated.path("Cargo.lock").exists());
 
     // Only BAML can use its Rust, also without a workspace.
     outer.works("theirs", &["check"]);
