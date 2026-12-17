@@ -107,7 +107,8 @@ class PackageManagerArtifactsTest(unittest.TestCase):
             self.assertIn("options=('!strip')", (output / "aur/baml-bin/PKGBUILD").read_text())
             for option in ("!lto", "!debug"):
                 self.assertIn(f"options = {option}", (output / "aur/baml/.SRCINFO").read_text())
-            self.assertIn("--bin baml-cli --bin baml-pack-host", aur_source)
+            self.assertIn("--profile release-cli --frozen --bin baml-cli", aur_source)
+            self.assertIn("--release --frozen --bin baml-pack-host", aur_source)
             self.assertIn("python wrapper/build", aur_source)
             self.assertIn("--no-self-update", aur_source)
             self.assertNotIn("--version", aur_source)
@@ -148,8 +149,9 @@ build
                 cwd=root, env={**os.environ, "BAML_GIT_SHA": "unrelated-ambient-commit"},
                 check=True, capture_output=True, text=True,
             )
-            self.assertIn(f"cargo build --release --frozen --bin baml-cli --bin baml-pack-host commit={SOURCE_COMMIT} toolchain=stable target=target", result.stdout)
-            self.assertIn(f"python wrapper/build --cli target/release/baml-cli --pack-host target/release/baml-pack-host --no-self-update --output target/release/baml commit={SOURCE_COMMIT}", result.stdout)
+            self.assertIn(f"cargo build --profile release-cli --frozen --bin baml-cli commit={SOURCE_COMMIT} toolchain=stable target=target", result.stdout)
+            self.assertIn(f"cargo build --release --frozen --bin baml-pack-host commit={SOURCE_COMMIT} toolchain=stable target=target", result.stdout)
+            self.assertIn(f"python wrapper/build --cli target/release-cli/baml-cli --pack-host target/release/baml-pack-host --no-self-update --output target/release/baml commit={SOURCE_COMMIT}", result.stdout)
 
     def test_rejects_an_invalid_source_commit_before_generating_packages(self):
         with tempfile.TemporaryDirectory() as temporary:
