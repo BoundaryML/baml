@@ -1,4 +1,3 @@
-use rayon::prelude::*;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -11,6 +10,7 @@ use baml_db::{
     workspace::{NativeFiles, Packages},
 };
 use clap::Args;
+use rayon::prelude::*;
 
 use crate::{
     ExitCode,

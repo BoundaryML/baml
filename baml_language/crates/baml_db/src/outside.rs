@@ -5,10 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use baml_base::{SourceRoot, SourceRootKind};
 use sha2::{Digest as _, Sha256};
 
-use crate::{
-    canonicalize_lossy,
-    workspace::{NativeFiles, locate},
-};
+use crate::canonicalize_lossy;
 
 /// The top of the workspace that the package at `root` is in, or its folder.
 /// Without links.
@@ -16,12 +13,12 @@ pub fn home_of(db: &dyn baml_compiler2_hir::Db, root: SourceRoot) -> PathBuf {
     home_of_folder(root.path(db))
 }
 
-/// [`home_of`] for the folder of a package: what [`locate`] finds as its
-/// workspace.
+/// [`home_of`] for the folder of a package, by
+/// [`baml_project_root::find_baml_home`], like everything else baml writes.
 #[must_use]
 pub fn home_of_folder(dir: &Path) -> PathBuf {
     let dir = real(dir);
-    locate(&NativeFiles, &dir).workspace.unwrap_or(dir)
+    baml_project_root::find_baml_home(&dir).unwrap_or(dir)
 }
 
 fn real(path: &Path) -> PathBuf {
