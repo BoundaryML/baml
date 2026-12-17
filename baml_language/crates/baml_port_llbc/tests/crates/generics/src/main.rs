@@ -245,7 +245,17 @@ fn run<W: Sink>(text: &str, sink: W) -> std::io::Result<()> {
     Ok(())
 }
 
+struct Stack<T>(Vec<T>);
+
+impl<T> Stack<T> {
+    /// An inline const of a generic function, which Charon leaves unevaluated.
+    fn width(&self) -> usize {
+        self.0.len() + const { 3 }
+    }
+}
+
 fn main() {
+    println!("{}", Stack(vec![1, 2]).width());
     intervals::check();
     ids::check();
     pieces::check();

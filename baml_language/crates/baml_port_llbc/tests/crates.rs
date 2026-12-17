@@ -395,6 +395,7 @@ fn generics() {
         "generics",
         &[
             "generics::main",
+            "generics::{Stack<T>}::width",
             "generics::number",
             "generics::parse",
             "generics::{Outcome<T>}::and_then",
