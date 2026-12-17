@@ -523,7 +523,10 @@ pub fn link_wasm_artifact(
         OsString::from("--growable-table"),
         OsString::from("--stack-first"),
         OsString::from("-z"),
-        OsString::from("stack-size=4194304"),
+        // 1 MiB Rust/C call stack (wasm32 default): compiled BAML frames run on
+        // heap-allocated `BexTaskStack`s rather than the linear-memory C stack,
+        // keeping per-instance memory low for 128 MiB Cloudflare Workers isolates.
+        OsString::from("stack-size=1048576"),
     ];
     if strip {
         args.push(OsString::from("-O2"));

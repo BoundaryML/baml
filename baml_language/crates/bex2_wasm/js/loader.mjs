@@ -234,7 +234,12 @@ function nextMacrotask(fn) {
     browserMacrotask(fn);
     return;
   }
-  setTimeout(fn, 0);
+  // On Cloudflare Workers (`workerd`), a chained 0 ms timer is immediately
+  // expired and can be re-dispatched back-to-back by the KJ event loop before
+  // polling inbound HTTP requests. Use a 1 ms delay when yielding after a full
+  // CPU tick slice so concurrent requests and I/O completions can interleave
+  // (normal sub-budget requests never hit `nextMacrotask`).
+  setTimeout(fn, isCloudflareWorkers ? 1 : 0);
 }
 
 function makeDefaultSink(stream) {
@@ -1316,6 +1321,8 @@ export class BamlRuntime {
     if (o.taskStackSize !== undefined) cfg.task_stack_size = o.taskStackSize;
     if (o.timeSliceMs !== undefined) cfg.time_slice_ns = Math.round(o.timeSliceMs * 1e6);
     if (o.fuel !== undefined) cfg.fuel = o.fuel;
+    if (o.maxTurnPolls !== undefined) cfg.max_turn_polls = o.maxTurnPolls;
+    if (o.maxTickPolls !== undefined) cfg.max_tick_polls = o.maxTickPolls;
     if (o.gcStress) cfg.gc_stress = true;
     if (o.args !== undefined) cfg.args = o.args.map(String);
     try {
