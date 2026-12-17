@@ -8,6 +8,8 @@ pub mod abi;
 pub mod exceptions;
 pub mod layout;
 pub mod program_descriptor;
+pub mod runtime_imports;
+pub mod runtime_symbols;
 pub mod static_meta;
 pub mod worker;
 
@@ -19,6 +21,7 @@ pub use bex2_heap_types::site_table;
 pub use exceptions::*;
 pub use layout::*;
 pub use program_descriptor::*;
+pub use runtime_symbols::*;
 pub use static_meta::*;
 pub use worker::*;
 
