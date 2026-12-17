@@ -1,0 +1,12 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × mismatched types
+   ╭─[trace_hook_span_failure_context.baml:4:66]
+ 4 │     trace.start_span("failure").fail_with_context("replacement", { "error": "raw" });
+   ·                                                                  ─────────┬────────
+   ·                                                                           ╰── expected `baml.errors.Context`, found `map<string, string>`
+   ╰────

@@ -1,0 +1,53 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [hir] E0149
+
+  × duplicate serialized key `k` in class
+   ╭─[json_attribute_duplicate_keys.baml:4:57]
+ 4 │ class TwoRenamesToOneKey { a: string @json.rename("k"), b: string @json.rename("k") }
+   ·                            ┬                            ┬
+   ·                            │                            ╰── also serialized as `k` here
+   ·                            ╰── key `k` first serialized here
+   ╰────
+
+  [hir] E0149
+
+  × duplicate serialized key `b` in class
+   ╭─[json_attribute_duplicate_keys.baml:7:56]
+ 7 │ class RenameToFieldName { a: string @json.rename("b"), b: string }
+   ·                           ┬                            ┬
+   ·                           │                            ╰── also serialized as `b` here
+   ·                           ╰── key `b` first serialized here
+   ╰────
+
+  [hir] E0149
+
+  × duplicate serialized key `k` in enum
+    ╭─[json_attribute_duplicate_keys.baml:10:54]
+ 10 │ enum TwoVariantRenamesToOneKey { A @json.rename("k") B @json.rename("k") }
+    ·                                  ┬                   ┬
+    ·                                  │                   ╰── also serialized as `k` here
+    ·                                  ╰── key `k` first serialized here
+    ╰────
+
+  [hir] E0149
+
+  × duplicate serialized key `x` in class
+    ╭─[json_attribute_duplicate_keys.baml:13:55]
+ 13 │ class AliasAndRenameToOneKey { a: string @alias("x"), b: string @json.rename("x") }
+    ·                                ┬                      ┬
+    ·                                │                      ╰── also serialized as `x` here
+    ·                                ╰── key `x` first serialized here
+    ╰────
+
+  [hir] E0149
+
+  × duplicate serialized key `x` in enum
+    ╭─[json_attribute_duplicate_keys.baml:14:52]
+ 14 │ enum VariantAliasAndRenameToOneKey { A @alias("x") B @json.rename("x") }
+    ·                                      ┬             ┬
+    ·                                      │             ╰── also serialized as `x` here
+    ·                                      ╰── key `x` first serialized here
+    ╰────

@@ -1,0 +1,109 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0186
+
+  × `FallbackWithoutTag` has a `@json.fallback` field, so it needs a literal field to name the union's tag, such as `type: "UNKNOWN"`
+   ╭─[json_attribute_field_shapes.baml:5:7]
+ 5 │ class FallbackWithoutTag { raw: map<string, json> @json.fallback }
+   ·       ──────────────────
+   ╰────
+
+  [type] E0186
+
+  × `@skip` leaves `x` out of JSON, which its `@json` role needs
+   ╭─[json_attribute_field_shapes.baml:8:24]
+ 8 │ class SkippedFlatten { x: map<string, json> @json.flatten @skip }
+   ·                        ─
+   ╰────
+
+  [type] E0186
+
+  × `SkippedFallbackTag` has a `@json.fallback` field, so it needs a literal field to name the union's tag, such as `type: "UNKNOWN"`
+    ╭─[json_attribute_field_shapes.baml:11:7]
+ 11 │ class SkippedFallbackTag { type: "x" @skip, raw: map<string, json> @json.fallback }
+    ·       ──────────────────
+    ╰────
+
+  [type] E0186
+
+  × `@skip` leaves `type` out of JSON, which its `@json` role needs
+    ╭─[json_attribute_field_shapes.baml:11:28]
+ 11 │ class SkippedFallbackTag { type: "x" @skip, raw: map<string, json> @json.fallback }
+    ·                            ────
+    ╰────
+
+  [type] E0186
+
+  × `FlattenAndFallbackOnOneField` can have only one `@json.flatten` or `@json.fallback` field
+    ╭─[json_attribute_field_shapes.baml:14:49]
+ 14 │ class FlattenAndFallbackOnOneField { type: "x", raw: map<string, json> @json.flatten @json.fallback }
+    ·                                                 ───
+    ╰────
+
+  [type] E0186
+
+  × `@json.flatten` needs a `map<string, json>` field, and `x` is not one
+    ╭─[json_attribute_field_shapes.baml:17:25]
+ 17 │ class FlattenOnString { x: string @json.flatten }
+    ·                         ─
+    ╰────
+
+  [type] E0186
+
+  × `@json.fallback` needs a `map<string, json>` field, and `x` is not one
+    ╭─[json_attribute_field_shapes.baml:18:39]
+ 18 │ class FallbackOnMapOfInt { type: "x", x: map<string, int> @json.fallback }
+    ·                                       ─
+    ╰────
+
+  [type] E0186
+
+  × `x` holds keys of the object through `@json.flatten`, so it has no key for `@json.rename` to set
+    ╭─[json_attribute_field_shapes.baml:21:24]
+ 21 │ class RenamedFlatten { x: map<string, json> @json.flatten @json.rename("y") }
+    ·                        ─
+    ╰────
+
+  [type] E0186
+
+  × `TwoFlattens` can have only one `@json.flatten` or `@json.fallback` field
+    ╭─[json_attribute_field_shapes.baml:24:57]
+ 24 │ class TwoFlattens { x: map<string, json> @json.flatten, y: map<string, json> @json.flatten }
+    ·                                                         ─
+    ╰────
+
+  [type] E0186
+
+  × `FlattenAndFallback` can have only one `@json.flatten` or `@json.fallback` field
+    ╭─[json_attribute_field_shapes.baml:25:75]
+ 25 │ class FlattenAndFallback { type: "x", x: map<string, json> @json.flatten, y: map<string, json> @json.fallback }
+    ·                                                                           ─
+    ╰────
+
+  [type] E0186
+
+  × `FallbackWithNonLiteral` has a `@json.fallback` field, so its other fields must be literals, and `name` is not one
+    ╭─[json_attribute_field_shapes.baml:28:43]
+ 28 │ class FallbackWithNonLiteral { type: "x", name: string, raw: map<string, json> @json.fallback }
+    ·                                           ────
+    ╰────
+
+  [hir] E0016
+
+  × attribute `@json.omit_nulls` is not valid on a class field; allowed: `@@json.omit_nulls` on a class
+    ╭─[json_attribute_field_shapes.baml:32:37]
+ 32 │ class OmitNullsOnField { a: string? @json.omit_nulls }
+    ·                                     ────────┬───────
+    ·                                             ╰── not valid here
+    ╰────
+
+  [hir] E0016
+
+  × attribute `@@json.flatten` is not valid on a class; allowed: `@json.flatten` on a class field
+    ╭─[json_attribute_field_shapes.baml:33:45]
+ 33 │ class FlattenOnClass { a: map<string, json> @@json.flatten }
+    ·                                             ───────┬──────
+    ·                                                    ╰── not valid here
+    ╰────
