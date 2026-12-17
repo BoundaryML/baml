@@ -187,7 +187,7 @@ pub(crate) fn drop_unused(cx: &Cx, fns: &mut Vec<FnIr>) {
     };
     let (mut unused, mut kept): (Vec<_>, Vec<_>) = std::mem::take(fns)
         .into_iter()
-        .partition(|f| is_derived_fmt(cx, f.id));
+        .partition(|f| f.id.is_some_and(|id| is_derived_fmt(cx, id)));
     let mut names: BTreeSet<String> = kept.iter().flat_map(called).collect();
     loop {
         let (used, rest): (Vec<_>, Vec<_>) =

@@ -94,6 +94,7 @@ fixtures!(
     std_values,
     debugs,
     early_returns,
+    drop_glue,
     statics,
     conversions,
     std_paths,

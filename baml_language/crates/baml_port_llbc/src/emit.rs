@@ -510,7 +510,7 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         let mut stmts = l.lower_fn(body, Some(d.def_id));
         crate::passes::restructure(&mut l.locals, &mut stmts);
         fns.push(FnIr {
-            id: d.def_id,
+            id: Some(d.def_id),
             name: cx.fn_ref(d.def_id),
             decl: name,
             ns: cx.ns_of(d.def_id),
@@ -545,6 +545,7 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                 .any(|a| matches!(a, Attribute::Builtin(AttributeKind::ShouldPanic { .. }))),
         });
     }
+    fns.append(&mut cx.drop_fns.borrow_mut().fns);
     if crate::results::apply(&mut fns, &rust_throws(cx, boundary)) {
         cx.need(Support::Std);
     }
@@ -573,7 +574,8 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         // and could not run.
         if let Some(holes) = holes(&f.body) {
             f.body = vec![Stmt::Expr(Expr::Hole(holes.what.clone(), None, None))];
-            cx.holed.borrow_mut().insert(f.id, holes);
+            let id = f.id.expect("drop glue with a hole is not written");
+            cx.holed.borrow_mut().insert(id, holes);
         }
         let names = name_locals(&f.locals);
         let e = Emit {

@@ -173,6 +173,23 @@ impl<'a, 'b> Lower<'a, 'b> {
         defs(&body.body, &mut all_defs);
         let (single_def, reassigned) = all_defs.keys().partition(|l| all_defs[*l].len() == 1);
         Lower {
+            single_def,
+            used_once: used_once(&body.body),
+            reassigned,
+            ..Lower::bare(cx, g, locals, rty, ret_unit)
+        }
+    }
+
+    /// A function with the locals `locals`, of the Rust types `rty`, and no
+    /// MIR body of its own.
+    pub(crate) fn bare(
+        cx: &'b Cx<'a>,
+        g: &'b GenericParams,
+        locals: Vec<Local>,
+        rty: Vec<Ty>,
+        ret_unit: bool,
+    ) -> Self {
+        Lower {
             cx,
             of: None,
             g,
@@ -181,10 +198,10 @@ impl<'a, 'b> Lower<'a, 'b> {
             aliases: BTreeMap::new(),
             reborrowed: BTreeSet::new(),
             lent: vec![],
-            single_def,
-            used_once: used_once(&body.body),
+            single_def: BTreeSet::new(),
+            used_once: BTreeSet::new(),
             binders: vec![],
-            reassigned,
+            reassigned: BTreeSet::new(),
             in_out: vec![],
             unpacked: vec![],
             held: vec![],

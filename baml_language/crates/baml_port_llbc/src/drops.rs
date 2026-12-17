@@ -5,8 +5,9 @@
 
 use crate::cx::{Adt, Cx, Foreign, foreign_ty};
 use crate::inst;
-use crate::ir::{Arm, Block, Expr, Lit, LocalId, Origin, Pattern, Stmt};
+use crate::ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Origin, Pattern, Stmt};
 use crate::lower::Lower;
+use crate::results::FnIr;
 use crate::std_table::rstd;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast::{self as llbc, StatementKind};
@@ -15,7 +16,126 @@ use charon_lib::ast::{
     Operand, Place, Rvalue, ScalarTy, TraitImplId, Ty, TyKind, TypeDeclId, TypeDeclKind,
     TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+/// The drop function of each struct and enum of no type parameter, as rustc
+/// has `drop_in_place::<T>`: written once rather than at each drop, so that
+/// glue stays as large as the type, and able to drop a type that holds
+/// itself.
+#[derive(Default)]
+pub(crate) struct DropFns {
+    /// The full name of the function of each type, or none when what it
+    /// would do has a hole.
+    glue: HashMap<Ty, Option<String>>,
+    /// The types by the full names of their functions.
+    by_name: HashMap<String, Ty>,
+    /// How many functions are being written, one inside another.
+    open: usize,
+    /// The types written since the outermost of those began.
+    since: Vec<Ty>,
+    pub fns: Vec<FnIr>,
+}
+
+impl DropFns {
+    /// Gives a hole to each function that calls one with a hole. Inside a
+    /// cycle of types a call is written before the callee is known to have
+    /// none.
+    fn settle(&mut self) {
+        loop {
+            let holed: BTreeSet<&String> = (self.since.iter())
+                .filter(|t| self.glue[*t].is_none())
+                .flat_map(|t| self.by_name.iter().filter(move |(_, of)| *of == t))
+                .map(|(name, _)| name)
+                .collect();
+            let calls_holed = |f: &FnIr| {
+                let mut found = false;
+                ir::block_visit(&f.body, &mut |e| {
+                    found |= matches!(e, Expr::Call(p, _) if p.len() == 1 && holed.contains(&p[0]));
+                });
+                found
+            };
+            let newly: Vec<String> = self
+                .fns
+                .iter()
+                .filter(|f| calls_holed(f))
+                .map(|f| f.name.clone())
+                .collect();
+            if newly.is_empty() {
+                break;
+            }
+            self.fns.retain(|f| !newly.contains(&f.name));
+            for name in newly {
+                self.glue.insert(self.by_name[&name].clone(), None);
+            }
+        }
+        self.since.clear();
+    }
+}
+
+/// Writes the drop function of `t`, a struct or enum `r`.
+fn write_drop_fn(cx: &Cx, t: &Ty, r: &TypeDeclRef) -> Option<String> {
+    let ns = cx.ns_of(r.id);
+    let stem = format!("drop__{}", inst::mangle(&cx.ty_str(t)));
+    let (decl, name) = {
+        let mut fns = cx.drop_fns.borrow_mut();
+        let (mut decl, mut n) = (stem.clone(), 1);
+        while fns.by_name.contains_key(&Cx::qualify(&ns, &decl)) {
+            n += 1;
+            decl = format!("{stem}_{n}");
+        }
+        let name = Cx::qualify(&ns, &decl);
+        fns.glue.insert(t.clone(), Some(name.clone()));
+        fns.by_name.insert(name.clone(), t.clone());
+        fns.open += 1;
+        (decl, name)
+    };
+    let g = GenericParams::empty();
+    let locals = vec![
+        Local::new(None, B::Void, Origin::Return),
+        Local::new(Some("value".into()), cx.ty(t, &g), Origin::Param),
+    ];
+    let mut l = Lower::bare(cx, &g, locals, vec![Ty::mk_unit(), t.clone()], true);
+    // A hole here is the caller's, which drops what has none.
+    let (current, holes) = (cx.current.replace(decl.clone()), cx.holes.take());
+    let body = l.adt_glue(&Expr::Local(1), r, &[r.id]);
+    cx.current.replace(current);
+    cx.holes.replace(holes);
+    let mut fns = cx.drop_fns.borrow_mut();
+    fns.open -= 1;
+    fns.since.push(t.clone());
+    match body.filter(|b| !has_hole(b)) {
+        Some(mut body) => {
+            crate::passes::restructure(&mut l.locals, &mut body);
+            fns.fns.push(FnIr {
+                id: None,
+                name,
+                decl,
+                ns,
+                locals: l.locals,
+                body,
+                params: vec![1],
+                result: B::Void,
+                generics: vec![],
+                is_test: false,
+                should_panic: false,
+                fixed_sig: false,
+            });
+        }
+        None => {
+            fns.glue.insert(t.clone(), None);
+        }
+    }
+    if fns.open == 0 {
+        fns.settle();
+    }
+    fns.glue[t].clone()
+}
+
+fn has_hole(b: &Block) -> bool {
+    let mut found = false;
+    ir::block_visit(b, &mut |e| found |= matches!(e, Expr::Hole(..)));
+    found
+}
 
 /// `Drop` impls of the crate's types.
 pub(crate) type DropImpls = BTreeMap<TypeDeclId, TraitImplId>;
@@ -475,6 +595,11 @@ impl Lower<'_, '_> {
         };
         match t.kind() {
             TyKind::Array(t, ..) | TyKind::Slice(t, _) => each(self, t),
+            TyKind::Adt(r) if self.has_drop_fn(t, r) => {
+                let known = self.cx.drop_fns.borrow().glue.get(t).cloned();
+                let name = known.unwrap_or_else(|| write_drop_fn(self.cx, t, r))?;
+                Some(vec![Stmt::Expr(Expr::Call(vec![name], vec![e.clone()]))])
+            }
             TyKind::Adt(r)
                 if outer.contains(&r.id)
                     && self
@@ -533,28 +658,7 @@ impl Lower<'_, '_> {
                     let arms = vec![arm(self, 0, "value")?, arm(self, 1, "error")?];
                     Some(vec![Stmt::Match(e.clone(), arms)])
                 }
-                Adt::Struct(_) => {
-                    let own = self.drop_call(e, r)?;
-                    let fields = self.named_fields(r, None)?;
-                    let rest = fields
-                        .into_iter()
-                        .flat_map(|(name, t)| self.dropped_in(&e.clone().field(name), &t, &within));
-                    Some(own.into_iter().chain(rest).collect())
-                }
-                Adt::DataEnum(_) => {
-                    let mut own = self.drop_call(e, r)?;
-                    let TypeDeclKind::Enum(variants) = &self.cx.k.type_decls.get(r.id)?.kind else {
-                        return None;
-                    };
-                    let ids: Vec<VariantId> = variants.indices().collect();
-                    let mut arms = vec![];
-                    for v in ids {
-                        let fields = self.named_fields(r, Some(v))?;
-                        arms.push(self.glue_arm(r, v, &fields, &within));
-                    }
-                    own.push(Stmt::Match(e.clone(), arms));
-                    Some(own)
-                }
+                Adt::Struct(_) | Adt::DataEnum(_) => self.adt_glue(e, r, &within),
                 Adt::Foreign(key) if closes(&key) => {
                     Some(vec![Stmt::Expr(e.clone().method("close", vec![]))])
                 }
@@ -578,6 +682,42 @@ impl Lower<'_, '_> {
             },
             _ => None,
         }
+    }
+
+    /// Whether a value of `t`, a struct or enum `r`, is dropped by a call of
+    /// its drop function.
+    fn has_drop_fn(&self, t: &Ty, r: &TypeDeclRef) -> bool {
+        matches!(self.cx.adt(r), Adt::Struct(_) | Adt::DataEnum(_))
+            && !self.cx.owns(t)
+            && crate::os::handle(self.cx, r.id).is_none()
+            && crate::outline::is_closed(t)
+    }
+
+    /// What dropping `e`, a struct or enum `r`, does: its own `Drop`, then
+    /// its fields'.
+    fn adt_glue(&mut self, e: &Expr, r: &TypeDeclRef, within: &[TypeDeclId]) -> Option<Block> {
+        let mut own = self.drop_call(e, r)?;
+        let cx = self.cx;
+        match &cx.k.type_decls.get(r.id)?.kind {
+            TypeDeclKind::Struct(_) => {
+                let fields = self.named_fields(r, None)?;
+                let rest = fields
+                    .into_iter()
+                    .flat_map(|(name, t)| self.dropped_in(&e.clone().field(name), &t, within));
+                own.extend(rest.collect::<Vec<_>>());
+            }
+            TypeDeclKind::Enum(variants) => {
+                let ids: Vec<VariantId> = variants.indices().collect();
+                let mut arms = vec![];
+                for v in ids {
+                    let fields = self.named_fields(r, Some(v))?;
+                    arms.push(self.glue_arm(r, v, &fields, within));
+                }
+                own.push(Stmt::Match(e.clone(), arms));
+            }
+            _ => return None,
+        }
+        Some(own)
     }
 
     /// Drops what the closure `e` owns: one this function makes, or the one

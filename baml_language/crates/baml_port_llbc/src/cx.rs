@@ -166,6 +166,7 @@ pub(crate) struct Cx<'a> {
     pub scalars: BTreeSet<TypeDeclId>,
     /// The copies of generic functions, by the types they are for.
     pub copies: BTreeMap<FunDeclId, String>,
+    pub drop_fns: RefCell<crate::drops::DropFns>,
     pub copy_ids: BTreeMap<crate::specialize::Key, FunDeclId>,
     /// What [`crate::traits::dispatched`] gives for the boundary.
     pub dispatched: RefCell<crate::traits::Dispatched>,
@@ -540,6 +541,7 @@ impl<'a> Cx<'a> {
             pointed_to: RefCell::new(None),
             scalars: BTreeSet::new(),
             copies: BTreeMap::new(),
+            drop_fns: RefCell::default(),
             copy_ids: BTreeMap::new(),
             dispatched: RefCell::default(),
             stand_ins: RefCell::default(),

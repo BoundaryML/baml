@@ -14,7 +14,8 @@ use charon_lib::ast::FunDeclId;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct FnIr {
-    pub id: FunDeclId,
+    /// The function it is the body of; none for drop glue.
+    pub id: Option<FunDeclId>,
     /// The name calls use: qualified with its namespace.
     pub name: String,
     /// The name it is declared with.
@@ -791,7 +792,7 @@ mod tests {
 
     fn fn_ir(body: Block) -> FnIr {
         FnIr {
-            id: FunDeclId::ZERO,
+            id: Some(FunDeclId::ZERO),
             name: "g".into(),
             decl: "g".into(),
             ns: vec![],

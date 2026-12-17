@@ -846,7 +846,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
 }
 
 /// Whether `t` has no type parameter in it.
-fn is_closed(t: &Ty) -> bool {
+pub(crate) fn is_closed(t: &Ty) -> bool {
     let mut closed = true;
     t.dyn_visit(|t: &Ty| closed &= !matches!(t.kind(), TyKind::TypeVar(_)));
     closed
