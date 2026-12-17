@@ -53,17 +53,6 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   CARGO_TERM_COLOR: always
-  # CI executes the compiler thousands of times per job — in-process in
-  # `baml_tests`, and as a spawned debug `baml-cli` in the CLI e2e suites — so
-  # test runtime dwarfs compile time here (opt-level 0 test execution was
-  # ~55min of CPU per run across the linux jobs alone). opt-level 1 keeps
-  # debug-assertions on and costs one sccache-cold rebuild after this change
-  # lands; per-package overrides in Cargo.toml (e.g. salsa) still apply on
-  # top. Pinned on both `dev` (dependencies) and `test` (the `--test`
-  # binaries) so the setting is unambiguous, mirroring the DEBUG pins in the
-  # windows job.
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-  CARGO_PROFILE_TEST_OPT_LEVEL: "1"
   RUSTUP_MAX_RETRIES: 10
 
 jobs:

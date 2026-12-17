@@ -8,7 +8,7 @@ set -euo pipefail
 SRC=/home/runner/work/baml/baml
 cd "${SRC}/baml_language"
 export PATH="${MISE_DATA_DIR}/bin:${PATH}" MISE_TRUSTED_CONFIG_PATHS="${SRC}"
-export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_TEST_OPT_LEVEL=1
+export CARGO_INCREMENTAL=0
 # GitHub Actions sets CI=true, and pnpm reads it.
 export CI=true
 BAML_GIT_SHA=$(git -C "${SRC}" rev-parse HEAD)
