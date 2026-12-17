@@ -1618,6 +1618,20 @@ jobs:
           "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir crates/baml_cli/tests/rust_packages/packages/client --all
         working-directory: baml_language
 
+      - name: "Run Wasm browser E2E test in Playwright Chromium"
+        if: matrix.os-label == 'linux'
+        run: |
+          set -euo pipefail
+          ./baml_language/target/debug/baml-cli --agent-skill-check off build --wasm \
+            --project-dir examples/wasm-reflect-demo \
+            -f eval_baml \
+            -o examples/wasm-reflect-demo/dist/playground
+          pw_dir="$RUNNER_TEMP/pw-wasm-e2e"
+          mkdir -p "$pw_dir"
+          npm --prefix "$pw_dir" install --no-save playwright@1.64.1
+          "$pw_dir/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$pw_dir/node_modules" node examples/wasm-reflect-demo/e2e_browser.mjs
+
       - name: "Show sccache stats"
         if: always()
         run: sccache --show-stats

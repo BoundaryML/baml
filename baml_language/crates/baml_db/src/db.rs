@@ -1216,6 +1216,14 @@ impl ProjectDatabase {
         }
     }
 
+    /// Sets `exclude_tests` on `root` alone without mutating transitive
+    /// dependencies (such as shared stdlib roots in a long-lived database).
+    pub fn set_root_exclude_tests(&mut self, root: SourceRoot, exclude: bool) {
+        if root.exclude_tests(self) != exclude {
+            root.set_exclude_tests(self).to(exclude);
+        }
+    }
+
     /// The compiled bytecode of `root`'s program — the root and its
     /// dependency closure, never another workspace root that shares this
     /// database — after the world's check ([`crate::CheckedWorld`]): an

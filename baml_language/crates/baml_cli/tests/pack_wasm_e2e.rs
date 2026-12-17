@@ -3516,13 +3516,32 @@ function check_all() -> string {
     let err: baml.json.DecodeError => "decode_err",
   };
 
-  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain42_ok}|${chain43_res}`;
+  // 9. `baml.json.parse` tags runtime containers as `map<string, baml.json.json>` and
+  //    `baml.json.json[]` (matching the VM) so `_entry_at` produces `(string, baml.json.json)`.
+  let typed_json = baml.json.parse("{\"k\":[1,2]}") catch (_) { _ => null };
+  let json_ty_info = match (typed_json) {
+    let m: map<string, baml.json.json> => {
+      let m_ty = reflect.Type.of_value(m).to_string();
+      let e0_ok = match (m._entry_at(0)) {
+        let p: (string, baml.json.json) => p.0 == "k",
+        null => false,
+      };
+      let a_ty = match (m["k"]) {
+        let a: baml.json.json[] => reflect.Type.of_value(a).to_string(),
+        _ => "bad_arr",
+      };
+      `${m_ty}/${e0_ok}/${a_ty}`
+    },
+    _ => "bad_map",
+  };
+
+  return `${sentinel_ok}|${sentinel_as_int_failed}|${big_ok}|${dup_parse_ok}|${dup_decode_pt.x}|${unreplaced_parse_err}|${unreplaced_decode_err.x}|${int_map_val}|${valid_extra.x}|${bad_extra_num.x}|${bad_extra_surr.x}|${opt_non_null_x}|${opt_null_ok}|${cycle_res.x}|${nested_marker_dup.x}|${nested_marker_single.x}|${chain42_ok}|${chain43_res}|${json_ty_info}`;
 }
 "#,
     )
     .expect("write json_edge_cases.baml");
 
-    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err";
+    let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err|map<string, baml.json.json>/true/baml.json.json[]";
 
     let wasm_out = Command::new(baml_cli_bin())
         .args([
@@ -3711,13 +3730,24 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as mod from "./host_compile.mjs";
 
-// 1. Default instantiation auto-loads the sibling `host_compile.compiler.wasm`.
-const rt = await mod.instantiate();
+// 1. Default instantiation auto-loads the sibling `host_compile.compiler.wasm`
+//    and must NEVER call synchronous `new WebAssembly.Instance(...)` for the
+//    sidecar (Chromium/V8 rejects sync `WebAssembly.Instance` > 8 MiB on the
+//    browser main thread).
+const OrigInstance = WebAssembly.Instance;
+WebAssembly.Instance = function blockedMainThreadSyncInstance(...args) {{
+  throw new RangeError(
+    "WebAssembly.Instance(): Disallowed on the main thread, if the module size is > 8 MB",
+  );
+}};
+let rt = null;
 try {{
+  rt = await mod.instantiate();
   const res = await rt.call("run_sidecar_suite", {{}});
   assert.equal(res, "42|50|root.x|9|type|bad.baml|true|true");
 }} finally {{
-  rt.close();
+  WebAssembly.Instance = OrigInstance;
+  rt?.close();
 }}
 
 // 2. OOM failure isolation: an allocation failure delivering one reflected
@@ -3746,7 +3776,9 @@ WebAssembly.instantiate = async function patchedInstantiate(source, imports) {{
     }});
     return {{ module: res.module, instance: {{ exports: wrappedExports }} }};
   }}
-  if (!injectedOnce) {{
+  // Only fault-inject on the dynamic package instantiation (which imports
+  // `env` / host memory & table), not the zero-import sidecar compiler.
+  if (!injectedOnce && imports && Object.keys(imports).length > 0) {{
     injectedOnce = true;
     failNextHostAlloc = true;
   }}

@@ -739,6 +739,44 @@ function isBufferSource(value) {
   );
 }
 
+async function resolveCompilerOption(raw) {
+  let value = raw;
+  if (value && typeof value.then === "function") {
+    value = await value;
+  }
+  if (value === undefined || value === null) {
+    return { compiler: null, compilerModule: null };
+  }
+  if (typeof value === "function") {
+    return { compiler: value, compilerModule: null };
+  }
+  if (isWasmModule(value)) {
+    const instance = await WebAssembly.instantiate(value, {});
+    return { compiler: instance, compilerModule: value };
+  }
+  if (typeof Response !== "undefined" && value instanceof Response) {
+    if (typeof WebAssembly.instantiateStreaming === "function") {
+      try {
+        const { module, instance } = await WebAssembly.instantiateStreaming(value.clone(), {});
+        return { compiler: instance, compilerModule: module };
+      } catch {
+        // Fallback when the server does not send `application/wasm` MIME type.
+        const buf = await value.arrayBuffer();
+        const { module, instance } = await WebAssembly.instantiate(buf, {});
+        return { compiler: instance, compilerModule: module };
+      }
+    }
+    const buf = await value.arrayBuffer();
+    const { module, instance } = await WebAssembly.instantiate(buf, {});
+    return { compiler: instance, compilerModule: module };
+  }
+  if (isBufferSource(value)) {
+    const { module, instance } = await WebAssembly.instantiate(value, {});
+    return { compiler: instance, compilerModule: module };
+  }
+  return { compiler: value, compilerModule: null };
+}
+
 export class BamlRuntime {
   /**
    * Instantiates `source` (ArrayBuffer/Uint8Array, `WebAssembly.Module`,
@@ -747,10 +785,12 @@ export class BamlRuntime {
    */
   static async instantiate(source, options = {}) {
     let normalizedOptions = options;
-    if (isBufferSource(options.compiler)) {
+    if (options.compiler !== undefined && options.compiler !== null) {
+      const { compiler, compilerModule } = await resolveCompilerOption(options.compiler);
       normalizedOptions = {
         ...options,
-        compiler: await WebAssembly.compile(options.compiler),
+        compiler,
+        _compilerModule: compilerModule,
       };
     }
     const rt = new BamlRuntime(normalizedOptions);
@@ -869,7 +909,7 @@ export class BamlRuntime {
       this.#compilerModule = options.compiler;
       this.#compiler = null;
     } else {
-      this.#compilerModule = null;
+      this.#compilerModule = isWasmModule(options._compilerModule) ? options._compilerModule : null;
       this.#compiler = options.compiler ?? null;
     }
     this.#budgetNs = BigInt(Math.round((options.tickBudgetMs ?? 50) * 1e6));
@@ -1217,6 +1257,18 @@ export class BamlRuntime {
               }
               if (!cleanedUp) {
                 self.#compiler = null;
+                if (self.#compilerModule) {
+                  // Re-instantiate asynchronously so browser main threads do not
+                  // hit V8's 8 MiB synchronous `new WebAssembly.Instance()` cap
+                  // on subsequent compiles after a sidecar trap.
+                  WebAssembly.instantiate(self.#compilerModule, {})
+                    .then((inst) => {
+                      if (!self.#closed && self.#compiler === null) {
+                        self.#compiler = inst;
+                      }
+                    })
+                    .catch(() => {});
+                }
               }
             }
           } else {
