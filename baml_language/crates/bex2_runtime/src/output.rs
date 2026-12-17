@@ -3,7 +3,7 @@
 //! `print`, `eprint` (`baml_rt_sys_write`), and `eprintln` (the resumable
 //! `baml_rt_eprintln_start`) write through [`write_bytes`]. By default that is
 //! a `write(2)` straight to file descriptor 1 or 2: on Linux a raw syscall,
-//! with no libc and no `std::io` lock or buffer in between. An embedder (the
+//! with no libc and no `std::io` buffer in between. An embedder (the
 //! wasm module, which has no file descriptors) registers a writer with
 //! [`set_output_writer`] instead. Native stdlib crates that print reach the
 //! same writer through the exported `baml_rt_write_output`.
@@ -80,11 +80,19 @@ pub fn write_bytes(stream: OutputStream, bytes: &[u8]) {
 /// and short writes. Unbuffered, so nothing needs flushing.
 #[cfg(unix)]
 fn write_fd(stream: OutputStream, mut bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::{Mutex, PoisonError};
+
     use rustix::{io::Errno, stdio};
-    let fd = match stream {
-        OutputStream::Stdout => stdio::stdout(),
-        OutputStream::Stderr => stdio::stderr(),
+
+    // Held across the whole loop, like Go's per-fd write lock, so a write split
+    // into several partial writes never interleaves with another thread's.
+    static STDOUT: Mutex<()> = Mutex::new(());
+    static STDERR: Mutex<()> = Mutex::new(());
+    let (fd, lock) = match stream {
+        OutputStream::Stdout => (stdio::stdout(), &STDOUT),
+        OutputStream::Stderr => (stdio::stderr(), &STDERR),
     };
+    let _guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
     while !bytes.is_empty() {
         match rustix::io::write(fd, bytes) {
             Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),

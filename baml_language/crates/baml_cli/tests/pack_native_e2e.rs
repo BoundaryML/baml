@@ -1008,6 +1008,13 @@ fn pack_native_print_is_a_direct_write_without_std_io() {
         project.path(),
         r#"
 function chatter(id: int, n: int) -> int throws never {
+    let big = id.to_string();
+    let d = 0;
+    while (d < 17) {
+        big = big + big;
+        d += 1;
+    }
+    baml.io.println("big " + big);
     let junk: int[] = [];
     let i = 0;
     while (i < n) {
@@ -1015,6 +1022,7 @@ function chatter(id: int, n: int) -> int throws never {
         baml.io.println("task " + id.to_string() + " line " + i.to_string() + " " + junk.length().to_string());
         i += 1;
     }
+    baml.io.println("big " + big);
     n
 }
 
@@ -1089,9 +1097,17 @@ function main(tasks: int = 4, lines: int = 200) -> int throws never {
         "a string longer than the runtime's 1 KiB inline copy buffer"
     );
     let mut seen = std::collections::BTreeSet::new();
+    let mut big_lines = 0;
     let mut result = None;
     for line in lines {
         match line.split(' ').collect::<Vec<_>>().as_slice() {
+            // Larger than any pipe buffer, so each takes several partial writes.
+            ["big", digits] => {
+                assert_eq!(digits.len(), 1 << 17, "torn big line");
+                let first = digits.chars().next().unwrap();
+                assert!(digits.chars().all(|c| c == first), "interleaved big line");
+                big_lines += 1;
+            }
             ["task", id, "line", i, len] => {
                 let i: usize = i.parse().unwrap();
                 assert_eq!(len.parse::<usize>().unwrap(), i + 1, "torn line: {line}");
@@ -1102,6 +1118,7 @@ function main(tasks: int = 4, lines: int = 200) -> int throws never {
         }
     }
     assert_eq!(seen.len(), 4 * 200);
+    assert_eq!(big_lines, 4 * 2);
     assert_eq!(result.as_deref(), Some("800"));
     assert!(stderr.contains("stderr: héllo ✓\n"), "stderr was: {stderr}");
 
