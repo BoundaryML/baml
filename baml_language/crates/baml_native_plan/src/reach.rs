@@ -2723,6 +2723,7 @@ mod tests {
             display_name: Name::new(name),
             kind,
             edges: Vec::new(),
+            symbol_suffix: None,
             meta_digest: Digest::default(),
             module_digest: Digest::default(),
             meta: BcuMeta {

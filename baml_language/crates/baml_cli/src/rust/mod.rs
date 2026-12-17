@@ -9,34 +9,105 @@
 //! packages/auth/Cargo.toml        created once
 //! packages/auth/baml_src/lib.rs   created once
 //! .baml/rust/generated/           baml_auth and connectors_auth, always up to date
+//! .baml/rust/outside/             packages that are not a part of the project
+//! .baml/rust/versions/            the libraries of those, for the `Cargo.lock`
 //! .baml/rust/program/             what is compiled for one program
-//! .baml/rust/target/              what Cargo compiled
+//! .baml/rust/target/              what Cargo compiled for baml
 //! ```
+//!
+//! `baml check --rust` and the native builds share `.baml/rust/target/`, with
+//! the same settings, so a `build.rs` runs once for both. `cargo` and editors
+//! that you run yourself keep using `target/`.
 
 mod build;
 mod cargo;
 mod files;
 mod output;
+mod outside;
 mod package;
 mod project;
 mod sdk;
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use baml_db::canonicalize_lossy;
+use baml_db::{canonicalize_lossy, relative};
 use baml_rust_workspace::{slashes, write_file_if_changed_atomic};
 pub(crate) use build::{build, check};
 pub(crate) use cargo::Rustfmt;
-pub(crate) use project::{Outside, RustPackage, Written, home_of, sync, sync_all};
+pub(crate) use outside::Home;
+pub(crate) use project::{RustPackage, Written, home_of, sync, sync_all};
 
 /// The Rust that baml's prebuilt runtime was compiled with. Code from another
 /// version may not link with it.
 pub(crate) const RUST_VERSION: &str = "1.100.1";
 
-/// The folder in a home for everything that baml writes about Rust.
-const RUST_DIR: &str = ".baml/rust";
-const GENERATED_DIR: &str = ".baml/rust/generated";
+/// Where baml keeps what it writes about the Rust of the project at a home.
+/// The only place that knows these folders.
+#[derive(Debug, Clone)]
+pub(crate) struct RustDirs {
+    home: PathBuf,
+}
+
+impl RustDirs {
+    /// From the home, as Cargo files there write it.
+    const GENERATED: &str = ".baml/rust/generated";
+    /// From the home.
+    const OUTSIDE: &str = ".baml/rust/outside";
+
+    pub(crate) fn of(home: &Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+        }
+    }
+
+    /// Everything that baml writes into the project.
+    pub(crate) fn baml(&self) -> PathBuf {
+        self.home.join(".baml")
+    }
+
+    /// Everything that baml writes about Rust.
+    pub(crate) fn rust(&self) -> PathBuf {
+        self.baml().join("rust")
+    }
+
+    /// The crates generated for the packages, `baml_auth` and `connectors_auth`.
+    pub(crate) fn generated(&self) -> PathBuf {
+        self.home.join(Self::GENERATED)
+    }
+
+    /// The path to the generated crate `name`, as a `Cargo.toml` in the home
+    /// writes it.
+    pub(crate) fn generated_from_home(name: &str) -> String {
+        format!("{}/{name}", Self::GENERATED)
+    }
+
+    /// The packages that are not a part of the project.
+    pub(crate) fn outside(&self) -> PathBuf {
+        self.home.join(Self::OUTSIDE)
+    }
+
+    /// Whether `text`, with `/` between folders, names the folder `name` in
+    /// [`Self::outside`].
+    pub(crate) fn names_outside(text: &str, name: &str) -> bool {
+        text.contains(&format!("{}/{name}/", Self::OUTSIDE))
+    }
+
+    /// The libraries of the outside packages, for the `Cargo.lock`.
+    pub(crate) fn versions(&self) -> PathBuf {
+        self.rust().join("versions")
+    }
+
+    /// What is compiled for the program `id`.
+    pub(crate) fn program(&self, id: &str) -> PathBuf {
+        self.rust().join("program").join(id)
+    }
+
+    /// What Cargo compiled, for every command of baml.
+    pub(crate) fn target(&self) -> PathBuf {
+        self.rust().join("target")
+    }
+}
 const CARGO_TOML: &str = "Cargo.toml";
 const CARGO_LOCK: &str = "Cargo.lock";
 const LIB_RS: &str = "lib.rs";
@@ -137,32 +208,9 @@ fn real_path(path: &Path) -> PathBuf {
     dunce::simplified(&canonicalize_lossy(path)).to_path_buf()
 }
 
-/// The path from the folder `from` to `to`, which are both absolute.
-fn relative(from: &Path, to: &Path) -> PathBuf {
-    let shared = from
-        .components()
-        .zip(to.components())
-        .take_while(|(a, b)| a == b)
-        .count();
-    if shared == 0 {
-        // Another drive on Windows.
-        return to.to_path_buf();
-    }
-    let up = from.components().skip(shared).map(|_| Component::ParentDir);
-    up.chain(to.components().skip(shared)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_relative_path_goes_up_and_down() {
-        let path = |from, to| slashes(&relative(Path::new(from), Path::new(to)));
-        assert_eq!(path("/a/.baml/rust/x", "/a"), "../../..");
-        assert_eq!(path("/a", "/a/packages/auth"), "packages/auth");
-        assert_eq!(path("/a/b", "/a/c/d"), "../c/d");
-    }
 
     #[test]
     fn baml_builds_with_the_rust_of_its_repository() {

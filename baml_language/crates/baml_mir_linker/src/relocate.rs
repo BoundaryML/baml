@@ -772,6 +772,7 @@ fn relocate_package(
         display_name: input.display_name.clone(),
         kind: input.kind,
         edges: input.edges.clone(),
+        symbol_suffix: input.symbol_suffix.clone(),
         meta_digest,
         module_digest: input.module.semantic_digest(),
         meta: input.meta.clone(),

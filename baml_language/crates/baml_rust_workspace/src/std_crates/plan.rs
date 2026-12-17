@@ -345,7 +345,7 @@ fn declare_reflect_types(reflect: &BcuMeta, declared: &mut BTreeMap<TypePath, De
 }
 
 fn package_symbol(package: LangPackage) -> String {
-    mangle_package_id(Some(package), &Digest::default())
+    mangle_package_id(Some(package), &Digest::default(), None)
 }
 
 fn strings(names: &[Name]) -> Vec<String> {

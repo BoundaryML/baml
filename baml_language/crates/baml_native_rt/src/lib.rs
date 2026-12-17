@@ -1,5 +1,8 @@
 //! BEP-092 Rust native runtime API types and C-ABI glue helpers.
 //!
+//! The types here are for the standard library. The Rust functions that people
+//! write use [`api`]. A safety fix in one has to be checked in the other.
+//!
 //! Layered directly on `bex2_heap_types` internally while presenting a completely
 //! safe, borrow-checked public API (`Gc<'s>`, `Ref<'a, M>`, `Root<'s, M>`,
 //! `AsyncCx<'s>`, `AsyncGc<'s, 'gc>`, `AsyncRoot<'s, M>`, `ArrayBuilder`,
@@ -3821,6 +3824,14 @@ pub mod __glue {
             (format!("`{name}` isn't written yet"), true)
         } else {
             ("native Rust panic".to_owned(), false)
+        };
+        // The start of the panic of Tokio 1.x.
+        let message = if message.starts_with("there is no reactor running") {
+            "a Tokio library was used outside Tokio. In a `//rust:async` function, wrap that \
+             code in `baml.tokio_spawn(async move { ... }).await`"
+                .to_owned()
+        } else {
+            message
         };
         unsafe {
             // A deferred panic from before the unwind must not reach a later call.

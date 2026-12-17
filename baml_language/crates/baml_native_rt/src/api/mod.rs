@@ -2,8 +2,9 @@
 //! `AsyncBaml` and the values that go in and out.
 //!
 //! The generated crate of a package re-exports this module and adds the
-//! package's own classes. Standard library crates still use the older types in
-//! the crate root.
+//! package's own classes. The standard library has its own types, closer to the
+//! heap, in the crate root. Both rely on the same rules of the collector, so a
+//! safety fix in one has to be checked in the other.
 //!
 //! The rules that keep this safe:
 //!
