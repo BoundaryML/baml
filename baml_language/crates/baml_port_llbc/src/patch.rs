@@ -576,22 +576,28 @@ impl Patcher<'_> {
                         // directory, as its child modules are.
                         let inner = dir.join(&name);
                         self.items(content, &inner, &inner, &child, child_test)?;
-                    } else if let Some(p) = self.cfg.path_attr(&m.attrs, true) {
-                        let file = here.join(p);
-                        let child_dir = file.parent().unwrap_or(here).to_owned();
-                        self.file(&file, &child_dir, &child, child_test)?;
                     } else {
-                        let flat = dir.join(format!("{name}.rs"));
-                        let nested = dir.join(&name).join("mod.rs");
-                        let file = if flat.exists() { flat } else { nested };
+                        let (file, child_dir) = match self.cfg.path_attr(&m.attrs, true) {
+                            Some(p) => {
+                                let file = here.join(p);
+                                let child_dir = file.parent().unwrap_or(here).to_owned();
+                                (file, child_dir)
+                            }
+                            None => {
+                                let flat = dir.join(format!("{name}.rs"));
+                                let nested = dir.join(&name).join("mod.rs");
+                                let file = if flat.exists() { flat } else { nested };
+                                (file, dir.join(&name))
+                            }
+                        };
                         // Published crates can leave out the files of their tests.
                         if child_test && !file.exists() {
                             continue;
                         }
                         if !file.exists() {
-                            bail!("module {child} has no file in {}", dir.display());
+                            bail!("module {child} has no file {}", file.display());
                         }
-                        self.file(&file, &dir.join(&name), &child, child_test)?;
+                        self.file(&file, &child_dir, &child, child_test)?;
                     }
                 }
                 syn::Item::Fn(f) => {
@@ -960,13 +966,31 @@ mod tests {
     fn a_path_in_an_inline_module_is_relative_to_its_directory() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("lib.rs");
-        std::fs::write(&root, "mod raw {\n    #[path = \"mod.rs\"]\n    mod inner;\n}\n").unwrap();
+        std::fs::write(
+            &root,
+            "mod raw {\n    #[path = \"mod.rs\"]\n    mod inner;\n}\n",
+        )
+        .unwrap();
         std::fs::create_dir(dir.path().join("raw")).unwrap();
         std::fs::write(dir.path().join("raw/mod.rs"), "fn f() {}\n").unwrap();
         let mut sources = Sources::default();
         patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
         let inner = std::fs::read_to_string(dir.path().join("raw/mod.rs")).unwrap();
         assert!(inner.contains("pub fn f()"), "{inner}");
+    }
+
+    #[test]
+    fn a_test_module_whose_path_is_missing_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(
+            &root,
+            "#[cfg(test)]\nmod tests {\n    #[path = \"t.rs\"]\n    mod t;\n}\n",
+        )
+        .unwrap();
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        assert!(sources.is_test_only("k::tests"));
     }
 
     #[test]
