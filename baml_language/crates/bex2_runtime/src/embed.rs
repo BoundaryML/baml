@@ -567,11 +567,20 @@ impl Embedding {
     /// Runs the driver, advancing calls between driver passes, until no task
     /// is ready (`Idle`) or total `budget_ns` has elapsed (`Yielded`).
     pub fn run(&mut self, budget_ns: Option<u64>) -> DriverStatus {
+        self.run_or_stop(budget_ns, &|| false)
+    }
+
+    /// Runs scheduled tasks until idle, `budget_ns` expires, or `stop()` returns
+    /// `true`.
+    pub fn run_or_stop(&mut self, budget_ns: Option<u64>, stop: &dyn Fn() -> bool) -> DriverStatus {
         let deadline = match budget_ns {
             Some(b) if b > 0 => Some(monotonic_now_ns().saturating_add(b)),
             _ => None,
         };
         loop {
+            if stop() {
+                return DriverStatus::Yielded;
+            }
             let remaining = match (budget_ns, deadline) {
                 (Some(0), _) => Some(0),
                 (Some(_), Some(dl)) => {
@@ -586,9 +595,10 @@ impl Embedding {
             let status = {
                 // SAFETY: the worker lives for the process.
                 let worker = unsafe { &mut *self.worker };
-                self.scheduler.run_until_idle(worker, remaining)
+                self.scheduler
+                    .run_until_idle_or_stop(worker, remaining, stop)
             };
-            if matches!(status, DriverStatus::Yielded) {
+            if stop() || matches!(status, DriverStatus::Yielded) {
                 return DriverStatus::Yielded;
             }
             if let Some(dl) = deadline
@@ -597,7 +607,7 @@ impl Embedding {
                 return DriverStatus::Yielded;
             }
             let (progressed, yielded) = self.advance_with_deadline(deadline);
-            if yielded {
+            if stop() || yielded {
                 return DriverStatus::Yielded;
             }
             if !progressed {
@@ -781,6 +791,53 @@ impl Embedding {
     /// Returns `true` if `id` refers to a known (pending or finished) call.
     pub fn has_call(&self, id: CallId) -> bool {
         self.calls.contains_key(&id.0)
+    }
+
+    /// Cancels every active call (including running root tasks and any in-flight
+    /// resumable `FromJson`/`ToJson`/`ToString` hook roots and scheduler pins)
+    /// and drives one bounded cancellation-cleanup turn so parked native async
+    /// operations (such as dynamic module `_finish` loads) run their drop hooks.
+    ///
+    /// Returns `true` if the cleanup turn yielded and more cancellation work
+    /// remains queued.
+    pub fn cancel_all_calls(&mut self) -> bool {
+        let cancel_job = |scheduler: &Scheduler, job: Job| {
+            if let Some(hook) = job.hook {
+                scheduler.cancel_root_task(hook);
+            }
+            if let Some(pin) = job.pin {
+                scheduler.unpin_values(pin);
+            }
+        };
+        let calls: Vec<Call> = self.calls.drain().map(|(_, c)| c).collect();
+        for call in calls {
+            self.scheduler.unpin_values(call.args_pin);
+            match call.phase {
+                Phase::ParseArgs { job: Some(job), .. }
+                | Phase::RenderingResult { job, .. }
+                | Phase::RenderingContext { job, .. } => cancel_job(&self.scheduler, job),
+                Phase::RenderingError { job, context_pin } => {
+                    cancel_job(&self.scheduler, job);
+                    if let Some(pin) = context_pin {
+                        self.scheduler.unpin_values(pin);
+                    }
+                }
+                Phase::Running(root_id) => {
+                    self.scheduler.cancel_root_task(root_id);
+                }
+                Phase::ParseArgs { job: None, .. } | Phase::Finished(_) => {}
+            }
+        }
+        // Drain only ready cancelled tasks (bounded by a small budget so a
+        // misbehaving shielded loop can never hang `close()`), without polling
+        // timers/I/O or running unrelated/detached tasks after `close()`.
+        // SAFETY: `&mut self` grants exclusive access to the embedding's worker.
+        let worker = unsafe { &mut *self.worker };
+        matches!(
+            self.scheduler
+                .run_cancelled_until_idle(worker, Some(10_000_000)),
+            DriverStatus::Yielded
+        )
     }
 
     /// The outcome of call `id`. A finished call's record is removed once its

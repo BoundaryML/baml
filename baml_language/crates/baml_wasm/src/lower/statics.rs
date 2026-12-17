@@ -9,9 +9,11 @@
 //! - Real exported `BAML_PROGRAM` descriptor symbol (`no_strip: true`).
 
 use baml_bcu::{FuncId as MirFuncId, LocalTypeDecl, TypeDefId};
+use baml_mir_linker::PackageIdx;
 use baml_native_plan::{
     CompileRoots,
     reach::{TypeKey, format_func_display_name, runtime_ty_to_type_key, template_to_type_key},
+    reloc::link_keys,
     static_meta::{
         ClassHookFuncs, RuntimeTable, StaticMetadataPlan, prepare_static_metadata_relocated,
     },
@@ -34,9 +36,12 @@ use bex2_abi::{
     PACK_DISPATCH_TARGETS_PTR_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
     PACK_TARGET_FUNC_INDEX_OFFSET, PACK_TARGET_SIZE, PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
     PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PD_DATA_BASE, PD_DATA_LEN, PD_EXPORT_TABLE_ADDR,
-    PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE, PD_PACK_DISPATCH_ADDR,
+    PD_FLAG_CAN_COMPILE, PD_FLAG_DYNAMIC, PD_FLAGS, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT,
+    PD_GLOBAL_BASE, PD_GLOBAL_COUNT, PD_GLOBAL_DEF_COUNT, PD_HOST_IMAGE_ADDR, PD_HOST_IMAGE_LEN,
+    PD_INIT_TRAMPOLINE, PD_LINK_KEYS_ADDR, PD_LINK_KEYS_LEN, PD_PACK_DISPATCH_ADDR, PD_PACKAGE_ID,
     PD_SITE_BASE, PD_SITE_COUNT, PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR, PD_STATIC_META_LEN,
-    PD_STATIC_TABLES_ADDR, PD_TABLE_BASE, PD_TABLE_LEN, PD_VERSION, PROGRAM_DESCRIPTOR_EXPORT,
+    PD_STATIC_TABLES_ADDR, PD_TABLE_BASE, PD_TABLE_LEN, PD_TYPE_DEF_BASE, PD_TYPE_DEF_COUNT,
+    PD_TYPE_INDEX_BASE, PD_TYPE_INDEX_COUNT, PD_VERSION, PROGRAM_DESCRIPTOR_EXPORT,
     PROGRAM_DESCRIPTOR_V2_WORDS, PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2,
     PROGRAM_DESCRIPTOR_WORDS, SMALL_STRING_HEADER_OFFSET, SMALL_STRING_LEN_OFFSET,
     SMALL_STRING_SIZE, SMALL_STRING_TEXT_OFFSET, STATIC_TABLES_CLASS_COUNT_OFFSET,
@@ -361,7 +366,12 @@ pub(crate) fn emit_statics(
         cx.statics.raw_bytes.push(seg);
     }
 
-    let export_roots = roots;
+    let no_roots = CompileRoots::default();
+    let export_roots = if matches!(cx.target, Target::Dynamic(_)) {
+        &no_roots
+    } else {
+        roots
+    };
     let (exported_count, export_table_seg, patches) =
         emit_export_table(cx, &mut pool, export_roots, stubs);
 
@@ -513,9 +523,64 @@ fn fill_descriptor_v2(
     plan: &StaticMetadataPlan<FuncId>,
     dw: &mut StructWriter,
 ) {
-    // Dynamic package metadata / host image fields are populated by the
-    // `reflect.Package.compile` support layer.
-    let _ = (cx, plan, dw);
+    let program = cx.program;
+    let type_index_count = u32_of(cx.reach.static_types.len());
+    let (defines, image) = match cx.target {
+        Target::Static => return,
+        Target::StaticWithImage(image) => {
+            dw.u32(PD_FLAGS * 4, PD_FLAG_CAN_COMPILE);
+            dw.u32(PD_PACKAGE_ID * 4, cx.reloc.package(program.root_package));
+            dw.u32(PD_TYPE_DEF_BASE * 4, 0);
+            dw.u32(PD_TYPE_DEF_COUNT * 4, u32_of(program.type_defs.len()));
+            dw.u32(PD_GLOBAL_BASE * 4, 0);
+            dw.u32(PD_GLOBAL_DEF_COUNT * 4, u32_of(program.globals.len()));
+            let all: Vec<PackageIdx> = program.packages.iter().map(|p| p.idx).collect();
+            (all, Some(image.clone()))
+        }
+        Target::Dynamic(spec) => {
+            dw.u32(PD_FLAGS * 4, PD_FLAG_DYNAMIC);
+            dw.u32(PD_PACKAGE_ID * 4, cx.reloc.package(spec.package));
+            dw.u32(PD_TYPE_DEF_BASE * 4, spec.type_def_base);
+            dw.u32(PD_TYPE_DEF_COUNT * 4, spec.type_def_count);
+            dw.u32(PD_GLOBAL_BASE * 4, spec.global_base);
+            dw.u32(PD_GLOBAL_DEF_COUNT * 4, spec.global_count);
+            let used = (0..program.globals.len())
+                .map(|g| cx.reloc.global_slot(baml_bcu::GlobalId::new(u32_of(g))) + 1)
+                .max()
+                .unwrap_or(0);
+            dw.u32(
+                PD_GLOBAL_COUNT * 4,
+                u32_of(used).max(spec.global_base + spec.global_count),
+            );
+            (vec![spec.package], None)
+        }
+    };
+    dw.u32(PD_TYPE_INDEX_BASE * 4, cx.reloc.type_index_base);
+    dw.u32(PD_TYPE_INDEX_COUNT * 4, type_index_count);
+    let keys = link_keys(program, cx.reach, plan, &cx.reloc, &defines);
+    let key_bytes = borsh::to_vec(&keys).expect("link keys serialize");
+    let key_len = u32_of(key_bytes.len());
+    let key_seg = cx.mb.add_data_segment(
+        ".rodata.__baml_link_keys",
+        8,
+        key_bytes,
+        Vec::new(),
+        Vec::new(),
+    );
+    dw.data_addr_u32(PD_LINK_KEYS_ADDR * 4, key_seg, 0);
+    dw.u32(PD_LINK_KEYS_LEN * 4, key_len);
+    if let Some(image) = image {
+        let img_len = u32_of(image.len());
+        let img_seg = cx.mb.add_data_segment(
+            ".rodata.__baml_host_image",
+            8,
+            image,
+            Vec::new(),
+            Vec::new(),
+        );
+        dw.data_addr_u32(PD_HOST_IMAGE_ADDR * 4, img_seg, 0);
+        dw.u32(PD_HOST_IMAGE_LEN * 4, img_len);
+    }
 }
 
 /// Writes the export table. Returns `(exported_func_count, export_table_seg, patches)`

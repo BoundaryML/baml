@@ -241,7 +241,7 @@ reason = "baml_* crates (including baml_cranelift) must not depend on btel_* cra
 
 [[namespaces.dependency_rules]]
 pattern = "baml_db"
-allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_test_impact", "baml_test_support"]
+allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_test_impact", "baml_test_support", "baml_wasm_compiler"]
 reason = "baml_cranelift must not depend on baml_db."
 
 [[namespaces.dependency_rules]]
@@ -303,12 +303,12 @@ reason = "Unlisted crates must not depend on baml_type."
 [[namespaces.dependency_rules]]
 pattern = "baml_bcu"
 allowed_prefixes = ["compiler2"]
-allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace", "baml_wasm"]
+allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace", "baml_wasm", "baml_wasm_compiler"]
 reason = "Unlisted crates must not depend on baml_bcu."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_mir_linker"
-allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db", "baml_native_plan", "baml_wasm"]
+allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db", "baml_native_plan", "baml_wasm", "baml_wasm_compiler"]
 reason = "Unlisted crates must not depend on baml_mir_linker."
 
 

@@ -24,11 +24,12 @@
 //! to it.
 
 use std::{
+    any::Any,
     collections::{HashMap, HashSet},
     ptr::NonNull,
     sync::{
         PoisonError, RwLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -62,6 +63,10 @@ pub enum LoadError {
     PackageNotDefined(u32),
     #[error("type index range {base}..{end} overlaps a registered module")]
     TypeIndexOverlap { base: u32, end: u32 },
+    #[error("bound class `{0}` has a different field layout than the host runtime")]
+    ClassLayoutMismatch(String),
+    #[error("class type tag {0} is retained by a rolled-back package and cannot be reused")]
+    RetainedClassTagReuse(u64),
 }
 
 /// One dynamically loaded program module, as its descriptor describes it.
@@ -85,9 +90,35 @@ pub struct LoadedPackage {
 }
 
 struct ProgramEntry {
+    package_id: u32,
     program: Box<MaterializedProgram>,
     type_base: u32,
     type_end: u32,
+    /// Opaque module resources (safepoint site registration + reserved linear
+    /// memory block) kept alive until [`Registry::release`].
+    resources: Option<Box<dyn Any + Send + Sync>>,
+}
+
+struct RolledBackProgram {
+    program: Box<MaterializedProgram>,
+    type_base: u32,
+    type_end: u32,
+    /// Retained alongside the rolled-back program so any callable carried by a
+    /// thrown initializer exception (or escaped before cancellation) can still
+    /// read static module data and hit safepoints until [`Registry::release`].
+    resources: Option<Box<dyn Any + Send + Sync>>,
+}
+
+#[derive(Default)]
+struct PackageRollback {
+    classes: Vec<u64>,
+    enums: Vec<u64>,
+    interfaces: Vec<u64>,
+    rules: Vec<(u32, u32)>,
+    aliases: Vec<u64>,
+    functions: Vec<(u32, u32)>,
+    packages: Vec<u32>,
+    appended_rules: Vec<(ThinPtr<InterfaceObject>, Vec<ThinPtr<ImplRuleObject>>)>,
 }
 
 #[derive(Default)]
@@ -103,10 +134,27 @@ struct Inner {
     packages: HashMap<u32, ThinPtr<PackageObject>>,
     /// Hooks of classes created by dynamic modules, by type tag.
     class_hooks: HashMap<u64, ClassHooks>,
+    /// Class tags owned by rolled-back packages whose hooks/rules remain live
+    /// for escaped instances until [`Registry::release`]; never reusable by new
+    /// registrations.
+    retained_class_tags: HashSet<u64>,
     programs: Vec<ProgramEntry>,
+    /// Rolled-back programs kept alive until [`Registry::release`] so borrowed
+    /// `&TyTemplate` / `&[Name]` slices and static data used by any escaped
+    /// callable cannot dangle.
+    rolled_back_programs: Vec<RolledBackProgram>,
+    /// Rolled-back packages kept alive for lexical `reflect.Package.current()`
+    /// calls from escaped callables without exposing them in `loaded_packages()`
+    /// or mount binding.
+    rolled_back_packages: HashMap<u32, ThinPtr<PackageObject>>,
+    /// Backing buffers of `PackageSurface` objects attached to rolled-back
+    /// packages, kept alive until [`Registry::release`].
+    rolled_back_surfaces: Vec<Box<[u8]>>,
+    /// Per-package undo records for packages staged before `$init` completes.
+    pending_rollbacks: HashMap<u32, PackageRollback>,
     /// Rule tables installed as `dynamic_rules`, keyed by allocation pointer -> byte size.
     rule_tables: HashMap<usize, usize>,
-    surfaces: Vec<Box<[u8]>>,
+    surfaces: HashMap<u32, Box<[u8]>>,
     /// Dynamic packages in load order.
     loaded: Vec<(u32, ThinPtr<PackageObject>)>,
 }
@@ -117,6 +165,10 @@ pub struct Registry {
     /// Lock-free fast-path guards so static-only programs never acquire `inner`.
     has_dynamic_hooks: AtomicBool,
     has_dynamic_programs: AtomicBool,
+    /// Monotonically bumped whenever dynamic impl rules are installed or rolled
+    /// back so per-worker `virtual_cache` entries are invalidated even when
+    /// rollback runs on a background cancellation path without `&mut OSWorker`.
+    virtual_cache_epoch: AtomicU64,
     inner: RwLock<Inner>,
 }
 
@@ -147,6 +199,10 @@ impl Registry {
         inner.host_keys = Some(keys);
     }
 
+    pub(crate) fn virtual_cache_epoch(&self) -> u64 {
+        self.virtual_cache_epoch.load(Ordering::Acquire)
+    }
+
     pub(crate) fn class_hooks(&self, tag: TypeTag) -> Option<ClassHooks> {
         if !self.has_dynamic_hooks.load(Ordering::Relaxed) {
             return None;
@@ -156,19 +212,31 @@ impl Registry {
     }
 
     /// The module owning runtime type index `ty_idx` and the index within it.
+    /// Searches both live and rolled-back programs so any callable carried by a
+    /// thrown initializer exception can still resolve its relocated type
+    /// indices without exposing rolled-back packages to discovery or mounting.
     fn type_program(&self, ty_idx: usize) -> Option<(&MaterializedProgram, usize)> {
         if !self.has_dynamic_programs.load(Ordering::Relaxed) {
             return None;
         }
         let inner = self.read();
         let idx = u32::try_from(ty_idx).ok()?;
-        let entry = inner
+        if let Some(entry) = inner
             .programs
+            .iter()
+            .find(|e| e.type_base <= idx && idx < e.type_end)
+        {
+            let program: *const MaterializedProgram = &raw const *entry.program;
+            // SAFETY: programs are boxed and never removed before `release`,
+            // which takes the host program by value.
+            return Some((unsafe { &*program }, (idx - entry.type_base) as usize));
+        }
+        let entry = inner
+            .rolled_back_programs
             .iter()
             .find(|e| e.type_base <= idx && idx < e.type_end)?;
         let program: *const MaterializedProgram = &raw const *entry.program;
-        // SAFETY: programs are boxed and never removed before `release`,
-        // which takes the host program by value.
+        // SAFETY: rolled-back programs are boxed and kept alive until `release`.
         Some((unsafe { &*program }, (idx - entry.type_base) as usize))
     }
 
@@ -198,6 +266,14 @@ impl Registry {
                 return Some(names);
             }
         }
+        for entry in &inner.rolled_back_programs {
+            let program: *const MaterializedProgram = &raw const *entry.program;
+            // SAFETY: rolled-back programs are boxed and kept alive until `release`.
+            let names = unsafe { &*program }.interface_assoc_names(iface);
+            if !names.is_empty() {
+                return Some(names);
+            }
+        }
         None
     }
 
@@ -217,6 +293,14 @@ impl Registry {
                 return Some(reqs);
             }
         }
+        for entry in &inner.rolled_back_programs {
+            let program: *const MaterializedProgram = &raw const *entry.program;
+            // SAFETY: rolled-back programs are boxed and kept alive until `release`.
+            let reqs = unsafe { &*program }.interface_requires_local(iface);
+            if !reqs.is_empty() {
+                return Some(reqs);
+            }
+        }
         None
     }
 
@@ -225,21 +309,142 @@ impl Registry {
     /// can depend on it.
     pub fn publish_package(&self, package_id: u32, pkg: ThinPtr<PackageObject>) {
         let mut inner = self.write();
+        inner.pending_rollbacks.remove(&package_id);
         inner.packages.insert(package_id, pkg);
         if !inner.loaded.iter().any(|(id, _)| *id == package_id) {
             inner.loaded.push((package_id, pkg));
         }
     }
 
-    /// Rolls back a dynamically registered package (e.g. when its `$init` throws)
-    /// so it is no longer discoverable as a loaded package.
+    /// Rolls back a dynamically registered package (e.g. when its `$init` throws
+    /// or is cancelled), undoing every registry mutation performed for it:
+    /// declarations, impl rules, appended interface rule tables, surface bytes,
+    /// and type-index / program visibility.
     pub fn rollback_package(&self, package_id: u32) {
         let mut inner = self.write();
-        inner.packages.remove(&package_id);
+        if let Some(pkg) = inner.packages.remove(&package_id) {
+            inner.rolled_back_packages.insert(package_id, pkg);
+        }
         inner.loaded.retain(|(id, _)| *id != package_id);
+        if let Some(surf) = inner.surfaces.remove(&package_id) {
+            inner.rolled_back_surfaces.push(surf);
+        }
+
+        if let Some(rb) = inner.pending_rollbacks.remove(&package_id) {
+            for tag in &rb.classes {
+                inner.classes.remove(tag);
+                inner.retained_class_tags.insert(*tag);
+                // Retain `class_hooks` until `release`: escaped instances from
+                // a failed `$init` still rely on their `ToString`/`Equals`/`Hash`
+                // hooks, and `retained_class_tags` rejects any reuse of `tag`.
+            }
+            for tag in &rb.enums {
+                inner.enums.remove(tag);
+            }
+            for tag in rb.interfaces {
+                inner.interfaces.remove(&tag);
+            }
+            for key in rb.rules {
+                inner.rules.remove(&key);
+            }
+            for tag in rb.aliases {
+                inner.aliases.remove(&tag);
+            }
+            for key in rb.functions {
+                inner.functions.remove(&key);
+            }
+            for pid in rb.packages {
+                if let Some(pkg) = inner.packages.remove(&pid) {
+                    inner.rolled_back_packages.insert(pid, pkg);
+                }
+                inner.loaded.retain(|(id, _)| *id != pid);
+            }
+            let rb_tags: HashSet<u64> = rb
+                .classes
+                .iter()
+                .copied()
+                .chain(rb.enums.iter().copied())
+                .collect();
+            for (iface, added_rules) in rb.appended_rules {
+                // Keep appended impl rules whose target pattern references a
+                // nominal type owned by the rolled-back package: those tags are
+                // monotonically reserved (never reused), and escaped instances
+                // from a failed `$init` still rely on interface dispatch until
+                // `release`. Remove any other rules so a rolled-back package
+                // cannot affect preexisting host or published types.
+                let remove_addrs: HashSet<usize> = added_rules
+                    .iter()
+                    .filter(|r| {
+                        let rule = unsafe { r.as_ref() };
+                        let mentions_rb =
+                            ty_template_mentions_any_tag(&rule.for_ty_pattern, &rb_tags)
+                                || unsafe { rule.interface_args.as_slice_unchecked() }
+                                    .iter()
+                                    .any(|arg| ty_template_mentions_any_tag(arg, &rb_tags));
+                        !mentions_rb
+                    })
+                    .map(|r| r.addr().as_ptr() as usize)
+                    .collect();
+                if remove_addrs.is_empty() {
+                    continue;
+                }
+                let iface_ref = unsafe { iface.as_ref() };
+                let mut guard = iface_ref
+                    .dynamic_rules()
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let prev_table = *guard;
+                if let Some(old_table) = prev_table {
+                    let remaining: Vec<ThinPtr<ImplRuleObject>> = unsafe { old_table.as_ref() }
+                        .rules()
+                        .iter()
+                        .copied()
+                        .filter(|r| !remove_addrs.contains(&(r.addr().as_ptr() as usize)))
+                        .collect();
+                    if remaining.is_empty() {
+                        *guard = None;
+                    } else {
+                        let (table, raw, size) = alloc_rule_table(&remaining);
+                        inner.rule_tables.insert(raw.as_ptr() as usize, size);
+                        *guard = Some(table);
+                    }
+                    drop(guard);
+                    let old_addr = old_table.addr().as_ptr() as usize;
+                    if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
+                        let layout = std::alloc::Layout::from_size_align(old_size, 16)
+                            .expect("rule table layout");
+                        // SAFETY: single-worker exclusive ownership; write guard already released.
+                        unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
+                    }
+                }
+            }
+        }
+
+        let mut i = 0;
+        while i < inner.programs.len() {
+            if inner.programs[i].package_id == package_id {
+                let entry = inner.programs.swap_remove(i);
+                inner.rolled_back_programs.push(RolledBackProgram {
+                    program: entry.program,
+                    type_base: entry.type_base,
+                    type_end: entry.type_end,
+                    resources: entry.resources,
+                });
+            } else {
+                i += 1;
+            }
+        }
+
+        let has_hooks = !inner.class_hooks.is_empty();
+        let has_programs = !inner.programs.is_empty() || !inner.rolled_back_programs.is_empty();
+        drop(inner);
+        self.has_dynamic_hooks.store(has_hooks, Ordering::Release);
+        self.has_dynamic_programs
+            .store(has_programs, Ordering::Release);
+        self.virtual_cache_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// A dynamically loaded package by runtime id.
+    /// A dynamically loaded (published) package by runtime id.
     pub fn package(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
         let inner = self.read();
         inner
@@ -250,34 +455,33 @@ impl Registry {
     }
 
     /// Resolves a package by its runtime id across both host packages (honoring
-    /// any explicit `host_keys.packages` runtime-id mapping) and published
-    /// dynamic packages.
+    /// any explicit `host_keys.packages` runtime-id mapping) and dynamically
+    /// registered packages (including staged packages currently running `$init`
+    /// and rolled-back packages whose escaped callables may still run, while
+    /// [`Self::package`] and [`Self::loaded_packages`] remain published-only).
     pub(crate) fn package_by_runtime_id(
         &self,
         id: u32,
         host_packages: &[ThinPtr<PackageObject>],
     ) -> Option<ThinPtr<PackageObject>> {
         let inner = self.read();
+        let dyn_pkg = || {
+            inner
+                .packages
+                .get(&id)
+                .or_else(|| inner.rolled_back_packages.get(&id))
+                .copied()
+        };
         if inner.indexed_host {
-            return inner.packages.get(&id).copied();
+            return dyn_pkg();
         }
         if let Some(keys) = &inner.host_keys {
             if let Some(idx) = keys.packages.iter().position(|&pid| pid == id) {
                 return host_packages.get(idx).copied();
             }
-            return inner
-                .loaded
-                .iter()
-                .find(|(pid, _)| *pid == id)
-                .map(|(_, p)| *p);
+            return dyn_pkg();
         }
-        host_packages.get(id as usize).copied().or_else(|| {
-            inner
-                .loaded
-                .iter()
-                .find(|(pid, _)| *pid == id)
-                .map(|(_, p)| *p)
-        })
+        host_packages.get(id as usize).copied().or_else(dyn_pkg)
     }
 
     /// The dynamically loaded packages, in load order, with their runtime ids.
@@ -294,11 +498,53 @@ impl Registry {
         }
     }
 
+    /// Attaches opaque module resources (such as safepoint registrations and
+    /// host-reserved linear memory) to a registered dynamic package so they
+    /// remain alive across both publication and rollback until
+    /// [`Registry::release`].
+    pub(crate) fn attach_package_resources(
+        &self,
+        package_id: u32,
+        resources: Box<dyn Any + Send + Sync>,
+    ) {
+        let mut inner = self.write();
+        if let Some(entry) = inner
+            .programs
+            .iter_mut()
+            .find(|entry| entry.package_id == package_id)
+        {
+            entry.resources = Some(resources);
+        }
+    }
+
+    /// Detaches opaque module resources from a staged package that never ran
+    /// initialization so the caller can retire them immediately on rollback.
+    pub(crate) fn detach_package_resources(
+        &self,
+        package_id: u32,
+    ) -> Option<Box<dyn Any + Send + Sync>> {
+        let mut inner = self.write();
+        inner
+            .programs
+            .iter_mut()
+            .find(|entry| entry.package_id == package_id)
+            .and_then(|entry| entry.resources.take())
+    }
+
     pub(crate) unsafe fn release(&self) {
         let mut inner = self.write();
         for entry in inner.programs.drain(..) {
             unsafe { entry.program.release_boxed() };
+            drop(entry.resources);
         }
+        for entry in inner.rolled_back_programs.drain(..) {
+            unsafe { entry.program.release_boxed() };
+            drop(entry.resources);
+        }
+        inner.pending_rollbacks.clear();
+        inner.rolled_back_packages.clear();
+        inner.rolled_back_surfaces.clear();
+        inner.surfaces.clear();
         for (addr, size) in inner.rule_tables.drain() {
             let layout = std::alloc::Layout::from_size_align(size, 16).expect("rule table layout");
             unsafe { std::alloc::dealloc(addr as *mut u8, layout) };
@@ -376,7 +622,25 @@ impl Inner {
             }
         }
         for (ci, cls) in meta.classes.iter().enumerate() {
-            binding.classes[ci] = self.classes.get(&cls.type_tag).copied();
+            if self.retained_class_tags.contains(&cls.type_tag) {
+                return Err(LoadError::RetainedClassTagReuse(cls.type_tag));
+            }
+            if let Some(existing) = self.classes.get(&cls.type_tag).copied() {
+                // SAFETY: `existing` is a live `ClassObject` registered in
+                // the host or dynamic arena for the lifetime of the runtime.
+                let existing_ref = unsafe { existing.as_ref() };
+                let existing_fields = existing_ref.fields();
+                if *existing_ref.type_args() != cls.type_args
+                    || existing_fields.len() != cls.fields.len()
+                    || existing_fields
+                        .iter()
+                        .zip(&cls.fields)
+                        .any(|(host_f, mod_f)| &*host_f.name != mod_f.name.as_str())
+                {
+                    return Err(LoadError::ClassLayoutMismatch(cls.name.clone()));
+                }
+                binding.classes[ci] = Some(existing);
+            }
         }
         for (ei, en) in meta.enums.iter().enumerate() {
             binding.enums[ei] = self.enums.get(&en.type_tag).copied();
@@ -455,6 +719,10 @@ pub unsafe fn register_dynamic_program_with_publish(
             || inner
                 .programs
                 .iter()
+                .any(|e| type_base < e.type_end && e.type_base < type_end)
+            || inner
+                .rolled_back_programs
+                .iter()
                 .any(|e| type_base < e.type_end && e.type_base < type_end);
         if overlaps {
             return Err(LoadError::TypeIndexOverlap {
@@ -471,11 +739,15 @@ pub unsafe fn register_dynamic_program_with_publish(
     } = unsafe { materialize_bound(&meta, module.fn_ptrs, module.tables, &binding) };
 
     // Record every created declaration under its identity.
+    let mut rollback = (!publish_immediately).then(PackageRollback::default);
     for (ci, cls) in program.classes().iter().enumerate() {
         if binding.classes[ci].is_none() {
             let cls_ref = unsafe { cls.as_ref() };
             let tag = cls_ref.type_tag().raw();
             inner.classes.insert(tag, *cls);
+            if let Some(rb) = rollback.as_mut() {
+                rb.classes.push(tag);
+            }
             let hooks = ClassHooks::from_class(cls_ref);
             if !hooks.is_empty() {
                 inner.class_hooks.insert(tag, hooks);
@@ -484,30 +756,39 @@ pub unsafe fn register_dynamic_program_with_publish(
     }
     for (ei, en) in program.enums().iter().enumerate() {
         if binding.enums[ei].is_none() {
-            inner
-                .enums
-                .insert(unsafe { en.as_ref() }.type_tag().raw(), *en);
+            let tag = unsafe { en.as_ref() }.type_tag().raw();
+            inner.enums.insert(tag, *en);
+            if let Some(rb) = rollback.as_mut() {
+                rb.enums.push(tag);
+            }
         }
     }
     for (ii, iface) in program.interfaces().iter().enumerate() {
         if binding.interfaces[ii].is_none() {
-            inner
-                .interfaces
-                .insert(unsafe { iface.as_ref() }.type_tag().raw(), *iface);
+            let tag = unsafe { iface.as_ref() }.type_tag().raw();
+            inner.interfaces.insert(tag, *iface);
+            if let Some(rb) = rollback.as_mut() {
+                rb.interfaces.push(tag);
+            }
         }
         if let Some(rule_keys) = module.keys.impl_rules.get(ii) {
             for (ri, key) in rule_keys.iter().enumerate() {
-                if binding.new_rules[ii].get(ri).copied().unwrap_or(false) {
-                    inner.rules.insert(*key);
+                if binding.new_rules[ii].get(ri).copied().unwrap_or(false)
+                    && inner.rules.insert(*key)
+                    && let Some(rb) = rollback.as_mut()
+                {
+                    rb.rules.push(*key);
                 }
             }
         }
     }
     for (ai, alias) in program.type_aliases().iter().enumerate() {
         if binding.aliases[ai].is_none() {
-            inner
-                .aliases
-                .insert(unsafe { alias.as_ref() }.type_tag.raw(), *alias);
+            let tag = unsafe { alias.as_ref() }.type_tag.raw();
+            inner.aliases.insert(tag, *alias);
+            if let Some(rb) = rollback.as_mut() {
+                rb.aliases.push(tag);
+            }
         }
     }
     for (fi, key) in module.keys.functions.iter().enumerate() {
@@ -515,6 +796,9 @@ pub unsafe fn register_dynamic_program_with_publish(
             && binding.functions[fi].is_none()
         {
             inner.functions.insert(*key, program.functions()[fi]);
+            if let Some(rb) = rollback.as_mut() {
+                rb.functions.push(*key);
+            }
         }
     }
     for (pi, &id) in module.keys.packages.iter().enumerate() {
@@ -523,6 +807,8 @@ pub unsafe fn register_dynamic_program_with_publish(
             inner.packages.insert(id, pkg);
             if publish_immediately {
                 inner.loaded.push((id, pkg));
+            } else if let Some(rb) = rollback.as_mut() {
+                rb.packages.push(id);
             }
         }
     }
@@ -530,6 +816,9 @@ pub unsafe fn register_dynamic_program_with_publish(
     // Append new rules of existing interfaces to their dynamic rules.
     let had_appended_rules = !appended_rules.is_empty();
     for (iface, rules) in appended_rules {
+        if let Some(rb) = rollback.as_mut() {
+            rb.appended_rules.push((iface, rules.clone()));
+        }
         let iface_ref = unsafe { iface.as_ref() };
         let mut guard = iface_ref
             .dynamic_rules()
@@ -569,18 +858,24 @@ pub unsafe fn register_dynamic_program_with_publish(
     if let Some(bytes) = module.surface {
         let ptr = NonNull::new(bytes.as_ptr().cast_mut()).expect("boxed slice is non-null");
         let surface = unsafe { PackageSurface::from_raw_parts(ptr, bytes.len()) };
-        inner.surfaces.push(bytes);
+        inner.surfaces.insert(module.package_id, bytes);
         // SAFETY: the package was created by this load and nothing else
         // refers to it yet.
         unsafe { (*package.addr().cast::<PackageObject>().as_ptr()).surface = Some(surface) };
     }
 
+    if let Some(rb) = rollback {
+        inner.pending_rollbacks.insert(module.package_id, rb);
+    }
+
     program.set_root_package(package);
     let has_hooks = !inner.class_hooks.is_empty();
     inner.programs.push(ProgramEntry {
+        package_id: module.package_id,
         program: Box::new(program),
         type_base,
         type_end,
+        resources: None,
     });
     drop(inner);
     if has_hooks {
@@ -593,8 +888,11 @@ pub unsafe fn register_dynamic_program_with_publish(
         .store(true, Ordering::Release);
 
     if had_appended_rules {
-        // Invalidate per-worker virtual-call cache so newly loaded impl rules
-        // are observed immediately.
+        // Invalidate per-worker virtual-call caches so newly loaded impl rules
+        // are observed immediately on all workers.
+        host.dynamic_packages()
+            .virtual_cache_epoch
+            .fetch_add(1, Ordering::AcqRel);
         worker.ext.virtual_cache.clear();
     }
 
@@ -631,4 +929,43 @@ fn alloc_rule_table(
     }
     let table = unsafe { ThinPtr::from_addr(raw.cast()) };
     (table, raw, size)
+}
+
+fn ty_template_mentions_any_tag(ty: &TyTemplate<TypeHead>, tags: &HashSet<u64>) -> bool {
+    if tags.is_empty() {
+        return false;
+    }
+    match ty {
+        TyTemplate::Class(head, args) => {
+            tags.contains(&head.type_tag().raw())
+                || args.iter().any(|a| ty_template_mentions_any_tag(a, tags))
+        }
+        TyTemplate::Enum(head) | TyTemplate::EnumVariant(head, _) | TyTemplate::TypeAlias(head) => {
+            tags.contains(&head.type_tag().raw())
+        }
+        TyTemplate::Interface(head, args, assoc) => {
+            tags.contains(&head.type_tag().raw())
+                || args.iter().any(|a| ty_template_mentions_any_tag(a, tags))
+                || assoc
+                    .iter()
+                    .any(|(_, t)| ty_template_mentions_any_tag(t, tags))
+        }
+        TyTemplate::List(inner) => ty_template_mentions_any_tag(inner, tags),
+        TyTemplate::Map { key, value } => {
+            ty_template_mentions_any_tag(key, tags) || ty_template_mentions_any_tag(value, tags)
+        }
+        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
+            elems.iter().any(|e| ty_template_mentions_any_tag(e, tags))
+        }
+        TyTemplate::Function { params, ret, .. } => {
+            params
+                .iter()
+                .any(|p| ty_template_mentions_any_tag(&p.ty, tags))
+                || ty_template_mentions_any_tag(ret, tags)
+        }
+        TyTemplate::Future(ok, err) => {
+            ty_template_mentions_any_tag(ok, tags) || ty_template_mentions_any_tag(err, tags)
+        }
+        _ => false,
+    }
 }

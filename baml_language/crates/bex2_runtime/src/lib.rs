@@ -29,13 +29,14 @@ pub mod embed;
 #[cfg(stackless)]
 pub mod embed_json;
 pub mod json;
-pub mod json_stream;
+pub(crate) mod json_stream;
 pub mod native_abi;
 pub mod ops;
 pub mod output;
 pub mod reflect;
 pub mod resumable;
 pub mod runtime_builtins;
+pub mod runtime_compile;
 pub mod static_materialize;
 
 pub use bex2_abi::{OSWorker, Runtime};

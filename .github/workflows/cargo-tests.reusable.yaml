@@ -1600,7 +1600,8 @@ jobs:
         run: |
           RUSTFLAGS="--cfg baml_stackless" cargo nextest run -p bex2_scheduler --test stackless_tests --test stackless_adversarial_tests
           cargo nextest run -p baml_wasm
-          cargo nextest run -p bex2_runtime --test wasm_abi_drift
+          cargo nextest run -p bex2_runtime --test dynamic_load_tests --test wasm_abi_drift
+          cargo nextest run -p baml_wasm_compiler --lib
         working-directory: baml_language
 
       - name: "Run Wasm CLI E2E, lazy toolchain download, and differential tests"

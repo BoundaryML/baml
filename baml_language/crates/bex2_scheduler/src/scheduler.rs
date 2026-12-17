@@ -2311,6 +2311,11 @@ impl BexScheduler {
         task: *mut BexTask,
     ) {
         let t = unsafe { &mut *task };
+        #[cfg(stackless)]
+        if t.is_root {
+            self.complete_stackless_root(slot.unwrap_or(0), task);
+            return;
+        }
         if let Some(fut) = value_as_future(t.future) {
             // SAFETY: Valid `FutureObject`; null payload/context defers exception allocation
             // to `deliver_settled_future` so each awaiting task gets a fresh `Cancelled`.
@@ -2432,6 +2437,9 @@ impl BexScheduler {
     ) -> WaitResolution {
         // SAFETY: Exclusive runnable ownership of `task`.
         let t = unsafe { &mut *task };
+        // Explicitly abandoned roots (e.g. `close()` / `cancel_root_task`) must
+        // retire even shielded waits instead of re-parking with a live stack.
+        let abandoned = self.is_root_abandoned(task);
         let wait = std::mem::replace(&mut t.active_wait, ActiveWait::None);
         match wait {
             ActiveWait::None => WaitResolution::Resume,
@@ -2440,7 +2448,7 @@ impl BexScheduler {
                 admitted,
             } => {
                 let task_gen = t.generation(Ordering::Acquire);
-                if t.is_cancelled() {
+                if abandoned || t.is_cancelled() {
                     let wakes = self.semaphores.cancel_or_withdraw_spawn(
                         task,
                         task_gen,
@@ -2461,7 +2469,7 @@ impl BexScheduler {
                         semaphores,
                         admitted: Arc::clone(&admitted),
                     };
-                    if admitted.load(Ordering::SeqCst) || t.is_cancelled() {
+                    if admitted.load(Ordering::SeqCst) || abandoned || t.is_cancelled() {
                         t.set_state(TASK_RUNNABLE, Ordering::Release);
                         return self.resolve_active_wait(slot, worker, task);
                     }
@@ -2473,6 +2481,7 @@ impl BexScheduler {
                 }
             }
             ActiveWait::SingleFuture { node, shielded } => {
+                let shielded = shielded && !abandoned;
                 // SAFETY: Releases task's own reference on `node`.
                 unsafe { self.release_waiter_fast(Some(slot), node) };
                 if let Some(fut) = value_as_future(t.park_val0) {
@@ -2483,7 +2492,7 @@ impl BexScheduler {
                         self.deliver_settled_future(worker, task, fut);
                         return WaitResolution::Resume;
                     }
-                    if !shielded && t.is_cancelled() {
+                    if abandoned || (!shielded && t.is_cancelled()) {
                         t.park_val0 = Value::NULL;
                         Self::set_task_cancelled_exception(worker, task);
                         return WaitResolution::Resume;
@@ -2501,6 +2510,7 @@ impl BexScheduler {
                 nodes,
                 shielded,
             } => {
+                let shielded = shielded && !abandoned;
                 // SAFETY: `group` is alive via our task reference.
                 let winner = unsafe { (*group).winner() };
                 if let Some(idx) = winner {
@@ -2515,7 +2525,7 @@ impl BexScheduler {
                     unsafe { t.set_switch_frame_result(Value::int(idx)) };
                     return WaitResolution::Resume;
                 }
-                if !shielded && t.is_cancelled() {
+                if abandoned || (!shielded && t.is_cancelled()) {
                     for n in nodes {
                         // SAFETY: Releases task's reference on each waiter node.
                         unsafe { self.release_waiter_fast(Some(slot), n) };
@@ -2532,7 +2542,10 @@ impl BexScheduler {
                     nodes,
                     shielded,
                 };
-                if unsafe { (*group).winner().is_some() } || (!shielded && t.is_cancelled()) {
+                if unsafe { (*group).winner().is_some() }
+                    || abandoned
+                    || (!shielded && t.is_cancelled())
+                {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
                     return self.resolve_active_wait(slot, worker, task);
                 }
@@ -2547,7 +2560,8 @@ impl BexScheduler {
                 timer,
                 shielded,
             } => {
-                if !shielded && t.is_cancelled() {
+                let shielded = shielded && !abandoned;
+                if abandoned || (!shielded && t.is_cancelled()) {
                     if let Some(h) = timer {
                         let _ = self.cancel_timer(h);
                     }
@@ -2577,7 +2591,8 @@ impl BexScheduler {
                     timer: armed_timer,
                     shielded,
                 };
-                if (!shielded && t.is_cancelled()) || monotonic_now_ns() >= deadline_ns {
+                if abandoned || (!shielded && t.is_cancelled()) || monotonic_now_ns() >= deadline_ns
+                {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
                     return self.resolve_active_wait(slot, worker, task);
                 }
@@ -2588,7 +2603,8 @@ impl BexScheduler {
                 }
             }
             ActiveWait::IoWait { shielded } => {
-                if !shielded && t.is_cancelled() {
+                let shielded = shielded && !abandoned;
+                if abandoned || (!shielded && t.is_cancelled()) {
                     Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
                 }
@@ -2599,7 +2615,10 @@ impl BexScheduler {
                 }
                 t.set_state(TASK_PARKING, Ordering::SeqCst);
                 t.active_wait = ActiveWait::IoWait { shielded };
-                if t.io_notified.load(Ordering::SeqCst) || (!shielded && t.is_cancelled()) {
+                if t.io_notified.load(Ordering::SeqCst)
+                    || abandoned
+                    || (!shielded && t.is_cancelled())
+                {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
                     return self.resolve_active_wait(slot, worker, task);
                 }
@@ -2610,6 +2629,7 @@ impl BexScheduler {
                 }
             }
             ActiveWait::AsyncOp { op_ptr, shielded } => {
+                let shielded = shielded && !abandoned;
                 // Re-poll directly on `OSWorker.scheduler_sp` (8 MiB OS stack!) without
                 // returning to `BexTaskStack` until `DONE`, `THREW`, or `Cancelled`!
                 match self.poll_async_op_on_scheduler_sp(slot, worker, task, op_ptr, shielded) {
@@ -2624,11 +2644,12 @@ impl BexScheduler {
                 timer,
                 shielded,
             } => {
+                let shielded = shielded && !abandoned;
                 if let Some(h) = timer {
                     let _ = self.cancel_timer(h);
                 }
                 let task_gen = t.generation(Ordering::Acquire);
-                if !shielded && t.is_cancelled() {
+                if abandoned || (!shielded && t.is_cancelled()) {
                     if let Some(ops) = self.active_net_wait_ops() {
                         // SAFETY: Registered `NetWaitOps::cancel_wait`.
                         unsafe { (ops.cancel_wait)(poll_desc, mode, task, task_gen) };
@@ -2659,13 +2680,14 @@ impl BexScheduler {
                 WaitResolution::Resume
             }
             ActiveWait::AtomicLock { ticket, shielded } => {
+                let shielded = shielded && !abandoned;
                 if self.atomic_locks.is_granted(&ticket) {
                     t.park_val0 = Value::NULL;
                     // SAFETY: `task` has a valid `SwitchFrame`.
                     unsafe { t.set_switch_frame_result(Value::NULL) };
                     return WaitResolution::Resume;
                 }
-                if !shielded && t.is_cancelled() {
+                if abandoned || (!shielded && t.is_cancelled()) {
                     let wakes = self.atomic_locks.cancel_ticket(&ticket);
                     for (w, g) in wakes {
                         self.wake_task(w, g);
@@ -2679,7 +2701,10 @@ impl BexScheduler {
                     ticket: Arc::clone(&ticket),
                     shielded,
                 };
-                if self.atomic_locks.is_granted(&ticket) || (!shielded && t.is_cancelled()) {
+                if self.atomic_locks.is_granted(&ticket)
+                    || abandoned
+                    || (!shielded && t.is_cancelled())
+                {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
                     return self.resolve_active_wait(slot, worker, task);
                 }
@@ -2690,13 +2715,14 @@ impl BexScheduler {
                 }
             }
             ActiveWait::SemaphorePermit { hold, shielded } => {
+                let shielded = shielded && !abandoned;
                 if hold.is_admitted() {
                     t.park_val0 = Value::NULL;
                     // SAFETY: `task` has a valid `SwitchFrame`.
                     unsafe { t.set_switch_frame_result(Value::NULL) };
                     return WaitResolution::Resume;
                 }
-                if !shielded && t.is_cancelled() {
+                if abandoned || (!shielded && t.is_cancelled()) {
                     t.park_val0 = Value::NULL;
                     Self::set_task_cancelled_exception(worker, task);
                     return WaitResolution::Resume;
@@ -2710,7 +2736,7 @@ impl BexScheduler {
                     hold: Arc::clone(&hold),
                     shielded,
                 };
-                if already || hold.is_admitted() || (!shielded && t.is_cancelled()) {
+                if already || hold.is_admitted() || abandoned || (!shielded && t.is_cancelled()) {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
                     return self.resolve_active_wait(slot, worker, task);
                 }
@@ -2733,6 +2759,7 @@ impl BexScheduler {
                 target_epoch,
                 shielded,
             } => {
+                let shielded = shielded && !abandoned;
                 let fq = self.runtime.heap.finalizer_queue();
                 if fq.completed_epoch() >= target_epoch {
                     let task_gen = t.generation(Ordering::Acquire);
@@ -2745,7 +2772,7 @@ impl BexScheduler {
                     unsafe { t.set_switch_frame_raw_result(0, 0) };
                     return WaitResolution::Resume;
                 }
-                if !shielded && t.is_cancelled() {
+                if abandoned || (!shielded && t.is_cancelled()) {
                     let task_gen = t.generation(Ordering::Acquire);
                     self.finalizers
                         .waiters
@@ -2768,7 +2795,8 @@ impl BexScheduler {
                 timer,
                 shielded,
             } => {
-                let cancelled = !shielded && t.is_cancelled();
+                let shielded = shielded && !abandoned;
+                let cancelled = abandoned || (!shielded && t.is_cancelled());
                 let timed_out = deadline_ns != 0
                     && deadline_ns != u64::MAX
                     && monotonic_now_ns() >= deadline_ns;
@@ -2815,10 +2843,15 @@ impl BexScheduler {
     }
 
     /// Commits `TASK_PARKING -> TASK_PARKED`. Returns `true` if parked, `false`
-    /// if a concurrent wakeup transitioned `TASK_PARKING -> TASK_NOTIFIED`.
+    /// if a concurrent wakeup transitioned `TASK_PARKING -> TASK_NOTIFIED` or
+    /// the task is an abandoned root (which must retire instead of parking).
     fn commit_park(&self, task: *mut BexTask) -> bool {
         // SAFETY: Exclusive parking ownership of `task`.
         let t = unsafe { &mut *task };
+        if self.is_root_abandoned(task) {
+            t.set_state(TASK_RUNNABLE, Ordering::Release);
+            return false;
+        }
         if self.has_telemetry_hooks.load(Ordering::Acquire) {
             t.parked_at = monotonic_now_ns();
             let hook = self.telemetry_hooks.lock().unwrap().on_task_park;
@@ -3569,7 +3602,7 @@ impl BexScheduler {
 
         loop {
             let t = unsafe { &mut *task };
-            if !shielded && t.is_cancelled() {
+            if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
                 // SAFETY: Unlinks `task.active_async_op` in `RUNNING` (preventing any STW GC
                 // race on `AsyncRootTable`), then drops the Rust future inside `SAFEPOINT_IN_NATIVE`.
                 unsafe { (ops.drop_op)(ptr::from_mut(worker), op_ptr) };
@@ -3617,7 +3650,7 @@ impl BexScheduler {
                 _ => {
                     // NATIVE_ASYNC_WAIT: check cancellation / immediate notification before parking.
                     let t = unsafe { &mut *task };
-                    if !shielded && t.is_cancelled() {
+                    if self.is_root_abandoned(task) || (!shielded && t.is_cancelled()) {
                         // SAFETY: Unlinks `task.active_async_op` in `RUNNING`, then drops future in `IN_NATIVE`.
                         unsafe { (ops.drop_op)(ptr::from_mut(worker), op_ptr) };
                         Self::set_task_cancelled_exception(worker, task);
@@ -3636,7 +3669,10 @@ impl BexScheduler {
                     }
 
                     t.set_state(TASK_PARKING, Ordering::SeqCst);
-                    if (!shielded && t.is_cancelled()) || t.io_notified.load(Ordering::SeqCst) {
+                    if self.is_root_abandoned(task)
+                        || (!shielded && t.is_cancelled())
+                        || t.io_notified.load(Ordering::SeqCst)
+                    {
                         t.set_state(TASK_RUNNABLE, Ordering::Release);
                         continue;
                     }

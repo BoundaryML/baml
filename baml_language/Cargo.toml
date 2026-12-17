@@ -90,6 +90,7 @@ baml_native_plan = { path = "crates/baml_native_plan" }
 baml_native_rt = { path = "crates/baml_native_rt" }
 baml_cranelift = { path = "crates/baml_cranelift" }
 baml_wasm = { path = "crates/baml_wasm" }
+baml_wasm_compiler = { path = "crates/baml_wasm_compiler" }
 bex2_wasm = { path = "crates/bex2_wasm" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
 baml_linker = { path = "crates/baml_linker" }
