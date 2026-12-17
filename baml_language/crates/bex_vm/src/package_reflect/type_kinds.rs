@@ -2296,6 +2296,16 @@ impl BamlClassFunction for PackageReflectImpl {
             vm.alloc_type(bex_vm_types::types::TypeValue::new(*ret)),
         ))
     }
+
+    fn throws_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Function)?;
+        let bex_vm_types::RealizedTy::Function { throws, .. } = ty else {
+            unreachable!("a Function-classified type is RealizedTy::Function")
+        };
+        Ok(Value::object(
+            vm.alloc_type(bex_vm_types::types::TypeValue::new(*throws)),
+        ))
+    }
 }
 
 impl BamlClassPrimitive for PackageReflectImpl {

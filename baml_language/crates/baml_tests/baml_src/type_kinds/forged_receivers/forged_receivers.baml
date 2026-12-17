@@ -17,6 +17,7 @@ function map_key(v: reflect.Map) -> reflect.Type { v.key_type() }
 function interface_type(v: reflect.Interface) -> reflect.Type { v.as_type() }
 function primitive_type(v: reflect.Primitive) -> reflect.Type { v.as_type() }
 function function_return(v: reflect.Function) -> reflect.Type { v.return_type() }
+function function_throws(v: reflect.Function) -> reflect.Type { v.throws_type() }
 function tuple_elements(v: reflect.Tuple) -> reflect.Type[] { v.element_types() }
 
 test "a forged class view panics" {
@@ -72,6 +73,7 @@ test "a forged function view panics" {
     let f = reflect.Type.of<FnT>().as_function() ?? throw "f";
     f._ty = int.type();
     assert.is_true({ let _ = function_return(f); false } catch (e) { baml.panics.Panic => true })
+    assert.is_true({ let _ = function_throws(f); false } catch (e) { baml.panics.Panic => true })
 }
 
 test "a forged tuple view panics" {

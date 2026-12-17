@@ -1,5 +1,6 @@
 ---
 source: crates/baml_test_impact/tests/corpus.rs
+assertion_line: 662
 expression: "lines.join(\"\\n\")"
 ---
 rwe g0 ai_usage/ai_usage.baml::test:"a client's own call and its delegate's both count"
@@ -6793,6 +6794,7 @@ rwe g97 type_kinds/adversarial_edge_cases/adversarial_edge_cases.baml::test:"fin
 --- g0 type_kinds/type_kinds.baml::test:"class_and_enum_readback_preserves_schema_metadata"
 --- g0 type_kinds/type_kinds.baml::test:"enum_get_value_rejects_a_non_enum_with_reflect_invalid_argument"
 --- g0 type_kinds/type_kinds.baml::test:"enum_rebuilt_from_reflected_rows_keeps_skip"
+rwe g97 type_kinds/type_kinds.baml::test:"function_throws_type_reflects_error_signatures"
 rwe g0 type_kinds/type_kinds.baml::test:"function_views_of_a_runtime_package_keep_its_definitions"
 --- g0 type_kinds/type_kinds.baml::test:"kind_casts_are_nullable_identity_preserving_views"
 --- g0 type_kinds/type_kinds.baml::test:"kind_union_is_exhaustive_and_classifies_all_nine_kinds"
