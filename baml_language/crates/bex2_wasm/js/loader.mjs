@@ -13,6 +13,16 @@ const decoder = new TextDecoder();
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 
+function isWasmModule(val) {
+  if (!val || typeof val !== "object") return false;
+  try {
+    WebAssembly.Module.exports(val);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Serializes JS call arguments to JSON following ECMA-262 `SerializeJSONProperty`
  * (`toJSON(key)` invoked at most once per property/element with its string key,
@@ -721,6 +731,14 @@ class WsQueue {
   }
 }
 
+function isBufferSource(value) {
+  return (
+    ArrayBuffer.isView(value) ||
+    value instanceof ArrayBuffer ||
+    Object.prototype.toString.call(value) === "[object ArrayBuffer]"
+  );
+}
+
 export class BamlRuntime {
   /**
    * Instantiates `source` (ArrayBuffer/Uint8Array, `WebAssembly.Module`,
@@ -728,7 +746,14 @@ export class BamlRuntime {
    * registers the statically linked program (unless `options.register === false`).
    */
   static async instantiate(source, options = {}) {
-    const rt = new BamlRuntime(options);
+    let normalizedOptions = options;
+    if (isBufferSource(options.compiler)) {
+      normalizedOptions = {
+        ...options,
+        compiler: await WebAssembly.compile(options.compiler),
+      };
+    }
+    const rt = new BamlRuntime(normalizedOptions);
     const imports = rt.#imports();
     let instance;
     const resolved = await source;
@@ -777,6 +802,7 @@ export class BamlRuntime {
   #wsHeaders;
   #fs;
   #compiler;
+  #compilerModule;
   #sockets = new Map();
   #nextSocket = 1;
   #exports = null;
@@ -791,6 +817,7 @@ export class BamlRuntime {
   #detectDeadlocks;
   #deadlineTimer = null;
   #closed = false;
+  #closeCleanupPending = false;
   #budgetNs;
 
   stats = {
@@ -838,7 +865,13 @@ export class BamlRuntime {
     this.#WebSocket = options.WebSocket ?? globalThis.WebSocket;
     this.#wsHeaders = isNode || options.WebSocket !== undefined;
     this.#fs = options.fs ?? null;
-    this.#compiler = options.compiler ?? null;
+    if (isWasmModule(options.compiler)) {
+      this.#compilerModule = options.compiler;
+      this.#compiler = null;
+    } else {
+      this.#compilerModule = null;
+      this.#compiler = options.compiler ?? null;
+    }
     this.#budgetNs = BigInt(Math.round((options.tickBudgetMs ?? 50) * 1e6));
     this.#detectDeadlocks = options.detectDeadlocks ?? true;
   }
@@ -945,6 +978,10 @@ export class BamlRuntime {
       },
       write(fd, ptr, len) {
         self.stats.write++;
+        // Suppress guest writes emitted by cancellation unwinds (e.g. `defer`
+        // blocks) during `close()` cleanup; pre-close buffered output has
+        // already been flushed before `#pumpCloseCleanup()` runs.
+        if (self.#closed) return;
         const p = ptr >>> 0;
         const n = len >>> 0;
         const bytes = self.#u8().slice(p, p + n);
@@ -1107,7 +1144,15 @@ export class BamlRuntime {
         }
       },
       compile_package(reqPtr, reqLen, outPairPtr) {
-        const compiler = self.#compiler;
+        let compiler = self.#compiler;
+        if (!compiler && self.#compilerModule) {
+          try {
+            compiler = new WebAssembly.Instance(self.#compilerModule, {});
+            self.#compiler = compiler;
+          } catch {
+            return -2;
+          }
+        }
         if (!compiler) return -1;
         try {
           const reqBytes = new Uint8Array(
@@ -1128,14 +1173,26 @@ export class BamlRuntime {
             const cFree = cExp.baml_compiler_free;
             let cPtr = 0;
             let cOut = 0;
+            let keepInstance = false;
             try {
               cPtr = cAlloc(reqBytes.length) >>> 0;
-              if (reqBytes.length > 0 && cPtr === 0) return -2;
+              if (reqBytes.length > 0 && cPtr === 0) {
+                keepInstance = true;
+                return -2;
+              }
               cOut = cAlloc(8) >>> 0;
-              if (cOut === 0) return -2;
+              if (cOut === 0) {
+                keepInstance = true;
+                return -2;
+              }
               new Uint8Array(cExp.memory.buffer, cPtr, reqBytes.length).set(reqBytes);
               const rc = cExp.baml_compiler_compile(cPtr, reqBytes.length, cOut);
-              if (rc !== 0) return -2;
+              if (rc !== 0) {
+                // Normal ABI error (e.g. response allocation failure): let `finally`
+                // free our input buffers once and keep the instance usable.
+                keepInstance = true;
+                return -2;
+              }
               const dv = new DataView(cExp.memory.buffer, cOut, 8);
               const rPtr = dv.getUint32(0, true);
               const rLen = dv.getUint32(4, true);
@@ -1144,9 +1201,23 @@ export class BamlRuntime {
               } finally {
                 if (rPtr !== 0) cFree(rPtr, rLen);
               }
+              keepInstance = true;
             } finally {
-              if (cPtr !== 0) cFree(cPtr, reqBytes.length);
-              if (cOut !== 0) cFree(cOut, 8);
+              // Single cleanup path for both normal and error returns; discard the
+              // sidecar instance on any Wasm trap or cleanup failure.
+              let cleanedUp = false;
+              if (keepInstance) {
+                try {
+                  if (cPtr !== 0) cFree(cPtr, reqBytes.length);
+                  if (cOut !== 0) cFree(cOut, 8);
+                  cleanedUp = true;
+                } catch {
+                  cleanedUp = false;
+                }
+              }
+              if (!cleanedUp) {
+                self.#compiler = null;
+              }
             }
           } else {
             return -1;
@@ -1164,6 +1235,13 @@ export class BamlRuntime {
       },
       instantiate(op, ptr, len) {
         const id = op >>> 0;
+        if (self.#closed) {
+          // Runtime was closed during the same tick (e.g. from a compiler
+          // callback). Defer zero-alloc cancellation so Rust retires the
+          // reservation once the active tick releases its embedding borrow.
+          queueMicrotask(() => self.#retireCancelledOp(id));
+          return;
+        }
         const entry = { kind: "instantiate" };
         self.#ops.set(id, entry);
         const bytes = new Uint8Array(self.#exports.memory.buffer, ptr >>> 0, len >>> 0).slice();
@@ -1171,12 +1249,24 @@ export class BamlRuntime {
           const module = await WebAssembly.compile(bytes);
           const imports = {};
           for (const imp of WebAssembly.Module.imports(module)) {
-            const value = self.#exports[imp.name];
+            let value = self.#exports[imp.name];
+            if (
+              value === undefined &&
+              imp.kind === "global" &&
+              imp.name === "BAML_WASM_WORKER" &&
+              typeof self.#exports.baml_wasm_worker_addr === "function"
+            ) {
+              value = new WebAssembly.Global(
+                { value: "i32", mutable: false },
+                self.#exports.baml_wasm_worker_addr() >>> 0,
+              );
+            }
             if (value === undefined) {
               throw new Error(`runtime module does not export \`${imp.name}\``);
             }
             (imports[imp.module] ??= {})[imp.name] = value;
           }
+          if (self.#closed || self.#ops.get(id) !== entry) return null;
           const instance = await WebAssembly.instantiate(module, imports);
           const descriptor = instance.exports.BAML_PROGRAM?.value;
           if (typeof descriptor !== "number") {
@@ -1185,14 +1275,26 @@ export class BamlRuntime {
           return fsCodec.encodeU32(descriptor);
         })().then(
           (out) => {
-            if (self.#ops.get(id) !== entry) return;
+            if (out === null || self.#closed || self.#ops.get(id) !== entry) {
+              if (self.#ops.get(id) === entry) self.#ops.delete(id);
+              // Acknowledge cancellation back to Rust now that instantiation
+              // can no longer touch the reserved memory/table slots, so Rust
+              // retires the pending callback and frees its reservation even
+              // after `close()`.
+              self.#retireCancelledOp(id);
+              return;
+            }
             self.#ops.delete(id);
-            self.complete(id, Status.End, out);
+            self.#completeInstantiate(id, Status.End, out);
           },
           (e) => {
-            if (self.#ops.get(id) !== entry) return;
+            if (self.#closed || self.#ops.get(id) !== entry) {
+              if (self.#ops.get(id) === entry) self.#ops.delete(id);
+              self.#retireCancelledOp(id);
+              return;
+            }
             self.#ops.delete(id);
-            self.complete(id, Status.Error, `instantiate failed: ${e?.message ?? e}`);
+            self.#completeInstantiate(id, Status.Error, `instantiate failed: ${e?.message ?? e}`);
           },
         );
       },
@@ -1272,6 +1374,61 @@ export class BamlRuntime {
       return;
     }
     this.#kick();
+  }
+
+  /**
+   * Completes a foreign `instantiate` op, ensuring that if marshaling the
+   * completion payload into Wasm linear memory throws (e.g. OOM), we still
+   * retire the pending foreign op with zero allocation so Rust releases its
+   * memory/table reservation (and isolate linear-memory OOM to this single op).
+   */
+  #completeInstantiate(op, status, data) {
+    if (this.#closed) {
+      this.#retireCancelledOp(op);
+      return;
+    }
+    this.stats.completions++;
+    let ptr = 0;
+    let len = 0;
+    try {
+      [ptr, len] = data === undefined ? [0, 0] : this.#put(data);
+    } catch (e) {
+      this.#retireCancelledOp(op);
+      if (e instanceof BamlOutOfMemory) {
+        // Isolate linear-memory allocation failure to this single
+        // `reflect.Package.compile` op rather than closing the whole runtime.
+        this.#kick();
+        return;
+      }
+      this.#failAll(e);
+      return;
+    }
+    try {
+      try {
+        this.#exports.baml_wasm_complete(op >>> 0, status >>> 0, ptr >>> 0, len >>> 0);
+      } finally {
+        this.#free(ptr, len);
+      }
+    } catch (e) {
+      this.#failAll(e);
+      return;
+    }
+    this.#kick();
+  }
+
+  /**
+   * Retires a cancelled foreign op back into Rust without waking the driver or
+   * allocating in Wasm linear memory, remaining usable after `close()` (even
+   * under OOM) so pending reservations are released once the host has ruled out
+   * further writes.
+   */
+  #retireCancelledOp(op) {
+    if (!this.#exports || typeof this.#exports.baml_wasm_complete !== "function") return;
+    try {
+      this.#exports.baml_wasm_complete(op >>> 0, Status.Error >>> 0, 0, 0);
+    } catch {
+      // Best-effort cleanup if the Wasm instance has already trapped.
+    }
   }
 
   // ── Pull-based HTTP ────────────────────────────────────────────────────
@@ -1848,6 +2005,26 @@ export class BamlRuntime {
     throw new BamlError(outcome);
   }
 
+  #pumpCloseCleanup(remainingTurns = 16) {
+    if (!this.#exports || typeof this.#exports.baml_wasm_close !== "function") return;
+    let more = 0;
+    try {
+      more = this.#exports.baml_wasm_close() | 0;
+    } catch {
+      return;
+    }
+    // Bound cleanup turns and unref the timer so a non-terminating static
+    // initializer (`ProgramInit`) cannot loop forever or keep Node.js alive.
+    if (more === 1 && remainingTurns > 1 && !this.#closeCleanupPending) {
+      this.#closeCleanupPending = true;
+      const timer = setTimeout(() => {
+        this.#closeCleanupPending = false;
+        this.#pumpCloseCleanup(remainingTurns - 1);
+      }, 0);
+      timer?.unref?.();
+    }
+  }
+
   close() {
     this.#closed = true;
     this.#stdoutSink.flush();
@@ -1861,6 +2038,7 @@ export class BamlRuntime {
       for (const cancel of entry.timers ?? []) cancel();
     }
     this.#ops.clear();
+    this.#pumpCloseCleanup();
     const pending = [...this.#calls.values()];
     this.#calls.clear();
     for (const c of pending) {

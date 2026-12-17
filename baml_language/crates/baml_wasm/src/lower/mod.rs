@@ -1,10 +1,10 @@
 //! MIR to WebAssembly lowering.
 //!
 //! Emits either:
-//! - a **relocatable `.o` object file** ([`compile_object`])
+//! - a **relocatable `.o` object file** ([`compile_object`], [`compile_object_with_image`])
 //!   for Option A linking via `baml-lld -flavor wasm --gc-sections`, or
-//! - a **single-pass standalone dynamic `.wasm` module** ([`compile`])
-//!   for dynamic loading and unit tests.
+//! - a **single-pass standalone dynamic `.wasm` module** ([`compile_dynamic`],
+//!   [`compile`]) for `reflect.Package.compile` and unit tests.
 
 mod calls;
 mod func;
@@ -19,7 +19,7 @@ mod values;
 use std::collections::BTreeSet;
 
 use baml_bcu::{LocalTypeDecl, mir::OptLevel};
-use baml_mir_linker::LinkedMirProgram;
+use baml_mir_linker::{LinkedMirProgram, PackageIdx};
 use baml_native_plan::{
     CompileRoots,
     reach::{CompiledFuncId, HookKind, ReachOptions, ReachableSet},
@@ -119,7 +119,7 @@ pub struct ImportedFunction {
 /// Result of compiling MIR to WebAssembly (either relocatable `.o` or dynamic `.wasm`).
 #[derive(Debug, Clone)]
 pub struct WasmObject {
-    /// Encoded bytes (`.o` for [`compile_object`], `.wasm` for [`compile`]).
+    /// Encoded bytes (`.o` for [`compile_object`], `.wasm` for [`compile_dynamic`]/[`compile`]).
     pub bytes: Vec<u8>,
     /// Bytes of linear memory used from `data_base` (dynamic mode; 0 in `.o` mode).
     pub data_len: u32,
@@ -135,6 +135,9 @@ pub struct WasmObject {
     pub needed_rust_crates: BTreeSet<String>,
     /// All reachable BEP-092 `rust "<crate>"` targets (stdlib and user crates).
     pub needed_rust_crate_targets: Vec<baml_native_plan::NeededRustCrate>,
+    /// Reachable BEP-092 `rust` native C-ABI symbol names (populated for
+    /// compile-enabled hosts so `baml-lld` exports them for dynamic modules).
+    pub rust_fn_symbols: Vec<String>,
     /// Number of compiled BAML functions.
     pub functions: usize,
     /// Total defined wasm functions (BAML functions, stubs, resume thunks).
@@ -180,16 +183,31 @@ pub(crate) struct ModCx<'a> {
     pub(crate) target: &'a Target,
 }
 
+/// A package compiled at run time, to load into a running program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicSpec {
+    pub reloc: IdRelocation,
+    pub package: PackageIdx,
+    pub type_def_base: u32,
+    pub type_def_count: u32,
+    pub global_base: u32,
+    pub global_count: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Target {
     #[default]
     Static,
+    StaticWithImage(Vec<u8>),
+    Dynamic(DynamicSpec),
 }
 
 impl Target {
     pub(crate) const fn reloc(&self) -> Option<&IdRelocation> {
-        let Self::Static = self;
-        None
+        match self {
+            Self::Dynamic(d) => Some(&d.reloc),
+            _ => None,
+        }
     }
 }
 
@@ -218,6 +236,25 @@ pub fn compile_object(
     )
 }
 
+/// [`compile_object`] for a program that can compile packages at run time via
+/// the sidecar `compiler.wasm` (carries LZ4-compressed `host_image` and dynamic link keys).
+pub fn compile_object_with_image(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    pack: Option<&PackMode>,
+    options: &CompileOptions,
+    host_image: Vec<u8>,
+) -> Result<WasmObject, CompileError> {
+    compile_impl(
+        program,
+        roots,
+        pack,
+        OutputMode::Object,
+        options,
+        &Target::StaticWithImage(host_image),
+    )
+}
+
 /// Compiles a linked program to a standalone dynamic `.wasm` module (with fixed bases).
 pub fn compile(
     program: &LinkedMirProgram,
@@ -233,6 +270,116 @@ pub fn compile(
         OutputMode::Dynamic(bases),
         options,
         &Target::Static,
+    )
+}
+
+/// [`compile`] with an embedded `host_image` for dynamic mode.
+pub fn compile_with_image(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    pack: Option<&PackMode>,
+    bases: ModuleBases,
+    options: &CompileOptions,
+    host_image: Vec<u8>,
+) -> Result<WasmObject, CompileError> {
+    compile_impl(
+        program,
+        roots,
+        pack,
+        OutputMode::Dynamic(bases),
+        options,
+        &Target::StaticWithImage(host_image),
+    )
+}
+
+const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
+
+/// Whether code reachable from `roots` calls `reflect.Package.compile`.
+pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
+    let reach = baml_native_plan::reach::analyze_with(
+        program,
+        roots,
+        ReachOptions {
+            runtime_compile_natives: true,
+            open_world: false,
+        },
+    );
+    reach
+        .rust_fns()
+        .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+}
+
+fn seed_language_roots(program: &LinkedMirProgram, roots: &CompileRoots) -> CompileRoots {
+    let mut r = roots.clone();
+    for pkg in &program.packages {
+        if matches!(pkg.kind, baml_mir_linker::PackageKind::Language(_)) {
+            for raw in pkg.func_range.clone() {
+                let fid = baml_bcu::FuncId::new(raw);
+                if !r.funcs.contains(&fid) {
+                    r.funcs.push(fid);
+                }
+            }
+            for raw in pkg.type_def_range.clone() {
+                let tid = baml_bcu::TypeDefId::new(raw);
+                if !r.types.contains(&tid) {
+                    r.types.push(tid);
+                }
+            }
+            for raw in pkg.global_range.clone() {
+                let gid = baml_bcu::GlobalId::new(raw);
+                if !r.globals.contains(&gid) {
+                    r.globals.push(gid);
+                }
+            }
+        }
+    }
+    r
+}
+
+/// Computes the non-stdlib user Rust crates reachable for a Wasm compilation,
+/// matching the exact effective roots and `ReachOptions` used by
+/// [`compile_object`] / [`compile_object_with_image`].
+pub fn reachable_user_rust_crates(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    with_image: bool,
+) -> Vec<baml_native_plan::NeededRustCrate> {
+    let seeded_roots;
+    let effective_roots = if with_image {
+        seeded_roots = seed_language_roots(program, roots);
+        &seeded_roots
+    } else {
+        roots
+    };
+    baml_native_plan::reach::analyze_with(
+        program,
+        effective_roots,
+        ReachOptions {
+            runtime_compile_natives: true,
+            open_world: false,
+        },
+    )
+    .needed_rust_crate_targets
+    .into_iter()
+    .filter(|c| !c.is_stdlib)
+    .collect()
+}
+
+/// Compiles a dynamic package for `reflect.Package.compile` (single-pass `.wasm`).
+pub fn compile_dynamic(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+    bases: ModuleBases,
+    options: &CompileOptions,
+    spec: DynamicSpec,
+) -> Result<WasmObject, CompileError> {
+    compile_impl(
+        program,
+        roots,
+        None,
+        OutputMode::Dynamic(bases),
+        options,
+        &Target::Dynamic(spec),
     )
 }
 
@@ -257,9 +404,22 @@ fn compile_impl(
         }
     }
 
+    // When compiling a host that enables `reflect.Package.compile`
+    // (`StaticWithImage`), seed every built-in language-package declaration so
+    // `program.o` emits all stdlib `__baml_class_*` / `__baml_enum_*` slots and
+    // `needed_rust_crates` + `rust_fn_symbols` cover the full stdlib native
+    // surface for dynamically compiled packages. Ordinary hosts stay minimal.
+    let seeded_roots;
+    let effective_roots = if matches!(target, Target::StaticWithImage(_)) {
+        seeded_roots = seed_language_roots(program, roots);
+        &seeded_roots
+    } else {
+        roots
+    };
+
     let reach = baml_native_plan::reach::analyze_with(
         program,
-        roots,
+        effective_roots,
         ReachOptions {
             runtime_compile_natives: true,
             open_world: matches!(mode, OutputMode::Dynamic(_)),
@@ -325,6 +485,11 @@ fn compile_impl(
 
     let imports = std::mem::take(&mut cx.imports);
     let static_type_count = u32_of(reach.static_types.len());
+    let rust_fn_symbols = if matches!(target, Target::StaticWithImage(_)) {
+        reach.rust_fns().map(|f| f.symbol_name.clone()).collect()
+    } else {
+        Vec::new()
+    };
 
     match mode {
         OutputMode::Object => {
@@ -338,6 +503,7 @@ fn compile_impl(
                 imports,
                 needed_rust_crates: reach.needed_rust_crates.clone(),
                 needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
+                rust_fn_symbols,
                 functions: reach.funcs.len(),
                 defined_functions: out.defined_functions,
                 static_type_count,
@@ -358,6 +524,7 @@ fn compile_impl(
                 imports,
                 needed_rust_crates: reach.needed_rust_crates.clone(),
                 needed_rust_crate_targets: reach.needed_rust_crate_targets.clone(),
+                rust_fn_symbols,
                 functions: reach.funcs.len(),
                 defined_functions,
                 static_type_count,
@@ -373,6 +540,9 @@ fn compile_impl(
 /// `baml.errors.Context`) are invoked directly by the lean error renderer and
 /// do not require the full resumable codec.
 fn needs_full_embed_codec(cx: &ModCx<'_>, stubs: &stubs::Stubs) -> bool {
+    if matches!(cx.target, Target::StaticWithImage(_)) {
+        return true;
+    }
     for h in &stubs.class_hooks {
         match h.kind {
             HookKind::FromJson | HookKind::ToJson => return true,
@@ -434,7 +604,7 @@ fn needs_type_algebra(cx: &ModCx<'_>) -> bool {
 fn emit_register_hooks(cx: &mut ModCx<'_>, stubs: &stubs::Stubs) -> Result<(), CompileError> {
     let want_full_codec = needs_full_embed_codec(cx, stubs);
     let want_type_algebra = !want_full_codec && needs_type_algebra(cx);
-    let want_rt_compile = false;
+    let want_rt_compile = matches!(cx.target, Target::StaticWithImage(_));
 
     let full_codec_fn =
         want_full_codec.then(|| cx.import_named("baml_wasm_enable_full_embed_codec", &[], &[]));

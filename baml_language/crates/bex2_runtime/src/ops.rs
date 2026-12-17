@@ -5268,6 +5268,19 @@ pub unsafe fn resolve_virtual_trampoline(
         },
         _ => None,
     };
+    let vc_epoch =
+        crate::reflect::program_of(w).map_or(0, |p| p.dynamic_packages().virtual_cache_epoch());
+    if vc_epoch != 0 {
+        std::thread_local! {
+            static LAST_VC_EPOCH: std::cell::Cell<(usize, u64)> = const { std::cell::Cell::new((0, 0)) };
+        }
+        let w_addr = std::ptr::from_ref(w) as usize;
+        let seen = LAST_VC_EPOCH.get();
+        if seen != (w_addr, vc_epoch) {
+            w.ext.virtual_cache.clear();
+            LAST_VC_EPOCH.set((w_addr, vc_epoch));
+        }
+    }
     if let Some(len) = key_len
         && let Some(VirtualCacheEntry { entry, frame }) = w.ext.virtual_cache.get(&key[..len])
     {

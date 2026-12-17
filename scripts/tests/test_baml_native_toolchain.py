@@ -160,14 +160,33 @@ class LayoutCheckTests(unittest.TestCase):
         lib.mkdir(parents=True)
         for crate in (tool.WASM_RUNTIME_LIB, *std):
             (lib / tool.static_lib_name(crate, tool.WASM_TARGET)).write_bytes(b"!<arch>\n")
+        (lib / tool.WASM_COMPILER_FILE).write_bytes(b"\x00asm\x01\x00\x00\x00")
         (lib / "native-libs.json").write_text(
-            json.dumps({"runtime": tool.WASM_RUNTIME_LIB, "std": list(std)})
+            json.dumps(
+                {
+                    "runtime": tool.WASM_RUNTIME_LIB,
+                    "std": list(std),
+                    "compiler": tool.WASM_COMPILER_FILE,
+                }
+            )
         )
 
     def test_wasm_complete_layout_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.stage_wasm(Path(tmp))
             tool.check(Path(tmp), tool.WASM_TARGET)
+
+    def test_wasm_missing_or_invalid_compiler_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown" / tool.WASM_COMPILER_FILE).unlink()
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
+        with tempfile.TemporaryDirectory() as tmp:
+            self.stage_wasm(Path(tmp))
+            (Path(tmp) / "lib/wasm32-unknown-unknown" / tool.WASM_COMPILER_FILE).write_bytes(b"notwasm")
+            with self.assertRaises(SystemExit):
+                tool.check(Path(tmp), tool.WASM_TARGET)
 
     def test_wasm_missing_runtime_or_std_archive_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
