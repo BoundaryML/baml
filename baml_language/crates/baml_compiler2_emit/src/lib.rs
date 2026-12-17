@@ -105,6 +105,9 @@ pub enum LoweringError {
     /// (the design §9 R1 tail edge). Not a compiler fault: callers silently fall
     /// back to a full compile, which is byte-identical.
     ReuseUnsupported(String),
+    /// A package that is not part of baml has Rust functions, which bytecode
+    /// cannot call. Holds the package's name.
+    RustNeedsNative(String),
 }
 
 impl std::fmt::Display for LoweringError {
@@ -114,6 +117,11 @@ impl std::fmt::Display for LoweringError {
             Self::ReuseUnsupported(msg) => {
                 write!(f, "per-file bytecode reuse unsupported: {msg}")
             }
+            Self::RustNeedsNative(package) => write!(
+                f,
+                "`{package}` has Rust functions, which only run in compiled programs. Add \
+                 `--native` to the command"
+            ),
         }
     }
 }

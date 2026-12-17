@@ -290,7 +290,7 @@ impl MirFunctionBody {
 pub struct RustFnMeta {
     /// `None` for bare `rust function` (default crate); `Some(name)` for `rust "<name>" function`.
     pub crate_name: Option<Name>,
-    /// `//rust:async`, `//rust:gc`
+    /// `//rust:async`, `//rust:allow_object_writes`
     pub directives: RustDirectives,
 }
 

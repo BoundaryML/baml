@@ -2018,7 +2018,7 @@ mod tests {
                 crate_name: None,
                 directives: RustDirectives::NONE
                     .with(RustDirective::Async)
-                    .with(RustDirective::Gc),
+                    .with(RustDirective::ObjectWrites),
             }),
         ));
         module.funcs.push_local(make_builtin(
@@ -2056,7 +2056,7 @@ mod tests {
         );
         assert!(
             rendered.contains(
-                "fn root.gc_async_fn = builtin(vm) native(\"root.gc_async_fn\") rust(async, gc)"
+                "fn root.gc_async_fn = builtin(vm) native(\"root.gc_async_fn\") rust(async, allow_object_writes)"
             ),
             "missing gc_async_fn rust metadata:\n{rendered}"
         );

@@ -1214,6 +1214,16 @@ impl BexScheduler {
         self.take_preempt_request_inner(worker, 1)
     }
 
+    /// Returns `true` if the task running on `worker` should let other work run.
+    /// Leaves the request in place for the scheduler to act on.
+    #[inline]
+    pub fn worker_should_yield(&self, worker: &OSWorker) -> bool {
+        !worker.ext.current_task.is_null()
+            && self
+                .current_worker_slot()
+                .is_some_and(|slot| self.should_yield(slot))
+    }
+
     #[inline]
     fn take_preempt_request_inner(&self, worker: &OSWorker, max_rust_depth: u32) -> bool {
         if worker.ext.rust_depth > max_rust_depth || worker.ext.current_task.is_null() {
@@ -1465,6 +1475,9 @@ impl BexScheduler {
             self.run_task_step(slot, worker, task);
         } else if let Some(nf_ptr) = item.as_native_future() {
             self.run_native_future_step(slot, worker, nf_ptr);
+        }
+        if !self.runtime.heap.user_drops.is_empty() {
+            worker.in_native(|| self.runtime.heap.user_drops.run());
         }
     }
 
@@ -1771,6 +1784,63 @@ impl BexScheduler {
         entry_val: Value,
         future_ty_val: Value,
     ) -> Value {
+        let mark = worker.root_mark();
+        let r_entry = worker.push_root(entry_val);
+        // SAFETY: Forwarded from this function's contract.
+        let future = unsafe {
+            self.spawn_child(worker, future_ty_val, |worker, child| {
+                child.entry = worker.get_root(r_entry);
+            })
+        };
+        worker.pop_roots_to(mark);
+        future
+    }
+
+    /// Starts a task that calls the trampoline `entry` with `args` and
+    /// `type_args`, as `baml_rt_call_value_prepare` returns them, and returns
+    /// its `FutureObject`.
+    ///
+    /// # Safety
+    /// `entry` must be a [`bex2_abi::TrampolineFn`] that accepts `args` and
+    /// `type_args`, and `worker` must be in `SAFEPOINT_RUNNING`.
+    pub unsafe fn spawn_call(
+        &self,
+        worker: &mut OSWorker,
+        entry: *const u8,
+        args: &[Value],
+        type_args: &[Value],
+    ) -> Value {
+        let mark = worker.root_mark();
+        for &arg in args.iter().chain(type_args) {
+            worker.push_root(arg);
+        }
+        let (argc, total) = (args.len(), args.len() + type_args.len());
+        // SAFETY: Forwarded from this function's contract.
+        let future = unsafe {
+            self.spawn_child(worker, Value::NULL, |worker, child| {
+                child.boot_args = (0..total).map(|i| worker.get_root(mark + i)).collect();
+                child.boot_fn = entry as usize;
+                child.boot_args_ptr = child.boot_args.as_ptr() as usize;
+                child.boot_arg_count = argc;
+                child.boot_type_args_ptr = child.boot_args[argc..].as_ptr() as usize;
+                child.boot_type_arg_count = total - argc;
+            })
+        };
+        worker.pop_roots_to(mark);
+        future
+    }
+
+    /// Allocates a child of the running task and its `FutureObject`, lets
+    /// `install` set what it runs, and enqueues it.
+    ///
+    /// `install` runs after the last allocation, so it must read heap values
+    /// from roots and must not allocate.
+    unsafe fn spawn_child(
+        &self,
+        worker: &mut OSWorker,
+        future_ty_val: Value,
+        install: impl FnOnce(&OSWorker, &mut BexTask),
+    ) -> Value {
         let slot = self.current_worker_slot();
         let parent = worker.ext.current_task.cast::<BexTask>();
 
@@ -1787,7 +1857,6 @@ impl BexScheduler {
         self.ensure_workers_started();
 
         let mark = worker.root_mark();
-        let r_entry = worker.push_root(entry_val);
         let r_ty = worker.push_root(future_ty_val);
 
         let Some(child) = self.try_allocate_task_fast(slot) else {
@@ -1825,16 +1894,15 @@ impl BexScheduler {
             self.wake_task(w, g);
         }
 
-        // Allocate `FutureObject` (may trigger GC; caller stack is anchored & `r_entry`/`r_ty` are rooted!).
+        // Allocate `FutureObject` (may trigger GC; caller stack is anchored & `r_ty` is rooted!).
         let ty_opt = extract_type_ptr(worker.get_root(r_ty));
         let future_val = worker.alloc_future_val_typed(child_handle, ty_opt);
-        let live_entry = worker.get_root(r_entry);
         worker.pop_roots_to(mark);
 
         // SAFETY: `child` is not yet enqueued, exclusive access.
         unsafe {
             (*child).future = future_val;
-            (*child).entry = live_entry;
+            install(worker, &mut *child);
             if !parent.is_null() && (*parent).in_finalizer_scope {
                 (*child).in_finalizer_scope = true;
             }
@@ -2178,6 +2246,10 @@ impl BexScheduler {
     ) -> bool {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
+        if t.boot_fn != 0 {
+            // `spawn_call` already set everything.
+            return true;
+        }
         let entry = t.entry;
         match unsafe { value_layout(entry) } {
             Some(ObjectLayout::Closure) => {
@@ -2540,7 +2612,7 @@ impl BexScheduler {
             ActiveWait::AsyncOp { op_ptr, shielded } => {
                 // Re-poll directly on `OSWorker.scheduler_sp` (8 MiB OS stack!) without
                 // returning to `BexTaskStack` until `DONE`, `THREW`, or `Cancelled`!
-                match self.poll_async_op_on_scheduler_sp(worker, task, op_ptr, shielded) {
+                match self.poll_async_op_on_scheduler_sp(slot, worker, task, op_ptr, shielded) {
                     StepNext::ContinueSameTask => WaitResolution::Resume,
                     StepNext::YieldToScheduler => WaitResolution::ReParked,
                 }
@@ -2786,7 +2858,7 @@ impl BexScheduler {
             PARK_OP_AWAIT_ANY => self.handle_await_any(slot, worker, task),
             PARK_OP_SLEEP => self.handle_sleep(slot, worker, task),
             PARK_OP_IO_WAIT => self.handle_io_wait(slot, worker, task),
-            PARK_OP_ASYNC_AWAIT => self.handle_async_await(worker, task),
+            PARK_OP_ASYNC_AWAIT => self.handle_async_await(slot, worker, task),
             PARK_OP_NET_WAIT => self.handle_net_wait(slot, worker, task),
             PARK_OP_YIELD => {
                 // SAFETY: Exclusive ownership of `task`.
@@ -2956,6 +3028,7 @@ impl BexScheduler {
         t.park_arg = 0;
 
         force_major_gc(worker);
+        worker.in_native(|| self.runtime.heap.user_drops.finish());
 
         // Inside `run_finalizer_queue` or any transitive child spawned by a `cleanup()` hook:
         // return immediately to avoid self-deadlock / transitive child deadlock.
@@ -3432,18 +3505,50 @@ impl BexScheduler {
     /// Stack-safe `PARK_OP_ASYNC_AWAIT`: polls `NativeAsyncOp` exclusively on
     /// `OSWorker.scheduler_sp` (8 MiB OS stack!), never switching back onto
     /// `BexTaskStack` until `DONE`, `THREW`, or `Cancelled`.
-    fn handle_async_await(&self, worker: &mut OSWorker, task: *mut BexTask) -> StepNext {
+    fn handle_async_await(
+        &self,
+        slot: usize,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+    ) -> StepNext {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
         let op_ptr = t.park_arg as *mut c_void;
         let shielded = t.park_extra != 0 || t.shielded_depth > 0;
         t.park_arg = 0;
         t.park_extra = 0;
-        self.poll_async_op_on_scheduler_sp(worker, task, op_ptr, shielded)
+        self.poll_async_op_on_scheduler_sp(slot, worker, task, op_ptr, shielded)
     }
 
+    /// Polls `op_ptr` with `task` installed as the running task, so the Rust
+    /// future can see its own cancellation, link the calls it makes to `task`,
+    /// and be asked to pause like compiled code.
     fn poll_async_op_on_scheduler_sp(
         &self,
+        slot: usize,
+        worker: &mut OSWorker,
+        task: *mut BexTask,
+        op_ptr: *mut c_void,
+        shielded: bool,
+    ) -> StepNext {
+        let ws = &self.workers[slot];
+        *worker.ext.current_task = task.cast::<c_void>();
+        ws.preempt_requested.store(false, Ordering::Relaxed);
+        ws.run_start_ns.store(monotonic_now_ns(), Ordering::Release);
+
+        let step = self.drive_async_op(slot, worker, task, op_ptr, shielded);
+
+        // `task` may already be running on another worker: touch only `worker`.
+        ws.run_start_ns.store(0, Ordering::Release);
+        ws.preempt_requested.store(false, Ordering::Relaxed);
+        *worker.ext.current_task = ptr::null_mut();
+        worker.set_task_stack_limit(ptr::null_mut());
+        step
+    }
+
+    fn drive_async_op(
+        &self,
+        slot: usize,
         worker: &mut OSWorker,
         task: *mut BexTask,
         op_ptr: *mut c_void,
@@ -3519,6 +3624,13 @@ impl BexScheduler {
                         return StepNext::ContinueSameTask;
                     }
                     if t.io_notified.load(Ordering::SeqCst) {
+                        if self.should_yield(slot) {
+                            // Ready again, but other work has waited long enough.
+                            t.active_wait = ActiveWait::AsyncOp { op_ptr, shielded };
+                            t.set_state(TASK_RUNNABLE, Ordering::Release);
+                            self.push_global(RunItem::from_bex_task(task));
+                            return StepNext::YieldToScheduler;
+                        }
                         // Ready immediately during poll: re-poll on `scheduler_sp`!
                         continue;
                     }
@@ -3969,7 +4081,12 @@ impl BexScheduler {
         if future.is_null() || unsafe { future_status(future) } != FUTURE_PENDING {
             return false;
         }
-        let handle = unsafe { (*future).task.load(Ordering::Acquire) };
+        self.cancel_task(unsafe { (*future).task.load(Ordering::Acquire) })
+    }
+
+    /// Cancels the task behind a `FutureObject::task` handle. Never touches the
+    /// heap, and does nothing if the task is done. `0` is no task.
+    pub fn cancel_task(&self, handle: u64) -> bool {
         if handle == 0 {
             return false;
         }

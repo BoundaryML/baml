@@ -219,6 +219,7 @@ class            baml.panics.HostUnavailable      <builtin>/baml/panics/panics.b
 class            baml.panics.NegativeBitShift     <builtin>/baml/panics/panics.baml:179
 class            baml.panics.SdkPanic             <builtin>/baml/panics/panics.baml:188
 class            baml.panics.HostContractViolation <builtin>/baml/panics/panics.baml:196
+class            baml.panics.Todo                 <builtin>/baml/panics/panics.baml:204
 function         baml.path.join                   <builtin>/baml/path/path.baml:4
 function         baml.path.parent                 <builtin>/baml/path/path.baml:9
 function         baml.path.is_absolute            <builtin>/baml/path/path.baml:14

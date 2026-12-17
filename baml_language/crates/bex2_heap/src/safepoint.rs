@@ -756,11 +756,7 @@ impl SafepointCoordinator {
             pause_ns: outcome.pause_ns,
         };
         let hook = guard.on_gc_complete;
-        let finalizers_hook = if outcome.revived_cleanup_count > 0 {
-            guard.on_finalizers_enqueued
-        } else {
-            None
-        };
+        let finalizers_hook = guard.on_finalizers_enqueued;
         let (start_ticks, end_ticks) = match (start_ticks_opt, hook_clock.now()) {
             (Some(s), Some(e)) => (s, e),
             _ => (0, 0),
@@ -1259,8 +1255,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         }
 
         // Notify the scheduler's `run_finalizer_queue` task lock-free (zero BAML code ever
-        // executes on the mutator stack during allocation or GC!).
-        if let Some((notify, ctx)) = finalizers_hook {
+        // executes on the mutator stack during allocation or GC!). A turn of it is
+        // also when `user_drops` run, if no other task has one sooner.
+        if (outcome.revived_cleanup_count > 0 || !self.heap.user_drops.is_empty())
+            && let Some((notify, ctx)) = finalizers_hook
+        {
             notify(ctx as *const c_void);
         }
 

@@ -1102,10 +1102,11 @@ impl TestArgs {
 
         let native = self.native || profile_args.as_ref().is_some_and(|p| p.test.native);
         let native_flags = crate::pack_command::NativeBuildFlags {
-            allow_todo: self.native_flags.allow_todo
-                || profile_args
-                    .as_ref()
-                    .is_some_and(|p| p.test.native_flags.allow_todo),
+            rust: profile_args
+                .as_ref()
+                .map_or(self.native_flags.rust, |profile| {
+                    self.native_flags.rust.or(profile.test.native_flags.rust)
+                }),
             runtime_lib: self.native_flags.runtime_lib.clone(),
             std_lib_dir: self.native_flags.std_lib_dir.clone(),
         };
@@ -1308,7 +1309,7 @@ impl TestArgs {
             func: driver_target.func_id,
             display_name: driver_target.display_name,
         };
-        let Some(exe) = crate::pack_command::compile_temp_native_exe(
+        let exe = crate::pack_command::compile_temp_native_exe(
             "baml-test-native-",
             "baml_test_native",
             &session.db,
@@ -1318,10 +1319,7 @@ impl TestArgs {
             &pack_mode,
             &invocation.native_flags,
             reporter,
-        )?
-        else {
-            return Ok(ExitCode::Usage);
-        };
+        )?;
 
         // 5. Run child test binary streaming stdout line-by-line so unstructured
         //    program prints never corrupt structured CLI output or buffer

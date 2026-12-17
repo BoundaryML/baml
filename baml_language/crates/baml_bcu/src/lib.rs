@@ -45,6 +45,7 @@ pub mod meta;
 pub mod mir;
 pub mod module;
 pub mod module_text;
+pub mod rust_abi;
 pub mod text;
 pub mod validate;
 
@@ -68,4 +69,5 @@ pub use module::{
     LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
     LocalTypeDecl, LocalTypeDef, RustClassMeta, WellKnownType,
 };
+pub use rust_abi::{RustCallAbi, ScalarAbi};
 pub use validate::{BcuValidationError, Bounds, IdSpace, validate_local_tables};

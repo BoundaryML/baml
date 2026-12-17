@@ -1,8 +1,7 @@
-//! Collision-free, deterministic symbol mangling for BEP-092 Rust native glue.
+//! Collision-free, deterministic names for the symbols of Rust functions and BAML types.
 //!
-//! Both `baml_rust_workspace` (when emitting `#[unsafe(no_mangle)] pub extern "C" fn`
-//! glue shims) and native backends (such as Cranelift when lowering calls to those
-//! symbols) share this module so callee symbols can never drift or collide.
+//! `baml_rust_workspace`, which writes the Rust functions that compiled BAML calls,
+//! and the native backends, which call them, both get the names from here.
 //!
 //! ## Grammar (mathematically injective over arbitrary UTF-8 inputs)
 //!

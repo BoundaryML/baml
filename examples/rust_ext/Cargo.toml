@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["packages/pkg_regex", "packages/pkg_hash", "packages/pkg_semver", "packages/pkg_io", "packages/pkg_callbacks"]
+
+[workspace.dependencies]
+baml_pkg_regex = { path = ".baml/rust/generated/baml_pkg_regex" }
+baml_pkg_hash = { path = ".baml/rust/generated/baml_pkg_hash" }
+baml_pkg_semver = { path = ".baml/rust/generated/baml_pkg_semver" }
+baml_pkg_io = { path = ".baml/rust/generated/baml_pkg_io" }
+baml_pkg_callbacks = { path = ".baml/rust/generated/baml_pkg_callbacks" }
+hex = "0.4"
+regex = "1"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["fs", "io-util", "net"] }
+
+[workspace.lints.rust]
+refining_impl_trait = "allow"

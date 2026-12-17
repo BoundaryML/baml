@@ -91,15 +91,15 @@ rust "std_random" class Xoshiro256PlusPlus {
         Xoshiro256PlusPlus._new(seed)
     }
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function _new(seed: uint8array) -> Xoshiro256PlusPlus throws never
 
     /// (internal) The Rust implementation of `random`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _random(self, bytes: int) -> uint8array throws never
 
     /// (internal) The Rust implementation of `random_int`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _random_int(self) -> int throws never
 
     implements Rng {
@@ -138,15 +138,15 @@ rust "std_random" class ChaCha20 {
         ChaCha20._new(seed)
     }
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function _new(seed: uint8array) -> ChaCha20 throws never
 
     /// (internal) The Rust implementation of `random`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _random(self, bytes: int) -> uint8array throws never
 
     /// (internal) The Rust implementation of `random_int`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _random_int(self) -> int throws never
 
     implements Rng {

@@ -2397,20 +2397,17 @@ fn to_json_value(v: RawVal, depth: usize) -> Result<serde_json::Value, ()> {
             Ok(serde_json::Value::Array(arr))
         }
         Some(ObjectLayout::Map) => {
-            let len = unsafe { __glue::map_len(v) };
-            let mut map = serde_json::Map::with_capacity(len);
-            for i in 0..len {
-                if let Some((k, val)) = unsafe { __glue::map_entry(v, i) } {
-                    let key = match __glue::value_layout(k) {
-                        Some(
-                            ObjectLayout::SmallString
-                            | ObjectLayout::String
-                            | ObjectLayout::StringSlice,
-                        ) => unsafe { __glue::borrow_str(k) }.to_owned(),
-                        _ => return Err(()),
-                    };
-                    map.insert(key, to_json_value(val, depth + 1)?);
-                }
+            let mut map = serde_json::Map::with_capacity(unsafe { __glue::map_len(v) });
+            for (k, val, _hash) in unsafe { __glue::map_entries(v) } {
+                let key = match __glue::value_layout(k) {
+                    Some(
+                        ObjectLayout::SmallString
+                        | ObjectLayout::String
+                        | ObjectLayout::StringSlice,
+                    ) => unsafe { __glue::borrow_str(k) }.to_owned(),
+                    _ => return Err(()),
+                };
+                map.insert(key, to_json_value(val, depth + 1)?);
             }
             Ok(serde_json::Value::Object(map))
         }

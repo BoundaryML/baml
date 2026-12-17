@@ -243,6 +243,17 @@ impl<T> ThinArc<T> {
     }
 }
 
+impl ThinArc<[u8]> {
+    /// `len` zeros. `None` if there is not enough memory.
+    #[expect(unsafe_code)]
+    pub fn try_zeroed(len: usize) -> Option<Self> {
+        let layout = Layout::array::<u8>(len).ok()?;
+        // SAFETY: the layout is that of `len` bytes, and all are written.
+        unsafe { Self::try_new_with(len, layout, |bytes| bytes.cast::<u8>().write_bytes(0, len)) }
+            .ok()
+    }
+}
+
 impl<T: Pointee + ?Sized> ThinArc<T> {
     /// The count past which [`Clone::clone`] aborts the process.
     const MAX_STRONG: u64 = u64::MAX / 2;
@@ -263,15 +274,33 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         layout: Layout,
         init: impl FnOnce(*mut T),
     ) -> Self {
-        let (inner_layout, _) = Layout::new::<ThinArcHeader<T::Metadata>>()
-            .extend(layout)
-            .expect("an allocation is at most `isize::MAX` bytes");
+        // SAFETY: the caller keeps the same contract.
+        unsafe { Self::try_new_with(metadata, layout, init) }
+            .unwrap_or_else(|layout| alloc::handle_alloc_error(layout))
+    }
+
+    /// [`new_with`](Self::new_with) that returns the layout if there is not
+    /// enough memory for it.
+    ///
+    /// # Safety
+    ///
+    /// As for [`new_with`](Self::new_with).
+    #[expect(unsafe_code)]
+    unsafe fn try_new_with(
+        metadata: T::Metadata,
+        layout: Layout,
+        init: impl FnOnce(*mut T),
+    ) -> Result<Self, Layout> {
+        let Ok((inner_layout, _)) = Layout::new::<ThinArcHeader<T::Metadata>>().extend(layout)
+        else {
+            return Err(layout);
+        };
         // What `repr(C)` gives a `ThinArcInner<T>`: the header, the data at
         // its alignment, then padding up to the alignment of the whole.
         let inner_layout = inner_layout.pad_to_align();
         // SAFETY: the layout includes the count, so its size is not zero.
         let Some(start) = NonNull::new(unsafe { alloc::alloc(inner_layout) }) else {
-            alloc::handle_alloc_error(inner_layout)
+            return Err(inner_layout);
         };
         let allocation = Allocation {
             start,
@@ -291,7 +320,7 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         }
         // The data is written, so from here the count owns the allocation.
         mem::forget(allocation);
-        Self(ThinPtr::from_nn(start))
+        Ok(Self(ThinPtr::from_nn(start)))
     }
 
     /// Allocates a bitwise copy of `value` with a reference count of one.

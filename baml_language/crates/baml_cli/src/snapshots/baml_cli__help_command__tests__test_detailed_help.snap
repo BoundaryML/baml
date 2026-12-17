@@ -115,9 +115,15 @@ Build options:
       --native
           Compile and run tests natively via Cranelift (AOT) instead of the VM
 
-      --allow-todo
-          Continue building native Rust extensions even when fresh `todo!()` scaffolds were just
-          written (requires `--native`)
+Rust options:
+      --strict
+          Fail if a Rust function is still a `baml_todo!`
+
+      --locked
+          Fail if `Cargo.lock` would have to change
+
+      --offline
+          Compile without the network, with the Rust libraries that are already here
 
 Shutdown options:
       --shutdown-timeout <DURATION>

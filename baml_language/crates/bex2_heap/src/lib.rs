@@ -32,8 +32,8 @@ pub use card_table::{CARD_CLEAN, CARD_DIRTY, CARD_SHIFT, CARD_SIZE, CardTable};
 pub use clock::{MonotonicClockFn, monotonic_ns, set_monotonic_clock};
 pub use collector::{
     CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, PendingEntombs, RootVisitor,
-    StopTheWorldRoots, collect_stop_the_world, collect_stop_the_world_with_mode, object_byte_size,
-    walk_compiled_segment,
+    StopTheWorldRoots, UserDrops, collect_stop_the_world, collect_stop_the_world_with_mode,
+    object_byte_size, walk_compiled_segment,
 };
 pub use frames::{
     FRAME_ALIGN, FRAME_SITE_OFFSET, FrameSlot, INVALID_SITE_ID, MAX_FRAME_SIZE, RunningStack,

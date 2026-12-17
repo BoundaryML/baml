@@ -56,6 +56,7 @@ clap = { workspace = true, features = [ "color", "env", "wrap_help" ] }
 console = { workspace = true }
 dunce = { workspace = true }
 gix = { workspace = true }
+glob = { workspace = true }
 hex = { workspace = true }
 indicatif = { workspace = true }
 jiff = { workspace = true }
@@ -74,6 +75,7 @@ text-size = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 webbrowser = { workspace = true }
 

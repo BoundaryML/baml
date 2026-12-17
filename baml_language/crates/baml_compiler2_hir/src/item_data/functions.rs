@@ -41,7 +41,7 @@ pub struct FunctionData {
     /// The `//baml:effects` declaration of an IO `rust function` or `//baml:trust_me_bro` (BEP-91).
     pub effects: Option<ast::EffectTags>,
     /// The `//rust:` directives a rust function is declared with:
-    /// `//rust:gc` + `//rust:async` marks one that can call back into BAML code.
+    /// `//rust:allow_object_writes` + `//rust:async` marks one that can call back into BAML code.
     pub directives: ast::RustDirectives,
     /// For an async GC native or `//baml:trust_me_bro`: the interface methods it calls
     /// on the values it is handed.

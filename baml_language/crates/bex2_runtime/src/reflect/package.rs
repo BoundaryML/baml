@@ -796,7 +796,7 @@ pub unsafe extern "C" fn reflect_package_with_types(
 }
 
 // ============================================================================
-// `reflect._render_cause` (`//rust:gc` + `//rust:async` fast-path start shim)
+// `reflect._render_cause` (`//rust:allow_object_writes` + `//rust:async` fast-path start shim)
 // ============================================================================
 
 /// `reflect._render_cause(value: unknown) -> string throws never`

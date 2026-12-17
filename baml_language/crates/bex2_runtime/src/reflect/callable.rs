@@ -814,14 +814,32 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
         throw_user_panic(w, "CallValue: invalid encoded CallLayout");
         return std::ptr::null();
     };
-    let args_slice = if argc == 0 || args_ptr.is_null() {
+    let args = if argc == 0 || args_ptr.is_null() {
         &[]
     } else {
         unsafe { std::slice::from_raw_parts(args_ptr, argc) }
     };
+    match unsafe { prepare_call_value(w, callee_val, &caller_layout, args) } {
+        Some((entry, prepared)) => {
+            unsafe { out.write(prepared) };
+            entry
+        }
+        None => std::ptr::null(),
+    }
+}
+
+/// Resolves `callee_val` to its trampoline and orders `args`, given in
+/// `caller_layout`, as it expects them. Returns `None` after throwing. Never
+/// collects.
+pub(crate) unsafe fn prepare_call_value(
+    w: &mut OSWorker,
+    callee_val: Value,
+    caller_layout: &CallLayout,
+    args: &[Value],
+) -> Option<(*const u8, PreparedCallArgs)> {
     let Some(obj_layout) = (unsafe { value_layout(callee_val) }) else {
         throw_user_panic(w, "CallValue: value is not callable");
-        return std::ptr::null();
+        return None;
     };
     let raw = value_as_raw_ptr(callee_val);
 
@@ -891,7 +909,7 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
         }
         _ => {
             throw_user_panic(w, "CallValue: value is not callable");
-            return std::ptr::null();
+            return None;
         }
     };
 
@@ -899,7 +917,7 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
         Ok(m) => m,
         Err(err) => {
             throw_user_panic(w, &err.to_string());
-            return std::ptr::null();
+            return None;
         }
     };
 
@@ -910,14 +928,13 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
     for slot_opt in mapping {
         final_args.push(
             slot_opt
-                .and_then(|idx| args_slice.get(idx).copied())
+                .and_then(|idx| args.get(idx).copied())
                 .unwrap_or(Value::OMITTED),
         );
     }
 
     let prepared = write_call_args(w, &final_args, &bound_ta);
-    unsafe { out.write(prepared) };
-    entry
+    Some((entry, prepared))
 }
 
 /// Returns the bound type arguments of a `RealizedFunctionObject` or `BoundMethodObject` as

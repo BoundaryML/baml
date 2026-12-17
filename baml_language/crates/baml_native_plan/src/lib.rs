@@ -92,8 +92,8 @@ pub enum RuntimeProfile {
 pub struct NeededRustCrate {
     /// `true` when declared in a language/stdlib package (`PackageKind::Language(_)`).
     pub is_stdlib: bool,
-    /// Display name of the declaring BAML package.
-    pub package_name: String,
+    /// The declaring BAML package. Two packages can have the same name.
+    pub package: baml_mir_linker::PackageIdx,
     /// Effective Rust crate name (`"default"` when omitted on the declaration).
     pub crate_name: String,
 }

@@ -25,7 +25,7 @@ class ParseError {
 ///   holds more than one document, if a mapping key is not a string, if a node
 ///   carries an explicit tag, if an integer falls outside the BAML `int`
 ///   range, or if a float is not finite.
-//rust:gc
+//rust:allow_object_writes
 rust "std_yaml" function parse(s: string) -> root.json.json throws ParseError
 
 /// Parses YAML text and decodes it into `T`, honoring `baml.FromJson`

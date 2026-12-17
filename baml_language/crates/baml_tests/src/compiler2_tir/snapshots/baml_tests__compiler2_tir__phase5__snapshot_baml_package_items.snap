@@ -298,6 +298,7 @@ namespace baml.panics:
   type Panic
   class SdkPanic { methods: [] }
   class StackOverflow { methods: [] }
+  class Todo { methods: [] }
   class Unreachable { methods: [] }
   class UserPanic { methods: [] }
 namespace baml.path:

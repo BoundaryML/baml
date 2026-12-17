@@ -31,7 +31,7 @@ pub const WAITER_KIND_AWAIT_ANY: u32 = 1;
 /// `WaiterNode::kind` for a one-shot Rust callback invoked upon settlement
 /// (`target` = `ctx: *mut c_void`, `index_or_gen` = `FutureCallbackFn as usize as u64`).
 ///
-/// Used by `baml_native_rt_call0_start` to wake a Rust `Future` on both native and
+/// Used by `baml_native_rt_call_start` to wake a Rust `Future` on both native and
 /// stackless wasm without spawning a stackful watcher task.
 pub const WAITER_KIND_CALLBACK: u32 = 2;
 

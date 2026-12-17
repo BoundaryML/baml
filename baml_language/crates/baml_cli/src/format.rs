@@ -6,7 +6,10 @@ use std::{
 };
 
 use anyhow::Result;
-use baml_db::{discover_baml_files, discover_baml_files_in_tree, project_source_root};
+use baml_db::{
+    BAML_TOML, discover_baml_files, discover_baml_files_in_tree, discover_rust_files,
+    discover_rust_files_in_tree, is_rust_file, project_source_root,
+};
 use baml_fmt::FormatOptions;
 use clap::Args;
 use serde::Serialize;
@@ -16,9 +19,10 @@ use crate::{
     output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{PackagesArgs, Scope, not_in_a_project},
     reporter::Reporter,
+    rust::Rustfmt,
 };
 
-/// Format BAML source files.
+/// Format BAML source files, and the Rust files beside them.
 ///
 /// With explicit paths, formats those files or directories. With no paths,
 /// formats the package you are in, or every package from anywhere else in a
@@ -42,7 +46,7 @@ Examples:
     baml fmt --check")]
 pub struct FormatArgs {
     #[arg(
-        help = "Specific files to format. If omitted, all `.baml` files in the project are formatted."
+        help = "Specific files to format. If omitted, all `.baml` and `.rs` files in the project's `baml_src` are formatted."
     )]
     pub paths: Vec<PathBuf>,
 
@@ -146,7 +150,7 @@ impl Command for FormatArgs {
             mode,
         };
         // Cargo-style default: with no positional paths, discover every
-        // `.baml` file under the project root and format the lot. The
+        // source file of the project and format the lot. The
         // project-marker rule keeps `baml fmt` from silently rewriting
         // every `.baml` under cwd from an unrelated directory; with no
         // marker there's simply nothing to format (a no-op success).
@@ -186,11 +190,29 @@ impl Command for FormatArgs {
         }
 
         let reporter = Reporter::new();
+        // BAML files can be formatted without Rust being installed.
+        let rustfmt = paths
+            .iter()
+            .any(|path| is_rust_file(path))
+            .then(Rustfmt::find)
+            .transpose()
+            .unwrap_or_else(|error| {
+                crate::reporter::print_error(format_args!("cannot format Rust files: {error:#}"));
+                None
+            });
         for path in &paths {
             if mode == Mode::Write {
                 reporter.spin("Formatting", path.display().to_string());
             }
-            let (status, formatted) = format_file(path, mode);
+            let (status, formatted) = match (is_rust_file(path), &rustfmt) {
+                (false, _) => format_file(path, mode, |source| {
+                    Ok(baml_fmt::format(source, &FormatOptions::default())?)
+                }),
+                (true, Some(rustfmt)) => {
+                    format_file(path, mode, |source| rustfmt.format(path, source))
+                }
+                (true, None) => (FileStatus::Failed, None),
+            };
             report.files.push(FormattedFile {
                 path: path.clone(),
                 status,
@@ -228,7 +250,11 @@ impl Command for FormatArgs {
     }
 }
 
-fn format_file(path: &Path, mode: Mode) -> (FileStatus, Option<String>) {
+fn format_file(
+    path: &Path,
+    mode: Mode,
+    format: impl Fn(&str) -> Result<String>,
+) -> (FileStatus, Option<String>) {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
         Err(err) => {
@@ -236,10 +262,10 @@ fn format_file(path: &Path, mode: Mode) -> (FileStatus, Option<String>) {
             return (FileStatus::Failed, None);
         }
     };
-    let formatted = match baml_fmt::format(&source, &FormatOptions::default()) {
+    let formatted = match format(&source) {
         Ok(formatted) => formatted,
         Err(err) => {
-            crate::reporter::print_error(format_args!("formatting {}: {err}", path.display()));
+            crate::reporter::print_error(format_args!("formatting {}: {err:#}", path.display()));
             return (FileStatus::Failed, None);
         }
     };
@@ -274,6 +300,8 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     for path in paths {
         if path.is_dir() {
             expanded.extend(discover_baml_files_in_tree(path));
+            let rust = discover_rust_files_in_tree(path).into_iter();
+            expanded.extend(rust.filter(|file| is_in_package_source(file)));
         } else {
             expanded.push(path.clone());
         }
@@ -284,7 +312,20 @@ fn expand_explicit_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
     expanded
 }
 
-/// The `.baml` files of the packages that `chosen` and `from` (or cwd when
+/// Whether a file is in the source folder of a BAML package. Other Rust code
+/// in the repository isn't ours to format.
+fn is_in_package_source(file: &Path) -> bool {
+    let Ok(file) = std::path::absolute(file) else {
+        return false;
+    };
+    let package = file
+        .ancestors()
+        .skip(1)
+        .find(|dir| dir.join(BAML_TOML).is_file());
+    package.is_some_and(|dir| file.starts_with(project_source_root(dir)))
+}
+
+/// The source files of the packages that `chosen` and `from` (or cwd when
 /// omitted) stand for.
 ///
 /// Returns `Ok(None)` when there is no project and none was chosen, so
@@ -303,7 +344,12 @@ fn discover_project_files(
     let files = scope
         .many(chosen)?
         .iter()
-        .flat_map(|package| discover_baml_files(&project_source_root(&package.root)))
+        .flat_map(|package| {
+            let source = project_source_root(&package.root);
+            let mut files = discover_baml_files(&source);
+            files.extend(discover_rust_files(&source));
+            files
+        })
         .collect();
     Ok(Some(files))
 }

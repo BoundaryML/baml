@@ -112,13 +112,15 @@ pub use stackless::{
     StacklessConfig, baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow,
     baml_rt_channel_wait, baml_rt_collect_garbage, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_sync_atomic_wait, baml_rt_yield,
+    call_on_thread_stack,
 };
 #[cfg(not(stackless))]
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_channel_wait,
     baml_rt_collect_garbage, baml_rt_finalizer_loop_trampoline, baml_rt_io_wait, baml_rt_net_wait,
     baml_rt_semaphore_wait_permit, baml_rt_sleep, baml_rt_spawn_plan, baml_rt_sync_atomic_wait,
-    baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
+    baml_rt_task_boot_trampoline, baml_rt_yield, call_on_thread_stack, enter_task,
+    return_to_scheduler,
 };
 pub use sync::{
     AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,

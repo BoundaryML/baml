@@ -536,8 +536,9 @@ pub enum DirectiveKind {
     /// `//rust:async`: the Rust method of a rust function is async and may
     /// suspend the task.
     RustAsync,
-    /// `//rust:gc`: the Rust method of a rust function reaches the BAML heap.
-    RustGc,
+    /// `//rust:allow_object_writes`: the Rust method of a rust function can
+    /// create and change BAML objects.
+    RustObjectWrites,
     /// `/// baml:$trace=path.to.hook`; the path is
     /// [`DirectiveKind::trace_hook_path`] of the token's text, valid by
     /// construction.
@@ -551,7 +552,7 @@ impl DirectiveKind {
         if let Some(name) = comment.strip_prefix("//rust:") {
             return Some(match name.trim_end() {
                 "async" => Self::RustAsync,
-                "gc" => Self::RustGc,
+                "allow_object_writes" => Self::RustObjectWrites,
                 _ => return None,
             });
         }
@@ -574,7 +575,7 @@ impl DirectiveKind {
     /// Whether this is a `//rust:` directive, which applies only to a rust
     /// function.
     pub const fn is_rust(self) -> bool {
-        matches!(self, Self::RustAsync | Self::RustGc)
+        matches!(self, Self::RustAsync | Self::RustObjectWrites)
     }
 
     /// What follows `baml:$trace` in a comment of either spelling

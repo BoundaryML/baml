@@ -1,7 +1,7 @@
 /// Summary  
 /// 
 /// Body	
-//rust:gc 
+//rust:allow_object_writes 
 function f(x: int) -> int {
     //# section  
     x

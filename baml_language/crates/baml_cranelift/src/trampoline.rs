@@ -29,7 +29,7 @@ use cranelift_module::FuncId as CraneliftFuncId;
 use crate::{
     UnsupportedMir,
     lower::{explicit_slot, imm, off},
-    reach::{CallValAbi, CompiledFuncSpec, ReachableSet, ScalarAbi, TypeKey},
+    reach::{CallValAbi, CompiledFuncSpec, ReachableSet, ScalarAbi, TypeKey, scalar_tag},
     rodata::RuntimeTable,
     symbols::{
         CallValAbiClifExt, CompiledSymbols, RuntimeCallSpec, ScalarAbiClifExt, c_main_sig,
@@ -90,7 +90,9 @@ fn rebox_call_return(
         None => (r0, builder.inst_results(call)[1]),
         Some(s) => {
             let pay = s.box_payload(builder, r0);
-            let hdr = builder.ins().iconst(types::I64, i64::from(s.tag().raw()));
+            let hdr = builder
+                .ins()
+                .iconst(types::I64, i64::from(scalar_tag(s).raw()));
             (hdr, pay)
         }
     }

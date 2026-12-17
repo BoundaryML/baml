@@ -109,7 +109,7 @@ macro_rules! well_known_classes {
 }
 
 well_known_classes! {
-    // ── 15 `baml.panics.*` classes (`is_panic() == true`) ────────────────
+    // ── 16 `baml.panics.*` classes (`is_panic() == true`) ────────────────
     DivisionByZero = 0 => ("panics", "DivisionByZero"), ["dividend"];
     IndexOutOfBounds = 1 => ("panics", "IndexOutOfBounds"), ["index", "length"];
     InvalidFieldAccess = 2 => ("panics", "InvalidFieldAccess"), ["field_index", "field_count"];
@@ -126,26 +126,27 @@ well_known_classes! {
     SdkPanic = 13 => ("panics", "SdkPanic"), ["message"];
     HostContractViolation = 14 => ("panics", "HostContractViolation"),
         ["message", "class_name", "language"];
+    Todo = 15 => ("panics", "Todo"), ["message"];
     // ── 4 `baml.errors.*` classes ────────────────────────────────────────
-    InvalidArgument = 15 => ("errors", "InvalidArgument"), ["message"];
-    ErrorContext = 16 => ("errors", "Context"), ["error", "stack_trace", "cause"];
-    StackTrace = 17 => ("errors", "StackTrace"), ["frames"];
-    StackFrame = 18 => ("errors", "StackFrame"), ["file", "line", "function_name"];
+    InvalidArgument = 16 => ("errors", "InvalidArgument"), ["message"];
+    ErrorContext = 17 => ("errors", "Context"), ["error", "stack_trace", "cause"];
+    StackTrace = 18 => ("errors", "StackTrace"), ["frames"];
+    StackFrame = 19 => ("errors", "StackFrame"), ["file", "line", "function_name"];
     // ── 3 `baml.json.*` error classes ────────────────────────────────────
-    JsonParseError = 19 => ("json", "ParseError"), ["message"];
-    JsonDecodeError = 20 => ("json", "DecodeError"), ["message", "path"];
-    JsonSerializationError = 21 => ("json", "SerializationError"),
+    JsonParseError = 20 => ("json", "ParseError"), ["message"];
+    JsonDecodeError = 21 => ("json", "DecodeError"), ["message", "path"];
+    JsonSerializationError = 22 => ("json", "SerializationError"),
         ["message", "path", "reason"];
     // ── 1 `baml.hash.*` class ────────────────────────────────────────────
-    DefaultHasher = 22 => ("hash", "DefaultHasher"), [];
+    DefaultHasher = 23 => ("hash", "DefaultHasher"), [];
 }
 
 impl WellKnownClass {
-    pub const COUNT: usize = 23;
+    pub const COUNT: usize = 24;
 
-    /// The 19 core panic, error, and catch-context classes unconditionally
+    /// The 20 core panic, error, and catch-context classes unconditionally
     /// enqueued whenever `LangPackage::Baml` is linked.
-    pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(19).0;
+    pub const CORE_PANIC_AND_ERROR: &'static [Self] = Self::ALL.split_at(20).0;
 
     #[inline]
     pub const fn index(self) -> usize {
@@ -154,7 +155,7 @@ impl WellKnownClass {
 
     #[inline]
     pub const fn is_panic(self) -> bool {
-        (self as u8) < 15
+        (self as u8) < 16
     }
 
     #[inline]

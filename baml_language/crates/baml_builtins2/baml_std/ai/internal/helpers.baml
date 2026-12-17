@@ -118,7 +118,7 @@ class SpecCtx {
 /// `parts` and `values`. `ai.Role` values start new messages; media
 /// remains structural until a provider lowers the prompt.
 //baml:dispatches to_string
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function assemble_prompt(parts: string[], values: unknown[]) -> root.Prompt throws never
 

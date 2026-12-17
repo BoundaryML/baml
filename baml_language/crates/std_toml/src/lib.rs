@@ -375,15 +375,12 @@ fn snapshot_instance(value: Ref<'_, Any>, active: &mut Vec<usize>) -> Result<Nod
             return Err("TOML Table.items must be a map".to_owned());
         };
         let mut items = IndexMap::new();
-        let len = items_map.len();
-        for i in 0..len {
-            if let Some((k, v)) = items_map.entry(i) {
-                let Some(key) = k.as_str() else {
-                    return Err("TOML table keys must be strings".to_owned());
-                };
-                let node = snapshot(v, active)?;
-                items.insert(key.to_owned(), node);
-            }
+        for (k, v) in items_map.entries() {
+            let Some(key) = k.as_str() else {
+                return Err("TOML table keys must be strings".to_owned());
+            };
+            let node = snapshot(v, active)?;
+            items.insert(key.to_owned(), node);
         }
 
         let names_val = value.instance_field(2);
@@ -392,21 +389,18 @@ fn snapshot_instance(value: Ref<'_, Any>, active: &mut Vec<usize>) -> Result<Nod
             let Some(names_map) = names_val.as_map() else {
                 return Err("TOML Table._renamed must be a map".to_owned());
             };
-            let rlen = names_map.len();
-            for i in 0..rlen {
-                if let Some((k, v)) = names_map.entry(i) {
-                    let Some(key) = k.as_str() else {
-                        return Err("TOML _renamed keys must be strings".to_owned());
-                    };
-                    let source = if v.is_null() {
-                        None
-                    } else if let Some(s) = v.as_str() {
-                        Some(s.to_owned())
-                    } else {
-                        return Err("TOML _renamed values must be string or null".to_owned());
-                    };
-                    renamed.insert(key.to_owned(), source);
-                }
+            for (k, v) in names_map.entries() {
+                let Some(key) = k.as_str() else {
+                    return Err("TOML _renamed keys must be strings".to_owned());
+                };
+                let source = if v.is_null() {
+                    None
+                } else if let Some(s) = v.as_str() {
+                    Some(s.to_owned())
+                } else {
+                    return Err("TOML _renamed values must be string or null".to_owned());
+                };
+                renamed.insert(key.to_owned(), source);
             }
         }
         return Ok(Node::Table { items, renamed });

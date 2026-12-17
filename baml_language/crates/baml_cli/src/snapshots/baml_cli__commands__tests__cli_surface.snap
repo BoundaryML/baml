@@ -22,7 +22,11 @@ baml init
   --workspace [default: false]
   <path> [default: .]
 baml check
+  --locked [default: false]
   --native [default: false]
+  --offline [default: false]
+  --rust [default: false]
+  --strict [default: false]
   --workspace [default: false]
   -F, --features <FEATURES>
   -p, --package <NAME>
@@ -34,21 +38,23 @@ baml fmt
   <paths>
 baml test
   --all [default: false]
-  --allow-todo [default: false]
   --fail-fast <MODE>
   --fail-fast-ratio <FAIL_FAST_RATIO> (hidden)
   --incremental [default: false] (hidden)
   --list [default: false]
+  --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --max-concurrency <N>
   --native [default: false]
   --no-prioritization [default: false] (hidden)
   --no-profile [default: false]
+  --offline [default: false]
   --profile <NAME>
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --since <REV>
   --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
   --test-timeout <DURATION> [default: 5m]
   --workspace [default: false]
   -F, --features <FEATURES>
@@ -56,17 +62,19 @@ baml test
   -p, --package <NAME>
   -x, --exclude <EXCLUDE>
 baml run
-  --allow-todo [default: false]
   --context <SOURCE> [env: BAML_CONTEXT]
   --file <PATH>
   --hot [default: false]
   --include-generated [default: false]
   --list [default: false]
+  --locked [default: false]
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --native [default: false]
+  --offline [default: false]
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPRESSION>
   -f, --function <NAME>
@@ -74,15 +82,16 @@ baml run
   <target>
   <target_args>
 baml pack
-  --allow-todo [default: false]
-  --codegen-only [default: false]
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>
+  --locked [default: false]
   --native [default: false]
+  --offline [default: false]
   --runtime-lib <PATH> (hidden)
   --shared [default: false]
   --std-lib-dir <DIR> (hidden)
+  --strict [default: false]
   --target <TRIPLE>
   -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)

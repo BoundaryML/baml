@@ -170,7 +170,7 @@ rust "std_url" class Origin {
 
     rust function scheme(self) -> string? throws never
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function host(self) -> Host? throws never
 
     function host_str(self) -> string? throws never {
@@ -181,7 +181,7 @@ rust "std_url" class Origin {
 
     rust function _to_string(self) -> string throws never
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function _eq(self, other: Origin) -> bool throws never
 
     rust function _hash_key(self) -> uint8array throws never
@@ -221,7 +221,7 @@ rust "std_url" class Url {
     }
 
     /// Converts a local `file:` URL to an OS filesystem path string.
-    //rust:gc
+    //rust:allow_object_writes
     rust function to_file_path(self) -> string throws Error
 
     rust function scheme(self) -> string throws never
@@ -230,7 +230,7 @@ rust "std_url" class Url {
 
     rust function password(self) -> string? throws never
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function host(self) -> Host? throws never
 
     function host_str(self) -> string? throws never {
@@ -248,7 +248,7 @@ rust "std_url" class Url {
 
     rust function port_or_known_default(self) -> int? throws never
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function origin(self) -> Origin throws never
 
     rust function path(self) -> string throws never
@@ -279,25 +279,25 @@ rust "std_url" class Url {
 
     rust function as_str(self) -> string throws never
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function with_scheme(self, scheme: string) -> Url throws Error
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function with_username(self, username: string) -> Url throws Error
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function with_password(self, password: string?) -> Url throws Error
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function with_host(self, host: string?) -> Url throws Error
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function with_port(self, port: int?) -> Url throws Error
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function with_path(self, path: string) -> Url throws Error
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function with_query(self, query: string?) -> Url throws never
 
     function with_query_pairs(self, pairs: (string, string)[]) -> Url throws never {
@@ -319,7 +319,7 @@ rust "std_url" class Url {
         }
     }
 
-    //rust:gc
+    //rust:allow_object_writes
     rust function with_fragment(self, fragment: string?) -> Url throws never
 
     implements root.ToString {
@@ -392,15 +392,15 @@ function is_valid(input: string, base: Url? = null) -> bool throws never {
     try_parse(input, base = base) != null
 }
 
-//rust:gc
+//rust:allow_object_writes
 rust "std_url" function _parse(input: string, base: Url?) -> Url throws Error
 
 /// Parses a URL host string into `Domain`, `Ipv4`, or `Ipv6`.
-//rust:gc
+//rust:allow_object_writes
 rust "std_url" function parse_host(input: string) -> Host throws Error
 
 /// Converts an absolute OS filesystem path into a `file:` URL.
-//rust:gc
+//rust:allow_object_writes
 rust "std_url" function from_file_path(path: string) -> Url throws Error
 
 /// Percent-encodes `input`, leaving only RFC 3986 unreserved characters (`A-Za-z0-9-._~`) unescaped.

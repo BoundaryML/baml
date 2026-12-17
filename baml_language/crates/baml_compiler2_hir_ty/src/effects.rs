@@ -346,7 +346,7 @@ pub fn builtin_effect_tags<'db>(
         }
         FunctionBody::Builtin(BuiltinKind::Vm) if !is_stdlib => {
             // Non-stdlib `rust function`s execute arbitrary user Rust code, so
-            // even sync / `//rust:gc` / `//rust:gc + //rust:async` declarations
+            // even sync / `//rust:allow_object_writes` / `//rust:allow_object_writes + //rust:async` declarations
             // conservatively report `EffectTags::IO` + `EffectTag::RustIo`
             // (blocking them from top-level `$init` initializers) unless
             // explicitly annotated pure (`//baml:effects none`) on a sync fn.
@@ -864,17 +864,21 @@ fn builtin_analysis<'db>(
     let lang = baml_compiler2_hir::package::lang_roots(db);
     let params = &crate::lower::function_signature(db, function).params;
     let data = baml_compiler2_hir::item_data::function_data(db, function);
-    // Only a native that can call back into BAML code (`//rust:gc` + `//rust:async`)
+    // Only a native that can call back into BAML code (`//rust:allow_object_writes` + `//rust:async`)
     // runs any of it: the callables it is handed, and the interface methods it
     // declares (`//baml:dispatches`).
-    let may_yield = data.directives.has(baml_compiler2_ast::RustDirective::Gc)
+    let may_yield = data
+        .directives
+        .has(baml_compiler2_ast::RustDirective::ObjectWrites)
         && data
             .directives
             .has(baml_compiler2_ast::RustDirective::Async);
-    // Only a method that accesses the heap (`//rust:gc` or `//baml:trust_me_bro`)
+    // Only a method that accesses the heap (`//rust:allow_object_writes` or `//baml:trust_me_bro`)
     // can store into its receiver.
-    let mut_self =
-        data.directives.has(baml_compiler2_ast::RustDirective::Gc) || data.trust_me_bro.is_some();
+    let mut_self = data
+        .directives
+        .has(baml_compiler2_ast::RustDirective::ObjectWrites)
+        || data.trust_me_bro.is_some();
     let mut stored = Effects::default();
     for (index, param) in params.iter().enumerate() {
         if may_yield && may_call(&param.ty, lang) {
@@ -3538,13 +3542,13 @@ rust function std_sync(x: int) -> int
         let user_src = r#"
 rust function user_sync(x: int) -> int
 
-//rust:gc
+//rust:allow_object_writes
 rust function user_gc_sync(x: int) -> int
 
 //rust:async
 rust function user_async(x: int) -> int
 
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function user_gc_async(x: int) -> int
 
@@ -3552,7 +3556,7 @@ rust function user_gc_async(x: int) -> int
 rust function user_pure_sync(x: int) -> int
 
 //baml:effects none
-//rust:gc
+//rust:allow_object_writes
 //rust:async
 rust function user_pure_gc_async(x: int) -> int
 

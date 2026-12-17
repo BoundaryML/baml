@@ -94,7 +94,7 @@ pub mod panics {
     pub use ::std_common_bindings::panics::{
         AllocFailure, AssertionFailed, Cancelled, DivisionByZero, Exit, HostContractViolation,
         HostUnavailable, IndexOutOfBounds, InvalidFieldAccess, MapKeyNotFound, NegativeBitShift,
-        SdkPanic, StackOverflow, Unreachable, UserPanic,
+        SdkPanic, StackOverflow, Todo, Unreachable, UserPanic,
     };
 }
 pub mod random {

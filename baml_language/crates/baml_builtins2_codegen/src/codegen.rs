@@ -28,7 +28,7 @@ use crate::{
 /// `Result<T, VmError>` instead of plain `T`.
 ///
 /// A builtin is fallible (its trait method returns `Result<T, VmRustFnError>`) when
-/// it declares a non-empty `throws` clause, or is `//rust:gc`: a function that
+/// it declares a non-empty `throws` clause, or is `//rust:allow_object_writes`: a function that
 /// reaches the heap may raise a panic (e.g. `AllocFailure`) whatever it throws.
 /// A missing `throws` clause (`None`) is rejected during extraction
 /// (`extract_native_builtins`), so here it's treated as infallible.
@@ -1486,7 +1486,7 @@ fn emit_glue_adapter(
 fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
     let mut work = String::new();
     let out = &mut work;
-    // A `//rust:gc` glue lends the VM mutably, so no parameter may keep a
+    // A `//rust:allow_object_writes` glue lends the VM mutably, so no parameter may keep a
     // borrow of VM state: clone param values up front.
     let needs_owned = matches!(b.vm_usage, VmUsage::MutRef) || b.may_yield;
     // Container extractions return read/write guards that borrow `vm`. If
@@ -1793,7 +1793,7 @@ fn emit_arg_extractions_indented(
 }
 
 /// Whether a container receiver reaches the glue as its handle (`&Value`):
-/// a `//rust:gc` method reads and writes it through the VM it is lent.
+/// a `//rust:allow_object_writes` method reads and writes it through the VM it is lent.
 fn receiver_is_handle(recv: &Receiver, vm_usage: VmUsage) -> bool {
     matches!(vm_usage, VmUsage::MutRef)
         && matches!(
@@ -2699,7 +2699,7 @@ mod tests {
 
     #[test]
     fn test_array_push_gc_handle_receiver() {
-        // A `//rust:gc` method that mutates its receiver takes the VM and the
+        // A `//rust:allow_object_writes` method that mutates its receiver takes the VM and the
         // receiver's handle, and mutates through the VM.
         let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
         let output = generate_native_trait(&builtins, &class_defs);

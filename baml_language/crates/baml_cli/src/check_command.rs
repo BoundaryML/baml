@@ -16,6 +16,7 @@ use crate::{
     output::{Command, CommandContext, Outcome},
     project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
+    rust::{self, Outside, RustOptions, Written},
 };
 
 /// Check BAML source files for compiler errors.
@@ -40,16 +41,23 @@ pub struct CheckArgs {
     #[command(flatten)]
     pub packages: PackagesArgs,
 
-    /// Also verify native (Cranelift AOT) lowerability without writing any files
-    /// or invoking Cargo.
+    /// Also check that the BAML compiles to machine code. Does not run Cargo.
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
+
+    /// Also run `cargo check` on the Rust code of the packages.
+    #[arg(long, help_heading = "Build options")]
+    pub rust: bool,
+
+    #[command(flatten)]
+    pub rust_options: RustOptions,
 }
 
 impl Command for CheckArgs {
     type Output = ();
 
     fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+        self.rust_options.require("--rust", self.rust)?;
         let reporter = Reporter::new();
         let packages = Scope::open(cx.project_dir.as_deref())?
             .many(&self.packages)?
@@ -105,9 +113,33 @@ impl Command for CheckArgs {
             return Ok(Outcome::new((), ExitCode::Failure));
         };
 
+        let home = rust::home_of(&db, roots[0])?;
+        // Only compiling needs the Rust of a package outside the project.
+        let outside = if self.rust {
+            Outside::Refuse
+        } else {
+            Outside::Skip
+        };
+        let packages = rust::sync_all(&db, &roots, &home, outside)?;
+        for package in &packages {
+            for (written, path) in &package.written {
+                let verb = match written {
+                    Written::Created => "Created",
+                    Written::Updated => "Updated",
+                };
+                reporter.status(verb, path.display().to_string());
+            }
+        }
+        if self.rust {
+            reporter.spin("Checking", format!("{what} and their Rust"));
+            rust::check(&packages, &home, self.rust_options)?;
+        } else if !packages.is_empty() {
+            crate::reporter::print_note("run `baml check --rust` to check the Rust code too");
+        }
+
         if self.native {
             reporter.spin("Checking", format!("{what} (native)"));
-            for (world, &root) in worlds.iter().zip(&roots) {
+            for world in &worlds {
                 let linked = match world.compile_linked_mir(crate::project_session::CLI_OPT_LEVEL) {
                     Ok(linked) => linked,
                     Err(err) => {
@@ -115,7 +147,7 @@ impl Command for CheckArgs {
                         return Ok(Outcome::new((), ExitCode::Failure));
                     }
                 };
-                if let Err(err) = crate::native_build::check_native_readonly(&db, root, &linked) {
+                if let Err(err) = crate::native_build::check_native_readonly(&linked) {
                     crate::reporter::print_error(format_args!("{err}"));
                     return Ok(Outcome::new((), ExitCode::Failure));
                 }

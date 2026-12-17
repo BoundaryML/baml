@@ -1,0 +1,738 @@
+//! BAML packages with functions written in Rust.
+//!
+//! What they do is tested in BAML, in `rust_packages/` and `examples/rust_ext`.
+//! This file runs those tests, and checks what baml says when a project is wrong.
+
+mod common;
+#[path = "common/native.rs"]
+#[expect(dead_code, reason = "pack_native_e2e needs more of it")]
+mod native;
+
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::Output,
+};
+
+use native::{baml_cli_cmd, ensure_native_built};
+
+#[test]
+fn library_and_client() {
+    // One of its functions is not written, to test what a call to it does.
+    baml_tests_pass(&manifest_dir().join("tests/rust_packages"), &[]);
+}
+
+#[test]
+fn examples() {
+    baml_tests_pass(
+        &manifest_dir().join("../../../examples/rust_ext"),
+        &["--strict"],
+    );
+}
+
+fn manifest_dir() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// Runs the BAML tests of a workspace, in a copy that keeps its Cargo output
+/// for the next run.
+fn baml_tests_pass(workspace: &Path, options: &[&str]) {
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(workspace.file_name().unwrap());
+    copy_sources(workspace, &copy);
+    for command in [["check", "--rust"], ["test", "--native"]] {
+        // Compiled BAML cannot switch between tasks on Windows yet.
+        if cfg!(windows) && command[0] == "test" {
+            continue;
+        }
+        let args = [&command, options].concat();
+        let output = run(&copy, &args);
+        assert!(output.status.success(), "{args:?}\n{}", text(&output));
+    }
+}
+
+/// Makes `to` the same as `from`, except for the output of baml and Cargo.
+fn copy_sources(from: &Path, to: &Path) {
+    let sources_in = |folder: &Path| {
+        let entries = fs::read_dir(folder).unwrap().map(Result::unwrap);
+        entries.filter(|entry| {
+            ![".baml", "target"]
+                .map(OsStr::new)
+                .contains(&&*entry.file_name())
+        })
+    };
+    fs::create_dir_all(to).unwrap();
+    for old in sources_in(to) {
+        let is_dir = old.file_type().unwrap().is_dir();
+        let new = from.join(old.file_name());
+        if new.exists() && new.is_dir() == is_dir {
+            continue;
+        }
+        if is_dir {
+            fs::remove_dir_all(old.path()).unwrap();
+        } else {
+            fs::remove_file(old.path()).unwrap();
+        }
+    }
+    for entry in sources_in(from) {
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_sources(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn run(project: &Path, args: &[&str]) -> Output {
+    baml_cli_cmd(&ensure_native_built().baml_cli, args)
+        .current_dir(project)
+        // As on many CI machines. The tests also read what Cargo prints.
+        .env("CARGO_TERM_COLOR", "always")
+        .output()
+        .expect("run baml")
+}
+
+fn text(output: &Output) -> String {
+    let (stdout, stderr) = (&output.stdout, &output.stderr);
+    let text = String::from_utf8_lossy(stdout).into_owned() + &String::from_utf8_lossy(stderr);
+    if cfg!(windows) {
+        // The tests look for paths with `/`.
+        text.replace('\\', "/")
+    } else {
+        text
+    }
+}
+
+/// A folder with a package `auth` that has one Rust function.
+struct Project(tempfile::TempDir);
+
+impl Project {
+    fn empty() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn new() -> Self {
+        let project = Self::empty();
+        project.add_package("", "auth");
+        project
+    }
+
+    /// A workspace with the packages `packages/auth` and `packages/search`.
+    fn workspace() -> Self {
+        let project = Self::empty();
+        project.write("baml.workspace.toml", "");
+        for name in ["auth", "search"] {
+            let folder = format!("packages/{name}/");
+            project.add_package(&folder, name);
+            project.write(&format!("{folder}baml_src/lib.rs"), &name_function(name));
+        }
+        project
+    }
+
+    fn add_package(&self, folder: &str, name: &str) {
+        self.write(
+            &format!("{folder}baml.toml"),
+            &format!("[package]\nname = \"{name}\"\n"),
+        );
+        self.write(
+            &format!("{folder}baml_src/main.baml"),
+            "rust function hash(text: string) -> string\n\
+             function main() -> string { hash(\"hi\") }\n",
+        );
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = self.path(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn replace(&self, path: &str, from: &str, to: &str) {
+        let text = fs::read_to_string(self.path(path)).unwrap();
+        assert!(text.contains(from), "no {from:?} in {path}\n{text}");
+        self.write(path, &text.replace(from, to));
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        self.0.path().join(path)
+    }
+
+    /// Runs a command in `folder`, and returns what it prints.
+    #[track_caller]
+    fn works(&self, folder: &str, args: &[&str]) -> String {
+        let output = run(&self.path(folder), args);
+        assert!(output.status.success(), "{args:?}\n{}", text(&output));
+        text(&output)
+    }
+
+    /// Runs a command that has to fail, and checks what it says.
+    #[track_caller]
+    fn fails(&self, folder: &str, args: &[&str], expected: &[&str]) {
+        let output = run(&self.path(folder), args);
+        let text = text(&output);
+        assert!(!output.status.success(), "{args:?} should fail\n{text}");
+        for expected in expected {
+            assert!(text.contains(expected), "no {expected:?} in\n{text}");
+        }
+        assert!(!text.contains("panicked at crates"), "{text}");
+    }
+}
+
+/// A `lib.rs` for [`Project::add_package`].
+fn name_function(name: &str) -> String {
+    format!(
+        "use baml_{name}::{{BamlStr, impls}};\n\
+         baml_{name}::link!(pub struct Package);\n\
+         impl impls::root::Namespace for Package {{\n    \
+             fn hash(text: BamlStr) -> BamlStr {{ format!(\"{name} {{text}}\").into() }}\n\
+         }}\n"
+    )
+}
+
+#[test]
+fn check_creates_files_that_compile() {
+    let project = Project::new();
+    project.works("", &["check", "--rust"]);
+    for path in [
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "baml_src/lib.rs",
+        ".baml/rust/generated/baml_auth/Cargo.toml",
+    ] {
+        assert!(project.path(path).is_file(), "{path} is missing");
+    }
+
+    let not_written = "`root.hash` isn't written yet";
+    project.fails("", &["run", "main", "--native"], &["Todo", not_written]);
+    project.fails(
+        "",
+        &["check", "--rust", "--strict"],
+        &[not_written, "baml_src/lib.rs"],
+    );
+}
+
+#[test]
+fn rust_functions_need_native() {
+    let project = Project::new();
+    let expected = [
+        "`auth` has Rust functions, which only run in compiled programs",
+        "--native",
+    ];
+    project.fails("", &["run", "main"], &expected);
+    project.fails("", &["test"], &expected);
+}
+
+#[test]
+fn rust_code_that_does_not_fit() {
+    let project = Project::new();
+    project.write(
+        "baml_src/lib.rs",
+        "baml_auth::link!(pub struct Package);\n\
+         impl baml_auth::impls::root::Namespace for Package {}\n",
+    );
+    project.fails(
+        "",
+        &["check", "--rust"],
+        &["missing: `hash`", "baml_src/lib.rs"],
+    );
+
+    project.write("baml_src/lib.rs", "baml_auth::link!(pub struct Package);\n");
+    project.fails(
+        "",
+        &["run", "main", "--native"],
+        &["the Rust code of `root` is missing"],
+    );
+}
+
+#[test]
+fn files_that_baml_cannot_use() {
+    let project = Project::new();
+    project.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.80.0\"\n");
+    project.fails("", &["check"], &["rust-toolchain.toml", "1.80.0"]);
+
+    let project = Project::new();
+    project.write("Cargo.toml", "[package]\nname = \"something-else\"\n");
+    project.fails("", &["check"], &["Cargo.toml"]);
+}
+
+#[test]
+fn a_cargo_file_that_has_nothing_to_do_with_baml() {
+    let project = Project::empty();
+    project.write("baml.toml", "[package]\nname = \"app\"\n");
+    project.write(
+        "baml_src/main.baml",
+        "// Not in rust.\nfunction main() -> int { 1 }\n",
+    );
+    project.write("Cargo.toml", "[package\n");
+    project.works("", &["check"]);
+
+    project.write("baml_src/rust.baml", "rust function f() -> int\n");
+    project.fails("", &["check"], &["Cargo.toml"]);
+}
+
+#[test]
+fn rust_that_uses_the_rust_of_another_package() {
+    let project = Project::workspace();
+    project.replace(
+        "packages/auth/baml.toml",
+        "name = \"auth\"\n",
+        "name = \"auth\"\n\n[dependencies]\nsearch = { path = \"../search\" }\n",
+    );
+    project.works("", &["check"]);
+    project.replace(
+        "packages/auth/Cargo.toml",
+        "[dependencies]\n",
+        "[dependencies]\nbaml_search = { workspace = true }\n",
+    );
+    project.replace(
+        "packages/auth/baml_src/lib.rs",
+        "pub struct Package);\n",
+        "pub struct Package);\nuse baml_search::impls as _;\n",
+    );
+    // BAML's own code does not call `search`, and nothing is generated yet.
+    fs::remove_dir_all(project.path(".baml")).unwrap();
+    let printed = project.works("packages/auth", &["run", "main", "--native"]);
+    assert!(printed.contains("auth hi"), "{printed}");
+}
+
+#[test]
+fn another_package_was_checked_by_an_older_baml() {
+    let project = Project::workspace();
+    // The second gets the name of the first one's generated crate.
+    project.add_package("packages/baml_auth/", "baml_auth");
+    project.works("", &["check"]);
+    let manifest = project.path(".baml/rust/generated/baml_search/Cargo.toml");
+    let current = fs::read_to_string(&manifest).unwrap();
+    let moved = current.replace("baml_native_rt\", features", "moved\", features");
+    assert_ne!(moved, current);
+    fs::write(&manifest, moved).unwrap();
+    project.works("packages/auth", &["check", "--rust"]);
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), current);
+}
+
+#[test]
+fn only_one_package_after_a_fresh_clone() {
+    let project = Project::workspace();
+    project.works("", &["check"]);
+    fs::remove_dir_all(project.path(".baml")).unwrap();
+    project.works("packages/auth", &["check", "--rust"]);
+
+    // As if baml had stopped in between.
+    let search = ".baml/rust/generated/baml_search/src/lib.rs";
+    fs::remove_file(project.path(search)).unwrap();
+    project.works("packages/auth", &["check", "--rust"]);
+
+    fs::remove_dir_all(project.path(".baml")).unwrap();
+    let printed = project.works("packages/auth", &["run", "main", "--native"]);
+    assert!(printed.contains("auth hi"), "{printed}");
+}
+
+#[test]
+fn two_builds_at_the_same_time() {
+    let project = Project::workspace();
+    project.works("", &["check"]);
+    std::thread::scope(|scope| {
+        for name in ["auth", "search"] {
+            let project = &project;
+            scope.spawn(move || {
+                for _ in 0..3 {
+                    let folder = format!("packages/{name}");
+                    let printed = project.works(&folder, &["run", "main", "--native"]);
+                    assert!(printed.contains(&format!("{name} hi")), "{printed}");
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_package_outside_the_project_is_never_changed() {
+    let project = Project::empty();
+    project.add_package("packages/auth/", "auth");
+    project.write(
+        "apps/app/baml.toml",
+        "[package]\nname = \"app\"\n\n[dependencies]\nauth = { path = \"../../packages/auth\" }\n",
+    );
+    project.write(
+        "apps/app/baml_src/main.baml",
+        "function main() -> string { auth.hash(\"app\") }\n",
+    );
+    let expected = ["`auth`", "outside this project"];
+    project.works("apps/app", &["check"]);
+    project.fails("apps/app", &["check", "--rust"], &expected);
+    project.fails("apps/app", &["run", "main", "--native"], &expected);
+    let everything = format!("{}/**/*.*", project.path("").display());
+    let files = glob::glob(&everything).unwrap().map(Result::unwrap);
+    assert_eq!(files.filter(|path| path.is_file()).count(), 4);
+
+    project.write("baml.workspace.toml", "");
+    project.write("packages/auth/baml_src/lib.rs", &name_function("auth"));
+    let printed = project.works("apps/app", &["run", "main", "--native"]);
+    assert!(printed.contains("auth app"), "{printed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_project_is_never_written_to() {
+    let project = Project::empty();
+    project.add_package("auth/", "auth");
+    project.works("auth", &["check"]);
+    let own = fs::read_to_string(project.path("auth/baml_src/lib.rs")).unwrap();
+    project.write("other/lib.rs", &own);
+    fs::remove_file(project.path("auth/baml_src/lib.rs")).unwrap();
+    let link = project.path("auth/baml_src/lib.rs");
+    std::os::unix::fs::symlink(project.path("other/lib.rs"), link).unwrap();
+    project.works("auth", &["check"]);
+
+    project.write("auth/baml_src/oauth.rs", "");
+    let expected = ["baml_src/lib.rs", "other/lib.rs", "outside this project"];
+    project.fails("auth", &["check"], &expected);
+    let other = || fs::read_to_string(project.path("other/lib.rs")).unwrap();
+    assert_eq!(other(), own);
+
+    // A link inside the project stays a link.
+    let project = Project::empty();
+    project.write("baml.workspace.toml", "");
+    project.add_package("packages/auth/", "auth");
+    project.write("packages/shared.rs", &own);
+    let link = project.path("packages/auth/baml_src/lib.rs");
+    std::os::unix::fs::symlink("../../shared.rs", &link).unwrap();
+    project.write("packages/auth/baml_src/oauth.rs", "");
+    project.works("packages/auth", &["check"]);
+    assert!(link.is_symlink());
+    let shared = fs::read_to_string(project.path("packages/shared.rs")).unwrap();
+    assert!(shared.contains("pub mod oauth;"), "{shared}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_output_folder_outside_the_project_stays_as_it_is() {
+    let project = Project::empty();
+    project.add_package("auth/", "auth");
+    project.add_package("other/", "other");
+    project.works("other", &["check"]);
+    let everything = format!("{}/**/*", project.path("other").display());
+    let files = || -> Vec<PathBuf> {
+        let files = glob::glob(&everything).unwrap();
+        files.map(Result::unwrap).collect()
+    };
+    let before = files();
+    for folder in [".baml", ".baml/rust", ".baml/rust/generated"] {
+        let link = project.path("auth").join(folder);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(project.path("other").join(folder), &link).unwrap();
+        project.fails("auth", &["check"], &["outside this project"]);
+        assert_eq!(files(), before);
+        fs::remove_file(link).unwrap();
+    }
+
+    project.write("other/precious", "text");
+    project.works("auth", &["check"]);
+    let lock = project.path("auth/.baml/rust/lock");
+    fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink(project.path("other/precious"), &lock).unwrap();
+    project.fails("auth", &["check"], &["outside this project"]);
+    let precious = fs::read_to_string(project.path("other/precious")).unwrap();
+    assert_eq!(precious, "text");
+    fs::remove_file(project.path("other/precious")).unwrap();
+    project.fails("auth", &["check"], &["outside this project"]);
+    assert!(!project.path("other/precious").exists());
+}
+
+#[test]
+fn two_packages_with_the_same_name() {
+    let project = Project::empty();
+    project.write("home/baml.workspace.toml", "");
+    project.add_package("home/packages/util/", "util");
+    project.write("home/packages/util/baml_src/lib.rs", &name_function("util"));
+    project.write("other/baml.toml", "[package]\nname = \"util\"\n");
+    project.write(
+        "other/baml_src/main.baml",
+        "function name() -> string { \"other\" }\n",
+    );
+    project.write(
+        "home/apps/app/baml.toml",
+        "[package]\nname = \"app\"\n\n[dependencies]\n\
+         util = { path = \"../../packages/util\" }\nother = { path = \"../../../other\" }\n",
+    );
+    project.write(
+        "home/apps/app/baml_src/main.baml",
+        "function main() -> string { util.hash(other.name()) }\n",
+    );
+    let printed = project.works("home/apps/app", &["run", "main", "--native"]);
+    assert!(printed.contains("util other"), "{printed}");
+
+    // The same, with Rust that the program does not use.
+    project.write(
+        "other/baml_src/unused.baml",
+        "rust function unused() -> int\n",
+    );
+    let printed = project.works("home/apps/app", &["run", "main", "--native"]);
+    assert!(printed.contains("util other"), "{printed}");
+}
+
+#[test]
+fn a_new_file_gets_a_mod_line() {
+    let project = Project::new();
+    project.works("", &["check"]);
+    let lib_rs = || fs::read_to_string(project.path("baml_src/lib.rs")).unwrap();
+    let before = lib_rs();
+
+    project.write(
+        "baml_src/oauth/github.rs",
+        "pub fn f() -> i64 { \"text\" }\n",
+    );
+    project.fails("", &["check", "--rust"], &["Updated", "github.rs:1"]);
+    let modules = "pub mod oauth {\n    pub mod github;\n}\n// </baml>\n";
+    assert_eq!(lib_rs(), before.replace("// </baml>\n", modules));
+
+    fs::remove_dir_all(project.path("baml_src/oauth")).unwrap();
+    project.works("", &["check", "--rust"]);
+    assert_eq!(lib_rs(), before);
+
+    let without = before.replace(
+        "// <baml> Written by baml. Edits in here are replaced.\n",
+        "",
+    );
+    project.write(
+        "baml_src/lib.rs",
+        &without.replace("// </baml>\n", "mod listed;\n"),
+    );
+    let own = lib_rs();
+    project.write("baml_src/listed.rs", "");
+    project.write("baml_src/.ignore", "scratch.rs\n");
+    project.write("baml_src/scratch.rs", "not Rust");
+    project.write("baml_src/forgotten.rs", "");
+    let printed = project.works("", &["check"]);
+    assert!(
+        printed.contains("forgotten.rs, because no `mod`"),
+        "{printed}"
+    );
+    assert!(!printed.contains("listed.rs,"), "{printed}");
+    assert!(!printed.contains("scratch.rs"), "{printed}");
+    assert_eq!(lib_rs(), own);
+}
+
+#[test]
+fn starter_code_for_names_that_rust_uses_too() {
+    let project = Project::new();
+    let classes = "rust class Session { rust function id(self) -> int }\n\
+                   rust class Handle { rust function id(self) -> int }\n\
+                   rust class Package { rust function id(self) -> int }\n";
+    project.write(
+        "baml_src/main.baml",
+        &format!(
+            "{classes}class User {{ name: string }}\n\
+             //rust:async\nrust function save(user: User, session: Session) -> Session\n"
+        ),
+    );
+    project.write("baml_src/oauth/oauth.baml", classes);
+    project.works("", &["check", "--rust"]);
+
+    project.write("baml_src/Namespace/main.baml", classes);
+    project.fails("", &["check"], &["Namespace", "Rename"]);
+}
+
+#[test]
+fn a_workspace_that_has_cargo_files_already() {
+    let project = Project::empty();
+    project.write("baml.workspace.toml", "");
+    let manifest = "# ours\n[workspace]\nresolver = \"2\"\nmembers = [\"tools\"]\n";
+    project.write("Cargo.toml", manifest);
+    project.write("tools/Cargo.toml", "[package]\nname = \"tools\"\n");
+    project.write("tools/src/lib.rs", "");
+    project.add_package("packages/auth/", "auth");
+    project.works("", &["check", "--rust"]);
+    project.fails(
+        "",
+        &["run", "-p", "auth", "main", "--native"],
+        &["`root.hash` isn't written yet"],
+    );
+}
+
+#[test]
+fn a_package_that_moves_into_a_workspace() {
+    let project = Project::empty();
+    project.add_package("packages/auth/", "auth");
+    project.works("packages/auth", &["check"]);
+    project.write("baml.workspace.toml", "");
+
+    let manifest = "packages/auth/Cargo.toml";
+    project.fails("", &["check"], &["Remove the line `[workspace]`"]);
+    project.replace(manifest, "[workspace]", "#");
+    let line = "baml_auth = { workspace = true }";
+    project.fails("", &["check"], &[line]);
+    let old_line = "baml_auth = { path = \".baml/rust/generated/baml_auth\" }";
+    project.replace(manifest, old_line, line);
+    project.works("", &["check", "--rust"]);
+
+    project.replace("Cargo.toml", "\".baml", "\"packages/auth/.baml");
+    project.fails("", &["check"], &["the wrong path", old_line]);
+}
+
+#[test]
+fn checks_at_the_same_time_add_every_package() {
+    let project = Project::empty();
+    project.write("baml.workspace.toml", "");
+    let names = ["one", "two", "three", "four"];
+    for name in names {
+        project.add_package(&format!("packages/{name}/"), name);
+    }
+    std::thread::scope(|scope| {
+        for name in names {
+            let project = &project;
+            scope.spawn(move || project.works("", &["check", "-p", name]));
+        }
+    });
+    let manifest = fs::read_to_string(project.path("Cargo.toml")).unwrap();
+    for name in names {
+        assert!(
+            manifest.contains(&format!("\nbaml_{name} = ")),
+            "{manifest}"
+        );
+    }
+}
+
+#[test]
+fn a_renamed_package() {
+    let project = Project::new();
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    project.works("", &["check", "--rust"]);
+
+    let not_ours = ".baml/rust/generated/mine/notes.txt";
+    project.write(not_ours, "");
+    project.replace("baml.toml", "auth", "login");
+    let line = "baml_login = { path = \".baml/rust/generated/baml_login\" }";
+    project.fails("", &["check", "--rust"], &["Cargo.toml", line]);
+
+    let old_line = line.replace("login", "auth");
+    project.replace("Cargo.toml", &old_line, line);
+    project.replace("baml_src/lib.rs", "baml_auth", "baml_login");
+    project.works("", &["check", "--rust"]);
+    assert!(!project.path(".baml/rust/generated/baml_auth").exists());
+    assert!(project.path(not_ours).exists());
+}
+
+#[test]
+fn a_generated_crate_for_some_platforms_only() {
+    let project = Project::new();
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    project.works("", &["check"]);
+    project.replace(
+        "Cargo.toml",
+        "[dependencies]",
+        "[target.'cfg(any(unix, windows))'.dependencies]",
+    );
+    project.works("", &["check", "--rust"]);
+}
+
+#[test]
+fn library_versions_belong_in_the_root() {
+    let project = Project::workspace();
+    project.works("", &["check"]);
+    let manifest = "packages/auth/Cargo.toml";
+    let types = "baml_auth = { workspace = true }\n";
+
+    let with_itoa = format!("{types}itoa = {{ version = \"1.0.19\", optional = true }}\n");
+    project.replace(manifest, types, &with_itoa);
+    project.fails(
+        "",
+        &["check"],
+        &[
+            "auth sets its own version of `itoa`",
+            "  [workspace.dependencies]\n  itoa = \"1.0.19\"\n",
+            "  itoa = { workspace = true, optional = true }",
+        ],
+    );
+
+    let root = "[workspace.dependencies]\n";
+    let shared = "tool = { path = \"tools/tool\", features = [\"base\", \"both\"] }\n";
+    project.replace("Cargo.toml", root, &format!("{root}{shared}"));
+    let with_tool =
+        format!("{types}tool = {{ workspace = true, features = [\"both\", \"extra\"] }}\n");
+    project.replace(manifest, &with_itoa, &with_tool);
+    project.fails(
+        "",
+        &["check"],
+        &[
+            "auth sets its own features of `tool`",
+            "features = [\"base\", \"both\", \"extra\"]",
+            "path = \"tools/tool\"",
+            "  tool = { workspace = true }",
+        ],
+    );
+    project.replace("Cargo.toml", shared, "");
+
+    project.replace(
+        manifest,
+        &with_tool,
+        &format!("{types}search = {{ workspace = true }}\n"),
+    );
+    project.replace(
+        "Cargo.toml",
+        "[workspace.dependencies]\n",
+        "[workspace.dependencies]\nsearch = { path = \"packages/search\" }\n",
+    );
+    project.fails("", &["check"], &["it has to depend on that", "baml.toml"]);
+}
+
+#[test]
+fn locked_never_changes_the_lockfile() {
+    let project = Project::new();
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    let locked = ["run", "main", "--native", "--locked"];
+    project.fails("", &locked, &["--locked"]);
+    assert!(!project.path("Cargo.lock").exists());
+
+    project.works("", &["run", "main", "--native"]);
+    project.works("", &locked);
+    project.fails("", &["run", "main", "--locked"], &["`--native`"]);
+}
+
+#[test]
+fn offline_never_installs_rust() {
+    let project = Project::new();
+    let no_rust = tempfile::tempdir().unwrap();
+    let args = ["check", "--rust", "--offline"];
+    let output = baml_cli_cmd(&ensure_native_built().baml_cli, &args)
+        .current_dir(project.path(""))
+        .env_remove("BAML_RUSTC")
+        .env("RUSTUP_HOME", no_rust.path())
+        // Stops a download that should not happen.
+        .env("RUSTUP_DIST_SERVER", "http://127.0.0.1:9")
+        .output()
+        .expect("run baml");
+    let text = text(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("Run `rustup toolchain install"), "{text}");
+
+    project.works("", &args);
+}
+
+#[test]
+fn fmt_formats_the_rust_of_a_package_and_no_other() {
+    let project = Project::new();
+    let files = [
+        "baml_src/lib.rs",
+        "baml_src/nested/more.rs",
+        "other/main.rs",
+    ];
+    for file in files {
+        project.write(file, "fn  f( ) { }\nmod   missing;\n");
+    }
+    let unformatted = run(project.path("").as_path(), &["fmt", "--check"]);
+    assert!(!unformatted.status.success(), "{}", text(&unformatted));
+
+    let formatted = run(project.path("").as_path(), &["fmt", "."]);
+    assert!(formatted.status.success(), "{}", text(&formatted));
+    let read = |file: &str| fs::read_to_string(project.path(file)).unwrap();
+    assert_eq!(read(files[0]), "fn f() {}\nmod missing;\n");
+    assert_eq!(read(files[1]), read(files[0]));
+    assert_eq!(read(files[2]), "fn  f( ) { }\nmod   missing;\n");
+
+    project.write("baml_src/lib.rs", "fn f( {\n");
+    let broken = run(project.path("").as_path(), &["fmt"]);
+    assert!(!broken.status.success());
+    assert!(text(&broken).contains("lib.rs:1"), "{}", text(&broken));
+}

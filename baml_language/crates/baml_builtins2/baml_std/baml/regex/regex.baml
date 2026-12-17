@@ -105,7 +105,7 @@ rust "std_regex" class Regex {
     /// baml.regex.new("\\d+").has_match("a1")   // true
     /// baml.regex.new("\\d+").has_match("abc")  // false
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust function has_match(self, haystack: string) -> bool throws never
 
     /// Returns the leftmost match, or `null` if the pattern does not match.
@@ -118,7 +118,7 @@ rust "std_regex" class Regex {
     /// baml.regex.new("(\\d+)").match_once("a 42 b")?.text  // "42"
     /// baml.regex.new("\\d+").match_once("abc")             // null
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust function match_once(self, haystack: string) -> Match? throws never
 
     /// Returns every non-overlapping match, leftmost-first.
@@ -132,7 +132,7 @@ rust "std_regex" class Regex {
     /// baml.regex.new("\\d+").match_all("a1 b22").map((m) => m.text)  // ["1", "22"]
     /// baml.regex.new("x").match_all("abc")                           // []
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust function match_all(self, haystack: string) -> Match[] throws never
 
     /// Returns the match only if the pattern covers the entire haystack,
@@ -147,7 +147,7 @@ rust "std_regex" class Regex {
     /// baml.regex.new("\\d+").match_full("42")     // matches
     /// baml.regex.new("\\d+").match_full("42 a")   // null
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust function match_full(self, haystack: string) -> Match? throws never
 
     /// Splits `haystack` around each match and returns the segments between
@@ -169,17 +169,17 @@ rust "std_regex" class Regex {
     /// baml.regex.new("(,)").split("a,b")       // ["a", ",", "b"]
     /// baml.regex.new(",").split("abc")         // ["abc"]
     /// ```
-    //rust:gc
+    //rust:allow_object_writes
     rust function split(self, haystack: string) -> string[] throws never
 
     /// (internal) Replaces the first match with `template`, expanding `$0` / `$1` /
     /// `$name` / `${name}` / `$$`. Backs `string.replace`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _replace_template(self, haystack: string, template: string) -> string throws never
 
     /// (internal) Replaces every match with `template`, expanding `$0` / `$1` / `$name` /
     /// `${name}` / `$$`. Backs `string.replace_all`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _replace_all_template(self, haystack: string, template: string) -> string
         throws never
 }
@@ -222,7 +222,7 @@ function new(pattern: string, backtracking: bool = false) -> Regex throws Error 
 }
 
 /// (internal) `new` with the default already resolved.
-//rust:gc
+//rust:allow_object_writes
 rust "std_regex" function _compile(pattern: string, backtracking: bool) -> Regex throws Error
 
 /// Escapes every metacharacter in `literal` so the result matches `literal`

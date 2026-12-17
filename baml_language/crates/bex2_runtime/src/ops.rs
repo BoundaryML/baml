@@ -2415,10 +2415,9 @@ enum MapProbeOutcome {
 /// writer may be mutating the map; the caller validates `(flags & LOCKED) == 0`
 /// and `epoch1 == epoch2` after a fence before trusting the result.
 unsafe fn map_probe_seqlock_attempt(
-    w: &OSWorker,
     map: *const MapObject,
-    key: Value,
     hash: u32,
+    is_key: impl Fn(Value) -> Result<bool, NeedsResumable>,
 ) -> MapProbeOutcome {
     let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
     let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
@@ -2454,7 +2453,7 @@ unsafe fn map_probe_seqlock_attempt(
             if entry_hash == hash {
                 let rec = unsafe { &*records.add(i) };
                 let entry_key = rec.key.get_relaxed();
-                match unsafe { value_eq_no_gc(w, entry_key, key) } {
+                match is_key(entry_key) {
                     Ok(true) => return MapProbeOutcome::Found(rec.value.get_relaxed()),
                     Ok(false) => {}
                     Err(NeedsResumable) => return MapProbeOutcome::NeedsResumable,
@@ -2498,7 +2497,7 @@ unsafe fn map_probe_seqlock_attempt(
                 if entry_hash == hash {
                     let rec = unsafe { &*records.add(entry_idx) };
                     let entry_key = rec.key.get_relaxed();
-                    match unsafe { value_eq_no_gc(w, entry_key, key) } {
+                    match is_key(entry_key) {
                         Ok(true) => return MapProbeOutcome::Found(rec.value.get_relaxed()),
                         Ok(false) => {}
                         Err(NeedsResumable) => return MapProbeOutcome::NeedsResumable,
@@ -2510,6 +2509,44 @@ unsafe fn map_probe_seqlock_attempt(
     }
 
     MapProbeOutcome::Retry
+}
+
+/// Looks up a string key without the worker: no rooting, no allocation, and it
+/// never lets the collector run, not even while it waits for a writer.
+pub(crate) unsafe fn map_get_str(map: *mut MapObject, key: &str) -> Option<Value> {
+    // Enough for a writer that is already active to finish.
+    const LOCK_FREE_TRIES: usize = 16;
+
+    let hash = fnv1a_32(key.as_bytes());
+    let is_key = |entry: Value| Ok(unsafe { bex2_heap::read_string_str(entry) } == Some(key));
+    let flags = unsafe { AtomicU8::from_ptr(map.cast::<u8>().add(1)) };
+    let is_locked = || flags.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits() != 0;
+    for _ in 0..LOCK_FREE_TRIES {
+        let before = unsafe { (*map).epoch.load(Ordering::Acquire) };
+        if !is_locked() {
+            let outcome = unsafe { map_probe_seqlock_attempt(map, hash, is_key) };
+            fence(Ordering::SeqCst);
+            let unchanged =
+                !is_locked() && unsafe { (*map).epoch.load(Ordering::Relaxed) } == before;
+            match outcome {
+                MapProbeOutcome::Found(val) if unchanged => return Some(val),
+                MapProbeOutcome::NotFound if unchanged => return None,
+                _ => {}
+            }
+        }
+        std::hint::spin_loop();
+    }
+    // Waiting is safe: the holder of the lock never allocates or collects.
+    while !unsafe { try_lock_object(map.cast()) } {
+        std::thread::yield_now();
+    }
+    let outcome = unsafe { map_probe_seqlock_attempt(map, hash, is_key) };
+    unsafe { unlock_container(map) };
+    match outcome {
+        MapProbeOutcome::Found(val) => Some(val),
+        MapProbeOutcome::NotFound => None,
+        _ => unreachable!("a locked map is consistent, and string keys compare in place"),
+    }
 }
 
 /// Collects hash-matching `(entry_idx, bucket_opt, key_val)` candidates and the
@@ -2661,75 +2698,17 @@ unsafe fn map_collect_seqlock_candidates(
     false
 }
 
-/// Speculative single snapshot attempt of all live `(key, value, hash)` entries under an
-/// epoch seqlock read window. Caller validates `(flags & LOCKED) == 0 && e1 == e2` after a
-/// full fence before trusting `out`.
-unsafe fn map_snapshot_entries_attempt(
-    map: *const MapObject,
-    out: &mut Vec<(Value, Value, u32)>,
-) -> bool {
-    out.clear();
-    let len =
-        unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) } as usize;
-    let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
-        as usize;
-    let (entries_ptr, _) = unsafe { snapshot_map_backing(map) };
-    if len == 0 || used == 0 {
-        return true;
-    }
-    let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-    #[allow(clippy::cast_possible_truncation)]
-    let cap = unsafe {
-        (&*entries_raw
-            .add(bex2_abi::MAP_ENTRIES_CAPACITY_OFFSET)
-            .cast::<AtomicU64>())
-            .load(Ordering::Relaxed) as usize
-    };
-    if cap == 0 || used > cap {
-        return false;
-    }
-    let records = unsafe { map_entries_records_ptr(entries_raw) };
-    let hashes = unsafe { map_entries_hashes_ptr_raw(entries_raw, cap) };
-    out.reserve(len);
-    for i in 0..used {
-        let h = unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Acquire) };
-        if h == 0 {
-            continue;
-        }
-        let rec = unsafe { &*records.add(i) };
-        out.push((rec.key.get_relaxed(), rec.value.get_relaxed(), h));
-    }
-    true
-}
-
 /// Consistent seqlock snapshot of all live `(key, value, hash)` entries in insertion order.
 /// Zero atomic writes on uncontended reads; safepoint-aware backoff on writer contention.
 pub(crate) unsafe fn snapshot_map_entries_rooted(
     w: &mut OSWorker,
     r_map: usize,
 ) -> Vec<(Value, Value, u32)> {
-    let mut out: Vec<(Value, Value, u32)> = Vec::new();
+    let mut out = Vec::new();
     let mut spins: u32 = 0;
     loop {
-        let map_ptr = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
-        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
-            spins = spins.wrapping_add(1);
-            if spins < 16 {
-                std::hint::spin_loop();
-            } else {
-                w.poll_safepoint();
-                std::thread::yield_now();
-                spins = 0;
-            }
-            continue;
-        }
-        let ok = unsafe { map_snapshot_entries_attempt(map_ptr, &mut out) };
-        fence(Ordering::SeqCst);
-        let f2 = flags_atom.load(Ordering::Acquire);
-        let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
+        let map = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
+        if unsafe { MapObject::try_snapshot(map, &mut out) } {
             return out;
         }
         spins = spins.wrapping_add(1);
@@ -2812,7 +2791,8 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
         }
 
         let key = worker.get_root(r_key);
-        let attempt = unsafe { map_probe_seqlock_attempt(worker, map_ptr, key, hash) };
+        let is_key = |entry| unsafe { value_eq_no_gc(worker, entry, key) };
+        let attempt = unsafe { map_probe_seqlock_attempt(map_ptr, hash, is_key) };
         // Full fence ensures speculative reads complete before checking LOCKED and epoch.
         fence(Ordering::SeqCst);
         let f2 = flags_atom.load(Ordering::Acquire);
@@ -6797,8 +6777,17 @@ pub unsafe fn array_filled(
 /// Lock-serialized removal of the element at `index` (negative counts from end),
 /// shifting later elements left by 1. Returns `Value::NULL` if out of bounds.
 pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value {
+    unsafe { array_try_remove_at(w, arr, index) }.unwrap_or(Value::NULL)
+}
+
+/// [`array_remove_at`] that returns `None` if `index` is out of bounds.
+pub(crate) unsafe fn array_try_remove_at(
+    w: &mut OSWorker,
+    arr: Value,
+    index: i64,
+) -> Option<Value> {
     if unsafe { value_layout(arr) } != Some(ObjectLayout::Array) {
-        return Value::NULL;
+        return None;
     }
     let mark = w.root_mark();
     let r_arr = w.push_root(arr);
@@ -6810,7 +6799,7 @@ pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value
     let Some(idx) = resolve_array_index(len, index) else {
         unsafe { unlock_container(obj) };
         w.pop_roots_to(mark);
-        return Value::NULL;
+        return None;
     };
 
     let no_gc = w.no_gc();
@@ -6827,7 +6816,7 @@ pub unsafe fn array_remove_at(w: &mut OSWorker, arr: Value, index: i64) -> Value
         elem
     };
     w.pop_roots_to(mark);
-    removed
+    Some(removed)
 }
 
 /// Lock-serialized insertion of `item` at `index` in `[-len, len]`, returning
@@ -6837,6 +6826,26 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
         w.throw_error(RtError::InvalidArgument("Array.insert: expected array"));
         return 0;
     }
+    match unsafe { array_try_insert(w, arr, item, index) } {
+        #[allow(clippy::cast_possible_wrap)]
+        Ok(new_len) => new_len as i64,
+        Err(len) => {
+            w.throw_error(RtError::InvalidArgument(&format!(
+                "Array.insert: index {index} out of range for length {len}"
+            )));
+            0
+        }
+    }
+}
+
+/// [`array_insert`] for an `arr` that is known to be an array. Returns the new
+/// length, or the current one as an error if `index` is out of range.
+pub(crate) unsafe fn array_try_insert(
+    w: &mut OSWorker,
+    arr: Value,
+    item: Value,
+    index: i64,
+) -> Result<usize, usize> {
     let mark = w.root_mark();
     let r_arr = w.push_root(arr);
     let r_item = w.push_root(item);
@@ -6852,10 +6861,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
         let Some(pos) = resolve_insert_index(len, index) else {
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
-            w.throw_error(RtError::InvalidArgument(&format!(
-                "Array.insert: index {index} out of range for length {len}"
-            )));
-            return 0;
+            return Err(len);
         };
 
         if len < cap {
@@ -6872,8 +6878,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
                 unlock_container(obj);
             }
             w.pop_roots_to(mark);
-            #[allow(clippy::cast_possible_wrap)]
-            return (len + 1) as i64;
+            return Ok(len + 1);
         }
 
         let desired_cap = if cap == 0 { 4 } else { cap.saturating_mul(2) };
@@ -6893,10 +6898,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
         let Some(cur_pos) = resolve_insert_index(cur_len, index) else {
             unsafe { unlock_container(obj) };
             w.pop_roots_to(mark);
-            w.throw_error(RtError::InvalidArgument(&format!(
-                "Array.insert: index {index} out of range for length {cur_len}"
-            )));
-            return 0;
+            return Err(cur_len);
         };
 
         if cur_len < cur_cap {
@@ -6913,8 +6915,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
                 unlock_container(obj);
             }
             w.pop_roots_to(mark);
-            #[allow(clippy::cast_possible_wrap)]
-            return (cur_len + 1) as i64;
+            return Ok(cur_len + 1);
         }
 
         if cur_len < desired_cap {
@@ -6944,8 +6945,7 @@ pub unsafe fn array_insert(w: &mut OSWorker, arr: Value, item: Value, index: i64
                 unlock_container(obj);
             }
             w.pop_roots_to(mark);
-            #[allow(clippy::cast_possible_wrap)]
-            return (cur_len + 1) as i64;
+            return Ok(cur_len + 1);
         }
 
         unsafe { unlock_container(obj) };
@@ -7938,8 +7938,7 @@ fn key_reaches_cloned_identity(
             }
             Some(ObjectLayout::Map) => {
                 let map_ptr = value_as_raw_ptr(v).cast::<MapObject>();
-                map_buf.clear();
-                let _ = unsafe { map_snapshot_entries_attempt(map_ptr, &mut map_buf) };
+                unsafe { MapObject::copy_entries(map_ptr, &mut map_buf) };
                 for &(mk, mv, _) in &map_buf {
                     stack.push(mk);
                     stack.push(mv);

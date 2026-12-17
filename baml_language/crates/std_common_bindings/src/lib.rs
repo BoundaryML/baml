@@ -38,6 +38,7 @@ pub enum Panic<'s> {
     NegativeBitShift(::baml_native_rt::Root<'s, crate::panics::NegativeBitShift::Instance>),
     SdkPanic(::baml_native_rt::Root<'s, crate::panics::SdkPanic::Instance>),
     StackOverflow(::baml_native_rt::Root<'s, crate::panics::StackOverflow::Instance>),
+    Todo(::baml_native_rt::Root<'s, crate::panics::Todo::Instance>),
     Unreachable(::baml_native_rt::Root<'s, crate::panics::Unreachable::Instance>),
     UserPanic(::baml_native_rt::Root<'s, crate::panics::UserPanic::Instance>),
 }
@@ -99,6 +100,10 @@ unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
                 unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
                 true,
             ),
+            Self::Todo(v) => (
+                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
+                true,
+            ),
             Self::Unreachable(v) => (
                 unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
                 true,
@@ -129,6 +134,7 @@ pub enum AsyncPanic<'s> {
     NegativeBitShift(::baml_native_rt::AsyncRoot<'s, crate::panics::NegativeBitShift::Instance>),
     SdkPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::SdkPanic::Instance>),
     StackOverflow(::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>),
+    Todo(::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>),
     Unreachable(::baml_native_rt::AsyncRoot<'s, crate::panics::Unreachable::Instance>),
     UserPanic(::baml_native_rt::AsyncRoot<'s, crate::panics::UserPanic::Instance>),
 }
@@ -191,6 +197,10 @@ unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for AsyncPanic<'_>
                 unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
                 true,
             ),
+            Self::Todo(v) => (
+                unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
+                true,
+            ),
             Self::Unreachable(v) => (
                 unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(v, ctx, op_ptr) },
                 true,
@@ -216,6 +226,7 @@ pub enum OwnedPanic {
     NegativeBitShift(crate::panics::NegativeBitShift::Owned),
     SdkPanic(crate::panics::SdkPanic::Owned),
     StackOverflow(crate::panics::StackOverflow::Owned),
+    Todo(crate::panics::Todo::Owned),
     Unreachable(crate::panics::Unreachable::Owned),
     UserPanic(crate::panics::UserPanic::Owned),
 }
@@ -270,6 +281,10 @@ unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
                 true,
             ),
             Self::StackOverflow(v) => (
+                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
+                true,
+            ),
+            Self::Todo(v) => (
                 unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(v, ctx) },
                 true,
             ),
@@ -2757,6 +2772,25 @@ impl<'s>
     for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>>
 {
     fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::StackOverflow::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl ::core::convert::From<crate::panics::Todo::Owned> for OwnedThrow<crate::panics::Todo::Owned> {
+    fn from(err: crate::panics::Todo::Owned) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::Root<'s, crate::panics::Todo::Instance>>
+    for GcThrow<'s, ::baml_native_rt::Root<'s, crate::panics::Todo::Instance>>
+{
+    fn from(err: ::baml_native_rt::Root<'s, crate::panics::Todo::Instance>) -> Self {
+        Self::Error(err)
+    }
+}
+impl<'s> ::core::convert::From<::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>>
+    for AsyncGcThrow<'s, ::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>>
+{
+    fn from(err: ::baml_native_rt::AsyncRoot<'s, crate::panics::Todo::Instance>) -> Self {
         Self::Error(err)
     }
 }
@@ -15884,6 +15918,125 @@ pub mod panics {
                     ::baml_native_rt::__glue::alloc_instance_by_class(
                         __ctx,
                         __baml_class_4_baml_1_6_panics_13_StackOverflow,
+                        &__fields,
+                    )
+                }
+            };
+            unsafe { ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out) }
+        }
+    }
+    pub mod Todo {
+        pub struct Instance;
+        #[derive(Debug, Clone)]
+        pub struct Owned {
+            pub message: ::std::string::String,
+        }
+        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
+            type Marker = Instance;
+        }
+        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
+            type Marker = Instance;
+        }
+        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
+            unsafe fn from_raw(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+                raw: ::baml_native_rt::__glue::RawVal,
+            ) -> Self {
+                let _ = (ctx, raw);
+                Self {
+                    message: unsafe {
+                        ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, unsafe {
+                            ::baml_native_rt::__glue::instance_get_field(raw, 0usize)
+                        })
+                    },
+                }
+            }
+        }
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
+        {
+            #[inline]
+            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+                }
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
+                let __v =
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.message, ctx) };
+                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, __s0) }];
+                unsafe {
+                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_4_Todo,
+                        &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Todo)
+                }
+            }
+        }
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
+        {
+            #[inline]
+            unsafe fn into_thrown_raw(
+                self,
+                ctx: *mut __C,
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                (
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) },
+                    false,
+                )
+            }
+        }
+        #[inline]
+        pub fn downcast<
+            'a,
+            __R: ::core::convert::Into<::baml_native_rt::Ref<'a, ::baml_native_rt::Any>>,
+        >(
+            val: __R,
+        ) -> ::core::option::Option<::baml_native_rt::Ref<'a, Instance>> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::downcast_instance::<Instance>(
+                    val.into(),
+                    __baml_class_4_baml_1_6_panics_4_Todo,
+                )
+            }
+        }
+        #[inline]
+        pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
+            __gc: &mut __G,
+            message: crate::__rt::Root<'s, crate::__rt::Str>,
+        ) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_4_baml_1_6_panics_4_Todo: *const u8;
+            }
+            let __gc = __gc.as_mut();
+            let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
+            let __out = {
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(message, __ctx) };
+                let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __fields = [unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) }];
+                unsafe {
+                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                        __ctx,
+                        __baml_class_4_baml_1_6_panics_4_Todo,
                         &__fields,
                     )
                 }

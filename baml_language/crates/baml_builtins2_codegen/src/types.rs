@@ -3,7 +3,7 @@
 pub enum BuiltinPipeline {
     /// A `rust function` that runs inline in the VM.
     Vm,
-    /// A `//rust:async` `rust function` without `//rust:gc`: asynchronous,
+    /// A `//rust:async` `rust function` without `//rust:allow_object_writes`: asynchronous,
     /// dispatched via the engine.
     Io,
 }
@@ -34,10 +34,10 @@ pub struct NativeBuiltin {
     pub generics: Vec<String>,
     /// None for free functions; Some for methods with a `self` receiver.
     pub receiver: Option<Receiver>,
-    /// How the method uses the VM parameter: `//rust:gc` takes it mutably.
+    /// How the method uses the VM parameter: `//rust:allow_object_writes` takes it mutably.
     pub vm_usage: VmUsage,
     /// When true, the trait method returns `NativeCallResult` directly instead of
-    /// `Result<T, VmRustFnError>`. Set by `//rust:gc` with `//rust:async`.
+    /// `Result<T, VmRustFnError>`. Set by `//rust:allow_object_writes` with `//rust:async`.
     pub may_yield: bool,
     /// Which pipeline this builtin belongs to.
     pub pipeline: BuiltinPipeline,
@@ -76,7 +76,7 @@ impl NativeBuiltin {
 pub enum VmUsage {
     /// No `vm` parameter.
     None,
-    /// Mutable borrow: `vm: &mut BexVm` (from `//rust:gc`).
+    /// Mutable borrow: `vm: &mut BexVm` (from `//rust:allow_object_writes`).
     MutRef,
 }
 

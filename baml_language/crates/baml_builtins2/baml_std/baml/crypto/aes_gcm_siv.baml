@@ -32,11 +32,11 @@ rust "std_crypto" class Aes256GcmSiv {
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 32 bytes.
-    //rust:gc
+    //rust:allow_object_writes
     rust function new(key: uint8array) -> Aes256GcmSiv throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `encrypt`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _encrypt(
         self,
         nonce: uint8array,
@@ -45,7 +45,7 @@ rust "std_crypto" class Aes256GcmSiv {
     ) -> uint8array throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `decrypt`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _decrypt(
         self,
         nonce: uint8array,
@@ -116,11 +116,11 @@ rust "std_crypto" class Aes128GcmSiv {
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 16 bytes.
-    //rust:gc
+    //rust:allow_object_writes
     rust function new(key: uint8array) -> Aes128GcmSiv throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `encrypt`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _encrypt(
         self,
         nonce: uint8array,
@@ -129,7 +129,7 @@ rust "std_crypto" class Aes128GcmSiv {
     ) -> uint8array throws root.errors.InvalidArgument
 
     /// (internal) The Rust implementation of `decrypt`.
-    //rust:gc
+    //rust:allow_object_writes
     rust function _decrypt(
         self,
         nonce: uint8array,

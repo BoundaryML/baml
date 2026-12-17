@@ -491,17 +491,15 @@ impl BexScheduler {
         self.shutdown.store(true, Ordering::SeqCst);
     }
 
-    /// Whether the fuel poll should make the running task yield: its turn has
-    /// lasted a time slice, or a yield was requested.
-    pub(crate) fn stackless_should_yield(&self, now_ns: u64) -> bool {
-        let ws = &self.workers[0];
-        if ws.preempt_requested.swap(false, Ordering::AcqRel) {
-            return true;
-        }
+    /// Returns `true` if the task running on `slot` should let other work run:
+    /// its turn has lasted a time slice, or a yield was requested.
+    pub(super) fn should_yield(&self, slot: usize) -> bool {
+        let ws = &self.workers[slot];
         // Only called while a task runs, so `run_start_ns` holds its start
         // time; 0 is a valid clock reading, not "not running".
         let start = ws.run_start_ns.load(Ordering::Acquire);
-        now_ns.saturating_sub(start) >= time_slice_ns()
+        ws.preempt_requested.load(Ordering::Acquire)
+            || monotonic_now_ns().saturating_sub(start) >= time_slice_ns()
     }
 
     // ========================================================================
