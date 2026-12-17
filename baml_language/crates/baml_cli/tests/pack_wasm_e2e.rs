@@ -1958,6 +1958,27 @@ function proto_names(constructor: string, toString: string) -> string {
   return `${constructor}:${toString}`;
 }
 
+function proto_int(__proto__: int) -> int {
+  return __proto__ + 1;
+}
+
+function nested_lists(xs: (int[] | null)[]) -> int {
+  let sum = 0;
+  let i = 0;
+  while (i < xs.length()) {
+    let row = xs[i];
+    if (row != null) {
+      let j = 0;
+      while (j < row.length()) {
+        sum += row[j];
+        j += 1;
+      }
+    }
+    i += 1;
+  }
+  return sum;
+}
+
 function nullable_elems(xs: (int | null)[]) -> int {
   let sum = 0;
   let i = 0;
@@ -2230,7 +2251,7 @@ const rGreetBadQuery = await worker.fetch(
 );
 assert.equal(rGreetBadQuery.status, 400);
 
-// Inherited Object.prototype names (`constructor`, `toString`) must not pollute schema lookups
+// Inherited Object.prototype names (`constructor`, `toString`, `__proto__`) must work as own keys
 const rProto = await worker.fetch(
   new Request("https://worker.example/proto_names?constructor=abc&toString=123"),
   {{}},
@@ -2238,6 +2259,23 @@ const rProto = await worker.fetch(
 );
 assert.equal(rProto.status, 200);
 assert.equal(await rProto.json(), "abc:123");
+
+const rProtoInt = await worker.fetch(
+  new Request("https://worker.example/proto_int?__proto__=41"),
+  {{}},
+  {{}},
+);
+assert.equal(rProtoInt.status, 200);
+assert.equal(await rProtoInt.json(), 42);
+
+// Nested list elements (including nullable inner lists) decode from repeated JSON array params
+const rNestedLists = await worker.fetch(
+  new Request("https://worker.example/nested_lists?xs=[1,2]&xs=null&xs=[3,4]"),
+  {{}},
+  {{}},
+);
+assert.equal(rNestedLists.status, 200);
+assert.equal(await rNestedLists.json(), 10);
 
 // List element nullability (`(int | null)[]`) stays separate from list nullability (`int[]?`)
 const rNullElems = await worker.fetch(
