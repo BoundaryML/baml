@@ -55,6 +55,9 @@ fn block(b: &mut Block, after: Option<&[Statement]>) {
                         rest = std::mem::take(&mut on.statements);
                     } else if let Some(next) = leaving(&rest, after) {
                         lift_rest(branches, &mut rest, next);
+                    } else if rest.is_empty() {
+                        // Nothing follows: the arm that fails leaves by itself.
+                        lift_rest(branches, &mut rest, vec![]);
                     }
                 }
                 let next = leaving(&rest, after);
@@ -207,7 +210,7 @@ fn last_arm(b: &Block, whole: &Block, next: &[Statement]) -> Option<Vec<(usize, 
 }
 
 /// How often `b`, `depth` loops inside one, ends that loop.
-fn breaks(b: &Block, depth: usize) -> usize {
+pub(crate) fn breaks(b: &Block, depth: usize) -> usize {
     let nested = |s: &Statement| match &s.kind {
         K::Break(d) => usize::from(*d == depth),
         K::Loop(b) => breaks(b, depth + 1),
@@ -244,7 +247,7 @@ fn last_of(stmts: &[Statement], id: FileId, arm: Option<&Block>) -> Option<(u32,
 }
 
 /// Whether `b`, `depth` loops inside one, goes on with that loop.
-fn goes_on(b: &Block, depth: usize) -> bool {
+pub(crate) fn goes_on(b: &Block, depth: usize) -> bool {
     b.statements.iter().any(|s| match &s.kind {
         K::Continue(d) => *d == depth,
         K::Loop(b) => goes_on(b, depth + 1),
@@ -255,7 +258,7 @@ fn goes_on(b: &Block, depth: usize) -> bool {
 
 /// Replaces each `break` and `continue` in `b` by what `f` makes of it and
 /// the number of loops around it.
-fn map_jumps(
+pub(crate) fn map_jumps(
     stmts: &mut Vec<Statement>,
     depth: usize,
     f: &mut impl FnMut(Statement, usize) -> Vec<Statement>,
@@ -361,7 +364,7 @@ fn close(b: &mut Block, next: &[Statement]) {
 }
 
 /// Whether `stmts` does nothing but leave the function or a loop.
-fn only_leaves(stmts: &[Statement]) -> bool {
+pub(crate) fn only_leaves(stmts: &[Statement]) -> bool {
     stmts
         .iter()
         .all(|s| matches!(s.kind, K::Return | K::Break(_) | K::Continue(_)) || acting(s).is_none())

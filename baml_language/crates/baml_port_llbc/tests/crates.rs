@@ -380,8 +380,11 @@ fn loops() {
             "loops::{Worker}::list",
             "loops::{Worker}::search",
             "loops::{Worker}::nested",
+            "loops::{Worker}::scan",
+            "loops::{Worker}::check",
+            "loops::{Worker}::emit",
         ],
-        &["loops::{Worker}::search"],
+        &["loops::{Worker}::search", "loops::{Worker}::scan"],
         &[],
     );
 }
@@ -437,6 +440,8 @@ fn processes() {
             "processes::from_file",
             "processes::through_pipes",
             "processes::at_once",
+            "processes::found",
+            "processes::finds",
         ],
         &[],
         &["processes::Reader"],

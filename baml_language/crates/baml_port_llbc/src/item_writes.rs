@@ -153,9 +153,7 @@ pub(crate) fn apply(locals: &mut Vec<Local>, b: &mut Block) {
                 i += 1;
                 continue;
             }
-            let mut n = Local::new(Some("at".into()), B::Int, Origin::User);
-            n.shadows = false;
-            locals.push(n);
+            locals.push(Local::new(Some("at".into()), B::Int, Origin::User));
             let at = locals.len() - 1;
             let mut found = false;
             for (items, slot) in lists {

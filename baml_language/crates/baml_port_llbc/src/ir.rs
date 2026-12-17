@@ -30,8 +30,8 @@ pub(crate) struct Local {
     pub name: Option<String>,
     pub ty: Ty,
     pub origin: Origin,
-    /// A match binder named after its scrutinee, which it shadows.
-    pub shadows: bool,
+    /// The scrutinee of the match this binder shadows, whose name it takes.
+    pub shadows: Option<LocalId>,
     /// A `&mut`, so the value of another place.
     pub lent: bool,
 }
@@ -42,7 +42,7 @@ impl Local {
             name,
             ty,
             origin,
-            shadows: false,
+            shadows: None,
             lent: false,
         }
     }

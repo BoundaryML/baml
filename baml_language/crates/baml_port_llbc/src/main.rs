@@ -26,6 +26,7 @@ mod emit;
 mod equality;
 mod fill;
 mod format;
+mod forward_breaks;
 mod frees;
 mod fresh;
 mod inline;
@@ -108,6 +109,14 @@ enum Cmd {
         /// the boundary is ported with its callers.
         #[arg(long = "leaf")]
         leaves: Vec<String>,
+        /// The workspace member to port, with the members it depends on;
+        /// all members when not given.
+        #[arg(long, short)]
+        package: Option<String>,
+        /// Leave out the members' unit tests, whose dev-dependencies then
+        /// need not build under Charon.
+        #[arg(long)]
+        no_tests: bool,
         #[arg(long, env = "CHARON", default_value = "charon")]
         charon: PathBuf,
     },
@@ -159,12 +168,19 @@ fn main() -> Result<()> {
             let krate = data.translated.crate_name.clone();
             (data, patch::from_file(file, &krate, &cli.out)?)
         }
-        Cmd::Cargo { dir, charon, .. } => {
+        Cmd::Cargo {
+            dir,
+            charon,
+            package,
+            no_tests,
+            ..
+        } => {
             let dir = &dir
                 .canonicalize()
                 .with_context(|| format!("finding {}", dir.display()))?;
-            let data = cargo::translate(charon, dir)?;
-            (data, patch::from_cargo(dir, &cli.out)?)
+            let ws = cargo::Workspace::load(dir, package.as_deref(), !no_tests)?;
+            let data = cargo::translate(charon, dir, &ws)?;
+            (data, patch::from_cargo(dir, &cli.out, &ws)?)
         }
         Cmd::Fill => {
             let baml_cli = cli.checker.as_deref().unwrap_or(Path::new("baml-cli"));
@@ -196,6 +212,7 @@ fn main() -> Result<()> {
         ..boundary::Overrides::default()
     };
     let all: Vec<_> = data.translated.fun_decls.iter().map(|d| d.def_id).collect();
+    forward_breaks::unwrap(&mut data.translated);
     conversions::resolve(&mut data.translated, &all);
     overflow::fold(&mut data.translated);
     dyn_calls::restore(&mut data.translated);

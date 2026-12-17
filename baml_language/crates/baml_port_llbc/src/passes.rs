@@ -139,6 +139,8 @@ impl Prune<'_> {
 }
 
 /// The null arm and the other arm of `match (x) { null => .., let v => .. }`.
+/// The other arm may name a type: the match is exhaustive, so it holds every
+/// value but `null`.
 fn option_arms(arms: &[Arm]) -> Option<(usize, usize)> {
     let [a, b] = arms else {
         return None;
@@ -146,7 +148,7 @@ fn option_arms(arms: &[Arm]) -> Option<(usize, usize)> {
     if a.guard.is_some() || b.guard.is_some() {
         return None;
     }
-    let catch_all = |p: &Pattern| matches!(p, Pattern::Wild | Pattern::Bind(_, None));
+    let catch_all = |p: &Pattern| matches!(p, Pattern::Wild | Pattern::Bind(..));
     match (&a.pat, &b.pat) {
         (Pattern::Lit(Lit::Null), p) if catch_all(p) => Some((0, 1)),
         _ => None,
@@ -275,14 +277,34 @@ fn prune_block(b: &mut Block, outer: &mut Facts, p: &Prune) {
         if let Stmt::While(c, _) = s {
             prune_expr(c, known, p);
         }
-        if let Stmt::Match(e, arms) = s {
-            prune_arms(e, arms, known, p);
-        } else {
-            for inner in s.blocks_mut() {
-                prune_block(inner, known, p);
+        let mut after = None;
+        match s {
+            Stmt::Match(e, arms) => prune_arms(e, arms, known, p),
+            Stmt::If(c, then, els) if let Some((x, null_then)) = null_test(c) => {
+                for (b, null) in [(&mut *then, null_then), (&mut *els, !null_then)] {
+                    let mut inside = known.clone();
+                    inside.insert(x, Fact::Null(null));
+                    prune_block(b, &mut inside, p);
+                }
+                // Past an `if` one arm of which always leaves, the other's test holds.
+                after = match (ir::diverges(then), ir::diverges(els)) {
+                    (true, false) => Some((x, Fact::Null(!null_then))),
+                    (false, true) => Some((x, Fact::Null(null_then))),
+                    _ => None,
+                };
+            }
+            s => {
+                for inner in s.blocks_mut() {
+                    prune_block(inner, known, p);
+                }
             }
         }
         known.retain(|l, _| !w.contains(l));
+        if let Some((x, fact)) = after
+            && !w.contains(&x)
+        {
+            known.insert(x, fact);
+        }
         if let Stmt::Set(l, e) | Stmt::Let(l, _, e) | Stmt::Assign(Expr::Local(l), e) = &b[i] {
             let copied = match e {
                 Expr::Local(of) => known.get(of).cloned(),
@@ -301,6 +323,20 @@ fn prune_block(b: &mut Block, outer: &mut Facts, p: &Prune) {
             }
         }
         i += 1;
+    }
+}
+
+/// The local `c` tests against `null`, and whether `c` holds when it is `null`.
+fn null_test(c: &Expr) -> Option<(LocalId, bool)> {
+    match c {
+        Expr::Not(c) => null_test(c).map(|(x, null)| (x, !null)),
+        Expr::Binary(op @ ("==" | "!="), a, b) => match (&**a, &**b) {
+            (Expr::Local(x), Expr::Lit(Lit::Null)) | (Expr::Lit(Lit::Null), Expr::Local(x)) => {
+                Some((*x, *op == "=="))
+            }
+            _ => None,
+        },
+        _ => None,
     }
 }
 

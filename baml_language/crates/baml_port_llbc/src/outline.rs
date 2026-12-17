@@ -610,7 +610,6 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let is_last = block.statements[range.end..].iter().all(ends);
         let mut taken: Vec<llbc::Statement> = block.statements[range].to_vec();
         for s in &mut taken {
-            without_unwinds(s);
             unmarked(s, &|id| epi.contains(&id));
             // Nothing after them reads the flags of what they move.
             if returning && sets_drop_flag(&s.kind) && !is_named(body, &s.kind) {
@@ -636,7 +635,6 @@ impl<'c, 'a> Outliner<'c, 'a> {
         }
         let mut rest = body.body.clone();
         for s in &mut rest.statements {
-            without_unwinds(s);
             unmarked(s, &|id| ids.contains(&id));
         }
         let mut outside: BTreeSet<usize> = (1..=body.locals.arg_count).collect();
@@ -1101,17 +1099,6 @@ fn ends(s: &llbc::Statement) -> bool {
         K::Assign(p, _) => p.ty.is_unit(),
         _ => false,
     }
-}
-
-/// Empties the blocks `s` and the statements in it run when they panic,
-/// which only drop locals.
-fn without_unwinds(s: &mut llbc::Statement) {
-    s.dyn_visit_mut(|k: &mut llbc::StatementKind| match k {
-        llbc::StatementKind::Call { on_unwind, .. }
-        | llbc::StatementKind::Drop { on_unwind, .. }
-        | llbc::StatementKind::Assert { on_unwind, .. } => on_unwind.statements.clear(),
-        _ => {}
-    });
 }
 
 /// The block whose statements in `range` are those within `span`, with

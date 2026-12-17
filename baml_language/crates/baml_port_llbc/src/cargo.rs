@@ -42,6 +42,7 @@ const CHARON_FLAGS: &[&str] = &[
     "--treat-box-as-builtin",
     "--inline-anon-consts",
     "--erase-body-lifetimes",
+    "--no-code-duplication",
 ];
 
 /// Options that only fit a whole program. A crate that calls a function of
@@ -90,8 +91,66 @@ pub(crate) fn single_crate_flags() -> impl Iterator<Item = &'static str> {
     CHARON_FLAGS.iter().chain(WHOLE_PROGRAM_FLAGS).copied()
 }
 
-/// The workspace members and the crates they need at run time on the host,
-/// in lock-file order.
+/// What a port covers: the workspace members it was asked for, the members
+/// they depend on, and the crates all of those need at run time on the host.
+pub(crate) struct Workspace {
+    pub meta: Metadata,
+    pub graph: Graph,
+    /// The options that select the same packages for `cargo`.
+    pub selection: Vec<String>,
+    /// What the port is called: its package, or the workspace's root one.
+    pub name: String,
+    /// Whether the members' unit tests are ported, which needs their
+    /// dev-dependencies to build under Charon.
+    pub tests: bool,
+}
+
+impl Workspace {
+    /// The workspace at `dir`, or the part of it that `package` and the
+    /// members it depends on are, as `cargo -p` would build.
+    pub(crate) fn load(dir: &Path, package: Option<&str>, tests: bool) -> Result<Workspace> {
+        let meta = MetadataCommand::new()
+            .current_dir(dir)
+            .other_options(vec![
+                "--locked".to_owned(),
+                "--filter-platform".to_owned(),
+                target_lexicon::HOST.to_string(),
+            ])
+            .exec()
+            .context("running `cargo metadata`")?;
+        let selection = match package {
+            Some(p) => vec!["--package".to_owned(), p.to_owned()],
+            None => vec!["--workspace".to_owned()],
+        };
+        let roots: Vec<&PackageId> = match package {
+            Some(name) => {
+                let mut members = meta.workspace_members.iter();
+                let root = members.find(|id| meta[*id].name.as_str() == name);
+                vec![root.with_context(|| format!("no workspace member is named `{name}`"))?]
+            }
+            None => meta.workspace_members.iter().collect(),
+        };
+        let graph = graph(&meta, &roots, &selection)?;
+        let named = match package {
+            Some(_) => roots.first().map(|id| &meta[*id]),
+            None => meta.root_package().or_else(|| {
+                let first = graph.members.first()?;
+                meta.packages.iter().find(|p| p.id == *first)
+            }),
+        };
+        let name = named.map_or_else(|| "workspace".to_owned(), |p| p.name.replace('-', "_"));
+        Ok(Workspace {
+            meta,
+            graph,
+            selection,
+            name,
+            tests,
+        })
+    }
+}
+
+/// The members and the crates they need at run time on the host, in
+/// lock-file order.
 pub(crate) struct Graph {
     pub members: Vec<PackageId>,
     pub deps: Vec<PackageId>,
@@ -99,10 +158,11 @@ pub(crate) struct Graph {
 
 /// The packages a build compiles, as `name v1.2.3`. `cargo metadata` also
 /// lists optional dependencies that no feature turns on.
-fn built(meta: &Metadata) -> Result<BTreeSet<String>> {
+fn built(meta: &Metadata, selection: &[String]) -> Result<BTreeSet<String>> {
     let output = Command::new("cargo")
         .current_dir(&meta.workspace_root)
-        .args(["tree", "--locked", "--workspace", "--edges", "normal"])
+        .args(["tree", "--locked", "--edges", "normal"])
+        .args(selection)
         .args(["--prefix", "none", "--format", "{p}", "--target"])
         .arg(target_lexicon::HOST.to_string())
         .output()
@@ -119,7 +179,8 @@ fn built(meta: &Metadata) -> Result<BTreeSet<String>> {
     Ok(text.lines().map(package).collect())
 }
 
-pub(crate) fn graph(meta: &Metadata) -> Result<Graph> {
+/// `roots` and what they need, the members among them first.
+fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<Graph> {
     let resolve = meta
         .resolve
         .as_ref()
@@ -132,10 +193,10 @@ pub(crate) fn graph(meta: &Metadata) -> Result<Graph> {
             .iter()
             .any(cargo_metadata::Target::is_proc_macro)
     };
-    let built = built(meta)?;
-    let members: BTreeSet<&PackageId> = meta.workspace_members.iter().collect();
+    let built = built(meta, selection)?;
+    let in_workspace: BTreeSet<&PackageId> = meta.workspace_members.iter().collect();
     let mut seen: BTreeSet<&PackageId> = BTreeSet::new();
-    let mut stack: Vec<&PackageId> = members.iter().copied().collect();
+    let mut stack: Vec<&PackageId> = roots.to_vec();
     while let Some(id) = stack.pop() {
         if !seen.insert(id) {
             continue;
@@ -153,14 +214,11 @@ pub(crate) fn graph(meta: &Metadata) -> Result<Graph> {
             }
         }
     }
-    let deps: Vec<PackageId> = seen
-        .into_iter()
-        .filter(|id| !members.contains(id))
-        .cloned()
-        .collect();
+    let (members, deps): (Vec<&PackageId>, Vec<&PackageId>) =
+        seen.into_iter().partition(|id| in_workspace.contains(id));
     Ok(Graph {
         members: members.into_iter().cloned().collect(),
-        deps,
+        deps: deps.into_iter().cloned().collect(),
     })
 }
 
@@ -187,8 +245,13 @@ fn run_charon(
         .status()
         .with_context(|| format!("running {}", charon.display()))?;
     if !status.success() {
+        let hint = if test {
+            "; with `--no-tests` the members' dev-dependencies need not build"
+        } else {
+            ""
+        };
         bail!(
-            "charon failed in {} for {}",
+            "charon failed in {} for {}{hint}",
             dir.display(),
             cargo_args.join(" ")
         );
@@ -206,7 +269,7 @@ struct Batch {
 
 /// The runs that translate `units`. Charon selects and writes crates by name,
 /// so each crate that shares its name has a run of its own.
-fn batches(units: &[Unit]) -> Vec<Batch> {
+fn batches(units: &[Unit], tests: bool) -> Vec<Batch> {
     let mut names: BTreeMap<&str, usize> = BTreeMap::new();
     for u in units {
         *names.entry(&u.rustc_name).or_default() += 1;
@@ -244,7 +307,7 @@ fn batches(units: &[Unit]) -> Vec<Batch> {
             batches.push(Batch {
                 units: together,
                 args,
-                test: member,
+                test: member && tests,
             });
         }
         for (i, u) in of_group().filter(|(_, u)| shared.contains(&u.package)) {
@@ -257,7 +320,7 @@ fn batches(units: &[Unit]) -> Vec<Batch> {
             batches.push(Batch {
                 units: vec![i],
                 args,
-                test: member,
+                test: member && tests,
             });
         }
     }
@@ -265,22 +328,12 @@ fn batches(units: &[Unit]) -> Vec<Batch> {
 }
 
 /// Translates the workspace at `dir` and its dependency closure into one crate.
-pub(crate) fn translate(charon: &Path, dir: &Path) -> Result<CrateData> {
-    let meta = MetadataCommand::new()
-        .current_dir(dir)
-        .other_options(vec![
-            "--locked".to_owned(),
-            "--filter-platform".to_owned(),
-            target_lexicon::HOST.to_string(),
-        ])
-        .exec()
-        .context("running `cargo metadata`")?;
-    let graph = graph(&meta)?;
-    let units = units(&meta, &graph)?;
+pub(crate) fn translate(charon: &Path, dir: &Path, ws: &Workspace) -> Result<CrateData> {
+    let units = units(&ws.meta, &ws.graph)?;
 
     let tmp = tempfile::tempdir().context("creating a scratch directory")?;
     let mut files = vec![None; units.len()];
-    for (n, batch) in batches(&units).iter().enumerate() {
+    for (n, batch) in batches(&units, ws.tests).iter().enumerate() {
         let dest = tmp.path().join(format!("batch_{n}"));
         run_charon(charon, dir, &dest, batch.test, &batch.args)?;
         for entry in std::fs::read_dir(&dest)? {
@@ -308,14 +361,7 @@ pub(crate) fn translate(charon: &Path, dir: &Path) -> Result<CrateData> {
         .collect::<Result<Vec<_>>>()?;
     keep_overrides(&mut krates);
     plain_impl_names(&mut krates);
-    let name = meta
-        .root_package()
-        .or_else(|| {
-            let first = graph.members.first()?;
-            meta.packages.iter().find(|p| p.id == *first)
-        })
-        .map_or_else(|| "workspace".to_owned(), |p| p.name.replace('-', "_"));
-    Ok(merge(krates, name))
+    Ok(merge(krates, ws.name.clone()))
 }
 
 /// Leaves the proofs of their bounds out of the types that impls are named by.

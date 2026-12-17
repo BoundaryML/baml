@@ -156,7 +156,25 @@ fn at_once() -> io::Result<()> {
     Ok(())
 }
 
+/// A command for compressed names only.
+fn found(name: &str) -> Option<Command> {
+    name.ends_with(".gz").then(|| shell("true"))
+}
+
+/// Drops each `Option<Command>` on paths where its variant is known.
+fn finds() {
+    for name in ["a.gz", "b.gz"] {
+        assert!(found(name).is_some(), "no command for {name}");
+    }
+    for name in ["a.txt", "b"] {
+        assert!(found(name).is_none());
+    }
+    assert!(found("c").is_none());
+    println!("finds");
+}
+
 fn main() {
+    finds();
     reads("echo hello; echo there", true);
     reads("echo some; echo 'went \"wrong\"' >&2; exit 2", true);
     reads("echo some; echo wrong >&2; exit 2", false);

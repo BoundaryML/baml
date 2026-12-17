@@ -79,15 +79,7 @@ fn expanded(cx: &Cx, s: &Statement, body: &mut ExprBody) -> Option<Vec<Statement
     out.extend(block.statements.into_iter().filter_map(|inner| {
         let mut kind = inner.kind;
         kind.dyn_visit_mut(|l: &mut LocalId| *l = renumbered(*l));
-        match &mut kind {
-            StatementKind::Return => return None,
-            StatementKind::Call { on_unwind, .. } | StatementKind::Assert { on_unwind, .. } => {
-                let resume = Statement::new(s.span, StatementKind::UnwindResume);
-                **on_unwind = Block::new(s.span, vec![resume]);
-            }
-            _ => {}
-        }
-        Some(Statement::new(s.span, kind))
+        (!matches!(kind, StatementKind::Return)).then(|| Statement::new(s.span, kind))
     }));
     out.push(assign((**dest).clone(), Operand::Move(place(0))));
     out[0].comments_before.clone_from(&s.comments_before);

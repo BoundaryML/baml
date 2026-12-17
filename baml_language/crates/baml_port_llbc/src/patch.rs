@@ -12,13 +12,13 @@
 //! tests, which the native build does not have.
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{Message, Metadata, MetadataCommand, Package, PackageId, Target};
+use cargo_metadata::{Message, Metadata, Package, PackageId, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use syn::ext::IdentExt;
 
-use crate::cargo::Graph;
+use crate::cargo::Workspace;
 use crate::units::Unit;
 
 /// A crate the bindings depend on.
@@ -138,17 +138,8 @@ const DIR: &str = "rust";
 const BINS: &str = "__bins";
 
 /// Copies and patches the workspace at `dir` and every crate it depends on.
-pub(crate) fn from_cargo(dir: &Path, out: &Path) -> Result<Sources> {
-    let meta = MetadataCommand::new()
-        .current_dir(dir)
-        .other_options(vec![
-            "--locked".to_owned(),
-            "--filter-platform".to_owned(),
-            target_lexicon::HOST.to_string(),
-        ])
-        .exec()
-        .context("running `cargo metadata`")?;
-    let graph = crate::cargo::graph(&meta)?;
+pub(crate) fn from_cargo(dir: &Path, out: &Path, ws: &Workspace) -> Result<Sources> {
+    let (meta, graph) = (&ws.meta, &ws.graph);
     let dest = out.join(DIR);
     if dest.exists() {
         std::fs::remove_dir_all(&dest)?;
@@ -169,11 +160,11 @@ pub(crate) fn from_cargo(dir: &Path, out: &Path) -> Result<Sources> {
         sources.lock = Some(lock);
     }
     let pkgs: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
-    let units = crate::units::units(&meta, &graph)?;
+    let units = crate::units::units(meta, graph)?;
     let build = Build {
         cfg: Cfg::host()?,
-        script_cfgs: script_cfgs(&meta, &graph)?,
-        meta: &meta,
+        script_cfgs: script_cfgs(ws)?,
+        meta,
         units: &units,
         out,
     };
@@ -256,7 +247,8 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
 }
 
 /// The `--cfg`s the build scripts of `graph` pass to rustc, by package.
-fn script_cfgs(meta: &Metadata, graph: &Graph) -> Result<BTreeMap<PackageId, Vec<String>>> {
+fn script_cfgs(ws: &Workspace) -> Result<BTreeMap<PackageId, Vec<String>>> {
+    let (meta, graph) = (&ws.meta, &ws.graph);
     let built: BTreeSet<&PackageId> = graph.members.iter().chain(&graph.deps).collect();
     let mut targets = meta
         .packages
@@ -268,7 +260,8 @@ fn script_cfgs(meta: &Metadata, graph: &Graph) -> Result<BTreeMap<PackageId, Vec
     }
     let output = std::process::Command::new("cargo")
         .current_dir(&meta.workspace_root)
-        .args(["check", "--quiet", "--locked", "--workspace"])
+        .args(["check", "--quiet", "--locked"])
+        .args(&ws.selection)
         .args(["--message-format", "json"])
         .output()
         .context("running `cargo check`")?;

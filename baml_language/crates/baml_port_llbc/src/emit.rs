@@ -20,28 +20,27 @@ use std::collections::{BTreeMap, BTreeSet};
 /// BAML names for a body's locals: the Rust name where there is one, made unique.
 pub(crate) fn name_locals(locals: &[Local]) -> Vec<String> {
     let mut used: BTreeMap<String, usize> = BTreeMap::new();
-    locals
-        .iter()
-        .enumerate()
-        .map(|(i, l)| {
-            let base = match (&l.name, i) {
-                (_, 0) => "result".to_string(),
-                // `self` names a method receiver in BAML.
-                (Some(n), _) if n == "self" => "this".to_string(),
-                (Some(n), _) if is_reserved(n) || SUPPORT_FNS.contains(&n.as_str()) => {
-                    format!("{n}_")
-                }
-                (Some(n), _) => n.clone(),
-                (None, _) => format!("t{i}"),
-            };
-            if l.shadows {
-                return base;
+    let mut names: Vec<String> = Vec::with_capacity(locals.len());
+    for (i, l) in locals.iter().enumerate() {
+        if let Some(of) = l.shadows {
+            names.push(names[of].clone());
+            continue;
+        }
+        let base = match (&l.name, i) {
+            (_, 0) => "result".to_string(),
+            // `self` names a method receiver in BAML.
+            (Some(n), _) if n == "self" => "this".to_string(),
+            (Some(n), _) if is_reserved(n) || SUPPORT_FNS.contains(&n.as_str()) => {
+                format!("{n}_")
             }
-            let n = used.entry(base.clone()).or_default();
-            *n += 1;
-            if *n == 1 { base } else { format!("{base}_{n}") }
-        })
-        .collect()
+            (Some(n), _) => n.clone(),
+            (None, _) => format!("t{i}"),
+        };
+        let n = used.entry(base.clone()).or_default();
+        *n += 1;
+        names.push(if *n == 1 { base } else { format!("{base}_{n}") });
+    }
+    names
 }
 
 pub(crate) struct Emit<'a> {

@@ -2561,8 +2561,8 @@ impl<'a, 'b> Lower<'a, 'b> {
         {
             return Stmt::Expr(self.cx.hole(format!("match on {n}")));
         }
-        let scrut_name = match &scrut {
-            Expr::Local(l) => self.locals[*l].name.clone(),
+        let scrut_local = match &scrut {
+            Expr::Local(l) if self.locals[*l].name.is_some() => Some(*l),
             _ => None,
         };
         let mut arms = vec![];
@@ -2602,11 +2602,13 @@ impl<'a, 'b> Lower<'a, 'b> {
                             },
                         };
                         let bl = self.fresh(
-                            scrut_name.clone().or(Some("v".into())),
+                            scrut_local
+                                .and_then(|l| self.locals[l].name.clone())
+                                .or(Some("v".into())),
                             place.ty.clone(),
                             Origin::Binder,
                         );
-                        self.locals[bl].shadows = scrut_name.is_some();
+                        self.locals[bl].shadows = scrut_local;
                         (Pattern::Bind(bl, ty), Some((v, bl)))
                     }
                 }
@@ -2622,7 +2624,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             if let (Some((_, bl)), Expr::Local(l)) = (binder, &scrut)
                 && body.iter().any(|s| crate::passes::sets(s, *l))
             {
-                self.locals[bl].shadows = false;
+                self.locals[bl].shadows = None;
             }
             arms.push(Arm {
                 pat,
