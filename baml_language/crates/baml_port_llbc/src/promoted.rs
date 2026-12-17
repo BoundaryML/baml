@@ -4,7 +4,7 @@
 
 use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
 use charon_lib::ast::{
-    AstVisitable, Body, GlobalDeclId, GlobalKind, Local, LocalId, Operand, Place, PlaceKind,
+    Body, BodyVisitable, GlobalDeclId, GlobalKind, Local, LocalId, Operand, Place, PlaceKind,
     Rvalue, TranslatedCrate,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +46,7 @@ fn promoted<'l>(
                 .or_insert(value.cloned());
         }
     };
-    body.dyn_visit(|s: &K| match s {
+    body.dyn_visit_in_body(|s: &K| match s {
         K::Assign(p, value) => set(p, Some(value)),
         K::Call { dest, .. } => set(dest, None),
         _ => {}
@@ -109,6 +109,6 @@ fn sink_in(b: &mut Block, promoted: &BTreeSet<LocalId>) {
 
 fn mentions(s: &Statement, l: LocalId) -> bool {
     let mut found = false;
-    s.dyn_visit(|p: &Place| found |= p.kind == PlaceKind::Local(l));
+    s.dyn_visit_in_body(|p: &Place| found |= p.kind == PlaceKind::Local(l));
     found
 }

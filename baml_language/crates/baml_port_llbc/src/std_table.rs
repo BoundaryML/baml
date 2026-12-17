@@ -312,6 +312,13 @@ fn panic(msg: &str) -> Expr {
     Expr::call("baml.sys.panic", vec![Expr::str(msg)])
 }
 
+/// The type arguments of the `ControlFlow` `t`, or of one it refers to.
+fn flow_tys(l: &Lower, t: &Ty) -> Vec<B> {
+    let of = l.cx.adt_of(t).into_iter();
+    of.flat_map(|(_, r)| r.generics.types.iter().map(|t| l.ty(t)).collect::<Vec<_>>())
+        .collect()
+}
+
 /// `(T, E)` of a `Result<T, E>` type, mapped to BAML.
 pub(crate) fn result_tys(l: &Lower, t: &Ty) -> (B, B) {
     l.cx.need(Support::Result);
@@ -1415,7 +1422,18 @@ pub(crate) fn call(
         "FromResidual for Result::from_residual" => {
             Expr::Op(Op::FromResidual, vec![take(&mut args, 0)])
         }
-        "Try for Option::branch" | "FromResidual for Option::from_residual" => {
+        "Try for ControlFlow::branch" => {
+            let held = flow_tys(l, &tys[0]);
+            rstd(l, "flow_branch", held, vec![take(&mut args, 0)])
+        }
+        "ControlFlow::is_break" | "ControlFlow::is_continue" => {
+            let name = format!("flow_{method}");
+            let held = flow_tys(l, &tys[0]);
+            rstd(l, &name, held, vec![take(&mut args, 0)])
+        }
+        "Try for Option::branch"
+        | "FromResidual for Option::from_residual"
+        | "FromResidual for ControlFlow::from_residual" => {
             return Mapped::Alias(take(&mut args, 0));
         }
 

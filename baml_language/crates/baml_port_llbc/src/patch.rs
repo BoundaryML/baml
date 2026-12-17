@@ -14,8 +14,10 @@
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{Message, Metadata, Package, PackageId, Target};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use syn::ext::IdentExt;
 
 use crate::cargo::Workspace;
@@ -33,6 +35,10 @@ pub(crate) struct Krate {
     /// Whether it is a workspace member, which is depended on by path;
     /// others come through `[patch.crates-io]`.
     pub member: bool,
+    /// Whether the port is of it, so that all of it is kept; only what those
+    /// reach is of the rest.
+    #[serde(default)]
+    pub selected: bool,
     pub features: Vec<String>,
     /// What its own code calls the crates it depends on, by `name`.
     pub externs: BTreeMap<String, String>,
@@ -59,6 +65,8 @@ pub(crate) struct Sources {
     originals: BTreeMap<String, PathBuf>,
     /// The directory Charon ran in, which relative source paths start from.
     workspace: Option<PathBuf>,
+    /// See [`Sources::nameable`].
+    nameable: RefCell<BTreeMap<String, Rc<BTreeSet<String>>>>,
 }
 
 impl Sources {
@@ -94,16 +102,16 @@ impl Sources {
         Some(self.crates.get(krate)?.path.join(rel))
     }
 
-    /// Whether code in the crate `from` can name items of `to`: they are the
-    /// same, or `from` depends on `to`, if only through others. Any other
-    /// dependency added to `from` could make a cycle.
-    pub(crate) fn can_name(&self, from: &str, to: &str) -> bool {
+    /// The crates whose items code in the crate `from` can name: itself, and
+    /// those it depends on, if only through others. Any other dependency added
+    /// to `from` could make a cycle.
+    pub(crate) fn nameable(&self, from: &str) -> Rc<BTreeSet<String>> {
+        if let Some(known) = self.nameable.borrow().get(from) {
+            return Rc::clone(known);
+        }
         let mut seen = BTreeSet::from([from]);
         let mut next = vec![from];
         while let Some(krate) = next.pop() {
-            if krate == to {
-                return true;
-            }
             let externs = self.crates.get(krate).into_iter().flat_map(|k| &k.externs);
             next.extend(
                 externs
@@ -111,7 +119,10 @@ impl Sources {
                     .filter(|n| seen.insert(n)),
             );
         }
-        false
+        let seen: Rc<BTreeSet<String>> = Rc::new(seen.into_iter().map(Into::into).collect());
+        let mut known = self.nameable.borrow_mut();
+        known.insert(from.to_owned(), Rc::clone(&seen));
+        seen
     }
 
     pub(crate) fn is_test_only(&self, key: &str) -> bool {
@@ -239,6 +250,7 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
             version: "0.0.0".into(),
             path: copy,
             member: true,
+            selected: true,
             features: vec![],
             externs: BTreeMap::new(),
         },
@@ -332,6 +344,7 @@ impl Build<'_> {
                 version: p.version.to_string(),
                 path: copy.to_owned(),
                 member: unit.member,
+                selected: unit.selected,
                 features,
                 externs: crate::units::externs(self.meta, self.units, unit),
             },

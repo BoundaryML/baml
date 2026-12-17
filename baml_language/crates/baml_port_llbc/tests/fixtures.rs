@@ -100,6 +100,7 @@ fixtures!(
     std_paths,
     atomics,
     constants,
+    control_flow,
     enum_bounds,
     equality,
     unwraps,

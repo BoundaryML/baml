@@ -14,13 +14,11 @@ fn method(l: &Lower, a: &Ty, b: &Ty) -> Option<FunDeclId> {
     let (TyKind::Adt(a), TyKind::Adt(b)) = (a.kind(), b.kind()) else {
         return None;
     };
-    let imp = l.cx.k.trait_impls.iter().find(|imp| {
-        let mut sides = imp.impl_trait.generics.types.iter();
+    let imp = l.cx.impls_for(a.id).find(|imp| {
+        let other = imp.impl_trait.generics.types.iter().nth(1);
         imp.item_meta.is_local
             && l.cx.short(imp.impl_trait.id) == "PartialEq"
-            && [a, b].iter().all(
-                |r| matches!(sides.next().map(Ty::kind), Some(TyKind::Adt(of)) if of.id == r.id),
-            )
+            && matches!(other.map(Ty::kind), Some(TyKind::Adt(of)) if of.id == b.id)
     })?;
     if l.cx.is_builtin_impl(imp.def_id) {
         return None;
@@ -76,12 +74,9 @@ pub(crate) fn order(l: &mut Lower, x: Expr, y: Expr, t: &Ty) -> Option<Expr> {
         return plain.then(|| x.method("cmp", vec![y]));
     };
     if l.cx.adt(r) != Adt::Tuple {
-        let imp = l.cx.k.trait_impls.iter().find(|imp| {
-            imp.item_meta.is_local
-                && l.cx.short(imp.impl_trait.id) == "Ord"
-                && matches!(imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-                    Some(TyKind::Adt(of)) if of.id == r.id)
-        })?;
+        let mut impls = l.cx.impls_for(r.id);
+        let imp =
+            impls.find(|imp| imp.item_meta.is_local && l.cx.short(imp.impl_trait.id) == "Ord")?;
         let id = imp.methods.iter().next()?.skip_binder.id;
         if crate::boundary::is_generic(l.cx, id) {
             return None;

@@ -12,9 +12,9 @@ use crate::std_table::rstd;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast::{self as llbc, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, CastKind, ClosureKind, DropKind, DynPredicate, FieldId, FunDeclId, GenericParams,
-    Operand, Place, Rvalue, ScalarTy, TraitImplId, Ty, TyKind, TypeDeclId, TypeDeclKind,
-    TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
+    BodyVisitable, CastKind, ClosureKind, DropKind, DynPredicate, FieldId, FunDeclId,
+    GenericParams, Operand, Place, Rvalue, ScalarTy, TraitImplId, Ty, TyKind, TypeDeclId,
+    TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -233,7 +233,7 @@ impl Cx<'_> {
             };
             let mut out = Coercions::new();
             for d in self.k.fun_decls.iter().filter(|d| d.item_meta.is_local) {
-                d.body.dyn_visit(|s: &StatementKind| {
+                d.body.dyn_visit_in_body(|s: &StatementKind| {
                     if let StatementKind::Assign(dest, value) = s
                         && let Rvalue::UnaryOp(UnOp::Cast(CastKind::Unsize(..)), from) = &**value
                         && let (Some(to), Some(from)) = (boxed(&dest.ty), boxed(from.ty()))
@@ -443,7 +443,7 @@ fn after_loops(
             continue;
         }
         let mut advanced = BTreeSet::new();
-        inner.dyn_visit(|p: &Place| advanced.extend(p.local_id()));
+        inner.dyn_visit_in_body(|p: &Place| advanced.extend(p.local_id()));
         for s in &b.statements[i + 1..] {
             if let StatementKind::Drop { place, .. } = &s.kind
                 && let Some(l) = place.as_local()
@@ -478,9 +478,9 @@ impl Lower<'_, '_> {
     /// taken there, as rustc does, whose own flags Charon removes.
     pub(crate) fn flag_owned(&mut self, body: &llbc::ExprBody, out: &mut Block) {
         body.body
-            .dyn_visit(|b: &llbc::Block| after_loops(body, b, &mut self.emptied));
+            .dyn_visit_in_body(|b: &llbc::Block| after_loops(body, b, &mut self.emptied));
         let mut places: Vec<Place> = vec![];
-        body.body.dyn_visit(|s: &StatementKind| {
+        body.body.dyn_visit_in_body(|s: &StatementKind| {
             if let StatementKind::Drop {
                 place,
                 kind: DropKind::Conditional,
@@ -494,7 +494,7 @@ impl Lower<'_, '_> {
         });
         for place in places {
             let mut whole = true;
-            body.body.dyn_visit(|o: &Operand| {
+            body.body.dyn_visit_in_body(|o: &Operand| {
                 if let Operand::Move(p) = o {
                     whole &= *p == place || !within(p, &place);
                 }
@@ -519,8 +519,8 @@ impl Lower<'_, '_> {
                 continue;
             };
             let mut now = None;
-            s.kind.dyn_visit(|s: &StatementKind| {
-                s.dyn_visit(|o: &Operand| {
+            s.kind.dyn_visit_in_body(|s: &StatementKind| {
+                s.dyn_visit_in_body(|o: &Operand| {
                     if let Operand::Move(p) = o
                         && within(&of.place, p)
                     {

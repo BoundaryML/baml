@@ -11,6 +11,7 @@
 use crate::boundary::{self, Blocker, Boundary};
 use crate::cx::{Adt, Cx};
 use crate::inst;
+use crate::visit::VisitOnce;
 use charon_lib::ast::{
     AstVisitable, Body, BoxedArgs, Disambiguator, FnPtr, FnPtrKind, FunDeclId, FunSource,
     GenericArgs, GenericParams, ItemId, Name, PathElem, Region, TraitRef, TraitRefKind,
@@ -130,7 +131,7 @@ impl Specializer {
                 continue;
             }
             let mut calls = BTreeMap::new();
-            d.body.dyn_visit(|f: &FnPtr| {
+            d.body.visit_once(|f: &FnPtr| {
                 for m in called_for(cx, f) {
                     if let Some(w) = wanted_use(cx, generic, &m)
                         && known.insert(w.key.clone())
@@ -442,7 +443,7 @@ impl<'k> Copier<'k> {
     /// Copies the function's closures that `x`, a part of it, names.
     fn copy_closures<T: AstVisitable>(&mut self, x: &T, args: &GenericArgs) {
         let mut new = BTreeMap::new();
-        x.dyn_visit(|r: &TypeDeclRef| {
+        x.visit_once(|r: &TypeDeclRef| {
             if !self.closures.contains_key(&r.id)
                 && !new.contains_key(&r.id)
                 && let Some(t) = self.k.type_decls.get(r.id)

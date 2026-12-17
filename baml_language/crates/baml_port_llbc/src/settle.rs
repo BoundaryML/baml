@@ -15,6 +15,7 @@ pub(crate) struct Choices {
     pub conventions: conventions::Conventions,
     pub specializer: specialize::Specializer,
     pub scans: Scans<boundary::Scan>,
+    pub outlines: outline::Memo,
     /// Whether what can't be ported stays in Rust.
     pub binds: bool,
 }
@@ -37,6 +38,9 @@ impl Choices {
         generic: &BTreeSet<FunDeclId>,
     ) {
         while !plan.is_empty() {
+            for f in plan.callers() {
+                self.outlines.forget(f);
+            }
             self.scans.forget(plan.callers());
             let new = self.specializer.apply(k, plan);
             // The types of a copy can tell which function converts.
@@ -47,7 +51,7 @@ impl Choices {
 
     pub(crate) fn boundary(&self, cx: &cx::Cx, sources: &patch::Sources) -> boundary::Boundary {
         let open = |id| sources.is_open(&shim::source_path(cx, id));
-        let outliner = outline::Outliner::new(cx, sources);
+        let outliner = outline::Outliner::new(cx, sources, &self.outlines);
         let outline: boundary::FindOutlines =
             &|d, callees, holes, accept| outliner.outline(d, callees, holes, accept);
         boundary::compute(cx, &self.ov, &open, outline, &self.scans)
@@ -72,7 +76,10 @@ pub(crate) fn settle(
             drop(cx);
             let asked = &boundary.conventions;
             let added = choices.conventions.extend(&mut data.translated, asked);
-            choices.scans = Scans::default();
+            let of: Vec<_> = asked.iter().map(|c| c.of()).collect();
+            for f in choices.scans.forget_types(&data.translated, &of) {
+                choices.outlines.forget(f);
+            }
             assert!(added > 0, "asked twice for {asked:?}");
             continue;
         }

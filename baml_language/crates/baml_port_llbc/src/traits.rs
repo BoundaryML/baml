@@ -6,6 +6,7 @@
 
 use crate::boundary::{Access, Boundary};
 use crate::cx::{Adt, Cx, takes_self};
+use crate::visit::VisitOnce;
 use baml_codegen as b;
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
@@ -194,13 +195,8 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
 /// so `${x}` formats it as Rust does.
 fn handle_displays(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {
     let display = |id: TypeDeclId| {
-        cx.k.trait_impls.iter().find(|imp| {
-            cx.item_key(imp.impl_trait.id) == "core::fmt::Display"
-                && matches!(
-                    imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-                    Some(TyKind::Adt(r)) if r.id == id
-                )
-        })
+        cx.impls_for(id)
+            .find(|imp| cx.item_key(imp.impl_trait.id) == "core::fmt::Display")
     };
     cx.accessors
         .borrow()
@@ -342,7 +338,7 @@ fn implementors(cx: &Cx, boundary: &Boundary, imp: &TraitImpl) -> Vec<(Vec<b::Ty
     };
     let mut used = std::collections::BTreeSet::new();
     for d in &cx.k.fun_decls {
-        d.dyn_visit(|t: &TraitRefKind| {
+        d.visit_once(|t: &TraitRefKind| {
             if let TraitRefKind::TraitImpl(i) = t
                 && i.id == imp.def_id
                 && let Some(t) = i.generics.types.iter().next()

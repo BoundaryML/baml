@@ -69,6 +69,7 @@ mod threads;
 mod traits;
 mod units;
 mod views;
+mod visit;
 mod writes;
 
 use anyhow::{Context, Result, bail};
@@ -214,10 +215,12 @@ fn main() -> Result<()> {
             let mut data = cargo::translate(charon, dir, &ws, charon_out.as_deref())?;
             let sources = patch::from_cargo(dir, &cli.out, &ws)?;
             stages.done("translate");
-            let members = sources.crates.values().filter(|c| c.member);
-            let members = members.map(|c| c.name.clone()).collect();
-            prune::to_members(&mut data.translated, &members);
-            stages.done("prune");
+            let roots = sources.crates.values().filter(|c| c.selected);
+            let roots = roots.map(|c| c.name.clone()).collect();
+            let before = data.translated.all_items().count();
+            prune::to_roots(&mut data.translated, &roots);
+            let after = data.translated.all_items().count();
+            stages.done(&format!("prune (kept {after} of {before} items)"));
             (data, sources)
         }
         Cmd::Fill => {
@@ -288,6 +291,7 @@ fn port(
         conventions: conventions::Conventions::default(),
         specializer: specialize::Specializer::default(),
         scans: scans::Scans::default(),
+        outlines: outline::Memo::default(),
         // Without a check there is no native build to keep holes out of.
         binds: baml_cli.is_some(),
     };
@@ -367,7 +371,7 @@ fn build(
     let dependencies: BTreeSet<String> = sources
         .crates
         .values()
-        .filter(|c| !c.member)
+        .filter(|c| !c.selected)
         .map(|c| cx::Cx::namespace(&c.name, true))
         .collect();
     let copies = cx.copies.keys().map(|&f| cx.fn_ref(f)).collect();

@@ -12,10 +12,11 @@ use crate::cx::{Adt, Cx};
 use crate::ir::{Expr, Origin, Stmt};
 use crate::iter::var;
 use crate::lower::Lower;
+use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
-    AstVisitable, DeBruijnVar, GenericArgs, GenericParams, RefKind, TraitImplId, TraitParam,
-    TraitRef, TraitRefKind, Ty, TyKind, TypeVarId,
+    DeBruijnVar, GenericArgs, GenericParams, RefKind, TraitImplId, TraitParam, TraitRef,
+    TraitRefKind, Ty, TyKind, TypeVarId,
 };
 use std::collections::BTreeMap;
 
@@ -372,7 +373,7 @@ impl How {
 
 fn mentions(t: &Ty, is: &impl Fn(&Ty) -> bool) -> bool {
     let mut found = false;
-    t.dyn_visit(|t: &Ty| found |= is(t));
+    t.visit_once(|t: &Ty| found |= is(t));
     found
 }
 

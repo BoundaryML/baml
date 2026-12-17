@@ -19,6 +19,15 @@ pub(crate) enum Convention {
     StaticRef(TypeDeclId),
 }
 
+impl Convention {
+    /// The type it is for.
+    pub(crate) fn of(self) -> TypeDeclId {
+        match self {
+            Convention::List(t) | Convention::StaticRef(t) => t,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Conventions {
     pub(crate) lists: BTreeSet<TypeDeclId>,

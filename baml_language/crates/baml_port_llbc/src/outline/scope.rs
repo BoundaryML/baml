@@ -5,9 +5,10 @@
 //! does a concrete type tell which `AsRef<T>` is meant, as a bound does.
 
 use crate::cx::Cx;
+use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementId};
 use charon_lib::ast::{
-    AggregateKind, AstVisitable, Body, FnPtr, FnPtrKind, FunSource, Rvalue, TraitDeclId,
+    AggregateKind, AstVisitable, Body, BodyVisitable, FnPtr, FnPtrKind, Rvalue, TraitDeclId,
     TraitMethodId, TraitRef, TraitRefKind, TyKind, TypeSource,
 };
 use std::collections::BTreeSet;
@@ -79,21 +80,25 @@ fn calls(
     of: &BTreeSet<StatementId>,
     found: &mut impl FnMut(&TraitRef, TraitMethodId),
 ) {
-    body.body.dyn_visit(|s: &Statement| {
+    body.body.dyn_visit_in_body(|s: &Statement| {
         if of.contains(&s.id) {
             calls_in(cx, s, found);
         }
     });
 }
 
-fn calls_in(cx: &Cx, part: &impl AstVisitable, found: &mut impl FnMut(&TraitRef, TraitMethodId)) {
-    part.dyn_visit(|f: &FnPtr| {
+fn calls_in(
+    cx: &Cx,
+    part: &(impl AstVisitable + BodyVisitable),
+    found: &mut impl FnMut(&TraitRef, TraitMethodId),
+) {
+    part.visit_once(|f: &FnPtr| {
         if let FnPtrKind::Trait(t, m) = &*f.kind {
             found(t, *m);
         }
     });
     let mut closures = vec![];
-    part.dyn_visit(|r: &Rvalue| {
+    part.dyn_visit_in_body(|r: &Rvalue| {
         if let Rvalue::Aggregate(AggregateKind::Adt(r, ..), _) = r
             && let Some(d) = cx.k.type_decls.get(r.id)
             && let TypeSource::Closure { info } = &d.src
@@ -116,11 +121,8 @@ fn has_own(cx: &Cx, t: &TraitRef, name: &str) -> bool {
     let Some(TyKind::Adt(of)) = of.map(|t| crate::std_table::peeled(t).kind()) else {
         return false;
     };
-    cx.k.fun_decls.iter().any(|d| {
-        matches!(&d.src, FunSource::InherentImpl { self_ty }
-            if matches!(self_ty.kind(), TyKind::Adt(r) if r.id == of.id))
-            && cx.short(d.def_id) == name
-    })
+    let own = cx.own_methods(of.id);
+    own.iter().any(|f| cx.short(*f) == name)
 }
 
 /// Whether a type can have several impls of `t`. An operand tells which one an

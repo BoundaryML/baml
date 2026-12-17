@@ -3,9 +3,9 @@
 //! methods of the impl, not on the rest.
 
 use crate::cx::Cx;
+use crate::visit::VisitOnce;
 use charon_lib::ast::{
-    AstVisitable, FnPtr, FnPtrKind, FunDeclId, GenericArgs, TraitDeclId, TraitMethodId, TraitRef,
-    TraitRefKind,
+    FnPtr, FnPtrKind, FunDeclId, GenericArgs, TraitDeclId, TraitMethodId, TraitRef, TraitRefKind,
 };
 use petgraph::algo::tarjan_scc;
 use petgraph::graphmap::DiGraphMap;
@@ -57,18 +57,18 @@ fn reach(cx: &Cx) -> HashMap<FunDeclId, Rc<BTreeSet<Method>>> {
     for d in cx.k.fun_decls.iter() {
         let f = d.def_id;
         calls.add_node(f);
-        d.body.dyn_visit(|g: &FunDeclId| {
+        d.body.visit_once(|g: &FunDeclId| {
             calls.add_edge(f, *g, ());
         });
         let methods = own.entry(f).or_default();
-        d.body.dyn_visit(|p: &FnPtr| match &*p.kind {
+        d.body.visit_once(|p: &FnPtr| match &*p.kind {
             FnPtrKind::Trait(tref, m) if is_bound(tref) => {
                 methods.insert((trait_of(tref), Some(*m)));
             }
             FnPtrKind::Trait(..) => {}
             // What a function without a body does with a bound is unknown.
             FnPtrKind::Fun(id) if !has_body(cx, *id) => {
-                p.generics.dyn_visit(|g: &GenericArgs| {
+                p.generics.visit_once(|g: &GenericArgs| {
                     let trefs = g.trait_refs.iter().map(|t| &t.0.skip_binder);
                     let bounds = trefs.filter(|t| is_bound(t));
                     methods.extend(bounds.map(|t| (trait_of(t), None)));

@@ -8,10 +8,11 @@ use crate::cx::{Adt, Cx, Foreign, foreign_ty};
 use crate::ir::{self, Block, Expr, Origin, Stmt};
 use crate::lower::Lower;
 use crate::std_table::found_at;
+use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, Body, BorrowKind, FieldId, FnOperand, FunDeclId, FunSig, FunSource, LocalId,
+    Body, BodyVisitable, BorrowKind, FieldId, FnOperand, FunDeclId, FunSig, FunSource, LocalId,
     Operand, Place, PlaceKind, ProjectionElem, RefKind, Rvalue, Ty, TyKind, TypeDeclKind,
     TypeDeclRef, TypeVarId,
 };
@@ -150,13 +151,13 @@ impl Cx<'_> {
         };
         let uses = |v: &Rvalue| {
             let mut found = false;
-            v.dyn_visit(|o: &Operand| found |= is_p(o));
+            v.dyn_visit_in_body(|o: &Operand| found |= is_p(o));
             found
         };
         let mut found = false;
         // The locals that hold the same reference.
         let mut same = BTreeSet::new();
-        body.body.dyn_visit(|s: &Statement| {
+        body.body.dyn_visit_in_body(|s: &Statement| {
             found |= match &s.kind {
                 StatementKind::Assign(dest, value) => {
                     let copied = match &**value {
@@ -202,7 +203,7 @@ impl Cx<'_> {
             return true;
         };
         let mut lends = false;
-        result.dyn_visit(|t: &Ty| lends |= matches!(t.kind(), TyKind::Ref(_, _, RefKind::Mut)));
+        result.visit_once(|t: &Ty| lends |= matches!(t.kind(), TyKind::Ref(_, _, RefKind::Mut)));
         // What stays in Rust gives a new object for each.
         if lends || self.rust_call_ref(f).is_some() {
             return true;

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use charon_lib::ast::llbc_ast::{ExprBody, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, BinOp, Body, Call, CastKind, FnOperand, LocalId, Operand, Place, PlaceKind,
+    BinOp, Body, BodyVisitable, Call, CastKind, FnOperand, LocalId, Operand, Place, PlaceKind,
     ProjectionElem, Rvalue, TranslatedCrate, Ty, TypeDeclId, UnOp,
 };
 
@@ -45,7 +45,7 @@ fn callee(cx: &Cx, call: &Call) -> String {
 
 fn defs(cx: &Cx, body: &ExprBody) -> Defs {
     let mut out = Defs::new();
-    body.body.dyn_visit(|s: &StatementKind| {
+    body.body.dyn_visit_in_body(|s: &StatementKind| {
         let (dest, def) = match s {
             StatementKind::Assign(dest, value) => (dest, Def::Value((**value).clone())),
             StatementKind::Call { call, dest, .. } => {
@@ -135,7 +135,7 @@ fn constant(cx: &Cx, o: &Operand) -> Option<i128> {
         return None;
     };
     let mut found = None;
-    body.body.dyn_visit(|s: &StatementKind| {
+    body.body.dyn_visit_in_body(|s: &StatementKind| {
         if let StatementKind::Call { call, dest, .. } = s
             && dest.as_local() == Some(LocalId::ZERO)
             && let FnOperand::Regular(f) = &call.func
@@ -156,7 +156,7 @@ fn constant(cx: &Cx, o: &Operand) -> Option<i128> {
 /// slice it gives the items of, and the locals of the pointers between.
 fn casts(cx: &Cx, body: &ExprBody) -> Vec<(LocalId, Operand, Vec<LocalId>)> {
     let mut made = vec![];
-    body.body.dyn_visit(|s: &StatementKind| {
+    body.body.dyn_visit_in_body(|s: &StatementKind| {
         if let StatementKind::Call { call, dest, .. } = s
             && callee(cx, call).starts_with("core::slice::raw::from_raw_parts")
             && let (Some(to), [pointer, len]) = (dest.as_local(), call.args.as_slice())
@@ -201,7 +201,7 @@ pub(crate) fn rewrite(k: &mut TranslatedCrate, scalars: &BTreeSet<TypeDeclId>) {
         };
         let pointers: BTreeSet<LocalId> = casts.iter().flat_map(|c| c.2.clone()).collect();
         let types = body.locals.locals.clone();
-        body.body.dyn_visit_mut(|s: &mut StatementKind| {
+        body.body.dyn_visit_in_body_mut(|s: &mut StatementKind| {
             let dest = match s {
                 StatementKind::Assign(dest, _) => dest.as_local(),
                 StatementKind::Call { dest, .. } => dest.as_local(),

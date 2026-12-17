@@ -1,19 +1,29 @@
-//! Keeps what the workspace's members reach. Each crate they depend on is
+//! Keeps what the crates the port is of reach. Each crate they depend on is
 //! translated whole, and most of it is code nothing here calls: dropping it
 //! before anything else looks at the crate saves the time and the memory
 //! every later step would spend on it.
 
+use crate::visit::VisitOnce;
 use charon_lib::ast::{
-    AstVisitable, FunDeclId, GlobalDeclId, ItemId, PathElem, TraitDeclId, TraitImplId,
-    TranslatedCrate, TypeDeclId,
+    FunDeclId, GlobalDeclId, ItemId, PathElem, TraitDeclId, TraitImplId, TranslatedCrate,
+    TypeDeclId,
 };
 use std::collections::{BTreeSet, HashSet};
 
-/// Leaves out of `k` what no item of the crates `members` reaches. An
-/// implementation is reached once every type it names is, as nothing names
-/// a `Drop` that runs, or when it names none, once its trait is.
-pub(crate) fn to_members(k: &mut TranslatedCrate, members: &BTreeSet<String>) {
-    let kept = reached(k, members);
+/// The traits whose impls the language uses without naming them: drop glue,
+/// copies, and what may cross threads.
+const IMPLICIT: [&str; 4] = [
+    "core::ops::drop::Drop",
+    "core::marker::Copy",
+    "core::marker::Send",
+    "core::marker::Sync",
+];
+
+/// Leaves out of `k` what no item of the crates `roots` reaches. An
+/// implementation is reached once its trait and every type it names are,
+/// or, for a trait of [`IMPLICIT`], once those types are.
+pub(crate) fn to_roots(k: &mut TranslatedCrate, roots: &BTreeSet<String>) {
+    let kept = reached(k, roots);
     let gone: Vec<ItemId> = k
         .all_items_with_ids()
         .map(|(id, _)| id)
@@ -43,24 +53,30 @@ pub(crate) fn to_members(k: &mut TranslatedCrate, members: &BTreeSet<String>) {
     k.short_names.retain(|id, _| kept.contains(id));
 }
 
-fn reached(k: &TranslatedCrate, members: &BTreeSet<String>) -> HashSet<ItemId> {
-    let of_member = |id: &ItemId| {
+fn reached(k: &TranslatedCrate, roots: &BTreeSet<String>) -> HashSet<ItemId> {
+    let of_root = |id: &ItemId| {
         matches!(k.item_names.get(id).and_then(|n| n.first()),
-            Some(PathElem::Ident(krate, _)) if members.contains(krate.as_str()))
+            Some(PathElem::Ident(krate, _)) if roots.contains(krate.as_str()))
     };
     let mut kept: HashSet<ItemId> = HashSet::new();
     let mut work: Vec<ItemId> = k
         .all_items_with_ids()
         .map(|(id, _)| id)
-        .filter(of_member)
+        .filter(of_root)
         .chain(k.entry_point.iter().map(|f| ItemId::Fun(f.id)))
+        .collect();
+    let implicit: HashSet<TraitDeclId> = k
+        .trait_decls
+        .iter()
+        .filter(|d| IMPLICIT.contains(&path(k, ItemId::TraitDecl(d.def_id)).as_str()))
+        .map(|d| d.def_id)
         .collect();
     let impls: Vec<(TraitImplId, TraitDeclId, Vec<TypeDeclId>)> = k
         .trait_impls
         .iter()
         .map(|imp| {
             let mut types = vec![];
-            imp.impl_trait.dyn_visit(|t: &TypeDeclId| types.push(*t));
+            imp.impl_trait.visit_once(|t: &TypeDeclId| types.push(*t));
             (imp.def_id, imp.impl_trait.id, types)
         })
         .collect();
@@ -88,7 +104,7 @@ fn reached(k: &TranslatedCrate, members: &BTreeSet<String>) -> HashSet<ItemId> {
                 .filter(|(imp, _, _)| !kept.contains(&ItemId::TraitImpl(*imp)))
                 .filter(|(_, tr, types)| {
                     types_kept(types)
-                        && (!types.is_empty() || kept.contains(&ItemId::TraitDecl(*tr)))
+                        && (implicit.contains(tr) || kept.contains(&ItemId::TraitDecl(*tr)))
                 })
                 .map(|(imp, _, _)| ItemId::TraitImpl(*imp)),
         );
@@ -96,4 +112,16 @@ fn reached(k: &TranslatedCrate, members: &BTreeSet<String>) -> HashSet<ItemId> {
             return kept;
         }
     }
+}
+
+/// The identifiers of the path of `id`, as `core::ops::drop::Drop`.
+fn path(k: &TranslatedCrate, id: ItemId) -> String {
+    let Some(name) = k.item_names.get(&id) else {
+        return String::new();
+    };
+    let idents = name.elems().filter_map(|e| match e {
+        PathElem::Ident(s, _) => Some(s.as_str()),
+        _ => None,
+    });
+    idents.collect::<Vec<_>>().join("::")
 }

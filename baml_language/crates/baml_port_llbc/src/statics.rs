@@ -6,9 +6,10 @@
 use crate::boundary::{field_types, frozen_through};
 use crate::cx::{Adt, Cx};
 use crate::outline::Outline;
+use crate::visit::VisitOnce;
 use charon_lib::ast::{
-    AstVisitable, Body, ConstantExprKind, FnOperand, FnPtr, FnPtrKind, FunDecl, FunDeclId,
-    GlobalDecl, GlobalDeclId, GlobalKind, Ty, TyKind, TypeDeclRef,
+    Body, ConstantExprKind, FnOperand, FnPtr, FnPtrKind, FunDecl, FunDeclId, GlobalDecl,
+    GlobalDeclId, GlobalKind, Ty, TyKind, TypeDeclRef,
 };
 use charon_lib::llbc_ast::StatementKind;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,7 +72,7 @@ fn same_everywhere(
     }
     let holds_it = |t: &Ty| {
         let mut found = false;
-        t.dyn_visit(|r: &TypeDeclRef| found |= r.id == once.id);
+        t.visit_once(|r: &TypeDeclRef| found |= r.id == once.id);
         found
     };
     let captures = |t: &Ty| match t.kind() {
@@ -105,7 +106,7 @@ pub(crate) fn readers(cx: &Cx, fns: &[&FunDecl]) -> BTreeMap<GlobalDeclId, BTree
     let changing = cx.changing_statics();
     let mut named: BTreeMap<FunDeclId, BTreeSet<GlobalDeclId>> = BTreeMap::new();
     for d in &cx.k.fun_decls {
-        d.body.dyn_visit(|g: &GlobalDeclId| {
+        d.body.visit_once(|g: &GlobalDeclId| {
             if changing.contains(g) {
                 named.entry(d.def_id).or_default().insert(*g);
             }
@@ -142,11 +143,11 @@ pub(crate) fn outlined(
     if let Body::Structured(body) = &d.body {
         crate::outline::each_in(&body.body, &mut |s| {
             if outlines.iter().any(|o| o.stmts.contains(&s.id)) {
-                s.dyn_visit(|f: &FunDeclId| {
+                s.visit_once(|f: &FunDeclId| {
                     fns.insert(*f);
                 });
-                s.dyn_visit(|f: &FnPtr| fns.extend(crate::inst::callee(cx, f).map(|(f, _)| f)));
-                s.dyn_visit(|g: &GlobalDeclId| {
+                s.visit_once(|f: &FnPtr| fns.extend(crate::inst::callee(cx, f).map(|(f, _)| f)));
+                s.visit_once(|g: &GlobalDeclId| {
                     globals.insert(*g);
                 });
             }

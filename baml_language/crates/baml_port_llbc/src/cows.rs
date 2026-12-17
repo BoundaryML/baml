@@ -9,7 +9,7 @@ use crate::ir::{Expr, Lit, Stmt};
 use crate::lower::Lower;
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AggregateKind, AstVisitable, Body, Call, FnOperand, FunDeclId, FunSource, Operand, Place,
+    AggregateKind, Body, BodyVisitable, Call, FnOperand, FunDeclId, FunSource, Operand, Place,
     Rvalue, SwitchScrutinee, Ty,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +43,7 @@ fn sources(cx: &Cx, body: &ExprBody) -> BTreeMap<usize, Vec<Source>> {
     {
         out.insert(l.index.index(), vec![Source::Unknown]);
     }
-    body.body.dyn_visit(|s: &Statement| {
+    body.body.dyn_visit_in_body(|s: &Statement| {
         let (dest, source) = match &s.kind {
             StatementKind::Assign(dest, value) => {
                 let source = match &**value {
@@ -90,7 +90,7 @@ fn callee(cx: &Cx, call: &Call) -> Option<FunDeclId> {
 /// The locals of `body` that a `match` tells the variant of.
 fn matched(cx: &Cx, body: &ExprBody) -> Vec<usize> {
     let mut out = vec![];
-    body.body.dyn_visit(|s: &SwitchScrutinee| {
+    body.body.dyn_visit_in_body(|s: &SwitchScrutinee| {
         if let SwitchScrutinee::Discriminant(p) = s
             && is_cow(cx, &p.ty)
         {

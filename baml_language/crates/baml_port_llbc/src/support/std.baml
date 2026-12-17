@@ -2545,6 +2545,31 @@ class Excluded<T> {
 
 class Unbounded {}
 
+/// The variants of `ops::ControlFlow`.
+class Continue<T> {
+  value: T,
+}
+
+class Break<T> {
+  value: T,
+}
+
+function flow_is_break<B, C>(flow: Continue<C> | Break<B>) -> bool {
+  flow is Break<B>
+}
+
+function flow_is_continue<B, C>(flow: Continue<C> | Break<B>) -> bool {
+  flow is Continue<C>
+}
+
+/// What a `?` goes on with, or the whole of what it returns.
+function flow_branch<B, C>(flow: Continue<C> | Break<B>) -> Continue<C> | Break<Break<B>> {
+  match (flow) {
+    let c: Continue<C> => c,
+    let b: Break<B> => Break { value: b },
+  }
+}
+
 /// `start..end`, which Rust code reads, mutates and iterates.
 class Range<T> {
   start: T,

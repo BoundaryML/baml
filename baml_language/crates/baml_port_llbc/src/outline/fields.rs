@@ -7,7 +7,7 @@ use crate::boundary::{decl_field, field_of};
 use crate::cx::{Adt, Cx};
 use charon_lib::ast::llbc_ast as llbc;
 use charon_lib::ast::{
-    AstVisitable, BorrowKind, FieldId, Operand, Place, PlaceKind, RefKind, Rvalue, Ty, TyKind,
+    BodyVisitable, BorrowKind, FieldId, Operand, Place, PlaceKind, RefKind, Rvalue, Ty, TyKind,
     TypeDeclId,
 };
 use proc_macro2::{Group, Ident, Spacing, TokenStream, TokenTree};
@@ -68,12 +68,12 @@ fn changed(stmts: &[&llbc::Statement]) -> BTreeSet<usize> {
     }
     let mut out = BTreeSet::new();
     for s in stmts {
-        s.dyn_visit(|s: &llbc::Statement| match &s.kind {
+        s.dyn_visit_in_body(|s: &llbc::Statement| match &s.kind {
             llbc::StatementKind::Assign(p, _) => out.extend(root(p)),
             llbc::StatementKind::Call { dest, .. } => out.extend(root(dest)),
             _ => {}
         });
-        s.dyn_visit(|r: &Rvalue| match r {
+        s.dyn_visit_in_body(|r: &Rvalue| match r {
             Rvalue::Ref { place, kind, .. }
                 if !matches!(kind, BorrowKind::Shared | BorrowKind::Shallow) =>
             {
@@ -82,7 +82,7 @@ fn changed(stmts: &[&llbc::Statement]) -> BTreeSet<usize> {
             Rvalue::RawPtr { place, .. } => out.extend(root(place)),
             _ => {}
         });
-        s.dyn_visit(|o: &Operand| {
+        s.dyn_visit_in_body(|o: &Operand| {
             if let Operand::Move(p) = o
                 && matches!(p.kind, PlaceKind::Projection(_))
             {

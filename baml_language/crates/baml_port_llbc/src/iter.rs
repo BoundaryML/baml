@@ -11,13 +11,14 @@ use crate::ir::{Expr, Op, Origin, Stmt};
 use crate::lower::{Lower, big};
 use crate::std_num;
 use crate::std_table::{Mapped, clamped, is_range, range_items, rstd, take};
+use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast::StatementKind;
 use charon_lib::ast::{
-    AssocTypeId, AstVisitable, Body, DeBruijnVar, DynPredicate, FieldId, FloatTy, FnOperand, FnPtr,
-    FnPtrKind, FunDeclId, FunSig, GenericArgs, GenericParams, RefKind, Region, ScalarTy, TraitImpl,
-    TraitImplId, TraitMethodId, TraitRef, TraitRefKind, Ty, TyKind, TypeDeclId, TypeDeclKind,
-    TypeDeclRef, TypeSource, TypeVarId,
+    AssocTypeId, AstVisitable, Body, BodyVisitable, DeBruijnVar, DynPredicate, FieldId, FloatTy,
+    FnOperand, FnPtr, FnPtrKind, FunDeclId, FunSig, GenericArgs, GenericParams, RefKind, Region,
+    ScalarTy, TraitImpl, TraitImplId, TraitMethodId, TraitRef, TraitRefKind, Ty, TyKind,
+    TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -287,7 +288,7 @@ impl Cx<'_> {
     /// over a parameter for which `args` have a list.
     pub(crate) fn wraps_list(&self, sig: &FunSig, args: &GenericArgs) -> bool {
         let mut wraps = false;
-        sig.output.dyn_visit(|r: &TypeDeclRef| {
+        sig.output.visit_once(|r: &TypeDeclRef| {
             for (i, t) in r.generics.types.iter_enumerated() {
                 wraps |= self.iterated().contains(&(r.id, i))
                     && type_var(t)
@@ -336,7 +337,7 @@ impl Cx<'_> {
                 if iterators.is_empty() && exact.is_empty() {
                     continue;
                 }
-                d.signature.dyn_visit(|s: &TypeDeclRef| {
+                d.signature.visit_once(|s: &TypeDeclRef| {
                     for (i, t) in s.generics.types.iter_enumerated() {
                         if type_var(t).is_some_and(|v| iterators.contains(&v)) {
                             out.insert((s.id, i));
@@ -514,7 +515,7 @@ impl Cx<'_> {
                 })
         };
         let mut gives = false;
-        sig.output.dyn_visit(|t: &Ty| {
+        sig.output.visit_once(|t: &Ty| {
             gives |= self.items_of(t).is_some_and(|of| !named(of));
         });
         gives
@@ -703,7 +704,7 @@ fn steps_once(cx: &Cx, t: &Ty, next: FunDeclId) -> bool {
     const ITER_MUT: &str = "core::slice::iter::IterMut";
     let holds = |t: &Ty| {
         let mut found = false;
-        t.dyn_visit(|r: &TypeDeclRef| found |= cx.item_key(r.id) == ITER_MUT);
+        t.visit_once(|r: &TypeDeclRef| found |= cx.item_key(r.id) == ITER_MUT);
         found
     };
     let TyKind::Adt(r) = crate::std_table::peeled(t).kind() else {
@@ -716,7 +717,7 @@ fn steps_once(cx: &Cx, t: &Ty, next: FunDeclId) -> bool {
     });
     let mut keeps_items = false;
     for t in cx.field_tys(r.id) {
-        t.dyn_visit(|t: &Ty| {
+        t.visit_once(|t: &Ty| {
             keeps_items |=
                 matches!(t.kind(), TyKind::Ref(_, _, RefKind::Mut)) || cx.items_of(t).is_some();
         });
@@ -725,7 +726,7 @@ fn steps_once(cx: &Cx, t: &Ty, next: FunDeclId) -> bool {
         return false;
     };
     let (mut asks, mut others) = (0, 0);
-    body.body.dyn_visit(|s: &StatementKind| match s {
+    body.body.dyn_visit_in_body(|s: &StatementKind| match s {
         StatementKind::Loop(_) => others += 1,
         StatementKind::Call { call, .. } => {
             let given = call.args.iter().filter(|a| holds(a.ty())).count();

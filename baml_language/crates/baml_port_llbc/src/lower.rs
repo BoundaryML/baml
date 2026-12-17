@@ -12,17 +12,19 @@ use crate::ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Op, Origin, Pattern
 use crate::iter::Source;
 use crate::outline::{Exit, Outline};
 use crate::std_table::{self, Mapped};
+use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast as llbc;
 use charon_lib::ast::{
-    AggregateKind, BinOp, Body, BranchId, Call, CastKind, ConstantExpr, ConstantExprKind, FieldId,
-    FnOperand, GenericParams, GlobalDeclId, GlobalPlace, GlobalPlaceKind, GlobalProvenance,
-    IndexVec, IntegerTy, IntegerValue, Operand, Place, PlaceKind, ProjectionElem, Rvalue, ScalarTy,
-    SwitchData, SwitchScrutinee, Ty, TyKind, TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
+    AggregateKind, BinOp, Body, BodyVisitable, BranchId, Call, CastKind, ConstantExpr,
+    ConstantExprKind, FieldId, FnOperand, GenericParams, GlobalDeclId, GlobalPlace,
+    GlobalPlaceKind, GlobalProvenance, IndexVec, IntegerTy, IntegerValue, Operand, Place,
+    PlaceKind, ProjectionElem, Rvalue, ScalarTy, SwitchData, SwitchScrutinee, Ty, TyKind,
+    TypeDeclRef, TypeSource, TypeVarId, UnOp, VariantId,
 };
 use charon_lib::ast::{
-    AstVisitable, DeBruijnVar, FnPtr, FnPtrKind, FunDeclId, FunSig, FunSource, GenericArgs,
-    GlobalKind, RefKind, TraitImplId, TypeDbVar, TypeDeclId, TypeDeclKind, UnsizingMetadata,
+    DeBruijnVar, FnPtr, FnPtrKind, FunDeclId, FunSig, FunSource, GenericArgs, GlobalKind, RefKind,
+    TraitImplId, TypeDbVar, TypeDeclId, TypeDeclKind, UnsizingMetadata,
 };
 use charon_lib::pretty::print::Pretty;
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,19 +113,19 @@ fn used_once(b: &llbc::Block) -> BTreeSet<LocalId> {
     use llbc::StatementKind as K;
     let mut uses: BTreeMap<LocalId, usize> = BTreeMap::new();
     let mut count = |b: &llbc::Block| {
-        b.dyn_visit(|p: &Place| {
+        b.dyn_visit_in_body(|p: &Place| {
             if let PlaceKind::Local(l) = p.kind {
                 *uses.entry(l.index()).or_default() += 1;
             }
         });
     };
     count(b);
-    b.dyn_visit(|s: &K| {
+    b.dyn_visit_in_body(|s: &K| {
         if let K::Loop(body) = s {
             count(body);
         }
     });
-    b.dyn_visit(|s: &K| {
+    b.dyn_visit_in_body(|s: &K| {
         let dest = match s {
             K::Assign(dest, _) => dest,
             K::Call { dest, .. } => &**dest,
@@ -420,7 +422,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 Adt::ControlFlow(true) if self.cx.needs_some(&arg(1)) => be.field("value"),
                 Adt::ControlFlow(true) => be,
                 Adt::ControlFlow(false) => be.field("value"),
-                Adt::Bound => be.field("value"),
+                Adt::Bound | Adt::Flow => be.field("value"),
                 Adt::Result => be.field(if v.index() == 0 { "value" } else { "error" }),
                 _ => be.field(self.cx.field_name(r.id, Some(v), f)),
             };
@@ -748,6 +750,11 @@ impl<'a, 'b> Lower<'a, 'b> {
             Adt::Bound => {
                 let t = self.ty(&r.generics.types[TypeVarId::new(0)]);
                 let class = crate::cx::bound_class(v.unwrap().index(), &t);
+                let value = ops.into_iter().map(|e| ("value".into(), e));
+                Expr::Construct(class, value.collect())
+            }
+            Adt::Flow => {
+                let class = self.cx.flow_class(v.unwrap().index(), r, self.g);
                 let value = ops.into_iter().map(|e| ("value".into(), e));
                 Expr::Construct(class, value.collect())
             }
@@ -2374,7 +2381,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         // The method's own type parameters, spelled out when no argument fixes them.
         let mut used = std::collections::BTreeSet::new();
         for t in &m.signature.inputs {
-            t.dyn_visit(|v: &TypeDbVar| {
+            t.visit_once(|v: &TypeDbVar| {
                 if let DeBruijnVar::Bound(_, id) = v {
                     used.insert(*id);
                 }
@@ -2717,7 +2724,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                     t
                 }
             }
-            Adt::Result | Adt::DataEnum(_) | Adt::Bound | Adt::ControlFlow(false) => {
+            Adt::Result | Adt::DataEnum(_) | Adt::Bound | Adt::Flow | Adt::ControlFlow(false) => {
                 match self.variant_pattern(r, adt, v) {
                     Pattern::Type(t) => t,
                     _ => return None,
@@ -2735,6 +2742,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             Adt::Option => Pattern::Wild,
             Adt::Result if v.index() == 0 => Pattern::Type(B::Apply("Ok".into(), vec![arg(0)])),
             Adt::Result => Pattern::Type(B::Apply("Err".into(), vec![arg(1)])),
+            Adt::Flow => Pattern::Type(self.cx.flow_class(v.index(), r, self.g)),
             Adt::Bound => Pattern::Type(crate::cx::bound_class(v.index(), &arg(0))),
             Adt::UnitEnum(n) => Pattern::Path(vec![n.clone(), self.cx.variant_name(r.id, v)]),
             Adt::DataEnum(n) => {

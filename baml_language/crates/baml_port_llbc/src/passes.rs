@@ -641,6 +641,51 @@ fn listed(e: Expr) -> Expr {
     }
 }
 
+/// A temporary to fold into its use, with how many statements came before it.
+type Pending = (LocalId, Expr, usize);
+
+/// Writes to `out` the temporaries that `s` could interfere with, or that it
+/// uses in a nested block.
+fn flush(locals: &[Local], s: &Stmt, pending: &mut Vec<Pending>, out: &mut Block) {
+    let mut w = header_writes(s);
+    w.extend(may_change(locals, s));
+    let mut nested = BTreeSet::new();
+    if s.has_blocks() {
+        s.visit_exprs(&mut |e| {
+            e.visit(&mut |x| {
+                if let Expr::Local(l) = x {
+                    nested.insert(*l);
+                }
+            });
+        });
+    }
+    let mut impure = s.has_blocks() || matches!(s, Stmt::Assign(a, _) if is_cell_value(a));
+    s.header_exprs(&mut |e| impure |= !is_pure(e));
+    let mut keep = vec![];
+    // A loop and the statement that makes its iterator stay together.
+    let mut iterator = match s {
+        Stmt::Loop(_) => out.len().checked_sub(1),
+        _ => None,
+    };
+    let before = out.len();
+    for (l, e, after) in std::mem::take(pending) {
+        let mut reads_written = false;
+        e.visit(&mut |x| reads_written |= matches!(x, Expr::Local(r) if w.contains(r)));
+        if reads_written || (impure && !is_movable(&e)) || nested.contains(&l) {
+            match &mut iterator {
+                Some(at) if after < before => {
+                    out.insert(*at, Stmt::Set(l, e));
+                    *at += 1;
+                }
+                _ => out.push(Stmt::Set(l, e)),
+            }
+        } else {
+            keep.push((l, e, after));
+        }
+    }
+    *pending = keep;
+}
+
 fn inline_block(
     locals: &[Local],
     b: &mut Block,
@@ -648,8 +693,7 @@ fn inline_block(
     dead: &BTreeSet<LocalId>,
 ) {
     let mut out: Block = vec![];
-    // Each with how many statements came before it.
-    let mut pending: Vec<(LocalId, Expr, usize)> = vec![];
+    let mut pending: Vec<Pending> = vec![];
     for mut s in std::mem::take(b) {
         for inner in s.blocks_mut() {
             inline_block(locals, inner, cands, dead);
@@ -674,44 +718,9 @@ fn inline_block(
                 }
             });
         });
-        // Flush pending temps the statement could interfere with, or uses in a nested block.
-        let mut w = header_writes(&s);
-        w.extend(may_change(locals, &s));
-        let mut nested = BTreeSet::new();
-        if s.has_blocks() {
-            s.visit_exprs(&mut |e| {
-                e.visit(&mut |x| {
-                    if let Expr::Local(l) = x {
-                        nested.insert(*l);
-                    }
-                });
-            });
+        if !pending.is_empty() {
+            flush(locals, &s, &mut pending, &mut out);
         }
-        let mut impure = s.has_blocks() || matches!(&s, Stmt::Assign(a, _) if is_cell_value(a));
-        s.header_exprs(&mut |e| impure |= !is_pure(e));
-        let mut keep = vec![];
-        // A loop and the statement that makes its iterator stay together.
-        let mut iterator = match s {
-            Stmt::Loop(_) => out.len().checked_sub(1),
-            _ => None,
-        };
-        let before = out.len();
-        for (l, e, after) in std::mem::take(&mut pending) {
-            let mut reads_written = false;
-            e.visit(&mut |x| reads_written |= matches!(x, Expr::Local(r) if w.contains(r)));
-            if reads_written || (impure && !is_movable(&e)) || nested.contains(&l) {
-                match &mut iterator {
-                    Some(at) if after < before => {
-                        out.insert(*at, Stmt::Set(l, e));
-                        *at += 1;
-                    }
-                    _ => out.push(Stmt::Set(l, e)),
-                }
-            } else {
-                keep.push((l, e, after));
-            }
-        }
-        pending = keep;
         match s {
             Stmt::Set(l, e) if cands.contains(&l) => pending.push((l, e, out.len())),
             Stmt::Set(l, e) if dead.contains(&l) => {

@@ -7,11 +7,12 @@ use crate::ir::{self, Block, Expr, Lit, Local, Pattern, Stmt};
 use crate::lower::Lower;
 use crate::outline::Outline;
 use crate::results::FnIr;
+use crate::visit::VisitOnce;
 use baml_codegen as b;
 use baml_codegen::Ty as B;
 use charon_lib::ast::from_rustc::AttributeKind;
 use charon_lib::ast::{
-    AstVisitable, Attribute, Body, ConstantExprKind, Field, FieldId, FunDecl, FunDeclId, FunSource,
+    Attribute, Body, ConstantExprKind, Field, FieldId, FunDecl, FunDeclId, FunSource,
     GenericParams, IndexVec, LocalId, PathElem, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
     TypeSource,
 };
@@ -365,7 +366,7 @@ fn note_support(cx: &Cx, b: &Block) {
 /// The `main` the test harness generates: it hands the tests to `test`.
 fn is_harness_main(cx: &Cx, d: &FunDecl) -> bool {
     let mut found = false;
-    d.body.dyn_visit(|f: &FunDeclId| {
+    d.body.visit_once(|f: &FunDeclId| {
         found |= cx.item_key(*f).starts_with("test::");
     });
     found

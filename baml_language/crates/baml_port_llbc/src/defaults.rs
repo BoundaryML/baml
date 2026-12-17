@@ -19,11 +19,8 @@ pub(crate) fn of(l: &mut Lower, t: &Ty) -> Option<Expr> {
                 return of(l, &inner);
             }
             Adt::Struct(_) | Adt::Scalar | Adt::UnitEnum(_) | Adt::DataEnum(_) => {
-                let imp = l.cx.k.trait_impls.iter().find(|imp| {
-                    matches!(imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-                        Some(TyKind::Adt(of)) if of.id == r.id)
-                        && l.cx.item_key(imp.impl_trait.id) == DEFAULT
-                })?;
+                let mut impls = l.cx.impls_for(r.id);
+                let imp = impls.find(|imp| l.cx.item_key(imp.impl_trait.id) == DEFAULT)?;
                 let f = imp.methods.iter().next()?.skip_binder.id;
                 let f = FnPtr::new(FnPtrKind::Fun(f), r.generics.as_ref().clone());
                 let id = l.cx.local_callee(&f)?;

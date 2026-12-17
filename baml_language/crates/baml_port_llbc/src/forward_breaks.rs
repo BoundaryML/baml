@@ -19,7 +19,7 @@
 use crate::early_exits::{breaks, goes_on, map_jumps, only_leaves};
 use crate::lower::llbc_diverges;
 use charon_lib::ast::llbc_ast::{Block, Statement, StatementKind as K};
-use charon_lib::ast::{AstVisitable, Body, LocalId, Operand, Rvalue, TranslatedCrate};
+use charon_lib::ast::{Body, BodyVisitable, LocalId, Operand, Rvalue, TranslatedCrate};
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn unwrap(k: &mut TranslatedCrate) {
@@ -35,7 +35,7 @@ pub(crate) fn unwrap(k: &mut TranslatedCrate) {
 /// Empties the blocks that run when a statement panics. BAML does not unwind,
 /// so the port never takes them, and their jumps would only hold loops here.
 fn without_unwinds(b: &mut Block) {
-    b.dyn_visit_mut(|k: &mut K| match k {
+    b.dyn_visit_in_body_mut(|k: &mut K| match k {
         K::Call { on_unwind, .. }
         | K::Drop { on_unwind, .. }
         | K::Assert { on_unwind, .. }
@@ -58,8 +58,8 @@ fn without_unread_stores(b: &mut Block) {
     }
     // How often each local is named other than where it is stored or marked.
     let mut unread: HashMap<LocalId, usize> = HashMap::new();
-    b.dyn_visit(|l: &LocalId| *unread.entry(*l).or_default() += 1);
-    b.dyn_visit(|s: &Statement| {
+    b.dyn_visit_in_body(|l: &LocalId| *unread.entry(*l).or_default() += 1);
+    b.dyn_visit_in_body(|s: &Statement| {
         let l = match &s.kind {
             K::StorageLive(l) | K::StorageDead(l) => Some(*l),
             _ => store(s),
@@ -73,7 +73,7 @@ fn without_unread_stores(b: &mut Block) {
         .filter(|(_, n)| *n == 0)
         .map(|(l, _)| l)
         .collect();
-    b.dyn_visit_mut(|b: &mut Block| {
+    b.dyn_visit_in_body_mut(|b: &mut Block| {
         b.statements
             .retain(|s| !store(s).is_some_and(|l| unread.contains(&l)));
     });

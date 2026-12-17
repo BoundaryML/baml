@@ -5,9 +5,10 @@
 //! such a cast wraps or unwraps the value the pointer is to. That needs no
 //! pointer, so long as nothing else is done with it.
 
+use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, CastKind, FieldId, FunDecl, GenericArgs, IntegerTy, LocalId, Operand, Place,
+    BodyVisitable, CastKind, FieldId, FunDecl, GenericArgs, IntegerTy, LocalId, Operand, Place,
     ProjectionElem, Rvalue, ScalarTy, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
     TypeSource, UIntTy, UnOp,
 };
@@ -141,7 +142,7 @@ fn pointee(t: &Ty) -> Option<&Ty> {
 
 fn holds_pointer(t: &Ty) -> bool {
     let mut found = false;
-    t.dyn_visit(|t: &Ty| found |= pointee(t).is_some());
+    t.visit_once(|t: &Ty| found |= pointee(t).is_some());
     found
 }
 
@@ -172,11 +173,11 @@ pub(crate) fn only_recasts(cx: &Cx, d: &FunDecl, body: &ExprBody) -> bool {
         |p: &Place| matches!(p.as_projection(), Some((p, ProjectionElem::Deref)) if is_pointer(p));
     let mentions = |s: &Statement| {
         let mut found = false;
-        s.dyn_visit(|p: &Place| found |= is_pointer(p));
+        s.dyn_visit_in_body(|p: &Place| found |= is_pointer(p));
         found
     };
     let mut only = true;
-    body.body.dyn_visit(|s: &Statement| {
+    body.body.dyn_visit_in_body(|s: &Statement| {
         only &= match &s.kind {
             StatementKind::Assign(dest, value) => match &**value {
                 Rvalue::RawPtr { place, .. } if is_pointer(dest) => {
@@ -201,6 +202,6 @@ pub(crate) fn only_recasts(cx: &Cx, d: &FunDecl, body: &ExprBody) -> bool {
 
 fn mentions_place(p: &Place, is_pointer: &dyn Fn(&Place) -> bool) -> bool {
     let mut found = false;
-    p.dyn_visit(|p: &Place| found |= is_pointer(p));
+    p.dyn_visit_in_body(|p: &Place| found |= is_pointer(p));
     found
 }

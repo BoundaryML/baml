@@ -8,9 +8,10 @@
 //! holds, and those of `core` and `alloc`, which touch nothing else.
 
 use crate::cx::{Adt, Cx};
+use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, Body, FnOperand, FnPtr, FunDeclId, GlobalDeclId, GlobalKind, Place, PlaceKind,
+    Body, BodyVisitable, FnOperand, FnPtr, FunDeclId, GlobalDeclId, GlobalKind, Place, PlaceKind,
     TraitImplId, TraitRefKind, Ty, TyKind, TypeDeclId, TypeDeclKind,
 };
 use std::collections::BTreeSet;
@@ -75,19 +76,19 @@ impl Cx<'_> {
 
     fn contained_body(&self, body: &ExprBody, seen: &mut Seen) -> bool {
         let mut fine = body.locals.locals.iter().all(|l| self.owned(&l.ty, seen));
-        body.body.dyn_visit(|s: &Statement| {
+        body.body.dyn_visit_in_body(|s: &Statement| {
             fine = fine
                 && !matches!(
                     s.kind,
                     StatementKind::Panic { .. } | StatementKind::InlineAsm { .. }
                 );
         });
-        body.body.dyn_visit(|p: &Place| {
+        body.body.dyn_visit_in_body(|p: &Place| {
             if let PlaceKind::Global(g) = &p.kind {
                 fine = fine && self.is_const(g.id);
             }
         });
-        body.body.dyn_visit(|f: &FnOperand| {
+        body.body.dyn_visit_in_body(|f: &FnOperand| {
             fine = fine
                 && match f {
                     FnOperand::Regular(f) => self.contained_call(f, seen),
@@ -106,7 +107,7 @@ impl Cx<'_> {
     /// are contained.
     fn contained_call(&self, f: &FnPtr, seen: &mut Seen) -> bool {
         let mut impls = vec![];
-        f.dyn_visit(|k: &TraitRefKind| {
+        f.visit_once(|k: &TraitRefKind| {
             if let TraitRefKind::TraitImpl(r) = k {
                 impls.push(r.id);
             }

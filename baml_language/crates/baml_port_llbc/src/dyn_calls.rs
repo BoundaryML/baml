@@ -5,7 +5,7 @@
 
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, Body, FnOperand, FnPtr, FnPtrKind, GenericArgs, IndexVec, LocalId, Operand,
+    Body, BodyVisitable, FnOperand, FnPtr, FnPtrKind, GenericArgs, IndexVec, LocalId, Operand,
     Rvalue, TraitDeclId, TraitDeclRef, TraitMethodId, TraitRef, TraitRefKind, TranslatedCrate, Ty,
     TyKind, TypeDeclId, TypeDeclRef, TypeSource, UnOp, VTableField,
 };
@@ -38,7 +38,7 @@ pub(crate) fn restore(k: &mut TranslatedCrate) {
 
 fn restore_body(body: &mut ExprBody, vtables: &VTables) {
     let mut methods: BTreeMap<LocalId, (TypeDeclRef, TraitMethodId)> = BTreeMap::new();
-    body.body.dyn_visit_mut(|s: &mut Statement| {
+    body.body.dyn_visit_in_body_mut(|s: &mut Statement| {
         if let StatementKind::Assign(dest, value) = &s.kind
             && let Rvalue::UnaryOp(UnOp::VTableLookup(vtable, field), _) = &**value
             && let Some(local) = dest.as_local()
@@ -54,7 +54,7 @@ fn restore_body(body: &mut ExprBody, vtables: &VTables) {
             s.kind = StatementKind::Nop;
         }
     });
-    body.body.dyn_visit_mut(|s: &mut Statement| {
+    body.body.dyn_visit_in_body_mut(|s: &mut Statement| {
         if let StatementKind::Call { call, .. } = &mut s.kind
             && let FnOperand::Dynamic(f, _) = &call.func
             && let Operand::Read(f) | Operand::Copy(f, _) | Operand::Move(f) = &**f

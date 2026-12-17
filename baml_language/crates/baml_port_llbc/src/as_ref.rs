@@ -1,10 +1,10 @@
 //! `as_ref` of a type parameter, which BAML has no trait of std's to call
 //! through: it is told by the value which type's `as_ref` that is.
 
+use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
-    AstVisitable, FnPtr, FnPtrKind, FunDeclId, GenericArgs, RefKind, Ty, TyKind, TypeDeclId,
-    TypeVarId,
+    FnPtr, FnPtrKind, FunDeclId, GenericArgs, RefKind, Ty, TyKind, TypeDeclId, TypeVarId,
 };
 
 use crate::cx::{Adt, Cx};
@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 fn holds_pointer(cx: &Cx, t: &Ty, seen: &mut BTreeSet<TypeDeclId>) -> bool {
     let mut found = vec![];
     let mut pointer = false;
-    t.dyn_visit(|t: &Ty| match t.kind() {
+    t.visit_once(|t: &Ty| match t.kind() {
         TyKind::RawPtr(..) => pointer = true,
         TyKind::Adt(r) => found.push(r.id),
         _ => {}
@@ -26,7 +26,7 @@ fn holds_pointer(cx: &Cx, t: &Ty, seen: &mut BTreeSet<TypeDeclId>) -> bool {
             seen.insert(id)
                 && cx.k.type_decls.get(id).is_some_and(|d| {
                     let mut held = vec![];
-                    d.kind.dyn_visit(|t: &Ty| held.push(t.clone()));
+                    d.kind.visit_once(|t: &Ty| held.push(t.clone()));
                     d.item_meta.is_local && held.iter().any(|t| holds_pointer(cx, t, seen))
                 })
         })

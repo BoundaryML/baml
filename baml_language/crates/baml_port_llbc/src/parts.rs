@@ -15,7 +15,7 @@ use crate::lower::{Lower, range_start, small};
 use crate::std_table::Mapped;
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, Body, BorrowKind, Call, FnOperand, FunDeclId, FunSource, IntTy, IntegerTy,
+    Body, BodyVisitable, BorrowKind, Call, FnOperand, FunDeclId, FunSource, IntTy, IntegerTy,
     LocalId, Operand, Place, PlaceKind, ProjectionElem, RefKind, Rvalue, ScalarTy, Ty, TyKind,
     TypeDeclRef,
 };
@@ -110,7 +110,7 @@ fn gives_first(cx: &Cx, id: FunDeclId) -> bool {
     }
     let mut from: BTreeMap<LocalId, Vec<Option<LocalId>>> = BTreeMap::new();
     let mut only_moves = true;
-    body.body.dyn_visit(|s: &Statement| match &s.kind {
+    body.body.dyn_visit_in_body(|s: &Statement| match &s.kind {
         StatementKind::Assign(dest, value) => {
             let source = match &**value {
                 Rvalue::Ref { place, .. } => match &place.kind {
@@ -203,8 +203,9 @@ impl Flow {
         {
             flow.params.insert(l.index);
         }
-        body.body.dyn_visit(|s: &Statement| flow.statement(cx, s));
-        body.body.dyn_visit(|p: &Place| {
+        body.body
+            .dyn_visit_in_body(|s: &Statement| flow.statement(cx, s));
+        body.body.dyn_visit_in_body(|p: &Place| {
             if let PlaceKind::Projection(b) = &p.kind
                 && b.1 != ProjectionElem::Deref
                 && let Some(l) = lent(&b.0)
@@ -329,7 +330,7 @@ impl Flow {
                         self.within.extend(of.map(|of| (of, to)));
                         return;
                     }
-                    value => value.dyn_visit(|o: &Operand| {
+                    value => value.dyn_visit_in_body(|o: &Operand| {
                         if let Operand::Move(p) | Operand::Copy(p, _) = o
                             && let Some(l) = slice_mut_local(p)
                         {

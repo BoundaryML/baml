@@ -3,20 +3,20 @@
 use crate::conventions::Conventions;
 use crate::inst::{self, FnInst, Inst, TypeInst};
 use crate::iter::{Source, iterator_ty};
+use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use baml_parser::names;
 use charon_lib::ast::{
-    AssocTypeId, AstVisitable, BuiltinAdt, BuiltinPathElem, DeBruijnVar, DynPredicate, Field,
-    FieldId, FnPtr, FnPtrKind, FunDeclId, FunSig, FunSource, GenericArgs, GenericParams,
-    GlobalDeclId, IntTy, IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy, SpanData,
-    TraitDeclId, TraitDeclRef, TraitImplId, TraitMethodId, TraitParam, TraitRef, TraitRefKind,
-    TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId,
-    UIntTy, VariantId,
+    AssocTypeId, BuiltinAdt, BuiltinPathElem, DeBruijnVar, DynPredicate, Field, FieldId, FnPtr,
+    FnPtrKind, FunDeclId, FunSig, FunSource, GenericArgs, GenericParams, GlobalDeclId, IntTy,
+    IntegerTy, ItemId, Name, PathElem, RefKind, ScalarTy, SpanData, TraitDeclId, TraitDeclRef,
+    TraitImpl, TraitImplId, TraitMethodId, TraitParam, TraitRef, TraitRefKind, TranslatedCrate, Ty,
+    TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef, TypeSource, TypeVarId, UIntTy, VariantId,
 };
 use charon_lib::pretty::formatter::{FmtCtx, IntoFormatter};
 use charon_lib::pretty::print::Pretty;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A std error that crosses the boundary as a class of `rstd`.
 #[derive(Clone, Copy)]
@@ -92,7 +92,13 @@ pub(crate) struct Cx<'a> {
     pub k: &'a TranslatedCrate,
     pub fmt: FmtCtx<'a>,
     /// Each name as `key` prints it.
-    keys: RefCell<std::collections::HashMap<Name, String>>,
+    keys: RefCell<HashMap<Name, String>>,
+    /// Each item's key, as [`Cx::item_key`] gives it.
+    item_keys: RefCell<HashMap<ItemId, String>>,
+    /// What [`Cx::declared_adt`] gives for each type.
+    adts: RefCell<HashMap<TypeDeclId, Adt>>,
+    /// What [`Cx::shares`] gives for each type.
+    pub shares: RefCell<HashMap<Ty, bool>>,
     /// The types with a `Copy` impl.
     pub copy_types: std::cell::OnceCell<BTreeSet<TypeDeclId>>,
     /// The type parameters of local types that methods iterate over.
@@ -133,14 +139,13 @@ pub(crate) struct Cx<'a> {
     value_names: std::cell::OnceCell<BTreeMap<ItemId, String>>,
     /// Where the body of each function and global is, by name: items
     /// declared inside lie within it.
-    bodies: std::cell::OnceCell<std::collections::HashMap<Name, Vec<SpanData>>>,
+    bodies: std::cell::OnceCell<HashMap<Name, Vec<SpanData>>>,
     /// Classes whose fields leave a type parameter open, so a literal of
     /// one spells its type arguments.
     pub explicit_construct: RefCell<BTreeSet<String>>,
     type_names: std::cell::OnceCell<BTreeMap<ItemId, String>>,
     /// Associated types some impl sets to a type that can be null.
     nullable_assoc_types: std::cell::OnceCell<BTreeSet<(TraitDeclId, AssocTypeId)>>,
-    clone_types: std::cell::OnceCell<BTreeSet<TypeDeclId>>,
     /// See `Cx::changed`.
     pub changed: std::cell::OnceCell<BTreeSet<TypeDeclId>>,
     changing_statics: std::cell::OnceCell<BTreeSet<GlobalDeclId>>,
@@ -177,6 +182,14 @@ pub(crate) struct Cx<'a> {
     pub stand_ins: RefCell<BTreeSet<TraitImplId>>,
     /// Why each local type asked about is not `Send`, or `None` if it is.
     not_send: RefCell<BTreeMap<TypeDeclId, Option<String>>>,
+    /// The impls for each type, in order.
+    impls_by_type: std::cell::OnceCell<HashMap<TypeDeclId, Vec<TraitImplId>>>,
+    /// The methods each type has outside of traits, in order.
+    own_methods: std::cell::OnceCell<HashMap<TypeDeclId, Vec<FunDeclId>>>,
+    /// The closures by their names.
+    closures: std::cell::OnceCell<HashMap<Vec<PathElem>, TypeDeclId>>,
+    /// The types that a `From` or an `Into` of one of the crates makes.
+    made_here: std::cell::OnceCell<BTreeSet<TypeDeclId>>,
 }
 
 /// What a ported function has no BAML for.
@@ -204,6 +217,8 @@ pub(crate) enum Adt {
     Range,
     RangeFrom,
     RangeTo,
+    /// Any other `ControlFlow`, whose variants are classes of `rstd`.
+    Flow,
     /// `ops::Bound`, whose variants are classes of `rstd`.
     Bound,
     /// `Rc`, `Arc`: shared ownership is the BAML default.
@@ -509,6 +524,9 @@ impl<'a> Cx<'a> {
             k,
             fmt: k.into_fmt(),
             keys: RefCell::default(),
+            item_keys: RefCell::default(),
+            adts: RefCell::default(),
+            shares: RefCell::default(),
             copy_types: std::cell::OnceCell::new(),
             iterated_params: std::cell::OnceCell::new(),
             iterator_impls: std::cell::OnceCell::new(),
@@ -529,7 +547,6 @@ impl<'a> Cx<'a> {
             bodies: std::cell::OnceCell::new(),
             type_names: std::cell::OnceCell::new(),
             nullable_assoc_types: std::cell::OnceCell::new(),
-            clone_types: std::cell::OnceCell::new(),
             changed: std::cell::OnceCell::new(),
             changing_statics: std::cell::OnceCell::new(),
             drop_impls: std::cell::OnceCell::new(),
@@ -550,6 +567,10 @@ impl<'a> Cx<'a> {
             dispatched: RefCell::default(),
             stand_ins: RefCell::default(),
             not_send: RefCell::default(),
+            impls_by_type: std::cell::OnceCell::new(),
+            own_methods: std::cell::OnceCell::new(),
+            closures: std::cell::OnceCell::new(),
+            made_here: std::cell::OnceCell::new(),
             namespaced: k
                 .fun_decls
                 .iter()
@@ -600,22 +621,15 @@ impl<'a> Cx<'a> {
         }
         // A type that holds itself is `Send` if nothing else says otherwise.
         self.not_send.borrow_mut().insert(id, None);
-        let declared_send = self.k.trait_impls.iter().any(|imp| {
-            self.item_key(imp.impl_trait.id) == "core::marker::Send"
-                && imp
-                    .impl_trait
-                    .generics
-                    .types
-                    .iter()
-                    .next()
-                    .is_some_and(|t| matches!(t.kind(), TyKind::Adt(r) if r.id == id))
-        });
+        let declared_send = self
+            .impls_for(id)
+            .any(|imp| self.item_key(imp.impl_trait.id) == "core::marker::Send");
         let why = if declared_send {
             None
         } else {
             let decl = self.k.type_decls.get(id)?;
             let mut fields = vec![];
-            decl.kind.dyn_visit(|f: &Field| fields.push(f.ty.clone()));
+            decl.kind.visit_once(|f: &Field| fields.push(f.ty.clone()));
             if let TypeDeclKind::Alias(t) = &decl.kind {
                 fields.push(t.clone());
             }
@@ -692,7 +706,7 @@ impl<'a> Cx<'a> {
     /// Whether a value of `t` holds a `rust class`, which BAML can't construct.
     pub(crate) fn mentions_rust_type(&self, t: &Ty) -> bool {
         let mut found = false;
-        t.dyn_visit(|r: &TypeDeclRef| found |= self.rust_type_ref(r).is_some());
+        t.visit_once(|r: &TypeDeclRef| found |= self.rust_type_ref(r).is_some());
         found
     }
 
@@ -840,8 +854,7 @@ impl<'a> Cx<'a> {
     /// so an item is inside a body only when its span is.
     pub(crate) fn nameable(&self, id: impl Into<ItemId>) -> bool {
         let bodies = self.bodies.get_or_init(|| {
-            let mut out: std::collections::HashMap<Name, Vec<SpanData>> =
-                std::collections::HashMap::new();
+            let mut out: HashMap<Name, Vec<SpanData>> = HashMap::new();
             let funs = self.k.fun_decls.iter().map(|d| &d.item_meta);
             let globals = self.k.global_decls.iter().map(|d| &d.item_meta);
             for m in funs.chain(globals) {
@@ -873,7 +886,13 @@ impl<'a> Cx<'a> {
     }
 
     pub(crate) fn item_key(&self, id: impl Into<ItemId>) -> String {
-        self.key(self.k.item_name(id))
+        let id = id.into();
+        if let Some(key) = self.item_keys.borrow().get(&id) {
+            return key.clone();
+        }
+        let key = self.key(self.k.item_name(id));
+        self.item_keys.borrow_mut().insert(id, key.clone());
+        key
     }
 
     /// Last identifier of an item path, without Charon's `#N` disambiguator.
@@ -905,7 +924,56 @@ impl<'a> Cx<'a> {
             Some(BuiltinAdt::Str) => return Adt::Str,
             None => {}
         }
+        if let Some(known) = self.adts.borrow().get(&r.id) {
+            return known.clone();
+        }
         let key = self.item_key(r.id);
+        if key == "core::ops::control_flow::ControlFlow" {
+            return match self.residual(&r.generics.types[TypeVarId::new(0)]) {
+                Some(is_option) => Adt::ControlFlow(is_option),
+                None => Adt::Flow,
+            };
+        }
+        let adt = self.declared_adt(r.id, key);
+        self.adts.borrow_mut().insert(r.id, adt.clone());
+        adt
+    }
+
+    /// Whether `t` is what `Try::branch` breaks with for a `Result`, or for an
+    /// `Option` (`true`): one that can't hold a value.
+    fn residual(&self, t: &Ty) -> Option<bool> {
+        let (adt, r) = self.adt_of(t)?;
+        let is_option = match adt {
+            Adt::Option => true,
+            Adt::Result => false,
+            _ => return None,
+        };
+        let held = &r.generics.types[TypeVarId::new(0)];
+        self.is_never(held).then_some(is_option)
+    }
+
+    /// Whether `t` has no values.
+    fn is_never(&self, t: &Ty) -> bool {
+        match t.kind() {
+            TyKind::Never => true,
+            TyKind::Adt(r) => self.item_key(r.id) == "core::convert::Infallible",
+            _ => false,
+        }
+    }
+
+    /// The class for the variant `v` of the `ControlFlow` `r`, whose type
+    /// arguments are in scope of `g`.
+    pub(crate) fn flow_class(&self, v: usize, r: &TypeDeclRef, g: &GenericParams) -> B {
+        let (class, of) = match v {
+            0 => ("root.rstd.Continue", 1),
+            _ => ("root.rstd.Break", 0),
+        };
+        let held = self.ty(&r.generics.types[TypeVarId::new(of)], g);
+        B::Apply(class.into(), vec![held])
+    }
+
+    /// [`Cx::adt`] of the type `id`, called `key`, whatever its arguments.
+    fn declared_adt(&self, id: TypeDeclId, key: String) -> Adt {
         match key.as_str() {
             "core::option::Option" => return Adt::Option,
             "core::result::Result" => return Adt::Result,
@@ -930,15 +998,12 @@ impl<'a> Cx<'a> {
                 return Adt::RangeTo;
             }
             "core::ops::range::Bound" => return Adt::Bound,
-            "core::ops::control_flow::ControlFlow" => {
-                return Adt::ControlFlow(self.is_option(&r.generics.types[TypeVarId::new(0)]));
-            }
             _ => {}
         }
-        if self.scalars.contains(&r.id) {
+        if self.scalars.contains(&id) {
             return Adt::Scalar;
         }
-        let Some(decl) = self.k.type_decls.get(r.id) else {
+        let Some(decl) = self.k.type_decls.get(id) else {
             return Adt::Foreign(key);
         };
         if let TypeSource::Closure { .. } = decl.src {
@@ -947,7 +1012,7 @@ impl<'a> Cx<'a> {
         if !decl.item_meta.is_local {
             return Adt::Foreign(key);
         }
-        let short = self.type_ref(r.id);
+        let short = self.type_ref(id);
         match &decl.kind {
             TypeDeclKind::Struct(_) => Adt::Struct(short),
             TypeDeclKind::Enum(vs) if vs.iter().all(|v| v.fields.is_empty()) => {
@@ -1048,21 +1113,41 @@ impl<'a> Cx<'a> {
 
     /// Local types with a `Clone` impl.
     pub(crate) fn has_clone(&self, id: TypeDeclId) -> bool {
-        self.clone_types
-            .get_or_init(|| {
-                self.k
-                    .trait_impls
-                    .iter()
-                    .filter(|imp| self.item_key(imp.impl_trait.id) == "core::clone::Clone")
-                    .filter_map(
-                        |imp| match imp.impl_trait.generics.types.iter().next()?.kind() {
-                            TyKind::Adt(r) => Some(r.id),
-                            _ => None,
-                        },
-                    )
-                    .collect()
-            })
-            .contains(&id)
+        self.impls_for(id)
+            .any(|imp| self.item_key(imp.impl_trait.id) == "core::clone::Clone")
+    }
+
+    /// The trait impls for the type `id`, in order.
+    pub(crate) fn impls_for(&self, id: TypeDeclId) -> impl Iterator<Item = &'a TraitImpl> {
+        let by_type = self.impls_by_type.get_or_init(|| {
+            let mut by_type: HashMap<TypeDeclId, Vec<TraitImplId>> = HashMap::new();
+            for imp in &self.k.trait_impls {
+                let of = imp.impl_trait.generics.types.iter().next();
+                if let Some(TyKind::Adt(r)) = of.map(Ty::kind) {
+                    by_type.entry(r.id).or_default().push(imp.def_id);
+                }
+            }
+            by_type
+        });
+        let k = self.k;
+        let impls = by_type.get(&id).into_iter().flatten();
+        impls.map(move |imp| &k.trait_impls[*imp])
+    }
+
+    /// The methods of the type `id` that are no trait's, in order.
+    pub(crate) fn own_methods(&self, id: TypeDeclId) -> &[FunDeclId] {
+        let by_type = self.own_methods.get_or_init(|| {
+            let mut by_type: HashMap<TypeDeclId, Vec<FunDeclId>> = HashMap::new();
+            for d in &self.k.fun_decls {
+                if let FunSource::InherentImpl { self_ty } = &d.src
+                    && let TyKind::Adt(r) = self_ty.kind()
+                {
+                    by_type.entry(r.id).or_default().push(d.def_id);
+                }
+            }
+            by_type
+        });
+        by_type.get(&id).map_or(&[], Vec::as_slice)
     }
 
     /// The std error `r` is, when both languages can hold it.
@@ -1310,6 +1395,15 @@ impl<'a> Cx<'a> {
                 self.fn_value_ty(sig.inputs.iter(), Some(&sig.output), g)
             }
             Adt::ControlFlow(_) => B::Unknown,
+            Adt::Flow => {
+                self.need(Support::Std);
+                let stops = self.flow_class(1, r, g);
+                if self.is_never(arg(1)) {
+                    stops
+                } else {
+                    B::Union(vec![self.flow_class(0, r, g), stops])
+                }
+            }
             Adt::Foreign(key) => match foreign_ty(&key) {
                 Some(Foreign::Is(t)) => t,
                 Some(Foreign::Arg(i)) => self.ty(arg(i), g),
@@ -1403,11 +1497,18 @@ impl<'a> Cx<'a> {
         else {
             return None;
         };
-        let found = self.k.type_decls.iter().find(|d| {
-            matches!(d.src, TypeSource::Closure { .. })
-                && d.item_meta.name.elems().eq(closure.iter().copied())
+        let closures = self.closures.get_or_init(|| {
+            let all = self.k.type_decls.iter();
+            let all = all.filter(|d| matches!(d.src, TypeSource::Closure { .. }));
+            let mut by_name = HashMap::new();
+            for d in all {
+                let name = d.item_meta.name.elems().cloned().collect();
+                by_name.entry(name).or_insert(d.def_id);
+            }
+            by_name
         });
-        Some(found?.def_id)
+        let closure: Vec<PathElem> = closure.iter().copied().cloned().collect();
+        closures.get(&closure).copied()
     }
 
     pub(crate) fn ret_ty(&self, t: &Ty, g: &GenericParams) -> B {
@@ -1477,16 +1578,23 @@ impl<'a> Cx<'a> {
     /// Whether a `From` or `Into` of one of the crates makes a `to`, perhaps
     /// of something that is not text.
     fn is_made_here(&self, to: &TypeDeclRef) -> bool {
-        let is = |t: Option<&Ty>| matches!(t.map(Ty::kind), Some(TyKind::Adt(r)) if r.id == to.id);
-        let mut impls = self.k.trait_impls.iter().filter(|i| i.item_meta.is_local);
-        impls.any(|i| {
-            let mut types = i.impl_trait.generics.types.iter();
-            match self.item_key(i.impl_trait.id).as_str() {
-                "core::convert::From" => is(types.next()),
-                "core::convert::Into" => is(types.nth(1)),
-                _ => false,
-            }
-        })
+        let made = self.made_here.get_or_init(|| {
+            let impls = self.k.trait_impls.iter().filter(|i| i.item_meta.is_local);
+            let made = impls.filter_map(|i| {
+                let mut types = i.impl_trait.generics.types.iter();
+                let t = match self.item_key(i.impl_trait.id).as_str() {
+                    "core::convert::From" => types.next(),
+                    "core::convert::Into" => types.nth(1),
+                    _ => None,
+                };
+                match t?.kind() {
+                    TyKind::Adt(r) => Some(r.id),
+                    _ => None,
+                }
+            });
+            made.collect()
+        });
+        made.contains(&to.id)
     }
 
     /// The `Fn` bound on the type parameter `id`.
@@ -2059,6 +2167,8 @@ impl<'a> Cx<'a> {
             .map(|(key, _)| key.clone())
             .collect();
         let mut out = BTreeMap::new();
+        // How far the numbers of each name have got.
+        let mut numbers: HashMap<(Vec<String>, String), usize> = HashMap::new();
         for ((ns, base), ids) in groups {
             if let [id] = ids.as_slice() {
                 out.insert(*id, base);
@@ -2072,10 +2182,14 @@ impl<'a> Cx<'a> {
                 if let ItemId::Global(_) = id {
                     name = name.to_uppercase();
                 }
-                let mut n = 1;
+                let n = numbers.entry((ns.clone(), name.clone())).or_insert(1);
                 let mut candidate = name.clone();
+                if *n > 1 {
+                    *n += 1;
+                    candidate = format!("{name}_{n}");
+                }
                 while !taken.insert((ns.clone(), candidate.clone())) {
-                    n += 1;
+                    *n += 1;
                     candidate = format!("{name}_{n}");
                 }
                 out.insert(id, candidate);

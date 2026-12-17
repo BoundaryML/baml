@@ -6,12 +6,13 @@ use crate::cx::{Adt, Cx, Foreign, Time, foreign_ty};
 use crate::ir::{Expr, Origin, Stmt};
 use crate::lower::Lower;
 use crate::std_table::rstd;
+use crate::visit::VisitOnce;
 use charon_lib::ast::from_rustc::AttributeKind;
 use charon_lib::ast::llbc_ast::{Statement, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, Attribute, Body, BorrowKind, FnPtr, FnPtrKind, FunDeclId, FunSource, GenericArgs,
-    Place, ProjectionElem, RefKind, Rvalue, ScalarTy, TraitImpl, TraitImplId, TraitRefKind, Ty,
-    TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
+    Attribute, Body, BodyVisitable, BorrowKind, FnPtr, FnPtrKind, FunDeclId, FunSource,
+    GenericArgs, Place, ProjectionElem, RefKind, Rvalue, ScalarTy, TraitImpl, TraitImplId,
+    TraitRefKind, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
 };
 use std::collections::BTreeSet;
 
@@ -19,7 +20,12 @@ impl Cx<'_> {
     /// Whether a change to a value of type `t` would show through another
     /// reference to it.
     pub(crate) fn shares(&self, t: &Ty) -> bool {
-        self.shares_in(t, &mut BTreeSet::new())
+        if let Some(known) = self.shares.borrow().get(t) {
+            return *known;
+        }
+        let shares = self.shares_in(t, &mut BTreeSet::new());
+        self.shares.borrow_mut().insert(t.clone(), shares);
+        shares
     }
 
     fn shares_in(&self, t: &Ty, seen: &mut BTreeSet<TypeDeclId>) -> bool {
@@ -74,7 +80,7 @@ impl Cx<'_> {
                 let Body::Structured(body) = &d.body else {
                     continue;
                 };
-                body.body.dyn_visit(|s: &Statement| match &s.kind {
+                body.body.dyn_visit_in_body(|s: &Statement| match &s.kind {
                     StatementKind::Assign(dest, value) => {
                         mark(dest, true, &mut out);
                         if let Rvalue::Ref { place, kind, .. } = &**value
@@ -166,11 +172,8 @@ impl Cx<'_> {
 
     /// The method that clones an `id`, a type of the crate's own.
     pub(crate) fn clone_method(&self, id: TypeDeclId) -> Option<FunDeclId> {
-        let imp = self.k.trait_impls.iter().find(|imp| {
-            self.item_key(imp.impl_trait.id) == "core::clone::Clone"
-                && matches!(imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-                    Some(TyKind::Adt(of)) if of.id == id)
-        })?;
+        let mut impls = self.impls_for(id);
+        let imp = impls.find(|imp| self.item_key(imp.impl_trait.id) == "core::clone::Clone")?;
         // Those of a derived impl are the type's own.
         if !is_derived(imp) && !imp.generics.types.is_empty() {
             return None;
@@ -210,14 +213,8 @@ impl Cx<'_> {
     }
 
     fn clones_by_hand(&self, r: &TypeDeclRef) -> bool {
-        self.k.trait_impls.iter().any(|imp| {
-            self.item_key(imp.impl_trait.id) == "core::clone::Clone"
-                && !is_derived(imp)
-                && matches!(
-                    imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-                    Some(TyKind::Adt(s)) if s.id == r.id
-                )
-        })
+        self.impls_for(r.id)
+            .any(|imp| !is_derived(imp) && self.item_key(imp.impl_trait.id) == "core::clone::Clone")
     }
 
     /// Whether BAML's own operation stands for the methods of the local impl
@@ -280,7 +277,7 @@ impl Cx<'_> {
     /// The first impl the body of `id` uses that BAML has nothing built in for.
     fn by_hand(&self, id: FunDeclId) -> Option<TraitImplId> {
         let mut found = None;
-        self.k.fun_decls.get(id)?.body.dyn_visit(|f: &FnPtr| {
+        self.k.fun_decls.get(id)?.body.visit_once(|f: &FnPtr| {
             if found.is_none() {
                 found = self.hand_written_arg(f).or_else(|| {
                     let callee = self.local_callee(f)?;
@@ -305,7 +302,7 @@ impl Cx<'_> {
     /// brings, and that BAML's own operation would not call.
     pub(crate) fn hand_written_arg(&self, f: &FnPtr) -> Option<TraitImplId> {
         let mut found = None;
-        f.dyn_visit(|k: &TraitRefKind| {
+        f.visit_once(|k: &TraitRefKind| {
             if let TraitRefKind::TraitImpl(r) = k
                 && let Some(imp) = self.k.trait_impls.get(r.id)
                 && imp.item_meta.is_local
@@ -327,11 +324,8 @@ impl Cx<'_> {
     pub(crate) fn orders_keys(&self, imp: TraitImplId) -> bool {
         let imp = &self.k.trait_impls[imp];
         let equality = |r: &TypeDeclRef| {
-            self.k.trait_impls.iter().find(|eq| {
-                self.short(eq.impl_trait.id) == "PartialEq"
-                    && matches!(eq.impl_trait.generics.types.iter().next().map(Ty::kind),
-                        Some(TyKind::Adt(of)) if of.id == r.id)
-            })
+            self.impls_for(r.id)
+                .find(|eq| self.short(eq.impl_trait.id) == "PartialEq")
         };
         self.short(imp.impl_trait.id) == "Ord"
             && is_derived(imp)
@@ -344,12 +338,9 @@ impl Cx<'_> {
     /// Whether `{:?}` of an `r` is the name of a variant, and nothing else.
     pub(crate) fn prints_variants(&self, r: &TypeDeclRef) -> bool {
         matches!(self.adt(r), Adt::UnitEnum(_))
-            && self.k.trait_impls.iter().any(|imp| {
-                is_derived(imp)
-                    && self.short(imp.impl_trait.id) == "Debug"
-                    && matches!(imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-                        Some(TyKind::Adt(of)) if of.id == r.id)
-            })
+            && self
+                .impls_for(r.id)
+                .any(|imp| is_derived(imp) && self.short(imp.impl_trait.id) == "Debug")
     }
 
     /// The method that orders keys of type `t`, when it is one
@@ -358,11 +349,8 @@ impl Cx<'_> {
         let TyKind::Adt(r) = t.kind() else {
             return None;
         };
-        let imp = self.k.trait_impls.iter().find(|imp| {
-            matches!(imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-                Some(TyKind::Adt(of)) if of.id == r.id)
-                && self.orders_keys(imp.def_id)
-        })?;
+        let mut impls = self.impls_for(r.id);
+        let imp = impls.find(|imp| self.orders_keys(imp.def_id))?;
         Some(imp.methods.iter().next()?.skip_binder.id)
     }
 
@@ -370,7 +358,7 @@ impl Cx<'_> {
     /// `own`: only one of the crate's types.
     pub(crate) fn cloned_arg(&self, f: &FnPtr, own: bool) -> Option<Ty> {
         let mut found = None;
-        f.dyn_visit(|k: &TraitRefKind| {
+        f.visit_once(|k: &TraitRefKind| {
             if let TraitRefKind::TraitImpl(r) = k
                 && let Some(imp) = self.k.trait_impls.get(r.id)
                 && self.item_key(imp.impl_trait.id) == "core::clone::Clone"

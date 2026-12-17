@@ -152,6 +152,8 @@ impl Workspace {
 /// The members and the crates they need at run time on the host, in
 /// lock-file order.
 pub(crate) struct Graph {
+    /// The members the port is of: those asked for, or every one.
+    pub selected: Vec<PackageId>,
     pub members: Vec<PackageId>,
     pub deps: Vec<PackageId>,
 }
@@ -217,6 +219,7 @@ fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<
     let (members, deps): (Vec<&PackageId>, Vec<&PackageId>) =
         seen.into_iter().partition(|id| in_workspace.contains(id));
     Ok(Graph {
+        selected: roots.iter().map(|id| (*id).clone()).collect(),
         members: members.into_iter().cloned().collect(),
         deps: deps.into_iter().cloned().collect(),
     })
@@ -329,8 +332,7 @@ fn batches(units: &[Unit], tests: bool) -> Vec<Batch> {
 
 /// Translates the workspace at `dir` and its dependency closure into one crate.
 /// With `kept`, Charon's translations are kept there, and a batch whose
-/// translation is there already is not run again; the merged crate is
-/// written there too.
+/// translation is there already is not run again.
 pub(crate) fn translate(
     charon: &Path,
     dir: &Path,
@@ -345,9 +347,15 @@ pub(crate) fn translate(
     for (n, batch) in batches(&units, ws.tests).iter().enumerate() {
         let dest = out.join(format!("batch_{n}"));
         let done = out.join(format!("batch_{n}.done"));
-        if !done.exists() {
+        // A kept batch is of the same crates when it was run with the same
+        // arguments.
+        let args = batch.args.join(" ");
+        if std::fs::read_to_string(&done).ok().as_ref() != Some(&args) {
+            if dest.exists() {
+                std::fs::remove_dir_all(&dest)?;
+            }
             run_charon(charon, dir, &dest, batch.test, &batch.args)?;
-            std::fs::write(&done, batch.args.join(" "))?;
+            std::fs::write(&done, args)?;
         }
         for entry in std::fs::read_dir(&dest)? {
             let entry = entry?;
@@ -364,7 +372,7 @@ pub(crate) fn translate(
         .zip(&units)
         .map(|(f, u)| f.with_context(|| format!("charon wrote no translation of `{}`", u.name)))
         .collect::<Result<Vec<PathBuf>>>()?;
-    let files = renumber_all(&files, &units, tmp.path())?;
+    let (files, table) = renumber_all(&files, &units, tmp.path())?;
     let mut krates = files
         .iter()
         .map(|f| {
@@ -374,12 +382,11 @@ pub(crate) fn translate(
         .collect::<Result<Vec<_>>>()?;
     keep_overrides(&mut krates);
     plain_impl_names(&mut krates);
-    let merged = merge(krates, ws.name.clone());
-    if let Some(dir) = kept {
-        let file = dir.join("merged.llbc");
-        merged
-            .serialize_to_files(vec![(file, SerializationFormat::Postcard)], true)
-            .map_err(|()| anyhow::anyhow!("writing the merged crate to {}", dir.display()))?;
+    let mut merged = merge(krates, ws.name.clone());
+    // The merge keeps the file table, which is the same in every crate.
+    for (file, read) in merged.translated.files.iter_mut().zip(table) {
+        assert_eq!(file.name, read.name, "the merge changed the file table");
+        file.contents = read.contents;
     }
     Ok(merged)
 }
@@ -459,8 +466,13 @@ fn keep_overrides(krates: &mut [CrateData]) {
 
 /// Renumbers the translations in `files`, one for each of `units`, to one file
 /// table, and gives the crates their names in the port; returns the rewritten
-/// files, in the same order.
-fn renumber_all(files: &[PathBuf], units: &[Unit], scratch: &Path) -> Result<Vec<PathBuf>> {
+/// files, in the same order, and the table. The text of the files is only in
+/// that, not in every crate.
+fn renumber_all(
+    files: &[PathBuf],
+    units: &[Unit],
+    scratch: &Path,
+) -> Result<(Vec<PathBuf>, Vec<File>)> {
     let exe = std::env::current_exe().context("locating this executable")?;
     let lists: Vec<PathBuf> = files
         .iter()
@@ -506,8 +518,12 @@ fn renumber_all(files: &[PathBuf], units: &[Unit], scratch: &Path) -> Result<Vec
         })
         .collect();
     let table_path = scratch.join("files.json");
+    let without_text = |f: &File| File {
+        contents: None,
+        ..f.clone()
+    };
     let shared = Shared {
-        files: table,
+        files: table.iter().map(without_text).collect(),
         units: units.to_vec(),
     };
     serde_json::to_writer(std::fs::File::create(&table_path)?, &shared)?;
@@ -536,7 +552,7 @@ fn renumber_all(files: &[PathBuf], units: &[Unit], scratch: &Path) -> Result<Vec
         })
         .collect();
     run_parallel(&exe, &jobs)?;
-    Ok(outs)
+    Ok((outs, table))
 }
 
 /// Runs `exe` once per argument list, as many at a time as there are cores.

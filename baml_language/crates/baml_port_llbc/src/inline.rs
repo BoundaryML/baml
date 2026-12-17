@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use charon_lib::ast::llbc_ast::{Block, ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, Body, FnOperand, FunDeclId, FunSource, LocalId, Operand, Place, Rvalue,
+    Body, BodyVisitable, FnOperand, FunDeclId, FunSource, LocalId, Operand, Place, Rvalue,
     TranslatedCrate, WithRetag,
 };
 
@@ -78,7 +78,7 @@ fn expanded(cx: &Cx, s: &Statement, body: &mut ExprBody) -> Option<Vec<Statement
         .collect();
     out.extend(block.statements.into_iter().filter_map(|inner| {
         let mut kind = inner.kind;
-        kind.dyn_visit_mut(|l: &mut LocalId| *l = renumbered(*l));
+        kind.dyn_visit_in_body_mut(|l: &mut LocalId| *l = renumbered(*l));
         (!matches!(kind, StatementKind::Return)).then(|| Statement::new(s.span, kind))
     }));
     out.push(assign((**dest).clone(), Operand::Move(place(0))));
@@ -89,7 +89,7 @@ fn expanded(cx: &Cx, s: &Statement, body: &mut ExprBody) -> Option<Vec<Statement
 /// `body` with the calls put into it, if there are any.
 fn rewritten(cx: &Cx, body: &ExprBody) -> Option<ExprBody> {
     let mut calls = false;
-    body.body.dyn_visit(|s: &StatementKind| {
+    body.body.dyn_visit_in_body(|s: &StatementKind| {
         if let StatementKind::Call { call, .. } = s
             && let FnOperand::Regular(f) = &call.func
         {
@@ -101,7 +101,7 @@ fn rewritten(cx: &Cx, body: &ExprBody) -> Option<ExprBody> {
     }
     let mut out = body.clone();
     let mut block = body.body.clone();
-    block.dyn_visit_mut(|b: &mut Block| {
+    block.dyn_visit_in_body_mut(|b: &mut Block| {
         for s in std::mem::take(&mut b.statements) {
             match expanded(cx, &s, &mut out) {
                 Some(found) => b.statements.extend(found),

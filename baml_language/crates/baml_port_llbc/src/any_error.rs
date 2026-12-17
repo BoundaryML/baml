@@ -38,11 +38,8 @@ pub(crate) fn message(l: &mut Lower, x: Expr, t: &Ty) -> Expr {
 
 /// The `source` that the local error type `r` has of its own.
 fn own_source(l: &Lower, r: &TypeDeclRef) -> Option<FnPtr> {
-    let imp = l.cx.k.trait_impls.iter().find(|imp| {
-        matches!(imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-            Some(TyKind::Adt(of)) if of.id == r.id)
-            && l.cx.item_key(imp.impl_trait.id) == ERROR
-    })?;
+    let mut impls = l.cx.impls_for(r.id);
+    let imp = impls.find(|imp| l.cx.item_key(imp.impl_trait.id) == ERROR)?;
     let names = l.cx.k.assoc_item_names.get(imp.impl_trait.id)?;
     let source = imp
         .methods

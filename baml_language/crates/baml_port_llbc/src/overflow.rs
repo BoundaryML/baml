@@ -5,8 +5,8 @@
 
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    Assert, AstVisitable, BinOp, Body, BuiltinAssertKind, FnOperand, FnPtrKind, FunDeclId, LocalId,
-    Operand, OverflowMode, Place, ProjectionElem, Rvalue, TranslatedCrate,
+    Assert, BinOp, Body, BodyVisitable, BuiltinAssertKind, FnOperand, FnPtrKind, FunDeclId,
+    LocalId, Operand, OverflowMode, Place, ProjectionElem, Rvalue, TranslatedCrate,
 };
 use std::collections::BTreeMap;
 
@@ -47,7 +47,7 @@ struct Uses {
 
 fn fold_body(body: &mut ExprBody, ops: &BTreeMap<FunDeclId, BinOp>) {
     let mut calls: BTreeMap<LocalId, Uses> = BTreeMap::new();
-    body.body.dyn_visit(|s: &Statement| {
+    body.body.dyn_visit_in_body(|s: &Statement| {
         if let Some((local, _)) = checked_call(s, ops)
             && !body.locals.is_return_or_arg(local)
         {
@@ -57,14 +57,14 @@ fn fold_body(body: &mut ExprBody, ops: &BTreeMap<FunDeclId, BinOp>) {
     if calls.is_empty() {
         return;
     }
-    body.body.dyn_visit(|p: &Place| {
+    body.body.dyn_visit_in_body(|p: &Place| {
         if let Some(uses) = p.as_local().and_then(|l| calls.get_mut(&l)) {
             uses.mentions += 1;
         } else if let Some(uses) = field(p, 0).and_then(|l| calls.get_mut(&l)) {
             uses.values += 1;
         }
     });
-    body.body.dyn_visit(|s: &Statement| {
+    body.body.dyn_visit_in_body(|s: &Statement| {
         if let Some(uses) = overflow_check(s).and_then(|l| calls.get_mut(&l)) {
             uses.checks += 1;
         }
@@ -72,7 +72,7 @@ fn fold_body(body: &mut ExprBody, ops: &BTreeMap<FunDeclId, BinOp>) {
     // The call's destination is the one mention that is neither.
     calls.retain(|_, u| u.checks == 1 && u.mentions == u.values + u.checks + 1);
 
-    body.body.dyn_visit_mut(|s: &mut Statement| {
+    body.body.dyn_visit_in_body_mut(|s: &mut Statement| {
         if let Some((local, op)) = checked_call(s, ops)
             && calls.contains_key(&local)
             && let StatementKind::Call { call, dest, .. } = &s.kind
@@ -90,7 +90,7 @@ fn fold_body(body: &mut ExprBody, ops: &BTreeMap<FunDeclId, BinOp>) {
             s.kind = StatementKind::Nop;
         }
     });
-    body.body.dyn_visit_mut(|p: &mut Place| {
+    body.body.dyn_visit_in_body_mut(|p: &mut Place| {
         if let Some(local) = field(p, 0)
             && calls.contains_key(&local)
         {

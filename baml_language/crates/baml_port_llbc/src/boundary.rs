@@ -12,16 +12,17 @@ use crate::cx::{Adt, Cx, Holes};
 use crate::inst::{self, FnInst, Inst, TypeInst};
 use crate::outline::{Exit, Outline};
 use crate::scans::Scans;
+use crate::visit::VisitOnce;
 use charon_lib::ast::llbc_ast::StatementKind;
 use charon_lib::ast::{
-    AggregateKind, AstVisitable, Body, BorrowKind, CastKind, FieldId, FnPtr, FnPtrKind, FunDecl,
+    AggregateKind, Body, BodyVisitable, BorrowKind, CastKind, FieldId, FnPtr, FnPtrKind, FunDecl,
     FunDeclId, FunSig, FunSource, GenericArgs, GlobalDeclId, ItemId, Operand, Place, PlaceKind,
     ProjectionElem, RefKind, Region, Rvalue, ScalarTy, SpanData, SwitchScrutinee, TraitImpl,
     TraitImplId, TraitRef, TraitRefKind, TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclKind,
     TypeDeclRef, TypeSource, TypeVarId, UnOp, UnsizingMetadata, VariantId,
 };
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -200,6 +201,13 @@ impl Boundary {
     }
 }
 
+/// Whether `bound_types` has a use of `id`, with any arguments.
+fn any_use<V>(bound_types: &BTreeMap<TypeInst, V>, id: TypeDeclId) -> bool {
+    // Uses are ordered by item first, and the whole item comes first.
+    let mut from = bound_types.range(Inst::whole(id)..);
+    from.next().is_some_and(|(t, _)| t.id == id)
+}
+
 /// Whether `r` is a handle, given the types bound so far: its whole
 /// declaration is, or this use of it. Code generic over the declaration
 /// can't tell its uses apart, so a use with type parameters counts when any
@@ -214,7 +222,7 @@ pub(crate) fn is_handle(
     }
     match inst::type_use(cx, r) {
         Some(u) => bound_types.contains_key(&u),
-        None => bound_types.keys().any(|t| t.id == r.id),
+        None => any_use(bound_types, r.id),
     }
 }
 
@@ -325,7 +333,13 @@ pub(crate) fn compute(
             .map(|d| {
                 (
                     d.def_id,
-                    memo.of(cx, d, &types, || fn_blockers(cx, d, &access)),
+                    memo.of(
+                        cx,
+                        d,
+                        &types,
+                        || fixed_blockers(cx, d),
+                        |fixed| with_handles(cx, d, fixed, &access),
+                    ),
                 )
             })
             .collect();
@@ -477,7 +491,7 @@ fn holders(
                 let mut fields = field_types(cx, d.def_id);
                 fields.retain(|t| {
                     let mut generic = false;
-                    t.dyn_visit(|r: &TypeDeclRef| {
+                    t.visit_once(|r: &TypeDeclRef| {
                         generic |= uses.contains(&r.id) && inst::type_use(cx, r).is_none();
                     });
                     generic
@@ -497,7 +511,7 @@ fn holders(
         {
             let mut held = None;
             for t in fields {
-                inst::instantiate(t.clone(), &r.generics).dyn_visit(|r: &TypeDeclRef| {
+                inst::instantiate(t.clone(), &r.generics).visit_once(|r: &TypeDeclRef| {
                     if uses.contains(&r.id)
                         && inst::type_use(cx, r).is_some_and(|t| bound_types.contains_key(&t))
                     {
@@ -509,7 +523,7 @@ fn holders(
         }
     };
     for d in local_fns {
-        d.dyn_visit(&mut check);
+        d.visit_once(&mut check);
     }
     out
 }
@@ -577,7 +591,7 @@ fn is_only_static(cx: &Cx, id: TypeDeclId) -> bool {
             let k = cx.k;
             let mut out = BTreeSet::new();
             let mut add = |t: &Ty| {
-                t.dyn_visit(|t: &Ty| {
+                t.visit_once(|t: &Ty| {
                     if let TyKind::Ref(Region::Static, inner, RefKind::Shared) = t.kind()
                         && let TyKind::Adt(r) = inner.kind()
                         && matches!(cx.adt(r), Adt::Struct(_) | Adt::DataEnum(_))
@@ -628,7 +642,7 @@ struct Climb {
 
 /// The unportable functions given `bound_types`: those with a blocker, then
 /// the callers of each one through a use whose signature can't cross. `scans`
-/// has what [`fn_blockers`] gives for each function.
+/// has what [`with_handles`] gives for each function.
 fn climb(
     cx: &Cx,
     ov: &Overrides,
@@ -944,13 +958,13 @@ fn type_blockers(cx: &Cx, id: TypeDeclId) -> Vec<Blocker> {
         out.insert(Blocker::Union(id));
     }
     if !matches!(d.src, TypeSource::Closure { .. }) {
-        d.kind.dyn_visit(|t: &Ty| {
+        d.kind.visit_once(|t: &Ty| {
             if let TyKind::RawPtr(..) = t.kind() {
                 out.insert(Blocker::RawPtr);
             }
         });
     }
-    d.kind.dyn_visit(|t: &TypeDeclId| {
+    d.kind.visit_once(|t: &TypeDeclId| {
         if is_arch(&cx.item_key(*t)) {
             out.insert(Blocker::SimdTy(*t));
         }
@@ -958,26 +972,19 @@ fn type_blockers(cx: &Cx, id: TypeDeclId) -> Vec<Blocker> {
     out.into_iter().collect()
 }
 
-/// What keeps `d` in Rust, the accessors its body needs, and the statements
-/// that use the fields of a handle.
-fn fn_blockers(
-    cx: &Cx,
-    d: &FunDecl,
-    access: &AccessCx,
-) -> (Vec<Blocker>, BTreeSet<(TypeInst, Access)>, Vec<SpanData>) {
+/// What keeps `d` in Rust whatever types are bound.
+fn fixed_blockers(cx: &Cx, d: &FunDecl) -> Scan {
     let k = cx.k;
-    let bound_types = access.bound_types;
-    let mut out = BTreeSet::new();
     let Body::Structured(body) = &d.body else {
-        out.insert(Blocker::NoBody);
-        return (out.into_iter().collect(), BTreeSet::new(), vec![]);
+        return (vec![Blocker::NoBody], BTreeSet::new(), vec![]);
     };
+    let mut out = BTreeSet::new();
     let mut raw = false;
-    d.dyn_visit(|t: &Ty| raw |= matches!(t.kind(), TyKind::RawPtr(..)));
+    d.visit_once(|t: &Ty| raw |= matches!(t.kind(), TyKind::RawPtr(..)));
     if raw && !crate::newtypes::only_recasts(cx, d, body) {
         out.insert(Blocker::RawPtr);
     }
-    d.dyn_visit(|t: &TypeDeclId| {
+    d.visit_once(|t: &TypeDeclId| {
         if is_arch(&cx.item_key(*t)) {
             out.insert(Blocker::SimdTy(*t));
         }
@@ -985,17 +992,17 @@ fn fn_blockers(
             out.insert(Blocker::Union(*t));
         }
     });
-    body.dyn_visit(|s: &StatementKind| {
+    body.dyn_visit_in_body(|s: &StatementKind| {
         if let StatementKind::InlineAsm { .. } = s {
             out.insert(Blocker::InlineAsm);
         }
     });
-    body.dyn_visit(|c: &CastKind| {
+    body.visit_once(|c: &CastKind| {
         if let CastKind::Transmute(_) = c {
             out.insert(Blocker::Transmute);
         }
     });
-    body.dyn_visit(|f: &FunDeclId| {
+    body.visit_once(|f: &FunDeclId| {
         let Some(callee) = k.fun_decls.get(*f) else {
             return;
         };
@@ -1012,11 +1019,23 @@ fn fn_blockers(
             _ => {}
         }
     });
-    body.dyn_visit(|r: &Rvalue| {
+    body.dyn_visit_in_body(|r: &Rvalue| {
         if let Rvalue::UnaryOp(UnOp::Cast(CastKind::Transmute(_)), _) = r {
             out.insert(Blocker::Transmute);
         }
     });
+    (out.into_iter().collect(), BTreeSet::new(), vec![])
+}
+
+/// What keeps `d` in Rust, which is `fixed` and how it uses handles, the
+/// accessors its body needs, and the statements that use the fields of a
+/// handle.
+fn with_handles(cx: &Cx, d: &FunDecl, fixed: &Scan, access: &AccessCx) -> Scan {
+    let bound_types = access.bound_types;
+    let Body::Structured(body) = &d.body else {
+        return fixed.clone();
+    };
+    let mut out: BTreeSet<Blocker> = fixed.0.iter().cloned().collect();
     let mut blocked = BTreeSet::new();
     let mut needs = access.body(body, &mut out, &mut blocked);
     let makes = |r: &Rvalue| match r {
@@ -1026,15 +1045,15 @@ fn fn_blockers(
         _ => None,
     };
     let builds = |r: &Rvalue| makes(r).and_then(|(id, by)| by.is_none().then_some(id));
-    body.dyn_visit(|r: &Rvalue| {
+    body.dyn_visit_in_body(|r: &Rvalue| {
         out.extend(builds(r).map(Blocker::Opaque));
         needs.extend(makes(r).and_then(|(_, by)| by));
     });
     let opaque = |p: &Place| blocked.contains(&addr(p));
     let hit = |s: &charon_lib::ast::llbc_ast::Statement| {
         let mut hit = false;
-        s.dyn_visit(|p: &Place| hit |= opaque(p));
-        s.dyn_visit(|r: &Rvalue| hit |= builds(r).is_some());
+        s.dyn_visit_in_body(|p: &Place| hit |= opaque(p));
+        s.dyn_visit_in_body(|r: &Rvalue| hit |= builds(r).is_some());
         hit
     };
     let mut sites = vec![];
@@ -1238,12 +1257,12 @@ impl AccessCx<'_, '_> {
         use charon_lib::ast::llbc_ast::StatementKind as K;
         let mut written: BTreeSet<usize> = BTreeSet::new();
         let mut write = |p: &Place| written.extend(chain(p).map(addr));
-        body.body.dyn_visit(|s: &K| match s {
+        body.body.dyn_visit_in_body(|s: &K| match s {
             K::Assign(p, _) | K::SetDiscriminant(p, _) => write(p),
             K::Call { dest, .. } => write(dest),
             _ => {}
         });
-        body.body.dyn_visit(|r: &Rvalue| match r {
+        body.body.dyn_visit_in_body(|r: &Rvalue| match r {
             Rvalue::Ref { place, kind, .. }
                 if !matches!(kind, BorrowKind::Shared | BorrowKind::Shallow) =>
             {
@@ -1253,7 +1272,7 @@ impl AccessCx<'_, '_> {
             _ => {}
         });
         let mut moved: BTreeSet<usize> = BTreeSet::new();
-        body.body.dyn_visit(|o: &Operand| {
+        body.body.dyn_visit_in_body(|o: &Operand| {
             if let Operand::Move(p) = o {
                 moved.insert(addr(p));
             }
@@ -1274,7 +1293,7 @@ impl AccessCx<'_, '_> {
             needs.extend(inst.map(|t| (t, a)));
             served
         };
-        body.body.dyn_visit(|s: &SwitchScrutinee| {
+        body.body.dyn_visit_in_body(|s: &SwitchScrutinee| {
             if let SwitchScrutinee::Discriminant(p) = s
                 && let Some(r) = handle(&p.ty)
                 && !need(&r, Access::Tag)
@@ -1282,7 +1301,7 @@ impl AccessCx<'_, '_> {
                 block(p, &r);
             }
         });
-        body.body.dyn_visit(|r: &Rvalue| {
+        body.body.dyn_visit_in_body(|r: &Rvalue| {
             if let Rvalue::Discriminant(p) = r
                 && let Some(r) = handle(&p.ty)
             {
@@ -1291,7 +1310,7 @@ impl AccessCx<'_, '_> {
         });
         // What is formatted as a part of another value.
         for t in crate::debug::shown(self.cx, body) {
-            t.dyn_visit(|r: &TypeDeclRef| {
+            t.visit_once(|r: &TypeDeclRef| {
                 if is_handle(self.cx, self.bound_types, r)
                     && crate::debug::fmt(self.cx, r).is_some()
                 {
@@ -1302,7 +1321,7 @@ impl AccessCx<'_, '_> {
         let is_bound = |r: &TypeDeclRef| is_handle(self.cx, self.bound_types, r);
         // The places another reaches through, which are not read themselves.
         let mut passed: BTreeSet<usize> = BTreeSet::new();
-        body.body.dyn_visit(|p: &Place| {
+        body.body.dyn_visit_in_body(|p: &Place| {
             if let Some(path) = handle_path(self.cx, p, &is_bound) {
                 passed.extend(
                     chain(p)
@@ -1318,7 +1337,7 @@ impl AccessCx<'_, '_> {
         };
         // The variants of the field reads of each handle local.
         let mut reads_of: BTreeMap<usize, Vec<Option<VariantId>>> = BTreeMap::new();
-        body.body.dyn_visit(|p: &Place| {
+        body.body.dyn_visit_in_body(|p: &Place| {
             if !passed.contains(&addr(p))
                 && let Some(path) = handle_path(self.cx, p, &is_bound)
                 && let Some(l) = local_of(path.root)
@@ -1326,7 +1345,7 @@ impl AccessCx<'_, '_> {
                 reads_of.entry(l).or_default().push(path.variant);
             }
         });
-        body.body.dyn_visit(|p: &Place| {
+        body.body.dyn_visit_in_body(|p: &Place| {
             if passed.contains(&addr(p)) {
                 return;
             }
@@ -1473,7 +1492,7 @@ impl AccessCx<'_, '_> {
     /// Whether a value of `t` crosses into BAML by value, holding no handle.
     fn by_value(&self, t: &Ty) -> bool {
         let mut handle = false;
-        t.dyn_visit(|r: &TypeDeclRef| handle |= is_handle(self.cx, self.bound_types, r));
+        t.visit_once(|r: &TypeDeclRef| handle |= is_handle(self.cx, self.bound_types, r));
         !handle && self.moves_out(t)
     }
 
@@ -1508,7 +1527,7 @@ fn outline_crosses(
         in_result: false,
     };
     for p in &o.params {
-        let handle = |(id, _): &(TypeDeclId, FieldId)| bound_types.keys().any(|t| t.id == *id);
+        let handle = |(id, _): &(TypeDeclId, FieldId)| any_use(bound_types, *id);
         if p.fields.iter().any(handle) {
             return Err(format!("parameter `{}` is in a handle", p.name));
         }
@@ -1646,17 +1665,18 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
     let global_fns = |g: GlobalDeclId| -> Vec<FunDeclId> {
         let mut out = vec![];
         if let Some(g) = k.global_decls.get(g) {
-            g.dyn_visit(|f: &FunDeclId| out.push(*f));
+            g.visit_once(|f: &FunDeclId| out.push(*f));
         }
         out
     };
     let mut dispatch = crate::dispatch::Dispatch::new(cx);
     let mut out: BTreeMap<FunDeclId, BTreeSet<Use>> = BTreeMap::new();
     let mut dropped_by = Dropped::new();
+    let mut run_by_drop: HashMap<Ty, BTreeSet<FunDeclId>> = HashMap::new();
     let mut copied_by: BTreeMap<TypeDeclId, BTreeSet<FunDeclId>> = BTreeMap::new();
     for d in fns {
         let mut calls: BTreeMap<FunDeclId, BTreeSet<Option<FnInst>>> = BTreeMap::new();
-        d.body.dyn_visit(|f: &FnPtr| {
+        d.body.visit_once(|f: &FnPtr| {
             let implied = crate::specialize::called_for(cx, f);
             let implied = implied.into_iter().map(|m| cx.to_copy(m));
             let conversions = [
@@ -1672,17 +1692,17 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
             }
         });
         let mut refs = BTreeSet::new();
-        d.body.dyn_visit(|f: &FunDeclId| {
+        d.body.visit_once(|f: &FunDeclId| {
             refs.insert(*f);
         });
-        d.dyn_visit(|t: &TypeDeclId| {
+        d.visit_once(|t: &TypeDeclId| {
             if let Some(TypeSource::Closure { info }) = k.type_decls.get(*t).map(|t| &t.src) {
                 refs.insert(info.closure_body.id);
             }
         });
-        d.body.dyn_visit(|o: &Operand| {
+        d.body.dyn_visit_in_body(|o: &Operand| {
             if let Operand::Copy(p, ..) = o {
-                p.ty.dyn_visit(|t: &TypeDeclId| {
+                p.ty.visit_once(|t: &TypeDeclId| {
                     copied_by.entry(*t).or_default().insert(d.def_id);
                 });
             }
@@ -1691,14 +1711,14 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
         // called. Arguments are told apart by address: the visitors hand out
         // the body's own nodes.
         let mut args_of: BTreeMap<usize, Option<FunDeclId>> = BTreeMap::new();
-        d.body.dyn_visit(|f: &FnPtr| {
+        d.body.visit_once(|f: &FnPtr| {
             let id = inst::callee(cx, f).map(|(id, _)| id);
-            f.dyn_visit(|g: &GenericArgs| {
+            f.visit_once(|g: &GenericArgs| {
                 args_of.insert(std::ptr::from_ref(g) as usize, id);
             });
         });
         let mut passed: BTreeMap<FunDeclId, BTreeSet<FunDeclId>> = BTreeMap::new();
-        d.body.dyn_visit(|g: &GenericArgs| {
+        d.body.visit_once(|g: &GenericArgs| {
             // An impl that only a type names has nothing called.
             let Some(to) = args_of.get(&(std::ptr::from_ref(g) as usize)) else {
                 return;
@@ -1724,9 +1744,9 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
             }
         });
         d.body
-            .dyn_visit(|g: &GlobalDeclId| refs.extend(global_fns(*g)));
+            .visit_once(|g: &GlobalDeclId| refs.extend(global_fns(*g)));
         // Any method of an impl may be called on a trait object made with it.
-        d.body.dyn_visit(|m: &UnsizingMetadata| {
+        d.body.visit_once(|m: &UnsizingMetadata| {
             if let UnsizingMetadata::VTable(proof, _) = m {
                 impl_methods(k, &proof.0.skip_binder, &mut refs);
             }
@@ -1742,8 +1762,8 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
                     .insert(whole.then(|| Inst::whole(r)));
             }
         }
-        let mut dropped = BTreeSet::new();
-        d.body.dyn_visit(|s: &StatementKind| match s {
+        let mut dropped: HashSet<Ty> = HashSet::new();
+        d.body.dyn_visit_in_body(|s: &StatementKind| match s {
             StatementKind::Drop { place, .. } => {
                 dropped.insert(place.ty.clone());
             }
@@ -1757,10 +1777,11 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
             _ => {}
         });
         let types = dropped;
-        let dropped: BTreeSet<FunDeclId> = types
-            .iter()
-            .flat_map(|t| cx.run_by_drop(t, &|_| false))
-            .collect();
+        let mut dropped: BTreeSet<FunDeclId> = BTreeSet::new();
+        for t in &types {
+            let run = || cx.run_by_drop(t, &|_| false);
+            dropped.extend(run_by_drop.entry(t.clone()).or_insert_with(run).iter());
+        }
         for t in types {
             dropped_by.entry(t).or_default().push(d.def_id);
         }
@@ -1788,7 +1809,7 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
         let mut work = vec![id];
         while let Some(t) = work.pop() {
             for t in cx.field_tys(t) {
-                t.dyn_visit(|t: &TypeDeclId| {
+                t.visit_once(|t: &TypeDeclId| {
                     if holds.insert(*t) {
                         work.push(*t);
                     }
@@ -1833,7 +1854,7 @@ fn with_clones(
 }
 
 /// The types that code drops, and the functions that drop each.
-type Dropped = std::collections::HashMap<Ty, Vec<FunDeclId>>;
+type Dropped = HashMap<Ty, Vec<FunDeclId>>;
 
 /// Each function that drops something, with each `Drop::drop` it runs.
 fn ran_drops(
@@ -2315,7 +2336,7 @@ pub(crate) fn plain_types(
 fn pointed_to_types(k: &TranslatedCrate) -> BTreeSet<TypeDeclId> {
     let mut out = BTreeSet::new();
     for d in &k.fun_decls {
-        d.dyn_visit(|t: &Ty| {
+        d.visit_once(|t: &Ty| {
             if let TyKind::RawPtr(inner, _) = t.kind()
                 && let TyKind::Adt(r) = inner.kind()
             {
@@ -2330,7 +2351,7 @@ pub(crate) fn field_types(cx: &Cx, id: TypeDeclId) -> Vec<Ty> {
     let mut out = vec![];
     cx.k.type_decls[id]
         .kind
-        .dyn_visit(|f: &charon_lib::ast::Field| out.push(f.ty.clone()));
+        .visit_once(|f: &charon_lib::ast::Field| out.push(f.ty.clone()));
     out
 }
 

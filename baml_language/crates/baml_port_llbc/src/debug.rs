@@ -7,11 +7,13 @@ use crate::lower::Lower;
 use crate::results::FnIr;
 use crate::std_path::is_os_text;
 use crate::std_table::{fmt_accessor, is_support, peeled, result_tys, rstd, take};
+use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use charon_lib::ast::llbc_ast::{ExprBody, StatementKind};
 use charon_lib::ast::{
-    AstVisitable, DynPredicate, Field, FnOperand, FnPtr, FnPtrKind, FunDeclId, FunSource, PathElem,
-    Rvalue, ScalarTy, TraitImpl, Ty, TyKind, TypeDeclKind, TypeDeclRef, TypeVarId, UnOp, VariantId,
+    BodyVisitable, DynPredicate, Field, FnOperand, FnPtr, FnPtrKind, FunDeclId, FunSource,
+    PathElem, Rvalue, ScalarTy, TraitImpl, Ty, TyKind, TypeDeclKind, TypeDeclRef, TypeVarId, UnOp,
+    VariantId,
 };
 use std::collections::BTreeSet;
 
@@ -30,7 +32,7 @@ pub(crate) fn shown(cx: &Cx, body: &ExprBody) -> Vec<Ty> {
         TyKind::DynTrait(p) => is_dyn(cx, p),
         _ => false,
     };
-    body.body.dyn_visit(|s: &StatementKind| match s {
+    body.body.dyn_visit_in_body(|s: &StatementKind| match s {
         StatementKind::Assign(to, rv) if dynamic(&to.ty) => {
             if let Rvalue::UnaryOp(UnOp::Cast(_), of) = &**rv {
                 out.push(of.ty().clone());
@@ -259,7 +261,7 @@ pub(crate) fn named(l: &mut Lower, x: Expr, t: &Ty) -> (Expr, Option<Stmt>) {
 fn derives_generically(cx: &Cx, r: &TypeDeclRef) -> bool {
     let mut recursive = false;
     for t in cx.field_tys(r.id) {
-        t.dyn_visit(|t: &Ty| {
+        t.visit_once(|t: &Ty| {
             recursive |= matches!(t.kind(), TyKind::Adt(of) if of.id == r.id);
         });
     }
@@ -352,11 +354,8 @@ fn fields_text(
 }
 
 fn debug_impl<'k>(cx: &Cx<'k>, r: &TypeDeclRef) -> Option<&'k TraitImpl> {
-    cx.k.trait_impls.iter().find(|imp| {
-        matches!(imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-            Some(TyKind::Adt(of)) if of.id == r.id)
-            && cx.item_key(imp.impl_trait.id) == DEBUG
-    })
+    cx.impls_for(r.id)
+        .find(|imp| cx.item_key(imp.impl_trait.id) == DEBUG)
 }
 
 /// The `fmt` of the ported `Debug` impl for `r`. What formats a type argument

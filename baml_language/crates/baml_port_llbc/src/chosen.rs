@@ -8,7 +8,7 @@ use crate::ir::{Block, Expr, LocalId, Origin, Stmt};
 use crate::lower::Lower;
 use charon_lib::ast::llbc_ast::{ExprBody, Statement, StatementKind};
 use charon_lib::ast::{
-    AggregateKind, AstVisitable, BorrowKind, IntTy, IntegerTy, Operand, Place, PlaceKind,
+    AggregateKind, BodyVisitable, BorrowKind, IntTy, IntegerTy, Operand, Place, PlaceKind,
     ProjectionElem, Rvalue, ScalarTy, Ty, TyKind,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -107,7 +107,7 @@ fn moves(cx: &Cx, dest: &Place, value: &Rvalue) -> Vec<(Slot, Source)> {
 fn chosen(cx: &Cx, body: &ExprBody) -> BTreeMap<Slot, BTreeSet<LocalId>> {
     let mut from: BTreeMap<Slot, Vec<Source>> = BTreeMap::new();
     let mut written: BTreeSet<Slot> = BTreeSet::new();
-    body.body.dyn_visit(|s: &Statement| match &s.kind {
+    body.body.dyn_visit_in_body(|s: &Statement| match &s.kind {
         StatementKind::Assign(dest, value) => {
             for (to, source) in moves(cx, dest, value) {
                 from.entry(to).or_default().push(source);
