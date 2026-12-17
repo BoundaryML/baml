@@ -737,7 +737,7 @@ pub(crate) fn decode_value_lean(
         },
         RealizedTy::Bigint => match node {
             JsonVal::Int(i) => Ok(w.alloc_bigint_i128_val(i128::from(*i))),
-            JsonVal::BigInt(s) => {
+            JsonVal::BigInt(s) | JsonVal::String(s) => {
                 let limbs = decimal_to_twos_comp_limbs(s)?;
                 Ok(w.alloc_bigint_val(&limbs))
             }
@@ -1080,6 +1080,12 @@ unsafe fn encode_value_json_depth(
         }
         let s = f.to_string();
         out.push_str(&s);
+        // Preserve float-vs-integer distinction at the JSON boundary (matching
+        // `serde_json`) so large integral floats like `9007199254740992.0`
+        // remain JS `number` rather than being treated as unsafe integers.
+        if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+            out.push_str(".0");
+        }
         return Ok(());
     }
     let Some(layout) = (unsafe { value_layout(val) }) else {

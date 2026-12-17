@@ -29,6 +29,7 @@ pub mod embed;
 #[cfg(stackless)]
 pub mod embed_json;
 pub mod json;
+pub mod json_stream;
 pub mod native_abi;
 pub mod ops;
 pub mod output;

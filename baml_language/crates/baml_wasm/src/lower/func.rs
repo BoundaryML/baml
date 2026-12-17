@@ -6,7 +6,7 @@ use baml_bcu::mir::{
     Rvalue, StatementKind, Terminator as MirTerminator,
 };
 use baml_native_plan::{
-    patterns::match_plain_spawn,
+    patterns::{count_all_local_non_drop_mentions, match_plain_spawn_with_counts},
     reach::{CallValAbi, CompiledFuncSpec},
     runtime_imports::RtImport,
     safepoint::analyze_safepoint_points,
@@ -871,7 +871,7 @@ impl FnCx<'_, '_> {
             let l = 1 + p_idx;
             if l < self.body.locals.len() && self.body.locals[l].is_captured {
                 let v = self.read_local_boxed(Local(l));
-                let cell = self.rt_out(RtImport::AllocCell, &[A::W, A::V(v)])?;
+                let cell = self.alloc_cell_fast(v)?;
                 self.write_local(Local(l), Val::Boxed(cell));
             }
         }
@@ -887,6 +887,7 @@ impl FnCx<'_, '_> {
         let entry = self.blocks[self.body.entry.0];
         self.goto(entry);
 
+        let mut local_mention_counts: Option<Vec<usize>> = None;
         for bb_idx in 0..self.body.blocks.len() {
             let mir_bb = &self.body.blocks[bb_idx];
             self.switch_to(self.blocks[bb_idx]);
@@ -894,7 +895,19 @@ impl FnCx<'_, '_> {
             self.sync_shielded(mir_bb.shielded);
             self.sync_handling(mir_bb.handling);
             self.unwind = self.validate_unwind(mir_bb.unwind)?;
-            let plain_spawn = match_plain_spawn(self.m.program, self.m.reach, self.body, bb_idx);
+            let plain_spawn = if matches!(mir_bb.terminator, Some(MirTerminator::Spawn { .. })) {
+                let counts = local_mention_counts
+                    .get_or_insert_with(|| count_all_local_non_drop_mentions(self.body));
+                match_plain_spawn_with_counts(
+                    self.m.program,
+                    self.m.reach,
+                    self.body,
+                    bb_idx,
+                    counts,
+                )
+            } else {
+                None
+            };
             for (si, stmt) in mir_bb.statements.iter().enumerate() {
                 if let Some(ps) = &plain_spawn
                     && ps.skip_stmts.contains(&si)
@@ -937,7 +950,7 @@ impl FnCx<'_, '_> {
                 } else {
                     self.null_val()
                 };
-                let cell = self.rt_out(RtImport::AllocCell, &[A::W, A::V(init)])?;
+                let cell = self.alloc_cell_fast(init)?;
                 self.write_local(*local, Val::Boxed(cell));
             }
             StatementKind::StoreGlobal { global, value } => {

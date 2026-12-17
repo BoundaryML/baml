@@ -1131,10 +1131,15 @@ pub unsafe fn parse_json_value(
     raw: &str,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    let serde_val: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
-    let node = JsonNode::from_serde(serde_val)?;
     let jty = unsafe { ty_from_ptr(ty) };
+    match unsafe {
+        crate::json_stream::parse_json_str_direct(worker, raw, jty, JsonReadOpts::default())
+    } {
+        Ok(v) => return Ok(v),
+        Err(crate::json_stream::DirectParseErr::Parse(msg)) => return Err(msg),
+        Err(crate::json_stream::DirectParseErr::Fallback) => {}
+    }
+    let node = crate::json_stream::parse_json_str_to_node(raw)?;
     match unsafe { parse_json_node_fast(worker, &node, jty, JsonReadOpts::default()) } {
         Ok(v) => Ok(v),
         Err(FastDecodeErr::Decode(e)) => Err(e.into_display_string()),
@@ -1150,14 +1155,17 @@ pub unsafe fn parse_json_value_structural(
     raw: &str,
     ty: *const TypeObject,
 ) -> Result<Value, String> {
-    let serde_val: serde_json::Value =
-        serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))?;
-    let node = JsonNode::from_serde(serde_val)?;
     let jty = unsafe { ty_from_ptr(ty) };
     let opts = JsonReadOpts {
         aliased: false,
         skip_top_custom_hook: true,
     };
+    match unsafe { crate::json_stream::parse_json_str_direct(worker, raw, jty, opts) } {
+        Ok(v) => return Ok(v),
+        Err(crate::json_stream::DirectParseErr::Parse(msg)) => return Err(msg),
+        Err(crate::json_stream::DirectParseErr::Fallback) => {}
+    }
+    let node = crate::json_stream::parse_json_str_to_node(raw)?;
     match unsafe { parse_json_node_fast(worker, &node, jty, opts) } {
         Ok(v) => Ok(v),
         Err(FastDecodeErr::Decode(e)) => Err(e.into_display_string()),
@@ -1169,7 +1177,7 @@ pub unsafe fn parse_json_value_structural(
 
 /// Parses a signed decimal integer string into a `BigInt`, enforcing
 /// `baml_type::MAX_BIGINT_DECIMAL_DIGITS` and `baml_type::MAX_BIGINT_BITS`.
-fn parse_decimal_bigint(text: &str) -> Option<BigInt> {
+pub(crate) fn parse_decimal_bigint(text: &str) -> Option<BigInt> {
     let (negative, digits) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
         Some(b'+') => (false, &text[1..]),

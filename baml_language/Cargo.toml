@@ -591,8 +591,13 @@ lto = "fat"
 [profile.dist]
 inherits = "release"
 
+# Size-optimized static archive profile for wasm32 runtime and std_* crates.
+# Keeps symbols intact for `wasm-ld --gc-sections` while stripping debuginfo.
 [profile.wasm-runtime]
 inherits = "release"
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
 panic = "abort"
 strip = "debuginfo"
 
