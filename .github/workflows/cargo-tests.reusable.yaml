@@ -1747,7 +1747,7 @@ jobs:
         if: matrix.os-label == 'linux'
         run: |
           set -euo pipefail
-          ./baml_language/target/debug/baml-cli --agent-skill-check off build --wasm \
+          ./baml_language/target/debug/baml-cli build --wasm \
             --project-dir examples/wasm-reflect-demo \
             -f eval_baml \
             -o examples/wasm-reflect-demo/dist/playground
