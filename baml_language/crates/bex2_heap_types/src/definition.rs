@@ -37,7 +37,10 @@ impl<Contents, Outside> Definition<Contents, Outside> {
         let mut end = 0;
         spans.into_iter().all(|(offset, len)| {
             let apart = offset >= end;
-            end = offset.saturating_add(len);
+            let Some(next) = offset.checked_add(len) else {
+                return false;
+            };
+            end = next;
             apart && end <= size
         })
     }

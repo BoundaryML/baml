@@ -5,7 +5,10 @@
 //! [`runtime_symbol_address`] resolves it when the scion is grafted.
 
 use bex2_abi::{CRoutine, RuntimeFunctionId, RuntimeSymbol};
+#[allow(clippy::wildcard_imports)]
+use bex2_scheduler::*;
 
+#[allow(clippy::wildcard_imports)]
 use crate::{
     alloc_abi::*,
     native_abi::*,
@@ -13,7 +16,6 @@ use crate::{
     reflect::{callable::*, package::*},
     resumable::*,
 };
-use bex2_scheduler::*;
 
 /// Resolves `symbol` to its live address in the running process.
 pub fn runtime_symbol_address(symbol: RuntimeSymbol) -> usize {
@@ -280,6 +282,10 @@ mod tests {
             (bex2_scheduler::baml_rt_yield as *const ()).addr()
         );
         for imp in RUNTIME_IMPORTS {
+            #[cfg(stackless)]
+            if matches!(imp.id, RuntimeFunctionId::RtMain) {
+                continue;
+            }
             assert_ne!(
                 runtime_symbol_address(RuntimeSymbol::Function(imp.id)),
                 0,

@@ -9,14 +9,19 @@
 //! sections and writing each fixup. It involves no knowledge of any
 //! processor's instructions, or of which declaration a place belongs to.
 //!
-//! Every arena is laid out this way. What differs is what is done with
-//! the result. A package made at run time is
+//! Every arena is laid out this way, by [`ImageLayout::lay_out`]. What
+//! differs is what is done with the result. A package made at run time is
 //! an [`ArenaImage`], which the runtime places in an arena it maps. The
 //! static program's is written into the executable, where the system
 //! linker does what it can of the fixups.
 
+mod definition;
+mod layout;
+
 use bex2_heap_types::{FixupValue, ImageExtents, ImageSection, ImageTextId, LangPackage, TypeDesc};
 use borsh::{BorshDeserialize, BorshSerialize};
+pub use definition::*;
+pub use layout::*;
 
 use crate::RuntimeSymbol;
 

@@ -299,12 +299,17 @@ fn expand_bake(input: &DeriveInput) -> Result<TokenStream2> {
                     (#before).next_multiple_of(::core::mem::align_of::<#element>());
             }
 
+            const _: () = assert!(
+                ::core::mem::align_of::<#element>() <= 16,
+                "tailed arena object elements cannot exceed 16-byte arena alignment"
+            );
+
             impl crate::BakeTailed for #name {
                 const ALIGN: usize = 16;
 
                 fn size_with_tail(len: usize) -> usize {
                     (Self::BAKED_TAIL_OFFSET + len * ::core::mem::size_of::<#element>())
-                        .next_multiple_of(16)
+                        .next_multiple_of(Self::ALIGN)
                 }
 
                 fn tail_len<Outside>(recipe: &Self::Recipe<Outside>) -> usize {
@@ -457,11 +462,30 @@ fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenSt
         });
     }
 
-    Ok(quote! {
-        #[doc = #docs]
-        pub enum #recipe<Outside> {
-            #(#recipe_variants,)*
+    let has_fields = data.variants.iter().any(|v| !v.fields.is_empty());
+    let recipe_decl = if has_fields {
+        quote! {
+            #[doc = #docs]
+            pub enum #recipe<Outside> {
+                #(#recipe_variants,)*
+            }
         }
+    } else {
+        quote! {
+            #[doc = #docs]
+            pub enum #recipe {
+                #(#recipe_variants,)*
+            }
+        }
+    };
+    let recipe_type = if has_fields {
+        quote! { #recipe<Outside> }
+    } else {
+        quote! { #recipe }
+    };
+
+    Ok(quote! {
+        #recipe_decl
 
         const _: () = {
             #(#mirrors)*
@@ -477,7 +501,7 @@ fn expand_bake_enum(input: &DeriveInput, data: &syn::DataEnum) -> Result<TokenSt
             };
 
             impl crate::Bake for #name {
-                type Recipe<Outside> = #recipe<Outside>;
+                type Recipe<Outside> = #recipe_type;
 
                 fn bake<__Sink: crate::DefinitionSink>(
                     __recipe: Self::Recipe<__Sink::Outside>,

@@ -408,12 +408,19 @@ impl Registry {
                         .dynamic_rules()
                         .replace_option(prev_table, next_table)
                         .expect("single writer under DynamicPackages lock");
-                    let old_addr = old_table.addr().as_ptr() as usize;
-                    if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
-                        let layout = std::alloc::Layout::from_size_align(old_size, 16)
-                            .expect("rule table layout");
-                        // SAFETY: single-worker exclusive ownership; dynamic_rules no longer points here.
-                        unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
+                    // On single-threaded stackless WASM no concurrent reader can hold `old_table`,
+                    // so free it immediately. On multi-worker native builds, retain superseded
+                    // tables in `inner.rule_tables` until `Registry::release` so lock-free readers
+                    // in `read_dynamic_rules` never dereference a freed table.
+                    #[cfg(stackless)]
+                    {
+                        let old_addr = old_table.addr().as_ptr() as usize;
+                        if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
+                            let layout = std::alloc::Layout::from_size_align(old_size, 16)
+                                .expect("rule table layout");
+                            // SAFETY: single-threaded stackless build; `dynamic_rules` no longer points here.
+                            unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
+                        }
                     }
                 }
             }
@@ -832,15 +839,17 @@ pub unsafe fn register_dynamic_program_with_publish(
             .replace(prev_table, table)
             .expect("single writer under DynamicPackages lock");
 
-        // Free superseded dynamic rule tables immediately when running under
-        // single-worker exclusive ownership (no concurrent reader can hold a
-        // reference after the atomic pointer swap).
+        // Free superseded dynamic rule tables immediately on single-threaded
+        // stackless WASM; on multi-worker native builds retain them in
+        // `inner.rule_tables` until `Registry::release` so lock-free readers in
+        // `read_dynamic_rules` cannot race with deallocation.
+        #[cfg(stackless)]
         if let Some(old) = prev_table {
             let old_addr = old.addr().as_ptr() as usize;
             if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
                 let layout =
                     std::alloc::Layout::from_size_align(old_size, 16).expect("rule table layout");
-                // SAFETY: caller guarantees no other thread runs compiled code during registration.
+                // SAFETY: single-threaded stackless build; atomic swap already published.
                 unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
             }
         }

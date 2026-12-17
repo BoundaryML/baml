@@ -352,9 +352,10 @@ impl Drop for PackageArenaBuilder {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use std::ptr::NonNull;
+    use std::{
+        ptr::NonNull,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
 
     use bex2_heap_types::{
         ImageExtents, MapEntry, PackageArena, SharedStr, StringHash, StringObject,
