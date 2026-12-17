@@ -22,6 +22,9 @@ use baml_db::{
 use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
 
+#[path = "common/corpus_suites.rs"]
+mod corpus_suites;
+
 /// Compiles a single-package BAML source string through the full drop-Salsa
 /// `.bmeta` + `.bcu` -> `baml_mir_linker::link` + `optimize` pipeline.
 fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
@@ -241,14 +244,28 @@ fn compile_and_run_single(
     Exe::link(entry_fn, &obj).run_ok(args, envs)
 }
 
-/// One `#[test]` per BAML test-suite run: `test_name: "suite", [files], [excludes];`
-/// (see [`run_baml_src_test_suite`]).
-macro_rules! baml_src_suites {
-    ($($test:ident: $suite:literal, [$($file:literal),* $(,)?], [$($exclude:literal),* $(,)?];)*) => {
+/// Emits one `#[test]` per entry from [`corpus_suites::for_each_corpus_suite`].
+macro_rules! emit_cranelift_corpus_suites {
+    ($(
+        $test:ident:
+            root = $root:literal,
+            suite = $suite:literal,
+            files = [$($file:literal),* $(,)?],
+            excludes = [$($exclude:literal),* $(,)?],
+            cranelift_excludes = [$($cl_exclude:literal),* $(,)?],
+            wasm_excludes = [$($wasm_exclude:literal),* $(,)?],
+            cranelift_envs = [$($env:expr),* $(,)?];
+    )*) => {
         $(
             #[test]
             fn $test() {
-                let summary = run_baml_src_test_suite($suite, &[$($file),*], &[$($exclude),*]);
+                let summary = run_baml_test_suite_from_root(
+                    $root,
+                    $suite,
+                    &[$($file),*],
+                    &[$($exclude,)* $($cl_exclude),*],
+                    &[$($env),*],
+                );
                 eprintln!("{}: {summary}", $suite);
             }
         )*
@@ -3546,21 +3563,8 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
 // Native runs of `baml_src` test files (via `testing.registry()`)
 // ============================================================================
 
-/// Loads real BAML test files from `crates/baml_tests/baml_src/<rel>` with
-/// their exact relative paths (preserving namespaces), compiles them
-/// together with a tiny driver that invokes the standard pure-BAML
-/// `testing.registry().run_filtered(...)` runner, links a native executable,
-/// and runs it under `BAML_GC_STRESS=1`.
-fn run_baml_src_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&str]) -> String {
-    run_baml_test_suite_from_root("baml_src", suite_name, rel_files, excludes, &[])
-}
-
-fn run_native_baml_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&str]) -> String {
-    run_baml_test_suite_from_root("native_baml_src", suite_name, rel_files, excludes, &[])
-}
-
-/// Runs the suite under `BAML_GC_STRESS=1` plus `envs`, which override the
-/// inherited environment.
+/// Runs a corpus suite from `crates/baml_tests/<root_dir>` under
+/// `BAML_GC_STRESS=1` plus `envs` (which override the inherited environment).
 fn run_baml_test_suite_from_root(
     root_dir: &str,
     suite_name: &str,
@@ -3648,238 +3652,7 @@ function __cranelift_run_tests() -> string {{
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-baml_src_suites! {
-    e2e_baml_suite_reflect_type_of: "reflect_type_of",
-        ["reflect_type_of/reflect_type_of.baml"],
-        [];
-
-    e2e_baml_suite_reflect_type_of_generic: "reflect_type_of_generic",
-        ["reflect_type_of_generic/reflect_type_of_generic.baml"],
-        [];
-
-    e2e_baml_suite_type_kinds: "type_kinds",
-        ["type_kinds/type_kinds.baml"],
-        // Dynamic reflection tests (`Enum.new`, `Class.new`, `Package.compile`) are deferred.
-        [
-            "*runtime_package_*",
-            "*enum_rebuilt_from_reflected_rows_keeps_skip*",
-            "*nested_views_of_a_runtime_type_keep_its_definitions*",
-            "*map_key_type_view_keeps_runtime_definitions*",
-        ];
-
-    e2e_baml_suite_reflect_type_method: "reflect_type_method",
-        [
-            "reflect_type_method/reflect_type_method.baml",
-            "reflect_type_method/models/models.baml",
-        ],
-        // Dynamic `Class.builder` test is deferred.
-        ["*class.Builder.type()*"];
-
-    e2e_baml_suite_reflect_instantiate: "reflect_instantiate",
-        ["reflect_instantiate/reflect_instantiate.baml"],
-        // Dynamic `Class.new` / `Enum.new` tests are deferred.
-        [
-            "*instantiate builds a class created at runtime*",
-            "*value_of works on an enum created at runtime*",
-        ];
-
-    e2e_baml_suite_reflect_shadowing: "reflect_shadowing",
-        ["reflect_shadowing/main.baml"],
-        [];
-
-    e2e_baml_suite_tuples_reflection: "tuples_reflection",
-        ["tuples/reflection.baml"],
-        // Dynamic `Class.new` / `Interface.implementation` tests are deferred.
-        [
-            "*tuple_to_baml_spells_nested_runtime_classes*",
-            "*witness_*",
-            "*non_equivalent_same_name_classes_in_tuple_slots_fail_before_render*",
-            "*equivalent_same_name_classes_behind_tuple_fields_still_render*",
-            "*open_interface_in_a_tuple_slot_is_rejected*",
-        ];
-
-    e2e_baml_suite_tuples: "tuples",
-        [
-            "tuples/tuples.baml",
-            "tuples/patterns.baml",
-            "tuples/recursive_aliases.baml",
-            "tuples/element_tests.baml",
-        ],
-        // `baml.sap` is not supported in native builds yet.
-        ["*tuple_sap_parse*"];
-
-    e2e_baml_suite_list_map_spread: "list_map_spread",
-        ["list_map_spread/list_map_spread.baml"],
-        [];
-
-    e2e_baml_suite_optional_chain_once: "optional_chain_once",
-        ["optional_chain_once/once.baml"],
-        [];
-
-    e2e_baml_suite_match_guard_writes: "match_guard_writes",
-        ["match_guard_writes/guard_writes.baml"],
-        [];
-
-    e2e_baml_suite_type_reflection: "type_reflection",
-        ["type_reflection/type_reflection.baml"],
-        // These 4 tests call `ai.internal.get_return_type` (LLM package, not `reflect.*`).
-        ["*eq_type_values_*", "*neq_type_values_*"];
-
-    e2e_baml_suite_reflect_call_any_and_signature: "reflect_call_any_phase1",
-        [
-            "reflect_call_any_phase1/call_any_absent_optional_fires_callee_default/call_any_absent_optional_fires_callee_default.baml",
-            "reflect_call_any_phase1/call_any_accepts_a_value_of_a_literal_type/call_any_accepts_a_value_of_a_literal_type.baml",
-            "reflect_call_any_phase1/call_any_accepts_a_variant_of_its_variant_type/call_any_accepts_a_variant_of_its_variant_type.baml",
-            "reflect_call_any_phase1/call_any_bound_method_callee/call_any_bound_method_callee.baml",
-            "reflect_call_any_phase1/call_any_dispatches_named_args/call_any_dispatches_named_args.baml",
-            "reflect_call_any_phase1/call_any_heterogeneous_tool_map_dispatch/call_any_heterogeneous_tool_map_dispatch.baml",
-            "reflect_call_any_phase1/call_any_inferred_and_explicit_class_returns_match/call_any_inferred_and_explicit_class_returns_match.baml",
-            "reflect_call_any_phase1/call_any_inferred_and_explicit_list_returns_match/call_any_inferred_and_explicit_list_returns_match.baml",
-            "reflect_call_any_phase1/call_any_inferred_and_explicit_map_returns_match/call_any_inferred_and_explicit_map_returns_match.baml",
-            "reflect_call_any_phase1/call_any_inferred_and_explicit_throws_match/call_any_inferred_and_explicit_throws_match.baml",
-            "reflect_call_any_phase1/call_any_infers_pins_from_function_value/call_any_infers_pins_from_function_value.baml",
-            "reflect_call_any_phase1/call_any_invalid_argument_error_carries_types/call_any_invalid_argument_error_carries_types.baml",
-            "reflect_call_any_phase1/call_any_lambda_callee/call_any_lambda_callee.baml",
-            "reflect_call_any_phase1/call_any_propagates_callee_typed_throw/call_any_propagates_callee_typed_throw.baml",
-            "reflect_call_any_phase1/call_any_rejects_missing_key_and_type_mismatches/call_any_rejects_missing_key_and_type_mismatches.baml",
-            "reflect_call_any_phase1/call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml",
-            "reflect_call_any_phase1/call_any_widens_int_for_float_param/call_any_widens_int_for_float_param.baml",
-            "reflect_call_any_phase1/get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml",
-            "reflect_call_any_phase1/get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml",
-            "reflect_call_any_phase1/get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml",
-            "reflect_call_any_phase1/instantiated_generic_function_reflects_precisely_and_dispatches/instantiated_generic_function_reflects_precisely_and_dispatches.baml",
-            "reflect_call_any_phase1/json_rejects_unknown_uint8array_call_any_results/json_rejects_unknown_uint8array_call_any_results.baml",
-            "reflect_call_any_phase1/json_serializes_unknown_call_any_results_by_runtime_value/json_serializes_unknown_call_any_results_by_runtime_value.baml",
-            "reflect_call_any_phase1/pinned_any_function_specializes_a_generic_value/pinned_any_function_specializes_a_generic_value.baml",
-            "reflect_call_any_phase1/pinned_call_any_runs_the_inferred_instantiation/pinned_call_any_runs_the_inferred_instantiation.baml",
-            "reflect_call_any_phase1/signature_bound_method_drops_receiver/signature_bound_method_drops_receiver.baml",
-            "reflect_call_any_phase1/signature_object_literal_construction/signature_object_literal_construction.baml",
-            "reflect_call_any_phase1/signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
-        ],
-        // These 2 tests invoke `@render_prompt` (LLM `ai` package prompt renderer, not `reflect.*`).
-        [
-            "*call_any_still_invokes_a_non_generic_companion*",
-            "*get_function_still_extracts_a_non_generic_companion*",
-        ];
-}
-
-// ============================================================================
-// Broad Type-System & Reflection Native AOT Suites (via `testing.registry()`)
-// ============================================================================
-
-baml_src_suites! {
-    e2e_baml_typesys_class_type_args_at_runtime: "class_type_args_at_runtime",
-        ["class_type_args_at_runtime/class_type_args_at_runtime.baml"],
-        [];
-
-    e2e_baml_typesys_generic_match_rigid: "generic_match_rigid",
-        ["generic_match_rigid/generic_match_rigid.baml"],
-        [];
-
-    e2e_baml_typesys_generic_match_subtype: "generic_match_subtype",
-        ["generic_match_subtype/generic_match_subtype.baml"],
-        [];
-
-    e2e_baml_typesys_generic_match_typevar: "generic_match_typevar",
-        ["generic_match_typevar/generic_match_typevar.baml"],
-        [];
-
-    e2e_baml_typesys_literal_pattern_membership: "literal_pattern_membership",
-        ["literal_pattern_membership/literal_pattern_membership.baml"],
-        [];
-
-    e2e_baml_typesys_match_container_types: "match_container_types",
-        ["match_container_types/match_container_types.baml"],
-        [];
-
-    e2e_baml_typesys_match_enum_types: "match_enum_types",
-        ["match_enum_types/match_enum_types.baml"],
-        [];
-
-    e2e_baml_typesys_match_types: "match_types",
-        ["match_types/match_types.baml"],
-        [];
-
-    e2e_baml_typesys_match_union_typevar: "match_union_typevar",
-        ["match_union_typevar/match_union_typevar.baml"],
-        [];
-
-    e2e_baml_typesys_recursive_alias_membership: "recursive_alias_membership",
-        ["recursive_alias_membership/recursive_alias_membership.baml"],
-        [];
-
-    e2e_baml_typesys_scoped_type_bindings: "scoped_type_bindings",
-        [
-            "scoped_type_bindings/unreflect_call/unreflect_call.baml",
-            "scoped_type_bindings/unreflect_word/unreflect_word.baml",
-            "scoped_type_bindings/scoped_type_bindings.baml",
-        ],
-        // Dynamic `reflect.Class._new` test is deferred.
-        ["*an agent spec takes a scoped runtime type*"];
-
-    e2e_baml_typesys_type_value_narrowing: "type_value_narrowing",
-        ["type_value_narrowing/type_value_narrowing.baml"],
-        [];
-
-    e2e_baml_typesys_unit_type: "unit_type",
-        ["unit_type/unit_type.baml"],
-        // 1 dynamic `Package.compile` test (deferred) + 2 explicit `r.cleanup(); r.cleanup()`
-        // tests tracking pre-existing AOT `baml.Cleanup` idempotency bug (runs 3x under GC stress).
-        [
-            "*a compiled package's tests are members of their declared type*",
-            "*cleanup declared with a null return is the finalizer and runs once*",
-            "*cleanup declared with an alias of the unit type is the finalizer too*",
-        ];
-
-    e2e_baml_typesys_function_union_members: "function_union_members",
-        ["function_union_members/function_union_members.baml"],
-        [];
-
-    e2e_baml_typesys_future_types: "future_types",
-        ["future_types/future_types.baml"],
-        [];
-
-    e2e_baml_typesys_interfaces_associated_types: "interfaces_associated_types",
-        ["interfaces_associated_types/interfaces_associated_types.baml"],
-        [];
-
-    e2e_baml_typesys_interfaces_class_generics: "interfaces_class_generics",
-        ["interfaces_class_generics/interfaces_class_generics.baml"],
-        [];
-
-    e2e_baml_typesys_bound_method_assignment: "bound_method_assignment",
-        ["bound_method_assignment/main.baml"],
-        [];
-
-    e2e_baml_typesys_generic_function_values: "generic_function_values",
-        ["generic_function_values/generic_function_values.baml"],
-        [];
-
-    e2e_baml_typesys_let_type_bounds: "let_type_bounds",
-        ["let_type_bounds/let_type_bounds.baml"],
-        [
-            // Dynamic `reflect.Class.new` (deferred Step 4)
-            "a runtime class extracts through a bounded generic function",
-        ];
-
-    e2e_baml_typesys_kind_views_as_types: "kind_views_as_types",
-        [
-            "kind_views_as_types/implements_any_type.baml",
-            "kind_views_as_types/kind_views_as_types.baml",
-            "kind_views_as_types/user_type_views.baml",
-        ],
-        [
-            // Dynamic `reflect.Class.new` / `reflect.Enum.new` / `reflect.Class.builder` / `reflect.Package.compile` (deferred Step 4)
-            "a class kind and an array of it are field types",
-            "a builder field and a pending union take kinds",
-            "class and enum kinds are named like their type",
-            "a class field takes a user view",
-            "extends takes a user view for a field",
-            "a builder field and a pending union take user views",
-            "with_types mounts a user view",
-            "a user view of int behaves like reflect.Type.of<int>()",
-        ];
-}
+corpus_suites::for_each_corpus_suite!(emit_cranelift_corpus_suites);
 
 // ============================================================================
 // Multi-package `reflect.Package.current()` vs `root()`
@@ -3973,42 +3746,6 @@ function main_test() -> string {
 }
 
 // ============================================================================
-// Additional Static Type-System Suites (Aliases, Intersections, Inferred Generics)
-// ============================================================================
-
-baml_src_suites! {
-    e2e_baml_typesys_alias_bounds: "alias_bounds",
-        ["alias_bounds/alias_bounds.baml"],
-        [];
-
-    e2e_baml_typesys_intersection_bounds: "intersection_bounds",
-        ["intersection_bounds/intersection_bounds.baml"],
-        [];
-
-    e2e_baml_typesys_inferred_generic_type_args: "inferred_generic_type_args",
-        ["inferred_generic_type_args/inferred_generic_type_args.baml"],
-        [];
-
-    e2e_baml_typesys_optional_chain_type_args: "optional_chain_type_args",
-        ["optional_chain_type_args/optional_chain_type_args.baml"],
-        [];
-}
-
-// ============================================================================
-// Universal `baml.ops.Equals` (with `hash`) & Unbounded `map<K, V>` Suites
-// ============================================================================
-
-baml_src_suites! {
-    e2e_baml_hash_runtime: "hash_runtime",
-        ["hash_runtime/hashing.baml"],
-        [];
-
-    e2e_baml_map_hash: "map_hash",
-        ["map_hash/map_hash.baml"],
-        [];
-}
-
-// ============================================================================
 // Concurrent push/pop on one array from several workers
 // ============================================================================
 
@@ -4058,200 +3795,6 @@ function main_test() -> int {
         CompileOptions::default(),
     );
     assert_eq!(out, "0", "readers saw torn values");
-}
-
-baml_src_suites! {
-    e2e_baml_suite_values_and_dispatch: "values_and_dispatch",
-        [
-            "floats/floats.baml",
-            "ints/ints.baml",
-            "bigints/bigints.baml",
-            "arrays/sort_compare.baml",
-            "comparable_sort/comparable_sort.baml",
-            "tuples/ordering.baml",
-            "hash/hasher.baml",
-            "unknown_error/unknown_error.baml",
-            "dispatch_binary_ops/dispatch_binary_ops.baml",
-            "generic_interface_methods/virtual_calls_with_type_args.baml",
-            "enum_variant_patterns/enum_variant_or_pattern_guard.baml",
-            "class_keyed_maps/class_keyed_map_growth.baml",
-            "truthiness_unknown/truthiness_of_unknown.baml",
-            "recursive_alias_json/decode_recursive_alias.baml",
-            "universal_map_keys/universal_map_keys.baml",
-            "structural_container_ops/structural_container_ops.baml",
-            "string_array_element_types/string_array_element_types.baml",
-            "impl_matching/function_type_parameter_spelling.baml",
-            "impl_matching/union_optional_template.baml",
-            "impl_matching/nested_unions.baml",
-            "impl_matching/recursive_alias_equality.baml",
-            "indirect_calls/indirect_call_optional_and_kwargs.baml",
-            "indirect_calls/indirect_call_many_type_args.baml",
-        ],
-        [
-            // BUG: native and VM disagree on these; native fails them.
-            // - `(42n).to_json()` is not equal to the int `42`.
-            "*test_bigint_to_json_returns_number*",
-            // - A cycle through a tuple renders as `<...>`, where the VM renders `…`.
-            "*string_rendering_terminates_on_cycles_through_tuples*",
-            "*override_rendering_terminates_on_cycles_through_tuples*",
-            // - `UnknownError` loses the trace and context of the error it wraps.
-            "*unknown_error_preserves_origin_trace*",
-            "*unknown_error_interface_dispatch_preserves_context*",
-            "*unknown_error_callback_preserves_context*",
-            "*unknown_error_reflect_preserves_context*",
-            "*unknown_error_reflect_names_callee*",
-        ];
-
-    e2e_baml_suite_reflection: "reflection",
-        [
-            "anyclass_reflection_phase1/anyclass_fields_and_metadata/anyclass_fields_and_metadata.baml",
-            "bound_method_assignment/specialized_bound_methods/specialized_bound_methods.baml",
-            "cleanup/generic_hooks_type_args/generic_hooks_type_args.baml",
-            "from_json_interface/nested_generic_envelope/nested_generic_envelope.baml",
-            "item_projections/projection_keeps_interface_args/projection_keeps_interface_args.baml",
-            "map_hash/suspending_hooks/suspending_hooks.baml",
-            "reflect_call_any_phase1/function_kinds_and_call_any/function_kinds_and_call_any.baml",
-            "reflect_instantiate/instantiate_enum_tuple_and_to_baml/instantiate_enum_tuple_and_to_baml.baml",
-            "reflect_instantiate/kind_views_and_instantiate/kind_views_and_instantiate.baml",
-            "reflect_lookups/package_lookups_and_async_call_any/package_lookups_and_async_call_any.baml",
-            "reflect_type_of/equality_and_of_value/equality_and_of_value.baml",
-            "reflect_type_of_generic/type_args_through_values_and_dispatch/type_args_through_values_and_dispatch.baml",
-            "scoped_type_bindings/bound_method_let_type/bound_method_let_type.baml",
-            "type_kinds/adversarial_edge_cases/adversarial_edge_cases.baml",
-            "type_kinds/forged_receivers/forged_receivers.baml",
-            "type_kinds/implements_and_renderable/implements_and_renderable.baml",
-        ],
-        [];
-
-    e2e_baml_suite_core_language: "core_language",
-        [
-            "functions/functions.baml",
-            "functions/fib_and_mixed_arithmetic.baml",
-            "operators/operators.baml",
-            "floats/float_remainder_edges.baml",
-            "truthiness/truthiness.baml",
-            "truthiness/union_condition_values.baml",
-            "classes/classes.baml",
-            "arrays/arrays.baml",
-            "maps/maps.baml",
-            "is_operator/is_operator.baml",
-            "closures/closures.baml",
-            "closures/cells.baml",
-            "lambdas/lambdas.baml",
-            "iter/iter.baml",
-            "iter/array_callbacks_on_ints.baml",
-            "strings/length_and_array_at_values.baml",
-            "interfaces/virtual_field_offsets.baml",
-            "defer_blocks/defer.baml",
-            "defer_blocks/multi_frame_throw_unwind.baml",
-        ],
-        [];
-}
-
-/// Concurrency behavior on several workers: work stealing, semaphores, cancellation and
-/// collections that stop every worker. `BAML_WORKERS` is pinned so an inherited
-/// single-worker setting cannot hide cross-worker behavior.
-#[test]
-fn e2e_baml_suite_concurrency() {
-    let summary = run_baml_test_suite_from_root(
-        "baml_src",
-        "concurrency",
-        &[
-            "sync/sync.baml",
-            "sync/semaphore_opposite_order.baml",
-            "future_methods/future_methods.baml",
-            "future_all_settled/future_all_settled.baml",
-            "future_combinators/all_collects_in_order/all_collects_in_order.baml",
-            "future_combinators/all_rethrows_failure_to_catch/all_rethrows_failure_to_catch.baml",
-            "future_combinators/all_rethrows_first_input_failure_not_first_settled/all_rethrows_first_input_failure_not_first_settled.baml",
-            "future_combinators/all_settled_collects_in_order/all_settled_collects_in_order.baml",
-            "future_combinators/any_all_fail_errors_in_input_order/any_all_fail_errors_in_input_order.baml",
-            "future_combinators/any_all_fail_throws_allfailed/any_all_fail_throws_allfailed.baml",
-            "future_combinators/any_all_success_returns_a_value/any_all_success_returns_a_value.baml",
-            "future_combinators/any_returns_first_success/any_returns_first_success.baml",
-            "future_combinators/await_catch_binds_to_await_not_future/await_catch_binds_to_await_not_future.baml",
-            "future_combinators/await_inside_direct_closure/await_inside_direct_closure.baml",
-            "future_combinators/await_inside_map_lambda/await_inside_map_lambda.baml",
-            "future_combinators/race_returns_first_to_settle/race_returns_first_to_settle.baml",
-            "with_timeout/with_timeout.baml",
-            "with_timeout/timeout_type.baml",
-            "cancel_token/cancel_token.baml",
-            "cancel_token/cancel_return_count.baml",
-            "cancel_unwind/cancel_unwind.baml",
-            "spawn_throws/spawn_throws.baml",
-            "spawn_plan/spawn_plan.baml",
-            "spawn_panics/spawn_panics.baml",
-            "spawn_basic/par_sum_work_stealing.baml",
-            "panic_channel/user_panic_classes.baml",
-            "cleanup/cleanup.baml",
-            "cleanup/cleanup_shared_counter.baml",
-            "gc/stw_safepoint_tight_loop.baml",
-        ],
-        &[
-            // Dynamic reflection (`Interface.implementation`, `Class._extends`) is deferred.
-            "*reflection refuses a run-time baml.panics.Panic witness*",
-            "*reflection refuses a run-time witness for a user in_class_only interface*",
-            "*reflection refuses a dynamic class for an interface requiring baml.panics.Panic*",
-            // BUG: native and VM disagree on these; native fails them.
-            // - The `Panicked` outcome of `all_settled` loses the panic's original stack trace.
-            "*panic_and_input_cancellation_are_outcomes_with_context*",
-            // - `await_any` takes an input that already settled over the caller's cancellation.
-            "*await_any_delivers_cancellation_even_when_an_input_has_settled*",
-            // - Intermittently, `all_settled` records its own cancellation as an input outcome.
-            "*the_collectors_own_cancellation_is_not_an_input_outcome*",
-            // - A task spawned under a repeated semaphore is queued (`0:1`), not running (`1:0`).
-            "*a composite modifier applies its parts and a repeated semaphore is one slot*",
-            // - `with_timeout` reports its own deadline over the caller's cancellation.
-            "*with_timeout reports its caller's cancellation over its deadline*",
-        ],
-        &[("BAML_WORKERS", "4")],
-    );
-    eprintln!("concurrency: {summary}");
-}
-
-/// `native_baml_src` files that are not grouped by stdlib namespace: behavior the legacy VM
-/// does not share.
-#[test]
-fn e2e_baml_suite_native_only() {
-    let summary = run_native_baml_test_suite(
-        "native_only",
-        &[
-            "impl_matching/generic_function_type_impl.baml",
-            "impl_matching/large_union_without_a_match.baml",
-            "impl_matching/union_binding_across_members.baml",
-            "interfaces/requires_transitive/requires_transitive.baml",
-            "interfaces/requires_visits_each_once/requires_visits_each_once.baml",
-            "reflect_forged_package/reflect_forged_package.baml",
-            "task_report_host_unavailable/task_report_host_unavailable.baml",
-            "to_string_default/byte_array_rendering.baml",
-            "to_string_interface/cyclic_render/cyclic_render.baml",
-            "type_kinds/any_function_implements/any_function_implements.baml",
-            "type_kinds/to_baml_rendering/to_baml_rendering.baml",
-            "url/url_collections_json_and_io.baml",
-            "url/url_parsing_and_codecs.baml",
-        ],
-        &[],
-    );
-    eprintln!("native_only: {summary}");
-}
-
-#[test]
-fn e2e_baml_suite_ns_sync_channel() {
-    let summary = run_native_baml_test_suite("sync_channel", &["sync/channel.baml"], &[]);
-    eprintln!("sync_channel: {summary}");
-}
-
-#[test]
-fn e2e_baml_suite_ns_spawn() {
-    let summary = run_native_baml_test_suite("spawn", &["spawn/task_id.baml"], &[]);
-    eprintln!("spawn: {summary}");
-}
-
-#[test]
-fn e2e_baml_suite_ns_rust_functions() {
-    let summary =
-        run_native_baml_test_suite("rust_functions", &["rust_functions/values.baml"], &[]);
-    eprintln!("rust_functions: {summary}");
 }
 
 #[test]
