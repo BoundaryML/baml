@@ -56,7 +56,7 @@ pub fn outside_suffix_of_folder(home: &Path, dir: &Path) -> Option<String> {
         hash.update(part.as_os_str().as_encoded_bytes());
         hash.update([0]);
     }
-    Some(hex::encode(&hash.finalize()[..4]))
+    Some(hex::encode(&hash.finalize()[..8]))
 }
 
 /// The path from the folder `from` to `to`, which are both absolute.

@@ -18,7 +18,7 @@ use baml_mir_linker::LinkedMirProgram;
 use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
     reporter::Reporter,
-    rust::{self, Outside, RustOptions, RustPackage},
+    rust::{self, RustOptions, RustPackage},
 };
 
 /// How much to optimize the user's Rust.
@@ -83,7 +83,7 @@ pub(crate) fn build_native_artifact(
 
     let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
     let home = rust::home_of(db, root);
-    let packages = reachable_rust(db, root, &home, linked, roots)?;
+    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, roots)?;
     let (object, extras) = if packages.is_empty() {
         config
             .reporter
@@ -100,7 +100,7 @@ pub(crate) fn build_native_artifact(
         );
         let (object, extras) = std::thread::scope(|scope| {
             let baml = scope.spawn(compile);
-            let rust = rust::build(&packages, &home, output_kind, config);
+            let rust = rust::build(&packages, &all, &home, output_kind, config);
             let baml = baml
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -136,21 +136,28 @@ pub(crate) fn build_native_artifact(
     Ok(std::fs::metadata(output_path).map_or(0, |metadata| metadata.len()))
 }
 
-/// The packages whose Rust functions the program can reach, with their crates
-/// written to disk.
+#[derive(Default)]
+struct ReachableRust {
+    /// The packages whose Rust functions the program can reach.
+    packages: Vec<RustPackage>,
+    /// Also those that only the Rust of the others uses.
+    all: Vec<RustPackage>,
+}
+
+/// The Rust that the program needs, with its crates written to disk.
 fn reachable_rust(
     db: &ProjectDatabase,
     root: SourceRoot,
     home: &rust::Home,
     linked: &LinkedMirProgram,
     roots: &CompileRoots,
-) -> Result<Vec<RustPackage>> {
+) -> Result<ReachableRust> {
     let needed: Vec<_> = baml_cranelift::reachable_user_rust_crates(linked, roots)
         .into_iter()
         .map(|needed| needed.package)
         .collect();
     if needed.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ReachableRust::default());
     }
     // The linked program has the packages in this order.
     let in_program: Vec<SourceRoot> = world_roots(db, root)
@@ -173,6 +180,6 @@ fn reachable_rust(
         }
     }
     // Their Rust can use the Rust of a package that BAML does not call.
-    rust::sync_all(db, &sources, home, Outside::Include)?;
-    Ok(packages)
+    let all = rust::sync_all(db, &sources, home)?;
+    Ok(ReachableRust { packages, all })
 }

@@ -160,7 +160,7 @@ testset "async work" {
         };
         assert.equal(
             text,
-            "a Tokio library was used outside Tokio. Wrap that code in `baml.tokio_spawn(async move { ... }).await`",
+            "a Tokio library was used outside Tokio. In a `//rust:async` function, wrap that code in `baml.tokio_spawn(async move { ... }).await`",
         )
     }
     test "two tasks change one list" {

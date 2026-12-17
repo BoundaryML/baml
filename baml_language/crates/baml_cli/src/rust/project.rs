@@ -79,25 +79,15 @@ fn dir_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf> {
     Ok(real_path(&std::path::absolute(root.path(db))?))
 }
 
-/// What to do about Rust in packages that are not a part of the project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Outside {
-    Skip,
-    /// Also write their crates, to compile them.
-    Include,
-}
-
-/// [`sync`] for the packages at `roots`, which all have the home `home`, and
-/// every package that they use.
+/// [`sync`] for the packages at `roots`, the packages of the project at `home`
+/// that they use, and the others that their Rust uses.
 pub(crate) fn sync_all(
     db: &ProjectDatabase,
     roots: &[SourceRoot],
     home: &Home,
-    outside: Outside,
 ) -> Result<Vec<RustPackage>> {
     let lang = lang_roots(db);
     let mut all: Vec<SourceRoot> = roots.to_vec();
-    let mut packages = Vec::new();
     let mut next = 0;
     while let Some(&root) = all.get(next) {
         next += 1;
@@ -106,9 +96,34 @@ pub(crate) fn sync_all(
                 all.push(*package);
             }
         }
-        if outside == Outside::Include || is_ours(db, root, home) {
-            packages.extend(sync(db, root, home)?);
+    }
+    let (ours, outside): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|root| is_ours(db, *root, home));
+    let mut packages = Vec::new();
+    for root in ours {
+        packages.extend(sync(db, root, home)?);
+    }
+    // What nothing here needs may be unfinished.
+    let mut needed: Vec<SourceRoot> = outside
+        .iter()
+        .copied()
+        .filter(|root| roots.contains(root))
+        .collect();
+    let mut next = 0;
+    while let Some(&root) = needed.get(next) {
+        next += 1;
+        let Some(package) = sync(db, root, home)? else {
+            continue;
+        };
+        if let Some(own) = OutsidePackage::read(&home.dir, &package.dir, &package.name)? {
+            let uses = own.uses(&home.dir)?;
+            for other in &outside {
+                if !needed.contains(other) && uses.contains(&dir_of(db, *other)?) {
+                    needed.push(*other);
+                }
+            }
         }
+        packages.push(package);
     }
     if !packages.is_empty() {
         complete(home)?;

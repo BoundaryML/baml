@@ -3827,8 +3827,8 @@ pub mod __glue {
         };
         // The start of the panic of Tokio 1.x.
         let message = if message.starts_with("there is no reactor running") {
-            "a Tokio library was used outside Tokio. Wrap that code in \
-             `baml.tokio_spawn(async move { ... }).await`"
+            "a Tokio library was used outside Tokio. In a `//rust:async` function, wrap that \
+             code in `baml.tokio_spawn(async move { ... }).await`"
                 .to_owned()
         } else {
             message

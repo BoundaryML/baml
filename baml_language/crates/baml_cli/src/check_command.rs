@@ -16,7 +16,7 @@ use crate::{
     output::{Command, CommandContext, Outcome},
     project_load::{PackagesArgs, Scope, build_db_from_packages, resolve_package},
     reporter::Reporter,
-    rust::{self, Outside, RustOptions, Written},
+    rust::{self, RustOptions, Written},
 };
 
 /// Check BAML source files for compiler errors.
@@ -115,7 +115,7 @@ impl Command for CheckArgs {
 
         let home = rust::home_of(&db, roots[0]);
         // Nothing in the project's own Rust needs the Rust of packages outside it.
-        let packages = rust::sync_all(&db, &roots, &home, Outside::Skip)?;
+        let packages = rust::sync_all(&db, &roots, &home)?;
         for package in &packages {
             for (written, path) in &package.written {
                 let verb = match written {

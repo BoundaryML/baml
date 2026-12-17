@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(package("ours").symbol_suffix, None);
         let home = home_of(&db, app);
         let suffix = outside_suffix(&db, &home, theirs);
-        assert_eq!(suffix.as_ref().map(String::len), Some(8));
+        assert_eq!(suffix.as_ref().map(String::len), Some(16));
         assert_eq!(package("theirs").symbol_suffix, suffix);
     }
 

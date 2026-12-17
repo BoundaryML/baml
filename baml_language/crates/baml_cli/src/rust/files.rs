@@ -320,6 +320,11 @@ pub(super) fn check_dependencies(
         );
     }
     if !is_in_workspace {
+        for (name, dependency) in dependencies(&manifest.table) {
+            if let Some(other) = dependency.get("path").and_then(toml::Value::as_str) {
+                check_is_ours(package, name, &real_path(&package.dir.join(other)))?;
+            }
+        }
         return Ok(());
     }
     if manifest.table.contains_key("workspace") {
@@ -391,15 +396,7 @@ pub(super) fn check_dependencies(
         if !other.join(BAML_TOML).is_file() {
             continue;
         }
-        if outside_suffix_of_folder(&package.home, &other).is_some() {
-            bail!(
-                "{} uses the Rust code of the BAML package in {}, which is outside this project. \
-                 Only BAML can call such a package. Remove `{name}` from the `[dependencies]`, or \
-                 move that package into this project",
-                path.display(),
-                other.display()
-            );
-        }
+        check_is_ours(package, name, &other)?;
         if !uses.contains(&other) {
             bail!(
                 "{} uses the Rust code of the BAML package in {}, so it has to depend on that \
@@ -411,6 +408,21 @@ pub(super) fn check_dependencies(
         }
     }
     Ok(())
+}
+
+/// Stops if `other` is the folder of a BAML package outside the project.
+fn check_is_ours(package: &RustPackage, name: &str, other: &Path) -> Result<()> {
+    if !other.join(BAML_TOML).is_file() || outside_suffix_of_folder(&package.home, other).is_none()
+    {
+        return Ok(());
+    }
+    bail!(
+        "{} uses the Rust code of the BAML package in {}, which is outside this project. Only \
+         BAML can call such a package. Remove `{name}` from the `[dependencies]`, or move that \
+         package into this project",
+        package.dir.join(CARGO_TOML).display(),
+        other.display()
+    );
 }
 
 /// What a package says about a library, as the root `Cargo.toml` has to say it.

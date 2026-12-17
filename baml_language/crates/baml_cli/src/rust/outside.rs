@@ -6,7 +6,7 @@
 //! links to all other files:
 //!
 //! ```text
-//! .baml/rust/outside/auth_7f3a91c2/
+//! .baml/rust/outside/auth_7f3a91c2e05b64d8/
 //!   Cargo.toml
 //!   baml_src/        link
 //!   build.rs         link
@@ -32,7 +32,7 @@ use baml_db::{
 use baml_rust_workspace::package::{VERSIONS_CRATE, suffixed, types_crate_name};
 
 use super::{
-    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, GENERATED_DIR, OUTSIDE_DIR, VERSIONS_DIR,
+    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, GENERATED_DIR, OUTSIDE_DIR, RUST_DIR, VERSIONS_DIR,
     files::PackageManifest, read_toml, real_path, relative, resolve_inside, sdk::resolve_rust_sdk,
     slashes, write_inside,
 };
@@ -91,10 +91,14 @@ pub(super) struct OutsidePackage {
 
 /// What a `path` in the `Cargo.toml` of an outside package leads to.
 enum Target {
-    /// The types of a BAML package.
-    Types(PathBuf, String),
-    /// The Rust of another BAML package.
-    Package(PathBuf, String),
+    /// The types or the Rust of a BAML package.
+    Baml {
+        /// The folder of the package.
+        package: PathBuf,
+        /// The crate that stands for it in the project.
+        path: PathBuf,
+        name: String,
+    },
     /// A crate that has nothing to do with BAML.
     Other(PathBuf),
 }
@@ -115,7 +119,7 @@ impl OutsidePackage {
         }))
     }
 
-    /// Such as `auth_7f3a91c2`.
+    /// Such as `auth_7f3a91c2e05b64d8`.
     fn folder_name(&self) -> String {
         suffixed(&self.name, Some(&self.suffix))
     }
@@ -137,8 +141,7 @@ impl OutsidePackage {
 
     /// Writes its folder in the project at `home`.
     pub(super) fn write(&self, home: &Path) -> Result<()> {
-        // Nothing may be written or deleted through a link.
-        let folder = resolve_inside(home, &self.folder(home))?;
+        let folder = own_folder(home, &self.folder(home))?;
         let manifest = format!(
             "# {DO_NOT_EDIT}\n{}",
             toml::to_string(&self.cargo_toml(home)?)?
@@ -228,8 +231,8 @@ impl OutsidePackage {
             let (mut dependency, target) = self.written_out(home, &shared, name, dependency)?;
             let path = match target {
                 None => return Ok(Some(dependency)),
-                Some(Target::Types(path, krate) | Target::Package(path, krate)) => {
-                    dependency.insert("package".into(), krate.into());
+                Some(Target::Baml { path, name, .. }) => {
+                    dependency.insert("package".into(), name.into());
                     path
                 }
                 Some(Target::Other(path)) => path,
@@ -273,7 +276,7 @@ impl OutsidePackage {
             let (mut dependency, target) = self.written_out(home, &shared, name, dependency)?;
             match target {
                 // Other BAML packages have a crate like this of their own.
-                Some(Target::Types(..) | Target::Package(..)) => return Ok(None),
+                Some(Target::Baml { .. }) => return Ok(None),
                 Some(Target::Other(path)) => {
                     let path = slashes(&relative(folder, &path));
                     dependency.insert("path".into(), path.into());
@@ -287,6 +290,20 @@ impl OutsidePackage {
         let mut manifest = empty_crate(&name);
         manifest.extend(table);
         Ok(manifest)
+    }
+
+    /// The folders of the BAML packages that its Rust uses.
+    pub(super) fn uses(&self, home: &Path) -> Result<Vec<PathBuf>> {
+        let shared = self.shared()?;
+        let mut uses = Vec::new();
+        each_dependency(&mut self.manifest.table.clone(), &mut |name, dependency| {
+            let (_, target) = self.written_out(home, &shared, name, dependency)?;
+            if let Some(Target::Baml { package, .. }) = target {
+                uses.push(package);
+            }
+            Ok(None)
+        })?;
+        Ok(uses)
     }
 
     /// `[workspace]` in the root `Cargo.toml` of the author.
@@ -364,12 +381,20 @@ impl OutsidePackage {
             };
             let suffix = outside_suffix_of_folder(home, &dir);
             let krate = suffixed(&types_crate_name(&name), suffix.as_deref());
-            return Ok(Target::Types(home.join(GENERATED_DIR).join(&krate), krate));
+            return Ok(Target::Baml {
+                package: real_path(&dir),
+                path: home.join(GENERATED_DIR).join(&krate),
+                name: krate,
+            });
         }
         if path.join(BAML_TOML).is_file() {
             let name = read_package(&NativeFiles, &path).name;
             if let Some(other) = Self::read(home, &path, &name)? {
-                return Ok(Target::Package(other.folder(home), other.crate_name()));
+                return Ok(Target::Baml {
+                    package: path,
+                    path: other.folder(home),
+                    name: other.crate_name(),
+                });
             }
         }
         Ok(Target::Other(path))
@@ -403,6 +428,7 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         for (package, name) in packages.iter().zip(&names) {
             let folder = versions.join(name);
             let manifest = package.versions_toml(&home.dir, &folder)?;
+            own_folder(&home.dir, &folder)?;
             write_crate(&home.dir, &folder, &manifest)?;
             let source = toml::Table::from_iter([("path".to_owned(), name.clone().into())]);
             dependencies.insert(format!("{VERSIONS_CRATE}_{name}"), source.into());
@@ -412,24 +438,60 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         if is_root {
             manifest.insert("workspace".into(), toml::Table::new().into());
         }
+        own_folder(&home.dir, &versions)?;
         write_crate(&home.dir, &versions, &manifest)?;
     }
     for folder in [versions, home.dir.join(OUTSIDE_DIR)] {
         if !folder.is_dir() {
             continue;
         }
-        let folder = resolve_inside(&home.dir, &folder)?;
+        let folder = own_folder(&home.dir, &folder)?;
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
             let is_used = names.iter().any(|name| entry.file_name() == **name);
             // Does not follow the links in there.
-            if !is_used && entry.path().join(CARGO_TOML).is_file() {
+            if !is_used && entry.file_type()?.is_dir() && is_written_by_baml(&entry.path()) {
                 fs::remove_dir_all(entry.path())
                     .with_context(|| format!("cannot delete {}", entry.path().display()))?;
             }
         }
     }
     Ok(())
+}
+
+/// `folder`, where baml writes and deletes files. An error if it may be something
+/// else: if a link leads there, or if it has files that are not from baml.
+fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
+    let resolved = resolve_inside(home, folder)?;
+    let is_linked = folder
+        .ancestors()
+        .take_while(|part| part.starts_with(home.join(RUST_DIR)) && *part != home.join(RUST_DIR))
+        .any(|part| {
+            canonicalize_lossy(part)
+                != canonicalize_lossy(&home.join(RUST_DIR))
+                    .join(part.strip_prefix(home.join(RUST_DIR)).unwrap_or(part))
+        });
+    if is_linked {
+        bail!(
+            "baml writes and deletes files in {}, but a link leads from there to {}. Replace the \
+             link with a folder of its own",
+            folder.display(),
+            resolved.display()
+        );
+    }
+    if folder.join(CARGO_TOML).is_file() && !is_written_by_baml(folder) {
+        bail!(
+            "baml has to write to {}, but the `{CARGO_TOML}` there is not from baml. Move that \
+             folder somewhere else",
+            folder.display()
+        );
+    }
+    Ok(resolved)
+}
+
+fn is_written_by_baml(folder: &Path) -> bool {
+    fs::read_to_string(folder.join(CARGO_TOML))
+        .is_ok_and(|text| text.starts_with(&format!("# {DO_NOT_EDIT}")))
 }
 
 fn write_crate(home: &Path, folder: &Path, manifest: &toml::Table) -> Result<()> {
@@ -533,17 +595,7 @@ fn make_link(target: &Path, link: &Path) -> std::io::Result<()> {
     if std::os::windows::fs::symlink_dir(target, link).is_ok() {
         return Ok(());
     }
-    let output = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(target)
-        .output()?;
-    if output.status.success() {
-        return Ok(());
-    }
-    Err(std::io::Error::other(
-        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-    ))
+    junction::create(target, link)
 }
 
 /// Deletes a link, and never what it leads to.
@@ -556,4 +608,56 @@ fn remove_link(path: &Path) -> Result<()> {
         fs::remove_file(path).or_else(|error| fs::remove_dir(path).map_err(|_| error))
     };
     removed.with_context(|| format!("cannot delete {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_lead_to_folders_with_any_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("R&D %PATH% ^1");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("file"), "text").unwrap();
+        let made = temp.path().join("a&b");
+        link(&target, &made).unwrap();
+        assert_eq!(fs::read_to_string(made.join("file")).unwrap(), "text");
+        link(&target, &made).unwrap();
+        remove_link(&made).unwrap();
+        assert!(!made.exists());
+
+        // What Windows uses for people who may not create other links.
+        #[cfg(windows)]
+        {
+            junction::create(&target, &made).unwrap();
+            assert_eq!(fs::read_to_string(made.join("file")).unwrap(), "text");
+            remove_link(&made).unwrap();
+            assert!(!made.exists());
+        }
+        assert!(target.join("file").is_file());
+    }
+
+    #[test]
+    fn only_folders_from_baml_are_written_to() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = real_path(temp.path());
+        let folder = home.join(OUTSIDE_DIR).join("auth");
+        own_folder(&home, &folder).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(CARGO_TOML), format!("# {DO_NOT_EDIT}\n")).unwrap();
+        own_folder(&home, &folder).unwrap();
+        fs::write(folder.join(CARGO_TOML), "[package]\n").unwrap();
+        let error = own_folder(&home, &folder).unwrap_err().to_string();
+        assert!(error.contains("not from baml"), "{error}");
+
+        // A link to another folder in the project.
+        fs::remove_dir_all(home.join(OUTSIDE_DIR)).unwrap();
+        fs::create_dir_all(home.join("crates/auth")).unwrap();
+        make_link(&home.join("crates"), &home.join(OUTSIDE_DIR)).unwrap();
+        for path in [&folder, &home.join(OUTSIDE_DIR)] {
+            let error = own_folder(&home, path).unwrap_err().to_string();
+            assert!(error.contains("a link leads"), "{error}");
+        }
+    }
 }

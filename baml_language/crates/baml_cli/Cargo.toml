@@ -106,6 +106,7 @@ libc = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 find-msvc-tools = { workspace = true }
+junction = { workspace = true }
 
 [[bin]]
 name = "baml-cli"

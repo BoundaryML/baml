@@ -30,8 +30,10 @@ use crate::{
 };
 
 /// Compiles `packages` for a program whose root package has its home at `home`.
+/// `all` also has the packages that only their Rust uses.
 pub(crate) fn build(
     packages: &[RustPackage],
+    all: &[RustPackage],
     project: &Home,
     output_kind: NativeOutputKind,
     config: &NativeBuildConfig<'_>,
@@ -81,7 +83,7 @@ pub(crate) fn build(
             .flatten()
             .map(|hint| format!("\n{hint}"))
             .unwrap_or_default();
-        let outside = outside_hint(packages, home, &stderr);
+        let outside = outside_hint(all, home, &stderr);
         bail!(
             "the Rust code does not compile\n\n{}{hint}{outside}",
             stderr.trim()

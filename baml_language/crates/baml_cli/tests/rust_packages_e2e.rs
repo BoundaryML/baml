@@ -625,6 +625,44 @@ fn outside_packages_that_use_each_other() {
     let printed = project.works("app", &["run", "main", "--native"]);
     assert!(printed.contains("id"), "{printed}");
     assert_eq!(project.files("theirs"), before);
+
+    // BAML never calls `auth`, but its author is still the one to fix it.
+    project.replace("theirs/packages/auth/baml_src/lib.rs", "\"id\"", "1");
+    project.fails(
+        "app",
+        &["run", "main", "--native"],
+        &[
+            "`auth` is outside this project",
+            "packages/auth. Its author",
+        ],
+    );
+}
+
+#[test]
+fn an_unfinished_outside_package_that_nothing_calls() {
+    let project = Project::new();
+    project.add_package("theirs/", "other");
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    project.write(
+        "baml.toml",
+        "[package]\nname = \"auth\"\n\n[dependencies]\nother = { path = \"theirs\" }\n",
+    );
+    let outer = Project::empty();
+    fs::rename(project.path("theirs"), outer.path("theirs")).unwrap();
+    let theirs = outer.path("theirs").display().to_string();
+    let theirs = theirs.replace('\\', "/");
+    project.replace("baml.toml", "\"theirs\"", &format!("\"{theirs}\""));
+    let printed = project.works("", &["run", "main", "--native"]);
+    assert!(printed.contains("auth hi"), "{printed}");
+
+    // Only BAML can use its Rust, also without a workspace.
+    outer.works("theirs", &["check"]);
+    project.replace(
+        "Cargo.toml",
+        "[dependencies]\n",
+        &format!("[dependencies]\nother = {{ path = \"{theirs}\" }}\n"),
+    );
+    project.fails("", &["check"], &["Only BAML can call such a package"]);
 }
 
 #[cfg(unix)]
