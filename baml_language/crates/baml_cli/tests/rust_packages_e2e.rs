@@ -626,6 +626,25 @@ fn outside_packages_that_use_each_other() {
     assert!(printed.contains("id"), "{printed}");
     assert_eq!(project.files("theirs"), before);
 
+    // A build that stopped after the first file of `versions`: one crate is
+    // missing, and one has no `lib.rs`.
+    let versions = project.path("app/.baml/rust/versions");
+    let crates: Vec<_> = fs::read_dir(&versions)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(crates.len(), 2, "{crates:?}");
+    fs::remove_dir_all(&crates[0]).unwrap();
+    fs::remove_file(crates[1].join("lib.rs")).unwrap();
+    let printed = project.works("app", &["run", "main", "--native"]);
+    assert!(printed.contains("id"), "{printed}");
+    // Or before it, by an older version of baml.
+    fs::remove_file(versions.join("Cargo.toml")).unwrap();
+    fs::remove_file(versions.join("lib.rs")).unwrap();
+    let printed = project.works("app", &["run", "main", "--native"]);
+    assert!(printed.contains("id"), "{printed}");
+
     // BAML never calls `auth`, but its author is still the one to fix it.
     project.replace("theirs/packages/auth/baml_src/lib.rs", "\"id\"", "1");
     project.fails(

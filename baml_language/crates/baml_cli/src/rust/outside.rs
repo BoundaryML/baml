@@ -429,12 +429,10 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         runtime.insert("features".into(), vec!["tokio"].into());
         runtime.insert("optional".into(), true.into());
         dependencies.insert("baml_native_rt".into(), runtime.into());
-        own_crate(&home.dir, &versions)?;
+        let mut crates = Vec::new();
         for (package, name) in packages.iter().zip(&names) {
             let folder = versions.join(name);
-            let manifest = package.versions_toml(&home.dir, &folder)?;
-            own_crate(&home.dir, &folder)?;
-            write_crate(&home.dir, &folder, &manifest)?;
+            crates.push((package.versions_toml(&home.dir, &folder)?, folder));
             let source = toml::Table::from_iter([("path".to_owned(), name.clone().into())]);
             dependencies.insert(format!("{VERSIONS_CRATE}_{name}"), source.into());
         }
@@ -443,7 +441,14 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         if is_root {
             manifest.insert("workspace".into(), toml::Table::new().into());
         }
+        // The folder is baml's from its first file on, also if the build
+        // stops before the others are written.
+        own_crate(&home.dir, &versions)?;
         write_crate(&home.dir, &versions, &manifest)?;
+        for (manifest, folder) in crates {
+            own_crate(&home.dir, &folder)?;
+            write_crate(&home.dir, &folder, &manifest)?;
+        }
     }
     for folder in [versions, home.dir.join(OUTSIDE_DIR)] {
         if !folder.is_dir() {
@@ -497,8 +502,17 @@ fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
 /// or from baml.
 fn own_crate(home: &Path, folder: &Path) -> Result<PathBuf> {
     let resolved = own_folder(home, folder)?;
-    let is_empty = fs::read_dir(folder).map_or(true, |mut entries| entries.next().is_none());
-    if !is_empty && !is_written_by_baml(folder) {
+    // Also baml's: a folder of only crates and lockfiles from baml, after a
+    // build that stopped before it wrote the rest.
+    let only_from_baml = fs::read_dir(folder).map_or(true, |entries| {
+        entries.flatten().all(|entry| {
+            is_written_by_baml(&entry.path())
+                || [CARGO_LOCK, "copied.lock"]
+                    .iter()
+                    .any(|name| entry.file_name() == **name)
+        })
+    });
+    if !only_from_baml && !is_written_by_baml(folder) {
         bail!(
             "baml has to write to {}, but it has files that are not from baml. Move them \
              somewhere else",
@@ -664,6 +678,10 @@ mod tests {
         let folder = home.join(OUTSIDE_DIR).join("auth");
         own_crate(&home, &folder).unwrap();
         fs::create_dir_all(&folder).unwrap();
+        own_crate(&home, &folder).unwrap();
+        let inner = folder.join("inner");
+        fs::create_dir(&inner).unwrap();
+        fs::write(inner.join(CARGO_TOML), format!("# {DO_NOT_EDIT}\n")).unwrap();
         own_crate(&home, &folder).unwrap();
         fs::write(folder.join("notes.txt"), "mine").unwrap();
         let error = own_crate(&home, &folder).unwrap_err().to_string();
