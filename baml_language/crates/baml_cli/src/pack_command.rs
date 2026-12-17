@@ -2376,6 +2376,18 @@ mod tests {
     }
 
     #[test]
+    fn test_build_binary_std_lib_dir_rejected_with_vm() {
+        let mut args = pack_args();
+        args.vm = true;
+        args.native_flags.std_lib_dir = Some(PathBuf::from("/tmp"));
+        let err = args.validate_flags().unwrap_err();
+        assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
+        let msg = format!("{err}");
+        assert!(msg.contains("--std-lib-dir"), "got: {msg}");
+        assert!(msg.contains("--native"), "got: {msg}");
+    }
+
+    #[test]
     fn test_build_binary_native_rejects_embed_telemetry() {
         let mut args = pack_args();
         args.telemetry.embed_telemetry = true;
