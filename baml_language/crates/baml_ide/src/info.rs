@@ -2340,7 +2340,7 @@ pub(crate) fn type_impls<'db>(
             let label = type_impl_label(reader, &self_ty, &resolved);
             let associated_types = resolved
                 .facts
-                .associated_types
+                .associated_types(db)
                 .iter()
                 .map(|(name, ty)| {
                     (

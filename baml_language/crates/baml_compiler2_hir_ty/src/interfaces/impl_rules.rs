@@ -11,9 +11,8 @@ use baml_type::{
 use baml_type_runtime::contains_typevar;
 
 use super::{
-    InterfaceImplOrigin, LowerScope, interface_declared_param_bounds,
-    lower_interface_associated_bindings, lower_ref_in, lower_ref_in_at, match_ty_patterns,
-    normalized_arg_implements_bound, resolve_ref_to_interface,
+    InterfaceImplOrigin, LowerScope, interface_declared_param_bounds, lower_ref_in,
+    lower_ref_in_at, match_ty_patterns, normalized_arg_implements_bound, resolve_ref_to_interface,
 };
 use crate::{diagnostics::TirTypeError, impls::package_impl_locs, lower::qualify_def};
 
@@ -337,24 +336,7 @@ pub fn impl_data<'db>(
     };
     let iface_data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
 
-    let mut assoc_diags = Vec::new();
-    // The impl's own generic bounds, so a `T.member` projection in a binding value
-    // (`type Item = T.Elem`) resolves through the impl generic's declared bound.
-    let impl_bounds: TypeVarBoundsMap = generic_params.iter().cloned().collect();
-    let associated_types = lower_interface_associated_bindings(
-        db,
-        iface_loc,
-        iface_data,
-        &interface_args,
-        &for_ty_pattern,
-        &block.type_refs,
-        &block.associated_type_bindings,
-        pkg_items,
-        ns,
-        &generic_param_names,
-        &impl_bounds,
-        &mut assoc_diags,
-    );
+    let associated_types = crate::impl_bindings::impl_associated_types(db, impl_loc);
 
     // Conformance, computed alongside lowering: E0126/E0113/E0115 plus field-link
     // and associated-binding hygiene. (Signature conformance is phase 5.)
@@ -597,11 +579,7 @@ pub fn impl_data<'db>(
     let diagnostics: Vec<(TirTypeError, ImplDiagnosticLocation)> = interface_target_diags
         .into_iter()
         .map(|e| (e, ImplDiagnosticLocation::InterfaceTarget))
-        .chain(
-            assoc_diags
-                .into_iter()
-                .map(|e| (e, ImplDiagnosticLocation::InterfaceTarget)),
-        )
+        .chain(associated_types.diagnostics.iter().cloned())
         .chain(conformance_diags)
         .chain(
             for_target_diags
@@ -629,7 +607,11 @@ pub fn impl_data<'db>(
         generic_params,
         diagnostics,
         methods,
-        associated_types,
+        associated_types: associated_types
+            .types
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.to_plain()))
+            .collect(),
         field_links,
         origin,
     })
@@ -1093,6 +1075,12 @@ pub fn validate_impl_signatures<'db>(
             else {
                 return diags;
             };
+            diags.extend(
+                crate::impl_bindings::impl_associated_types(db, impl_loc)
+                    .diagnostics
+                    .iter()
+                    .cloned(),
+            );
             if out_of_body {
                 diags.extend(orphan_violation(
                     current_package,
@@ -1156,7 +1144,7 @@ pub fn validate_impl_signatures<'db>(
             // The source-interface path's binding-bound check, here over the
             // header's realized bindings and the exported row's bound.
             let realized_pins: Vec<(Name, baml_type::Ty)> = facts
-                .associated_types
+                .associated_types(db)
                 .iter()
                 .map(|(name, ty)| (name.clone(), ty.to_plain()))
                 .collect();

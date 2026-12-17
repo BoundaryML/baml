@@ -174,11 +174,10 @@ fn is_any_class<H: Head, C: TypeContext<H>>(head: &H, ctx: &C) -> bool {
 /// Starting fuel for projection reduction: the maximum length of a reduction
 /// chain (`(A as I).X` → `(B as J).Y` → …) before a projection is left opaque (the
 /// canonical algebra) or its realization fails (the runtime). Generous for any
-/// real program; bounds a cyclic `type A = (C as I).B` / `type B = (C as J).A`
-/// (itself a declaration-level error caught elsewhere) so both the `from_ty` walk
-/// here and the runtime `TyTemplate::substitute` reduction terminate instead of
-/// recursing forever. Shared by both paths so the single limit shrinks in one
-/// place once declaration-level cycle rejection lands.
+/// real program. A binding that leads back to itself is rejected at its
+/// declaration and reads as the error type, so this is the backstop for a chain
+/// that only a particular use makes long. Shared by the `from_ty` walk here and
+/// the runtime `TyTemplate::substitute` reduction.
 pub(crate) const PROJECTION_REDUCTION_FUEL: u32 = 256;
 
 /// The result of reducing an associated-type projection `(base as I).member`

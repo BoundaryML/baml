@@ -23,7 +23,9 @@ use baml_compiler2_hir::{
 };
 use baml_type::{DeclName, ParamTy, Ty};
 
-use crate::lower::{LowerCtx, ResolvedTypeDefinition, lower_ctx_for_file, qualify_def};
+use crate::lower::{
+    ConcreteProjections, LowerCtx, ResolvedTypeDefinition, lower_ctx_for_file, qualify_def,
+};
 
 /// What lowering does with a use of an alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,11 +438,20 @@ impl AliasTemplate {
 
 /// The template of the alias `name`, from its source or from its package's
 /// interface. `None` when `name` names no alias.
-pub fn alias_template(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<AliasTemplate> {
+pub fn alias_template(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &DeclName,
+    concrete_projections: ConcreteProjections,
+) -> Option<AliasTemplate> {
     if let Some(Definition::TypeAlias(alias)) = crate::facts::definition_of(db, name) {
         return Some(AliasTemplate {
             params: crate::lower::type_alias_generic_frame(db, alias),
-            body: crate::lower::type_alias_value(db, alias),
+            body: match concrete_projections {
+                ConcreteProjections::Resolve => crate::lower::type_alias_value(db, alias),
+                ConcreteProjections::Keep => {
+                    crate::lower::type_alias_value_with_projections(db, alias).clone()
+                }
+            },
         });
     }
     match crate::package_interface::mounted_type_row(db, name) {

@@ -1015,6 +1015,7 @@ fn mounted_lookup_returns_owned_exported_results_without_source_locs() {
         baml_type::Ty::TypeVar(param),
         None,
         Name::new("Root"),
+        baml_compiler2_hir_ty::lower::ConcreteProjections::Resolve,
     );
     assert!(
         projection.diagnostics.is_empty(),
@@ -1087,13 +1088,13 @@ class ConcreteBatch {
             .resolved()
             .expect("blanket mounted impl facts resolve");
     let item = blanket
-        .associated_types
+        .associated_types(&db)
         .iter()
         .find(|(name, _)| name.as_str() == "Item")
         .map(|(_, ty)| ty.to_plain())
         .expect("Item witness");
     let items = blanket
-        .associated_types
+        .associated_types(&db)
         .iter()
         .find(|(name, _)| name.as_str() == "Items")
         .map(|(_, ty)| ty.to_plain())
@@ -1113,7 +1114,7 @@ class ConcreteBatch {
     .resolved()
     .expect("qualified mounted impl facts resolve without a query cycle");
     let qualified_items = qualified
-        .associated_types
+        .associated_types(&db)
         .iter()
         .find(|(name, _)| name.as_str() == "Items")
         .map(|(_, ty)| ty.to_plain())

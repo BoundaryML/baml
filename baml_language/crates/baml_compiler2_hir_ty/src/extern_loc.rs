@@ -596,7 +596,6 @@ pub fn impl_identity(
         interface,
         for_ty_pattern,
         generic_params,
-        ..
     }: &ImplHeader,
 ) -> ImplIdentity {
     debug_assert!(
@@ -946,6 +945,19 @@ pub fn extern_impl_facts<'db>(
     block: ExternImplLoc<'db>,
 ) -> ImplHeader {
     crate::impls::exported_impl_facts(extern_impl_row(db, block))
+}
+
+/// The associated types an exported impl row provides.
+#[salsa::tracked(returns(ref))]
+pub(crate) fn extern_impl_associated_types<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    block: ExternImplLoc<'db>,
+) -> Vec<(Name, ClosedTy)> {
+    extern_impl_row(db, block)
+        .associated_types
+        .iter()
+        .map(|(name, ty)| (name.clone(), ClosedTy::from_plain(ty)))
+        .collect()
 }
 
 /// The row's signature in the shape the source twin

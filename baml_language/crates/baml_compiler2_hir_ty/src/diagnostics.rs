@@ -1430,6 +1430,17 @@ pub enum TirTypeError {
         interface: DeclName,
         name: Name,
     },
+    /// An associated type is bound to a type that leads back to it
+    /// (`type A = Self.A[]`), whether directly, through other bindings, or at
+    /// ever larger arguments.
+    CyclicAssociatedTypeBinding {
+        name: Name,
+    },
+    /// Following the projections in an associated type's binding takes too
+    /// many steps, with no binding read twice.
+    AssociatedTypeBindingTooLarge {
+        name: Name,
+    },
     /// Associated type bindings were written on an `implements` *target* (`implements
     /// I<Item = …>`) instead of inside the block (`type Item = …`). Assoc-binding hygiene.
     AssociatedTypeBindingsOnImplementsTarget {
@@ -3177,6 +3188,16 @@ impl TirTypeError {
                         interface.spell(vp)
                     )
                 }
+                TirTypeError::CyclicAssociatedTypeBinding { name } => write!(
+                    f,
+                    "associated type `{name}` refers back to itself; for a recursive type, \
+                     declare a type alias or a class and bind `{name}` to that"
+                ),
+                TirTypeError::AssociatedTypeBindingTooLarge { name } => write!(
+                    f,
+                    "associated type `{name}` is too complex to resolve; simplify the type it \
+                     is bound to"
+                ),
                 TirTypeError::MissingImplAssociatedTypeBinding { interface, name } => {
                     write!(
                         f,

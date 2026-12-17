@@ -34,6 +34,7 @@ pub mod extern_loc;
 pub mod facts;
 pub mod globals;
 pub mod ide;
+pub mod impl_bindings;
 pub mod impls;
 pub mod infer;
 pub mod init_io;

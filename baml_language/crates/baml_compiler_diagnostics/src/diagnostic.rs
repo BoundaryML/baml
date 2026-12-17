@@ -479,6 +479,9 @@ pub enum DiagnosticId {
     /// Replacing a use of a type alias by the alias's body would build a type
     /// past the size limit (E0198).
     TypeAliasUseTooLarge,
+    /// An associated type is bound to a type that never resolves, because it
+    /// leads back to itself or takes too many steps (E0199).
+    UnresolvableAssociatedTypeBinding,
 }
 
 impl DiagnosticId {
@@ -695,6 +698,7 @@ impl DiagnosticId {
             DiagnosticId::RustClassImplementsCleanup => "E0196",
             DiagnosticId::InvalidFolderName => "E0197",
             DiagnosticId::TypeAliasUseTooLarge => "E0198",
+            DiagnosticId::UnresolvableAssociatedTypeBinding => "E0199",
         }
     }
 }

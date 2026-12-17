@@ -99,7 +99,7 @@ pub enum NoInferReason {
     ProjectionBase,
     /// An argument of a generic type alias (`Pair<_>`): the alias is replaced
     /// by its body before inference runs. See
-    /// [`LowerCtx::lower_type_arguments`].
+    /// `LowerCtx::lower_type_arguments`.
     AliasArgument,
 }
 
@@ -167,6 +167,20 @@ impl From<TypePosition> for InnerPosition {
     }
 }
 
+/// What a [`LowerCtx`] makes of a projection on a concrete type, such as
+/// `(Q as I).A` for a class `Q`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConcreteProjections {
+    /// The type `Q`'s `implements` block binds `A` to.
+    #[default]
+    Resolve,
+    /// The projection itself, checked to be one. Lowering then depends on the
+    /// headers of `implements` blocks and never on their bindings, which is
+    /// what lets a binding mention another block's
+    /// ([`crate::impl_bindings`]).
+    Keep,
+}
+
 pub struct LowerCtx<'db> {
     /// A short-lived sink used only by the one-shot diagnostic lowering APIs.
     /// Persistent lowering contexts never retain diagnostics across stores.
@@ -197,13 +211,14 @@ pub struct LowerCtx<'db> {
     bounds: FxHashMap<ParamTy, Vec<baml_type::Interface>>,
     /// Whether `_` may appear in the types this context lowers. See
     /// [`HolePolicy`]. A cell because it changes on the way into an argument
-    /// of a generic alias ([`Self::lower_type_arguments`]).
+    /// of a generic alias (`Self::lower_type_arguments`).
     holes: std::cell::Cell<HolePolicy>,
     /// Whether an interface existential with a `_` in it is left without its
     /// defaulted associated types, for inference to fill in once each hole is
     /// a variable: a default may mention an argument that is still a hole.
     /// Set for annotations inside a body.
     defer_hole_defaults: bool,
+    concrete_projections: ConcreteProjections,
 }
 
 /// A lowering context for type syntax written in `file`, with an empty
@@ -226,6 +241,7 @@ pub fn lower_ctx_for_file(
         bounds: FxHashMap::default(),
         holes: HolePolicy::Allowed.into(),
         defer_hole_defaults: false,
+        concrete_projections: ConcreteProjections::Resolve,
     }
 }
 
@@ -250,6 +266,7 @@ pub fn lower_ctx_for_package<'db>(
         bounds: FxHashMap::default(),
         holes: HolePolicy::Allowed.into(),
         defer_hole_defaults: false,
+        concrete_projections: ConcreteProjections::Resolve,
     }
 }
 
@@ -347,6 +364,34 @@ impl<'db> LowerCtx<'db> {
     pub fn with_holes_forbidden(mut self, reason: NoInferReason) -> LowerCtx<'db> {
         self.holes = HolePolicy::Forbidden(reason).into();
         self
+    }
+
+    /// Leave projections on concrete types in place. See
+    /// [`ConcreteProjections::Keep`].
+    #[must_use]
+    pub(crate) fn keeping_concrete_projections(mut self) -> LowerCtx<'db> {
+        self.concrete_projections = ConcreteProjections::Keep;
+        self
+    }
+
+    /// Lower `base.member`, or `(base as explicit).member`, in this scope.
+    fn lower_projection(
+        &self,
+        base: baml_type::Ty,
+        explicit: Option<&baml_type::Ty>,
+        member: &Name,
+    ) -> LoweringTy {
+        let lowered = crate::interfaces::lower_projection(
+            self.db,
+            self.package_items.root,
+            &self.bounds,
+            base,
+            explicit,
+            member.clone(),
+            self.concrete_projections,
+        );
+        self.record_type_errors(lowered.diagnostics);
+        lowered.ty.as_lowering_ty().clone()
     }
 
     // -- Span-free surface (signatures, fields, aliases) ----------------------
@@ -486,6 +531,7 @@ impl<'db> LowerCtx<'db> {
             bounds: self.bounds.clone(),
             holes: self.holes.clone(),
             defer_hole_defaults: self.defer_hole_defaults,
+            concrete_projections: self.concrete_projections,
         }
     }
 
@@ -633,16 +679,7 @@ impl<'db> LowerCtx<'db> {
                 let explicit_plain = explicit.as_ref().map(baml_type::Ty::try_from).transpose();
                 match (base_plain, explicit_plain) {
                     (Ok(base), Ok(explicit)) => {
-                        let lowered = crate::interfaces::lower_projection(
-                            self.db,
-                            self.package_items.root,
-                            &self.plain_bounds_env(),
-                            base,
-                            explicit,
-                            member.clone(),
-                        );
-                        self.record_type_errors(lowered.diagnostics);
-                        lowered.ty.as_lowering_ty().clone()
+                        self.lower_projection(base, explicit.as_ref(), member)
                     }
                     _ => {
                         self.record_no_infer(NoInferReason::ProjectionBase);
@@ -712,12 +749,6 @@ impl<'db> LowerCtx<'db> {
             _ => true,
         };
         (clean && !ty.contains_error()).then_some(ty)
-    }
-
-    /// The frame's bound env as the constraint map the projection
-    /// determination judges through — the bounds' own (plain) vocabulary.
-    fn plain_bounds_env(&self) -> rustc_hash::FxHashMap<ParamTy, Vec<baml_type::Interface>> {
-        self.bounds.clone()
     }
 
     /// Record projection-determination diagnostics through the sink at the
@@ -954,16 +985,7 @@ impl<'db> LowerCtx<'db> {
                     self.record_no_infer(NoInferReason::ProjectionBase);
                     return LoweringTy::error();
                 };
-                let lowered = crate::interfaces::lower_projection(
-                    self.db,
-                    self.package_items.root,
-                    &self.plain_bounds_env(),
-                    ty_plain,
-                    None,
-                    member.clone(),
-                );
-                self.record_type_errors(lowered.diagnostics);
-                ty = lowered.ty.as_lowering_ty().clone();
+                ty = self.lower_projection(ty_plain, None, member);
                 if matches!(ty, LoweringTy::Error) {
                     return ty;
                 }
@@ -1067,16 +1089,7 @@ impl<'db> LowerCtx<'db> {
                         self.record_no_infer(NoInferReason::ProjectionBase);
                         return LoweringTy::error();
                     };
-                    let lowered = crate::interfaces::lower_projection(
-                        self.db,
-                        self.package_items.root,
-                        &self.plain_bounds_env(),
-                        ty_plain,
-                        None,
-                        member.clone(),
-                    );
-                    self.record_type_errors(lowered.diagnostics);
-                    ty = lowered.ty.as_lowering_ty().clone();
+                    ty = self.lower_projection(ty_plain, None, member);
                     if matches!(ty, LoweringTy::Error) {
                         return ty;
                     }
@@ -1110,16 +1123,7 @@ impl<'db> LowerCtx<'db> {
                     ]);
                     return LoweringTy::error();
                 }
-                let lowered = crate::interfaces::lower_projection(
-                    self.db,
-                    self.package_items.root,
-                    &self.plain_bounds_env(),
-                    head_plain,
-                    None,
-                    member.clone(),
-                );
-                self.record_type_errors(lowered.diagnostics);
-                return lowered.ty.as_lowering_ty().clone();
+                return self.lower_projection(head_plain, None, member);
             }
         }
 
@@ -1443,7 +1447,7 @@ impl<'db> LowerCtx<'db> {
     /// - A recursive alias stays a reference by name.
     /// - An alias with parameters is replaced by its body, the arguments in
     ///   place of the parameters. No argument holds a `_`
-    ///   ([`Self::lower_type_arguments`]).
+    ///   (`Self::lower_type_arguments`).
     /// - An alias without parameters stays a reference by name, which the
     ///   type algebra reads through. The exception is one that names an
     ///   interface: what an interface means depends on where it is written,
@@ -1473,13 +1477,14 @@ impl<'db> LowerCtx<'db> {
             AliasStanding::Acyclic => {}
         }
         debug_assert!(!args.iter().any(LoweringTy::contains_hole));
-        let Some(template) = crate::alias::alias_template(self.db, &qtn) else {
+        let Some(template) = crate::alias::alias_template(self.db, &qtn, self.concrete_projections)
+        else {
             return LoweringTy::error();
         };
         if self.diags.is_some() {
             self.record_type_errors(crate::interfaces::alias_use_bound_errors(
                 self.db,
-                &self.plain_bounds_env(),
+                &self.bounds,
                 &qtn,
                 &args,
             ));
@@ -2598,7 +2603,7 @@ pub fn owner_impl_target<'db>(
         let interface = facts.interface.to_plain();
         if crate::package_interface::mounted_type_row(db, &interface.name).is_some() {
             let mut pins = interface.associated_types.to_vec();
-            for (name, ty) in &facts.associated_types {
+            for (name, ty) in facts.associated_types(db) {
                 let ty = ty.to_plain();
                 if let Some((_, existing)) = pins.iter_mut().find(|(existing, _)| existing == name)
                 {
@@ -3383,7 +3388,36 @@ pub fn interface_lowering_diagnostics<'db>(
             TirTypeError::InterfaceRequiresCycle { chain },
         ));
     }
-    for &target in &data.requires {
+    let cyclic = crate::interfaces::cyclic_self_references(db, interface);
+    for assoc in &data.associated_types {
+        if let Some(default) = assoc.default
+            && cyclic.defaults.contains(&assoc.name)
+        {
+            out.push((
+                source_map.type_refs.span(default),
+                TirTypeError::CyclicAssociatedTypeBinding {
+                    name: assoc.name.clone(),
+                },
+            ));
+        }
+    }
+    for (index, &target) in data.requires.iter().enumerate() {
+        if let TypeRefKind::Path {
+            associated_type_bindings,
+            ..
+        } = &data.type_refs[target].kind
+        {
+            for binding in associated_type_bindings {
+                if cyclic.requires.contains(&(index, binding.name.clone())) {
+                    out.push((
+                        source_map.type_refs.span(binding.ty),
+                        TirTypeError::CyclicAssociatedTypeBinding {
+                            name: binding.name.clone(),
+                        },
+                    ));
+                }
+            }
+        }
         let (lowered, diagnostics) = ctx.lower_type_ref_at_with_diagnostics(
             &data.type_refs,
             target,
@@ -3751,15 +3785,49 @@ fn type_alias_value_tracked<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
 ) -> baml_type::Ty {
+    lower_type_alias_value(db, alias, ConcreteProjections::Resolve)
+}
+
+/// [`type_alias_value`] with projections on concrete types left in place
+/// ([`ConcreteProjections::Keep`]), for following a binding through an alias.
+/// An alias of another package was resolved when that package was compiled.
+pub(crate) fn alias_value_with_projections(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &DeclName,
+) -> Option<baml_type::Ty> {
+    match crate::facts::definition_of(db, name) {
+        Some(Definition::TypeAlias(alias)) => {
+            Some(type_alias_value_with_projections(db, alias).clone())
+        }
+        _ => crate::facts::uncached_alias_def(db, name),
+    }
+}
+
+#[salsa::tracked(returns(ref))]
+pub(crate) fn type_alias_value_with_projections<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    alias: TypeAliasLoc<'db>,
+) -> baml_type::Ty {
+    lower_type_alias_value(db, alias, ConcreteProjections::Keep)
+}
+
+fn lower_type_alias_value<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    alias: TypeAliasLoc<'db>,
+    concrete_projections: ConcreteProjections,
+) -> baml_type::Ty {
     let data = baml_compiler2_hir::item_data::type_alias_data(db, alias);
     let head = qualify_def(db, Definition::TypeAlias(alias), &data.name);
     let place = crate::alias::AliasPlace::Head;
     if crate::alias::alias_standing(db, &head, place) == crate::alias::AliasStanding::Rejected {
         return baml_type::Ty::error();
     }
-    let ctx = lower_ctx_for_file(db, alias.file(db))
-        .with_frame(type_alias_generic_frame(db, alias))
-        .with_bounds(type_alias_generic_bounds(db, alias));
+    let ctx = LowerCtx {
+        concrete_projections,
+        ..lower_ctx_for_file(db, alias.file(db))
+            .with_frame(type_alias_generic_frame(db, alias))
+            .with_bounds(type_alias_generic_bounds(db, alias))
+    };
     data.value
         .map(|value| reject_holes(&ctx.lower_alias_rhs(&data.type_refs, value)))
         .unwrap_or_else(baml_type::Ty::error)
@@ -3767,7 +3835,7 @@ fn type_alias_value_tracked<'db>(
 
 /// A type alias's right-hand side, lowered in its own generic frame and
 /// bounds. Every use of an acyclic alias inside it is already replaced
-/// ([`LowerCtx::lower_type_alias_use`]), so reading it never reads this alias
+/// (`LowerCtx::lower_type_alias_use`), so reading it never reads this alias
 /// again: the aliases on a cycle are found first, from names alone
 /// ([`crate::alias::package_alias_cycles`]). An alias on a rejected cycle is
 /// the error type.
@@ -3936,6 +4004,12 @@ pub fn interface_assoc_default<'db>(
     interface: InterfaceLoc<'db>,
     member: Name,
 ) -> AssocTypeLowering {
+    if crate::interfaces::cyclic_self_references(db, interface)
+        .defaults
+        .contains(&member)
+    {
+        return AssocTypeLowering(Some(baml_type::Ty::error()));
+    }
     AssocTypeLowering(lower_assoc_type_ref(
         db,
         interface,
@@ -3981,7 +4055,8 @@ fn lower_assoc_type_ref<'db>(
     let type_ref = select(assoc)?;
     let ctx = lower_ctx_for_file(db, interface.file(db))
         .with_frame(interface_frame(db, interface))
-        .with_bounds(interface_scope_bounds(db, interface));
+        .with_bounds(interface_scope_bounds(db, interface))
+        .keeping_concrete_projections();
     Some(reject_holes(&ctx.lower_type_ref_at(
         &data.type_refs,
         type_ref,

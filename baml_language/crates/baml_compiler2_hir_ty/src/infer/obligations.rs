@@ -1019,7 +1019,7 @@ impl<'db> InferenceContext<'db> {
     /// confirmed for.
     fn register_impl_bound_obligations(
         &mut self,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &crate::impls::ImplFacts<'db>,
         instantiation: &rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
         at: ExprId,
         required_for: &[RequiredFor],
@@ -1055,7 +1055,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         goal: &Ty,
         interface: &InferInterface,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &crate::impls::ImplFacts<'db>,
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
         if facts.interface.generics.len() != interface.generics.len() {
             return None;
@@ -1075,7 +1075,7 @@ impl<'db> InferenceContext<'db> {
         }
         for (name, requested) in &interface.associated_types {
             let supplied = facts
-                .associated_types
+                .associated_types(self.db)
                 .iter()
                 .find(|(declared, _)| declared == name)
                 .map(|(_, ty)| ty.as_ty().substitute_bindings(&instantiation))
@@ -1103,7 +1103,7 @@ impl<'db> InferenceContext<'db> {
     fn confirm_impl_subject(
         &mut self,
         goal: &Ty,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &crate::impls::ImplFacts<'db>,
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
         if let InferTy::TypeVar(param) = facts.for_ty_pattern.kind()
             && facts.generic_params.iter().any(|(p, _)| p == param)
@@ -1149,7 +1149,7 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
-        let mut applicable: Option<&crate::impls::ImplFacts<'_>> = None;
+        let mut applicable: Option<&crate::impls::ImplFacts<'db>> = None;
         for facts in crate::impls::all_impl_facts(self.db, self.viewer()) {
             if !crate::impls::provides_concrete_members(lang, &facts.interface.name)
                 || crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
@@ -1229,7 +1229,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         receiver: &Ty,
         name: &baml_type::Name,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &crate::impls::ImplFacts<'db>,
     ) -> Option<(
         crate::method_resolution::InterfaceMember<'db>,
         rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
@@ -1245,7 +1245,12 @@ impl<'db> InferenceContext<'db> {
             .associated_types
             .iter()
             .map(|(pin, ty)| (pin, ty))
-            .chain(facts.associated_types.iter().map(|(pin, ty)| (pin, &**ty)))
+            .chain(
+                facts
+                    .associated_types(self.db)
+                    .iter()
+                    .map(|(pin, ty)| (pin, &**ty)),
+            )
             .map(|(pin, ty)| (pin.clone(), ty.substitute_bindings(&instantiation)))
             .collect();
         pins.dedup_by(|(a, _), (b, _)| a == b);

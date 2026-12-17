@@ -2316,6 +2316,10 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::DefaultParamForwardReference { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::ImplicitUnit { .. } => DiagnosticId::MissingReturnExpression,
         TirTypeError::AliasCycle { .. } => DiagnosticId::AliasCycle,
+        TirTypeError::CyclicAssociatedTypeBinding { .. }
+        | TirTypeError::AssociatedTypeBindingTooLarge { .. } => {
+            DiagnosticId::UnresolvableAssociatedTypeBinding
+        }
         TirTypeError::ClassCycle { .. } => DiagnosticId::ClassCycle,
         TirTypeError::NonExhaustiveMatch { .. } | TirTypeError::NonExhaustiveCatchAll { .. } => {
             DiagnosticId::NonExhaustiveMatch
