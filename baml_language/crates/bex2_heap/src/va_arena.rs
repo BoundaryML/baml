@@ -857,7 +857,7 @@ pub(crate) const fn wasm_initial_nursery_bytes(initial_size: usize, max_total: u
     const MAX_NURSERY: usize = 4 * 1024 * 1024; // 2 × 2 MiB
     const PAIR_PAGE: usize = 2 * WASM_PAGE_SIZE; // 128 KiB so each semi-space is 64 KiB page-aligned
     let cap = {
-        let half = max_total / 2;
+        let half = (max_total / 2) & !(PAIR_PAGE - 1);
         if half < MAX_NURSERY {
             half
         } else {
@@ -1464,6 +1464,12 @@ mod tests {
         assert_eq!(wasm_initial_nursery_bytes(2 * MIB, 64 * MIB), 4 * MIB);
         assert_eq!(wasm_initial_nursery_bytes(16 * MIB, 64 * MIB), MIB);
         assert_eq!(wasm_initial_nursery_bytes(3 * MIB, 4 * MIB), 2 * MIB);
+        // Non-page-aligned max budgets must still produce a `2 * WASM_PAGE_SIZE`-aligned
+        // nursery reservation so both semi-space slots stay 64 KiB / 16-byte aligned.
+        let unaligned_cap = wasm_initial_nursery_bytes(2 * MIB, 5_000_010);
+        assert_eq!(unaligned_cap % (2 * WASM_PAGE_SIZE), 0);
+        assert!(unaligned_cap <= 5_000_010 / 2);
+        assert_eq!(unaligned_cap, 19 * 2 * WASM_PAGE_SIZE);
     }
 
     #[test]

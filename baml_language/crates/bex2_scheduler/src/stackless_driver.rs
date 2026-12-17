@@ -227,15 +227,15 @@ pub(super) struct TaskTurn {
 
 impl TaskTurn {
     #[inline]
-    pub(super) fn begin(worker: &mut OSWorker) -> Self {
+    pub(super) fn begin(worker: &mut OSWorker, ws: &WorkerSlot) -> Self {
         let start_ns = monotonic_now_ns();
         worker.set_fuel(fuel_refill());
+        ws.extra.turn_polls.store(0, Ordering::Relaxed);
         Self { start_ns }
     }
 
     #[inline]
     pub(super) fn mark_run_start(&self, _sched: &BexScheduler, ws: &WorkerSlot) {
-        ws.extra.turn_polls.store(0, Ordering::Relaxed);
         ws.run_start_ns.store(self.start_ns, Ordering::Release);
     }
 

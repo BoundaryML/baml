@@ -333,7 +333,15 @@ fn query_param_kind(ty: &TyTemplate) -> Option<String> {
             }
             if non_null.len() == 1 {
                 let inner = query_param_kind(non_null[0])?;
-                return Some(if nullable { format!("{inner}?") } else { inner });
+                return Some(if nullable {
+                    if let Some(elem) = inner.strip_prefix("list:") {
+                        format!("list?:{elem}")
+                    } else {
+                        format!("{inner}?")
+                    }
+                } else {
+                    inner
+                });
             }
             if non_null.iter().any(|m| query_param_kind(m).is_none()) {
                 return None;
@@ -485,18 +493,23 @@ function coerceQueryScalarToJson(raw, kind) {
 }
 
 function parseQueryArgs(url, fnName) {
-  const schema = functionQueryParams[fnName] ?? {};
-  const seen = new Set();
+  const schema = Object.hasOwn(functionQueryParams, fnName) ? functionQueryParams[fnName] : null;
+  const grouped = new Map();
+  for (const [key, value] of url.searchParams) {
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.push(value);
+    } else {
+      grouped.set(key, [value]);
+    }
+  }
   const parts = [];
-  for (const key of url.searchParams.keys()) {
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const kind = schema[key];
-    const values = url.searchParams.getAll(key);
+  for (const [key, values] of grouped) {
+    const kind = schema && Object.hasOwn(schema, key) ? schema[key] : undefined;
     let jsonVal;
-    if (kind && kind.startsWith("list:")) {
-      const nullable = kind.endsWith("?");
-      const elemKind = (nullable ? kind.slice(0, -1) : kind).slice("list:".length);
+    if (kind && (kind.startsWith("list:") || kind.startsWith("list?:"))) {
+      const nullable = kind.startsWith("list?:");
+      const elemKind = kind.slice(nullable ? "list?:".length : "list:".length);
       if (values.length === 1 && nullable && values[0] === "null") {
         jsonVal = "null";
       } else if (values.length === 1 && values[0].trimStart().startsWith("[")) {
@@ -1180,6 +1193,34 @@ mod tests {
         assert_eq!(
             query_param_kind(&TyTemplate::List(Box::new(TyTemplate::Int))).as_deref(),
             Some("list:int")
+        );
+        // Container nullability (`int[]?`) is encoded separately from element nullability (`int?[]`).
+        assert_eq!(
+            query_param_kind(&TyTemplate::List(Box::new(TyTemplate::Union(Box::new([
+                TyTemplate::Int,
+                TyTemplate::Null
+            ])))))
+            .as_deref(),
+            Some("list:int?")
+        );
+        assert_eq!(
+            query_param_kind(&TyTemplate::Union(Box::new([
+                TyTemplate::List(Box::new(TyTemplate::Int)),
+                TyTemplate::Null
+            ])))
+            .as_deref(),
+            Some("list?:int")
+        );
+        assert_eq!(
+            query_param_kind(&TyTemplate::Union(Box::new([
+                TyTemplate::List(Box::new(TyTemplate::Union(Box::new([
+                    TyTemplate::Int,
+                    TyTemplate::Null
+                ])))),
+                TyTemplate::Null
+            ])))
+            .as_deref(),
+            Some("list?:int?")
         );
         assert_eq!(
             query_param_kind(&TyTemplate::Union(Box::new([

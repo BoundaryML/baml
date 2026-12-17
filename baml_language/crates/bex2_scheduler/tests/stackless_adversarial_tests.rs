@@ -1045,6 +1045,46 @@ fn frozen_clock_still_yields_host_tick_via_max_tick_polls() {
 }
 
 #[test]
+fn frozen_clock_max_turn_polls_preserved_across_continue_same_task() {
+    let _guard = test_guard();
+    FAKE_NOW.store(5_000_000, Ordering::SeqCst);
+    set_monotonic_clock(fake_clock);
+    StacklessConfig {
+        fuel: 2,
+        time_slice_ns: 10_000_000, // never reached because clock is frozen
+        max_turn_polls: 2,
+        max_tick_polls: 0,
+        ..StacklessConfig::default()
+    }
+    .apply();
+    // Each `Sleep(0)` triggers `ContinueSameTask` within the same `TaskTurn`,
+    // decrementing `fuel` from 2 to 1 without exhausting it, while the next
+    // `Poll` reaches `baml_rt_safepoint_poll` (refilling `fuel` to 2).
+    // Preserving `turn_polls` across continuations ensures task 0 still yields
+    // on its 2nd safepoint poll so task 1 interleaves before task 0 completes.
+    set_scripts(vec![
+        vec![
+            Log(1),
+            Poll,
+            Poll,
+            Sleep(0),
+            Log(1),
+            Poll,
+            Sleep(0),
+            Log(1),
+            Poll,
+            Ret,
+        ],
+        vec![Log(2), Ret],
+    ]);
+    let mut e = env();
+    e.root(0);
+    e.root(1);
+    e.run();
+    assert_eq!(log(), vec![1, 1, 2, 1]);
+}
+
+#[test]
 fn budget_zero_runs_one_item_per_call() {
     let _guard = test_guard();
     set_scripts(vec![vec![Yield, Yield, SetInt(1), Ret]]);

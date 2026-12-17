@@ -1954,6 +1954,30 @@ function greet(name: string, count: int) -> string {
   return `hello ${name} x${count}`;
 }
 
+function proto_names(constructor: string, toString: string) -> string {
+  return `${constructor}:${toString}`;
+}
+
+function nullable_elems(xs: (int | null)[]) -> int {
+  let sum = 0;
+  let i = 0;
+  while (i < xs.length()) {
+    let v = xs[i];
+    if (v != null) {
+      sum += v;
+    }
+    i += 1;
+  }
+  return sum;
+}
+
+function nullable_list(xs: int[]?) -> int {
+  if (xs == null) {
+    return -1;
+  }
+  return xs.length();
+}
+
 function fetch_edge(url: string) -> string {
   let resp = baml.http.fetch(url);
   return resp.text();
@@ -2205,6 +2229,40 @@ const rGreetBadQuery = await worker.fetch(
   {{}},
 );
 assert.equal(rGreetBadQuery.status, 400);
+
+// Inherited Object.prototype names (`constructor`, `toString`) must not pollute schema lookups
+const rProto = await worker.fetch(
+  new Request("https://worker.example/proto_names?constructor=abc&toString=123"),
+  {{}},
+  {{}},
+);
+assert.equal(rProto.status, 200);
+assert.equal(await rProto.json(), "abc:123");
+
+// List element nullability (`(int | null)[]`) stays separate from list nullability (`int[]?`)
+const rNullElems = await worker.fetch(
+  new Request("https://worker.example/nullable_elems?xs=null&xs=1&xs=4"),
+  {{}},
+  {{}},
+);
+assert.equal(rNullElems.status, 200);
+assert.equal(await rNullElems.json(), 5);
+
+const rNullList = await worker.fetch(
+  new Request("https://worker.example/nullable_list?xs=null"),
+  {{}},
+  {{}},
+);
+assert.equal(rNullList.status, 200);
+assert.equal(await rNullList.json(), -1);
+
+const rNonNullList = await worker.fetch(
+  new Request("https://worker.example/nullable_list?xs=10&xs=20"),
+  {{}},
+  {{}},
+);
+assert.equal(rNonNullList.status, 200);
+assert.equal(await rNonNullList.json(), 2);
 
 // Default heap sizing fits comfortably inside Cloudflare Workers' 128 MiB isolate limit
 assert.equal(indexMod.namespace.DEFAULT_MAX_HEAP_BYTES, 64 * 1024 * 1024);
