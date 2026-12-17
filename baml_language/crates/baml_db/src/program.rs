@@ -96,6 +96,20 @@ pub struct CheckedWorld<'db> {
     root: SourceRoot,
 }
 
+/// A [`CheckedWorld`] that can go to another thread, where it gets a clone of
+/// the database it was checked in.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckedRoot(SourceRoot);
+
+impl CheckedRoot {
+    /// The world again, in `db`. `db` has to be a clone of the database that
+    /// it was checked in, with no change since.
+    #[must_use]
+    pub fn in_db(self, db: &ProjectDatabase) -> CheckedWorld<'_> {
+        CheckedWorld { db, root: self.0 }
+    }
+}
+
 impl std::fmt::Debug for CheckedWorld<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CheckedWorld")
@@ -165,6 +179,13 @@ impl<'db> CheckedWorld<'db> {
     ///
     /// [`CompileProgramError`]: a package that fails to lower, a served
     /// package with no source, or a MIR link failure.
+    /// This world without its database, to use on another thread with
+    /// [`CheckedRoot::in_db`].
+    #[must_use]
+    pub fn detach(&self) -> CheckedRoot {
+        CheckedRoot(self.root)
+    }
+
     pub fn compile_linked_mir(
         &self,
         opt: OptLevel,

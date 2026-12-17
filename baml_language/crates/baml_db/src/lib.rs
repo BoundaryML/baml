@@ -44,8 +44,8 @@ pub use discovery::{
 };
 pub use outside::{home_of, home_of_folder, outside_suffix, outside_suffix_of_folder, relative};
 pub use program::{
-    CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache, ProgramPackage,
-    ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
+    CheckedRoot, CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache,
+    ProgramPackage, ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
 };
 pub use project_resolution::{
     BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, find_baml_project_root,

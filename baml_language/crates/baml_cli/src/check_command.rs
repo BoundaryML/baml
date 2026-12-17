@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -134,18 +135,23 @@ impl Command for CheckArgs {
 
         if self.native {
             reporter.spin("Checking", format!("{what} (native)"));
-            for world in &worlds {
-                let linked = match world.compile_linked_mir(crate::project_session::CLI_OPT_LEVEL) {
-                    Ok(linked) => linked,
-                    Err(err) => {
-                        crate::reporter::print_error(format_args!("native check failed: {err}"));
-                        return Ok(Outcome::new((), ExitCode::Failure));
-                    }
-                };
-                if let Err(err) = crate::native_build::check_native_readonly(&linked) {
-                    crate::reporter::print_error(format_args!("{err}"));
-                    return Ok(Outcome::new((), ExitCode::Failure));
-                }
+            // Each package on its own thread, with its own handle to the
+            // database. The first failure in the order of the packages counts,
+            // as if they were checked one after the other.
+            let jobs: Vec<_> = worlds
+                .iter()
+                .map(|world| (db.clone(), world.detach()))
+                .collect();
+            let checked = first_error_in_order(jobs, |(db, world)| {
+                let linked = world
+                    .in_db(&db)
+                    .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                    .map_err(|err| format!("native check failed: {err}"))?;
+                crate::native_build::check_native_readonly(&linked).map_err(|err| err.to_string())
+            });
+            if let Err(err) = checked {
+                crate::reporter::print_error(format_args!("{err}"));
+                return Ok(Outcome::new((), ExitCode::Failure));
             }
             reporter.finish("Finished", format!("checked {what} (native)"));
             return Ok(Outcome::ok(()));
@@ -154,6 +160,16 @@ impl Command for CheckArgs {
         reporter.finish("Finished", format!("checked {what}"));
         Ok(Outcome::ok(()))
     }
+}
+
+/// Runs `check` on every job at the same time. The error of the first job that
+/// fails, in the order of `jobs`, whichever finished first.
+fn first_error_in_order<T: Send, E: Send>(
+    jobs: Vec<T>,
+    check: impl Fn(T) -> Result<(), E> + Sync + Send,
+) -> Result<(), E> {
+    let results: Vec<Result<(), E>> = jobs.into_par_iter().map(check).collect();
+    results.into_iter().collect()
 }
 
 /// The world `package` heads, admitted by its check
@@ -290,4 +306,22 @@ pub(crate) fn render_project_diagnostics(
         Some(&message_highlighter),
         &config,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_first_error_is_that_of_the_first_package() {
+        // Later jobs fail sooner.
+        let jobs: Vec<u64> = (0..8).collect();
+        let checked = super::first_error_in_order(jobs, |job| {
+            std::thread::sleep(std::time::Duration::from_millis(80 - job * 10));
+            if job % 3 == 2 { Err(job) } else { Ok(()) }
+        });
+        assert_eq!(checked, Err(2));
+        assert_eq!(
+            super::first_error_in_order(vec![1, 2], |_| Ok::<(), u64>(())),
+            Ok(())
+        );
+    }
 }

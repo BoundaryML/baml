@@ -26,15 +26,14 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use baml_db::{
     canonicalize_lossy, home_of_folder, outside_suffix_of_folder,
-    project_resolution::{BAML_TOML, BAML_WORKSPACE_TOML},
-    workspace::{NativeFiles, Packages, package_folders, read_package},
+    project_resolution::BAML_TOML,
+    workspace::{NativeFiles, Packages, locate, package_folders, read_package},
 };
 use baml_rust_workspace::package::{VERSIONS_CRATE, suffixed, types_crate_name};
 
 use super::{
-    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, GENERATED_DIR, OUTSIDE_DIR, RUST_DIR, VERSIONS_DIR,
-    files::PackageManifest, read_toml, real_path, relative, resolve_inside, sdk::resolve_rust_sdk,
-    slashes, write_inside,
+    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, RustDirs, files::PackageManifest, read_toml, real_path,
+    relative, resolve_inside, sdk::resolve_rust_sdk, slashes, write_inside,
 };
 
 /// The project that a command is about.
@@ -59,7 +58,7 @@ impl Home {
         self.outside.get_or_init(|| {
             let files = NativeFiles;
             let mut packages = Packages::new(&files);
-            if self.dir.join(BAML_WORKSPACE_TOML).is_file() {
+            if locate(&files, &self.dir).workspace.as_ref() == Some(&self.dir) {
                 for folder in package_folders(&files, &self.dir) {
                     packages.load(&folder);
                 }
@@ -136,7 +135,7 @@ impl OutsidePackage {
 
     /// Where its crate is in the project at `home`.
     pub(super) fn folder(&self, home: &Path) -> PathBuf {
-        home.join(OUTSIDE_DIR).join(self.folder_name())
+        RustDirs::of(home).outside().join(self.folder_name())
     }
 
     /// Writes its folder in the project at `home`.
@@ -357,7 +356,7 @@ impl OutsidePackage {
     }
 
     fn target(&self, home: &Path, path: PathBuf) -> Result<Target> {
-        if path.parent() == Some(&self.home.join(GENERATED_DIR)) {
+        if path.parent() == Some(&RustDirs::of(&self.home).generated()) {
             let files = NativeFiles;
             let own = (self.dir.clone(), self.name.clone());
             let mut packages = Packages::new(&files);
@@ -387,7 +386,7 @@ impl OutsidePackage {
             let krate = suffixed(&types_crate_name(&name), suffix.as_deref());
             return Ok(Target::Baml {
                 package: real_path(&dir),
-                path: home.join(GENERATED_DIR).join(&krate),
+                path: RustDirs::of(home).generated().join(&krate),
                 name: krate,
             });
         }
@@ -420,7 +419,7 @@ impl OutsidePackage {
 /// With `is_root`, they are a Cargo workspace of their own.
 pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
     let packages = home.outside();
-    let versions = home.dir.join(VERSIONS_DIR);
+    let versions = RustDirs::of(&home.dir).versions();
     let names: Vec<String> = packages.iter().map(OutsidePackage::folder_name).collect();
     if !packages.is_empty() {
         let mut dependencies = toml::Table::new();
@@ -450,7 +449,7 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
             write_crate(&home.dir, &folder, &manifest)?;
         }
     }
-    for folder in [versions, home.dir.join(OUTSIDE_DIR)] {
+    for folder in [versions, RustDirs::of(&home.dir).outside()] {
         if !folder.is_dir() {
             continue;
         }
@@ -472,13 +471,13 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
 /// else: if a link leads there, or if it has files that are not from baml.
 fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
     let resolved = resolve_inside(home, folder)?;
+    let rust = RustDirs::of(home).rust();
     let is_linked = folder
         .ancestors()
-        .take_while(|part| part.starts_with(home.join(RUST_DIR)) && *part != home.join(RUST_DIR))
+        .take_while(|part| part.starts_with(&rust) && *part != rust)
         .any(|part| {
             canonicalize_lossy(part)
-                != canonicalize_lossy(&home.join(RUST_DIR))
-                    .join(part.strip_prefix(home.join(RUST_DIR)).unwrap_or(part))
+                != canonicalize_lossy(&rust).join(part.strip_prefix(&rust).unwrap_or(part))
         });
     if is_linked {
         bail!(
@@ -688,7 +687,7 @@ mod tests {
     fn only_folders_from_baml_are_written_to() {
         let temp = tempfile::tempdir().unwrap();
         let home = real_path(temp.path());
-        let folder = home.join(OUTSIDE_DIR).join("auth");
+        let folder = RustDirs::of(&home).outside().join("auth");
         own_crate(&home, &folder).unwrap();
         fs::create_dir_all(&folder).unwrap();
         own_crate(&home, &folder).unwrap();
@@ -707,7 +706,7 @@ mod tests {
         assert!(error.contains("not from baml"), "{error}");
 
         // What a build that stopped leaves in `versions`.
-        let versions = home.join(VERSIONS_DIR);
+        let versions = RustDirs::of(&home).versions();
         let inner = versions.join("auth");
         fs::create_dir_all(&inner).unwrap();
         fs::write(inner.join(CARGO_TOML), format!("# {DO_NOT_EDIT}\n")).unwrap();
@@ -721,10 +720,10 @@ mod tests {
         fs::remove_dir_all(&versions).unwrap();
 
         // A link to another folder in the project.
-        fs::remove_dir_all(home.join(OUTSIDE_DIR)).unwrap();
+        fs::remove_dir_all(RustDirs::of(&home).outside()).unwrap();
         fs::create_dir_all(home.join("crates/auth")).unwrap();
-        make_link(&home.join("crates"), &home.join(OUTSIDE_DIR)).unwrap();
-        for path in [&folder, &home.join(OUTSIDE_DIR)] {
+        make_link(&home.join("crates"), &RustDirs::of(&home).outside()).unwrap();
+        for path in [&folder, &RustDirs::of(&home).outside()] {
             let error = own_folder(&home, path).unwrap_err().to_string();
             assert!(error.contains("a link leads"), "{error}");
         }

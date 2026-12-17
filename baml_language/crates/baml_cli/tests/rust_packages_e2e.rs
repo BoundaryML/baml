@@ -715,6 +715,91 @@ fn what_outside_packages_need_from_their_authors_workspace() {
 }
 
 #[test]
+fn a_native_check_of_every_package_of_a_workspace() {
+    let project = Project::workspace();
+    for name in ["a", "b", "c", "d"] {
+        project.write(
+            &format!("packages/{name}/baml.toml"),
+            &format!("[package]\nname = \"{name}\"\n"),
+        );
+        project.write(
+            &format!("packages/{name}/baml_src/main.baml"),
+            &format!("function {name}(x: int) -> string {{ `{name} ${{x}}` }}\n"),
+        );
+    }
+    let printed = project.works("", &["check", "--native", "--workspace"]);
+    assert!(printed.contains("(native)"), "{printed}");
+}
+
+#[test]
+fn check_and_native_builds_run_a_build_script_once() {
+    let project = Project::new();
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    // A library with a `build.rs`, outside the project like one from crates.io.
+    let library = Project::empty();
+    let count = library.path("count");
+    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
+    library.write(
+        "slow/Cargo.toml",
+        "[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    library.write("slow/src/lib.rs", "pub const WORD: &str = \"slow\";\n");
+    library.write(
+        "slow/build.rs",
+        &format!(
+            "use std::io::Write;\n\
+             fn main() {{\n    \
+             let mut file = std::fs::OpenOptions::new().create(true).append(true)\n        \
+             .open(\"{}\").unwrap();\n    \
+             writeln!(file, \"ran\").unwrap();\n}}\n",
+            slashes(&count)
+        ),
+    );
+    project.works("", &["check"]);
+    project.replace(
+        "Cargo.toml",
+        "[dependencies]\n",
+        &format!(
+            "[dependencies]\nslow = {{ path = \"{}\" }}\n",
+            slashes(&library.path("slow"))
+        ),
+    );
+    project.write(
+        "baml_src/run_once.baml",
+        "test \"run once\" { assert.equal(main(), main()) }\n",
+    );
+    let runs = || {
+        fs::read_to_string(&count)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    // Compiled BAML cannot switch between tasks on Windows yet.
+    let native: &[&str] = if cfg!(windows) {
+        &["run", "main", "--native"]
+    } else {
+        &["test", "--native"]
+    };
+    for command in [
+        &["check", "--rust"][..],
+        native,
+        &["check", "--rust"],
+        native,
+    ] {
+        project.works("", command);
+        assert_eq!(runs(), 1, "{command:?}");
+    }
+    assert!(!project.path("target").exists());
+
+    // And the other way round.
+    fs::remove_dir_all(project.path(".baml/rust/target")).unwrap();
+    fs::remove_file(&count).unwrap();
+    project.works("", native);
+    project.works("", &["check", "--rust"]);
+    assert_eq!(runs(), 1);
+}
+
+#[test]
 fn an_unfinished_outside_package_that_nothing_calls() {
     let project = Project::new();
     project.add_package("theirs/", "other");

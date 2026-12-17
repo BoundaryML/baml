@@ -16,7 +16,7 @@ use baml_rust_workspace::package::{STRICT_FEATURE, suffixed, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, OUTSIDE_DIR, RUST_DIR, RustOptions, VERSIONS_DIR,
+    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, RustDirs, RustOptions,
     cargo::Cargo,
     files::HomeManifest,
     output::{self, Compiled},
@@ -56,13 +56,8 @@ pub(crate) fn build(
     };
     let command = || {
         let mut command = cargo.command(&program.dir);
-        command
-            .args(["rustc", "--lib", "--message-format=json-render-diagnostics"])
-            .args(["--profile", profile, "--target", triple, "--target-dir"])
-            .arg(home.join(RUST_DIR).join("target"))
-            // The runtime catches Rust panics, and is linked with the result.
-            .args(["--config", &format!("profile.{profile}.panic=\"unwind\"")])
-            .args(["--config", &format!("profile.{profile}.lto=false")]);
+        command.args(["rustc", "--lib", "--message-format=json-render-diagnostics"]);
+        shared_args(&mut command, home, profile, triple, &program.profiles);
         if config.rust.locked {
             command.arg("--locked");
         }
@@ -111,9 +106,16 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
     }
     let cargo = Cargo::find(options)?;
     let ids: Vec<String> = packages.iter().map(package_id).collect::<Result<_>>()?;
+    let manifest = HomeManifest::read(&home.dir)?;
+    let user_crates: Vec<&str> = packages.iter().map(|p| &*p.crate_name).collect();
+    let profiles = profiles(manifest.table.get("profile"), &user_crates)?;
+    let host = native_link::host_target_triple();
     let command = || {
         let mut command = cargo.command(&home.dir);
         command.args(["check", "--quiet"]);
+        // What `baml test --native` compiles for this computer can be used
+        // again, and the other way round.
+        shared_args(&mut command, &home.dir, "dev", &host, &profiles);
         if console::colors_enabled_stderr() {
             command.args(["--color", "always"]);
         }
@@ -156,6 +158,8 @@ fn package_id(package: &RustPackage) -> Result<String> {
 /// The crate that everything is packed into.
 struct Program {
     dir: PathBuf,
+    /// Its `[profile]`.
+    profiles: toml::Table,
     /// Has the id too, because Cargo puts the libraries of all programs in one
     /// folder and other programs may be built at the same time.
     name: String,
@@ -178,8 +182,11 @@ impl Program {
         }
         id.update([u8::from(strict)]);
         let id = hex::encode(&id.finalize()[..8]);
+        let profile = manifest.table.get("profile");
+        let user_crates: Vec<&str> = packages.iter().map(|p| &*p.crate_name).collect();
         let program = Self {
-            dir: home.join(RUST_DIR).join("program").join(&id),
+            profiles: profiles(profile, &user_crates)?,
+            dir: RustDirs::of(home).program(&id),
             name: format!("program_{id}"),
         };
 
@@ -210,9 +217,7 @@ impl Program {
             [workspace]
         };
         file.insert("dependencies".into(), dependencies.into());
-        let profile = manifest.table.get("profile");
-        let user_crates: Vec<&str> = packages.iter().map(|p| &*p.crate_name).collect();
-        file.insert("profile".into(), profiles(profile, &user_crates)?.into());
+        file.insert("profile".into(), program.profiles.clone().into());
         if let Some(patch) = manifest.table.get("patch") {
             file.insert("patch".into(), with_absolute_paths(patch, home));
         }
@@ -239,6 +244,38 @@ fn check_names(packages: &[RustPackage]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// What every command of baml passes to Cargo for the Rust of the project at
+/// `home`, so that Cargo can use what another one compiled: `build.rs`
+/// scripts run once. Cargo uses again only what it compiled with the same
+/// settings, for the same target.
+fn shared_args(
+    command: &mut Command,
+    home: &Path,
+    profile: &str,
+    triple: &str,
+    profiles: &toml::Table,
+) {
+    command
+        .args(["--profile", profile, "--target", triple, "--target-dir"])
+        .arg(RustDirs::of(home).target())
+        // The runtime catches Rust panics, and is linked with the result.
+        .args(["--config", &format!("profile.{profile}.panic=\"unwind\"")])
+        .args(["--config", &format!("profile.{profile}.lto=false")]);
+    // The settings of each crate in [`profiles`]. Only the program's own
+    // `Cargo.toml` has them.
+    let packages = profiles
+        .get(profile)
+        .and_then(|settings| settings.get("package"))
+        .and_then(toml::Value::as_table);
+    for (name, settings) in packages.into_iter().flatten() {
+        let name = toml::Value::String(name.clone());
+        for (key, value) in settings.as_table().into_iter().flatten() {
+            let setting = format!("profile.{profile}.package.{name}.{key}={value}");
+            command.args(["--config", &setting]);
+        }
+    }
 }
 
 /// The user's profiles, where libraries have no debug info and no incremental
@@ -290,7 +327,7 @@ fn outside_hint(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
     let stderr = stderr.replace('\\', "/");
     let is_named = |package: &&RustPackage| {
         let folder = suffixed(&package.name, package.suffix.as_deref());
-        package.suffix.is_some() && stderr.contains(&format!("{OUTSIDE_DIR}/{folder}/"))
+        package.suffix.is_some() && RustDirs::names_outside(&stderr, &folder)
     };
     let outside = packages.iter().filter(is_named).map(|package| {
         format!(
@@ -342,7 +379,7 @@ fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String>
     } else {
         "version = 4\n".to_owned()
     };
-    let versions = home.join(VERSIONS_DIR);
+    let versions = RustDirs::of(home).versions();
     copy_lockfile(&before, &versions)?;
     complete_lockfile(cargo, &versions, false)?;
     let after = only_libraries(&read(&versions.join(CARGO_LOCK))?);

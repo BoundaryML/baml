@@ -14,7 +14,7 @@ use baml_rust_workspace::{
 };
 
 use super::{
-    CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_VERSION,
+    CARGO_TOML, LIB_RS, RUST_VERSION, RustDirs,
     project::{RustPackage, Written},
     read, read_toml, real_path, relative, slashes, write_inside,
 };
@@ -113,11 +113,12 @@ fn package_manifest(name: &str, types: &str, is_in_workspace: bool) -> String {
              workspace = true\n"
         ));
     } else {
+        let generated = RustDirs::generated_from_home(types);
         out.push_str(&format!(
             "[workspace] # keeps Cargo from looking for one in a parent folder\n\
              \n\
              [dependencies]\n\
-             {types} = {{ path = \"{GENERATED_DIR}/{types}\" }}\n\
+             {types} = {{ path = \"{generated}\" }}\n\
              \n\
              [lints.rust]\n\
              refining_impl_trait = \"allow\"\n"
@@ -173,7 +174,7 @@ fn list_in_workspace(text: &str, member: &str, types: &str, is_new: bool) -> Res
         .context("`workspace.dependencies` is not a table")?;
     if !dependencies.contains_key(types) {
         let mut source = toml_edit::InlineTable::new();
-        source.insert("path", format!("{GENERATED_DIR}/{types}").into());
+        source.insert("path", RustDirs::generated_from_home(types).into());
         dependencies.insert(types, toml_edit::value(source));
     }
     if is_new && !workspace.contains_key("lints") {
@@ -211,7 +212,7 @@ impl HomeManifest {
         let shared = table
             .get("workspace")
             .and_then(|workspace| workspace.get("dependencies")?.as_table());
-        let folder = home.join(GENERATED_DIR);
+        let folder = RustDirs::of(home).generated();
         let generated = dependencies(&table)
             .chain(shared.into_iter().flatten())
             .filter_map(|(_, dependency)| dependency.get("path")?.as_str())
@@ -308,7 +309,7 @@ pub(super) fn check_dependencies(
         let source = if is_in_workspace {
             "workspace = true".to_owned()
         } else {
-            format!("path = \"{GENERATED_DIR}/{types}\"")
+            format!("path = \"{}\"", RustDirs::generated_from_home(&types))
         };
         bail!(
             "{} does not use `{types}`, the crate that baml generates for the package `{}`. Add \
@@ -345,7 +346,7 @@ pub(super) fn check_dependencies(
     let shared = shared
         .get("workspace")
         .and_then(|workspace| workspace.get("dependencies"));
-    let generated = format!("{GENERATED_DIR}/{types}");
+    let generated = RustDirs::generated_from_home(&types);
     let is_wrong = |path: &str| plain(path) != Path::new(&generated);
     if shared
         .and_then(|shared| shared.get(&types)?.get("path")?.as_str())
@@ -364,7 +365,7 @@ pub(super) fn check_dependencies(
                 "{} has its own path for `{types}`, which is now in {}. Change the line to:\n\n  \
                  {types} = {{ workspace = true }}\n",
                 path.display(),
-                package.home.join(GENERATED_DIR).display()
+                RustDirs::of(&package.home).generated().display()
             );
         }
         if !is_shared || dependency.get("features").is_some() {

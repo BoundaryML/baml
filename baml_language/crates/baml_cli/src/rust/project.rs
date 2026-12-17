@@ -22,7 +22,7 @@ use baml_rust_workspace::package::{
 };
 
 use super::{
-    CARGO_TOML, DO_NOT_EDIT, GENERATED_DIR, LIB_RS, RUST_DIR,
+    CARGO_TOML, DO_NOT_EDIT, LIB_RS, RustDirs,
     files::{self, HomeManifest, PackageManifest},
     outside::{Home, OutsidePackage, write_versions},
     package::generate,
@@ -58,7 +58,7 @@ pub(crate) struct RustPackage {
 impl RustPackage {
     /// The folder of the crate that connects it to compiled BAML.
     pub(super) fn connectors(&self) -> PathBuf {
-        self.home.join(GENERATED_DIR).join(suffixed(
+        RustDirs::of(&self.home).generated().join(suffixed(
             &connectors_crate_name(&self.name),
             self.suffix.as_deref(),
         ))
@@ -270,8 +270,9 @@ fn sync_outside(
 /// `Cargo.toml`.
 fn lock(home: &Path) -> Result<fs::File> {
     // Covers every folder that baml writes to or deletes from.
-    resolve_inside(home, &home.join(GENERATED_DIR))?;
-    let folder = home.join(RUST_DIR);
+    let dirs = RustDirs::of(home);
+    resolve_inside(home, &dirs.generated())?;
+    let folder = dirs.rust();
     fs::create_dir_all(&folder)
         .with_context(|| format!("cannot create the folder {}", folder.display()))?;
     let path = resolve_inside(home, &folder.join("lock"))?;
@@ -298,11 +299,12 @@ fn lock(home: &Path) -> Result<fs::File> {
 pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
     let home = &*project.dir;
     let _lock = lock(home)?;
-    write_inside(home, &home.join(".baml/.gitignore"), "*\n")?;
+    let dirs = RustDirs::of(home);
+    write_inside(home, &dirs.baml().join(".gitignore"), "*\n")?;
     // `cargo fmt` also goes through the generated crates.
     let no_format = "disable_all_formatting = true\n";
-    write_inside(home, &home.join(".baml/rustfmt.toml"), no_format)?;
-    let folder = home.join(GENERATED_DIR);
+    write_inside(home, &dirs.baml().join("rustfmt.toml"), no_format)?;
+    let folder = dirs.generated();
     let manifest = HomeManifest::read(home)?;
     write_versions(project, manifest.generated.is_empty())?;
     let has_versions = !project.outside().is_empty();
@@ -344,7 +346,7 @@ pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
 }
 
 fn write_crate(home: &Path, krate: &GeneratedCrate) -> Result<()> {
-    let dir = home.join(GENERATED_DIR).join(&krate.name);
+    let dir = RustDirs::of(home).generated().join(&krate.name);
     for (path, text) in &krate.files {
         write_inside(home, &dir.join(path), text)?;
     }
