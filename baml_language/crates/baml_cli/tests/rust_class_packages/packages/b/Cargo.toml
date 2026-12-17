@@ -1,0 +1,16 @@
+[package]
+name = "b"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "baml_src/lib.rs"
+
+[dependencies]
+baml_b = { workspace = true }
+a = { workspace = true }
+baml_a = { workspace = true }
+
+[lints]
+workspace = true

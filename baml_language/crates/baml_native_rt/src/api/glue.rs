@@ -7,7 +7,7 @@ pub use super::{
     Cast, Class, Decode, Depth, Expected, Holding, IntoBaml, ReadOwned, Reading, Roots, RustClass,
     RustClassObject,
     errors::Thrown,
-    values::{Params, is_list, is_map, is_string, is_tuple},
+    values::{OwnRustObject, Params, is_list, is_map, is_string, is_tuple},
 };
 pub use crate::{
     __baml_class as class, __baml_enum as baml_enum, __baml_message_class as message_class,

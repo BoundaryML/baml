@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["packages/a", "packages/b"]
+
+[workspace.dependencies]
+baml_a = { path = ".baml/rust/generated/baml_a" }
+baml_b = { path = ".baml/rust/generated/baml_b" }
+a = { path = "packages/a" }
+
+[workspace.lints.rust]
+refining_impl_trait = "allow"

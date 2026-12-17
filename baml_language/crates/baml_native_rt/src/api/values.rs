@@ -1,6 +1,6 @@
 //! How each BAML type looks in Rust.
 
-use std::{ffi::c_void, fmt, sync::Arc};
+use std::{ffi::c_void, fmt, marker::PhantomData, sync::Arc};
 
 use bex2_heap_types::RustPayloadVTable;
 
@@ -550,13 +550,31 @@ impl fmt::Debug for RustObject {
     }
 }
 
-impl<T: RustClass> From<Arc<T>> for RustObject {
-    fn from(value: Arc<T>) -> Self {
+impl RustObject {
+    /// The object of a `rust class` whose struct the package `Pkg` names. The
+    /// generated crate of each package has `rust_object`, which picks `Pkg`.
+    pub fn from_class<Pkg, T: RustClass<Pkg>>(value: Arc<T>) -> Self {
         Self {
             data: Arc::into_raw(value).cast(),
             vtable: bex2_heap_types::user_payload_vtable::<T>(),
             class: T::class().0,
         }
+    }
+}
+
+/// A [`RustObject`] whose struct the package `Pkg` names. What a function
+/// returns as `Arc<T>` is written as this.
+pub struct OwnRustObject<Pkg>(PhantomData<fn() -> Pkg>);
+
+unsafe impl<Pkg: 'static> BamlType for OwnRustObject<Pkg> {
+    type Ref<'a> = RustObject;
+    type Held<'s> = RustObject;
+    type Arg<'h> = RustObject;
+
+    const EXACT: bool = false;
+
+    unsafe fn type_object(_ctx: *mut BamlCtx) -> RawVal {
+        RawVal::NULL
     }
 }
 
@@ -620,19 +638,27 @@ unsafe impl IntoBaml<Self> for RustObject {
     }
 }
 
-unsafe impl<T: RustClass> IntoBaml<RustObject> for Arc<T> {
+unsafe impl<Pkg, T: RustClass<Pkg>> IntoBaml<OwnRustObject<Pkg>> for Arc<T> {
     unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
-        unsafe { RustObject::from(self).encode(roots, expected) }
+        unsafe {
+            IntoBaml::<RustObject>::encode(RustObject::from_class::<Pkg, T>(self), roots, expected)
+        }
     }
 }
 
-unsafe impl<'s, T: RustClass> Decode<Holding<'s>> for Arc<T> {
+unsafe impl<Pkg> IntoBaml<OwnRustObject<Pkg>> for RustObject {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
+        unsafe { IntoBaml::<Self>::encode(self, roots, expected) }
+    }
+}
+
+unsafe impl<'s, T: Send + Sync + 'static> Decode<Holding<'s>> for Arc<T> {
     unsafe fn decode(_cx: Holding<'s>, raw: RawVal) -> Self {
         unsafe { __glue::share_rust_class(raw) }
     }
 }
 
-unsafe impl<'a, T: RustClass> Decode<Reading<'a>> for Arc<T> {
+unsafe impl<'a, T: Send + Sync + 'static> Decode<Reading<'a>> for Arc<T> {
     unsafe fn decode(_cx: Reading<'a>, raw: RawVal) -> Self {
         unsafe { __glue::share_rust_class(raw) }
     }
