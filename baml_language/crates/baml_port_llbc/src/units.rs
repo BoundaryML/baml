@@ -29,8 +29,8 @@ pub(crate) struct Unit {
     /// The target's name in Cargo, for a program.
     pub bin: Option<String>,
     pub member: bool,
-    /// Whether it is of a member the port is of, which it starts from.
-    pub selected: bool,
+    /// See `Graph::depths`.
+    pub depth: usize,
     /// The name rustc gives it.
     pub rustc_name: String,
     /// The name it has in the port, which no other unit has.
@@ -58,7 +58,6 @@ pub(crate) fn units(meta: &Metadata, graph: &Graph) -> Result<Vec<Unit>> {
     let pkg: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
     let cargo_home = cargo_home()?;
     let unit = |p: &Package, t: &Target, member: bool| -> Result<Unit> {
-        let selected = graph.selected.contains(&p.id);
         let root = p.manifest_path.parent();
         let root = root.context("manifest has no directory")?.as_std_path();
         let rustc_name = t.name.replace('-', "_");
@@ -73,7 +72,7 @@ pub(crate) fn units(meta: &Metadata, graph: &Graph) -> Result<Vec<Unit>> {
             workspace: meta.workspace_root.as_std_path().to_owned(),
             bin: t.is_bin().then(|| t.name.clone()),
             member,
-            selected,
+            depth: graph.depths[&p.id],
             name: rustc_name.clone(),
             rustc_name,
         })
@@ -83,7 +82,7 @@ pub(crate) fn units(meta: &Metadata, graph: &Graph) -> Result<Vec<Unit>> {
         for id in ids {
             for t in &pkg[id].targets {
                 // Only the programs the port is of run.
-                let selected = graph.selected.contains(id);
+                let selected = graph.depths[id] == 0;
                 if t.is_lib() || t.is_proc_macro() || (selected && t.is_bin()) {
                     units.push(unit(pkg[id], t, member)?);
                 }

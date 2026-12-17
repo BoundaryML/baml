@@ -1,0 +1,577 @@
+Subject: [PATCH 4/5] Do not use a FnOnce impl as the soft typing parent of
+ coroutine children
+
+---
+ .../frontend/types/new/item_ref.rs            |   4 +-
+ .../ui/coroutines/async-nested-closure.out    | 525 ++++++++++++++++++
+ .../ui/coroutines/async-nested-closure.rs     |  11 +
+ 3 files changed, 539 insertions(+), 1 deletion(-)
+ create mode 100644 charon/tests/ui/coroutines/async-nested-closure.out
+ create mode 100644 charon/tests/ui/coroutines/async-nested-closure.rs
+
+diff --git a/charon/src/bin/charon-driver/frontend/types/new/item_ref.rs b/charon/src/bin/charon-driver/frontend/types/new/item_ref.rs
+index 95c3aca97..980d94aaa 100644
+--- a/charon/src/bin/charon-driver/frontend/types/new/item_ref.rs
++++ b/charon/src/bin/charon-driver/frontend/types/new/item_ref.rs
+@@ -430,10 +430,12 @@ impl<'tcx> ItemRef<'tcx> {
+         };
+         if let Some(parent) = &soft_parent
+             && matches!(parent.def_id.kind, DefKind::Closure)
++            && tcx.coroutine_kind(parent.def_id.real_rust_def_id()).is_none()
+         {
+             // We want children of closure items to inherit their late bound lifetimes, but the
+             // closure item itself does not take these late bound vars. So instead we use the
+-            // `FnOnce` impl, which does.
++            // `FnOnce` impl, which does. Coroutines share `DefKind::Closure` but are not
++            // callable and have no late bound vars, so their children keep them as parent.
+             soft_parent =
+                 Some(parent.make_derived(s, DerivedItemKind::FnImpl(ClosureKind::FnOnce)));
+         }
+diff --git a/charon/tests/ui/coroutines/async-nested-closure.out b/charon/tests/ui/coroutines/async-nested-closure.out
+new file mode 100644
+index 000000000..c4de6521c
+--- /dev/null
++++ b/charon/tests/ui/coroutines/async-nested-closure.out
+@@ -0,0 +1,525 @@
++# Final LLBC before serialization:
++
++// Full name: core::task::wake::Context
++#[lang_item(Context)]
++pub opaque type Context<mut 'a>
++
++// Full name: core::marker::MetaSized
++#[fundamental]
++#[lang_item(MetaSized)]
++pub trait MetaSized<Self>
++
++// Full name: core::marker::Sized
++#[fundamental]
++#[lang_item(Sized)]
++pub trait Sized<Self>
++{
++    proof ImpliedClause0: (Self: MetaSized)
++    non-dyn-compatible
++}
++
++// Full name: core::task::poll::Poll
++#[lang_item(Poll)]
++pub enum Poll<T>
++where
++    TraitClause0: (T: Sized),
++{
++    Ready { _0: T },
++    Pending,
++}
++
++// Full name: core::pin::Pin
++#[fundamental]
++#[lang_item(Pin)]
++pub opaque type Pin<Ptr>
++where
++    TraitClause0: (Ptr: Sized),
++
++// Full name: core::future::future::Future
++#[lang_item(Future)]
++pub trait Future<Self>
++{
++    proof ImpliedClause0: (Self: MetaSized)
++    proof ImpliedClause1: (Self::Output: Sized)
++    type Output
++    fn poll<'_0_1, '_1_1, '_2_1, Outlives0: (Self: '_0_1), Outlives1: ('_2_1: '_1_1)>;
++    vtable: core::future::future::Future::{vtable}<Self::Output>
++}
++
++// Full name: core::future::into_future::{impl IntoFuture for F}::into_future
++pub fn into_future<F>(_1: F) -> F
++where
++    TraitClause0: (F: Sized),
++    TraitClause1: (F: Future),
++= <opaque>
++
++// Full name: core::future::ResumeTy
++#[lang_item(ResumeTy)]
++pub opaque type ResumeTy
++
++// Full name: core::mem::manually_drop::ManuallyDrop
++#[lang_item(ManuallyDrop)]
++pub opaque type ManuallyDrop<T>
++where
++    TraitClause0: (T: MetaSized),
++
++// Full name: core::mem::maybe_uninit::MaybeUninit
++#[lang_item(MaybeUninit)]
++pub opaque type MaybeUninit<T>
++where
++    TraitClause0: (T: Sized),
++
++// Full name: core::ops::deref::Deref
++#[lang_item(Deref)]
++#[diagnostic_item("Deref")]
++pub trait Deref<Self>
++{
++    proof ImpliedClause0: (Self::Target: MetaSized)
++    type Target
++    fn deref<'_0_1, Outlives0: (Self: '_0_1), Outlives1: (Self::Target: '_0_1)>;
++    vtable: core::ops::deref::Deref::{vtable}<Self::Target>
++}
++
++// Full name: core::ops::deref::{impl Deref for &'_0 mut T}::deref
++pub fn deref<'_0, '_1, T>(_1: &'_1 &'_0 mut T) -> &'_1 T
++where
++    TraitClause0: (T: MetaSized),
++    Outlives0: ('_0: '_1),
++    Outlives1: (T: '_0),
++    Outlives2: (T: '_1),
++= <opaque>
++
++// Full name: core::ops::deref::{impl Deref for &'_0 mut T}
++impl<'_0, T> "impl_Deref_for_ref_mut" Deref for &'_0 mut T
++where
++    TraitClause0: (T: MetaSized),
++    Outlives0: (T: '_0),
++{
++    proof ImpliedClause0: (T: MetaSized) = TraitClause0
++    type Target = T
++    fn deref<'_0_1> = deref<'_0, '_0_1, T>[TraitClause0]
++    vtable: lazy
++}
++
++// Full name: core::panicking::panic_const::panic_const_async_fn_resumed
++#[track_caller]
++#[lang_item(PanicAsyncFnResumed)]
++pub fn panic_const_async_fn_resumed() -> !
++= <opaque>
++
++// Full name: core::panicking::panic_const::panic_const_async_fn_resumed_panic
++#[track_caller]
++#[lang_item(PanicAsyncFnResumedPanic)]
++pub fn panic_const_async_fn_resumed_panic() -> !
++= <opaque>
++
++// Full name: core::panicking::panic_in_cleanup
++#[lang_item(PanicInCleanup)]
++fn panic_in_cleanup() -> !
++= <opaque>
++
++// Full name: core::pin::{Pin<Ptr>[TraitClause0]}::new_unchecked
++#[lang_item(PinNewUnchecked)]
++pub unsafe fn new_unchecked<Ptr>(_1: Ptr) -> Pin<Ptr>[TraitClause0]
++where
++    TraitClause0: (Ptr: Sized),
++    TraitClause1: (Ptr: Deref),
++= <opaque>
++
++// Full name: core::ptr::non_null::NonNull
++#[rustc_nonnull_optimization_guaranteed]
++#[lang_item(NonNull)]
++pub opaque type NonNull<T>
++
++struct () {}
++
++struct (_,)<A> {
++    _0: A,
++}
++
++enum test_crate::unit::{async} {
++    Unresumed,
++    Returned,
++    Panicked,
++}
++
++// Full name: test_crate::unit
++fn unit() -> test_crate::unit::{async}
++{
++    let mut _0: test_crate::unit::{async}; // return
++
++    storage_live(_0)
++    _0 = test_crate::unit::{async}::Unresumed {  }
++    return
++}
++
++// Full name: test_crate::unit::{impl Future for test_crate::unit::{async}}::poll
++fn {impl Future for test_crate::unit::{async}}::poll<'_0, '_1, '_2>(_1: Pin<&'_0 mut test_crate::unit::{async}>[{built_in impl Sized for &'_0 mut test_crate::unit::{async}}], _2: &'_1 mut Context<'_2>) -> Poll<u32>[{built_in impl Sized for u32}]
++where
++    Outlives0: ('_2: '_1),
++{
++    let mut _0: Poll<u32>[{built_in impl Sized for u32}]; // return
++    let mut _1: Pin<&'8 mut test_crate::unit::{async}>[{built_in impl Sized for &'8 mut test_crate::unit::{async}}]; // arg #1
++    let mut _2: &'15 mut Context<'16>; // arg #2
++    let mut _3: u32; // anonymous local
++    let mut _4: &'17 mut test_crate::unit::{async}; // anonymous local
++    let mut _task_context: ResumeTy; // local
++    let mut _6: NonNull<Context<'19>>; // anonymous local
++
++    storage_live(_0)
++    storage_live(_3)
++    storage_live(_4)
++    storage_live(_task_context)
++    storage_live(_6)
++    _6 = transmute<NonNull<Context<'20>>>(move _2)
++    _task_context = ResumeTy { 0: move _6 }
++    _4 = read _1.0
++    match (*_4) {
++        test_crate::unit::{async}::Unresumed => {
++        },
++        test_crate::unit::{async}::Returned => {
++            loop {
++                assert(const false == true) (resumed_after_return) else panic(panic_const_async_fn_resumed())
++                ↳⚡ unwind_continue
++                continue 0
++            }
++        },
++        _ => {
++            undefined_behavior
++        },
++    }
++    _3 = const 0u32
++    _0 = Poll::Ready { _0: move _3 }
++    @discriminant((*_4)) = 1
++    storage_dead(_6)
++    storage_dead(_task_context)
++    storage_dead(_4)
++    storage_dead(_3)
++    storage_dead(_2)
++    storage_dead(_1)
++    return
++}
++
++// Full name: test_crate::unit::{impl Future for test_crate::unit::{async}}
++impl Future for test_crate::unit::{async} {
++    proof ImpliedClause0: (test_crate::unit::{async}: MetaSized) = {built_in impl MetaSized for test_crate::unit::{async}}
++    proof ImpliedClause1: (u32: Sized) = {built_in impl Sized for u32}
++    type Output = u32
++    fn poll<'_0_1, '_1_1, '_2_1> = {impl Future for test_crate::unit::{async}}::poll<'_0_1, '_1_1, '_2_1>
++    vtable: lazy
++}
++
++// Full name: test_crate::unit::{async}::{impl Destruct for test_crate::unit::{async}}::drop_glue
++unsafe fn drop_glue<'_0>(_1: &'_0 mut test_crate::unit::{async})
++{
++    let mut _0: (); // return
++    let mut _1: &'1 mut test_crate::unit::{async}; // arg #1
++    let mut _2: u32; // anonymous local
++
++    storage_live(_0)
++    storage_live(_2)
++    _2 = @discriminant((*_1))
++    _0 = ()
++    switch move _2 {
++        0u32 => {
++            storage_dead(_2)
++            storage_dead(_1)
++            return
++        },
++        _ => {
++            storage_dead(_2)
++            storage_dead(_1)
++            return
++        },
++    }
++}
++
++enum test_crate::with_closure::{async} {
++    Unresumed,
++    Returned,
++    Panicked,
++    Suspend0 { _s0: MaybeUninit<test_crate::unit::{async}>[{built_in impl Sized for test_crate::unit::{async}}] },
++}
++
++// Full name: test_crate::with_closure
++fn with_closure() -> test_crate::with_closure::{async}
++{
++    let mut _0: test_crate::with_closure::{async}; // return
++
++    storage_live(_0)
++    _0 = test_crate::with_closure::{async}::Unresumed {  }
++    return
++}
++
++// Full name: test_crate::with_closure::{async}::{closure}
++struct {closure}<'_0> {
++    _0: &'_0 u32,
++}
++
++// Full name: test_crate::with_closure::{async}::{impl Fn<(u32,)> for {closure}<'_0>}::call
++extern "rust-call" fn call<'_0, '_1>(_1: &'_1 {closure}<'_0>, tupled_args: (u32,)) -> u32
++where
++    Outlives0: ('_0: '_1),
++{
++    let mut _0: u32; // return
++    let mut _1: &'2 {closure}<'_0>; // arg #1
++    let mut tupled_args: (u32,); // arg #2
++    let x: u32; // local
++    let mut _4: u32; // anonymous local
++    let mut _5: u32; // anonymous local
++    let mut _6: u32; // anonymous local
++
++    storage_live(_0)
++    storage_live(x)
++    storage_live(_6)
++    x = noretag move tupled_args._0
++    storage_live(_4)
++    _4 = copy x
++    storage_live(_5)
++    _5 = copy (*(*_1)._0)
++    _6 = copy _4 panic.+ copy _5
++    _0 = move _6
++    storage_dead(_5)
++    storage_dead(_4)
++    storage_dead(_6)
++    storage_dead(x)
++    storage_dead(tupled_args)
++    storage_dead(_1)
++    return
++}
++
++// Full name: test_crate::with_closure::{impl Future for test_crate::with_closure::{async}}::poll
++fn {impl Future for test_crate::with_closure::{async}}::poll<'_0, '_1, '_2>(_1: Pin<&'_0 mut test_crate::with_closure::{async}>[{built_in impl Sized for &'_0 mut test_crate::with_closure::{async}}], _2: &'_1 mut Context<'_2>) -> Poll<u32>[{built_in impl Sized for u32}]
++where
++    Outlives0: ('_2: '_1),
++{
++    let mut _0: Poll<u32>[{built_in impl Sized for u32}]; // return
++    let mut _1: Pin<&'8 mut test_crate::with_closure::{async}>[{built_in impl Sized for &'8 mut test_crate::with_closure::{async}}]; // arg #1
++    let mut _2: &'15 mut Context<'16>; // arg #2
++    let n: u32; // local
++    let mut _4: test_crate::unit::{async}; // anonymous local
++    let mut _5: test_crate::unit::{async}; // anonymous local
++    let mut _6: Poll<u32>[{built_in impl Sized for u32}]; // anonymous local
++    let mut _7: Pin<&'25 mut test_crate::unit::{async}>[{built_in impl Sized for &'25 mut test_crate::unit::{async}}]; // anonymous local
++    let mut _8: &'29 mut test_crate::unit::{async}; // anonymous local
++    let mut _9: &'30 mut test_crate::unit::{async}; // anonymous local
++    let mut _10: &'31 mut Context<'32>; // anonymous local
++    let mut _11: &'33 mut Context<'34>; // anonymous local
++    let mut _12: ResumeTy; // anonymous local
++    let result: u32; // local
++    let mut _14: ResumeTy; // anonymous local
++    let f: {closure}<'36>; // local
++    let mut _16: &'38 u32; // anonymous local
++    let mut _17: &'41 {closure}<'42>; // anonymous local
++    let mut _18: (u32,); // anonymous local
++    let mut _19: u32; // anonymous local
++    let mut _20: &'43 mut test_crate::with_closure::{async}; // anonymous local
++    let mut _task_context: ResumeTy; // local
++    let mut _22: NonNull<Context<'45>>; // anonymous local
++
++    storage_live(_0)
++    storage_live(_19)
++    storage_live(_20)
++    storage_live(_task_context)
++    storage_live(_22)
++    _22 = transmute<NonNull<Context<'46>>>(move _2)
++    _task_context = ResumeTy { 0: move _22 }
++    _20 = read _1.0
++    match (*_20) {
++        test_crate::with_closure::{async}::Unresumed => {
++            storage_live(n)
++            storage_live(_4)
++            storage_live(_5)
++            _5 = unit()
++            ↳⚡ storage_dead(_5)
++                storage_dead(_4)
++                storage_dead(n)
++                @discriminant((*_20)) = 2
++                storage_dead(_22)
++                storage_dead(_task_context)
++                storage_dead(_20)
++                storage_dead(_19)
++                storage_dead(_2)
++                storage_dead(_1)
++                unwind_continue
++            _4 = into_future<test_crate::unit::{async}>[{built_in impl Sized for test_crate::unit::{async}}, {impl Future for test_crate::unit::{async}}](move _5)
++            ↳⚡ storage_dead(_5)
++                storage_dead(_4)
++                storage_dead(n)
++                @discriminant((*_20)) = 2
++                storage_dead(_22)
++                storage_dead(_task_context)
++                storage_dead(_20)
++                storage_dead(_19)
++                storage_dead(_2)
++                storage_dead(_1)
++                unwind_continue
++            storage_dead(_5)
++            ((*_20) as variant test_crate::with_closure::{async}::Suspend0)._s0.1.0 = move _4
++        },
++        test_crate::with_closure::{async}::Returned => {
++            loop {
++                assert(const false == true) (resumed_after_return) else panic(panic_const_async_fn_resumed())
++                ↳⚡ unwind_continue
++                continue 0
++            }
++        },
++        test_crate::with_closure::{async}::Panicked => {
++            loop {
++                assert(const false == true) (resumed_after_panic) else panic(panic_const_async_fn_resumed_panic())
++                ↳⚡ unwind_continue
++                continue 0
++            }
++        },
++        test_crate::with_closure::{async}::Suspend0 => {
++            storage_live(n)
++            storage_live(_4)
++            storage_live(_14)
++            _14 = move _task_context
++            _task_context = move _14
++            storage_dead(_14)
++        },
++    }
++    storage_live(_6)
++    storage_live(_7)
++    storage_live(_8)
++    storage_live(_9)
++    _9 = &mut ((*_20) as variant test_crate::with_closure::{async}::Suspend0)._s0.1.0
++    _8 = &two-phase-mut (*_9)
++    _7 = new_unchecked<&'58 mut test_crate::unit::{async}>[{built_in impl Sized for &'58 mut test_crate::unit::{async}}, impl_Deref_for_ref_mut<'58, test_crate::unit::{async}>[{built_in impl MetaSized for test_crate::unit::{async}}]](move _8)
++    ↳⚡ storage_dead(_8)
++        storage_dead(_7)
++        storage_dead(_9)
++        storage_dead(_6)
++        drop[drop_glue<'94>] ((*_20) as variant test_crate::with_closure::{async}::Suspend0)._s0.1.0
++        ↳⚡ storage_dead(_22)
++            storage_dead(_task_context)
++            storage_dead(_20)
++            storage_dead(_19)
++            storage_dead(_2)
++            storage_dead(_1)
++            unwind_terminate(in_cleanup)
++        storage_dead(_4)
++        storage_dead(n)
++        @discriminant((*_20)) = 2
++        storage_dead(_22)
++        storage_dead(_task_context)
++        storage_dead(_20)
++        storage_dead(_19)
++        storage_dead(_2)
++        storage_dead(_1)
++        unwind_continue
++    storage_dead(_8)
++    storage_live(_10)
++    storage_live(_11)
++    storage_live(_12)
++    _12 = copy _task_context
++    _11 = transmute<&'74 mut Context<'75>>(copy _12.0)
++    _10 = &two-phase-mut (*_11)
++    storage_dead(_12)
++    _6 = {impl Future for test_crate::unit::{async}}::poll<'91, '92, '93>(move _7, move _10)
++    ↳⚡ storage_dead(_10)
++        storage_dead(_7)
++        storage_dead(_11)
++        storage_dead(_9)
++        storage_dead(_6)
++        drop[drop_glue<'94>] ((*_20) as variant test_crate::with_closure::{async}::Suspend0)._s0.1.0
++        ↳⚡ storage_dead(_22)
++            storage_dead(_task_context)
++            storage_dead(_20)
++            storage_dead(_19)
++            storage_dead(_2)
++            storage_dead(_1)
++            unwind_terminate(in_cleanup)
++        storage_dead(_4)
++        storage_dead(n)
++        @discriminant((*_20)) = 2
++        storage_dead(_22)
++        storage_dead(_task_context)
++        storage_dead(_20)
++        storage_dead(_19)
++        storage_dead(_2)
++        storage_dead(_1)
++        unwind_continue
++    storage_dead(_10)
++    storage_dead(_7)
++    match _6 {
++        Poll::Ready => {
++        },
++        Poll::Pending => {
++            storage_dead(_11)
++            storage_dead(_9)
++            storage_dead(_6)
++            storage_live(_14)
++            _0 = Poll::Pending {  }
++            storage_dead(n)
++            storage_dead(_4)
++            storage_dead(_14)
++            @discriminant((*_20)) = 3
++            storage_dead(_22)
++            storage_dead(_task_context)
++            storage_dead(_20)
++            storage_dead(_19)
++            storage_dead(_2)
++            storage_dead(_1)
++            return
++        },
++    }
++    storage_live(result)
++    result = copy (_6 as variant Poll::Ready)._0
++    n = copy result
++    storage_dead(result)
++    storage_dead(_11)
++    storage_dead(_9)
++    storage_dead(_6)
++    drop[drop_glue<'95>] ((*_20) as variant test_crate::with_closure::{async}::Suspend0)._s0.1.0
++    ↳⚡ storage_dead(_4)
++        storage_dead(n)
++        @discriminant((*_20)) = 2
++        storage_dead(_22)
++        storage_dead(_task_context)
++        storage_dead(_20)
++        storage_dead(_19)
++        storage_dead(_2)
++        storage_dead(_1)
++        unwind_continue
++    storage_dead(_4)
++    storage_live(f)
++    storage_live(_16)
++    _16 = &n
++    f = {closure} { _0: move _16 }
++    storage_dead(_16)
++    storage_live(_17)
++    _17 = &f
++    storage_live(_18)
++    _18 = (const 1u32,)
++    _19 = call<'99, '103>(move _17, move _18)
++    ↳⚡ storage_dead(_18)
++        storage_dead(_17)
++        storage_dead(f)
++        storage_dead(n)
++        @discriminant((*_20)) = 2
++        storage_dead(_22)
++        storage_dead(_task_context)
++        storage_dead(_20)
++        storage_dead(_19)
++        storage_dead(_2)
++        storage_dead(_1)
++        unwind_continue
++    storage_dead(_18)
++    storage_dead(_17)
++    storage_dead(f)
++    storage_dead(n)
++    _0 = Poll::Ready { _0: move _19 }
++    @discriminant((*_20)) = 1
++    storage_dead(_22)
++    storage_dead(_task_context)
++    storage_dead(_20)
++    storage_dead(_19)
++    storage_dead(_2)
++    storage_dead(_1)
++    return
++}
++
++
++
+diff --git a/charon/tests/ui/coroutines/async-nested-closure.rs b/charon/tests/ui/coroutines/async-nested-closure.rs
+new file mode 100644
+index 000000000..cb83bf67a
+--- /dev/null
++++ b/charon/tests/ui/coroutines/async-nested-closure.rs
+@@ -0,0 +1,11 @@
++//@ charon-args=--mir elaborated
++// Closures nested in an async fn body have the coroutine as their parent.
++async fn unit() -> u32 {
++    0
++}
++
++async fn with_closure() -> u32 {
++    let n = unit().await;
++    let f = |x: u32| x + n;
++    f(1)
++}

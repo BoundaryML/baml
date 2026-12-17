@@ -22,7 +22,7 @@ use clap::Parser;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -152,8 +152,9 @@ impl Workspace {
 /// The members and the crates they need at run time on the host, in
 /// lock-file order.
 pub(crate) struct Graph {
-    /// The members the port is of: those asked for, or every one.
-    pub selected: Vec<PackageId>,
+    /// How many dependencies away each package is from the closest member the
+    /// port is of: those asked for, or every one.
+    pub depths: BTreeMap<PackageId, usize>,
     pub members: Vec<PackageId>,
     pub deps: Vec<PackageId>,
 }
@@ -197,12 +198,10 @@ fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<
     };
     let built = built(meta, selection)?;
     let in_workspace: BTreeSet<&PackageId> = meta.workspace_members.iter().collect();
-    let mut seen: BTreeSet<&PackageId> = BTreeSet::new();
-    let mut stack: Vec<&PackageId> = roots.to_vec();
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
+    let mut depths: BTreeMap<&PackageId, usize> = roots.iter().map(|id| (*id, 0)).collect();
+    let mut queue: VecDeque<&PackageId> = roots.iter().copied().collect();
+    while let Some(id) = queue.pop_front() {
+        let below = depths[id] + 1;
         for dep in &nodes[id].deps {
             // A crate reached only through dev- or build-dependencies is not
             // part of the program; proc macros run in the compiler.
@@ -212,14 +211,17 @@ fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<
                 .any(|k| k.kind == DependencyKind::Normal);
             let name = format!("{} v{}", pkg[&dep.pkg].name, pkg[&dep.pkg].version);
             if normal && !is_proc_macro(&dep.pkg) && built.contains(&name) {
-                stack.push(&dep.pkg);
+                depths.entry(&dep.pkg).or_insert_with(|| {
+                    queue.push_back(&dep.pkg);
+                    below
+                });
             }
         }
     }
     let (members, deps): (Vec<&PackageId>, Vec<&PackageId>) =
-        seen.into_iter().partition(|id| in_workspace.contains(id));
+        depths.keys().partition(|id| in_workspace.contains(*id));
     Ok(Graph {
-        selected: roots.iter().map(|id| (*id).clone()).collect(),
+        depths: depths.iter().map(|(id, n)| ((*id).clone(), *n)).collect(),
         members: members.into_iter().cloned().collect(),
         deps: deps.into_iter().cloned().collect(),
     })
@@ -343,13 +345,15 @@ pub(crate) fn translate(
 
     let tmp = tempfile::tempdir().context("creating a scratch directory")?;
     let out = kept.unwrap_or(tmp.path());
+    let built = std::fs::metadata(charon).and_then(|m| m.modified());
+    let charon_id = built.with_context(|| format!("finding {}", charon.display()))?;
     let mut files = vec![None; units.len()];
     for (n, batch) in batches(&units, ws.tests).iter().enumerate() {
         let dest = out.join(format!("batch_{n}"));
         let done = out.join(format!("batch_{n}.done"));
-        // A kept batch is of the same crates when it was run with the same
-        // arguments.
-        let args = batch.args.join(" ");
+        // A kept batch is of the same crates when the same Charon was run with
+        // the same arguments.
+        let args = format!("{charon_id:?} {}", batch.args.join(" "));
         if std::fs::read_to_string(&done).ok().as_ref() != Some(&args) {
             if dest.exists() {
                 std::fs::remove_dir_all(&dest)?;

@@ -8,6 +8,7 @@ use crate::copies::copied;
 use crate::cx::{Adt, Cx, Support};
 use crate::ir::{Arm, Expr, Lit, Op, Origin, Pattern, Shown, Stmt};
 use crate::lower::{Lower, big, small};
+use crate::std_enums::StdEnum;
 use crate::std_path::{holds_path, is_path};
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
@@ -524,6 +525,9 @@ pub(crate) fn call(
         return Mapped::Stmts(stmts);
     }
     if let Some(m) = crate::threads::call(l, key, &mut args, tys, dest) {
+        return m;
+    }
+    if let Some(m) = crate::futures::call(l, key, &mut args, dest) {
         return m;
     }
     if let Some(e) = crate::process::call(l, key, &mut args, tys, dest) {
@@ -1283,7 +1287,7 @@ pub(crate) fn call(
             }
             let value = value.map(|e| ("value".into(), e));
             Expr::Construct(
-                crate::cx::bound_class(variant, &of),
+                StdEnum::Bound.class(variant, |_| of.clone()),
                 value.into_iter().collect(),
             )
         }

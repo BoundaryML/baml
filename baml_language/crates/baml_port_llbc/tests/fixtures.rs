@@ -1,6 +1,7 @@
 //! Ports each `tests/fixtures/*.rs` and runs its tests, ported to BAML, with
 //! `baml-cli test`. Needs `CHARON` (a `charon` binary built from the revision
-//! in Cargo.toml) and `BAML_CLI` (a `baml-cli` binary).
+//! in Cargo.toml with the patches in `charon/` applied) and `BAML_CLI` (a
+//! `baml-cli` binary).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -124,4 +125,5 @@ fixtures!(
     returns_new,
     narrowed,
     std_gaps,
+    futures,
 );

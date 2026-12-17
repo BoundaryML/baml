@@ -35,10 +35,9 @@ pub(crate) struct Krate {
     /// Whether it is a workspace member, which is depended on by path;
     /// others come through `[patch.crates-io]`.
     pub member: bool,
-    /// Whether the port is of it, so that all of it is kept; only what those
-    /// reach is of the rest.
-    #[serde(default)]
-    pub selected: bool,
+    /// See `Graph::depths`. The port is of those at 0, so all of them is kept;
+    /// only what those reach is of the rest.
+    pub depth: usize,
     pub features: Vec<String>,
     /// What its own code calls the crates it depends on, by `name`.
     pub externs: BTreeMap<String, String>,
@@ -250,7 +249,7 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
             version: "0.0.0".into(),
             path: copy,
             member: true,
-            selected: true,
+            depth: 0,
             features: vec![],
             externs: BTreeMap::new(),
         },
@@ -344,7 +343,7 @@ impl Build<'_> {
                 version: p.version.to_string(),
                 path: copy.to_owned(),
                 member: unit.member,
-                selected: unit.selected,
+                depth: unit.depth,
                 features,
                 externs: crate::units::externs(self.meta, self.units, unit),
             },

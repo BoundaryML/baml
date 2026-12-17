@@ -40,7 +40,7 @@ impl Cx<'_> {
                 match self.adt(r) {
                     Adt::Box => arg(0),
                     Adt::Vec | Adt::RangeFrom => Pointee::List,
-                    Adt::Cell | Adt::Range | Adt::RangeTo | Adt::Bound => Pointee::Opaque,
+                    Adt::Cell | Adt::Range | Adt::RangeTo | Adt::StdEnum(_) => Pointee::Opaque,
                     Adt::Struct(_) => Pointee::Struct(r.clone()),
                     Adt::Foreign(key) => match foreign_ty(&key) {
                         Some(Foreign::Is(_)) => Pointee::Copied,

@@ -92,7 +92,7 @@ pub(crate) struct Lower<'a, 'b> {
     /// What each closure the function makes has for its captures.
     pub captured_by: BTreeMap<TypeDeclId, Vec<Expr>>,
     /// Statements that must run before the one being lowered.
-    prelude: Block,
+    pub(crate) prelude: Block,
     /// The outlines that run statements in Rust, and the path that calls each.
     pub outlines: Vec<(&'b Outline, String)>,
 }
@@ -422,7 +422,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 Adt::ControlFlow(true) if self.cx.needs_some(&arg(1)) => be.field("value"),
                 Adt::ControlFlow(true) => be,
                 Adt::ControlFlow(false) => be.field("value"),
-                Adt::Bound | Adt::Flow => be.field("value"),
+                Adt::StdEnum(_) => be.field("value"),
                 Adt::Result => be.field(if v.index() == 0 { "value" } else { "error" }),
                 _ => be.field(self.cx.field_name(r.id, Some(v), f)),
             };
@@ -746,15 +746,16 @@ impl<'a, 'b> Lower<'a, 'b> {
                 self.cx.note_construct(&t, r.id, Some(v));
                 Expr::Construct(t, fs)
             }
-            Adt::Closure => self.closure(r.id, &ops),
-            Adt::Bound => {
-                let t = self.ty(&r.generics.types[TypeVarId::new(0)]);
-                let class = crate::cx::bound_class(v.unwrap().index(), &t);
-                let value = ops.into_iter().map(|e| ("value".into(), e));
-                Expr::Construct(class, value.collect())
+            Adt::Closure if self.cx.is_async(r.id) => {
+                let whole = self.closure(r.id, &ops);
+                let held = self.cx.future(&TyKind::Adt(r.clone()).into_ty(), self.g);
+                let output = held.expect("an `async` block is a future").output();
+                self.cx.need(Support::Futures);
+                std_table::rstd(self, "future", vec![output], vec![whole])
             }
-            Adt::Flow => {
-                let class = self.cx.flow_class(v.unwrap().index(), r, self.g);
+            Adt::Closure => self.closure(r.id, &ops),
+            Adt::StdEnum(e) => {
+                let class = self.cx.std_variant(e, v.unwrap().index(), r, self.g);
                 let value = ops.into_iter().map(|e| ("value".into(), e));
                 Expr::Construct(class, value.collect())
             }
@@ -987,6 +988,9 @@ impl<'a, 'b> Lower<'a, 'b> {
                         if matches!(self.cx.iterator(dest_ty, self.g), Some(Source::Lazy(_))) =>
                     {
                         crate::iter::coerced(self, e, &src)
+                    }
+                    UnOp::Cast(_) if self.cx.future(dest_ty, self.g).is_some() => {
+                        crate::futures::coerced(self, e.clone(), &src, dest_ty, self.g).unwrap_or(e)
                     }
                     UnOp::Cast(CastKind::RawPtr(to)) => {
                         use crate::newtypes::Recast;
@@ -1637,6 +1641,9 @@ impl<'a, 'b> Lower<'a, 'b> {
             }
             return Mapped::Expr(self.local_call(id, &from_iter, vec![items]));
         }
+        if let Some(mapped) = crate::futures::poll(self, &call.func, &args, &arg_tys) {
+            return mapped;
+        }
         if let Some(id) = self.cx.local_callee(f) {
             // A handle's `fmt`, which stays in Rust, formats through its accessor.
             if let Some(debug) = self.cx.fmt_method(id)
@@ -1677,7 +1684,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                         Some(Source::Lazy(item)) if !bound => {
                             crate::iter::given(self, a, (t, input), &item, &d.generics)
                         }
-                        _ => copies::kept(self.cx, a, t),
+                        _ => crate::futures::coerced(self, a.clone(), t, input, &d.generics)
+                            .unwrap_or_else(|| copies::kept(self.cx, a, t)),
                     },
                 )
                 .collect();
@@ -2724,7 +2732,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                     t
                 }
             }
-            Adt::Result | Adt::DataEnum(_) | Adt::Bound | Adt::Flow | Adt::ControlFlow(false) => {
+            Adt::Result | Adt::DataEnum(_) | Adt::StdEnum(_) | Adt::ControlFlow(false) => {
                 match self.variant_pattern(r, adt, v) {
                     Pattern::Type(t) => t,
                     _ => return None,
@@ -2742,8 +2750,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             Adt::Option => Pattern::Wild,
             Adt::Result if v.index() == 0 => Pattern::Type(B::Apply("Ok".into(), vec![arg(0)])),
             Adt::Result => Pattern::Type(B::Apply("Err".into(), vec![arg(1)])),
-            Adt::Flow => Pattern::Type(self.cx.flow_class(v.index(), r, self.g)),
-            Adt::Bound => Pattern::Type(crate::cx::bound_class(v.index(), &arg(0))),
+            Adt::StdEnum(e) => Pattern::Type(self.cx.std_variant(*e, v.index(), r, self.g)),
             Adt::UnitEnum(n) => Pattern::Path(vec![n.clone(), self.cx.variant_name(r.id, v)]),
             Adt::DataEnum(n) => {
                 let class = self.cx.variant_class(n, r.id, v);

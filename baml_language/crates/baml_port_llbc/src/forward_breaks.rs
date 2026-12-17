@@ -25,11 +25,15 @@ use std::collections::{HashMap, HashSet};
 pub(crate) fn unwrap(k: &mut TranslatedCrate) {
     for d in k.fun_decls.iter_mut() {
         if let Body::Structured(body) = &mut d.body {
-            without_unwinds(&mut body.body);
-            without_unread_stores(&mut body.body);
-            block(&mut body.body.statements);
+            unwrap_in(&mut body.body);
         }
     }
+}
+
+pub(crate) fn unwrap_in(b: &mut Block) {
+    without_unwinds(b);
+    without_unread_stores(b);
+    block(&mut b.statements);
 }
 
 /// Empties the blocks that run when a statement panics. BAML does not unwind,

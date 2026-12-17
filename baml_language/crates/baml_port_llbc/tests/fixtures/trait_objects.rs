@@ -94,3 +94,29 @@ fn objects() {
     assert_eq!(args.names, vec!["x", "name"]);
     assert!(lookup("nope").is_none());
 }
+
+/// A trait whose methods, generic themselves, give and take trait objects that
+/// fix an associated type.
+pub trait Pages {
+    fn titles(&self) -> Box<dyn Iterator<Item = String> + '_>;
+
+    fn pick<T, U>(&self, from: T, choose: Box<dyn Fn(T, usize) -> U>) -> U {
+        choose(from, self.titles().count())
+    }
+}
+
+pub struct Book(Vec<String>);
+
+impl Pages for Book {
+    fn titles(&self) -> Box<dyn Iterator<Item = String> + '_> {
+        Box::new(self.0.iter().map(|t| t.to_uppercase()))
+    }
+}
+
+#[test]
+fn associated_types() {
+    let book = Book(vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(book.titles().collect::<Vec<_>>(), ["A", "B"]);
+    let picked = book.pick(40, Box::new(|n: i32, count| format!("{n}/{count}")));
+    assert_eq!(picked, "40/2");
+}

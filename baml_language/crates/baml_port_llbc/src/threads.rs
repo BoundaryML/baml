@@ -123,6 +123,11 @@ pub(crate) fn call(
             let sleep = Expr::call("baml.sys.sleep", std::mem::take(args));
             return Some(Mapped::Stmts(vec![Stmt::Expr(sleep)]));
         }
+        "std::thread::functions::yield_now" => {
+            let none = Expr::call("baml.time.Duration.from_nanoseconds", vec![Expr::int(0)]);
+            let sleep = Expr::call("baml.sys.sleep", vec![none]);
+            return Some(Mapped::Stmts(vec![Stmt::Expr(sleep)]));
+        }
         // A task that panics runs no drops, which is where one could ask.
         "std::thread::functions::panicking" => Expr::Lit(crate::ir::Lit::Bool(false)),
         "std::sync::mpsc::channel" => {

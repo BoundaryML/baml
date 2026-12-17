@@ -7,6 +7,7 @@
 
 mod any_error;
 mod as_ref;
+mod awaits;
 mod boundary;
 mod cargo;
 mod checks;
@@ -29,6 +30,7 @@ mod format;
 mod forward_breaks;
 mod frees;
 mod fresh;
+mod futures;
 mod inline;
 mod inst;
 mod ir;
@@ -59,6 +61,7 @@ mod stand_ins;
 mod statics;
 mod std_collections;
 mod std_combinators;
+mod std_enums;
 mod std_num;
 mod std_path;
 mod std_str;
@@ -132,6 +135,11 @@ enum Cmd {
         /// the boundary is ported with its callers.
         #[arg(long = "leaf")]
         leaves: Vec<String>,
+        /// Keep crates in Rust, as `--leaf` does, that are more than this many
+        /// dependencies away from what is ported: 0 ports only the package
+        /// itself, 1 also the crates it names in its `Cargo.toml`.
+        #[arg(long)]
+        max_depth: Option<usize>,
         /// The workspace member to port, with the members it depends on;
         /// all members when not given.
         #[arg(long, short)]
@@ -215,7 +223,7 @@ fn main() -> Result<()> {
             let mut data = cargo::translate(charon, dir, &ws, charon_out.as_deref())?;
             let sources = patch::from_cargo(dir, &cli.out, &ws)?;
             stages.done("translate");
-            let roots = sources.crates.values().filter(|c| c.selected);
+            let roots = sources.crates.values().filter(|c| c.depth == 0);
             let roots = roots.map(|c| c.name.clone()).collect();
             let before = data.translated.all_items().count();
             prune::to_roots(&mut data.translated, &roots);
@@ -247,12 +255,20 @@ fn main() -> Result<()> {
     };
     let ov = boundary::Overrides {
         leaves: match cli.command {
-            Cmd::Cargo { leaves, .. } => leaves.iter().map(|l| l.replace('-', "_")).collect(),
+            Cmd::Cargo {
+                leaves, max_depth, ..
+            } => {
+                let deeper = |c: &&patch::Krate| max_depth.is_some_and(|max| c.depth > max);
+                let deep = sources.crates.values().filter(deeper);
+                let named = leaves.iter().map(|l| l.replace('-', "_"));
+                named.chain(deep.map(|c| c.name.clone())).collect()
+            }
             _ => BTreeSet::new(),
         },
         ..boundary::Overrides::default()
     };
     let all: Vec<_> = data.translated.fun_decls.iter().map(|d| d.def_id).collect();
+    awaits::run_through(&mut data.translated);
     forward_breaks::unwrap(&mut data.translated);
     conversions::resolve(&mut data.translated, &all);
     overflow::fold(&mut data.translated);
@@ -371,7 +387,7 @@ fn build(
     let dependencies: BTreeSet<String> = sources
         .crates
         .values()
-        .filter(|c| !c.selected)
+        .filter(|c| c.depth > 0)
         .map(|c| cx::Cx::namespace(&c.name, true))
         .collect();
     let copies = cx.copies.keys().map(|&f| cx.fn_ref(f)).collect();

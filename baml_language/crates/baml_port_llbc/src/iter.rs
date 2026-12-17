@@ -7,6 +7,7 @@
 //! adapters over either or over a local type that implements `Iterator`.
 
 use crate::cx::{Adt, Cx, Support, is_of};
+use crate::futures::Held;
 use crate::ir::{Expr, Op, Origin, Stmt};
 use crate::lower::{Lower, big};
 use crate::std_num;
@@ -265,7 +266,16 @@ impl Cx<'_> {
                 },
             });
         }
-        (!self.is_erased(id, params)).then(|| self.ty(t, g))
+        if self.is_erased(id, params) {
+            return None;
+        }
+        // A parameter for a future stands for what that gives.
+        Some(
+            match self.future(&TyKind::TypeVar(DeBruijnVar::Free(id)).into_ty(), params) {
+                Some(_) => self.future(t, g).map_or(B::Unknown, Held::output),
+                None => self.ty(t, g),
+            },
+        )
     }
 
     /// The type arguments of the local type `r`. One that its methods iterate

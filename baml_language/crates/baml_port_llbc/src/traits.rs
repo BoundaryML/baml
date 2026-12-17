@@ -10,10 +10,10 @@ use crate::visit::VisitOnce;
 use baml_codegen as b;
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
-    AstVisitable, Body, ClauseDbVar, DeBruijnVar, FunDecl, FunDeclId, FunSig, FunSource,
+    Body, ClauseDbVar, ClauseReplacement, DeBruijnVar, FunDecl, FunDeclId, FunSig, FunSource,
     GenericParams, LocalId, TraitAssocTy, TraitClauseId, TraitDecl, TraitDeclId, TraitImpl,
-    TraitImplId, TraitParam, TraitRef, TraitRefKind, Ty, TyKind, TypeDbVar, TypeDeclId, TypeParam,
-    TypeVarId,
+    TraitImplId, TraitRef, TraitRefKind, Ty, TyKind, TyVisitable, TypeDbVar, TypeDeclId, TypeVarId,
+    VarsVisitor,
 };
 
 pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {
@@ -45,8 +45,7 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         for m in d.methods.iter() {
             let tm = &m.skip_binder;
             let g = merged_generics(&d.generics, &m.params);
-            let mut sig = tm.signature.clone();
-            shift_bound(&mut sig, &d.generics);
+            let sig = after(tm.signature.clone(), &d.generics);
             let provided = tm.default.as_ref().map(|f| f.id);
             let default = provided.filter(|id| callable(cx, boundary, *id));
             if let Some(id) = provided
@@ -823,13 +822,14 @@ fn to_interface_self(t: B) -> B {
 /// A trait's generics followed by a method's own, which the method's
 /// signature refers to as bound variables.
 fn merged_generics(trait_g: &GenericParams, method_g: &GenericParams) -> GenericParams {
-    let mut own = method_g.clone();
-    shift_bound(&mut own, trait_g);
+    let own = after(method_g.clone(), trait_g);
     let mut g = trait_g.clone();
-    for t in own.types {
+    for mut t in own.types {
+        t.index = g.types.next_idx();
         g.types.push(t);
     }
-    for c in own.trait_clauses {
+    for mut c in own.trait_clauses {
+        c.clause_id = g.trait_clauses.next_idx();
         g.trait_clauses.push(c);
     }
     for c in own.trait_type_constraints {
@@ -838,23 +838,34 @@ fn merged_generics(trait_g: &GenericParams, method_g: &GenericParams) -> Generic
     g
 }
 
-/// Renumbers a method's own type and clause variables after its trait's.
-fn shift_bound<T: AstVisitable>(x: &mut T, trait_g: &GenericParams) {
-    let (types, clauses) = (trait_g.types.len(), trait_g.trait_clauses.len());
-    x.dyn_visit_mut(|v: &mut TypeDbVar| {
-        if let DeBruijnVar::Bound(_, id) = *v {
-            *v = DeBruijnVar::Free(TypeVarId::new(id.index() + types));
+/// `x` with the type and clause variables of its method numbered after those
+/// of the trait, whose generics are `trait_g`.
+fn after<T: TyVisitable>(mut x: T, trait_g: &GenericParams) -> T {
+    struct After {
+        types: usize,
+        clauses: usize,
+    }
+    impl VarsVisitor for After {
+        fn visit_type_var(&mut self, v: TypeDbVar) -> Option<Ty> {
+            let DeBruijnVar::Bound(_, id) = v else {
+                return None;
+            };
+            let id = TypeVarId::new(id.index() + self.types);
+            Some(TyKind::TypeVar(DeBruijnVar::Free(id)).into_ty())
         }
-    });
-    x.dyn_visit_mut(|v: &mut ClauseDbVar| {
-        if let DeBruijnVar::Bound(_, id) = *v {
-            *v = DeBruijnVar::Free(TraitClauseId::new(id.index() + clauses));
+        fn visit_clause_var(&mut self, v: ClauseDbVar) -> Option<ClauseReplacement> {
+            let DeBruijnVar::Bound(_, id) = v else {
+                return None;
+            };
+            let id = TraitClauseId::new(id.index() + self.clauses);
+            Some(ClauseReplacement::Var(DeBruijnVar::Free(id)))
         }
+    }
+    x.visit_vars(&mut After {
+        types: trait_g.types.len(),
+        clauses: trait_g.trait_clauses.len(),
     });
-    x.dyn_visit_mut(|p: &mut TypeParam| p.index = TypeVarId::new(p.index.index() + types));
-    x.dyn_visit_mut(|p: &mut TraitParam| {
-        p.clause_id = TraitClauseId::new(p.clause_id.index() + clauses);
-    });
+    x
 }
 
 /// Impls on references, `Box`, `Rc` and `Arc` forward to the pointee; BAML

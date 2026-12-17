@@ -25,14 +25,14 @@ fn run(command: &mut Command) -> Output {
 /// Ports the crate `name`; `in_baml` must run as BAML, with a statement of
 /// each of `outlined` left in Rust, and `classes` be no handles.
 fn port_and_run(name: &str, in_baml: &[&str], outlined: &[&str], classes: &[&str]) {
-    port_with_leaves(name, &[], in_baml, outlined, classes);
+    port_with(name, &[], in_baml, outlined, classes);
 }
 
-/// [`port_and_run`], with what `leaves` names kept in Rust. Gives the report
+/// [`port_and_run`], with `options` for the `cargo` command. Gives the report
 /// of which functions run where.
-fn port_with_leaves(
+fn port_with(
     name: &str,
-    leaves: &[&str],
+    options: &[&str],
     in_baml: &[&str],
     outlined: &[&str],
     classes: &[&str],
@@ -57,10 +57,7 @@ fn port_with_leaves(
             .arg(&out);
         command
     };
-    run(port()
-        .arg("cargo")
-        .args(leaves.iter().flat_map(|l| ["--leaf", l]))
-        .arg(&krate));
+    run(port().arg("cargo").args(options).arg(&krate));
     run(port().arg("fill"));
     let boundary = std::fs::read_to_string(out.join("boundary.txt")).unwrap();
     // A copy of a generic function has a number after its name.
@@ -198,9 +195,9 @@ fn borrows() {
 
 #[test]
 fn leaves() {
-    let boundary = port_with_leaves(
+    let boundary = port_with(
         "leaves",
-        &["engine", "leaves::hot"],
+        &["--leaf", "engine", "--leaf", "leaves::hot"],
         &[
             "leaves::main",
             "leaves::lines",
@@ -224,6 +221,18 @@ fn leaves() {
         boundary.contains("\nrust leaves::hot::replace\n"),
         "{boundary}"
     );
+}
+
+#[test]
+fn depths() {
+    let boundary = port_with(
+        "depths",
+        &["--package", "depths", "--max-depth", "1"],
+        &["depths::main", "near::area", "shared::twice"],
+        &[],
+        &[],
+    );
+    assert!(boundary.contains("\nrust far::square\n"), "{boundary}");
 }
 
 #[test]
@@ -451,7 +460,7 @@ fn processes() {
 
 #[test]
 fn json() {
-    let boundary = port_with_leaves(
+    let boundary = port_with(
         "json",
         &[],
         &[

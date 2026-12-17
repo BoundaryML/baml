@@ -1,8 +1,10 @@
 //! Crate-wide context: item names, ADT classification and type mapping.
 
 use crate::conventions::Conventions;
+use crate::futures::Held;
 use crate::inst::{self, FnInst, Inst, TypeInst};
 use crate::iter::{Source, iterator_ty};
+use crate::std_enums::StdEnum;
 use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use baml_parser::names;
@@ -86,6 +88,8 @@ pub(crate) enum Support {
     Threads,
     /// Its child processes.
     Process,
+    /// Its futures.
+    Futures,
 }
 
 pub(crate) struct Cx<'a> {
@@ -217,10 +221,8 @@ pub(crate) enum Adt {
     Range,
     RangeFrom,
     RangeTo,
-    /// Any other `ControlFlow`, whose variants are classes of `rstd`.
-    Flow,
-    /// `ops::Bound`, whose variants are classes of `rstd`.
-    Bound,
+    /// One whose variants are classes of `rstd`.
+    StdEnum(StdEnum),
     /// `Rc`, `Arc`: shared ownership is the BAML default.
     Shared,
     Cell,
@@ -240,15 +242,6 @@ pub(crate) fn ty_is_big(t: &Ty) -> bool {
         TyKind::Scalar(ScalarTy::Integer(i)) => is_big(*i),
         TyKind::Ref(_, t, _) => ty_is_big(t),
         _ => false,
-    }
-}
-
-/// The class for the variant `v` of a `Bound` of a `t`.
-pub(crate) fn bound_class(v: usize, t: &B) -> B {
-    match v {
-        0 => B::Apply("root.rstd.Included".into(), vec![t.clone()]),
-        1 => B::Apply("root.rstd.Excluded".into(), vec![t.clone()]),
-        _ => B::Named("root.rstd.Unbounded".into()),
     }
 }
 
@@ -286,6 +279,8 @@ pub(crate) enum Foreign {
     Thread(&'static str),
     /// A class of `support/process.baml`.
     Process(&'static str),
+    /// A class of `support/futures.baml`.
+    Future(&'static str),
     /// An iterator over the elements of type argument 0, as a list.
     ListOf(usize),
     /// A list of lists of a type argument.
@@ -328,6 +323,9 @@ pub(crate) fn foreign_ty(key: &str) -> Option<Foreign> {
     }
     if let Some(class) = crate::process::class(key) {
         return Some(Foreign::Process(class));
+    }
+    if let Some(class) = crate::futures::class(key) {
+        return Some(Foreign::Future(class));
     }
     Some(match key {
         "std::process::ExitCode" => Foreign::Is(B::Int),
@@ -393,6 +391,7 @@ pub(crate) fn foreign_ty(key: &str) -> Option<Foreign> {
         | "core::num::nonzero::NonZero"
         | "core::mem::maybe_uninit::MaybeUninit"
         | "core::mem::manually_drop::ManuallyDrop"
+        | "core::pin::Pin"
         | "core::panic::unwind_safe::AssertUnwindSafe"
         | "core::cell::UnsafeCell"
         // Run when the global it initializes is, rather than at its first use.
@@ -811,7 +810,7 @@ impl<'a> Cx<'a> {
     }
 
     pub(crate) fn need(&self, s: Support) {
-        if matches!(s, Support::Os | Support::Threads) {
+        if matches!(s, Support::Os | Support::Threads | Support::Futures) {
             self.need(Support::Std);
         }
         if s == Support::Process {
@@ -931,7 +930,7 @@ impl<'a> Cx<'a> {
         if key == "core::ops::control_flow::ControlFlow" {
             return match self.residual(&r.generics.types[TypeVarId::new(0)]) {
                 Some(is_option) => Adt::ControlFlow(is_option),
-                None => Adt::Flow,
+                None => Adt::StdEnum(StdEnum::Flow),
             };
         }
         let adt = self.declared_adt(r.id, key);
@@ -953,23 +952,12 @@ impl<'a> Cx<'a> {
     }
 
     /// Whether `t` has no values.
-    fn is_never(&self, t: &Ty) -> bool {
+    pub(crate) fn is_never(&self, t: &Ty) -> bool {
         match t.kind() {
             TyKind::Never => true,
             TyKind::Adt(r) => self.item_key(r.id) == "core::convert::Infallible",
             _ => false,
         }
-    }
-
-    /// The class for the variant `v` of the `ControlFlow` `r`, whose type
-    /// arguments are in scope of `g`.
-    pub(crate) fn flow_class(&self, v: usize, r: &TypeDeclRef, g: &GenericParams) -> B {
-        let (class, of) = match v {
-            0 => ("root.rstd.Continue", 1),
-            _ => ("root.rstd.Break", 0),
-        };
-        let held = self.ty(&r.generics.types[TypeVarId::new(of)], g);
-        B::Apply(class.into(), vec![held])
     }
 
     /// [`Cx::adt`] of the type `id`, called `key`, whatever its arguments.
@@ -997,7 +985,8 @@ impl<'a> Cx<'a> {
             "core::ops::range::RangeTo" | "core::ops::range::RangeToInclusive" => {
                 return Adt::RangeTo;
             }
-            "core::ops::range::Bound" => return Adt::Bound,
+            "core::ops::range::Bound" => return Adt::StdEnum(StdEnum::Bound),
+            "core::task::poll::Poll" => return Adt::StdEnum(StdEnum::Poll),
             _ => {}
         }
         if self.scalars.contains(&id) {
@@ -1255,6 +1244,9 @@ impl<'a> Cx<'a> {
             }
             return iterator_ty(item);
         }
+        if let Some(Held::Future(output)) = self.future(t, g) {
+            return self.future_ty(output);
+        }
         match t.kind() {
             TyKind::Scalar(ScalarTy::Bool) => B::Bool,
             TyKind::Scalar(ScalarTy::Char) => B::String,
@@ -1279,6 +1271,7 @@ impl<'a> Cx<'a> {
             TyKind::TraitType(tref, aid, _) => self
                 .projection(tref, *aid, g)
                 .or_else(|| self.bound_item(self.items_of(t)?, g))
+                .or_else(|| self.projected_output(t, g))
                 .unwrap_or_else(|| self.unknown(t)),
             TyKind::Adt(r) => self.adt_ty(r, g),
             TyKind::FnPtr(sig) => {
@@ -1355,14 +1348,7 @@ impl<'a> Cx<'a> {
                 self.need(Support::Std);
                 B::Apply("root.rstd.Range".into(), vec![self.ty(arg(0), g)])
             }
-            Adt::Bound => {
-                self.need(Support::Std);
-                B::Union(
-                    (0..3)
-                        .map(|v| bound_class(v, &self.ty(arg(0), g)))
-                        .collect(),
-                )
-            }
+            Adt::StdEnum(e) => self.std_enum_ty(e, r, g),
             Adt::RangeFrom => B::Array(Box::new(self.ty(arg(0), g))),
             Adt::Scalar => {
                 let field = self.field_tys(r.id).next();
@@ -1395,15 +1381,6 @@ impl<'a> Cx<'a> {
                 self.fn_value_ty(sig.inputs.iter(), Some(&sig.output), g)
             }
             Adt::ControlFlow(_) => B::Unknown,
-            Adt::Flow => {
-                self.need(Support::Std);
-                let stops = self.flow_class(1, r, g);
-                if self.is_never(arg(1)) {
-                    stops
-                } else {
-                    B::Union(vec![self.flow_class(0, r, g), stops])
-                }
-            }
             Adt::Foreign(key) => match foreign_ty(&key) {
                 Some(Foreign::Is(t)) => t,
                 Some(Foreign::Arg(i)) => self.ty(arg(i), g),
@@ -1445,6 +1422,10 @@ impl<'a> Cx<'a> {
                 }
                 Some(Foreign::Process(name)) => {
                     self.need(Support::Process);
+                    B::Named(format!("root.rstd.{name}"))
+                }
+                Some(Foreign::Future(name)) => {
+                    self.need(Support::Futures);
                     B::Named(format!("root.rstd.{name}"))
                 }
                 Some(Foreign::Os(name)) => {
@@ -1551,7 +1532,10 @@ impl<'a> Cx<'a> {
     /// Unlike that, this is right for the parameters of a trait's method too,
     /// where a `Self` in a bound has the number of the method's first one.
     pub(crate) fn is_erased(&self, id: TypeVarId, g: &GenericParams) -> bool {
-        self.fn_bound(id, g).is_some() || self.is_text(id, g) || self.bound_item(id, g).is_some()
+        self.fn_bound(id, g).is_some()
+            || self.is_text(id, g)
+            || self.bound_item(id, g).is_some()
+            || self.has_named_output(id, g)
     }
 
     fn is_text(&self, id: TypeVarId, g: &GenericParams) -> bool {
