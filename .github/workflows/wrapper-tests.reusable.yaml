@@ -63,7 +63,7 @@ jobs:
           workspaces: "baml_language -> target"
           cache-all-crates: true
           cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/canary' }}
+          save-if: ${{ github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main' }}
           shared-key: linux-cargo
       - name: Load CI compiler cache configuration
         run: |
