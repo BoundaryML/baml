@@ -237,6 +237,19 @@ impl SafepointCoordinator {
         guard.stack_maps = stack_maps;
     }
 
+    /// Merges additional GC [`StackMaps`] entries (e.g. from a dynamically
+    /// grafted native scion) into the active table.
+    pub fn add_stack_maps(&self, extra: &StackMaps) {
+        if extra.site_count() == 0 {
+            return;
+        }
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        guard.stack_maps.merge(extra);
+    }
+
     /// Installs an optional post-GC completion hook invoked after the world resumes.
     pub fn set_on_gc_complete(&self, hook: Option<OnGcCompleteHook>) {
         let mut guard = self.state_lock.lock().unwrap();

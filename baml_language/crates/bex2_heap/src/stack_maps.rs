@@ -152,6 +152,36 @@ impl StackMaps {
         }
     }
 
+    /// Builds a [`StackMaps`] table from decoded `(return_address, slots)` pairs.
+    pub fn from_sites<'a>(sites: impl IntoIterator<Item = (usize, &'a [u32])>) -> Self {
+        let mut table = Self::empty();
+        for (ret_addr, slots) in sites {
+            #[allow(clippy::cast_possible_truncation)]
+            let first = table.offsets.len() as u32;
+            table.offsets.extend_from_slice(slots);
+            #[allow(clippy::cast_possible_truncation)]
+            table.sites.push((ret_addr, first, slots.len() as u32));
+        }
+        table.sites.sort_unstable_by_key(|site| site.0);
+        table
+    }
+
+    /// Merges all call sites from `other` into `self`, keeping `self.sites`
+    /// sorted by return address.
+    pub fn merge(&mut self, other: &Self) {
+        if other.sites.is_empty() {
+            return;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let base_offset = self.offsets.len() as u32;
+        self.offsets.extend_from_slice(&other.offsets);
+        self.sites.reserve(other.sites.len());
+        for &(ret_addr, first, count) in &other.sites {
+            self.sites.push((ret_addr, base_offset + first, count));
+        }
+        self.sites.sort_unstable_by_key(|site| site.0);
+    }
+
     /// Returns the number of decoded call sites.
     pub fn site_count(&self) -> usize {
         self.sites.len()

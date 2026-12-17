@@ -35,7 +35,7 @@ use bex2_heap_types::{
 /// base-10 limb loop rather than `str::parse`, avoiding pulling Karatsuba /
 /// Toom-Cook multiplication (`num_bigint::biguint::multiplication::mac3`,
 /// ~11 KiB) into every wasm32 binary.
-fn parse_decimal_bigint_lean(raw: &str) -> Option<num_bigint::BigInt> {
+pub(crate) fn parse_decimal_bigint_lean(raw: &str) -> Option<num_bigint::BigInt> {
     let (neg, digits) = match raw.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, raw.strip_prefix('+').unwrap_or(raw)),
