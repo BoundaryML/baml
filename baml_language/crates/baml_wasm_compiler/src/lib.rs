@@ -292,6 +292,53 @@ struct SidecarState {
     temp_file_paths: HashSet<String>,
 }
 
+/// Collects all temporary virtual file paths (workspace + transitively mounted
+/// non-lang packages) that `prepare_linked_mir` will insert into the scratch DB.
+fn collect_request_temp_paths(req: &SidecarCompileRequest) -> Vec<String> {
+    let mut paths = Vec::with_capacity(req.files.len());
+    for (rel, _) in &req.files {
+        if let Ok(norm) = normalize_package_relative_path(rel) {
+            paths.push(format!("/{}/{norm}", req.package_name));
+        }
+    }
+    if req.mounts.is_empty() {
+        return paths;
+    }
+    let mut pkg_by_id: HashMap<u32, &PackageSurfaceJson> = HashMap::new();
+    if let Some(img) = &req.host_image {
+        for p in &img.packages {
+            pkg_by_id.insert(p.id, p);
+        }
+    }
+    for p in &req.dynamic_packages {
+        pkg_by_id.insert(p.id, p);
+    }
+    let mut queue: VecDeque<u32> = req.mounts.iter().map(|(_, id)| *id).collect();
+    let mut visited: HashSet<u32> = HashSet::new();
+    while let Some(pid) = queue.pop_front() {
+        if !visited.insert(pid) {
+            continue;
+        }
+        let Some(surf) = pkg_by_id.get(&pid).copied() else {
+            continue;
+        };
+        if surf.is_lang {
+            continue;
+        }
+        for (rel, _) in &surf.files {
+            if let Ok(norm) = normalize_package_relative_path(rel) {
+                paths.push(format!("/__mount_{pid}/{norm}"));
+            }
+        }
+        for (_, target_id) in &surf.edges {
+            if !visited.contains(target_id) {
+                queue.push_back(*target_id);
+            }
+        }
+    }
+    paths
+}
+
 impl SidecarState {
     fn new() -> Self {
         let mut db = ProjectDatabase::new();
@@ -303,15 +350,21 @@ impl SidecarState {
         }
     }
 
-    fn maybe_rotate_db(&mut self, incoming_paths: impl Iterator<Item = String>) {
-        for p in incoming_paths {
-            self.temp_file_paths.insert(p);
+    fn maybe_rotate_db(&mut self, incoming_paths: Vec<String>) -> bool {
+        for p in &incoming_paths {
+            self.temp_file_paths.insert(p.clone());
         }
         if self.temp_file_paths.len() > MAX_RETAINED_TEMP_PATHS {
             let mut db = ProjectDatabase::new();
             db.ensure_stdlib_sources();
             self.db = db;
             self.temp_file_paths.clear();
+            for p in incoming_paths {
+                self.temp_file_paths.insert(p);
+            }
+            true
+        } else {
+            false
         }
     }
 }
@@ -877,11 +930,7 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         }
 
         state.last_dry_run = None;
-        let incoming = req
-            .files
-            .iter()
-            .map(|(rel, _)| format!("/{}/{rel}", req.package_name));
-        state.maybe_rotate_db(incoming);
+        state.maybe_rotate_db(collect_request_temp_paths(req));
         let prepared = match prepare_linked_mir(&mut state.db, req, key) {
             Ok(p) => p,
             Err(err_resp) => return err_resp,
@@ -1375,5 +1424,45 @@ function take_err(e: baml.json.DecodeError) -> baml.json.DecodeError { return e;
                 panic!("subsequent compile after error failed: {diagnostics:?}");
             }
         }
+    }
+
+    #[test]
+    fn sidecar_rotates_db_when_mounted_temp_files_exceed_cap() {
+        let mut state = SidecarState::new();
+        let mut req = base_req(
+            "fixed_pkg",
+            vec![(
+                "main.baml".to_string(),
+                "function f() -> int { return 1; }".to_string(),
+            )],
+        );
+        req.mounts = vec![("dep".to_string(), 77)];
+        let mut rotated_count = 0usize;
+        for i in 0..=MAX_RETAINED_TEMP_PATHS {
+            req.dynamic_packages = vec![PackageSurfaceJson {
+                id: 77,
+                name: "dep".to_string(),
+                is_lang: false,
+                exclude_tests: false,
+                files: vec![(
+                    format!("gen_{i}.baml"),
+                    "function g() -> int { return 2; }".to_string(),
+                )],
+                edges: Vec::new(),
+                type_defs: BTreeMap::new(),
+                globals: BTreeMap::new(),
+            }];
+            if state.maybe_rotate_db(collect_request_temp_paths(&req)) {
+                rotated_count += 1;
+            }
+        }
+        assert_eq!(
+            rotated_count, 1,
+            "expected mounted file churn to trigger scratch DB rotation"
+        );
+        assert!(
+            state.temp_file_paths.len() <= MAX_RETAINED_TEMP_PATHS,
+            "retained temp file paths must stay bounded after rotation"
+        );
     }
 }
