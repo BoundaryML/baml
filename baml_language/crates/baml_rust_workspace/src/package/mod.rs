@@ -339,14 +339,11 @@ fn types_crate(types: &Types<'_>, traits: &Traits) -> Result<String, PackageErro
         pub use ::baml_native_rt::api::glue;
         pub use ::baml_native_rt::api::*;
 
-        /// Stands for this package in the traits of its Rust classes, so that
-        /// the classes of two packages can be used in one crate.
-        #[doc(hidden)]
-        pub struct __Pkg;
-
         /// The object of one of this package's Rust classes.
-        pub fn rust_object<T: glue::RustClass<__Pkg>>(value: ::std::sync::Arc<T>) -> RustObject {
-            RustObject::from_class::<__Pkg, T>(value)
+        pub fn rust_object<T: glue::RustClass<#impls::__Pkg>>(
+            value: ::std::sync::Arc<T>,
+        ) -> RustObject {
+            RustObject::from_class::<#impls::__Pkg, T>(value)
         }
 
         #throws
@@ -357,6 +354,13 @@ fn types_crate(types: &Types<'_>, traits: &Traits) -> Result<String, PackageErro
         pub mod #impls {
             #implemented
             #(#class_objects)*
+
+            /// Stands for this package in the traits of its Rust classes, so
+            /// that the classes of two packages can be used in one crate. In
+            /// this module, because a dependency can be called anything that
+            /// is not reserved.
+            #[doc(hidden)]
+            pub struct __Pkg;
         }
     });
     let macros = macros(traits, types);
@@ -445,7 +449,7 @@ fn macros(traits: &Traits, types: &Types<'_>) -> String {
                 let symbol = types.symbol_of_rust_class(class);
                 let _ = writeln!(
                     body,
-                    "        impl $crate::glue::RustClass<$crate::__Pkg> for <$package as {}>::{class_name} {{\n            \
+                    "        impl $crate::glue::RustClass<$crate::{TRAITS_MODULE}::__Pkg> for <$package as {}>::{class_name} {{\n            \
                      fn class() -> $crate::glue::RustClassObject {{\n                \
                      $crate::{TRAITS_MODULE}::{symbol}()\n            }}\n        }}",
                     spell(&namespace),
