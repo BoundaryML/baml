@@ -111,6 +111,7 @@ jobs:
           observed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           python3 nightly-dispatch-tools/tools/baml_nightly_select.py \
             --repo "$GH_REPO" \
+            --branch "${{ github.event.repository.default_branch || 'canary' }}" \
             --checkout nightly-dispatch-tools \
             --observed-at "$observed_at" \
             --output "$GITHUB_OUTPUT"

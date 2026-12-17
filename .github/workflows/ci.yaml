@@ -656,7 +656,7 @@ jobs:
   bridge-cffi-release:
     name: "Release bridge_cffi artifacts"
     needs: determine_changes
-    if: ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && (github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main')) }}
+    if: ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')) }}
     permissions:
       contents: read
     uses: ./.github/workflows/build2-bridge-cffi.reusable.yaml
@@ -1195,7 +1195,7 @@ jobs:
     # is not a failure. proto-sync is change-detected with
     # no `|| ref == canary` escape hatch, so it is skipped on most canary
     # pushes and `success()` would keep the release from ever firing.
-    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && (github.ref_name == 'canary' || github.ref_name == 'main') }}
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main') }}
     permissions:
       actions: write
       contents: write

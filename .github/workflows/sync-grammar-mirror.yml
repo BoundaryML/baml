@@ -59,6 +59,7 @@ defaults:
 jobs:
   sync-textmate:
     name: Sync to BoundaryML/textMate-baml
+    if: github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     steps:
@@ -174,6 +175,7 @@ jobs:
 
   sync-highlightjs:
     name: Sync to BoundaryML/baml-highlightjs
+    if: github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     steps:
@@ -271,6 +273,7 @@ jobs:
 
   sync-treesitter:
     name: Sync to BoundaryML/baml-treesitter
+    if: github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     steps:

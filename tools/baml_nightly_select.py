@@ -134,26 +134,30 @@ def fetch_commit_runs(repo: str, checkout: Path) -> dict:
     return {"commits": commits, "runs": runs, "errors": errors}
 
 
-def eligible_ci_runs(runs: list[dict]) -> list[dict]:
+def eligible_ci_runs(runs: list[dict], branch: str) -> list[dict]:
     """Filter a run snapshot locally to default-branch push runs of BAML CI."""
     return [
         run
         for run in runs
         if run.get("workflowName") == CI_WORKFLOW
-        and run.get("headBranch") in {"canary", "main"}
+        and run.get("headBranch") == branch
         and run.get("event") == "push"
     ]
 
 
 def select_candidate(
-    commits: list[dict], runs: list[dict], observed_at: dt.datetime, source: str
+    commits: list[dict],
+    runs: list[dict],
+    observed_at: dt.datetime,
+    source: str,
+    branch: str = "canary",
 ) -> tuple[str, int]:
     """Select the newest green commit without stepping past an old run gap."""
     if not commits:
-        raise ValueError("canary git log returned no commits")
+        raise ValueError(f"{branch} git log returned no commits")
 
     runs_by_sha: dict[str, list[dict]] = {}
-    for run in eligible_ci_runs(runs):
+    for run in eligible_ci_runs(runs, branch):
         runs_by_sha.setdefault(run["headSha"], []).append(run)
 
     for commit in commits:
@@ -175,7 +179,7 @@ def select_candidate(
             return sha, max(successful_ids)
 
     raise ValueError(
-        f"{source} has no successful CI run for the {len(commits)} newest canary commits"
+        f"{source} has no successful CI run for the {len(commits)} newest {branch} commits"
     )
 
 
@@ -183,17 +187,22 @@ def select_with_fallback(
     recent_runs: list[dict] | None,
     commit_snapshot: dict,
     observed_at: dt.datetime,
+    branch: str = "canary",
 ) -> tuple[str, int, str]:
     """Prefer the recent-run result, then try the per-commit result."""
     if not isinstance(commit_snapshot.get("commits"), list):
-        raise ValueError("per-commit fallback did not produce a valid canary git log")
+        raise ValueError(f"per-commit fallback did not produce a valid {branch} git log")
     commits = commit_snapshot["commits"]
 
     failures = []
     if isinstance(recent_runs, list):
         try:
             sha, run_id = select_candidate(
-                commits, recent_runs, observed_at, "100 most recent workflow runs"
+                commits,
+                recent_runs,
+                observed_at,
+                "100 most recent workflow runs",
+                branch=branch,
             )
             return sha, run_id, "100 most recent workflow runs"
         except (ValueError, KeyError, TypeError) as exc:
@@ -215,7 +224,11 @@ def select_with_fallback(
     elif isinstance(fallback_runs, list):
         try:
             sha, run_id = select_candidate(
-                commits, fallback_runs, observed_at, "per-commit fallback"
+                commits,
+                fallback_runs,
+                observed_at,
+                "per-commit fallback",
+                branch=branch,
             )
             return sha, run_id, "per-commit fallback"
         except (ValueError, KeyError, TypeError) as exc:
@@ -227,7 +240,7 @@ def select_with_fallback(
 
 
 def collect_and_select(
-    repo: str, checkout: Path, observed_at: dt.datetime
+    repo: str, checkout: Path, observed_at: dt.datetime, branch: str = "canary"
 ) -> tuple[str, int, str]:
     """Always collect both run sources, then select with the primary first."""
     recent_runs = None
@@ -239,20 +252,23 @@ def collect_and_select(
 
     commit_snapshot = fetch_commit_runs(repo, checkout)
     print(
-        f"Queried {len(commit_snapshot['commits'])} canary commits in parallel; "
+        f"Queried {len(commit_snapshot['commits'])} {branch} commits in parallel; "
         f"found {len(commit_snapshot['runs'])} runs with "
         f"{len(commit_snapshot['errors'])} query errors."
     )
     for error in commit_snapshot["errors"]:
         print(f"::warning::Run query failed for {error['sha']}: {error['error']}")
 
-    return select_with_fallback(recent_runs, commit_snapshot, observed_at)
+    return select_with_fallback(
+        recent_runs, commit_snapshot, observed_at, branch=branch
+    )
 
 
 def main() -> None:
     """Collect both CI data sources and select the nightly source commit."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
+    parser.add_argument("--branch", default="canary")
     parser.add_argument("--checkout", required=True, type=Path)
     parser.add_argument("--observed-at", required=True, type=timestamp)
     parser.add_argument("--output", required=True, type=Path)
@@ -260,11 +276,11 @@ def main() -> None:
 
     try:
         sha, run_id, source = collect_and_select(
-            args.repo, args.checkout, args.observed_at
+            args.repo, args.checkout, args.observed_at, branch=args.branch
         )
         with args.output.open("a", encoding="utf-8") as output:
             output.write(f"sha={sha}\nrun_id={run_id}\n")
-        print(f"Newest green canary commit: {sha} (CI run {run_id}, via {source})")
+        print(f"Newest green {args.branch} commit: {sha} (CI run {run_id}, via {source})")
     except (subprocess.CalledProcessError, ValueError, KeyError, TypeError) as exc:
         message = str(exc).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
         print(f"::error::{message}")

@@ -55,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.branch || github.event.repository.default_branch || 'canary' }}
+          ref: ${{ github.event.repository.default_branch || 'canary' }}
           persist-credentials: false
 
       - name: "Install Rust toolchain"
@@ -121,7 +121,7 @@ jobs:
           # PAT (not GITHUB_TOKEN) so the PR triggers its own CI, including
           # the size-gate check that confirms the new baseline is green.
           token: ${{ secrets.SAM_GITHUB_BOUNDARYML_READWRITE }}
-          base: ${{ inputs.branch || github.event.repository.default_branch || 'canary' }}
+          base: ${{ github.event.repository.default_branch || 'canary' }}
           branch: chore/size-gate-baseline-refresh
           delete-branch: true
           title: "chore: refresh size-gate baselines"
