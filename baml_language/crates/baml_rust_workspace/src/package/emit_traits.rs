@@ -97,6 +97,7 @@ pub(super) fn emit_trait(
             #signature;
         }
     });
+    let impls = rust_ident(TRAITS_MODULE);
     let types = classes.iter().map(|(name, class)| {
         let doc = format!(" The struct behind the Rust class `{}`.", class.dotted());
         // A class without methods has no trait of its own.
@@ -106,7 +107,7 @@ pub(super) fn emit_trait(
         });
         quote! {
             #[doc = #doc]
-            type #name: crate::glue::RustClass #methods;
+            type #name: crate::glue::RustClass<crate::#impls::__Pkg> #methods;
         }
     });
     let relative = format!(
