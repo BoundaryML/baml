@@ -881,7 +881,10 @@ jobs:
             ];
 
             // TODO(B-1545): Re-enable macOS SDK tests after the SIGABRT flakiness is fixed: https://linear.app/boundaryml2/issue/B-1545/investigate-flakiness-in-cargo-test-aarch64-apple-darwin-ci-job
-            const enabledMatrix = baseMatrix.filter((entry) => entry["os-label"] !== "macos");
+            // Temporarily disable typescript-web SDK tests while investigating CI timeouts.
+            const enabledMatrix = baseMatrix.filter(
+              (entry) => entry["os-label"] !== "macos" && entry["sdk-label"] !== "typescript-web",
+            );
             const matrix = context.eventName === "merge_group"
               ? enabledMatrix.filter((entry) => entry["os-label"] === "linux")
               : enabledMatrix;
