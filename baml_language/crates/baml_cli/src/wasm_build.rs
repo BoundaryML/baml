@@ -1321,6 +1321,8 @@ export interface BamlInstantiateOptions {
   taskStackSize?: number;
   timeSliceMs?: number;
   fuel?: number;
+  maxTurnPolls?: number;
+  maxTickPolls?: number;
   tickBudgetMs?: number;
   gcStress?: boolean;
   /** Detect when all pending BAML calls are blocked with no timers or host ops (default `true`). */

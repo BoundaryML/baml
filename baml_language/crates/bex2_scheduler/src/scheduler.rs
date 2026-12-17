@@ -2096,7 +2096,7 @@ impl BexScheduler {
     /// deferred wakeup completion, `enter_task`, and any resulting `ParkOp`.
     fn run_task_step(self: &Arc<Self>, slot: usize, worker: &mut OSWorker, task: *mut BexTask) {
         let ws = &self.workers[slot];
-        let turn = backend::TaskTurn::begin(worker);
+        let turn = backend::TaskTurn::begin(worker, ws);
         loop {
             // SAFETY: Exclusive runnable ownership of `task`.
             let t = unsafe { &mut *task };

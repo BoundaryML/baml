@@ -688,6 +688,8 @@ struct Config {
     task_stack_size: Option<usize>,
     time_slice_ns: Option<u64>,
     fuel: Option<i32>,
+    max_turn_polls: Option<u32>,
+    max_tick_polls: Option<u32>,
     gc_stress: bool,
     args: Vec<String>,
 }
@@ -718,6 +720,14 @@ fn parse_config(text: &[u8]) -> Result<Config, String> {
                         .map_err(|e| format!("`fuel`: {e}"))?
                         .max(1),
                 );
+            }
+            "max_turn_polls" => {
+                cfg.max_turn_polls =
+                    Some(u32::try_from(uint()?).map_err(|e| format!("`max_turn_polls`: {e}"))?);
+            }
+            "max_tick_polls" => {
+                cfg.max_tick_polls =
+                    Some(u32::try_from(uint()?).map_err(|e| format!("`max_tick_polls`: {e}"))?);
             }
             "gc_stress" => {
                 cfg.gc_stress = v
@@ -770,6 +780,12 @@ pub(crate) unsafe extern "C" fn baml_wasm_init(config_ptr: *const u8, config_len
         }
         if let Some(n) = cfg.fuel {
             stackless.fuel = n;
+        }
+        if let Some(n) = cfg.max_turn_polls {
+            stackless.max_turn_polls = n;
+        }
+        if let Some(n) = cfg.max_tick_polls {
+            stackless.max_tick_polls = n;
         }
         embed::init(&EmbedConfig {
             initial_heap_size: cfg.initial_heap_size.unwrap_or(0),
