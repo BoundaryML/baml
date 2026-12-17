@@ -23,9 +23,9 @@ use bex2_heap::{
     rust_instance_to_value,
 };
 use bex2_heap_types::{
-    AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, CalleeLayout, CellObject,
-    ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject, EntryPoint,
-    EnumObject, FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject,
+    AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, ArenaOption, CalleeLayout,
+    CellObject, ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject,
+    EntryPoint, EnumObject, FunctionIdentity, Object, ObjectLayout, PackageKind, PackageObject,
     RawFunctionObject, RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc,
     ThinPtr, TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
@@ -73,7 +73,7 @@ fn alloc_synthetic_class(
         (&raw mut (*prefix).namespace_path).write(namespace.map(SharedStr::from));
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(None);
+        (&raw mut (*prefix).cleanup).write(ArenaOption::None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
             description: None,
             alias: None,
@@ -432,8 +432,8 @@ impl Runtime {
             ArenaMap::empty(),
             ArenaMap::empty(),
             ArenaMap::empty(),
-            None,
-            None,
+            ArenaOption::None,
+            ArenaOption::None,
         ));
         let type_args = builder.write_slice((0..type_arg_count).map(|_| RawFunctionTypeParam {
             name: SharedStr::from("T"),

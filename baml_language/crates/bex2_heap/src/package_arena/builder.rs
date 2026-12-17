@@ -7,7 +7,7 @@ use std::{
 };
 
 use bex2_heap_types::{
-    ArenaDrop, ArenaList, ArenaMap, ArenaSection, ArenaSections, ImageExtents, Object,
+    ArenaDrop, ArenaList, ArenaMap, ArenaSection, ArenaSections, ImageExtents, MapEntry, Object,
     PackageArena, ThinPtr,
 };
 
@@ -270,7 +270,7 @@ impl PackageArenaBuilder {
         &mut self,
         entries: impl ExactSizeIterator<Item = (K, V)>,
     ) -> ArenaMap<K, V> {
-        ArenaMap::from_list(self.write_slice(entries))
+        ArenaMap::from_list(self.write_slice(entries.map(MapEntry::from)))
     }
 
     /// Consumes the builder and returns the finished [`ThinPtr<PackageArena>`]:
@@ -356,7 +356,9 @@ mod tests {
 
     use std::ptr::NonNull;
 
-    use bex2_heap_types::{ImageExtents, PackageArena, SharedStr, StringHash, StringObject};
+    use bex2_heap_types::{
+        ImageExtents, MapEntry, PackageArena, SharedStr, StringHash, StringObject,
+    };
 
     use super::PackageArenaBuilder;
     use crate::package_arena::{ArenaAlloc, PackageArenaSizer};
@@ -375,7 +377,7 @@ mod tests {
         let mut sizer = PackageArenaSizer::new();
         sizer.alloc_value::<StringObject>();
         sizer.alloc_slice::<CountedDrop<'_>>(3);
-        sizer.alloc_slice::<(SharedStr, u64)>(2);
+        sizer.alloc_slice::<MapEntry<SharedStr, u64>>(2);
         let cap = sizer.capacity();
         // One drop each for the string, the slice and the map: none of them
         // takes room in the data.
@@ -407,8 +409,8 @@ mod tests {
             assert_eq!(arena_ref.list_to_ref(&list).unwrap().len(), 3);
             let entries = map.entries(arena_ref).unwrap();
             assert_eq!(entries.len(), 2);
-            assert_eq!((&*entries[0].0, entries[0].1), ("alpha", 10));
-            assert_eq!((&*entries[1].0, entries[1].1), ("beta", 20));
+            assert_eq!((&*entries[0].key, entries[0].value), ("alpha", 10));
+            assert_eq!((&*entries[1].key, entries[1].value), ("beta", 20));
         }
 
         assert_eq!(drops.load(Ordering::SeqCst), 0);

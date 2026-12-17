@@ -20,14 +20,14 @@ use bex2_heap::{
     enum_alloc_size, interface_alloc_size,
 };
 use bex2_heap_types::{
-    AbiPtr, ArenaList, ArenaMap, AssocBinding, AssocIndex, CalleeLayout, ClassAttributes,
-    ClassField, ClassFieldAttributes, ClassKind, ClassObject, DynamicRules, Edge, EdgeKind,
-    EntryPoint, EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject,
+    AbiPtr, ArenaList, ArenaMap, ArenaOption, AssocBinding, AssocIndex, AtomicOptionThinPtr,
+    CalleeLayout, ClassAttributes, ClassField, ClassFieldAttributes, ClassKind, ClassObject, Edge,
+    EdgeKind, EntryPoint, EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject,
     FunctionIdentity, FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod,
-    InterfaceObject, LocalName, MethodImpl, Object, ObjectLayout, PackageArena, PackageObject,
-    RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr,
-    SlotIndex, StringHash, StringObject, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead,
-    TypeObject, TypeTag, usize_from_u64, write_header,
+    InterfaceObject, LocalName, MapEntry, MethodImpl, Object, ObjectLayout, PackageArena,
+    PackageObject, RawFunctionObject, RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind,
+    SharedStr, SlotIndex, StringHash, StringObject, ThinPtr, TombstoneObject, TypeAliasObject,
+    TypeHead, TypeObject, TypeTag, usize_from_u64, write_header,
 };
 
 /// Parses an ASCII base-10 integer into a `num_bigint::BigInt` via a tiny
@@ -138,7 +138,11 @@ impl ClassHooks {
     pub(crate) fn from_class(cls: bex2_heap_types::Ref<'_, ClassObject>) -> Self {
         let mut hooks = Self::default();
         let methods = unsafe { cls.methods().as_slice_unchecked() };
-        for (mname, fn_ptr) in methods {
+        for MapEntry {
+            key: mname,
+            value: fn_ptr,
+        } in methods
+        {
             let entry = Some(unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() });
             match &**mname {
                 CLASS_HOOK_EQ => hooks.eq = entry,
@@ -286,8 +290,10 @@ impl MaterializedProgram {
         let entries = unsafe { pkg.classes.as_slice_unchecked() };
         entries
             .iter()
-            .find(|(local, _)| &*local.namespace == namespace && &*local.name == name)
-            .map(|(_, cls)| *cls)
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: cls, .. }| *cls)
     }
 
     /// Looks up an interface declared in the `reflect` language package by `(namespace, name)`.
@@ -300,8 +306,10 @@ impl MaterializedProgram {
         let entries = unsafe { pkg.interfaces.as_slice_unchecked() };
         entries
             .iter()
-            .find(|(local, _)| &*local.namespace == namespace && &*local.name == name)
-            .map(|(_, iface)| *iface)
+            .find(|MapEntry { key: local, .. }| {
+                &*local.namespace == namespace && &*local.name == name
+            })
+            .map(|MapEntry { value: iface, .. }| *iface)
     }
 
     /// Returns the declared associated-type names of `iface` (indexed by `AssocIndex`).
@@ -789,7 +797,7 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
         if binding.classes[ci].is_some() {
             continue;
         }
-        sizer.alloc_slice::<(SharedStr, ThinPtr<RawFunctionObject>)>(cls.methods.len());
+        sizer.alloc_slice::<MapEntry<SharedStr, ThinPtr<RawFunctionObject>>>(cls.methods.len());
         if const { needs_drop::<ClassObject>() } {
             sizer.alloc_drop_node();
         }
@@ -858,7 +866,7 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
                     sizer.alloc_slice::<TyTemplate<TypeHead>>(frame_len);
                 }
             }
-            sizer.alloc_slice::<Option<MethodImpl>>(rule.method_fn_indices.len());
+            sizer.alloc_slice::<ArenaOption<MethodImpl>>(rule.method_fn_indices.len());
             sizer.alloc_slice::<SlotIndex>(rule.field_links.len());
         }
         if binding.interfaces[ii].is_some() {
@@ -935,12 +943,18 @@ fn compute_arena_capacity(meta: &StaticProgramMetadata, binding: &Binding) -> Ar
             continue;
         }
         sizer.alloc_slice::<Edge>(pkg_count.saturating_sub(1));
-        sizer.alloc_slice::<(LocalName, ThinPtr<ClassObject>)>(pkg_class_counts[pkg_idx]);
-        sizer.alloc_slice::<(LocalName, ThinPtr<EnumObject>)>(pkg_enum_counts[pkg_idx]);
-        sizer.alloc_slice::<(LocalName, ThinPtr<RawFunctionObject>)>(pkg_func_counts[pkg_idx]);
-        sizer.alloc_slice::<(LocalName, ThinPtr<InterfaceObject>)>(pkg_iface_counts[pkg_idx]);
-        sizer.alloc_slice::<(LocalName, ThinPtr<TypeAliasObject>)>(pkg_alias_counts[pkg_idx]);
-        sizer.alloc_slice::<(LocalName, u32)>(pkg_global_counts[pkg_idx]);
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<ClassObject>>>(pkg_class_counts[pkg_idx]);
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<EnumObject>>>(pkg_enum_counts[pkg_idx]);
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<RawFunctionObject>>>(
+            pkg_func_counts[pkg_idx],
+        );
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<InterfaceObject>>>(
+            pkg_iface_counts[pkg_idx],
+        );
+        sizer.alloc_slice::<MapEntry<LocalName, ThinPtr<TypeAliasObject>>>(
+            pkg_alias_counts[pkg_idx],
+        );
+        sizer.alloc_slice::<MapEntry<LocalName, u32>>(pkg_global_counts[pkg_idx]);
         if const { needs_drop::<PackageObject>() } {
             sizer.alloc_drop_node();
         }
@@ -1226,7 +1240,7 @@ pub(crate) unsafe fn materialize_bound(
                 .write(cls.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).docstring).write(cls.docstring.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).methods).write(methods_map);
-            (&raw mut (*prefix).cleanup).write(cls.cleanup);
+            (&raw mut (*prefix).cleanup).write(cls.cleanup.into());
             (&raw mut (*prefix).attrs).write(ClassAttributes {
                 description: cls.description.as_deref().map(SharedStr::from),
                 alias: cls.alias.as_deref().map(SharedStr::from),
@@ -1460,7 +1474,7 @@ pub(crate) unsafe fn materialize_bound(
                         frame,
                     }
                 });
-                method_impls.push(entry);
+                method_impls.push(ArenaOption::from(entry));
             }
             let methods = builder.write_slice(method_impls.into_iter());
             let field_links =
@@ -1507,9 +1521,9 @@ pub(crate) unsafe fn materialize_bound(
             (&raw mut (*prefix).namespace_path)
                 .write(iface.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).static_rules).write(static_rules);
-            (&raw mut (*prefix).dynamic_rules).write(DynamicRules::new(None));
+            (&raw mut (*prefix).dynamic_rules).write(AtomicOptionThinPtr::none());
             (&raw mut (*prefix).method_count).write(method_count);
-            (&raw mut (*prefix).structural_default).write(iface.structural_default);
+            (&raw mut (*prefix).structural_default).write(iface.structural_default.into());
             let methods_ptr = (&raw mut (*prefix).methods).cast::<InterfaceMethod>();
             for (mi, name) in iface.method_names.iter().enumerate() {
                 let default_fn = iface
@@ -1692,8 +1706,8 @@ pub(crate) unsafe fn materialize_bound(
                 aliases_map,
                 ArenaMap::empty(),
                 globals_map,
-                None,
-                None,
+                ArenaOption::None,
+                ArenaOption::None,
             ));
             if const { needs_drop::<PackageObject>() } {
                 builder.register_object_drop(pkg_ptrs[pi].cast());

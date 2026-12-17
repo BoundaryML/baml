@@ -1,9 +1,8 @@
 use crate::{
-    ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader, ObjectLayout,
-    RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
-    arena::{ArenaList, ArenaMap, PackageArena},
+    AbiSlot, AbiUsize, ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object,
+    ObjectHeader, ObjectLayout, RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
+    arena::{ArenaList, ArenaMap, ArenaOption, PackageArena},
 };
-
 #[repr(C, align(16))]
 pub struct PackageObject {
     pub(crate) header: ObjectHeader,
@@ -25,9 +24,9 @@ pub struct PackageObject {
     /// What a compiler needs to compile against the package: set on packages
     /// loaded at run time, `None` on packages compiled ahead of time (whose
     /// surface is in the host image).
-    pub surface: Option<PackageSurface>,
+    pub surface: ArenaOption<PackageSurface>,
     /// TODO: telemetry metadata BEP-085 look at `bex_vm_types`
-    pub metadata: Option<()>,
+    pub metadata: ArenaOption<()>,
 }
 
 impl PackageObject {
@@ -46,8 +45,8 @@ impl PackageObject {
         type_aliases: ArenaMap<LocalName, ThinPtr<TypeAliasObject>>,
         global_consts: ArenaMap<LocalName, Value>,
         global_slots: ArenaMap<LocalName, u32>,
-        surface: Option<PackageSurface>,
-        metadata: Option<()>,
+        surface: ArenaOption<PackageSurface>,
+        metadata: ArenaOption<()>,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Package),
@@ -82,8 +81,8 @@ impl PackageObject {
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 pub struct PackageSurface {
-    ptr: core::ptr::NonNull<u8>,
-    len: usize,
+    ptr: AbiSlot<core::ptr::NonNull<u8>>,
+    len: AbiUsize,
 }
 
 impl PackageSurface {
@@ -95,7 +94,10 @@ impl PackageSurface {
     /// the surface.
     #[expect(unsafe_code)]
     pub const unsafe fn from_raw_parts(ptr: core::ptr::NonNull<u8>, len: usize) -> Self {
-        Self { ptr, len }
+        Self {
+            ptr: AbiSlot::new(ptr),
+            len: AbiUsize::new(len),
+        }
     }
 
     /// The surface bytes.
@@ -103,7 +105,7 @@ impl PackageSurface {
         // SAFETY: `from_raw_parts` guarantees the bytes.
         #[expect(unsafe_code)]
         unsafe {
-            core::slice::from_raw_parts(self.ptr.as_ptr(), self.len)
+            core::slice::from_raw_parts(self.ptr.get().as_ptr(), self.len.get())
         }
     }
 }

@@ -389,11 +389,7 @@ impl Registry {
                     continue;
                 }
                 let iface_ref = unsafe { iface.as_ref() };
-                let mut guard = iface_ref
-                    .dynamic_rules()
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let prev_table = *guard;
+                let prev_table = iface_ref.dynamic_rules().load();
                 if let Some(old_table) = prev_table {
                     let remaining: Vec<ThinPtr<ImplRuleObject>> = unsafe { old_table.as_ref() }
                         .rules()
@@ -401,19 +397,22 @@ impl Registry {
                         .copied()
                         .filter(|r| !remove_addrs.contains(&(r.addr().as_ptr() as usize)))
                         .collect();
-                    if remaining.is_empty() {
-                        *guard = None;
+                    let next_table = if remaining.is_empty() {
+                        None
                     } else {
                         let (table, raw, size) = alloc_rule_table(&remaining);
                         inner.rule_tables.insert(raw.as_ptr() as usize, size);
-                        *guard = Some(table);
-                    }
-                    drop(guard);
+                        Some(table)
+                    };
+                    iface_ref
+                        .dynamic_rules()
+                        .replace_option(prev_table, next_table)
+                        .expect("single writer under DynamicPackages lock");
                     let old_addr = old_table.addr().as_ptr() as usize;
                     if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
                         let layout = std::alloc::Layout::from_size_align(old_size, 16)
                             .expect("rule table layout");
-                        // SAFETY: single-worker exclusive ownership; write guard already released.
+                        // SAFETY: single-worker exclusive ownership; dynamic_rules no longer points here.
                         unsafe { std::alloc::dealloc(old_addr as *mut u8, layout) };
                     }
                 }
@@ -820,11 +819,7 @@ pub unsafe fn register_dynamic_program_with_publish(
             rb.appended_rules.push((iface, rules.clone()));
         }
         let iface_ref = unsafe { iface.as_ref() };
-        let mut guard = iface_ref
-            .dynamic_rules()
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let prev_table = *guard;
+        let prev_table = iface_ref.dynamic_rules().load();
         let mut all: Vec<ThinPtr<ImplRuleObject>> = match prev_table {
             Some(table) => unsafe { table.as_ref() }.rules().to_vec(),
             None => Vec::new(),
@@ -832,12 +827,14 @@ pub unsafe fn register_dynamic_program_with_publish(
         all.extend(rules);
         let (table, raw, size) = alloc_rule_table(&all);
         inner.rule_tables.insert(raw.as_ptr() as usize, size);
-        *guard = Some(table);
-        drop(guard);
+        iface_ref
+            .dynamic_rules()
+            .replace(prev_table, table)
+            .expect("single writer under DynamicPackages lock");
 
         // Free superseded dynamic rule tables immediately when running under
         // single-worker exclusive ownership (no concurrent reader can hold a
-        // reference after the write guard is released).
+        // reference after the atomic pointer swap).
         if let Some(old) = prev_table {
             let old_addr = old.addr().as_ptr() as usize;
             if let Some(old_size) = inner.rule_tables.remove(&old_addr) {
@@ -861,7 +858,10 @@ pub unsafe fn register_dynamic_program_with_publish(
         inner.surfaces.insert(module.package_id, bytes);
         // SAFETY: the package was created by this load and nothing else
         // refers to it yet.
-        unsafe { (*package.addr().cast::<PackageObject>().as_ptr()).surface = Some(surface) };
+        unsafe {
+            (*package.addr().cast::<PackageObject>().as_ptr()).surface =
+                bex2_heap_types::ArenaOption::Some(surface);
+        };
     }
 
     if let Some(rb) = rollback {
