@@ -5,6 +5,7 @@
 mod ids;
 mod intervals;
 mod pieces;
+mod projections;
 mod ranges;
 mod visitors;
 
@@ -257,6 +258,7 @@ impl<T> Stack<T> {
 fn main() {
     println!("{}", Stack(vec![1, 2]).width());
     intervals::check();
+    projections::check();
     ids::check();
     pieces::check();
     pieces::check_searches();

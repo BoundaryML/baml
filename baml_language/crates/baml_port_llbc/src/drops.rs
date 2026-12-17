@@ -29,8 +29,9 @@ pub(crate) struct DropFns {
     glue: HashMap<Ty, Option<String>>,
     /// The types by the full names of their functions.
     by_name: HashMap<String, Ty>,
-    /// How many functions are being written, one inside another.
-    open: usize,
+    /// The declarations of the types whose functions are being written,
+    /// one inside another.
+    open: Vec<TypeDeclId>,
     /// The types written since the outermost of those began.
     since: Vec<Ty>,
     pub fns: Vec<FnIr>,
@@ -86,7 +87,7 @@ fn write_drop_fn(cx: &Cx, t: &Ty, r: &TypeDeclRef) -> Option<String> {
         let name = Cx::qualify(&ns, &decl);
         fns.glue.insert(t.clone(), Some(name.clone()));
         fns.by_name.insert(name.clone(), t.clone());
-        fns.open += 1;
+        fns.open.push(r.id);
         (decl, name)
     };
     let g = GenericParams::empty();
@@ -101,7 +102,7 @@ fn write_drop_fn(cx: &Cx, t: &Ty, r: &TypeDeclRef) -> Option<String> {
     cx.current.replace(current);
     cx.holes.replace(holes);
     let mut fns = cx.drop_fns.borrow_mut();
-    fns.open -= 1;
+    fns.open.pop();
     fns.since.push(t.clone());
     match body.filter(|b| !has_hole(b)) {
         Some(mut body) => {
@@ -125,7 +126,7 @@ fn write_drop_fn(cx: &Cx, t: &Ty, r: &TypeDeclRef) -> Option<String> {
             fns.glue.insert(t.clone(), None);
         }
     }
-    if fns.open == 0 {
+    if fns.open.is_empty() {
         fns.settle();
     }
     fns.glue[t].clone()
@@ -596,8 +597,17 @@ impl Lower<'_, '_> {
         match t.kind() {
             TyKind::Array(t, ..) | TyKind::Slice(t, _) => each(self, t),
             TyKind::Adt(r) if self.has_drop_fn(t, r) => {
-                let known = self.cx.drop_fns.borrow().glue.get(t).cloned();
-                let name = known.unwrap_or_else(|| write_drop_fn(self.cx, t, r))?;
+                let (known, nested) = {
+                    let fns = self.cx.drop_fns.borrow();
+                    (fns.glue.get(t).cloned(), fns.open.contains(&r.id))
+                };
+                // A type that holds itself with other type arguments would
+                // take a function for each of endlessly many types.
+                let name = match known {
+                    Some(name) => name,
+                    None if nested => None,
+                    None => write_drop_fn(self.cx, t, r),
+                }?;
                 Some(vec![Stmt::Expr(Expr::Call(vec![name], vec![e.clone()]))])
             }
             TyKind::Adt(r)

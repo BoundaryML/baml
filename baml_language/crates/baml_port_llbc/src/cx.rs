@@ -167,6 +167,9 @@ pub(crate) struct Cx<'a> {
     /// The copies of generic functions, by the types they are for.
     pub copies: BTreeMap<FunDeclId, String>,
     pub drop_fns: RefCell<crate::drops::DropFns>,
+    /// The projections [`Cx::projection`] is finding the type of the
+    /// `Self` of.
+    projecting: RefCell<Vec<(TraitRef, AssocTypeId)>>,
     pub copy_ids: BTreeMap<crate::specialize::Key, FunDeclId>,
     /// What [`crate::traits::dispatched`] gives for the boundary.
     pub dispatched: RefCell<crate::traits::Dispatched>,
@@ -542,6 +545,7 @@ impl<'a> Cx<'a> {
             scalars: BTreeSet::new(),
             copies: BTreeMap::new(),
             drop_fns: RefCell::default(),
+            projecting: RefCell::default(),
             copy_ids: BTreeMap::new(),
             dispatched: RefCell::default(),
             stand_ins: RefCell::default(),
@@ -1596,10 +1600,17 @@ impl<'a> Cx<'a> {
         if !self.is_local_trait(tid) {
             return None;
         }
-        match self.ty(
-            tref.trait_decl_ref.generics.types.get(TypeVarId::new(0))?,
-            g,
-        ) {
+        // `I: Iterator<Item = <I as Tr>::A>` makes the type of `I` that of
+        // its items, which is this projection.
+        let key = (tref.clone(), aid);
+        if self.projecting.borrow().contains(&key) {
+            return None;
+        }
+        let of = tref.trait_decl_ref.generics.types.get(TypeVarId::new(0))?;
+        self.projecting.borrow_mut().push(key);
+        let of = self.ty(of, g);
+        self.projecting.borrow_mut().pop();
+        match of {
             B::Named(t) => Some(B::Named(format!("{t}.{name}"))),
             _ => None,
         }
