@@ -1,15 +1,18 @@
 //! Leaves out what nothing uses. The port of a workspace has all of its
-//! members, and of the crates they depend on only what the members reach.
+//! members, and of the crates they depend on, and of the copies of generic
+//! functions made for calls, only what the members reach.
 
 use crate::cx::Cx;
 use baml_codegen::{Item, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The items of `items` to write, each with its namespace. `is_dependency`
-/// says whether the crate with that top-level namespace is only depended on.
+/// says whether the crate with that top-level namespace is only depended on,
+/// and `copies` has the full names of copies.
 pub(crate) fn only(
     mut items: Vec<(Vec<String>, Item)>,
     is_dependency: &dyn Fn(&str) -> bool,
+    copies: &BTreeSet<String>,
 ) -> Vec<(Vec<String>, Item)> {
     let mut named: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     // An implementation is used once its interface and its target both are.
@@ -20,7 +23,9 @@ pub(crate) fn only(
         .filter_map(|(ns, item)| Some(Cx::qualify(ns, name(item)?)))
         .collect();
     for (i, (ns, item)) in items.iter().enumerate() {
-        if !ns.first().is_some_and(|c| is_dependency(c)) {
+        let full = name(item).map(|name| Cx::qualify(ns, name));
+        let copy = full.as_ref().is_some_and(|full| copies.contains(full));
+        if !ns.first().is_some_and(|c| is_dependency(c)) && !copy {
             work.push(i);
         } else if let Some(name) = name(item) {
             named.entry(Cx::qualify(ns, name)).or_default().push(i);
@@ -129,7 +134,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_what_members_reach() {
+    fn keeps_what_members_and_their_copies_reach() {
         let interface = |name: &str| Item::Interface {
             name: name.into(),
             params: vec![],
@@ -140,7 +145,9 @@ mod tests {
         let ty = |name: &str| Ty::Named(name.into());
         let items = [
             ("app", class("Main", ty("root.dep.A"))),
-            ("app", class("Alone", Ty::Int)),
+            ("app", class("Alone", ty("Copied"))),
+            ("app", class("Copied", Ty::Int)),
+            ("app", class("Uncalled", Ty::Int)),
             ("dep", class("A", ty("Near"))),
             ("dep", class("B", Ty::Int)),
             ("dep", class("Near", ty("root.dep.I"))),
@@ -166,9 +173,13 @@ mod tests {
             ),
         ];
         let items = items.map(|(ns, item)| (vec![ns.to_owned()], item));
-        let kept = only(items.into(), &|c| c == "dep");
+        let copies = ["root.app.Copied", "root.app.Uncalled"].map(String::from);
+        let kept = only(items.into(), &|c| c == "dep", &copies.into());
         let names: Vec<_> = kept.iter().filter_map(|(_, i)| name(i)).collect();
-        assert_eq!(names, ["Main", "Alone", "A", "Near", "OfImpl", "I"]);
-        assert_eq!(kept.len(), 8);
+        assert_eq!(
+            names,
+            ["Main", "Alone", "Copied", "A", "Near", "OfImpl", "I"]
+        );
+        assert_eq!(kept.len(), 9);
     }
 }

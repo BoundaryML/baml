@@ -49,6 +49,7 @@ fn main() {
     println!("{:?}", put(&mut stream));
     let Stream::Plain(inner) = stream;
     println!("{:?}", inner.0);
+    socket();
     let word = Word("b");
     let mut numbers = Printer { out: vec![1, 2] };
     show(numbers.sink_with_path(&word, "dir/a"), "ab");
@@ -57,4 +58,14 @@ fn main() {
     show(texts.sink_with_path(Word("z"), &"d".to_owned()), "xyz");
     let file = std::fs::File::open("/dev/null").unwrap();
     println!("{}", unsafe { sinks::is_open(&file) });
+}
+
+/// Stays in Rust with its copy of `put`, as BAML has no socket.
+fn socket() {
+    let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut socket = Stream::Plain(a);
+    println!("{:?}", put(&mut socket));
+    let mut got = [0u8; 2];
+    b.read_exact(&mut got).unwrap();
+    println!("{got:?}");
 }

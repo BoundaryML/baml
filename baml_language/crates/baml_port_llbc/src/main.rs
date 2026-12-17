@@ -315,7 +315,8 @@ fn build(cx: &cx::Cx, boundary: &boundary::Boundary, sources: &patch::Sources) -
         .filter(|c| !c.member)
         .map(|c| cx::Cx::namespace(&c.name, true))
         .collect();
-    let items = reached::only(items, &|ns| dependencies.contains(ns));
+    let copies = cx.copies.keys().map(|&f| cx.fn_ref(f)).collect();
+    let items = reached::only(items, &|ns| dependencies.contains(ns), &copies);
     let written: BTreeSet<String> = items
         .iter()
         .filter_map(|(ns, item)| Some(shim::key(ns, reached::name(item)?)))
