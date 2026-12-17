@@ -1883,7 +1883,7 @@ fn exported_impl_pairs(
                 generic_params,
                 param_bounds,
                 associated_types: facts
-                    .associated_types
+                    .associated_types(db)
                     .iter()
                     .map(|(name, ty)| (name.clone(), ty.to_plain()))
                     .collect(),
