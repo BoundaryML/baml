@@ -674,56 +674,6 @@ async fn cancelled_panic_shape_equivalence() {
 }
 
 // ============================================================================
-// `baml.spawn.Root`
-// ============================================================================
-
-/// A `Root` spawn still honors an explicit token: `Root` only drops the
-/// *parent* token from the task's own, so a linked `CancelToken` still cancels
-/// it.
-#[tokio::test]
-async fn spawn_with_root_still_honors_cancel_token() {
-    let source = r#"
-        function main() -> int {
-            let tok = baml.spawn.CancelToken.new();
-            let f = spawn with tok, baml.spawn.Root.new() {
-                baml.sys.sleep(baml.time.Duration.from_milliseconds(10000n));
-                42
-            };
-            let _ = tok.cancel();
-            (await f) catch (e) { baml.panics.Cancelled => 0 }
-        }
-    "#;
-
-    let snapshot = compile_for_engine(source);
-    let engine = Arc::new(
-        BexEngine::new(
-            snapshot,
-            std::sync::Arc::new(sys_native::SysOps::native()),
-            Vec::new(),
-        )
-        .expect("Failed to create engine"),
-    );
-
-    let start = std::time::Instant::now();
-    let result = engine
-        .call_function(
-            "main",
-            vec![],
-            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-            true,
-        )
-        .await
-        .expect("call should succeed (Cancelled caught)");
-
-    assert_eq!(result, BexExternalValue::Int(0));
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(2),
-        "detached cancel-token took too long: {:?}",
-        start.elapsed()
-    );
-}
-
-// ============================================================================
 // Linked cancel tokens do not outlive the work they are linked to
 // ============================================================================
 

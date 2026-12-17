@@ -10,11 +10,6 @@ use bex_engine::{
 use common::compile_for_engine;
 use sys_native::SysOpsExt;
 
-async fn run_main(source: &str) -> Result<BexExternalValue, EngineError> {
-    let engine = make_engine(source);
-    call_main(&engine, true).await
-}
-
 fn make_engine(source: &str) -> Arc<BexEngine> {
     let snapshot = compile_for_engine(source);
     Arc::new(
@@ -45,57 +40,6 @@ async fn wait_for_spawn_completion(engine: &Arc<BexEngine>) {
     })
     .await
     .expect("spawn did not settle");
-}
-
-/// The canonical bug-2 repro: `g` awaits `f` and HANDLES its error, so
-/// `main` must observe `g`'s result — not `f`'s error resurfacing
-/// fire-and-forget at `main`'s `await g`.
-#[tokio::test]
-async fn handled_child_error_does_not_resurface_at_spawner() {
-    let source = r#"
-        function bad() -> int throws string { throw "boom" }
-        function main() -> int {
-            let f = spawn { bad() };
-            let g = spawn { (await f) catch (e) { let e => 7 } };
-            (await g) catch (e) { let e => -1 }
-        }
-    "#;
-    assert_eq!(run_main(source).await.unwrap(), BexExternalValue::Int(7));
-}
-
-/// Re-throw variant: `g` awaits `f` and re-throws. `main`'s `catch` must
-/// observe the error exactly once, through `g` — not pre-empted by `f`'s
-/// fire-and-forget entry bypassing the `catch`.
-#[tokio::test]
-async fn rethrown_child_error_arrives_via_consumer() {
-    let source = r#"
-        function bad() -> int throws string { throw "boom" }
-        function main() -> int {
-            let f = spawn { bad() };
-            let g = spawn { (await f) catch (e) { let e => throw e } };
-            (await g) catch (e) { let e => 9 }
-        }
-    "#;
-    assert_eq!(run_main(source).await.unwrap(), BexExternalValue::Int(9));
-}
-
-/// Slow variant: `f` errors while `g` is already parked awaiting it, so the
-/// deferred error's wake signal (rather than an already-settled read) drives
-/// the observation.
-#[tokio::test]
-async fn handled_slow_child_error_does_not_resurface() {
-    let source = r#"
-        function bad_slow() -> int {
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
-            throw "boom"
-        }
-        function main() -> int {
-            let f = spawn { bad_slow() };
-            let g = spawn { (await f) catch (e) { let e => 7 } };
-            (await g) catch (e) { let e => -1 }
-        }
-    "#;
-    assert_eq!(run_main(source).await.unwrap(), BexExternalValue::Int(7));
 }
 
 /// A genuinely fire-and-forget error surfaces when GC proves its future is

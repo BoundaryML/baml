@@ -1,24 +1,21 @@
 //! End-to-end validation suite for `baml.Cleanup` (BEP-093 Part 3).
 //!
 //! Covers:
-//! 1. In-body `implements baml.Cleanup { function cleanup(self) -> void throws never { ... } }`
-//!    across explicit calls, double-call run-once guard, `defer`, GC finalization,
-//!    generic classes, and unit-type return spellings (`void`, `null`, unit alias).
-//! 2. `//baml:in_class_only` enforcement: out-of-body impls, blanket impls, non-class
-//!    impls, and runtime `reflect` class-builder witnesses are rejected.
-//! 3. Ordinary interface conformance rejects invalid `cleanup` signatures inside
+//! 1. `//baml:in_class_only` enforcement: out-of-body impls, blanket impls, and
+//!    non-class impls are rejected.
+//! 2. Ordinary interface conformance rejects invalid `cleanup` signatures inside
 //!    `implements baml.Cleanup` (missing method, extra param, wrong return type,
-//!    defaulted `self`, throwing non-`never`, generic method params).
-//! 4. Unrelated `cleanup` methods on classes NOT implementing `baml.Cleanup` (inherent
-//!    methods and unrelated interfaces) compile cleanly with NO run-once latch and NO
-//!    GC finalization; classes may even have BOTH an inherent `cleanup(...)` and
-//!    `implements baml.Cleanup`.
-//! 5. Generic bounds (`T extends baml.Cleanup`), dynamic `baml.Cleanup` dispatch, and
-//!    reflection (`reflect.Type.implements`).
-//! 6. Cross-package `.bmeta` / `.bcu` compilation, `in_class_only` enforcement,
-//!    explicit/generic dispatch, reflection, and GC finalization.
+//!    defaulted `self`, throwing non-`never`, generic method params), and accepts the
+//!    unit-type return spellings (`void`, `null`, unit alias).
+//! 3. Every explicit dispatch form of `baml.Cleanup.cleanup` is a compile error (E0195).
+//! 4. Cross-package `.bmeta` / `.bcu` compilation, `in_class_only` enforcement,
+//!    reflection, and GC finalization.
+//! 5. A `rust class` cannot implement `baml.Cleanup` directly (E0196).
+//!
+//! Run-time finalizer semantics (GC finalization, generic implementors, unrelated
+//! `cleanup` methods) and reflection live in `baml_src/cleanup/`.
 
-use std::{path::Path, sync::Arc};
+use std::path::Path;
 
 use baml_compiler_diagnostics::{Diagnostic, DiagnosticId, Severity};
 use baml_compiler2_emit::{OptLevel, emit_package};
@@ -27,10 +24,9 @@ use baml_db::{
     CheckedWorld, EmittedPackage, PackageCache, ProjectDatabase, collect_diagnostics,
     testing::assert_no_diagnostic_errors,
 };
-use baml_tests::engine::{TestDbExt, compile_source_with_opt, run_compiled};
-use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
+use baml_tests::engine::{TestDbExt, run_compiled};
+use bex_engine::BexExternalValue;
 use indexmap::IndexMap;
-use sys_native::SysOpsExt;
 
 fn error_diagnostics_for(source: &str) -> Vec<Diagnostic> {
     let mut db = ProjectDatabase::new();
@@ -215,117 +211,7 @@ class ViaAlias {
 }
 
 // ============================================================================
-// 3. Unrelated `cleanup` Methods Have No Magic Semantics
-// ============================================================================
-
-#[tokio::test]
-async fn unrelated_cleanup_methods_have_no_latch_and_no_gc_finalization() {
-    let source = r#"
-class ManualCleaner {
-    count: int,
-
-    function cleanup(self, force: bool) -> string {
-        self.count = self.count + 1;
-        if (force) { `forced:${self.count}` } else { `soft:${self.count}` }
-    }
-}
-
-class BareCleanup {
-    log: string[],
-
-    function cleanup(self) -> void {
-        self.log.push("bare");
-    }
-}
-
-interface CustomCleaner {
-    function cleanup(self) -> void throws never;
-}
-
-class CustomImpl {
-    log: string[],
-
-    implements CustomCleaner {
-        function cleanup(self) -> void throws never {
-            self.log.push("custom");
-        }
-    }
-}
-
-class BothInherentAndFinalizer {
-    log: string[],
-
-    function cleanup(self, force: bool) -> string {
-        self.log.push(if (force) { "inherent:force" } else { "inherent:soft" });
-        "ok"
-    }
-
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
-            self.log.push("finalizer");
-        }
-    }
-}
-
-function abandon_non_finalizers(log: string[]) -> void throws never {
-    let _b = BareCleanup { log: log };
-    let _c = CustomImpl { log: log };
-}
-
-function abandon_both(log: string[]) -> void throws never {
-    let _both = BothInherentAndFinalizer { log: log };
-}
-
-function main() -> string throws never {
-    // 1. Inherent `cleanup(self, force: bool) -> string` runs every time.
-    let m = ManualCleaner { count: 0 };
-    let r1 = m.cleanup(true);
-    let r2 = m.cleanup(false);
-
-    // 2. Bare `function cleanup(self) -> void` without `implements baml.Cleanup`
-    //    has NO run-once latch and is still callable.
-    let bare = BareCleanup { log: [] };
-    bare.cleanup();
-    bare.cleanup();
-
-    // 3. Unrelated interface with `cleanup(self)` has NO run-once latch and is
-    //    still callable.
-    let custom = CustomImpl { log: [] };
-    custom.cleanup();
-    custom.cleanup();
-
-    // 4. Neither `BareCleanup` nor `CustomImpl` is finalized by GC.
-    let gc_non_fin: string[] = [];
-    abandon_non_finalizers(gc_non_fin);
-    baml.sys.collect_garbage();
-
-    // 5. Class with BOTH inherent `cleanup(self, force)` and `implements baml.Cleanup`:
-    //    inherent runs every time, and GC runs the `baml.Cleanup` finalizer once.
-    let both = BothInherentAndFinalizer { log: [] };
-    both.cleanup(true);
-    both.cleanup(false);
-
-    let gc_both: string[] = [];
-    abandon_both(gc_both);
-    baml.sys.collect_garbage();
-
-    `${r1}|${r2}|bare=${bare.log.length()}|custom=${custom.log.length()}|gc_non=${gc_non_fin.length()}|both=${both.log.join(",")}|gc_both=${gc_both.join(",")}`
-}
-"#;
-    assert_clean(source);
-    let program = compile_source_with_opt(source, OptLevel::Two);
-    let out = run_compiled(program, "main", IndexMap::new(), false).await;
-    assert_eq!(
-        out.result,
-        Ok(BexExternalValue::String(
-            "forced:1|soft:2|bare=2|custom=2|gc_non=0|both=inherent:force,inherent:soft|gc_both=finalizer"
-                .into()
-        ))
-    );
-}
-
-// ============================================================================
-// 4. Explicit `baml.Cleanup.cleanup` Ban (E0195) & GC Lifecycle
+// 3. Explicit `baml.Cleanup.cleanup` Ban (E0195)
 // ============================================================================
 
 #[test]
@@ -395,154 +281,8 @@ function f_infer_var_generic() -> void {
     );
 }
 
-#[tokio::test]
-async fn cleanup_lifecycle_concrete_generic_and_gc() {
-    let source = r#"
-class FileRes {
-    log: string[],
-    name: string,
-
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
-            self.log.push(`closed:${self.name}`);
-        }
-    }
-}
-
-class GenericRes<T> {
-    log: string[],
-    value: T,
-
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
-            self.log.push(`generic:${self.value}`);
-        }
-    }
-}
-
-function abandon_all(log: string[]) -> void throws never {
-    let _f = FileRes { log: log, name: "gc_file" };
-    let _g = GenericRes<int> { log: log, value: 42 };
-}
-
-function main() -> string throws never {
-    // GC finalization runs once for concrete and generic classes.
-    let gc_log: string[] = [];
-    abandon_all(gc_log);
-    baml.sys.collect_garbage();
-    baml.sys.collect_garbage();
-    let has_gc_file = gc_log.includes("closed:gc_file");
-    let has_gc_gen = gc_log.includes("generic:42");
-
-    `gc_len=${gc_log.length()}|f=${has_gc_file}|g=${has_gc_gen}`
-}
-"#;
-    assert_clean(source);
-    let program = compile_source_with_opt(source, OptLevel::Two);
-    let out = run_compiled(program, "main", IndexMap::new(), false).await;
-    assert_eq!(
-        out.result,
-        Ok(BexExternalValue::String("gc_len=2|f=true|g=true".into()))
-    );
-}
-
 // ============================================================================
-// 5. Reflection (`Type.implements` and Witness Rejection)
-// ============================================================================
-
-#[tokio::test]
-async fn reflection_implements_and_rejects_runtime_cleanup_witness() {
-    let source = r#"
-class MyRes {
-    x: int,
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {}
-    }
-}
-
-class PlainClass {
-    x: int,
-}
-
-class ManualCleaner {
-    x: int,
-    function cleanup(self, force: bool) -> string { "manual" }
-}
-
-interface SubCleanup requires baml.Cleanup {}
-
-function check_implements() -> string throws never {
-    let cleanup_ty = reflect.Type.of<baml.Cleanup>();
-    let my_res = reflect.Type.of<MyRes>().implements(cleanup_ty);
-    let plain = reflect.Type.of<PlainClass>().implements(cleanup_ty);
-    let manual = reflect.Type.of<ManualCleaner>().implements(cleanup_ty);
-    let subproc = reflect.Type.of<baml.sys.Subprocess>().implements(cleanup_ty);
-    let stream = reflect.Type.of<ai.stream.Stream<string>>().implements(cleanup_ty);
-    `${my_res}:${plain}:${manual}:${subproc}:${stream}`
-}
-
-function reject_cleanup_witness() -> string throws never {
-    {
-        let _ = reflect.Interface.implementation<baml.Cleanup>();
-        "unexpected_ok"
-    } catch (e) {
-        let err: reflect.errors.CompilationError => err.message
-    }
-}
-
-function reject_sub_cleanup_extends() -> string throws never {
-    {
-        let _ = reflect.Class.extends<SubCleanup>("DynamicCleanup", {});
-        "unexpected_ok"
-    } catch (e) {
-        let err: reflect.errors.CompilationError => err.message
-    }
-}
-"#;
-    let program = compile_source_with_opt(source, OptLevel::One);
-    let engine = Arc::new(
-        BexEngine::new(program, Arc::new(sys_ops::SysOps::native()), Vec::new()).expect("engine"),
-    );
-
-    let call = |name: &'static str| {
-        let engine = Arc::clone(&engine);
-        async move {
-            engine
-                .call_function_bound_args(
-                    name,
-                    Vec::new(),
-                    FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-                    true,
-                )
-                .await
-        }
-    };
-
-    assert_eq!(
-        call("user.check_implements").await,
-        Ok(BexExternalValue::String(
-            "true:false:false:true:true".into()
-        ))
-    );
-
-    for fn_name in [
-        "user.reject_cleanup_witness",
-        "user.reject_sub_cleanup_extends",
-    ] {
-        match call(fn_name).await {
-            Ok(BexExternalValue::String(msg)) => {
-                assert!(
-                    msg.contains("in_class_only"),
-                    "{fn_name}: expected in_class_only rejection message, got: {msg}"
-                );
-            }
-            other => panic!("{fn_name}: expected CompilationError message, got: {other:?}"),
-        }
-    }
-}
-
-// ============================================================================
-// 6. Cross-Package `.bmeta` / `.bcu` End-to-End Validation
+// 4. Cross-Package `.bmeta` / `.bcu` End-to-End Validation
 // ============================================================================
 
 struct ServedLib {
@@ -708,7 +448,7 @@ function main() -> string throws never {
 }
 
 // ============================================================================
-// 7. `rust class` Cannot Implement `baml.Cleanup` Directly (E0196)
+// 5. `rust class` Cannot Implement `baml.Cleanup` Directly (E0196)
 // ============================================================================
 
 #[test]

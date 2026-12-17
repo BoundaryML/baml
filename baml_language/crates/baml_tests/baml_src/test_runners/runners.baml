@@ -170,3 +170,13 @@ testset "sequential preserves order" with testing.Sequential() {
         assert.equal(order.join(","), "first,second");
     }
 }
+
+// A body that throws a declared error fails its test rather than escaping the
+// runner.
+function throw_boom() -> void throws string {
+    throw "boom"
+}
+
+test "a typed throw fails the test" with expect_fail() {
+    throw_boom()
+}

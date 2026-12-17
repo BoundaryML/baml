@@ -187,3 +187,44 @@ function combinator_not_preempted_fn() -> int {
 test "combinator_observation_not_preempted_by_unrelated_await" {
     assert.equal(combinator_not_preempted_fn(), 42)
 }
+
+// A child's error that a sibling task awaits and handles belongs to that
+// sibling: it must not also resurface at the spawner's `await` of the sibling.
+function handled_child_error_fn() -> int {
+    let f = spawn { boom_string() };
+    let g = spawn { (await f) catch (e) { let e => 7 } };
+    (await g) catch (e) { let e => -1 }
+}
+
+test "handled_child_error_does_not_resurface_at_spawner" {
+    assert.equal(handled_child_error_fn(), 7)
+}
+
+// When the sibling rethrows, the spawner sees the error exactly once, through
+// the sibling's future.
+function rethrown_child_error_fn() -> int {
+    let f = spawn { boom_string() };
+    let g = spawn { (await f) catch (e) { let e => throw e } };
+    (await g) catch (e) { let e => 9 }
+}
+
+test "rethrown_child_error_arrives_via_consumer" {
+    assert.equal(rethrown_child_error_fn(), 9)
+}
+
+// The child throws while its consumer is already parked on it, so the error is
+// observed through the wake-up rather than an already-settled future.
+function boom_string_slowly() -> int throws string {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
+    throw "boom"
+}
+
+function handled_slow_child_error_fn() -> int {
+    let f = spawn { boom_string_slowly() };
+    let g = spawn { (await f) catch (e) { let e => 7 } };
+    (await g) catch (e) { let e => -1 }
+}
+
+test "handled_slow_child_error_does_not_resurface" {
+    assert.equal(handled_slow_child_error_fn(), 7)
+}

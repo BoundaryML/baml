@@ -2621,7 +2621,7 @@ function main_test() -> string throws baml.errors.InvalidArgument {
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_user_panic_interface_parity() {
-    // Mirrors `panic_interface.rs::PARITY_MATRIX_SOURCE` on the Cranelift/bex2 native backend.
+    // The native-backend twin of `baml_src/panic_channel/user_panic_classes.baml`.
     let src = r#"
 class MyPanic {
     code: int,

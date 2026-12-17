@@ -1,8 +1,6 @@
 // Runtime tests for the `baml.toml` standard-library namespace.
 //
-// Converted from crates/baml_tests/tests/toml.rs (one test remains there:
-// `from_json_skips_null`, which is `#[ignore]`d pending the VM
-// `continue`/`break` bug and has no BAML-side ignore mechanism).
+// Table editing and format-preserving serialization are in `table_edits.baml`.
 //
 // Two layers are exercised:
 // - The native `baml.toml.Table.parse` (`crates/bex_vm/src/package_baml/toml.rs`),

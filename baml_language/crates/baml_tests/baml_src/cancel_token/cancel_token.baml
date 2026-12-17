@@ -242,3 +242,19 @@ function never_starts_rooted() -> string {
 test "an_already_cancelled_rooted_task_never_starts" {
     assert.equal(never_starts_rooted(), "0:")
 }
+
+// `Root` drops only the spawner's cancellation: a token given beside it still
+// cancels the running task.
+function rooted_spawn_honors_its_token() -> int {
+    let tok = baml.spawn.CancelToken.new();
+    let f = spawn with tok, baml.spawn.Root.new() {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(60000n));
+        42
+    };
+    let _ = tok.cancel();
+    (await f) catch (e) { baml.panics.Cancelled => 0 }
+}
+
+test "rooted_spawn_still_honors_its_cancel_token" {
+    assert.equal(rooted_spawn_honors_its_token(), 0)
+}

@@ -1,16 +1,14 @@
-//! Integration tests for LLM prompt rendering.
+//! Integration tests for LLM prompt values crossing the host boundary.
 //!
-//! Tests drive `Fn@spec(...).prompt()`, which calls the private ordinary spec
-//! companion and renders its recipe (with the return type's output format) as
-//! a structural `ai.Prompt`.
+//! Prompt rendering through `Fn@spec(...).prompt()` is tested in the BAML
+//! corpus (`baml_tests/baml_src/prompt_tag_runtime`); only a host-built
+//! `ai.Prompt` argument needs Rust.
 
 use bex_engine::FunctionCallContextBuilder;
 use bex_external_types::BexExternalAdt;
 use bex_heap::BexExternalValue;
 
 mod common;
-
-use common::{EngineProgram, assert_engine_executes};
 
 #[tokio::test]
 async fn portable_prompt_ast_reconstructs_a_reusable_prompt_wrapper() {
@@ -49,135 +47,4 @@ function ReadPrompt(value: ai.Prompt) -> string {
             .expect("portable prompt should reconstruct as ai.Prompt");
         assert_eq!(result, BexExternalValue::from("[user]\nhello"));
     }
-}
-
-#[tokio::test]
-async fn backtick_prompt_interpolates_arguments() -> anyhow::Result<()> {
-    assert_engine_executes(EngineProgram {
-        source: r#"
-function Greet(name: string, age: int) -> string {
-    client: "openai/gpt-4o"
-    prompt: `Hello, ${name}! You are ${age} years old.`
-}
-
-function main() -> string {
-    Greet@spec("Alice", 30).prompt().text()
-}
-"#,
-        entry: "main",
-        expected: Ok(BexExternalValue::from(
-            "[system]\nHello, Alice! You are 30 years old.",
-        )),
-        ..Default::default()
-    })
-    .await
-}
-
-#[tokio::test]
-async fn backtick_prompt_interpolates_enum_values() -> anyhow::Result<()> {
-    assert_engine_executes(EngineProgram {
-        source: r#"
-enum Category {
-    SPORTS
-    TECH
-}
-
-function Categorize(category: Category) -> string {
-    client: "openai/gpt-4o"
-    prompt: `Category: ${category}`
-}
-
-function main() -> string {
-    Categorize@spec(Category.SPORTS).prompt().text()
-}
-"#,
-        entry: "main",
-        expected: Ok(BexExternalValue::from("[system]\nCategory: SPORTS")),
-        ..Default::default()
-    })
-    .await
-}
-
-#[tokio::test]
-async fn test_output_format_keeps_generic_class_instantiations_distinct() {
-    let rendered = common::render_output_format(
-        r#"
-class Box<T> {
-    value T
-}
-
-class Combined {
-    int_box Box<int>
-    string_box Box<string>
-}
-"#,
-        "Combined",
-    )
-    .await;
-
-    assert!(
-        rendered.contains("int_box: {\n    value: int,"),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains("string_box: {\n    value: string,"),
-        "{rendered}"
-    );
-}
-
-// ============================================================================
-// Phase 3: json alias LLM-path sentinel
-// ============================================================================
-
-/// Verify that a `-> json` LLM function renders a prompt containing
-/// "Respond with valid JSON." — the static literal required by BEP-038
-/// Phase 3 — and does NOT contain the union-arm enumeration
-/// (`null or bool or int ...`).
-#[tokio::test]
-async fn test_json_return_type_renders_valid_json_literal() {
-    use bex_engine::BexEngine;
-    use sys_native::SysOpsExt;
-
-    let source = r##"
-function ExtractAny() -> json {
-    client: "openai/gpt-4o"
-    prompt: `
-        Return whatever JSON you like.
-
-        ${ctx.output_format()}
-    `
-}
-
-function get_prompt() -> string {
-    ExtractAny@spec().prompt().text()
-}
-"##;
-
-    let snapshot = common::compile_for_engine(source);
-    let engine = std::sync::Arc::new(
-        BexEngine::new(snapshot, sys_native::SysOps::native().into(), Vec::new())
-            .expect("Failed to create engine"),
-    );
-
-    let result = engine
-        .call_function(
-            "get_prompt",
-            vec![],
-            FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
-            true,
-        )
-        .await
-        .expect("failed to render prompt for json return type");
-
-    let BexExternalValue::String(rendered) = result else {
-        panic!("expected spec prompt rendering to return a string, got {result:?}");
-    };
-    assert!(
-        rendered.contains("Respond with valid JSON."),
-        "rendered prompt must contain 'Respond with valid JSON.' — got: {rendered}"
-    );
-    assert!(
-        !rendered.contains("null or bool or int"),
-        "rendered prompt must not contain union-arm enumeration — got: {rendered}"
-    );
 }
