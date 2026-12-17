@@ -384,7 +384,7 @@ pub struct ProgramPackage<A> {
     pub display_name: Name,
     pub kind: baml_mir_linker::PackageKind,
     pub edges: Vec<PackageEdge>,
-    /// From [`outside_suffix`](crate::outside_suffix).
+    /// From [`outside_suffix`].
     pub symbol_suffix: Option<String>,
     pub artifacts: A,
 }
