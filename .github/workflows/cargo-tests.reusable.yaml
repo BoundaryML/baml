@@ -1759,9 +1759,6 @@ jobs:
           path: sccache-stats-wasm-backend-e2e-${{ matrix.target }}.json
           if-no-files-found: ignore
 
-  # Size-gate jobs live in size-gate.reusable.yaml — they are intentionally
-  # decoupled from cargo-tests so a violation never blocks the test workflow.
-
   cargo-doc:
     name: "cargo doc"
     runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium

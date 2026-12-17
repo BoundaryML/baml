@@ -142,7 +142,6 @@ jobs:
             ':.github/workflows/publish2-web-sdk.yaml' \
             ':.github/workflows/cargo-tests.reusable.yaml' \
             ':.github/workflows/compiler-tests.reusable.yaml' \
-            ':.github/workflows/size-gate.reusable.yaml' \
             ':.github/workflows/wasm-pack-tests.reusable.yaml' \
           ; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -683,22 +682,6 @@ jobs:
       BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
       BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
 
-  size-gate:
-    name: "Size Gate"
-    needs: determine_changes
-    # Disabled: two fat-LTO release builds per push for an advisory comment.
-    # To re-enable, restore the condition below and the schedule in
-    # size-gate-baseline-refresh.yml.
-    if: false # needs.determine_changes.outputs.code == 'true' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/canary'
-    uses: ./.github/workflows/size-gate.reusable.yaml
-    # Structural mapping only; see cargo-tests above.
-    secrets:
-      BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}
-      BAML_SCCACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.BAML_SCCACHE_R2_SECRET_ACCESS_KEY }}
-    permissions:
-      contents: read
-      pull-requests: write
-
   wasm-pack-tests:
     name: "WASM Pack Tests"
     needs: determine_changes
@@ -1110,11 +1093,6 @@ jobs:
       # - miri-tests  # TEMPORARILY DISABLED: miri tests timing out
       - proto-sync
       - sdk_parity_check
-      # NOTE: size-gate is intentionally NOT a required gate. It is an
-      # informational signal (PR comment + daily baseline auto-refresh), not
-      # a merge blocker: a size bump must never block the merge queue or force
-      # a full CI re-run. Drift is caught by the daily refresh PR and by
-      # reviewers eyeballing the size-gate comment, not by failing CI here.
     # Only run if something failed or was cancelled (otherwise skip → success)
     if: ${{ failure() || cancelled() }}
     steps:
