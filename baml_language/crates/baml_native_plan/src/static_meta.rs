@@ -198,7 +198,7 @@ fn type_idx_or(reach: &ReachableSet, key: &TypeKey, unknown: u32) -> u32 {
 }
 
 /// Builds and Borsh-serializes [`StaticProgramMetadata`] for a static program
-/// (identity relocation).
+/// (identity relocation, without embedded `PackageInterface` surfaces).
 pub fn prepare_static_metadata<F: Copy + Eq + Hash>(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -206,13 +206,35 @@ pub fn prepare_static_metadata<F: Copy + Eq + Hash>(
     class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
     bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
 ) -> StaticMetadataPlan<F> {
-    prepare_static_metadata_relocated(
+    prepare_static_metadata_with_options(
         program,
         reach,
         trampolines,
         class_hook_funcs,
         bep092_rust_fn_handles,
         &IdRelocation::identity(),
+        false,
+    )
+}
+
+/// Builds and Borsh-serializes [`StaticProgramMetadata`] for a host program
+/// that enables runtime `reflect.Package.compile`, embedding every package's
+/// `PackageInterface` compile surface directly on its [`bex2_heap_types::PackageObject`].
+pub fn prepare_static_metadata_with_surfaces<F: Copy + Eq + Hash>(
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    trampolines: &FxHashMap<CompiledFuncId, F>,
+    class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
+    bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
+) -> StaticMetadataPlan<F> {
+    prepare_static_metadata_with_options(
+        program,
+        reach,
+        trampolines,
+        class_hook_funcs,
+        bep092_rust_fn_handles,
+        &IdRelocation::identity(),
+        true,
     )
 }
 
@@ -225,6 +247,26 @@ pub fn prepare_static_metadata_relocated<F: Copy + Eq + Hash>(
     class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
     bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
     reloc: &IdRelocation,
+) -> StaticMetadataPlan<F> {
+    prepare_static_metadata_with_options(
+        program,
+        reach,
+        trampolines,
+        class_hook_funcs,
+        bep092_rust_fn_handles,
+        reloc,
+        false,
+    )
+}
+
+fn prepare_static_metadata_with_options<F: Copy + Eq + Hash>(
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    trampolines: &FxHashMap<CompiledFuncId, F>,
+    class_hook_funcs: &FxHashMap<TypeDefId, ClassHookFuncs<F>>,
+    bep092_rust_fn_handles: &FxHashMap<FuncId, F>,
+    reloc: &IdRelocation,
+    include_surfaces: bool,
 ) -> StaticMetadataPlan<F> {
     let mut fn_ptrs: Vec<F> = Vec::new();
     let mut fn_ptr_map: FxHashMap<F, u32> = FxHashMap::default();
@@ -242,10 +284,28 @@ pub fn prepare_static_metadata_relocated<F: Copy + Eq + Hash>(
     let packages: Vec<StaticPackageDesc> = program
         .packages
         .iter()
-        .map(|pkg| StaticPackageDesc {
-            kind: convert_package_kind(pkg.kind),
-            name: pkg.display_name.as_str().to_owned(),
-            version: String::new(),
+        .map(|pkg| {
+            let edges = pkg
+                .edges
+                .iter()
+                .map(|edge| (edge.name.as_str().to_owned(), edge.target.raw()))
+                .collect();
+            let surface = if include_surfaces {
+                Some(
+                    pkg.meta
+                        .encode_artifact()
+                        .expect("linked package BcuMeta encodes as PackageInterface artifact"),
+                )
+            } else {
+                None
+            };
+            StaticPackageDesc {
+                kind: convert_package_kind(pkg.kind),
+                name: pkg.display_name.as_str().to_owned(),
+                version: String::new(),
+                edges,
+                surface,
+            }
         })
         .collect();
 

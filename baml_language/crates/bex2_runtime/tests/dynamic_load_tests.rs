@@ -84,6 +84,7 @@ fn pkg(name: &str) -> StaticPackageDesc {
         kind: StaticPackageKind::Ordinary,
         name: name.to_owned(),
         version: "0.0.0".to_owned(),
+        ..Default::default()
     }
 }
 
@@ -92,6 +93,7 @@ fn baml_pkg() -> StaticPackageDesc {
         kind: StaticPackageKind::Language(StaticLangPackage::Baml),
         name: "baml".to_owned(),
         version: "0.0.0".to_owned(),
+        ..Default::default()
     }
 }
 
