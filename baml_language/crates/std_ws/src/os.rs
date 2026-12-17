@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-use baml_native_rt::{Any, AsyncCx, AsyncRoot, BigInt, ValueKind};
+use baml_native_rt::{Any, AsyncCx, AsyncRoot, BigInt, Shared, ValueKind};
 use bex2_async_io::{
     AsyncTcpStream, ConnectDeadline, MaybeTlsStream, NativeTaskHandle, TlsStream,
     proxy::{
@@ -19,19 +19,24 @@ use bex2_async_io::{
     },
     server_name_from_host, spawn_native,
 };
-use hyper::rt::{Read as HyperRead, ReadBuf, Write as HyperWrite};
+use hyper::{
+    rt::{Read as HyperRead, ReadBuf, Write as HyperWrite},
+    upgrade::Upgraded,
+};
 use rustls::{ClientConfig, RootCertStore};
 use tungstenite::{
     Error as WsError, HandshakeError, Message as WsMessage, WebSocket as TungsteniteWs,
     client::IntoClientRequest as _,
-    protocol::{CloseFrame, frame::coding::CloseCode},
+    protocol::{CloseFrame, Role, frame::coding::CloseCode},
 };
 
 use crate::{
     bindings::{
-        AsyncGcThrow, OwnedThrow,
+        AsyncGcThrow, AsyncPanic, OwnedThrow,
         errors::{InvalidArgument, Io, Timeout},
-        ws::{CloseEvent, ConnectError},
+        http::_Upgraded,
+        panics::Unreachable,
+        ws::{CloseEvent, ConnectError, WebSocket as WebSocketBindings},
     },
     check_close_args, close_event, duration_to_owned, optional_timeout_from_le_bytes,
     validate_ws_headers, validate_ws_url,
@@ -69,7 +74,18 @@ fn tls_client_config() -> Arc<ClientConfig> {
 // Sans-IO Bridge: `hyper::rt::{Read, Write}` <-> `std::io::{Read, Write}`
 // ============================================================================
 
-type WsTransport = MaybeTlsStream<MaybeTlsStream<AsyncTcpStream>>;
+/// A connection a WebSocket runs over: one `baml.ws.connect` opened, or one
+/// `baml.http.Server` upgraded.
+trait WsIo: HyperRead + HyperWrite + Send + Unpin {}
+
+impl<S: HyperRead + HyperWrite + Send + Unpin> WsIo for S {}
+
+type WsTransport = Box<dyn WsIo>;
+
+/// What `baml.http.Server` makes a `baml.http._Upgraded` of: the connection
+/// it upgraded, until `_accept_upgraded` takes it. `std_http` spells the same
+/// type; see [`Shared`] for why it is not a type of its own.
+type UpgradedConn = Shared<Mutex<Option<Upgraded>>, _Upgraded::Instance>;
 
 /// Bridges a non-blocking `hyper::rt::{Read, Write}` transport to `tungstenite`'s
 /// `std::io::{Read, Write}` interface, mapping `Poll::Pending` to `WouldBlock`.
@@ -691,7 +707,7 @@ async fn connect_ws_inner_with_options(
         MaybeTlsStream::Plain(proxy_io)
     };
 
-    let ws = perform_client_handshake(request, transport)
+    let ws = perform_client_handshake(request, Box::new(transport))
         .await
         .map_err(|e| format!("WebSocket connect failed: {e}"))?;
     Ok(crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws)))
@@ -849,6 +865,39 @@ async fn send_ws_frame(inner: Arc<WebSocketShared>, frame: WsMessage) -> Result<
 }
 
 impl crate::bindings::ws::Rust for Natives {
+    #[allow(clippy::unused_async_trait_impl)]
+    async fn _accept_upgraded<'s>(
+        cx: &mut AsyncCx<'s>,
+        conn: AsyncRoot<'s, _Upgraded::Instance>,
+    ) -> Result<AsyncRoot<'s, WebSocketBindings::Instance>, AsyncPanic<'s>> {
+        let io = cx.with_gc(|gc| {
+            gc.rust_arc::<UpgradedConn>(&conn)
+                .get()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+        });
+        let Some(io) = io else {
+            return Err(AsyncPanic::Unreachable(cx.with_gc(|gc| {
+                gc.alloc_async(Unreachable::Owned {
+                    message: "baml.ws._accept_upgraded: the connection was already taken"
+                        .to_string(),
+                })
+            })));
+        };
+        // The server already answered the handshake, so the socket starts open.
+        let ws = TungsteniteWs::from_raw_socket(
+            AsyncIoBridge::new(Box::new(io) as WsTransport),
+            Role::Server,
+            None,
+        );
+        let socket = crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws));
+        Ok(cx.with_gc(|gc| {
+            let local = WebSocketBindings::instance(gc, socket);
+            gc.promote(local)
+        }))
+    }
+
     async fn _connect(
         url: String,
         headers: Vec<(String, String)>,
@@ -1025,9 +1074,9 @@ mod tests {
     async fn accept_ws_server(
         stream: AsyncTcpStream,
     ) -> Result<TungsteniteWs<AsyncIoBridge<WsTransport>>, WsError> {
-        let mut pending_start = Some(AsyncIoBridge::new(MaybeTlsStream::Plain(
-            MaybeTlsStream::Plain(stream),
-        )));
+        let mut pending_start = Some(AsyncIoBridge::new(
+            Box::new(MaybeTlsStream::Plain(stream)) as WsTransport
+        ));
         let mut mid_opt: Option<
             tungstenite::handshake::MidHandshake<
                 tungstenite::ServerHandshake<

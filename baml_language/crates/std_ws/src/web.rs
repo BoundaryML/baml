@@ -366,7 +366,7 @@ mod natives {
     use super::{Natives, WsConnectError, WsEvent, connect};
     use crate::{
         bindings::{
-            AsyncGcThrow, OwnedPanic, OwnedThrow,
+            AsyncGcThrow, AsyncPanic, OwnedPanic, OwnedThrow,
             errors::{InvalidArgument, Io, Timeout},
             panics::HostUnavailable,
             ws::ConnectError,
@@ -400,6 +400,22 @@ mod natives {
                     }),
                 )),
             }
+        }
+
+        /// `baml.http.Server` does not run in the browser, so nothing here
+        /// makes the connections this takes.
+        async fn _accept_upgraded<'s>(
+            cx: &mut AsyncCx<'s>,
+            _conn: AsyncRoot<'s, crate::bindings::http::_Upgraded::Instance>,
+        ) -> Result<AsyncRoot<'s, crate::bindings::ws::WebSocket::Instance>, AsyncPanic<'s>>
+        {
+            Err(AsyncPanic::HostUnavailable(cx.with_gc(|gc| {
+                gc.alloc_async(HostUnavailable::Owned {
+                    resource: "websocket".to_string(),
+                    message: "baml.http.Server is not available in the WebAssembly runtime"
+                        .to_string(),
+                })
+            })))
         }
     }
 

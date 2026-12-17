@@ -96,6 +96,7 @@ class Server {
             self._state,
             handler,
             websocket,
+            _run_websocket,
             tls_config?._keys,
             tls_config?.allow_tls1_2 ?? true,
             tls_config?._handshake_timeout_nanos ?? 0n,
@@ -108,13 +109,16 @@ class Server {
     }
 
     /// (internal) `tls_keys` is null for a plaintext server; `allow_tls1_2`
-    /// and `tls_handshake_timeout_nanos` apply only with it.
+    /// and `tls_handshake_timeout_nanos` apply only with it. `run_websocket`
+    /// runs each `WsAccept` a `websocket` handler returns, on the connection
+    /// the server upgraded for it.
     //baml:effects Net
     //rust:async
     rust "std_http" function _serve(
         state: _ServerState,
         handler: (req: ServerRequest) -> Response throws never,
         websocket: (req: ServerRequest) -> Response | WsAccept throws never,
+        run_websocket: (conn: _Upgraded, accept: WsAccept) -> void throws never,
         tls_keys: _TlsKeys?,
         allow_tls1_2: bool,
         tls_handshake_timeout_nanos: bigint,
@@ -157,6 +161,15 @@ class Server {
 /// };
 /// ```
 type WsAccept = (socket: root.ws.WebSocket) -> void throws never;
+
+/// (internal) Runs `accept` with the `baml.ws.WebSocket` of `conn`.
+///
+/// `serve` calls it for each upgrade a `websocket` handler accepts. The
+/// socket is made by `baml.ws`, which owns its type, from the connection the
+/// server upgraded.
+function _run_websocket(conn: _Upgraded, accept: WsAccept) -> void throws never {
+    accept(root.ws._accept_upgraded(conn))
+}
 
 /// The `websocket` handler `serve` uses when none is supplied: refuse every
 /// upgrade, leaving the server HTTP-only.
@@ -228,3 +241,7 @@ rust "std_http" class _ServerState {}
 
 /// (internal) A `TlsConfig`'s parsed certificate chain and private key.
 rust "std_http" class _TlsKeys {}
+
+/// (internal) A connection `serve` upgraded to WebSocket, on its way to
+/// `baml.ws`, which makes it a `baml.ws.WebSocket`.
+rust "std_http" class _Upgraded {}

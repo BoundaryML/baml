@@ -178,10 +178,12 @@ namespace baml.http:
   class _ServerState { methods: [] }
   class _SseState { methods: [next, close] }
   class _TlsKeys { methods: [] }
+  class _Upgraded { methods: [] }
   function _default_connect_timeout
   function _default_timeout
   function _fetch
   function _render_url_single
+  function _run_websocket
   function _send
   function _send_sse
   function _timeout_nanos
@@ -456,6 +458,7 @@ namespace baml.url:
 namespace baml.ws:
   class CloseEvent { methods: [] }
   class WebSocket { methods: [send, next, close] }
+  function _accept_upgraded
   function _connect
   function connect
 namespace baml.yaml:

@@ -129,9 +129,9 @@ function         baml.http.fetch                  <builtin>/baml/http/http.baml:
 function         baml.http.send                   <builtin>/baml/http/http.baml:323
 function         baml.http.send_sse               <builtin>/baml/http/http.baml:355
 class            baml.http.Server                 <builtin>/baml/http/server.baml:10
-type             baml.http.WsAccept               <builtin>/baml/http/server.baml:159
-function         baml.http.reject_websocket       <builtin>/baml/http/server.baml:167
-class            baml.http.TlsConfig              <builtin>/baml/http/server.baml:183
+type             baml.http.WsAccept               <builtin>/baml/http/server.baml:163
+function         baml.http.reject_websocket       <builtin>/baml/http/server.baml:180
+class            baml.http.TlsConfig              <builtin>/baml/http/server.baml:196
 function         baml.io.input                    <builtin>/baml/io/io.baml:15
 function         baml.io.print                    <builtin>/baml/io/io.baml:25
 function         baml.io.println                  <builtin>/baml/io/io.baml:32

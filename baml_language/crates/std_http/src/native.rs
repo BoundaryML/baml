@@ -1,9 +1,16 @@
 //! `baml.http` on the operating system: hyper over `bex2_async_io` TCP and
 //! rustls.
 
+#![allow(clippy::used_underscore_items)]
+
 use std::{
+    collections::HashMap,
+    ffi::OsString,
+    future::poll_fn,
+    pin::Pin,
     str::FromStr as _,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError},
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
@@ -19,11 +26,15 @@ use bex2_async_io::{
         ProxyMatcher, ProxyTarget, basic_auth_from_url, establish_http_proxy_tunnel,
         format_host_port, resolve_proxy, sanitize_url,
     },
-    server_name_from_host, spawn_native, timeout,
+    server_name_from_host, timeout,
 };
 use bytes::Bytes as HyperBytes;
 use http_body_util::{BodyExt as _, Full};
-use hyper::body::Incoming;
+use hyper::body::{Body as _, Frame, Incoming};
+use hyper_util::client::legacy::{
+    Client,
+    connect::{Connected, Connection},
+};
 use rustls::{ClientConfig, RootCertStore};
 
 use crate::{
@@ -33,20 +44,21 @@ use crate::{
         http::{
             _ResponseBody::{self as ResponseBodyBindings, BytesError, TextError},
             _ServerState,
-            _SseState::NextError,
+            _SseState::{self as SseStateBindings, NextError},
             _TlsKeys, FetchError, Request, Response, SendError, SendSseError, Server,
             ServerRequest, SseStream, TlsConfig,
         },
     },
     collect_response_headers, duration_to_owned, optional_timeout_from_le_bytes,
+    sse::{SseEvent, SseParser},
 };
 
 /// Validates and parses an HTTP method for `baml.http.{op}`.
-fn parse_http_method(method: &str, op: &str) -> Result<Method, String> {
+fn parse_http_method(method: &str) -> Result<Method, String> {
     if method.is_empty() {
-        return Err(format!("baml.http.{op}: Request.method cannot be empty"));
+        return Err("Invalid HTTP method '': the request has no method set".to_string());
     }
-    Method::from_str(method).map_err(|_| format!("baml.http.{op}: invalid HTTP method `{method}`"))
+    Method::from_str(method).map_err(|e| format!("Invalid HTTP method '{method}': {e}"))
 }
 
 /// Parses an HTTP URL and validates that its scheme is `http` or `https`.
@@ -113,11 +125,17 @@ fn tls_client_config() -> Arc<ClientConfig> {
     }))
 }
 
+#[path = "native_server.rs"]
+mod server;
+
 pub struct Natives;
 
 pub(crate) enum ResponseBodyState {
     Live(Incoming),
     Buffered(Vec<u8>),
+    /// A server response built with `Response.new_streaming`: the handler
+    /// writes chunks into the channel and the connection reads them out.
+    Streaming(Arc<StreamChannel>),
     Consumed,
 }
 
@@ -152,9 +170,42 @@ pub mod http {
         }
     }
 
-    pub struct _SseState;
-    pub struct _ServerState;
-    pub struct _TlsKeys;
+    pub struct _SseState {
+        pub(crate) inner: Arc<Mutex<super::SseInner>>,
+    }
+
+    pub struct _ServerState {
+        pub(crate) inner: super::server::ServerStateInner,
+    }
+
+    pub struct _TlsKeys {
+        pub(crate) keys: super::server::TlsKeys,
+    }
+
+    pub use super::server::_Upgraded;
+
+    /// A streaming body dropped without `end` ends the response, so its
+    /// client is not left waiting for chunks that cannot come.
+    impl Drop for _ResponseBody {
+        fn drop(&mut self) {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let ResponseBodyState::Streaming(chan) = &*state {
+                chan.end();
+            }
+        }
+    }
+
+    impl _ResponseBody {
+        pub(crate) fn streaming() -> Self {
+            Self {
+                state: Arc::new(Mutex::new(ResponseBodyState::Streaming(Arc::default()))),
+                deadline: None,
+            }
+        }
+    }
 }
 
 struct CompletedHttpResponse {
@@ -171,15 +222,6 @@ enum HttpRequestError {
         duration: Option<Duration>,
         timeout_type: &'static str,
     },
-}
-
-fn host_header_value(parsed: &url::Url, use_tls: bool) -> String {
-    let host = parsed.host_str().unwrap_or("");
-    let default_port = if use_tls { 443 } else { 80 };
-    match parsed.port() {
-        Some(port) if port != default_port => format!("{host}:{port}"),
-        _ => host.to_string(),
-    }
 }
 
 fn origin_key(u: &url::Url) -> (String, Option<String>, Option<u16>) {
@@ -265,71 +307,375 @@ fn apply_redirect_semantics(
     }
 }
 
-async fn run_with_connect_deadline<F, T, E>(
-    connect_deadline: Option<(ConnectDeadline, &'static str)>,
-    parsed: &url::Url,
-    fut: F,
-    map_err: impl FnOnce(E) -> HttpRequestError,
-) -> Result<T, HttpRequestError>
-where
-    F: std::future::Future<Output = Result<T, E>>,
-{
-    if let Some((cd, kind)) = connect_deadline {
-        match cd.run(fut).await {
-            Ok(Ok(val)) => Ok(val),
-            Ok(Err(e)) => Err(map_err(e)),
-            Err(_) => Err(HttpRequestError::Timeout {
-                message: format!("HTTP request to '{parsed}' timed out"),
-                duration: Some(cd.limit()),
-                timeout_type: kind,
-            }),
+// ============================================================================
+// Pooled client: hyper-util's legacy `Client` over a `bex2_async_io` connector
+// ============================================================================
+
+/// The pooled HTTP/1.1 + HTTP/2 client one set of connection settings uses.
+type HttpClient = Client<BexConnector, Full<HyperBytes>>;
+
+/// How long an idle pooled connection stays open.
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Keys rarely vary. A program that derives a new connect limit for every
+/// request starts the cache over rather than growing it forever.
+const MAX_CACHED_CLIENTS: usize = 32;
+
+/// The settings a connection is made with, so the settings two requests must
+/// agree on to share one. The total limit is per request and is not here.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ClientKey {
+    /// `Request.connect_timeout`: one deadline across TCP, proxy and TLS.
+    connect_timeout: Option<Duration>,
+    /// A `Proxy-Authorization` header sent on the `CONNECT` that tunnels an
+    /// `https` request through a proxy: the tunnel is authenticated with it.
+    tunnel_proxy_auth: Option<String>,
+}
+
+/// Where requests go and how they are secured: the proxy rules and the TLS
+/// roots. Owns one pooled client per [`ClientKey`].
+struct RequestTransportOptions {
+    proxy_matcher: Arc<ProxyMatcher>,
+    tls_config: Option<Arc<ClientConfig>>,
+    clients: Mutex<HashMap<ClientKey, HttpClient>>,
+}
+
+impl RequestTransportOptions {
+    fn new(proxy_matcher: ProxyMatcher, tls_config: Option<Arc<ClientConfig>>) -> Self {
+        Self {
+            proxy_matcher: Arc::new(proxy_matcher),
+            tls_config,
+            clients: Mutex::default(),
         }
-    } else {
-        fut.await.map_err(map_err)
+    }
+
+    fn client(&self, key: ClientKey) -> HttpClient {
+        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = clients.get(&key) {
+            return client.clone();
+        }
+        let connector = BexConnector {
+            proxy_matcher: Arc::clone(&self.proxy_matcher),
+            tls_config: self.tls_config.clone(),
+            connect_timeout: key.connect_timeout,
+            tunnel_proxy_auth: key.tunnel_proxy_auth.as_deref().map(Arc::from),
+        };
+        let client = Client::builder(BexHyperExecutor::new())
+            .timer(BexHyperTimer::new())
+            .pool_timer(BexHyperTimer::new())
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+            .build(connector);
+        if clients.len() >= MAX_CACHED_CLIENTS {
+            clients.clear();
+        }
+        clients.insert(key, client.clone());
+        client
     }
 }
 
-struct RequestTransportOptions {
-    proxy_matcher: ProxyMatcher,
+/// The environment variables the proxy rules are read from
+/// (`REQUEST_METHOD` marks a CGI process, where `HTTP_PROXY` is ignored).
+const PROXY_ENV: [&str; 9] = [
+    "ALL_PROXY",
+    "all_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "REQUEST_METHOD",
+];
+
+/// The process-wide transport for the current proxy environment, so pooled
+/// connections are shared across `baml.http` calls. Changing a proxy variable
+/// between requests applies to the next one.
+fn default_transport() -> Arc<RequestTransportOptions> {
+    type EnvKey = [Option<OsString>; PROXY_ENV.len()];
+    static TRANSPORTS: LazyLock<Mutex<HashMap<EnvKey, Arc<RequestTransportOptions>>>> =
+        LazyLock::new(Mutex::default);
+
+    let env = PROXY_ENV.map(std::env::var_os);
+    let mut transports = TRANSPORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(transport) = transports.get(&env) {
+        return Arc::clone(transport);
+    }
+    let transport = Arc::new(RequestTransportOptions::new(ProxyMatcher::from_env(), None));
+    if transports.len() >= MAX_CACHED_CLIENTS {
+        transports.clear();
+    }
+    transports.insert(env, Arc::clone(&transport));
+    transport
+}
+
+/// Why a connection could not be made. It carries no URL: the request that
+/// asked for the connection renders it with its own (see [`Self::to_request_error`]).
+#[derive(Debug)]
+enum ConnectError {
+    Tcp(String),
+    ProxyConfig(String),
+    ProxyServerName { host: String, error: String },
+    ProxyTls(String),
+    ProxyConnect(String),
+    ServerName { host: String, error: String },
+    Tls(String),
+    TimedOut(Duration),
+}
+
+impl std::fmt::Display for ConnectError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tcp(e) => write!(f, "connect failed: {e}"),
+            Self::ProxyConfig(e) => write!(f, "proxy configuration failed: {e}"),
+            Self::ProxyServerName { host, error } => {
+                write!(f, "invalid proxy TLS server name '{host}': {error}")
+            }
+            Self::ProxyTls(e) => write!(f, "proxy TLS handshake failed: {e}"),
+            Self::ProxyConnect(e) => write!(f, "proxy CONNECT failed: {e}"),
+            Self::ServerName { host, error } => {
+                write!(f, "invalid TLS server name '{host}': {error}")
+            }
+            Self::Tls(e) => write!(f, "TLS handshake failed: {e}"),
+            Self::TimedOut(limit) => write!(f, "connect timed out after {limit:?}"),
+        }
+    }
+}
+
+impl std::error::Error for ConnectError {}
+
+impl ConnectError {
+    fn to_request_error(&self, parsed: &url::Url) -> HttpRequestError {
+        HttpRequestError::Io(match self {
+            Self::Tcp(e) => format!("HTTP request to '{parsed}' failed: {e}"),
+            Self::ProxyConfig(e) => format!("HTTP proxy configuration for '{parsed}' failed: {e}"),
+            Self::ProxyServerName { host, error } => {
+                format!("HTTP invalid proxy TLS server name '{host}': {error}")
+            }
+            Self::ProxyTls(e) => format!("HTTP proxy TLS handshake to '{parsed}' failed: {e}"),
+            Self::ProxyConnect(e) => format!("HTTP proxy CONNECT to '{parsed}' failed: {e}"),
+            Self::ServerName { host, error } => {
+                format!("HTTP invalid TLS server name '{host}': {error}")
+            }
+            Self::Tls(e) => format!("HTTP TLS handshake to '{parsed}' failed: {e}"),
+            Self::TimedOut(limit) => {
+                return HttpRequestError::Timeout {
+                    message: format!("HTTP request to '{parsed}' timed out"),
+                    duration: Some(*limit),
+                    timeout_type: "connect_timeout",
+                };
+            }
+        })
+    }
+}
+
+/// Maps a pooled client's error to the request's: a connect failure keeps
+/// its own wording, anything else is the underlying hyper error.
+fn client_error(parsed: &url::Url, err: &hyper_util::client::legacy::Error) -> HttpRequestError {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = source {
+        if let Some(connect) = e.downcast_ref::<ConnectError>() {
+            return connect.to_request_error(parsed);
+        }
+        if let Some(hyper_err) = e.downcast_ref::<hyper::Error>() {
+            return HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {hyper_err}"));
+        }
+        source = e.source();
+    }
+    HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {err}"))
+}
+
+/// Opens connections for [`HttpClient`] on `bex2_async_io`: TCP, then an
+/// optional TLS hop to the proxy, a `CONNECT` tunnel for `https` through a
+/// proxy, and TLS to the origin (ALPN `h2` / `http/1.1`), all within one
+/// connect deadline.
+#[derive(Clone)]
+struct BexConnector {
+    proxy_matcher: Arc<ProxyMatcher>,
     tls_config: Option<Arc<ClientConfig>>,
+    connect_timeout: Option<Duration>,
+    tunnel_proxy_auth: Option<Arc<str>>,
 }
 
-struct RequestWireMode<'a> {
-    use_tls: bool,
-    is_h2: bool,
-    via_http_proxy: bool,
-    proxy_basic_auth: Option<&'a str>,
+impl tower_service::Service<Uri> for BexConnector {
+    type Response = PooledIo;
+    type Error = ConnectError;
+    type Future = Pin<Box<dyn std::future::Future<Output = Result<PooledIo, ConnectError>> + Send>>;
+
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, dst: Uri) -> Self::Future {
+        let this = self.clone();
+        Box::pin(async move { this.connect(&dst).await })
+    }
 }
 
+/// Runs one connect step within what is left of `deadline`.
+async fn within_deadline<F: std::future::Future>(
+    deadline: Option<ConnectDeadline>,
+    fut: F,
+) -> Result<F::Output, ConnectError> {
+    match deadline {
+        Some(cd) => cd
+            .run(fut)
+            .await
+            .map_err(|_| ConnectError::TimedOut(cd.limit())),
+        None => Ok(fut.await),
+    }
+}
+
+impl BexConnector {
+    async fn connect(&self, dst: &Uri) -> Result<PooledIo, ConnectError> {
+        let use_tls = dst.scheme_str() == Some("https");
+        let host = dst.host().unwrap_or("");
+        let host = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        let port = dst.port_u16().unwrap_or(if use_tls { 443 } else { 80 });
+        let target_addr = format_host_port(host, port);
+
+        let origin = url::Url::parse(&dst.to_string())
+            .map_err(|e| ConnectError::ProxyConfig(e.to_string()))?;
+        let proxy =
+            resolve_proxy(&origin, &self.proxy_matcher).map_err(ConnectError::ProxyConfig)?;
+
+        let deadline = self.connect_timeout.map(ConnectDeadline::start);
+        let tcp_addr = proxy
+            .as_ref()
+            .map_or(target_addr.as_str(), |p| p.connect_addr.as_str());
+        let tcp = within_deadline(deadline, AsyncTcpStream::connect(tcp_addr))
+            .await?
+            .map_err(|e| ConnectError::Tcp(e.to_string()))?;
+
+        let mut proxy_io = match &proxy {
+            Some(proxy_cfg) if proxy_cfg.use_tls => {
+                let proxy_sn = server_name_from_host(&proxy_cfg.host).map_err(|e| {
+                    ConnectError::ProxyServerName {
+                        host: proxy_cfg.host.clone(),
+                        error: e.to_string(),
+                    }
+                })?;
+                let tls = within_deadline(
+                    deadline,
+                    TlsStream::connect(tcp, proxy_sn, proxy_tls_config(self.tls_config.as_ref())),
+                )
+                .await?
+                .map_err(|e| ConnectError::ProxyTls(e.to_string()))?;
+                MaybeTlsStream::Tls(Box::new(tls))
+            }
+            _ => MaybeTlsStream::Plain(tcp),
+        };
+
+        if !use_tls {
+            // Plain `http` through a proxy is forwarded: the request goes to
+            // the proxy in absolute form.
+            return Ok(PooledIo {
+                io: MaybeTlsStream::Plain(proxy_io),
+                h2: false,
+                proxied: proxy.is_some(),
+            });
+        }
+
+        if let Some(proxy_cfg) = &proxy {
+            let proxy_auth = self
+                .tunnel_proxy_auth
+                .as_deref()
+                .or(proxy_cfg.basic_auth.as_deref());
+            within_deadline(
+                deadline,
+                establish_http_proxy_tunnel(&mut proxy_io, &target_addr, proxy_auth),
+            )
+            .await?
+            .map_err(ConnectError::ProxyConnect)?;
+        }
+
+        let server_name = server_name_from_host(host).map_err(|e| ConnectError::ServerName {
+            host: host.to_string(),
+            error: e.to_string(),
+        })?;
+        let tls_cfg = self
+            .tls_config
+            .as_ref()
+            .map_or_else(tls_client_config, Arc::clone);
+        let tls = within_deadline(deadline, TlsStream::connect(proxy_io, server_name, tls_cfg))
+            .await?
+            .map_err(|e| ConnectError::Tls(e.to_string()))?;
+        let h2 = tls.alpn_protocol() == Some(b"h2");
+        Ok(PooledIo {
+            io: MaybeTlsStream::Tls(Box::new(tls)),
+            h2,
+            proxied: false,
+        })
+    }
+}
+
+/// One connection in the pool: TCP, optionally TLS to a proxy, optionally TLS
+/// to the origin.
+struct PooledIo {
+    io: MaybeTlsStream<MaybeTlsStream<AsyncTcpStream>>,
+    h2: bool,
+    proxied: bool,
+}
+
+impl Connection for PooledIo {
+    fn connected(&self) -> Connected {
+        let connected = Connected::new().proxy(self.proxied);
+        if self.h2 {
+            connected.negotiated_h2()
+        } else {
+            connected
+        }
+    }
+}
+
+impl hyper::rt::Read for PooledIo {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: hyper::rt::ReadBufCursor<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl hyper::rt::Write for PooledIo {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+/// Builds the request for one hop. The URI is absolute: the pooled client
+/// picks the connection from it, then writes origin form to an origin and
+/// absolute form to a forward proxy, and adds `Host` on HTTP/1.1.
 fn build_hyper_request(
     method: &Method,
     parsed: &url::Url,
-    mode: &RequestWireMode<'_>,
+    forward_proxy: Option<&ProxyTarget>,
     headers: &[(String, String)],
     body_bytes: HyperBytes,
 ) -> Result<HttpRequest<Full<HyperBytes>>, HttpRequestError> {
-    let uri_str = if mode.is_h2 || mode.via_http_proxy {
-        sanitize_url(parsed)
-    } else {
-        let mut s = parsed.path().to_string();
-        if s.is_empty() {
-            s.push('/');
-        }
-        if let Some(q) = parsed.query() {
-            s.push('?');
-            s.push_str(q);
-        }
-        s
-    };
-    let uri = Uri::from_str(&uri_str).map_err(|e| {
+    let uri = Uri::from_str(&sanitize_url(parsed)).map_err(|e| {
         HttpRequestError::Io(format!("Failed to build HTTP URI for '{parsed}': {e}"))
     })?;
 
     let mut builder = HttpRequest::builder().method(method.clone()).uri(uri);
-    let mut has_host = false;
     let mut has_auth = false;
     let mut has_proxy_auth = false;
-    let proxy_policy = if mode.via_http_proxy {
+    let proxy_policy = if forward_proxy.is_some() {
         ProxyHeaderPolicy::Preserve
     } else {
         ProxyHeaderPolicy::Strip
@@ -341,9 +687,6 @@ fn build_hyper_request(
         if name == AUTHORIZATION {
             has_auth = true;
         }
-        if name == HOST {
-            has_host = true;
-        }
         builder = builder.header(name, val);
     }
     if !has_auth && let Some(auth) = basic_auth_from_url(parsed) {
@@ -352,48 +695,17 @@ fn build_hyper_request(
         })?;
         builder = builder.header(AUTHORIZATION, hv);
     }
-    if mode.via_http_proxy
-        && !has_proxy_auth
-        && let Some(proxy_auth) = mode.proxy_basic_auth
+    if !has_proxy_auth && let Some(proxy_auth) = forward_proxy.and_then(|p| p.basic_auth.as_deref())
     {
         let hv = HeaderValue::from_str(proxy_auth).map_err(|e| {
             HttpRequestError::Io(format!("Invalid Proxy-Authorization header value: {e}"))
         })?;
         builder = builder.header(PROXY_AUTHORIZATION, hv);
     }
-    if !mode.is_h2 && !has_host {
-        let host_val = host_header_value(parsed, mode.use_tls);
-        if let Ok(hv) = HeaderValue::from_str(&host_val) {
-            builder = builder.header(HOST, hv);
-        }
-    }
 
     builder.body(Full::new(body_bytes)).map_err(|e| {
         HttpRequestError::Io(format!("Failed to build HTTP request for '{parsed}': {e}"))
     })
-}
-
-async fn send_h1<S>(
-    io: S,
-    parsed: &url::Url,
-    req: HttpRequest<Full<HyperBytes>>,
-) -> Result<HttpResponse<Incoming>, HttpRequestError>
-where
-    S: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
-{
-    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
-        .handshake(io)
-        .await
-        .map_err(|e| {
-            HttpRequestError::Io(format!("HTTP/1.1 handshake to '{parsed}' failed: {e}"))
-        })?;
-    let _driver = spawn_native(async move {
-        let _ = conn.await;
-    });
-    sender
-        .send_request(req)
-        .await
-        .map_err(|e| HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}")))
 }
 
 async fn send_single_hop(
@@ -402,7 +714,7 @@ async fn send_single_hop(
     proxy: Option<&ProxyTarget>,
     headers: &[(String, String)],
     body_bytes: HyperBytes,
-    connect_limit: Option<(Duration, &'static str)>,
+    connect_timeout: Option<Duration>,
     transport: &RequestTransportOptions,
 ) -> Result<HttpResponse<Incoming>, HttpRequestError> {
     let use_tls = match parsed.scheme() {
@@ -414,119 +726,31 @@ async fn send_single_hop(
             )));
         }
     };
-
-    let host = parsed.host_str().ok_or_else(|| {
-        HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: missing host"))
-    })?;
-    let port = parsed
-        .port_or_known_default()
-        .unwrap_or(if use_tls { 443 } else { 80 });
-    let target_addr = format_host_port(host, port);
-    let tcp_addr = proxy.map_or(target_addr.as_str(), |p| p.connect_addr.as_str());
-
-    let connect_deadline = connect_limit.map(|(limit, kind)| (ConnectDeadline::start(limit), kind));
-
-    let tcp = run_with_connect_deadline(
-        connect_deadline,
-        parsed,
-        AsyncTcpStream::connect(tcp_addr),
-        |e| HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}")),
-    )
-    .await?;
-
-    let mut proxy_io = if let Some(proxy_cfg) = proxy
-        && proxy_cfg.use_tls
-    {
-        let proxy_sn = server_name_from_host(&proxy_cfg.host).map_err(|e| {
-            HttpRequestError::Io(format!(
-                "HTTP invalid proxy TLS server name '{}': {e}",
-                proxy_cfg.host
-            ))
-        })?;
-        let tls = run_with_connect_deadline(
-            connect_deadline,
-            parsed,
-            TlsStream::connect(
-                tcp,
-                proxy_sn,
-                proxy_tls_config(transport.tls_config.as_ref()),
-            ),
-            |e| {
-                HttpRequestError::Io(format!(
-                    "HTTP proxy TLS handshake to '{parsed}' failed: {e}"
-                ))
-            },
-        )
-        .await?;
-        MaybeTlsStream::Tls(Box::new(tls))
-    } else {
-        MaybeTlsStream::Plain(tcp)
-    };
-
-    if use_tls {
-        if let Some(proxy_cfg) = proxy {
-            let proxy_auth =
-                find_header(headers, &PROXY_AUTHORIZATION).or(proxy_cfg.basic_auth.as_deref());
-            run_with_connect_deadline(
-                connect_deadline,
-                parsed,
-                establish_http_proxy_tunnel(&mut proxy_io, &target_addr, proxy_auth),
-                |e| HttpRequestError::Io(format!("HTTP proxy CONNECT to '{parsed}' failed: {e}")),
-            )
-            .await?;
-        }
-
-        let server_name = server_name_from_host(host).map_err(|e| {
-            HttpRequestError::Io(format!("HTTP invalid TLS server name '{host}': {e}"))
-        })?;
-        let tls_cfg = transport
-            .tls_config
-            .as_ref()
-            .map_or_else(tls_client_config, Arc::clone);
-        let tls = run_with_connect_deadline(
-            connect_deadline,
-            parsed,
-            TlsStream::connect(proxy_io, server_name, tls_cfg),
-            |e| HttpRequestError::Io(format!("HTTP TLS handshake to '{parsed}' failed: {e}")),
-        )
-        .await?;
-
-        let is_h2 = tls.alpn_protocol() == Some(b"h2");
-        let mode = RequestWireMode {
-            use_tls: true,
-            is_h2,
-            via_http_proxy: false,
-            proxy_basic_auth: None,
-        };
-        let req = build_hyper_request(method, parsed, &mode, headers, body_bytes)?;
-        if is_h2 {
-            let (mut sender, conn) =
-                hyper::client::conn::http2::Builder::new(BexHyperExecutor::new())
-                    .timer(BexHyperTimer::new())
-                    .handshake(tls)
-                    .await
-                    .map_err(|e| {
-                        HttpRequestError::Io(format!("HTTP/2 handshake to '{parsed}' failed: {e}"))
-                    })?;
-            let _driver = spawn_native(async move {
-                let _ = conn.await;
-            });
-            sender.send_request(req).await.map_err(|e| {
-                HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}"))
-            })
-        } else {
-            send_h1(tls, parsed, req).await
-        }
-    } else {
-        let mode = RequestWireMode {
-            use_tls: false,
-            is_h2: false,
-            via_http_proxy: proxy.is_some(),
-            proxy_basic_auth: proxy.and_then(|p| p.basic_auth.as_deref()),
-        };
-        let req = build_hyper_request(method, parsed, &mode, headers, body_bytes)?;
-        send_h1(proxy_io, parsed, req).await
+    if parsed.host_str().is_none() {
+        return Err(HttpRequestError::Io(format!(
+            "HTTP request to '{parsed}' failed: missing host"
+        )));
     }
+
+    // `http` through a proxy is forwarded, so proxy credentials ride on the
+    // request; `https` is tunneled, so they ride on the `CONNECT`.
+    let (forward_proxy, tunnel_proxy_auth) = match proxy {
+        Some(p) if !use_tls => (Some(p), None),
+        Some(_) => (
+            None,
+            find_header(headers, &PROXY_AUTHORIZATION).map(str::to_owned),
+        ),
+        None => (None, None),
+    };
+    let req = build_hyper_request(method, parsed, forward_proxy, headers, body_bytes)?;
+    let client = transport.client(ClientKey {
+        connect_timeout,
+        tunnel_proxy_auth,
+    });
+    client
+        .request(req)
+        .await
+        .map_err(|e| client_error(parsed, &e))
 }
 
 async fn execute_http_request(
@@ -537,10 +761,6 @@ async fn execute_http_request(
     total_timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
 ) -> Result<CompletedHttpResponse, HttpRequestError> {
-    let transport = RequestTransportOptions {
-        proxy_matcher: ProxyMatcher::from_env(),
-        tls_config: None,
-    };
     execute_http_request_with_options(
         method,
         url_str,
@@ -548,7 +768,7 @@ async fn execute_http_request(
         body,
         total_timeout,
         connect_timeout,
-        transport,
+        &default_transport(),
     )
     .await
 }
@@ -560,7 +780,7 @@ async fn execute_http_request_with_options(
     body: Option<String>,
     total_timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
-    transport: RequestTransportOptions,
+    transport: &RequestTransportOptions,
 ) -> Result<CompletedHttpResponse, HttpRequestError> {
     let mut current_url = validate_http_url(&url_str).map_err(HttpRequestError::Io)?;
 
@@ -580,28 +800,16 @@ async fn execute_http_request_with_options(
             })?;
 
         for hop in 0..=MAX_REDIRECTS {
-            let remaining_total = deadline.map(|d| d.saturating_duration_since(Instant::now()));
-            let effective_connect = match (remaining_total, connect_timeout) {
-                (Some(t), Some(c)) => {
-                    if c < t {
-                        Some((c, "connect_timeout"))
-                    } else {
-                        Some((t, "timeout"))
-                    }
-                }
-                (Some(t), None) => Some((t, "timeout")),
-                (None, Some(c)) => Some((c, "connect_timeout")),
-                (None, None) => None,
-            };
-
+            // The total limit bounds the whole exchange below; the connect
+            // limit is the pooled client's, so it only covers new connections.
             let resp = send_single_hop(
                 &method,
                 &current_url,
                 current_proxy.as_ref(),
                 &headers,
                 body_bytes.clone(),
-                effective_connect,
-                &transport,
+                connect_timeout,
+                transport,
             )
             .await?;
 
@@ -715,8 +923,16 @@ async fn consume_response_bytes(
     };
     match state {
         ResponseBodyState::Buffered(bytes) => Ok((bytes, true)),
+        ResponseBodyState::Streaming(chan) => {
+            *state_arc.lock().unwrap_or_else(PoisonError::into_inner) =
+                ResponseBodyState::Streaming(chan);
+            Err(HttpRequestError::Io(
+                "a streaming HTTP response body cannot be read; it is written with `write`"
+                    .to_string(),
+            ))
+        }
         ResponseBodyState::Consumed => Err(HttpRequestError::Io(
-            "HTTP response body has already been consumed".to_string(),
+            "Response body has already been consumed".to_string(),
         )),
         ResponseBodyState::Live(incoming) => {
             let collect_fut = incoming.collect();
@@ -809,7 +1025,7 @@ impl crate::bindings::http::Rust for Natives {
                 optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&connect_timeout_nanos));
             (req, total_timeout, connect_timeout)
         });
-        let method = match parse_http_method(&req.method, "send") {
+        let method = match parse_http_method(&req.method) {
             Ok(method) => method,
             Err(message) => {
                 return Err(SendError::InvalidArgument(
@@ -845,14 +1061,53 @@ impl crate::bindings::http::Rust for Natives {
         })
     }
 
-    #[allow(unused_variables)]
     async fn _send_sse<'s>(
         cx: &mut AsyncCx<'s>,
         request: AsyncRoot<'s, Request::Instance>,
         timeout_nanos: AsyncRoot<'s, Bigint>,
         connect_timeout_nanos: AsyncRoot<'s, Bigint>,
     ) -> Result<AsyncRoot<'s, SseStream::Instance>, SendSseError<'s>> {
-        todo!("implement baml.http._send_sse")
+        let (req, total_timeout, connect_timeout) = cx.with_gc(|gc| {
+            let req: Request::Owned = gc.to_owned(&request);
+            let total_timeout = optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&timeout_nanos));
+            let connect_timeout =
+                optional_timeout_from_le_bytes(&gc.bigint_le_bytes(&connect_timeout_nanos));
+            (req, total_timeout, connect_timeout)
+        });
+        let method = match parse_http_method(&req.method) {
+            Ok(method) => method,
+            Err(message) => {
+                return Err(SendSseError::InvalidArgument(
+                    cx.with_gc(|gc| gc.alloc_async(InvalidArgument::Owned { message })),
+                ));
+            }
+        };
+
+        let res = open_sse(
+            method,
+            req.url,
+            req.headers,
+            req.body,
+            total_timeout,
+            connect_timeout,
+        )
+        .await;
+
+        cx.with_gc(|gc| match res {
+            Ok(resp) => Ok(alloc_sse_stream(gc, &resp, total_timeout)),
+            Err(HttpRequestError::Io(message)) => {
+                Err(SendSseError::Io(gc.alloc_async(Io::Owned { message })))
+            }
+            Err(HttpRequestError::Timeout {
+                message,
+                duration,
+                timeout_type,
+            }) => Err(SendSseError::Timeout(gc.alloc_async(Timeout::Owned {
+                message,
+                duration: duration.map(duration_to_owned),
+                timeout_type: timeout_type.to_string(),
+            }))),
+        })
     }
 }
 
@@ -876,24 +1131,29 @@ impl crate::bindings::http::Response::Rust for Natives {
         }))
     }
 
-    #[allow(unused_variables)]
     async fn new_streaming<'s>(
         cx: &mut AsyncCx<'s>,
         status_code: i64,
         headers: AsyncRoot<'s, Map<Str, Str>>,
     ) -> Result<AsyncRoot<'s, Response::Instance>, AsyncPanic<'s>> {
-        todo!("implement baml.http.Response.new_streaming")
+        Ok(cx.with_gc(|gc| {
+            let r_headers = gc.local(&headers);
+            let r_url = gc.alloc_str("");
+            let r_body =
+                ResponseBodyBindings::instance(gc, crate::http::_ResponseBody::streaming());
+            let local = Response::alloc(gc, status_code, r_headers, r_url, r_body);
+            gc.promote(local)
+        }))
     }
 }
 
-#[allow(unused_variables)]
 impl crate::bindings::http::Server::Rust for Natives {
     async fn bind<'s>(
         cx: &mut AsyncCx<'s>,
         addr: AsyncRoot<'s, Str>,
     ) -> Result<AsyncRoot<'s, Server::Instance>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
     {
-        todo!("implement baml.http.Server.bind")
+        server::bind(cx, addr).await
     }
 
     async fn _serve<'s>(
@@ -901,6 +1161,16 @@ impl crate::bindings::http::Server::Rust for Natives {
         state: AsyncRoot<'s, _ServerState::Instance>,
         handler: AsyncRoot<'s, Func<(ServerRequest::Instance,), Response::Instance>>,
         websocket: AsyncRoot<'s, Func<(ServerRequest::Instance,), Any>>,
+        run_websocket: AsyncRoot<
+            's,
+            Func<
+                (
+                    crate::bindings::http::_Upgraded::Instance,
+                    Func<(crate::bindings::ws::WebSocket::Instance,), ()>,
+                ),
+                (),
+            >,
+        >,
         tls_keys: Option<AsyncRoot<'s, _TlsKeys::Instance>>,
         allow_tls1_2: bool,
         tls_handshake_timeout_nanos: AsyncRoot<'s, Bigint>,
@@ -910,11 +1180,25 @@ impl crate::bindings::http::Server::Rust for Natives {
         max_connections: i64,
         header_read_timeout_nanos: AsyncRoot<'s, Bigint>,
     ) -> Result<std::convert::Infallible, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
-        todo!("implement baml.http.Server._serve")
+        server::serve(
+            cx,
+            state,
+            handler,
+            websocket,
+            run_websocket,
+            tls_keys,
+            allow_tls1_2,
+            tls_handshake_timeout_nanos,
+            allow_http1,
+            allow_http2,
+            max_body_size,
+            max_connections,
+            header_read_timeout_nanos,
+        )
+        .await
     }
 }
 
-#[allow(unused_variables)]
 impl crate::bindings::http::TlsConfig::Rust for Natives {
     async fn _new<'s>(
         cx: &mut AsyncCx<'s>,
@@ -924,7 +1208,13 @@ impl crate::bindings::http::TlsConfig::Rust for Natives {
         handshake_timeout_nanos: AsyncRoot<'s, Bigint>,
     ) -> Result<AsyncRoot<'s, TlsConfig::Instance>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>>
     {
-        todo!("implement baml.http.TlsConfig._new")
+        server::tls_config_new(
+            cx,
+            &cert_pem,
+            &key_pem,
+            allow_tls1_2,
+            &handshake_timeout_nanos,
+        )
     }
 }
 
@@ -981,25 +1271,482 @@ impl crate::bindings::http::_ResponseBody::Rust for crate::http::_ResponseBody {
         Ok(bytes)
     }
 
-    #[allow(unused_variables)]
     async fn write(&self, data: Vec<u8>) -> Result<(), OwnedThrow<Io::Owned>> {
-        todo!("implement baml.http._ResponseBody.write")
+        let chan = self.stream_channel()?;
+        chan.write(HyperBytes::from(data))
+            .await
+            .map_err(|message| OwnedThrow::Error(Io::Owned { message }))
     }
 
     async fn end(&self) -> Result<(), OwnedThrow<Io::Owned>> {
-        todo!("implement baml.http._ResponseBody.end")
+        self.stream_channel()?.end();
+        Ok(())
     }
 }
 
-#[allow(unused_variables)]
+impl crate::http::_ResponseBody {
+    /// The channel of a `new_streaming` response, or the `Io` error `write`
+    /// and `end` raise on any other response.
+    fn stream_channel(&self) -> Result<Arc<StreamChannel>, OwnedThrow<Io::Owned>> {
+        match &*self.state.lock().unwrap_or_else(PoisonError::into_inner) {
+            ResponseBodyState::Streaming(chan) => Ok(Arc::clone(chan)),
+            _ => Err(OwnedThrow::Error(Io::Owned {
+                message: "HTTP response body is not a streaming server response".to_string(),
+            })),
+        }
+    }
+}
+
 impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     async fn next(&self) -> Result<Option<String>, NextError> {
-        todo!("implement baml.http._SseState.next")
+        next_sse_batch(&self.inner).await.map_err(|err| match err {
+            HttpRequestError::Io(message) => NextError::Io(Io::Owned { message }),
+            HttpRequestError::Timeout {
+                message,
+                duration,
+                timeout_type,
+            } => NextError::Timeout(Timeout::Owned {
+                message,
+                duration: duration.map(duration_to_owned),
+                timeout_type: timeout_type.to_string(),
+            }),
+        })
     }
 
     async fn close(&self) {
-        todo!("implement baml.http._SseState.close")
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .close();
     }
+}
+
+// ── Streaming server response bodies ────────────────────────────────────────
+
+/// The body of a `Response.new_streaming`: `write` hands chunks to the
+/// connection one at a time, and the connection reads them as hyper frames.
+#[derive(Default)]
+pub(crate) struct StreamChannel {
+    inner: Mutex<StreamInner>,
+}
+
+#[derive(Default)]
+struct StreamInner {
+    /// The chunk written but not yet taken by the connection. Holding one
+    /// chunk at most is the backpressure `write` promises.
+    chunk: Option<HyperBytes>,
+    ended: bool,
+    /// The connection stopped reading: the client hung up, or the response
+    /// was dropped.
+    reader_gone: bool,
+    /// A connection already took the body; a response is sent once.
+    taken: bool,
+    reader: Option<Waker>,
+    writers: Vec<Waker>,
+}
+
+impl StreamInner {
+    fn wake_writers(&mut self) {
+        for waker in self.writers.drain(..) {
+            waker.wake();
+        }
+    }
+}
+
+impl StreamChannel {
+    async fn write(&self, data: HyperBytes) -> Result<(), String> {
+        let mut data = Some(data);
+        poll_fn(|cx| {
+            let mut s = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if s.ended {
+                return Poll::Ready(Err(
+                    "cannot write to a streaming HTTP response that has ended".to_string(),
+                ));
+            }
+            if s.reader_gone {
+                return Poll::Ready(Err(
+                    "cannot write to a streaming HTTP response: the client disconnected"
+                        .to_string(),
+                ));
+            }
+            if s.chunk.is_some() {
+                if !s.writers.iter().any(|w| w.will_wake(cx.waker())) {
+                    s.writers.push(cx.waker().clone());
+                }
+                return Poll::Pending;
+            }
+            s.chunk = data.take();
+            if let Some(reader) = s.reader.take() {
+                reader.wake();
+            }
+            Poll::Ready(Ok(()))
+        })
+        .await
+    }
+
+    fn end(&self) {
+        let mut s = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        s.ended = true;
+        if let Some(reader) = s.reader.take() {
+            reader.wake();
+        }
+        s.wake_writers();
+    }
+
+    /// Hands the body to a connection, once.
+    pub(crate) fn take_body(self: &Arc<Self>) -> Option<StreamingBody> {
+        let mut s = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if s.taken {
+            return None;
+        }
+        s.taken = true;
+        Some(StreamingBody(Arc::clone(self)))
+    }
+}
+
+/// The reading end of a [`StreamChannel`], sent by hyper as a chunked body.
+pub(crate) struct StreamingBody(Arc<StreamChannel>);
+
+impl hyper::body::Body for StreamingBody {
+    type Data = HyperBytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<HyperBytes>, Self::Error>>> {
+        let mut s = self.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(chunk) = s.chunk.take() {
+            s.wake_writers();
+            return Poll::Ready(Some(Ok(Frame::data(chunk))));
+        }
+        if s.ended {
+            return Poll::Ready(None);
+        }
+        s.reader = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+impl Drop for StreamingBody {
+    fn drop(&mut self) {
+        let mut s = self.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        s.reader_gone = true;
+        s.reader = None;
+        s.wake_writers();
+    }
+}
+
+// ── Server-sent events ──────────────────────────────────────────────────────
+
+/// How much of a non-2xx body `send_sse` quotes in its error.
+const SSE_ERROR_BODY_LIMIT: usize = 8 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SsePhase {
+    /// The body is still open. `has_more`: the parser paused a full batch.
+    Live { has_more: bool },
+    /// The body ended; the parser still holds paused batches.
+    DrainingEof,
+    /// Every event was handed out; `next` returns the error, if any, then `None`.
+    Done,
+    /// `close` was called; `next` returns `None`.
+    Closed,
+}
+
+/// State behind `_SseState`.
+pub(crate) struct SseInner {
+    body: Option<Incoming>,
+    deadline: Option<Instant>,
+    total_timeout: Option<Duration>,
+    phase: SsePhase,
+    parser: SseParser,
+    pending: Vec<SseEvent>,
+    error: Option<HttpRequestError>,
+}
+
+impl SseInner {
+    fn new(body: Incoming, deadline: Option<Instant>, total_timeout: Option<Duration>) -> Self {
+        Self {
+            body: Some(body),
+            deadline,
+            total_timeout,
+            phase: SsePhase::Live { has_more: false },
+            parser: SseParser::default(),
+            pending: Vec::new(),
+            error: None,
+        }
+    }
+
+    fn apply_parse_result(&mut self, res: crate::sse::SseFeedResult, eof: bool) {
+        self.pending.extend(res.events);
+        if let Some(message) = res.error {
+            self.fail(HttpRequestError::Io(message));
+            return;
+        }
+        if eof {
+            self.body = None;
+            if res.has_more {
+                self.phase = SsePhase::DrainingEof;
+            } else {
+                self.parser.reset();
+                self.phase = SsePhase::Done;
+            }
+        } else {
+            self.phase = SsePhase::Live {
+                has_more: res.has_more,
+            };
+        }
+    }
+
+    /// Ends the stream with `err`, keeping events already parsed. A partial
+    /// line is dropped, not dispatched as an event.
+    fn fail(&mut self, err: HttpRequestError) {
+        self.parser.reset();
+        self.error = Some(err);
+        self.phase = SsePhase::Done;
+        self.body = None;
+    }
+
+    fn close(&mut self) {
+        self.phase = SsePhase::Closed;
+        self.parser.reset();
+        self.pending.clear();
+        self.error = None;
+        self.body = None;
+    }
+
+    fn poll_batch(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Option<String>, HttpRequestError>> {
+        loop {
+            if self.phase == SsePhase::Closed {
+                return Poll::Ready(Ok(None));
+            }
+            if !self.pending.is_empty() {
+                let batch = std::mem::take(&mut self.pending);
+                return Poll::Ready(Ok(Some(crate::sse::encode_sse_batch(&batch))));
+            }
+            if matches!(
+                self.phase,
+                SsePhase::Live { has_more: true } | SsePhase::DrainingEof
+            ) {
+                let eof = self.phase == SsePhase::DrainingEof;
+                let res = self.parser.drain_batch(eof);
+                self.apply_parse_result(res, eof);
+                continue;
+            }
+            if let Some(err) = self.error.take() {
+                return Poll::Ready(Err(err));
+            }
+            if self.phase == SsePhase::Done {
+                return Poll::Ready(Ok(None));
+            }
+            let Some(body) = self.body.as_mut() else {
+                self.phase = SsePhase::Done;
+                continue;
+            };
+            match Pin::new(body).poll_frame(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Ok(frame))) => {
+                    // Trailers carry no events.
+                    if let Ok(data) = frame.into_data() {
+                        let res = self.parser.feed_chunk(&data, false);
+                        self.apply_parse_result(res, false);
+                    }
+                }
+                Poll::Ready(Some(Err(e))) => {
+                    self.fail(HttpRequestError::Io(format!(
+                        "Failed to read SSE stream: {e}"
+                    )));
+                }
+                Poll::Ready(None) => {
+                    let res = self.parser.finish();
+                    self.apply_parse_result(res, true);
+                }
+            }
+        }
+    }
+}
+
+/// Waits for the next batch of events, as the JSON array `SseStream.next()`
+/// returns. `Ok(None)` once the stream is done or closed; events received
+/// before an error are returned before it.
+async fn next_sse_batch(inner: &Arc<Mutex<SseInner>>) -> Result<Option<String>, HttpRequestError> {
+    let (deadline, total_timeout) = {
+        let s = inner.lock().unwrap_or_else(PoisonError::into_inner);
+        (s.deadline, s.total_timeout)
+    };
+    let batch = poll_fn(|cx| {
+        inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .poll_batch(cx)
+    });
+    let Some(deadline) = deadline else {
+        return batch.await;
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let res = if remaining.is_zero() {
+        // Out of time, but what is already parsed is still handed out.
+        match inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .poll_batch(&mut Context::from_waker(Waker::noop()))
+        {
+            Poll::Ready(res) => Some(res),
+            Poll::Pending => None,
+        }
+    } else {
+        timeout(remaining, batch).await.ok()
+    };
+    if let Some(res) = res {
+        return res;
+    }
+    // The stream ends with the timeout: later calls return `null`.
+    let mut s = inner.lock().unwrap_or_else(PoisonError::into_inner);
+    s.parser.reset();
+    s.body = None;
+    s.phase = SsePhase::Done;
+    Err(HttpRequestError::Timeout {
+        message: "SSE stream read timed out".to_string(),
+        duration: total_timeout,
+        timeout_type: "timeout",
+    })
+}
+
+/// Sends the request for an event stream. A non-2xx response is an `Io`
+/// error quoting the start of the response body.
+async fn open_sse(
+    method: Method,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: String,
+    total_timeout: Option<Duration>,
+    connect_timeout: Option<Duration>,
+) -> Result<CompletedHttpResponse, HttpRequestError> {
+    let resp = execute_http_request(
+        method,
+        url,
+        headers,
+        Some(body),
+        total_timeout,
+        connect_timeout,
+    )
+    .await?;
+    if (200..300).contains(&resp.status_code) {
+        return Ok(resp);
+    }
+    let status = resp.status_code;
+    let body = match read_body_preview(&resp.body, SSE_ERROR_BODY_LIMIT).await {
+        Ok((bytes, truncated)) => {
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            if truncated {
+                text.push_str("... (truncated)");
+            }
+            text
+        }
+        Err(err @ HttpRequestError::Timeout { .. }) => return Err(err),
+        Err(HttpRequestError::Io(_)) => "<could not read body>".to_string(),
+    };
+    Err(HttpRequestError::Io(format!(
+        "SSE request failed with status {status}: {body}"
+    )))
+}
+
+/// Reads at most `limit` bytes of a live body, within its deadline. Returns
+/// whether the body was longer.
+async fn read_body_preview(
+    body: &crate::http::_ResponseBody,
+    limit: usize,
+) -> Result<(Vec<u8>, bool), HttpRequestError> {
+    let state = std::mem::replace(
+        &mut *body.state.lock().unwrap_or_else(PoisonError::into_inner),
+        ResponseBodyState::Consumed,
+    );
+    let ResponseBodyState::Live(mut incoming) = state else {
+        return Ok((Vec::new(), false));
+    };
+    let read = async {
+        let mut out = Vec::new();
+        while let Some(frame) = incoming.frame().await {
+            let frame = frame.map_err(|e| {
+                HttpRequestError::Io(format!("Failed to read HTTP response body: {e}"))
+            })?;
+            if let Ok(data) = frame.into_data() {
+                let room = limit - out.len();
+                if data.len() > room {
+                    out.extend_from_slice(&data[..room]);
+                    return Ok((out, true));
+                }
+                out.extend_from_slice(&data);
+            }
+        }
+        Ok((out, false))
+    };
+    match body.deadline {
+        None => read.await,
+        Some(deadline) => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            timeout(remaining, read).await.unwrap_or_else(|_| {
+                Err(HttpRequestError::Timeout {
+                    message: "HTTP response body read timed out".to_string(),
+                    duration: None,
+                    timeout_type: "timeout",
+                })
+            })
+        }
+    }
+}
+
+fn alloc_sse_stream<'s>(
+    gc: &mut AsyncGc<'s, '_>,
+    resp: &CompletedHttpResponse,
+    total_timeout: Option<Duration>,
+) -> AsyncRoot<'s, SseStream::Instance> {
+    let mut builder = gc.map_builder::<Str, Str>(resp.headers.len());
+    for (k, v) in &resp.headers {
+        let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
+            let k_root = sub.alloc_str(k);
+            let v_root = sub.alloc_str(v);
+            builder.insert(sub, k_root, v_root);
+            Ok(())
+        });
+    }
+    let r_headers = builder.finish();
+    let r_url = gc.alloc_str(&resp.url);
+    let deadline = resp.body.deadline;
+    let incoming = match std::mem::replace(
+        &mut *resp
+            .body
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+        ResponseBodyState::Consumed,
+    ) {
+        ResponseBodyState::Live(incoming) => Some(incoming),
+        _ => None,
+    };
+    let inner = match incoming {
+        Some(incoming) => SseInner::new(incoming, deadline, total_timeout),
+        // `open_sse` only returns live bodies; an empty stream otherwise.
+        None => SseInner {
+            body: None,
+            deadline: None,
+            total_timeout: None,
+            phase: SsePhase::Done,
+            parser: SseParser::default(),
+            pending: Vec::new(),
+            error: None,
+        },
+    };
+    let state = crate::http::_SseState {
+        inner: Arc::new(Mutex::new(inner)),
+    };
+    let r_state = SseStateBindings::instance(gc, state);
+    let local = SseStream::alloc(gc, r_url, resp.status_code, r_headers, r_state);
+    gc.promote(local)
 }
 
 #[cfg(all(test, unix))]
@@ -1015,7 +1762,7 @@ mod tests {
     };
 
     use bex2_abi::{OSWorker, Runtime};
-    use bex2_async_io::AsyncTcpListener;
+    use bex2_async_io::{AsyncTcpListener, spawn_native};
     use bex2_heap::StackMaps;
     use bex2_heap_types::Value;
     use bex2_scheduler::{BexScheduler, task_sleep_ns};
@@ -1052,10 +1799,7 @@ mod tests {
     }
 
     fn direct_transport() -> RequestTransportOptions {
-        RequestTransportOptions {
-            proxy_matcher: ProxyMatcher::builder().build(),
-            tls_config: None,
-        }
+        RequestTransportOptions::new(ProxyMatcher::builder().build(), None)
     }
 
     struct StopOnDrop(Arc<AtomicBool>);
@@ -1115,6 +1859,49 @@ mod tests {
     }
 
     #[test]
+    fn streaming_body_hands_over_chunks_in_order_then_ends() {
+        run_on_bex_scheduler(2, async {
+            let chan = Arc::new(StreamChannel::default());
+            let mut body = chan.take_body().expect("first take");
+            assert!(chan.take_body().is_none(), "a body is served once");
+
+            chan.write(HyperBytes::from_static(b"a")).await.unwrap();
+            let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(&first[..], b"a");
+            chan.write(HyperBytes::from_static(b"b")).await.unwrap();
+            chan.end();
+            chan.end(); // a no-op when already ended
+            let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            assert_eq!(&second[..], b"b");
+            assert!(body.frame().await.is_none(), "ended after the last chunk");
+            let err = chan.write(HyperBytes::from_static(b"c")).await.unwrap_err();
+            assert!(err.contains("ended"), "{err}");
+
+            // The connection going away fails the writer instead of blocking it.
+            let hung_up = Arc::new(StreamChannel::default());
+            drop(hung_up.take_body().unwrap());
+            let err = hung_up
+                .write(HyperBytes::from_static(b"x"))
+                .await
+                .unwrap_err();
+            assert!(err.contains("disconnected"), "{err}");
+        });
+    }
+
+    #[test]
+    fn dropped_streaming_response_body_ends_its_stream() {
+        run_on_bex_scheduler(2, async {
+            let response = crate::http::_ResponseBody::streaming();
+            let mut body = match &*response.state.lock().unwrap() {
+                ResponseBodyState::Streaming(chan) => chan.take_body().unwrap(),
+                _ => panic!("a streaming body"),
+            };
+            drop(response);
+            assert!(body.frame().await.is_none());
+        });
+    }
+
+    #[test]
     fn buffered_response_body_text_and_bytes() {
         run_on_bex_scheduler(2, async {
             let body = crate::http::_ResponseBody::from_buffered(b"hello http".to_vec());
@@ -1162,7 +1949,7 @@ mod tests {
                 None,
                 Some(Duration::from_secs(5)),
                 Some(Duration::from_secs(2)),
-                direct_transport(),
+                &direct_transport(),
             )
             .await
             .unwrap_or_else(|_| panic!("HTTP loopback request failed"));
@@ -1231,7 +2018,7 @@ mod tests {
                 None,
                 Some(Duration::from_secs(5)),
                 Some(Duration::from_secs(2)),
-                direct_transport(),
+                &direct_transport(),
             )
             .await
             .unwrap_or_else(|_| panic!("HTTP redirect request failed"));
@@ -1246,7 +2033,7 @@ mod tests {
                 None,
                 Some(Duration::from_millis(30)),
                 None,
-                direct_transport(),
+                &direct_transport(),
             )
             .await;
             assert!(matches!(timed_out, Err(HttpRequestError::Timeout { .. })));
@@ -1368,7 +2155,7 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             body.map(str::to_string),
             Some(Duration::from_secs(5)),
             None,
-            direct_transport(),
+            &direct_transport(),
         )
         .await
         .unwrap_or_else(|_| panic!("direct HTTP request failed"));
@@ -1640,12 +2427,12 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 None,
                 t,
                 Some(Duration::from_secs(2)),
-                RequestTransportOptions {
-                    proxy_matcher: ProxyMatcher::builder()
+                &RequestTransportOptions::new(
+                    ProxyMatcher::builder()
                         .http(format!("http://puser:ppass@{proxy_addr}"))
                         .build(),
-                    tls_config: None,
-                },
+                    None,
+                ),
             )
             .await
             .unwrap_or_else(|_| panic!("HTTP via proxy failed"));
@@ -1661,12 +2448,12 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 None,
                 t,
                 Some(Duration::from_secs(2)),
-                RequestTransportOptions {
-                    proxy_matcher: ProxyMatcher::builder()
+                &RequestTransportOptions::new(
+                    ProxyMatcher::builder()
                         .https(format!("https://puser:ppass@{proxy_addr}"))
                         .build(),
-                    tls_config: Some(client_tls),
-                },
+                    Some(client_tls),
+                ),
             )
             .await
             .unwrap_or_else(|_| panic!("HTTPS via TLS CONNECT proxy failed"));
@@ -1698,6 +2485,83 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         );
     }
 
+    /// Requests with the same connect limit share one keep-alive connection
+    /// whatever their total limits; a different connect limit gets its own;
+    /// a response body dropped unread does not wedge the pool.
+    #[test]
+    fn pooled_connections_are_shared_per_connect_limit() {
+        let (accepted_same, accepted_other, accepted_after_drop) = run_on_bex_scheduler(2, async {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let accepted_bg = Arc::clone(&accepted);
+            let server = spawn_native(async move {
+                loop {
+                    let Ok((stream, _)) = listener.accept().await else {
+                        return;
+                    };
+                    accepted_bg.fetch_add(1, Ordering::AcqRel);
+                    let conn = spawn_native(async move {
+                        let service = hyper::service::service_fn(|_req| async {
+                            Ok::<_, std::convert::Infallible>(HttpResponse::new(Full::new(
+                                HyperBytes::from_static(b"ok"),
+                            )))
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(stream, service)
+                            .await;
+                    });
+                    drop(conn);
+                }
+            });
+
+            let transport = direct_transport();
+            let url = format!("http://{addr}/");
+            let send = |total: u64, connect: u64| {
+                execute_http_request_with_options(
+                    Method::GET,
+                    url.clone(),
+                    Vec::new(),
+                    None,
+                    Some(Duration::from_secs(total)),
+                    Some(Duration::from_secs(connect)),
+                    &transport,
+                )
+            };
+            let text = |resp: Result<CompletedHttpResponse, HttpRequestError>| async move {
+                let resp = resp.unwrap_or_else(|_| panic!("pooled request failed"));
+                resp.body.text().await.unwrap()
+            };
+
+            for total in [5, 7, 9] {
+                assert_eq!(text(send(total, 2).await).await, "ok");
+            }
+            let accepted_same = accepted.load(Ordering::Acquire);
+            for total in [5, 7] {
+                assert_eq!(text(send(total, 3).await).await, "ok");
+            }
+            let accepted_other = accepted.load(Ordering::Acquire);
+
+            // Drop a live body unread, then the pool still serves requests.
+            drop(
+                send(5, 2)
+                    .await
+                    .unwrap_or_else(|_| panic!("request failed")),
+            );
+            assert_eq!(text(send(5, 2).await).await, "ok");
+            let accepted_after_drop = accepted.load(Ordering::Acquire);
+
+            server.cancel();
+            (accepted_same, accepted_other, accepted_after_drop)
+        });
+        assert_eq!(accepted_same, 1, "one connect limit, one connection");
+        assert_eq!(
+            accepted_other, 2,
+            "a new connect limit, one more connection"
+        );
+        assert!(accepted_after_drop <= 3, "{accepted_after_drop}");
+    }
+
     #[test]
     fn live_shared_connect_timeout_across_tcp_connect_and_tls() {
         let (res, elapsed) = run_on_bex_scheduler(2, async {
@@ -1727,12 +2591,12 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 None,
                 None,
                 Some(Duration::from_secs(1)),
-                RequestTransportOptions {
-                    proxy_matcher: ProxyMatcher::builder()
+                &RequestTransportOptions::new(
+                    ProxyMatcher::builder()
                         .https(format!("http://{proxy_addr}"))
                         .build(),
-                    tls_config: Some(client_tls),
-                },
+                    Some(client_tls),
+                ),
             )
             .await;
             let elapsed = start.elapsed();

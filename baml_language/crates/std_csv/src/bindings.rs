@@ -369,8 +369,8 @@ pub mod host {
 }
 pub mod http {
     pub use ::std_common_bindings::http::{
-        _ResponseBody, _ServerState, _SseState, _TlsKeys, Request, Response, Server, ServerRequest,
-        SseStream, TlsConfig,
+        _ResponseBody, _ServerState, _SseState, _TlsKeys, _Upgraded, Request, Response, Server,
+        ServerRequest, SseStream, TlsConfig,
     };
 }
 pub mod iter {

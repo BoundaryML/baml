@@ -3999,6 +3999,16 @@ baml_src_suites! {
 // ============================================================================
 
 baml_src_suites! {
+    e2e_baml_suite_http_server: "http_server",
+        ["http_server/http_server.baml", "http_server/http_client.baml"],
+        [];
+
+    e2e_baml_suite_streaming_sse_primitives: "streaming_sse_primitives",
+        ["streaming_sse_primitives/streaming_sse_primitives.baml"],
+        [];
+}
+
+baml_src_suites! {
     e2e_baml_hash_runtime: "hash_runtime",
         ["hash_runtime/hashing.baml"],
         [];
@@ -4286,7 +4296,7 @@ function do_ws() -> bool throws baml.errors.Io | baml.errors.Timeout {
 fn e2e_baml_http_fetch_accepts_a_url_value() {
     use std::io::{Read as _, Write as _};
 
-    // A loopback HTTP/1.1 server in Rust: `baml.http.Server` is not implemented natively yet.
+    // A loopback HTTP/1.1 server in Rust, independent of `baml.http.Server`.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let addr = listener.local_addr().expect("local_addr");
     let server_thread = std::thread::spawn(move || {

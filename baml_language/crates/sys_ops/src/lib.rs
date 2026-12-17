@@ -1796,6 +1796,7 @@ impl io::IoClassHttpServer for DefaultIoOps {
         _state: io::owned::http::ServerState,
         _handler: bex_external_types::Handle,
         _websocket: bex_external_types::Handle,
+        _run_websocket: bex_external_types::Handle,
         _tls_keys: Option<io::owned::http::TlsKeys>,
         _allow_tls1_2: bool,
         _tls_handshake_timeout_nanos: Arc<num_bigint::BigInt>,
@@ -1866,6 +1867,18 @@ impl io::IoNamespaceWs for DefaultIoOps {
         _url: String,
         _headers: indexmap::IndexMap<String, String>,
         _timeout_nanos: Arc<num_bigint::BigInt>,
+        _ctx: &SysOpContext,
+    ) -> SysOpOutput<io::owned::ws::WebSocket> {
+        SysOpOutput::err(VmPanic::HostUnavailable {
+            resource: "websocket".to_string(),
+            message: "Operation not supported on this platform".to_string(),
+        })
+    }
+    fn _accept_upgraded(
+        &self,
+        _h: &Arc<BexHeap>,
+        _c: CallId,
+        _conn: BexExternalValue,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<io::owned::ws::WebSocket> {
         SysOpOutput::err(VmPanic::HostUnavailable {
