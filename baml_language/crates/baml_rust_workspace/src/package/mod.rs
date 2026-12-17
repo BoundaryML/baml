@@ -340,10 +340,11 @@ fn types_crate(types: &Types<'_>, traits: &Traits) -> Result<String, PackageErro
         pub use ::baml_native_rt::api::*;
 
         /// The object of one of this package's Rust classes.
+        // Full paths: a dependency can be called `RustObject`.
         pub fn rust_object<T: glue::RustClass<#impls::__Pkg>>(
             value: ::std::sync::Arc<T>,
-        ) -> RustObject {
-            RustObject::from_class::<#impls::__Pkg, T>(value)
+        ) -> ::baml_native_rt::api::RustObject {
+            ::baml_native_rt::api::RustObject::from_class::<#impls::__Pkg, T>(value)
         }
 
         #throws
