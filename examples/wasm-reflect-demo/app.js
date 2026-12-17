@@ -250,7 +250,7 @@ presetSelect.addEventListener("change", () => applyPreset(presetSelect.value));
 applyPreset(PRESETS[0].id);
 
 async function runCode() {
-  if (!runtime) return;
+  if (!runtime || runBtn.disabled) return;
   runBtn.disabled = true;
   stdoutChunks = [];
   stderrChunks = [];

@@ -124,46 +124,7 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
         }
     }
 
-    // 3. Parse JSON arguments object (if provided).
-    let parsed_args = baml.json.parse(args_json) catch (e) {
-        let pe: baml.json.ParseError => {
-            return EvalResult {
-                ok: false,
-                stage: "args",
-                value_json: null,
-                return_type: null,
-                functions: functions,
-                diagnostics: [],
-                error_message: "Invalid args JSON: " + pe.message,
-            };
-        },
-    };
-    let call_args: map<string, unknown> = {};
-    match (parsed_args) {
-        let obj: map<string, baml.json.json> => {
-            for (let i = 0; i < obj.length(); i += 1) {
-                match (obj._entry_at(i)) {
-                    null => {},
-                    let kv => {
-                        call_args[kv.0] = kv.1;
-                    },
-                }
-            }
-        },
-        _ => {
-            return EvalResult {
-                ok: false,
-                stage: "args",
-                value_json: null,
-                return_type: null,
-                functions: functions,
-                diagnostics: [],
-                error_message: "Args JSON must be an object (e.g. {})",
-            };
-        },
-    }
-
-    // 4. Resolve the entry function (try `root.<entry>`, then `<entry>` directly).
+    // 3. Resolve the entry function (try `root.<entry>`, then `<entry>` directly).
     let target_name = if (entry.includes(".")) {
         entry
     } else {
@@ -196,6 +157,66 @@ function eval_baml(source: string, entry: string = "main", args_json: string = "
 
     let sig = reflect.signature(fn_val);
     let return_type = sig.returns.to_string();
+
+    // 4. Parse JSON arguments object (if provided) and decode each parameter
+    //    against its reflected target type so typed arrays, maps, and classes work.
+    let parsed_args = baml.json.parse(args_json) catch (e) {
+        let pe: baml.json.ParseError => {
+            return EvalResult {
+                ok: false,
+                stage: "args",
+                value_json: null,
+                return_type: return_type,
+                functions: functions,
+                diagnostics: [],
+                error_message: "Invalid args JSON: " + pe.message,
+            };
+        },
+    };
+    let param_types: map<string, reflect.Type> = {};
+    for (let i = 0; i < sig.args.length(); i += 1) {
+        let p = sig.args[i];
+        param_types[p.name] = p.type;
+    }
+    for (let i = 0; i < sig.opts.length(); i += 1) {
+        match (sig.opts._entry_at(i)) {
+            null => {},
+            let opt_kv => {
+                param_types[opt_kv.0] = opt_kv.1.type;
+            },
+        }
+    }
+    let call_args: map<string, unknown> = {};
+    match (parsed_args) {
+        let obj: map<string, baml.json.json> => {
+            for (let i = 0; i < obj.length(); i += 1) {
+                match (obj._entry_at(i)) {
+                    null => {},
+                    let kv => {
+                        if (param_types.has(kv.0)) {
+                            let type T = param_types[kv.0];
+                            call_args[kv.0] = baml.json.to<T>(kv.1) catch (_) {
+                                _ => kv.1,
+                            };
+                        } else {
+                            call_args[kv.0] = kv.1;
+                        }
+                    },
+                }
+            }
+        },
+        _ => {
+            return EvalResult {
+                ok: false,
+                stage: "args",
+                value_json: null,
+                return_type: return_type,
+                functions: functions,
+                diagnostics: [],
+                error_message: "Args JSON must be an object (e.g. {})",
+            };
+        },
+    }
 
     // 5. Invoke the dynamically compiled function inside Wasm!
     let result = reflect.call_any(fn_val, call_args) catch (e) {

@@ -739,6 +739,17 @@ function isBufferSource(value) {
   );
 }
 
+async function instantiateCompilerModule(module) {
+  try {
+    const instance = await WebAssembly.instantiate(module, {});
+    return { compiler: instance, compilerModule: module };
+  } catch {
+    // Isolate compiler instantiation failure from host startup so non-reflective
+    // exports stay usable; `reflect.Package.compile` will report the failure if called.
+    return { compiler: null, compilerModule: module };
+  }
+}
+
 async function resolveCompilerOption(raw) {
   let value = raw;
   if (value && typeof value.then === "function") {
@@ -751,28 +762,25 @@ async function resolveCompilerOption(raw) {
     return { compiler: value, compilerModule: null };
   }
   if (isWasmModule(value)) {
-    const instance = await WebAssembly.instantiate(value, {});
-    return { compiler: instance, compilerModule: value };
+    return instantiateCompilerModule(value);
   }
   if (typeof Response !== "undefined" && value instanceof Response) {
-    if (typeof WebAssembly.instantiateStreaming === "function") {
+    let module;
+    if (typeof WebAssembly.compileStreaming === "function") {
       try {
-        const { module, instance } = await WebAssembly.instantiateStreaming(value.clone(), {});
-        return { compiler: instance, compilerModule: module };
+        module = await WebAssembly.compileStreaming(value.clone());
       } catch {
         // Fallback when the server does not send `application/wasm` MIME type.
-        const buf = await value.arrayBuffer();
-        const { module, instance } = await WebAssembly.instantiate(buf, {});
-        return { compiler: instance, compilerModule: module };
+        module = await WebAssembly.compile(await value.arrayBuffer());
       }
+    } else {
+      module = await WebAssembly.compile(await value.arrayBuffer());
     }
-    const buf = await value.arrayBuffer();
-    const { module, instance } = await WebAssembly.instantiate(buf, {});
-    return { compiler: instance, compilerModule: module };
+    return instantiateCompilerModule(module);
   }
   if (isBufferSource(value)) {
-    const { module, instance } = await WebAssembly.instantiate(value, {});
-    return { compiler: instance, compilerModule: module };
+    const module = await WebAssembly.compile(value);
+    return instantiateCompilerModule(module);
   }
   return { compiler: value, compilerModule: null };
 }
@@ -784,19 +792,25 @@ export class BamlRuntime {
    * registers the statically linked program (unless `options.register === false`).
    */
   static async instantiate(source, options = {}) {
+    const compilerPromise =
+      options.compiler !== undefined && options.compiler !== null
+        ? resolveCompilerOption(options.compiler)
+        : Promise.resolve(null);
+    const [resolved, resolvedCompiler] = await Promise.all([
+      Promise.resolve(source),
+      compilerPromise,
+    ]);
     let normalizedOptions = options;
-    if (options.compiler !== undefined && options.compiler !== null) {
-      const { compiler, compilerModule } = await resolveCompilerOption(options.compiler);
+    if (resolvedCompiler !== null) {
       normalizedOptions = {
         ...options,
-        compiler,
-        _compilerModule: compilerModule,
+        compiler: resolvedCompiler.compiler,
+        _compilerModule: resolvedCompiler.compilerModule,
       };
     }
     const rt = new BamlRuntime(normalizedOptions);
     const imports = rt.#imports();
     let instance;
-    const resolved = await source;
     if (resolved instanceof WebAssembly.Module) {
       instance = await WebAssembly.instantiate(resolved, imports);
     } else if (typeof Response !== "undefined" && resolved instanceof Response) {

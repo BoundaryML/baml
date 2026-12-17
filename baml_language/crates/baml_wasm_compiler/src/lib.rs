@@ -281,9 +281,15 @@ struct PreparedCompile {
     normalized_files: Vec<(String, String)>,
 }
 
+/// Cap on distinct temporary virtual file paths retained in `ProjectDatabase`'s
+/// `removed_file_tombstones` before rotating the scratch database. Re-compiling
+/// the same filenames reuses tombstoned `SourceFile`s without growing this set.
+const MAX_RETAINED_TEMP_PATHS: usize = 256;
+
 struct SidecarState {
     db: ProjectDatabase,
     last_dry_run: Option<PreparedCompile>,
+    temp_file_paths: HashSet<String>,
 }
 
 impl SidecarState {
@@ -293,6 +299,19 @@ impl SidecarState {
         Self {
             db,
             last_dry_run: None,
+            temp_file_paths: HashSet::new(),
+        }
+    }
+
+    fn maybe_rotate_db(&mut self, incoming_paths: impl Iterator<Item = String>) {
+        for p in incoming_paths {
+            self.temp_file_paths.insert(p);
+        }
+        if self.temp_file_paths.len() > MAX_RETAINED_TEMP_PATHS {
+            let mut db = ProjectDatabase::new();
+            db.ensure_stdlib_sources();
+            self.db = db;
+            self.temp_file_paths.clear();
         }
     }
 }
@@ -858,6 +877,11 @@ pub fn compile_package(req: &SidecarCompileRequest) -> SidecarCompileResponse {
         }
 
         state.last_dry_run = None;
+        let incoming = req
+            .files
+            .iter()
+            .map(|(rel, _)| format!("/{}/{rel}", req.package_name));
+        state.maybe_rotate_db(incoming);
         let prepared = match prepare_linked_mir(&mut state.db, req, key) {
             Ok(p) => p,
             Err(err_resp) => return err_resp,
