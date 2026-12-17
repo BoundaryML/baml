@@ -7,7 +7,8 @@ use crate::{
     arena::{ArenaMap, ArenaOption},
 };
 
-#[derive(ThinAccess)]
+#[derive(ThinAccess, crate::Bake)]
+#[bake(object_layout = Class)]
 #[repr(C, align(16))]
 pub struct ClassObject {
     pub(crate) header: ObjectHeader,
@@ -39,6 +40,7 @@ pub struct ClassObject {
     pub fields: [ClassField],
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct ClassField {
     pub name: SharedStr,
@@ -47,6 +49,7 @@ pub struct ClassField {
     pub attrs: ClassFieldAttributes,
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct ClassFieldAttributes {
     pub description: Option<SharedStr>,
@@ -77,6 +80,7 @@ pub struct ClassFieldAttributes {
     pub other: (),
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct ClassAttributes {
     pub description: Option<SharedStr>,

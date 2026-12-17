@@ -12,7 +12,8 @@ use crate::{
 /// A call of an interface method is resolved here, not on the class of the
 /// receiver: an implementor need not be a class (`implement<T> I for T[]`),
 /// and a rule can match a type that did not exist when the rule was written.
-#[derive(ThinAccess)]
+#[derive(ThinAccess, crate::Bake)]
+#[bake(object_layout = Interface)]
 #[repr(C, align(16))]
 pub struct InterfaceObject {
     pub(crate) header: ObjectHeader,
@@ -50,6 +51,7 @@ unsafe impl ObjectTail for InterfaceObject {
     }
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct InterfaceMethod {
     pub name: SharedStr,
@@ -92,6 +94,8 @@ impl SlotIndex {
 /// One `implement ... for ...`.
 ///
 /// Its lists are in the arena of `owner`.
+#[derive(crate::Bake)]
+#[bake(object_layout = ImplRule)]
 #[repr(C, align(16))]
 pub struct ImplRuleObject {
     pub(crate) header: ObjectHeader,
@@ -144,6 +148,7 @@ impl ImplRuleObject {
     }
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct MethodImpl {
     pub function: ThinPtr<RawFunctionObject>,
@@ -169,6 +174,7 @@ unsafe impl ObjectTail for ImplRuleTableObject {
 }
 
 /// An associated type pinned to a type.
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct AssocBinding<T> {
     pub member: AssocIndex,
@@ -176,6 +182,7 @@ pub struct AssocBinding<T> {
 }
 
 /// An interface at given arguments, with the associated types it pins.
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct InterfaceBound<T = TyTemplate<TypeHead>> {
     pub interface: ThinPtr<InterfaceObject>,

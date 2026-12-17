@@ -3,6 +3,9 @@ use std::num::NonZeroU64;
 use baml_type::RealizedTy;
 
 use crate::{ObjectHeader, ObjectLayout, TypeHead};
+
+#[derive(crate::Bake)]
+#[bake(object_layout = Type)]
 #[repr(C, align(16))]
 pub struct TypeObject {
     pub(crate) header: ObjectHeader,

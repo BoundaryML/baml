@@ -1679,7 +1679,8 @@ pub(crate) unsafe fn materialize_bound(
             .iter()
             .enumerate()
             .filter(|&(oi, _)| oi != pi)
-            .map(|(_, &p)| Edge {
+            .map(|(oi, &p)| Edge {
+                name: SharedStr::from(meta.packages[oi].name.as_str()),
                 target: unsafe { p.cast::<Object>() },
                 kind: EdgeKind::Dependency,
             })

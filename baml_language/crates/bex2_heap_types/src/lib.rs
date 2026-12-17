@@ -10,6 +10,9 @@ compile_error!("the heap layouts are for 32- and 64-bit targets");
 
 mod abi_slot;
 mod arena;
+mod bake;
+mod definition;
+mod fixup;
 mod object;
 mod ptr;
 mod root_visitor;
@@ -21,6 +24,9 @@ mod value;
 
 pub use abi_slot::*;
 pub use arena::*;
+pub use bake::*;
+pub use definition::*;
+pub use fixup::*;
 pub use object::*;
 pub use ptr::*;
 pub use root_visitor::*;
