@@ -7,8 +7,8 @@
 //! type args (de Bruijn order, to seed the callee's frame) — or `None` when no
 //! impl applies (the caller decides the fallback).
 //!
-//! This mirrors the compiler's selection (`match_ty_pattern` + bound validation
-//! in `baml_compiler2_hir_ty::interfaces`), run on `bex_vm_types::RealizedTy`: unify the rule's
+//! This mirrors the compiler's selection (`match_pattern` + bound checks
+//! in `baml_compiler2_hir_ty::impls`), run on `bex_vm_types::RealizedTy`: unify the rule's
 //! `for_ty_pattern` against the concrete type (binding the impl's generic
 //! params), then discharge each param's declared bound as a nested obligation.
 //!
@@ -1057,7 +1057,7 @@ impl<'vm> ImplResolver<'vm> {
                     // Each *concrete* binding must match a same-named pattern binding, found
                     // order-insensitively; extra pattern bindings don't constrain. This
                     // direction mirrors the compiler's selection matcher
-                    // (`match_ty_pattern_into`'s `Interface` arm, which iterates the concrete
+                    // (`match_pattern`'s `Interface` arm, which iterates the concrete
                     // bindings and requires each in the pattern) so runtime dispatch never
                     // selects an impl compile-time selection would reject. A positional,
                     // length-locked `zip` would instead diverge if the two declaration orders

@@ -214,12 +214,7 @@ impl TypeContext for Facts<'_> {
     fn implements_interface(&self, concrete: &Ty, interface: &Interface) -> bool {
         let concrete = crate::impls::interned_ty(concrete);
         let target = InferInterface::from_constraint(interface);
-        if let Some(eligible) =
-            crate::impls::conditional_structural_verdict(self.db, self, &concrete, &target)
-        {
-            return eligible;
-        }
-        crate::impls::implements_interface(self.db, &concrete, &target)
+        crate::impls::implements_interface(self.db, self, &concrete, &target)
     }
 
     fn type_var_bound(&self, param: &ParamTy) -> Vec<Interface> {

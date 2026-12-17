@@ -868,7 +868,12 @@ fn resolve_dispatch_method_is_pure<'db>(
             let target =
                 baml_type::InferInterface::new(expected_iface.clone(), generics, Box::default());
             let interned_recv = baml_type::interned::Ty::from_plain(recv);
-            match crate::impls::resolve_impl_checked(db, &interned_recv, &target) {
+            match crate::impls::resolve_impl_checked(
+                db,
+                crate::impls::RigidBounds::Assume,
+                &interned_recv,
+                &target,
+            ) {
                 crate::impls::ImplResolution::Resolved(resolved) => {
                     let provided = resolved.provided_method(db, method).or_else(|| {
                         dispatch_default_delegate_method(method.as_str())
