@@ -355,12 +355,12 @@ mod tests {
         }
     }
 
-    /// The canonical `get_implements_block` resolver enforces a blanket impl's
+    /// Block resolution enforces a blanket impl's
     /// generic bounds and restricts a bare blanket `for T` to concrete
     /// receivers: a receiver that fails the bound resolves to no impl, and an
     /// interface-existential never binds a bare blanket.
     #[test]
-    fn get_implements_block_enforces_bounds_and_blanket_concreteness() {
+    fn block_resolution_enforces_bounds_and_blanket_concreteness() {
         use baml_compiler2_hir::contributions::Definition;
         use baml_type::Ty;
 
@@ -384,8 +384,11 @@ mod tests {
             "#,
         );
 
-        let pkg_id = db.workspace_root().unwrap();
-        let aliases = std::collections::HashMap::new();
+        let implements = |ty: &Ty, interface: &baml_type::Interface| {
+            use baml_type::normalize::TypeContext as _;
+            baml_compiler2_hir_ty::facts::Facts::judging(&db, Default::default())
+                .implements_interface(ty, interface)
+        };
 
         let class_ty = |class_name: &str| {
             let loc = *baml_compiler2_hir::item_data::file_classes(&db, file)
@@ -422,28 +425,14 @@ mod tests {
         // H2: Widget implements Printable, so the bounded blanket
         // `Loud for T extends Printable` applies.
         assert!(
-            baml_compiler2_hir_ty::interfaces::get_implements_block(
-                &db,
-                pkg_id,
-                &class_ty("Widget"),
-                &loud,
-                &aliases,
-            )
-            .is_some(),
+            implements(&class_ty("Widget"), &loud),
             "Widget satisfies `T extends Printable`, so the blanket Loud impl applies"
         );
 
         // H2: Plain does not implement Printable, so the bound fails and the
         // blanket must not apply.
         assert!(
-            baml_compiler2_hir_ty::interfaces::get_implements_block(
-                &db,
-                pkg_id,
-                &class_ty("Plain"),
-                &loud,
-                &aliases,
-            )
-            .is_none(),
+            !implements(&class_ty("Plain"), &loud),
             "Plain does not implement Printable, so the bounded blanket Loud impl is rejected"
         );
 
@@ -457,14 +446,7 @@ mod tests {
             printable.associated_types,
         );
         assert!(
-            baml_compiler2_hir_ty::interfaces::get_implements_block(
-                &db,
-                pkg_id,
-                &printable_existential,
-                &loud,
-                &aliases,
-            )
-            .is_none(),
+            !implements(&printable_existential, &loud),
             "a bare blanket `for T` must not bind an interface-existential receiver"
         );
     }

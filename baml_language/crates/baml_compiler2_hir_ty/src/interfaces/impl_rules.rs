@@ -8,13 +8,12 @@ use baml_type::{
     pattern_overlap::TypeVarBoundsMap,
     unify::{TypeBindings, substitute_ty},
 };
-use baml_type_runtime::contains_typevar;
 
 use super::{
     InterfaceImplOrigin, LowerScope, interface_declared_param_bounds, lower_ref_in,
-    lower_ref_in_at, match_ty_patterns, normalized_arg_implements_bound, resolve_ref_to_interface,
+    lower_ref_in_at, normalized_arg_implements_bound, resolve_ref_to_interface,
 };
-use crate::{diagnostics::TirTypeError, impls::package_impl_locs, lower::qualify_def};
+use crate::{diagnostics::TirTypeError, lower::qualify_def};
 
 /// Fully-resolved data for one `implements` block, keyed by its stable
 /// [`ImplLoc`](baml_compiler2_hir::loc::ImplLoc).
@@ -1127,10 +1126,9 @@ pub fn validate_impl_signatures<'db>(
                     let Some(required) = required_ty.as_interface() else {
                         continue;
                     };
-                    let concrete = crate::impls::interned_ty(&for_ty);
-                    let required_interned =
-                        baml_type::interned::InferInterface::from_constraint(&required);
-                    if !crate::impls::implements_interface(db, &concrete, &required_interned) {
+                    if !baml_type::normalize::TypeContext::implements_interface(
+                        &ctx, &for_ty, &required,
+                    ) {
                         diags.push((
                             TirTypeError::MissingRequiredInterface {
                                 interface: interface.name.clone(),
@@ -1261,7 +1259,6 @@ pub fn validate_impl_signatures<'db>(
     // The canonical algebra context: hir_ty's fact oracle carrying the impl's
     // own param env (TIR's `GlobalTypeContext` role).
     let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
-    let aliases = super::package_resolved_aliases(db, pkg_id);
     let bounds: TypeVarBoundsMap = data.generic_params.iter().cloned().collect();
     let ctx = crate::facts::Facts::with_bounds(
         db,
@@ -1458,8 +1455,11 @@ pub fn validate_impl_signatures<'db>(
     }
 
     // ── E0125: the for-type must implement each interface the implemented one
-    // `requires`. ──
-    {
+    // `requires`. A for-target that can implement nothing has its own error. ──
+    if !matches!(
+        crate::impls::impl_facts(db, impl_loc),
+        crate::impls::ImplHeaderResolution::NotImplementor { .. }
+    ) {
         // Diagnostics from re-lowering the clause are dropped on purpose: the
         // interface's own declaration owns them.
         let mut d = Vec::new();
@@ -1503,9 +1503,11 @@ pub fn validate_impl_signatures<'db>(
                 generics: generics.clone(),
                 associated_types: assoc.clone(),
             };
-            if !implements_interface(db, &for_ty, &required_iface, aliases, |a, b| {
-                baml_type::normalize::is_subtype(a, b, &ctx)
-            }) {
+            if !baml_type::normalize::TypeContext::implements_interface(
+                &ctx,
+                &for_ty,
+                &required_iface,
+            ) {
                 diags.push((
                     TirTypeError::MissingRequiredInterface {
                         interface: iface_qtn.clone(),
@@ -1678,45 +1680,6 @@ impl<'db> OverrideCheck<'_, 'db> {
     }
 }
 
-/// One `implements` block resolved for a specific *realized* `(interface, type)`
-/// pair, returned by [`get_implements_block`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedImpl<'db> {
-    /// The unique impl block — coherence guarantees at most one per realized
-    /// `(interface, type)`.
-    pub impl_loc: baml_compiler2_hir::loc::ImplLoc<'db>,
-    /// The impl's own generic params bound to the realized type arguments.
-    pub bindings: TypeBindings,
-}
-
-/// Recursion budget for verifying generic bounds: a bounded blanket can itself
-/// be satisfied by *another* blanket, so bound-checking re-enters the resolver.
-const BLANKET_IMPL_BOUND_DEPTH: u32 = 16;
-
-/// Whether `ty` is a concrete receiver — a value whose runtime type pins a
-/// single static impl. A bare blanket `implement<T> I for T` applies ONLY to
-/// these.
-fn is_concrete_receiver(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::Class(..)
-            | Ty::Enum(..)
-            | Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Uint8Array
-            | Ty::List(..)
-            | Ty::Map { .. }
-            | Ty::Future(..)
-            | Ty::Type
-            | Ty::Resource
-            | Ty::PromptAst
-    )
-}
-
 /// Substitute an interface bound's own generics + associated types through
 /// `bindings` — a bound may reference sibling impl params.
 pub fn substitute_interface(
@@ -1736,472 +1699,6 @@ pub fn substitute_interface(
             .map(|(name, ty)| (name.clone(), substitute_ty(ty, bindings)))
             .collect(),
     }
-}
-
-/// Three-valued outcome of looking up an `implements` block for a realized
-/// `(interface, concrete implementor)` pair.
-///
-/// Distinguishes a proved absence (`NotFound`) from a search that ran out of
-/// depth (`Exhausted`), so coherence never refutes an overlap on a search it
-/// did not finish.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ImplLookup<'db> {
-    /// A unique matching `implements` block was found.
-    Found(ResolvedImpl<'db>),
-    /// Every candidate `implements` block was provably refuted.
-    NotFound,
-    /// At least one candidate could neither be matched nor refuted because
-    /// blanket-bound recursion hit its limit.
-    Exhausted,
-}
-
-/// Three-valued [`get_implements_block`] distinguishing proved non-existence
-/// from a search that ran out of depth.
-pub fn lookup_implements_block<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete_ty: &Ty,
-    requested_iface: &baml_type::Interface,
-    aliases: &dyn baml_type::unify::AliasMap,
-) -> ImplLookup<'db> {
-    lookup_implements_block_within_depth(
-        db,
-        pkg_id,
-        concrete_ty,
-        requested_iface,
-        aliases,
-        BLANKET_IMPL_BOUND_DEPTH,
-    )
-}
-
-/// The unique `implements` block by which a fully *realized* concrete type
-/// implements a fully *realized* interface — the canonical
-/// `(interface, concrete implementor)` → impl lookup.
-pub fn get_implements_block<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete_ty: &Ty,
-    requested_iface: &baml_type::Interface,
-    aliases: &dyn baml_type::unify::AliasMap,
-) -> Option<ResolvedImpl<'db>> {
-    match lookup_implements_block(db, pkg_id, concrete_ty, requested_iface, aliases) {
-        ImplLookup::Found(resolved) => Some(resolved),
-        ImplLookup::NotFound | ImplLookup::Exhausted => None,
-    }
-}
-
-/// Collect the package of every qualified type name occurring in `ty`.
-fn collect_ty_packages(ty: &Ty, out: &mut Vec<baml_base::SourceRoot>) {
-    let push = |qtn: &DeclName, out: &mut Vec<baml_base::SourceRoot>| {
-        if !out.contains(&qtn.root()) {
-            out.push(qtn.root());
-        }
-    };
-    match ty {
-        Ty::Class(qtn, args) => {
-            push(qtn, out);
-            for a in args {
-                collect_ty_packages(a, out);
-            }
-        }
-        Ty::Interface(qtn, args, assoc) => {
-            push(qtn, out);
-            for a in args {
-                collect_ty_packages(a, out);
-            }
-            for (_, t) in assoc {
-                collect_ty_packages(t, out);
-            }
-        }
-        Ty::Enum(qtn) | Ty::EnumVariant(qtn, _) | Ty::TypeAlias(qtn) => push(qtn, out),
-        Ty::List(inner) => {
-            collect_ty_packages(inner, out);
-        }
-        Ty::Map { key, value, .. } | Ty::Future(key, value) => {
-            collect_ty_packages(key, out);
-            collect_ty_packages(value, out);
-        }
-        Ty::Union(members) | Ty::Tuple(members) => {
-            for m in members {
-                collect_ty_packages(m, out);
-            }
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            for p in params {
-                collect_ty_packages(&p.ty, out);
-            }
-            collect_ty_packages(ret, out);
-            collect_ty_packages(throws, out);
-        }
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            collect_ty_packages(base, out);
-            collect_interface_packages(interface, out);
-        }
-        // No qualified name: primitives, literals, type variables, sentinels.
-        Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::TypeVar(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => {}
-    }
-}
-
-/// [`collect_ty_packages`] for an interface constraint.
-fn collect_interface_packages(iface: &baml_type::Interface, out: &mut Vec<baml_base::SourceRoot>) {
-    if !out.contains(&iface.name.root()) {
-        out.push(iface.name.root());
-    }
-    for g in &iface.generics {
-        collect_ty_packages(g, out);
-    }
-    for (_, t) in &iface.associated_types {
-        collect_ty_packages(t, out);
-    }
-}
-
-/// Universal (∀) interface membership — the single seam every membership
-/// consumer calls. True iff EVERY realized instantiation of `concrete`
-/// implements `interface`. FROZEN CONTRACT: callers depend only on this
-/// signature.
-pub fn implements_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    concrete: &Ty,
-    interface: &baml_type::Interface,
-    aliases: &HashMap<DeclName, Ty>,
-    mut is_subtype: impl FnMut(&Ty, &Ty) -> bool,
-) -> bool {
-    // Derived capabilities have no source impl block to find. The normalizer
-    // proves their membership using the caller's parameter environment.
-    if interface
-        .name
-        .is_lang_root_type(lang_roots(db), baml_base::LangPackage::Reflect, "AnyClass")
-        || crate::impls::structural_interface(db, &interface.name).is_some()
-    {
-        return is_subtype(concrete, &interface.to_ty());
-    }
-
-    // The orphan rule keeps a legal impl of `(concrete, interface)` in the
-    // package of some type that *appears in the query*.
-    let mut roots = Vec::new();
-    collect_ty_packages(concrete, &mut roots);
-    collect_interface_packages(interface, &mut roots);
-
-    let realized = baml_type::RealizedTy::try_from(concrete).is_ok()
-        && baml_type::RealizedTy::try_from(&interface.to_ty()).is_ok();
-    for pkg_id in roots {
-        let found = if realized {
-            get_implements_block(db, pkg_id, concrete, interface, aliases).is_some()
-        } else {
-            type_implements_interface(db, pkg_id, concrete, interface, aliases, &mut is_subtype)
-        };
-        if found {
-            return true;
-        }
-    }
-    false
-}
-
-/// Symbolic universal membership — the type-var-bearing backend of
-/// [`implements_interface`].
-pub fn type_implements_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete: &Ty,
-    interface: &baml_type::Interface,
-    aliases: &HashMap<DeclName, Ty>,
-    mut is_subtype: impl FnMut(&Ty, &Ty) -> bool,
-) -> bool {
-    let mut packages = vec![pkg_id];
-    packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-        db, pkg_id,
-    ));
-    for pkg in packages {
-        for &impl_loc in package_impl_locs(db, pkg) {
-            let Ok(data) = impl_data(db, impl_loc).as_ref() else {
-                continue;
-            };
-            let Some(bindings) = match_impl_head(db, data, concrete, interface, aliases) else {
-                continue;
-            };
-            if impl_bounds_hold_symbolic(data, &bindings, &mut is_subtype) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// [`lookup_implements_block`] with an explicit recursion budget.
-fn lookup_implements_block_within_depth<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete_ty: &Ty,
-    requested_iface: &baml_type::Interface,
-    aliases: &dyn baml_type::unify::AliasMap,
-    depth: u32,
-) -> ImplLookup<'db> {
-    debug_assert!(
-        !contains_typevar(concrete_ty)
-            && requested_iface
-                .generics
-                .iter()
-                .all(|arg| !contains_typevar(arg))
-            && requested_iface
-                .associated_types
-                .iter()
-                .all(|(_, ty)| !contains_typevar(ty)),
-        "get_implements_block requires a fully-realized (interface, type); an unrealized \
-         receiver dispatches dynamically via a runtime virtual call, never here"
-    );
-
-    let mut packages = vec![pkg_id];
-    packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-        db, pkg_id,
-    ));
-
-    let mut saw_exhausted = false;
-    for pkg in packages {
-        for &impl_loc in package_impl_locs(db, pkg) {
-            let Ok(data) = impl_data(db, impl_loc).as_ref() else {
-                continue;
-            };
-            // Structural match: exact interface head, the bare-blanket guard,
-            // joint for-type + interface-arg unification, and associated pins.
-            let Some(bindings) = match_impl_head(db, data, concrete_ty, requested_iface, aliases)
-            else {
-                continue;
-            };
-
-            // Generic bounds must hold: a bound `T extends I` is satisfied iff
-            // the bound type itself implements `I` — possibly via another
-            // blanket impl, hence the bounded re-entry.
-            let mut bound_failed = false;
-            let mut bound_exhausted = false;
-            'bounds: for (name, bounds) in &data.generic_params {
-                let Some(actual) = bindings.get(name) else {
-                    continue;
-                };
-                for bound in bounds {
-                    let bound = substitute_interface(bound, &bindings);
-                    // A bound still mentioning an unbound param can't be checked
-                    // statically here; treat it as vacuously satisfied.
-                    if bound.generics.iter().any(contains_typevar)
-                        || bound
-                            .associated_types
-                            .iter()
-                            .any(|(_, ty)| contains_typevar(ty))
-                    {
-                        continue;
-                    }
-                    if depth == 0 {
-                        bound_exhausted = true;
-                        continue;
-                    }
-                    match lookup_implements_block_within_depth(
-                        db,
-                        pkg_id,
-                        actual,
-                        &bound,
-                        aliases,
-                        depth - 1,
-                    ) {
-                        ImplLookup::Found(_) => {}
-                        ImplLookup::NotFound => {
-                            bound_failed = true;
-                            break 'bounds;
-                        }
-                        ImplLookup::Exhausted => {
-                            bound_exhausted = true;
-                        }
-                    }
-                }
-            }
-            if bound_failed {
-                continue;
-            }
-            if bound_exhausted {
-                saw_exhausted = true;
-                continue;
-            }
-
-            // Unique by coherence — the first full match is the only match.
-            return ImplLookup::Found(ResolvedImpl { impl_loc, bindings });
-        }
-    }
-    if saw_exhausted {
-        ImplLookup::Exhausted
-    } else {
-        ImplLookup::NotFound
-    }
-}
-
-/// Structurally match one impl against a requested `(concrete, interface)`.
-/// Declared generic *bounds* are NOT checked here.
-fn match_impl_head<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    data: &ImplData<'db>,
-    concrete: &Ty,
-    requested_iface: &baml_type::Interface,
-    aliases: &dyn baml_type::unify::AliasMap,
-) -> Option<TypeBindings> {
-    if interface_loc_qtn(db, data.interface).as_ref() != Some(&requested_iface.name)
-        || data.interface_args.len() != requested_iface.generics.len()
-    {
-        return None;
-    }
-    let alias_ctx = baml_type::unify::AliasEquivCtx {
-        aliases,
-        lang: lang_roots(db),
-        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
-    };
-    let param_names: Vec<ParamTy> = data
-        .generic_params
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect();
-    let for_ty_pattern = baml_type::unify::expand_alias_head(&data.for_ty_pattern, &alias_ctx);
-    let concrete = baml_type::unify::expand_alias_head(concrete, &alias_ctx);
-    if let Ty::TypeVar(name) = &for_ty_pattern
-        && param_names.contains(name)
-        && !is_concrete_receiver(&concrete)
-    {
-        return None;
-    }
-    let mut pairs: Vec<(&Ty, &Ty)> = Vec::with_capacity(1 + requested_iface.generics.len());
-    pairs.push((&for_ty_pattern, &concrete));
-    pairs.extend(data.interface_args.iter().zip(&requested_iface.generics));
-    let bindings = match_ty_patterns(&pairs, &param_names, &alias_ctx)?;
-
-    let associated_types_agree =
-        requested_iface
-            .associated_types
-            .iter()
-            .all(|(name, requested_ty)| {
-                match data.associated_types.iter().find(|(n, _)| n == name) {
-                    Some((_, impl_ty)) => {
-                        alias_ctx.equivalent(&substitute_ty(impl_ty, &bindings), requested_ty)
-                    }
-                    None => true,
-                }
-            });
-    associated_types_agree.then_some(bindings)
-}
-
-/// Whether every declared bound the match *pinned* holds, discharged through
-/// `is_subtype`. A param the match left free, or a bound still mentioning a
-/// free param, is deferred.
-fn impl_bounds_hold_symbolic(
-    data: &ImplData<'_>,
-    bindings: &TypeBindings,
-    is_subtype: &mut impl FnMut(&Ty, &Ty) -> bool,
-) -> bool {
-    data.generic_params.iter().all(|(name, bounds)| {
-        let Some(actual) = bindings.get(name) else {
-            return true;
-        };
-        bounds.iter().all(|bound| {
-            let bound = substitute_interface(bound, bindings);
-            if bound.generics.iter().any(contains_typevar)
-                || bound
-                    .associated_types
-                    .iter()
-                    .any(|(_, ty)| contains_typevar(ty))
-            {
-                return true;
-            }
-            is_subtype(actual, &bound.to_ty())
-        })
-    })
-}
-
-/// When `concrete` *almost* implements the interface `requested` via some impl
-/// block — the implementor shape matches but a concrete generic bound fails —
-/// return the first failing `(param, required_bound_as_ty, actual_arg)`.
-/// Diagnostic-only.
-pub fn first_failing_impl_bound(
-    db: &dyn baml_compiler2_hir::Db,
-    pkg_id: baml_base::SourceRoot,
-    concrete: &Ty,
-    requested: &Ty,
-    aliases: &HashMap<DeclName, Ty>,
-    mut is_subtype: impl FnMut(&Ty, &Ty) -> bool,
-) -> Option<(Name, Ty, Ty)> {
-    let Ty::Interface(requested_qtn, requested_args, _) = requested else {
-        return None;
-    };
-    let mut packages = vec![pkg_id];
-    packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-        db, pkg_id,
-    ));
-    for pkg in packages {
-        for &impl_loc in package_impl_locs(db, pkg) {
-            let Ok(data) = impl_data(db, impl_loc).as_ref() else {
-                continue;
-            };
-            // Only an impl of the requested interface can "almost" satisfy it.
-            if interface_loc_qtn(db, data.interface).as_ref() != Some(requested_qtn) {
-                continue;
-            }
-            let param_names: Vec<ParamTy> = data
-                .generic_params
-                .iter()
-                .map(|(name, _)| name.clone())
-                .collect();
-            let mut pairs: Vec<(&Ty, &Ty)> = vec![(&data.for_ty_pattern, concrete)];
-            if data.interface_args.len() == requested_args.len() {
-                pairs.extend(data.interface_args.iter().zip(requested_args));
-            }
-            let Some(bindings) = match_ty_patterns(
-                &pairs,
-                &param_names,
-                &baml_type::unify::AliasEquivCtx {
-                    aliases,
-                    lang: lang_roots(db),
-                    tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
-                },
-            ) else {
-                continue;
-            };
-            for (name, bounds) in &data.generic_params {
-                let Some(actual) = bindings.get(name) else {
-                    continue;
-                };
-                for bound in bounds {
-                    let bound = substitute_interface(bound, &bindings);
-                    if bound.generics.iter().any(contains_typevar)
-                        || bound
-                            .associated_types
-                            .iter()
-                            .any(|(_, ty)| contains_typevar(ty))
-                    {
-                        continue;
-                    }
-                    let bound_ty = bound.to_ty();
-                    if !is_subtype(actual, &bound_ty) {
-                        return Some((name.name().clone(), bound_ty, actual.clone()));
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -2283,41 +1780,6 @@ mod tests {
             ),
             OrphanOutcome::Ok
         ));
-    }
-
-    #[test]
-    fn collect_ty_packages_covers_head_and_nested_covered_args() {
-        let ty = Ty::Class(
-            qtn("user", "Box"),
-            Box::new([Ty::Enum(qtn("dep", "Meters"))]),
-        );
-        let mut out = Vec::new();
-        collect_ty_packages(&ty, &mut out);
-        assert!(
-            out.contains(&crate::test_heads::root("user")),
-            "for-type head package, got {out:?}"
-        );
-        assert!(
-            out.contains(&crate::test_heads::root("dep")),
-            "nested covered-arg package, got {out:?}"
-        );
-    }
-
-    #[test]
-    fn collect_interface_packages_covers_head_args_and_pins() {
-        let iface = baml_type::Interface::new(
-            qtn("ifacepkg", "Conv"),
-            Box::new([Ty::Class(qtn("argpkg", "Meters"), Box::new([]))]),
-            Box::new([(Name::new("Out"), Ty::Enum(qtn("pinpkg", "Unit")))]),
-        );
-        let mut out = Vec::new();
-        collect_interface_packages(&iface, &mut out);
-        for pkg in ["ifacepkg", "argpkg", "pinpkg"] {
-            assert!(
-                out.contains(&crate::test_heads::root(pkg)),
-                "missing {pkg}, got {out:?}"
-            );
-        }
     }
 
     #[test]

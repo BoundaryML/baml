@@ -1240,6 +1240,7 @@ fn impls_for_type_cached<'db>(
             }
             if bounds_hold(
                 db,
+                RigidBounds::Assume,
                 &facts,
                 &bindings,
                 BLANKET_IMPL_BOUND_DEPTH,
@@ -1566,15 +1567,82 @@ pub(crate) fn derived_tuple_compare(
         .then(|| slot(db, facts, &ty, compare, BLANKET_IMPL_BOUND_DEPTH))
 }
 
-/// Whether `concrete` implements `interface`. Searches the root packages
-/// derivable from qualified names on both sides, including orphan-legal
-/// placements like `implement dep.I for LocalEnum`.
-pub fn implements_interface(
-    db: &dyn baml_compiler2_hir::Db,
-    concrete: &Ty,
+/// What to make of an `implements` block's bound when it falls on a type that
+/// mentions a type parameter in scope, such as the `T` of `Box<T>` inside
+/// `function f<T>(x: Box<T>)`.
+#[derive(Clone, Copy)]
+pub enum RigidBounds<'a, 'db> {
+    /// Judge it from the bounds in scope, as any other. The answer to whether
+    /// a type implements an interface needs this.
+    Judge(&'a crate::facts::Facts<'db>),
+    /// Take it to hold. Only for finding which block applies to a type that
+    /// was already checked to implement the interface.
+    Assume,
+}
+
+/// Whether `ty` implements `interface` for every value of the type parameters
+/// in scope, whose bounds are `env`'s.
+///
+/// A type parameter implements what its bounds say, and so does a projection
+/// from one; an interface used as a type implements itself and what it
+/// requires; any other type implements what some `implements` block gives it.
+pub fn implements_interface<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    env: &crate::facts::Facts<'db>,
+    ty: &Ty,
     interface: &InferInterface,
 ) -> bool {
-    resolve_implementation(db, concrete, interface).is_some()
+    if is_structural_interface(db, interface) {
+        return true;
+    }
+    if let InferTy::Interface(name, args, pins) = ty.kind() {
+        let have = InferInterface::new(name.clone(), args.clone(), pins.clone());
+        return provides(db, &have, interface, ty);
+    }
+    if let Some(holds) = rigid_implements(db, env, ty, interface) {
+        return holds;
+    }
+    resolve_implementation(db, RigidBounds::Judge(env), ty, interface).is_some()
+}
+
+/// Whether `have`, implemented by `subject`, answers for `want`: it is `want`,
+/// or requires it.
+fn provides(
+    db: &dyn baml_compiler2_hir::Db,
+    have: &InferInterface,
+    want: &InferInterface,
+    subject: &Ty,
+) -> bool {
+    head_satisfies(db, have, want, &AliasOnlyFacts::new(db))
+        || interface_requires(db, have, want, subject, REQUIRES_CLOSURE_FUEL)
+}
+
+/// Whether `ty` implements `interface` by the bounds in scope, for a type those
+/// bounds decide: a type parameter, or a projection that does not reduce.
+/// `None` for every other type.
+fn rigid_implements(
+    db: &dyn baml_compiler2_hir::Db,
+    env: &crate::facts::Facts<'_>,
+    ty: &Ty,
+    interface: &InferInterface,
+) -> Option<bool> {
+    use baml_type::normalize::TypeContext as _;
+    let ty = reduce_closed_projections(env, ty, crate::infer::PROJECTION_FINALIZE_FUEL);
+    let bounds = match ty.kind() {
+        InferTy::TypeVar(param) => env.type_var_bound(param),
+        InferTy::AssociatedTypeProjection {
+            interface, member, ..
+        } => {
+            let declaring = baml_type::Interface::try_from(interface).ok()?;
+            env.associated_type_bound(&declaring, member.clone())
+        }
+        _ => return None,
+    };
+    Some(
+        bounds
+            .iter()
+            .any(|have| provides(db, &InferInterface::from_constraint(have), interface, &ty)),
+    )
 }
 
 /// An implementation witness without inventing a source block for builtin behavior.
@@ -1587,10 +1655,13 @@ pub enum ResolvedImplementation<'db> {
 /// A symbolic witness proves membership, not that runtime overrides can be bypassed.
 pub fn resolve_implementation<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
     concrete: &Ty,
     interface: &InferInterface,
 ) -> Option<ResolvedImplementation<'db>> {
-    if let Some(implementation) = resolve_impl(db, concrete, interface) {
+    if let ImplResolution::Resolved(implementation) =
+        resolve_impl_checked(db, rigid, concrete, interface)
+    {
         return Some(ResolvedImplementation::Explicit(implementation));
     }
     if concrete.has_infer()
@@ -1601,13 +1672,16 @@ pub fn resolve_implementation<'db>(
         return None;
     }
     let kind = structural_interface(db, &interface.name)?;
+    let no_bounds;
+    let env = match rigid {
+        RigidBounds::Judge(env) => env,
+        RigidBounds::Assume => {
+            no_bounds = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
+            &no_bounds
+        }
+    };
     if kind.is_conditional()
-        && conditional_structural_verdict(
-            db,
-            &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
-            concrete,
-            interface,
-        ) != Some(true)
+        && conditional_structural_verdict(db, env, concrete, interface) != Some(true)
     {
         return None;
     }
@@ -1627,6 +1701,7 @@ pub(crate) enum ImplResolution<'db> {
 /// a search that ran out of depth.
 pub(crate) fn resolve_impl_checked<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
     concrete: &Ty,
     interface: &InferInterface,
 ) -> ImplResolution<'db> {
@@ -1652,10 +1727,11 @@ pub(crate) fn resolve_impl_checked<'db>(
     // `GrptChild<int>` through `implements GrptChild<int> for int`.
     if let InferTy::Literal(literal, _) = concrete.kind() {
         let widened = Ty::intern(crate::infer::literal_base(literal));
-        return resolve_impl_checked(db, &widened, interface);
+        return resolve_impl_checked(db, rigid, &widened, interface);
     }
     resolve_within_depth(
         db,
+        rigid,
         &concrete,
         interface,
         BLANKET_IMPL_BOUND_DEPTH,
@@ -1663,14 +1739,14 @@ pub(crate) fn resolve_impl_checked<'db>(
     )
 }
 
-/// The unique explicit impl by which realized `concrete` implements realized
-/// `interface`, with bindings.
+/// The explicit impl by which `concrete`, already known to implement
+/// `interface`, does so ([`RigidBounds::Assume`]), with bindings.
 pub fn resolve_impl<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     concrete: &Ty,
     interface: &InferInterface,
 ) -> Option<ResolvedImpl<'db>> {
-    match resolve_impl_checked(db, concrete, interface) {
+    match resolve_impl_checked(db, RigidBounds::Assume, concrete, interface) {
         ImplResolution::Resolved(resolved) => Some(resolved),
         ImplResolution::NotFound | ImplResolution::Exhausted => None,
     }
@@ -1741,6 +1817,7 @@ fn is_realized(ty: &Ty) -> bool {
 
 fn resolve_within_depth<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
     concrete: &Ty,
     interface: &InferInterface,
     depth: u32,
@@ -1775,7 +1852,7 @@ fn resolve_within_depth<'db>(
             let Some(bindings) = match_impl_head(db, &facts, &concrete, interface, &eq) else {
                 continue;
             };
-            match bounds_hold(db, &facts, &bindings, depth, in_progress) {
+            match bounds_hold(db, rigid, &facts, &bindings, depth, in_progress) {
                 BoundCheck::Holds => {
                     resolved = Some(ResolvedImpl { facts, bindings });
                     break 'search;
@@ -2344,16 +2421,25 @@ enum BoundCheck {
     Exhausted,
 }
 
-/// Verifies a matched impl's declared bounds at the realized bindings.
-/// Unbound or still-symbolic bounds are vacuous (the caller's
-/// obligation); realized ones recurse with the budget.
-fn bounds_hold(
-    db: &dyn baml_compiler2_hir::Db,
+/// Whether a matched impl's declared bounds hold for the types it was matched
+/// at. A bound that mentions a type parameter in scope is judged or assumed as
+/// `rigid` says.
+fn bounds_hold<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    rigid: RigidBounds<'_, 'db>,
     facts: &ResolvedImplFacts<'_>,
     bindings: &FxHashMap<ParamTy, Ty>,
     depth: u32,
     in_progress: &mut Vec<(Ty, InferInterface)>,
 ) -> BoundCheck {
+    let no_bounds;
+    let env = match rigid {
+        RigidBounds::Judge(env) => env,
+        RigidBounds::Assume => {
+            no_bounds = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
+            &no_bounds
+        }
+    };
     let mut saw_exhausted = false;
     for (param, bounds) in &facts.generic_params {
         let Some(actual) = bindings.get(param) else {
@@ -2361,31 +2447,29 @@ fn bounds_hold(
         };
         for bound in bounds {
             let bound = bound.as_reference().substitute_bindings(bindings);
-            if !is_realized(actual) || !bound.generics.iter().all(is_realized) {
+            let realized = is_realized(actual) && bound.generics.iter().all(is_realized);
+            if !realized && matches!(rigid, RigidBounds::Assume) {
                 continue;
             }
-            if let Some(eligible) = derived_tuple_compare(
-                db,
-                &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
-                actual,
-                &bound,
-            ) {
-                if !eligible {
-                    return BoundCheck::Failed;
-                }
+            if is_structural_interface(db, &bound) {
                 continue;
             }
-            if !is_structural_interface(db, &bound) {
-                if depth == 0 {
+            let decided = conditional_structural_verdict(db, env, actual, &bound)
+                .or_else(|| rigid_implements(db, env, actual, &bound));
+            match decided {
+                Some(true) => continue,
+                Some(false) => return BoundCheck::Failed,
+                None => {}
+            }
+            if depth == 0 {
+                saw_exhausted = true;
+                continue;
+            }
+            match resolve_within_depth(db, rigid, actual, &bound, depth - 1, in_progress) {
+                ImplResolution::Resolved(_) => {}
+                ImplResolution::NotFound => return BoundCheck::Failed,
+                ImplResolution::Exhausted => {
                     saw_exhausted = true;
-                    continue;
-                }
-                match resolve_within_depth(db, actual, &bound, depth - 1, in_progress) {
-                    ImplResolution::Resolved(_) => {}
-                    ImplResolution::NotFound => return BoundCheck::Failed,
-                    ImplResolution::Exhausted => {
-                        saw_exhausted = true;
-                    }
                 }
             }
         }
@@ -2395,6 +2479,56 @@ fn bounds_hold(
     } else {
         BoundCheck::Holds
     }
+}
+
+/// Whether the bounds of an impl found for a receiver hold in `env`.
+/// Enumerating a receiver's impls ([`impls_for_type`]) reads no scope, so it
+/// leaves the bounds that fall on type parameters to this.
+pub(crate) fn impl_bounds_hold<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    env: &crate::facts::Facts<'db>,
+    resolved: &ResolvedImpl<'db>,
+) -> bool {
+    bounds_hold(
+        db,
+        RigidBounds::Judge(env),
+        &resolved.facts,
+        &resolved.bindings,
+        BLANKET_IMPL_BOUND_DEPTH,
+        &mut Vec::new(),
+    ) == BoundCheck::Holds
+}
+
+/// The bound that keeps `concrete` from implementing `interface`, when some
+/// impl's header applies to them and one of its bounds does not hold in
+/// `env`. For explaining a failure, not for deciding one.
+pub(crate) fn first_failing_bound<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    env: &crate::facts::Facts<'db>,
+    concrete: &Ty,
+    interface: &InferInterface,
+) -> Option<InferInterface> {
+    let eq = AliasOnlyFacts::memoized(db);
+    let concrete = expand_alias_head(concrete, &eq);
+    for package in search_roots(db, &concrete, interface) {
+        for facts in package_impl_candidates(db, package) {
+            let Some(bindings) = match_impl_head(db, &facts, &concrete, interface, &eq) else {
+                continue;
+            };
+            for (param, bounds) in &facts.generic_params {
+                let Some(actual) = bindings.get(param) else {
+                    continue;
+                };
+                for bound in bounds {
+                    let bound = bound.as_reference().substitute_bindings(&bindings);
+                    if !implements_interface(db, env, actual, &bound) {
+                        return Some(bound);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// The root PLUS its transitive `requires` closure - the candidate
@@ -2626,6 +2760,74 @@ fn interface_requires_inner(
 mod tests {
     use super::*;
 
+    /// What matching an `implements` block's header against a type accepts, and
+    /// what it finds the block's `T` to be.
+    #[test]
+    fn a_header_matches_types_by_structure() {
+        use baml_type::Ty as Plain;
+
+        let (db, root) = crate::test_heads::make_test_db(
+            r#"
+class Pair<A, B> { a A, b B }
+class Box<T> { v T }
+type IntList = int[]
+interface Same {}
+interface OfList {}
+interface OfUnion {}
+interface Through<S> {}
+implement<T> Same for Pair<T, T> {}
+implement<T> OfList for Box<T[]> {}
+implement<T> OfUnion for Box<T | string> {}
+class Reader {}
+implement<T> Through<Box<T[]>> for Reader {}
+"#,
+        );
+        let name = |n: &str| DeclName::in_root(root, Vec::new(), Name::new(n));
+        let class = |n: &str, args: Vec<Plain>| Plain::Class(name(n), args.into());
+        let list = |item: Plain| Plain::List(Box::new(item));
+        let found = |ty: Plain, interface: &str, args: Vec<Plain>| {
+            let goal = InferInterface::new(
+                name(interface),
+                args.iter().map(interned_ty).collect(),
+                Box::new([]),
+            );
+            resolve_impl(&db, &interned_ty(&ty), &goal).map(|resolved| {
+                resolved
+                    .bindings
+                    .values()
+                    .map(|ty| ClosedTy::try_from(ty).expect("closed").to_plain())
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        // One parameter in two places is one type.
+        let pair = |a, b| class("Pair", vec![a, b]);
+        assert_eq!(
+            found(pair(Plain::Int, Plain::Int), "Same", vec![]),
+            Some(vec![Plain::Int])
+        );
+        assert_eq!(found(pair(Plain::Int, Plain::String), "Same", vec![]), None);
+        // An alias is looked through where the header has structure.
+        let int_list = Plain::TypeAlias(name("IntList"));
+        for argument in [list(Plain::Int), int_list] {
+            let boxed = class("Box", vec![argument]);
+            assert_eq!(
+                found(boxed.clone(), "OfList", vec![]),
+                Some(vec![Plain::Int])
+            );
+            assert_eq!(
+                found(class("Reader", vec![]), "Through", vec![boxed]),
+                Some(vec![Plain::Int])
+            );
+        }
+        // Union members match by type, not by position.
+        let union = Plain::Union(Box::new([Plain::String, Plain::Int]));
+        assert_eq!(
+            found(class("Box", vec![union]), "OfUnion", vec![]),
+            Some(vec![Plain::Int])
+        );
+    }
+
     #[test]
     fn projection_inside_generic_alias_matches_impl_and_requires_head() {
         let (db, root) = crate::test_heads::make_test_db(
@@ -2716,18 +2918,6 @@ implement Marker for int {}
         let iface_i = InferInterface::new(qtn("I"), Box::new([]), Box::new([]));
         assert!(resolve_impl(&db, &Ty::int(), &iface_i).is_some());
 
-        let aliases = crate::interfaces::normalized_alias_map(&db, root);
-        let plain_i = baml_type::Interface::new(qtn("I"), Box::new([]), Box::new([]));
-        assert!(matches!(
-            crate::interfaces::lookup_implements_block(
-                &db,
-                root,
-                &baml_type::Ty::Int,
-                &plain_i,
-                aliases
-            ),
-            crate::interfaces::ImplLookup::Found(_)
-        ));
         assert!(
             crate::coherence::package_coherence_diagnostics(&db, root).is_empty(),
             "ApplyTwice<Foo> vs int must not produce a false indeterminate coherence overlap"

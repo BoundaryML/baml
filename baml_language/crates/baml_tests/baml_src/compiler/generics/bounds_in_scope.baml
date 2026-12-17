@@ -1,0 +1,173 @@
+// Whether a type that mentions a type parameter implements an interface
+// depends on the bounds in scope: `Box<T>` is a `Scored` only where `T` is.
+
+interface Scored {
+    function score(self) -> int throws never;
+}
+
+interface Ranked requires Scored {}
+
+interface Wraps {
+    type Inner extends Scored;
+    function inner(self) -> Self.Inner throws never;
+}
+
+class ScoreBox<T> {
+    v: T,
+}
+
+implement<T extends Scored> Scored for ScoreBox<T> {
+    function score(self) -> int throws never { self.v.score() + 1 }
+}
+
+class Points {
+    n: int,
+    implements Scored { function score(self) -> int throws never { self.n } }
+    implements Ranked {}
+    implements Wraps {
+        type Inner = Points;
+        function inner(self) -> Points throws never { self }
+    }
+}
+
+function score_of<S extends Scored>(s: S) -> int throws never {
+    s.score()
+}
+
+function score_nested<T extends Scored>(x: ScoreBox<ScoreBox<T>>) -> int throws never {
+    score_of(x)
+}
+
+function as_scored<T extends Ranked>(x: ScoreBox<T>) -> Scored throws never {
+    x
+}
+
+function score_inner<T extends Wraps>(x: T) -> int throws never {
+    score_of(ScoreBox<T.Inner> { v: x.inner() })
+}
+
+test "a bound in scope proves a block's bound at any depth" {
+    let nested = ScoreBox<ScoreBox<Points>> { v: ScoreBox<Points> { v: Points { n: 4 } } };
+    assert.equal(score_nested(nested), 6);
+}
+
+test "a bound in scope proves what its interface requires" {
+    assert.equal(as_scored(ScoreBox<Points> { v: Points { n: 4 } }).score(), 5);
+}
+
+test "an associated type's declared bound proves a block's bound" {
+    assert.equal(score_inner(Points { n: 4 }), 5);
+}
+
+test "a block's bound that no bound in scope proves is an error" {
+    for (
+        let declaration in [
+            "function f<T>(x: Box<T>) -> Show throws never { x }",
+            "function f<T>(x: Box<Box<T>>) -> Show throws never { x }",
+            "function f<T>(x: Box<T>) -> Show | int throws never { x }",
+            "function f<T>(x: Box<T>) -> int throws never { needs_show(x) }",
+            "function f<T>(x: Box<Box<T>>) -> int throws never { needs_show(x) }",
+            "function f<T extends Other>(x: Box<T>) -> int throws never { x.show() }",
+            "function f<T>(x: Box<Box<T>>) -> int throws never { x.show() }",
+            "function f<T>(x: NeedsShow<Box<T>>) -> int throws never { 1 }",
+            "function f<T extends Holds>(x: Box<T.Held>) -> int throws never { needs_show(x) }",
+            "class Own<T> { b: Box<T>, function s(self) -> Show throws never { self.b } }",
+            "class Own<T> { v: T, implements HoldsShow { type Held = Box<T>; } }",
+            "class Own<T> { v: T, implements HoldsShow { type Held = Box<Box<T>>; } }",
+            "implement<T> Loud for Box<T> {}",
+            "implement<T> Loud for Box<Box<T>> {}",
+        ]
+    ) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+            interface Show { function show(self) -> int throws never; }
+            interface Other {}
+            interface Loud requires Show {}
+            interface Holds { type Held; }
+            interface HoldsShow { type Held extends Show; }
+            class Box<T> { v: T }
+            class NeedsShow<T extends Show> { v: T }
+            implement<T extends Show> Show for Box<T> {
+                function show(self) -> int throws never { self.v.show() }
+            }
+            function needs_show<S extends Show>(s: S) -> int throws never { s.show() }
+            ${declaration}
+        ` });
+        assert.equal(diags.length(), 1);
+    }
+}
+
+test "a block's bound on an associated type needs that type to be known" {
+    let sources = (bound: string) -> string {
+        `
+            interface Source { type Item; }
+            interface Sums {}
+            class Reader<S> { s: S }
+            implement<S extends Source<Item = int>> Sums for Reader<S> {}
+            function f<S extends ${bound}>(x: Reader<S>) -> Sums throws never { x }
+        `
+    };
+    assert.equal(
+        root.compiler.CompileDiagnostics({ "main.baml": sources("Source<Item = int>") }).length(),
+        0,
+    );
+    assert.equal(root.compiler.CompileDiagnostics({ "main.baml": sources("Source") }).length(), 1);
+}
+
+test "a block for every type with a built-in interface overlaps one for int" {
+    let source = `
+        interface I {}
+        implement<T extends baml.ToString> I for T {}
+        implement I for int {}
+    `;
+    assert.equal(root.compiler.CompileDiagnostics({ "main.baml": source }).length(), 1);
+    root.compiler.AssertHasMessage({ "main.baml": source }, "overlapping interface implementations");
+}
+
+test "a block for a type that can implement nothing gets one error" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        enum Side { Left, Right }
+        interface Show {}
+        interface Loud requires Show {}
+        implement Loud for Side.Left {}
+    ` });
+    assert.equal(diags.length(), 1);
+}
+
+interface PictureTag {}
+
+implement PictureTag for int {}
+
+class TaggedPicture<T extends PictureTag> {
+    tag: T?,
+    _url: string?,
+    _bytes: uint8array?,
+    _base64: string?,
+    _mime_type: string?,
+    _name: string?,
+    implements baml.media.Media {}
+}
+
+function DescribeTagged(picture: TaggedPicture<int>) -> string {
+    client: "openai/gpt-4o-mini"
+    prompt: `Describe ${picture}`
+}
+
+test "a class with a bounded parameter is media when it implements Media" {
+    let spec = DescribeTagged@spec(
+        TaggedPicture<int> {
+            tag: null,
+            _url: null,
+            _bytes: "hi".to_utf8(),
+            _base64: null,
+            _mime_type: "image/png",
+            _name: null,
+        },
+    );
+    let request = openai.ChatClient.new(api_key = "k").render(ai.ModelTurnInput {
+        prompt: spec.prompt_template,
+        journal: ai.Journal { log: [] },
+        toolbox: spec.tools(),
+        output_type: spec.output_type(),
+    });
+    assert.is_true((request.body ?? "").includes("data:image/png;base64,aGk="));
+}

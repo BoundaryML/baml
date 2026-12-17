@@ -494,7 +494,12 @@ impl<'db> InferenceContext<'db> {
                     // implements it.
                     let judged = self.canonicalize_unions(&closed).into_ty();
                     let normalized_interface = self.normalize_interface_projections(&interface);
-                    if !self.implements_holds(&judged, &normalized_interface) {
+                    if !crate::impls::implements_interface(
+                        self.db,
+                        &self.facts,
+                        &judged,
+                        &normalized_interface,
+                    ) {
                         self.report_not_implemented(
                             at,
                             subject,
@@ -1273,50 +1278,6 @@ impl<'db> InferenceContext<'db> {
             false,
         )?;
         Some((member, instantiation))
-    }
-
-    /// Whether ground `ty` implements `interface`: carried bounds for a
-    /// rigid var (directly or through the requires closure), interface
-    /// identity/requires for an existential, the impl registry for
-    /// concrete types. The spec's concreteness rule holds by
-    /// construction: a union reaches the registry and no impl subject is
-    /// a union, so it fails - never "passes as a subtype".
-    fn implements_holds(&mut self, ty: &Ty, interface: &InferInterface) -> bool {
-        if crate::impls::is_structural_interface(self.db, interface) {
-            return true;
-        }
-        if let Some(eligible) =
-            crate::impls::conditional_structural_verdict(self.db, &self.facts, ty, interface)
-        {
-            return eligible;
-        }
-        let target = interface.clone();
-        let eq = crate::impls::AliasOnlyFacts::new(self.db);
-        match ty.kind() {
-            InferTy::TypeVar(param) => {
-                let carried = baml_type::normalize::TypeContext::type_var_bound(&self.facts, param);
-                carried.iter().any(|have| {
-                    let have = InferInterface::from_constraint(have);
-                    crate::impls::head_satisfies(self.db, &have, &target, &eq)
-                        || crate::impls::interface_requires(self.db, &have, &target, ty, 8)
-                })
-            }
-            InferTy::Interface(name, args, pins) => {
-                let have = InferInterface::new(name.clone(), args.clone(), pins.clone());
-                crate::impls::head_satisfies(self.db, &have, &target, &eq)
-                    || crate::impls::interface_requires(self.db, &have, &target, ty, 8)
-            }
-            // A projection: a reducible one reduces inside the canonical
-            // algebra (the oracle is live since I5); a still-symbolic one
-            // proves against its declared bound through the algebra's
-            // projection-subtype rule (`associated_type_bound`).
-            // Fail-closed - TIR's vacuous rule retired with I5.
-            InferTy::AssociatedTypeProjection { .. } => {
-                let existential = interface.existential();
-                self.sub(ty, &existential)
-            }
-            _ => crate::impls::implements_interface(self.db, ty, &target),
-        }
     }
 
     fn resolve_interface_ref(&mut self, interface: &InferInterface) -> InferInterface {

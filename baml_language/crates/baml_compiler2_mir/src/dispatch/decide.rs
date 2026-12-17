@@ -260,7 +260,7 @@ fn resolve_interface_method<'db>(
     method: &Name,
 ) -> Option<Selection<'db>> {
     use baml_compiler2_hir_ty::impls::{
-        ResolvedImplementation, interface_default_body, resolve_implementation,
+        ResolvedImplementation, RigidBounds, interface_default_body, resolve_implementation,
     };
     use baml_type::interned::{ClosedTy, InferInterface, Ty as Interned};
     let plain = |ty: &Interned| ClosedTy::try_from(ty).ok().map(|ty| ty.to_plain());
@@ -270,7 +270,7 @@ fn resolve_interface_method<'db>(
         iface_args.iter().map(Interned::from_plain).collect(),
         Box::new([]),
     );
-    match resolve_implementation(db, &receiver, &interface)? {
+    match resolve_implementation(db, RigidBounds::Assume, &receiver, &interface)? {
         ResolvedImplementation::Explicit(resolved) => {
             // A bounded parameter bound to a type with type variables holds
             // only for the realizations that satisfy the bound.

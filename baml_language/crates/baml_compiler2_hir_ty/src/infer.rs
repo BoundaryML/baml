@@ -2756,14 +2756,9 @@ struct InferenceContext<'db> {
     /// dependency closure).
     owner_file: baml_base::SourceFile,
     /// The enclosing scope's PLAIN bound env for the written-type
-    /// well-formedness judgment on body annotations, built lazily like
-    /// the overlap aliases.
+    /// well-formedness judgment on body annotations, built lazily.
     wf_scope_env:
         std::cell::OnceCell<rustc_hash::FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>>>,
-    /// The pattern-reachability oracle's pre-folded alias map, built once
-    /// per inference on first use (TIR's `normalized_overlap_aliases`).
-    overlap_aliases:
-        std::cell::OnceCell<std::collections::HashMap<baml_type::DeclName, baml_type::Ty>>,
     /// A binding's runtime operand can be reached by more than one inference
     /// road (for example the claim and body passes over a catch arm). Its
     /// expression effects and diagnostics must still be inferred once.
@@ -2830,7 +2825,6 @@ impl<'db> InferenceContext<'db> {
             spread_sites: FxHashMap::default(),
             unjudged_units: FxHashMap::default(),
             owner_file,
-            overlap_aliases: std::cell::OnceCell::new(),
             wf_scope_env: std::cell::OnceCell::new(),
             validated_runtime_operands: rustc_hash::FxHashSet::default(),
             result: WorkingResult::default(),
@@ -16778,18 +16772,13 @@ impl<'db> InferenceContext<'db> {
         if actual.has_infer() || expected.has_infer() {
             return None;
         }
-        let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
-        let pkg = info.root;
-        let aliases = self.overlap_alias_map();
-        crate::interfaces::first_failing_impl_bound(
-            self.db,
-            pkg,
-            &rendered_plain(actual),
-            &rendered_plain(expected),
-            aliases,
-            |a, b| baml_type::normalize::is_subtype(a, b, &self.facts),
-        )
-        .map(|(_param, bound, _actual_arg)| bound)
+        let InferTy::Interface(name, args, _) = expected.kind() else {
+            return None;
+        };
+        // Its associated types play no part in which bound fails.
+        let expected = InferInterface::new(name.clone(), args.clone(), Box::new([]));
+        crate::impls::first_failing_bound(self.db, &self.facts, actual, &expected)
+            .map(|bound| rendered_plain(&bound.existential()))
     }
 
     fn pattern_overlap_verdict(
@@ -16816,51 +16805,6 @@ impl<'db> InferenceContext<'db> {
                 implements: &implements,
             },
         )
-    }
-
-    /// The oracle's alias input: every alias visible to the body's package
-    /// (own plus dependency closure), bodies pre-folded to `nf`'s canonical
-    /// union form - see `baml_type::unify` for why raw bodies mis-decide
-    /// alias-obscured unions at invariant positions.
-    fn overlap_alias_map(&self) -> &std::collections::HashMap<baml_type::DeclName, baml_type::Ty> {
-        self.overlap_aliases.get_or_init(|| {
-            use baml_compiler2_hir::contributions::Definition;
-            use baml_type::normalize::TypeContext as _;
-            let mut aliases = std::collections::HashMap::new();
-            let info = baml_compiler2_hir::file_package::file_package(self.db, self.owner_file);
-            let pkg = info.root;
-            let mut packages = vec![pkg];
-            packages.extend(baml_compiler2_hir::package::package_dependency_closure(
-                self.db, pkg,
-            ));
-            for pkg_id in packages {
-                let items = baml_compiler2_hir::package::package_items(self.db, pkg_id);
-                for ns in items.namespaces.values() {
-                    for (name, def) in &ns.types {
-                        let Definition::TypeAlias(loc) = def else {
-                            continue;
-                        };
-                        let def_info = baml_compiler2_hir::file_package::file_package(
-                            self.db,
-                            loc.file(self.db),
-                        );
-                        let qtn = baml_type::DeclName::in_root(
-                            def_info.root,
-                            def_info.namespace_path,
-                            name.clone(),
-                        );
-                        aliases
-                            .entry(qtn)
-                            .or_insert_with(|| crate::lower::type_alias_value(self.db, *loc));
-                    }
-                }
-            }
-            let enum_variants = |qtn: &baml_type::DeclName| self.facts.enum_variants(qtn);
-            for body in aliases.values_mut() {
-                *body = baml_type::unify::nf(body, &enum_variants);
-            }
-            aliases
-        })
     }
 
     /// Re-drives bounds accumulated on classes DIRECT unification has since

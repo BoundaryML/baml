@@ -327,7 +327,7 @@ pub(crate) fn prefer_explicit_members<'db, T>(
         impls_for_receiver(db, viewer, receiver)
             .iter()
             .any(|resolved| {
-                env_discharges_rigid_bounds(db, facts, resolved)
+                crate::impls::impl_bounds_hold(db, facts, resolved)
                     && resolved.implemented() == *interface
             })
     }
@@ -517,7 +517,7 @@ fn lookup_impl_member<'db>(
     // The probe frame's rigid vars are PROBE-UNIQUE, never the class's own
     // `(index, name)` frame: `ParamTy` identity is index + name, and a
     // plain class frame can coincide with unrelated frames — the CALLER's
-    // param env (`env_discharges_rigid_bounds` would discharge a bounded
+    // param env (`impl_bounds_hold` would discharge a bounded
     // blanket impl against an unrelated env var that happens to share the
     // identity — an over-match nothing re-checks) and a member's own
     // generics (an adopted default's own generic starts at
@@ -561,7 +561,7 @@ fn lookup_impl_member<'db>(
     };
     let mut providers: Vec<(InferInterface, InterfaceMember<'db>)> = Vec::new();
     for resolved in impls_for_receiver(db, viewer, receiver) {
-        if !env_discharges_rigid_bounds(db, facts, &resolved) {
+        if !crate::impls::impl_bounds_hold(db, facts, &resolved) {
             continue;
         }
         let implemented = resolved.implemented();
@@ -907,7 +907,7 @@ pub fn impls_of_type<'db>(
     let facts = Facts::new(db, viewer);
     crate::impls::impls_for_type(db, viewer, self_ty)
         .into_iter()
-        .filter(|resolved| env_discharges_rigid_bounds(db, &facts, resolved))
+        .filter(|resolved| crate::impls::impl_bounds_hold(db, &facts, resolved))
         .collect()
 }
 
@@ -933,75 +933,6 @@ fn impls_for_receiver<'db>(
         return Vec::new();
     };
     crate::impls::impls_for_type(db, viewer, &closed.to_plain())
-}
-
-/// Discharges the bounds `bounds_hold` skipped as vacuous - impl params
-/// bound to RIGID vars - against the caller's param env: rustc's
-/// caller-bound (`ParamCandidate`) tier, checked here because the env
-/// exists at this layer and not inside the db-only impl search.
-fn env_discharges_rigid_bounds<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
-    resolved: &crate::impls::ResolvedImpl<'db>,
-) -> bool {
-    for (param, bounds) in &resolved.facts.generic_params {
-        let Some(actual) = resolved.bindings.get(param) else {
-            continue;
-        };
-        if !actual.has_typevar() {
-            continue;
-        }
-        for bound in bounds {
-            // Pins are outputs, not part of the relation.
-            let goal = InferInterface::new(
-                bound.name.clone(),
-                bound
-                    .generics
-                    .iter()
-                    .map(|arg| arg.substitute_bindings(&resolved.bindings))
-                    .collect(),
-                Box::new([]),
-            );
-            if !env_proves(db, facts, actual, &goal) {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// Whether the param env proves rigid `actual` implements `goal`: the
-/// declared env clause for the var, or anything in its elaborated
-/// `requires` closure, whose head matches the goal. Structured
-/// rigid-carrying actuals fall back to the impl search (which admits
-/// placeholders).
-fn env_proves<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    facts: &Facts<'db>,
-    actual: &Ty,
-    goal: &InferInterface,
-) -> bool {
-    if crate::impls::is_structural_interface(db, goal) {
-        return true;
-    }
-    if let Some(eligible) = crate::impls::conditional_structural_verdict(db, facts, actual, goal) {
-        return eligible;
-    }
-    let InferTy::TypeVar(param) = actual.kind() else {
-        return crate::impls::implements_interface(db, actual, goal);
-    };
-    let eq = crate::impls::AliasOnlyFacts::new(db);
-    for bound in baml_type::normalize::TypeContext::type_var_bound(facts, param) {
-        let root = InferInterface::from_constraint(&bound);
-        let heads = crate::impls::requires_heads(db, &root, actual, 8);
-        if heads
-            .iter()
-            .any(|head| crate::impls::head_matches(head, goal, &eq))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// Trade the probe's rigid class vars for the receiver's actual (possibly
@@ -1388,7 +1319,7 @@ pub fn member_candidates<'db>(
             // disposition here (contrast `impls_for_receiver`, whose
             // inference-side callers can still be open).
             for resolved in crate::impls::impls_for_type(db, viewer, &receiver.to_plain()) {
-                if !env_discharges_rigid_bounds(db, facts, &resolved) {
+                if !crate::impls::impl_bounds_hold(db, facts, &resolved) {
                     continue;
                 }
                 let implemented = resolved.implemented();
@@ -2015,7 +1946,7 @@ fn union_arm_interfaces<'db>(
         _ => {
             let mut out = Vec::new();
             for resolved in impls_for_receiver(db, viewer, arm) {
-                if !env_discharges_rigid_bounds(db, facts, &resolved) {
+                if !crate::impls::impl_bounds_hold(db, facts, &resolved) {
                     continue;
                 }
                 let implemented = resolved.implemented();

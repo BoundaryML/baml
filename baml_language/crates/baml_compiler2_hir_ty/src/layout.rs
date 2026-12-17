@@ -346,7 +346,7 @@ pub fn class_media<'db>(
     let media = DeclName::of_lang_item(lang, baml_base::lang_item!(Baml: media.Media))?;
     let media = Interface::new(media, Box::new([]), Box::new([]));
     baml_type::normalize::TypeContext::implements_interface(
-        &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
+        &crate::facts::Facts::judging(db, crate::lower::class_generic_bounds(db, class)),
         &crate::lower::class_self_ty(db, class),
         &media,
     )

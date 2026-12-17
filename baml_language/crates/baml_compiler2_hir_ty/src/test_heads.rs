@@ -9,7 +9,7 @@ use std::{
 };
 
 use baml_base::{LangPackage, LangRoots, Name, SourceRoot, SourceRootKind, SourceRootTable};
-use baml_type::{DeclName, Ty, unify::AliasEquivCtx};
+use baml_type::DeclName;
 
 use crate::render::Viewpoint;
 
@@ -150,22 +150,6 @@ pub(crate) fn lang() -> LangRoots {
         .fold(LangRoots::default(), |lang, package| {
             lang.with(package, root(package.manifest_name()))
         })
-}
-
-/// The alias-equivalence context over `aliases` with the test language roots.
-pub(crate) fn alias_ctx(aliases: &dyn baml_type::unify::AliasMap) -> AliasEquivCtx<'_> {
-    AliasEquivCtx {
-        aliases,
-        lang: lang(),
-        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
-    }
-}
-
-static NO_ALIASES: LazyLock<HashMap<DeclName, Ty>> = LazyLock::new(HashMap::new);
-
-/// The alias-equivalence context with no aliases.
-pub(crate) fn no_aliases() -> AliasEquivCtx<'static> {
-    alias_ctx(&*NO_ALIASES)
 }
 
 /// The viewpoint diagnostics render from: user-facing for the nameless
