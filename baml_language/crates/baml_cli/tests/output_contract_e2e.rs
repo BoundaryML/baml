@@ -32,9 +32,9 @@ fn project(source: &str) -> tempfile::TempDir {
     std::fs::write(
         dir.path().join("baml.toml"),
         "[package]\nname = \"contract\"\n\n\
-         [generator.py]\n\
-         output_type = \"python/pydantic\"\n\
-         output_dir = \"generated\"\n\
+         [bridge.py]\n\
+         language = \"python/pydantic\"\n\
+         destination = \"generated\"\n\
          naming_convention = \"preserve-case\"\n",
     )
     .unwrap();
@@ -178,7 +178,7 @@ fn assert_silent(dir: &Path, args: &[&str]) -> Output {
 #[test]
 fn commands_without_a_result_are_silent_in_every_format() {
     let dir = project(SOURCE);
-    for args in [&["check"][..], &["fmt"], &["generate"]] {
+    for args in [&["check"][..], &["fmt"], &["bridge", "build"]] {
         let output = assert_silent(dir.path(), args);
         assert!(output.status.success(), "{output:?}");
     }
@@ -262,7 +262,7 @@ fn command_level_argument_errors_are_usage_errors() {
         &["run", "--file", "x.baml", "--project-dir", "."][..],
         &["run", "main", "-e", "1"],
         &["run", "-e", "1", "--list"],
-        &["pack", "main", "-f", "main"],
+        &["build", "main", "-f", "main"],
     ] {
         let output = baml(dir.path(), args);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");

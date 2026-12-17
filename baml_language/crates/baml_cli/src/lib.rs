@@ -39,6 +39,7 @@ pub(crate) mod paint;
 pub(crate) mod playground_command;
 pub(crate) mod project_load;
 pub(crate) mod project_session;
+pub(crate) mod recipe;
 pub(crate) mod recordings;
 pub mod reporter;
 pub(crate) mod run_command;
@@ -51,6 +52,7 @@ pub(crate) mod telemetry;
 pub(crate) mod telemetry_command;
 pub(crate) mod test_command;
 pub(crate) mod util;
+pub(crate) mod wasm_build;
 
 use anyhow::Result;
 

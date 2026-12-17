@@ -40,7 +40,7 @@ pub(crate) use project::{RustPackage, Written, home_of, sync, sync_all};
 
 /// The Rust that baml's prebuilt runtime was compiled with. Code from another
 /// version may not link with it.
-const RUST_VERSION: &str = "1.100.1";
+pub(crate) const RUST_VERSION: &str = "1.100.1";
 
 /// Where baml keeps what it writes about the Rust of the project at a home.
 /// The only place that knows these folders.
@@ -151,7 +151,7 @@ impl RustOptions {
         ];
         match given.iter().find(|(_, is_given)| *is_given) {
             Some((flag, _)) if !has_needed => {
-                crate::usage_bail!("`{flag}` can only be used with `{needed}`.")
+                crate::usage_bail!("`{flag}` can only be used with {needed}.")
             }
             _ => Ok(()),
         }

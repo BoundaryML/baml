@@ -13,8 +13,8 @@ Commands:
   fmt          Format BAML source files
   test         Run BAML tests
   run          Run a BAML function or script
-  pack         Package a BAML target as a standalone executable
-  generate     Generate client code from BAML definitions
+  build        Build a BAML target as an executable, WebAssembly module, or recipe bundle
+  bridge       Build or manage client SDK bridges
   describe     Describe a BAML symbol
   codequality  Show code quality metrics
   playground   Open the BAML playground in a browser

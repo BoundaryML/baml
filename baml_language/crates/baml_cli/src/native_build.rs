@@ -26,7 +26,7 @@ use crate::{
 pub(crate) enum NativeBuildProfile {
     /// For `baml run` and `baml test`, where a fast build matters more.
     Dev,
-    /// For `baml pack`.
+    /// For `baml build`.
     Release,
 }
 
@@ -134,6 +134,89 @@ pub(crate) fn build_native_artifact(
         native_link::LinkSymbols::Strip,
     )?;
     Ok(std::fs::metadata(output_path).map_or(0, |metadata| metadata.len()))
+}
+
+/// Compiles `linked` to a linked `wasm32-unknown-unknown` WebAssembly module at
+/// `output_wasm`, and returns its size in bytes.
+///
+/// Mirrors [`build_native_artifact`]: when the program can reach Rust functions
+/// of one or more packages, [`rust::build`] compiles them for
+/// `wasm32-unknown-unknown` into a static archive in parallel with
+/// `baml_wasm::compile_object`, and `baml-lld -flavor wasm` links the BAML
+/// object, user Rust archive, prebuilt `libbex2_wasm_runtime.a`, and needed
+/// `libstd_*.a` archives into a single `.wasm` module.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_wasm_linked_module(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    linked: &LinkedMirProgram,
+    roots: &CompileRoots,
+    pack_mode: Option<&baml_wasm::PackMode>,
+    output_wasm: &Path,
+    config: &NativeBuildConfig<'_>,
+    run_wasm_opt: bool,
+) -> Result<u64> {
+    let wasm_opts = baml_wasm::CompileOptions {
+        opt_level: crate::project_session::CLI_OPT_LEVEL,
+        profile: baml_wasm::RuntimeProfile::Release,
+        emit_names: config.profile == NativeBuildProfile::Dev,
+        preemption_polls: true,
+        export_functions: false,
+    };
+    let wasm_target = native_link::WASM_TARGET_TRIPLE;
+    let compile = || {
+        baml_wasm::compile_object(linked, roots, pack_mode, &wasm_opts)
+            .map_err(|error| anyhow!("wasm compilation failed: {error}"))
+    };
+
+    let runtime_lib = native_link::resolve_wasm_runtime_lib(config.runtime_lib)?;
+    let home = rust::home_of(db, root);
+    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, roots)?;
+    let (wasm_obj, extras) = if packages.is_empty() {
+        config
+            .reporter
+            .spin("Compiling", format!("BAML ({wasm_target})"));
+        (compile()?, ExtraLinkInputs::default())
+    } else {
+        let names: Vec<&str> = packages
+            .iter()
+            .map(|package| package.name.as_str())
+            .collect();
+        config.reporter.spin(
+            "Compiling",
+            format!("BAML and the Rust of {} ({wasm_target})", names.join(", ")),
+        );
+        let (wasm_obj, extras) = std::thread::scope(|scope| {
+            let baml = scope.spawn(compile);
+            let rust = rust::build(&packages, &all, &home, NativeOutputKind::Executable, config);
+            let baml = baml
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (baml, rust)
+        });
+        (wasm_obj?, extras?)
+    };
+
+    let std_libs = native_link::resolve_wasm_std_libs(
+        wasm_obj.needed_rust_crates.iter().map(String::as_str),
+        config.std_lib_dir,
+        &runtime_lib,
+    )?;
+
+    config
+        .reporter
+        .spin("Linking", format!("wasm ({wasm_target})"));
+    native_link::link_wasm_artifact(
+        &wasm_obj,
+        &runtime_lib,
+        &std_libs,
+        &extras,
+        output_wasm,
+        config.profile == NativeBuildProfile::Release,
+        run_wasm_opt,
+    )?;
+
+    Ok(std::fs::metadata(output_wasm).map_or(0, |metadata| metadata.len()))
 }
 
 #[derive(Default)]

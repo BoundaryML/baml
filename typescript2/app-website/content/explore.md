@@ -371,10 +371,6 @@ Teams can move one function at a time. BAML can call into the host application t
 
 Design proposal: [BEP-030](https://beps.boundaryml.com/beps/30).
 
-### Recursive self-improvement
-
-Boundary runs thousands of simulated agents against BAML to find places where the language, errors, CLI, and skill are difficult to use. Agent Tries BAML measures these attempts, and its arena compares which version of the BAML skill helps agents succeed faster.
-
 ### Supply-chain tradeoff
 
 BAML does not yet have a package manager. That removes one familiar source of dependency and supply-chain risk, but it also means reusable package distribution is still being designed.

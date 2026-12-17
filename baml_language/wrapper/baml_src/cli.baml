@@ -16,12 +16,14 @@ const CLI_COMMANDS = [
     "check",
     "run",
     "test",
+    "bridge",
     "generate",
     "fmt",
     "lsp",
     "playground",
     "init",
     "new",
+    "build",
     "pack",
     "describe",
     "codequality",
@@ -46,7 +48,7 @@ const ROOT_HELP = `
       self update   Update the wrapper executable
 
     CLI commands (provided by the selected toolchain):
-      new, init, check, fmt, test, run, pack, generate, describe, codequality,
+      new, init, check, fmt, test, run, build, bridge, describe, codequality,
       playground, local, cloud, query, login, logout, ide, agent, telemetry, lsp
 
     Options:

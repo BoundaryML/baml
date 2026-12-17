@@ -248,9 +248,12 @@ macro_rules! with_runtime_imports {
             ArraySplice / array_splice : Anchored "baml_rt_array_splice" (Ptr, Value, I64, I64, Value) -> () [Void], GC_THROW, Always;
 
             MapHas / map_has : Anchored "baml_rt_map_has_start" (Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
+            MapHasPrim / map_has_prim : Anchored "baml_rt_map_has_prim" (Ptr, Value, Value) -> (I64) [WordBool], GC, Always;
             MapGetOrNull / map_get_or_null : Anchored "baml_rt_map_get_or_null_start" (Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
             MapGet / map_get : Anchored "baml_rt_map_get_start" (Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
+            MapGetPrim / map_get_prim : Anchored "baml_rt_map_get_prim" (Ptr, Value, Value, Ptr) -> () [Out], GC_THROW, Always;
             MapSet / map_set : Anchored "baml_rt_map_set_start" (Ptr, Value, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
+            MapSetPrim / map_set_prim : Anchored "baml_rt_map_set_prim" (Ptr, Value, Value, Value, Ptr) -> () [Out], GC_THROW, Always;
             MapRemove / map_remove : Anchored "baml_rt_map_remove_start" (Ptr, Value, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
             MapClear / map_clear : Anchored "baml_rt_map_clear" (Ptr, Value) -> () [Void], GC, Always;
             MapEntries / map_entries : Anchored "baml_rt_map_entries" (Ptr, Value, Ptr) -> () [Out], GC, Always;

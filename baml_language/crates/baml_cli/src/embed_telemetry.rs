@@ -27,12 +27,12 @@ impl EmbedTelemetryArgs {
         let build = BuildTelemetry::from_manifest(manifest, kind)?;
         let (setting, environment_setting) = match kind {
             ArtifactKind::Pack => (
-                "pack.build.embed_telemetry_api_key_from_env_var",
-                "pack.build.embed_telemetry_env",
+                "telemetry.build.embed_telemetry_api_key_from_env_var",
+                "telemetry.build.embed_telemetry_env",
             ),
             ArtifactKind::Bridge => (
-                "bridge.build.embed_telemetry_api_key_from_env_var",
-                "bridge.build.embed_telemetry_env",
+                "telemetry.bridge.embed_telemetry_api_key_from_env_var",
+                "telemetry.bridge.embed_telemetry_env",
             ),
         };
         let project = manifest.get("boundary").and_then(|v| v.get("project"))

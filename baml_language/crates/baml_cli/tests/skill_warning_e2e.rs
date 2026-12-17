@@ -204,7 +204,7 @@ fn off_bypasses_agent_skill_validation() {
 #[test]
 fn missing_project_skill_prompts_install() {
     let empty = tempfile::tempdir().unwrap();
-    let stderr = stderr_of(&run_args_from(&["generate"], empty.path()));
+    let stderr = stderr_of(&run_args_from(&["bridge", "build"], empty.path()));
 
     assert!(stderr.contains(SKILL_MISSING_WARNING), "{stderr}");
     assert!(!stderr.contains(SKILL_OUTDATED_WARNING), "{stderr}");
@@ -215,7 +215,7 @@ fn empty_skill_directory_still_prompts_install() {
     let project = tempfile::tempdir().unwrap();
     fs::create_dir_all(project.path().join(".agents/skills/baml-core")).unwrap();
 
-    let stderr = stderr_of(&run_args_from(&["generate"], project.path()));
+    let stderr = stderr_of(&run_args_from(&["bridge", "build"], project.path()));
     assert!(stderr.contains(SKILL_MISSING_WARNING), "{stderr}");
 }
 
@@ -228,14 +228,14 @@ fn archived_old_skill_does_not_count_as_installed() {
     fs::create_dir_all(&archived).unwrap();
     fs::write(archived.join("SKILL.md"), "old").unwrap();
 
-    let stderr = stderr_of(&run_args_from(&["generate"], project.path()));
+    let stderr = stderr_of(&run_args_from(&["bridge", "build"], project.path()));
     assert!(stderr.contains(SKILL_MISSING_WARNING), "{stderr}");
 }
 
 #[test]
 fn stale_project_skill_prompts_upgrade() {
     let project = project_with_skill("old");
-    let stderr = stderr_of(&run_args_from(&["generate"], project.path()));
+    let stderr = stderr_of(&run_args_from(&["bridge", "build"], project.path()));
 
     assert!(stderr.contains(SKILL_OUTDATED_WARNING), "{stderr}");
     assert!(!stderr.contains(SKILL_MISSING_WARNING), "{stderr}");
@@ -244,7 +244,7 @@ fn stale_project_skill_prompts_upgrade() {
 #[test]
 fn matching_project_skill_is_silent() {
     let project = project_with_skill(&common::installed_skill_content());
-    let stderr = stderr_of(&run_args_from(&["generate"], project.path()));
+    let stderr = stderr_of(&run_args_from(&["bridge", "build"], project.path()));
 
     assert!(!has_skill_message(&stderr), "{stderr}");
 }
@@ -260,7 +260,7 @@ fn matching_project_skill_takes_precedence_over_stale_parent() {
     fs::create_dir_all(project_skill.parent().unwrap()).unwrap();
     fs::write(project_skill, common::installed_skill_content()).unwrap();
 
-    let stderr = stderr_of(&run_args_from(&["generate"], &project));
+    let stderr = stderr_of(&run_args_from(&["bridge", "build"], &project));
     assert!(!has_skill_message(&stderr), "{stderr}");
 }
 
@@ -271,7 +271,7 @@ fn stale_copy_in_either_agent_directory_prompts_upgrade() {
     fs::create_dir_all(skill.parent().unwrap()).unwrap();
     fs::write(skill, "old").unwrap();
 
-    let stderr = stderr_of(&run_args_from(&["generate"], project.path()));
+    let stderr = stderr_of(&run_args_from(&["bridge", "build"], project.path()));
     assert!(stderr.contains(SKILL_OUTDATED_WARNING), "{stderr}");
 }
 

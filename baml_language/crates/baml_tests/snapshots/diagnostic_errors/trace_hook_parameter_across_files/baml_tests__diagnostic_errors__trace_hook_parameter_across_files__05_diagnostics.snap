@@ -1,0 +1,23 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0105
+
+  × Invalid trace hook `capture_search` for function `app.search`.
+  │ Target parameter `limit` has type `int`, but hook parameter `maximum` expects `string`.
+  │ help: Change hook parameter `maximum` to accept `int` or a compatible broader type.
+   ╭─[search.baml:3:1]
+ 3 │ /// baml:$trace=capture_search
+   · ──────────────────────────────
+   ╰────
+  ├─▶   ☞ hook parameter `maximum` expects `string`
+  │      ╭─[hooks.baml:3:40]
+  │    3 │ function capture_search(query: string, maximum: string, settings: trace.Settings) -> trace.Options throws never { trace.span(inputs = true) }
+  │      ·                                        ───────────────
+  │      ╰────
+  ╰─▶   ☞ target parameter `limit` has type `int`
+         ╭─[search.baml:4:32]
+       4 │ function search(query: string, limit: int = 10) -> string { query }
+         ·                                ───────────────
+         ╰────

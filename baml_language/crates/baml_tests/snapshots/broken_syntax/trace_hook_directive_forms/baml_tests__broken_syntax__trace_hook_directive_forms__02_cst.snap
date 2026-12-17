@@ -1,0 +1,129 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== main.baml ===
+SourceFile@217..523
+  items: FunctionDef@217..266
+    docs: Bogus@217..232
+      tokens: DocComment "/// baml:$trace" @217..232
+    kw: Function "function" @233..241
+    name: Name@242..251
+      token: Word "no_equals" @242..251
+    params: ParamList@251..253
+      l: LParen "(" @251..252
+      r: RParen ")" @252..253
+    ret: ReturnType@254..260
+      arrow: Arrow "->" @254..256
+      ty: PathType@257..260
+        head: Name@257..260
+          token: Word "int" @257..260
+    body: Block@261..266
+      l: LBrace "{" @261..262
+      tail: LiteralExpr@263..264
+        token: Integer "1" @263..264
+      r: RBrace "}" @265..266
+  items: FunctionDef@268..324
+    docs: Bogus@268..284
+      tokens: DocComment "/// baml:$trace=" @268..284
+    kw: Function "function" @285..293
+    name: Name@294..309
+      token: Word "empty_reference" @294..309
+    params: ParamList@309..311
+      l: LParen "(" @309..310
+      r: RParen ")" @310..311
+    ret: ReturnType@312..318
+      arrow: Arrow "->" @312..314
+      ty: PathType@315..318
+        head: Name@315..318
+          token: Word "int" @315..318
+    body: Block@319..324
+      l: LBrace "{" @319..320
+      tail: LiteralExpr@321..322
+        token: Integer "1" @321..322
+      r: RBrace "}" @323..324
+  items: FunctionDef@326..397
+    docs: Bogus@326..356
+      tokens: DocComment "/// baml:$trace=trace.hidden()" @326..356
+    kw: Function "function" @357..365
+    name: Name@366..382
+      token: Word "called_reference" @366..382
+    params: ParamList@382..384
+      l: LParen "(" @382..383
+      r: RParen ")" @383..384
+    ret: ReturnType@385..391
+      arrow: Arrow "->" @385..387
+      ty: PathType@388..391
+        head: Name@388..391
+          token: Word "int" @388..391
+    body: Block@392..397
+      l: LBrace "{" @392..393
+      tail: LiteralExpr@394..395
+        token: Integer "1" @394..395
+      r: RBrace "}" @396..397
+  items: ClassDef@399..451
+    docs: Bogus@399..423
+      tokens: DirectiveComment "//baml:trace_passthrough" @399..423
+    kw: Class "class" @424..429
+    name: Name@430..436
+      token: Word "Holder" @430..436
+    l: LBrace "{" @437..438
+    members: Field@439..449
+      name: Name@439..444
+        token: Word "value" @439..444
+      colon: Colon ":" @444..445
+      ty: PathType@446..449
+        head: Name@446..449
+          token: Word "int" @446..449
+    r: RBrace "}" @450..451
+  items: FunctionDef@453..523
+    kw: Function "function" @453..461
+    name: Name@462..476
+      token: Word "orphan_in_body" @462..476
+    params: ParamList@476..478
+      l: LParen "(" @476..477
+      r: RParen ")" @477..478
+    ret: ReturnType@479..485
+      arrow: Arrow "->" @479..481
+      ty: PathType@482..485
+        head: Name@482..485
+          token: Word "int" @482..485
+    body: Block@486..523
+      l: LBrace "{" @486..487
+      stmts: Bogus@492..515
+        tokens: DocComment "/// baml:$trace=missing" @492..515
+      tail: LiteralExpr@520..521
+        token: Integer "1" @520..521
+      r: RBrace "}" @522..523
+error @217..232: Invalid trace hook directive on function `no_equals`.
+Expected `/// baml:$trace=hook_name` with a function reference.
+help: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.
+error @268..284: Invalid trace hook directive on function `empty_reference`.
+Expected `/// baml:$trace=hook_name` with a function reference.
+help: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.
+error @326..356: Invalid trace hook directive on function `called_reference`.
+Expected `/// baml:$trace=hook_name` with a function reference.
+help: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.
+error @399..423: The internal trace_passthrough directive must immediately precede a function definition.
+error @492..515: `///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment
+=== trailing.baml ===
+SourceFile@66..129
+  items: FunctionDef@66..105
+    kw: Function "function" @66..74
+    name: Name@75..90
+      token: Word "before_trailing" @75..90
+    params: ParamList@90..92
+      l: LParen "(" @90..91
+      r: RParen ")" @91..92
+    ret: ReturnType@93..99
+      arrow: Arrow "->" @93..95
+      ty: PathType@96..99
+        head: Name@96..99
+          token: Word "int" @96..99
+    body: Block@100..105
+      l: LBrace "{" @100..101
+      tail: LiteralExpr@102..103
+        token: Integer "1" @102..103
+      r: RBrace "}" @104..105
+  items: Bogus@106..129
+    tokens: DocComment "/// baml:$trace=missing" @106..129
+error @106..129: `///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment

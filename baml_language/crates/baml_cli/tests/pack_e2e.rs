@@ -59,7 +59,8 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 fn pack(built: &BuiltPaths, dir: &Path, pack_args: &[&str]) -> PathBuf {
     let out_bin = dir.join("out");
     let mut cmd = command(&built.baml_cli);
-    cmd.arg("pack")
+    cmd.arg("build")
+        .arg("--vm")
         .arg("--project-dir")
         .arg(dir)
         .arg("-o")
@@ -167,11 +168,11 @@ function main() -> string {{
                 r#"[package]
 name = "version_context"
 {setting}
-[pack.env_var_names]
+[telemetry.build.env_var_names]
 BAML_TELEMETRY = "BAML_TELEMETRY"
-[generator.rust]
-output_type = "rust"
-output_dir = "generated"
+[bridge.rust]
+language = "rust"
+destination = "generated"
 naming_convention = "preserve-case"
 "#
             ),
@@ -193,7 +194,7 @@ naming_convention = "preserve-case"
                 expected
             );
         }
-        let packed = cli(&["pack", "main", "--output", "app"]);
+        let packed = cli(&["build", "--vm", "main", "--output", "app"]);
         assert!(
             packed.status.success(),
             "{}",
@@ -224,7 +225,7 @@ naming_convention = "preserve-case"
             expected
         );
 
-        let generated = cli(&["generate"]);
+        let generated = cli(&["bridge", "build"]);
         assert!(
             generated.status.success(),
             "{}",
@@ -283,7 +284,7 @@ async fn artifact_recording_level_requires_explicit_permission_and_off_skips_aut
         temp.path().join("baml.toml"),
         r#"[package]
 name = "test_app"
-[pack.env_var_names]
+[telemetry.build.env_var_names]
 BAML_TELEMETRY = "ACME_TELEMETRY"
 "#,
     )
@@ -345,7 +346,7 @@ async fn artifact_initial_failure_warning_is_customizable_and_ignore_is_silent()
             format!(
                 r#"[package]
 name = "test_app"
-[pack]
+[telemetry.build]
 on_initial_telemetry_failure = "{action}"
 initial_telemetry_warning_message = "Telemetry unavailable; continuing."
 "#
@@ -480,7 +481,8 @@ fn pack_e2e_omits_compile_file_status() {
         // `--output-preset auto` to `agent` and hide progress lines.
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", common::shared_baml_home())
-        .arg("pack")
+        .arg("build")
+        .arg("--vm")
         .arg("--project-dir")
         .arg(tmp.path())
         .arg("-o")
@@ -533,7 +535,8 @@ fn pack_e2e_hermetic_baml_file() {
     let status = command(&built.baml_cli)
         .env("BAML_HOME", common::shared_baml_home())
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
-        .arg("pack")
+        .arg("build")
+        .arg("--vm")
         .arg("--file")
         .arg(&src)
         .arg("main")
@@ -646,7 +649,7 @@ fn pack_e2e_publisher_renames_the_log_variable() {
     );
     std::fs::write(
         tmp.path().join("baml.toml"),
-        "[package]\nname = \"pack_e2e\"\n\n[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n",
+        "[package]\nname = \"pack_e2e\"\n\n[build.env_var_names]\nBAML_LOG = \"ACME_LOG\"\n",
     )
     .unwrap();
     let bin = pack(built, tmp.path(), &["main"]);
@@ -935,14 +938,14 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
 
     // A setting that cannot work fails the pack, naming the key.
     for bad in [
-        "[pack.gc]\ngrowth = 0.1",
-        "[pack.gc]\nmin_growth = \"32MB\"",
-        "[pack.gc]\nmin_budget = \"8MiB\"",
-        "[bridge.gc]\ngrowth = 2",
+        "[build.gc]\ngrowth = 0.1",
+        "[build.gc]\nmin_growth = \"32MB\"",
+        "[build.gc]\nmin_budget = \"8MiB\"",
+        "[telemetry.bridge.gc]\ngrowth = 2",
     ] {
         manifest(bad);
         let output = command(&built.baml_cli)
-            .args(["pack", "--project-dir"])
+            .args(["build", "--vm", "--project-dir"])
             .arg(temp.path())
             .arg("-o")
             .arg(temp.path().join("bad"))
@@ -961,7 +964,7 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     manifest("");
     let packed = temp.path().join("packed_with_env");
     let output = command(&built.baml_cli)
-        .args(["pack", "--project-dir"])
+        .args(["build", "--vm", "--project-dir"])
         .arg(temp.path())
         .arg("-o")
         .arg(&packed)
@@ -982,7 +985,7 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
 
     manifest(
-        "[pack.gc]\ngrowth = 0.5\nmin_growth = \"2MiB\"\n[pack.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\"\n",
+        "[build.gc]\ngrowth = 0.5\nmin_growth = \"2MiB\"\n[build.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\"\n",
     );
     let bin = pack(built, temp.path(), &["main"]);
     let ok = |output: &Output, what: &str| {
@@ -1079,7 +1082,7 @@ function main() -> int {
         std::fs::write(
             dir.join("baml.toml"),
             format!(
-                "[package]\nname = \"gc_probe\"\n[pack.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n{gc}"
+                "[package]\nname = \"gc_probe\"\n[telemetry.build.env_var_names]\nBAML_TELEMETRY = \"BAML_TELEMETRY\"\n{gc}"
             ),
         )
         .unwrap();
@@ -1141,7 +1144,7 @@ function main() -> int {
     };
 
     let defaults = pack_with("defaults", "");
-    let baked = pack_with("baked", "[pack.gc]\ngrowth = 2\nmin_growth = \"1MiB\"\n");
+    let baked = pack_with("baked", "[build.gc]\ngrowth = 2\nmin_growth = \"1MiB\"\n");
     let at_defaults = collections(&defaults, &[]);
     let from_manifest = collections(&baked, &[]);
     let from_env = collections(
@@ -1557,7 +1560,7 @@ fn pack_e2e_elf_pt_load_segments_do_not_overlap_at_max_page_size() {
         let output = command(&built.baml_cli)
             .env("BAML_HOME", common::shared_baml_home())
             .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
-            .args(["pack", "--project-dir"])
+            .args(["build", "--vm", "--project-dir"])
             .arg(tmp.path())
             .args(["--target", target, "--host-binary"])
             .arg(&host_path)

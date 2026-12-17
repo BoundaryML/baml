@@ -115,6 +115,10 @@ Build options:
       --native
           Compile and run tests natively via Cranelift (AOT) instead of the VM
 
+      --recipe <RECIPE>
+          Compile and run tests inside a recipe environment [possible values: cloudflare-workers,
+          node-wasm]
+
 Rust options:
       --strict
           Fail if a Rust function is still a `baml_todo!`

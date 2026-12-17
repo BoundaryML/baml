@@ -1459,6 +1459,180 @@ jobs:
           path: baml_language/target/cargo-timings/cargo-timing-test-wasm.html
           if-no-files-found: ignore
 
+  wasm-backend-e2e:
+    name: "wasm backend build & E2E (${{ matrix.target }})"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os-label: linux
+            runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..memory=high
+            rust-cache-key: linux-cargo
+          - target: aarch64-apple-darwin
+            os-label: macos
+            runs-on: blacksmith-6vcpu-macos-latest
+            rust-cache-key: macos-cargo
+          - target: x86_64-pc-windows-msvc
+            os-label: windows
+            runs-on: blacksmith-8vcpu-windows-2025
+            rust-cache-key: windows-cargo
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          clean: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
+          persist-credentials: false
+
+      - name: "Backdate the git refs baml_artifact tracks"
+        if: startsWith(matrix.runs-on, 'trunk=')
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          if ! git show-ref --verify --quiet refs/heads/canary; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/canary "${b}"
+            echo "recreated refs/heads/canary at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
+
+      - name: "Install Rust toolchain"
+        run: |
+          set -euo pipefail
+          rustup show
+          run_add() {
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 300 rustup target add wasm32-unknown-unknown
+            else
+              rustup target add wasm32-unknown-unknown
+            fi
+          }
+          for attempt in 1 2 3; do
+            if run_add; then
+              break
+            fi
+            echo "::warning::rustup target add wasm32 attempt $attempt stalled/failed; retrying" >&2
+            [ "$attempt" = 3 ] && { echo "::error::rustup target add wasm32 failed after 3 attempts"; exit 1; }
+            sleep 5
+          done
+        working-directory: baml_language
+
+      - name: "Install tools (mise)"
+        uses: ./.github/actions/setup-mise
+        with:
+          cache: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
+          install_args: "sccache direnv node cargo:cargo-nextest"
+
+      - name: "Verify sccache and node"
+        run: |
+          sccache --version
+          node --version
+
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
+        with:
+          workspaces: "baml_language -> target"
+          cache-all-crates: true
+          cache-targets: false
+          save-if: false
+          shared-key: ${{ matrix.rust-cache-key }}
+
+      - name: "Load .envrc with direnv"
+        run: |
+          set -euo pipefail
+          direnv allow .envrc
+          direnv export gha >> "$GITHUB_ENV"
+
+      - name: "Fetch cargo dependencies"
+        run: |
+          cargo fetch
+          cargo fetch --target wasm32-unknown-unknown
+        working-directory: baml_language
+
+      - name: "Build native sccache wrapper (windows)"
+        if: matrix.os-label == 'windows'
+        run: |
+          set -euo pipefail
+          cargo build -p tools_sccache
+          {
+            echo "RUSTC_WRAPPER=$(pwd -W)/target/debug/baml-sccache.exe"
+            echo "CARGO_BUILD_JOBS=16"
+            echo "CARGO_PROFILE_DEV_DEBUG=line-tables-only"
+            echo "CARGO_PROFILE_TEST_DEBUG=line-tables-only"
+          } >> "$GITHUB_ENV"
+        working-directory: baml_language
+
+      - name: "Build and layout-check wasm32 runtime and stdlib archives"
+        run: |
+          set -euo pipefail
+          if [[ "${{ matrix.os-label }}" == "windows" ]]; then
+            py=python
+          else
+            py=python3
+          fi
+          "$py" scripts/baml-native-toolchain build-libs --out "$RUNNER_TEMP/wasm-staging" --target wasm32-unknown-unknown
+          "$py" scripts/baml-native-toolchain check "$RUNNER_TEMP/wasm-staging" --target wasm32-unknown-unknown
+
+      - name: "Clippy wasm32 runtime and stdlib crates"
+        if: matrix.os-label == 'linux'
+        run: |
+          cargo clippy --target wasm32-unknown-unknown \
+            -p bex2_heap_types -p bex2_heap -p bex2_abi -p bex2_blocking \
+            -p bex2_scheduler -p bex2_tokio_compat -p bex2_runtime -p baml_native_rt -p bex2_wasm \
+            -p std_fs -p std_http -p std_ws -p std_net -p std_process -p std_json -p std_archive \
+            -- -D warnings
+        working-directory: baml_language
+
+      - name: "Run stackless scheduler adversarial and Wasm runtime unit tests"
+        if: matrix.os-label == 'linux'
+        run: |
+          RUSTFLAGS="--cfg baml_stackless" cargo nextest run -p bex2_scheduler --test stackless_tests --test stackless_adversarial_tests
+          cargo nextest run -p baml_wasm
+          cargo nextest run -p bex2_runtime --test wasm_abi_drift
+        working-directory: baml_language
+
+      - name: "Run Wasm CLI E2E, lazy toolchain download, and differential tests"
+        env:
+          BAML_WASM_E2E_REQUIRED: "1"
+        run: |
+          set -euo pipefail
+          exe=""
+          if [[ "${{ matrix.os-label }}" == "windows" ]]; then exe=".exe"; fi
+          cargo build -p baml_cli --bin baml-cli
+          cargo nextest run -p baml_release
+          cargo nextest run -p baml_cli --test wasm_differential_e2e --test pack_wasm_e2e
+          "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir ../examples/rust_ext/packages/pkg_callbacks --all
+          "./target/debug/baml-cli${exe}" test --recipe node-wasm --project-dir crates/baml_cli/tests/rust_packages/packages/client --all
+        working-directory: baml_language
+
+      - name: "Show sccache stats"
+        if: always()
+        run: sccache --show-stats
+
+      - name: "Dump sccache stats (json)"
+        if: always()
+        run: sccache --show-stats --stats-format json > sccache-stats-wasm-backend-e2e-${{ matrix.target }}.json
+
+      - name: "Upload sccache stats"
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: sccache-stats-wasm-backend-e2e-${{ matrix.target }}
+          path: sccache-stats-wasm-backend-e2e-${{ matrix.target }}.json
+          if-no-files-found: ignore
+
   # Size-gate jobs live in size-gate.reusable.yaml — they are intentionally
   # decoupled from cargo-tests so a violation never blocks the test workflow.
 
@@ -1575,6 +1749,7 @@ jobs:
       - cargo-test-windows
       - sdk-tests
       - cargo-test-wasm
+      - wasm-backend-e2e
       - cargo-doc
       - snapshot-tests
     steps:
@@ -1595,6 +1770,7 @@ jobs:
       - cargo-test-windows
       - sdk-tests
       - cargo-test-wasm
+      - wasm-backend-e2e
       - cargo-doc
       - snapshot-tests
     steps:

@@ -61,7 +61,7 @@ pub(crate) fn build(
         if config.rust.locked {
             command.arg("--locked");
         }
-        if is_cross {
+        if is_cross && triple != native_link::WASM_TARGET_TRIPLE {
             set_linker(&mut command, triple);
         }
         if output_kind == NativeOutputKind::SharedLibrary && native_link::is_linux(triple) {
@@ -257,11 +257,17 @@ fn shared_args(
     triple: &str,
     profiles: &toml::Table,
 ) {
+    let panic = if triple == native_link::WASM_TARGET_TRIPLE {
+        "abort"
+    } else {
+        "unwind"
+    };
     command
         .args(["--profile", profile, "--target", triple, "--target-dir"])
         .arg(RustDirs::of(home).target())
-        // The runtime catches Rust panics, and is linked with the result.
-        .args(["--config", &format!("profile.{profile}.panic=\"unwind\"")])
+        // Native runtimes catch Rust panics; the wasm runtime is built with
+        // `panic = "abort"`, and Rust linked with it has to match.
+        .args(["--config", &format!("profile.{profile}.panic=\"{panic}\"")])
         .args(["--config", &format!("profile.{profile}.lto=false")]);
     // The settings of each crate in [`profiles`]. Only the program's own
     // `Cargo.toml` has them.

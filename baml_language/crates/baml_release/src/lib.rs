@@ -48,6 +48,10 @@ pub const SUPPORTED_RELEASE_TARGETS: &[&str] = &[
     "aarch64-pc-windows-msvc",
 ];
 
+/// Non-host compilation targets whose runtime and stdlib archives are published
+/// under `ToolchainManifest.target_libs` and fetched on demand.
+pub const SUPPORTED_TARGET_LIB_TRIPLES: &[&str] = &["wasm32-unknown-unknown"];
+
 #[derive(Debug, Clone)]
 pub struct ReleaseSpec {
     pub version: String,
@@ -150,6 +154,12 @@ impl Fetcher {
         let artifact = manifest
             .artifacts
             .get(&spec.target)
+            .or_else(|| {
+                manifest
+                    .target_libs
+                    .as_ref()
+                    .and_then(|libs| libs.get(&spec.target))
+            })
             .cloned()
             .ok_or_else(|| FetchError::TargetNotInManifest {
                 target: spec.target.clone(),
@@ -242,6 +252,22 @@ pub fn validate_release_target_triple(target: &str) -> Result<&str> {
         anyhow::bail!(
             "unsupported release target `{target}`. Supported targets: {}",
             SUPPORTED_RELEASE_TARGETS.join(", ")
+        )
+    }
+}
+
+/// Validate a target triple eligible for on-demand `lib/<target>/` download
+/// (either a host release target or a target-only library triple such as
+/// `wasm32-unknown-unknown`).
+pub fn validate_target_lib_triple(target: &str) -> Result<&str> {
+    if SUPPORTED_RELEASE_TARGETS.contains(&target) || SUPPORTED_TARGET_LIB_TRIPLES.contains(&target)
+    {
+        Ok(target)
+    } else {
+        anyhow::bail!(
+            "unsupported target `{target}`. Supported targets: {}, {}",
+            SUPPORTED_RELEASE_TARGETS.join(", "),
+            SUPPORTED_TARGET_LIB_TRIPLES.join(", ")
         )
     }
 }

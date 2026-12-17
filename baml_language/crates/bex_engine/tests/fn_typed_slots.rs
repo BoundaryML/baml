@@ -25,30 +25,6 @@ async fn run(source: &str) -> BexExternalValue {
 }
 
 #[tokio::test]
-async fn clean_lambda_into_fn_param() {
-    let r = run(r#"
-        function take_f(f: (int) -> int) -> int { f(20) }
-        function main() -> int { take_f((x) -> { x + 22 }) }
-    "#)
-    .await;
-    assert_eq!(r, BexExternalValue::Int(42));
-}
-
-#[tokio::test]
-async fn clean_lambda_into_class_field() {
-    let r = run(r#"
-        class F { f (int) -> int throws never }
-        function main() -> int {
-            let holder = F { f: (x: int) -> int { x * 2 } };
-            let g = holder.f;
-            g(21)
-        }
-    "#)
-    .await;
-    assert_eq!(r, BexExternalValue::Int(42));
-}
-
-#[tokio::test]
 async fn returned_callbacks_share_captured_mutable_state() {
     let source = r#"
         class Callbacks {

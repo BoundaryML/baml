@@ -1,0 +1,12 @@
+status: 0
+--- stdout
+int|string|float|int[]|Quad<int, string, float, int[]>
+float|int[]|int|string|Quad<float, int[], int, string>
+3.0 [4] 1 two
+9 x abababab 63
+1/-1/c/2.5 1/2/c/2.5 1/-1/z/0.5
+true 1.5 s 1 (true, 1.5, "s", 1)
+i=int;s=string;l=float[];
+intstringtagged-inttagged-stringother
+
+--- stderr
