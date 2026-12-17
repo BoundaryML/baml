@@ -8,7 +8,7 @@ work="${RUNNER_TEMP:?}/baml-action"
 mkdir -p "$work"
 
 # CI is not an agent, and its logs have no terminal to color or animate.
-flags=(--agent-skill-check off --color never)
+flags=(--color never)
 
 # The flag that names a project directory was renamed from `--project` to
 # `--project-dir`, and the action runs whichever toolchain the caller selects.
@@ -177,7 +177,6 @@ run_codequality() {
   project_prefix="$(git -C "$project" rev-parse --show-prefix)"
   status="$(
     unset BAML_TOOLCHAIN
-    export BAML_TELEMETRY=off
     cd "$GITHUB_ACTION_PATH/codequality"
     baml "${flags[@]}" run main -- \
       ${base_args[@]+"${base_args[@]}"} \

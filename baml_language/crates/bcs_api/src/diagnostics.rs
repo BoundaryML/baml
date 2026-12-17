@@ -538,9 +538,17 @@ impl fmt::Display for Diagnostic {
                     writeln!(f, "    • Record locally: rerun with {key}=local.")?;
                 }
                 let level = match &self.recording_override {
-                    RecordingOverride::EnvVar(name) => Some(name.as_str()),
-                    RecordingOverride::Artifact { level, .. } => level.as_deref(),
-                    RecordingOverride::Fixed => None,
+                    RecordingOverride::EnvVar(name)
+                        if !name.eq_ignore_ascii_case("BAML_TELEMETRY") =>
+                    {
+                        Some(name.as_str())
+                    }
+                    RecordingOverride::Artifact {
+                        level: Some(name), ..
+                    } if !name.eq_ignore_ascii_case("BAML_TELEMETRY") => Some(name.as_str()),
+                    RecordingOverride::EnvVar(_)
+                    | RecordingOverride::Artifact { .. }
+                    | RecordingOverride::Fixed => None,
                 };
                 if let Some(name) = level {
                     writeln!(f, "    • Disable recording: rerun with {name}=off.")?;
@@ -659,7 +667,6 @@ mod tests {
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Unset BOUNDARY_API_KEY to use your saved Boundary login.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#,
             ),
@@ -671,7 +678,6 @@ mod tests {
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Unset BOUNDARY_API_KEY, then run `baml cloud auth login`.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#,
             ),
@@ -683,7 +689,6 @@ mod tests {
     • Replace BOUNDARY_API_KEY with a valid API key.
     • Your saved login could not be read. Unset BOUNDARY_API_KEY, then run `baml cloud auth login` to restore user authentication.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#,
             ),
@@ -715,7 +720,6 @@ mod tests {
     • Run `baml cloud auth login` again.
     • Set BOUNDARY_API_KEY to a valid API key.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
         );
@@ -798,7 +802,6 @@ mod tests {
   To continue, choose one:
     • Use a credential with ingestion permission for the selected project and environment.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
         );

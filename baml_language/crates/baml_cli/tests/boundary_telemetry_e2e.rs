@@ -62,12 +62,10 @@ fn assert_api_key_rejection(output: &std::process::Output, endpoint: &str, query
   Query failed."#
     } else if output.status.success() {
         r#"    • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Cloud telemetry disabled. Program execution continues."#
     } else {
         r#"    • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
     };
@@ -102,7 +100,6 @@ fn assert_ingest_forbidden(output: &std::process::Output, endpoint: &str) {
   To continue, choose one:
     • Use a credential with ingestion permission for the selected project and environment.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Cloud telemetry disabled. Program execution continues."#
         )
@@ -350,7 +347,6 @@ fn baml_run_uploads_from_boundary_env() {
   To continue, choose one:
     • Fix BOUNDARY_API_URL or boundary.api_url in baml.toml.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#);
             assert!(server.received_requests().await.unwrap().is_empty());
@@ -807,7 +803,6 @@ async fn initial_telemetry_rejection_preserves_the_public_api_message() {
   To continue, choose one:
     • Use a credential with ingestion permission for the selected project and environment.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Cloud telemetry disabled. Program execution continues."#
         )
@@ -992,7 +987,7 @@ fn invalid_boundary_url_cancels_with_or_without_credentials_unless_local_is_sele
             std::fs::write(temp.path().join("baml.toml"), manifest).unwrap();
             let mut command = Command::new(common::baml_cli());
             command
-                .args(["--agent-skill-check", "off", "run", "main"])
+                .args(["run", "main"])
                 .current_dir(temp.path())
                 .env("BAML_TELEMETRY", "medium")
                 .env("BAML_HOME", common::shared_baml_home())
@@ -1022,7 +1017,6 @@ fn invalid_boundary_url_cancels_with_or_without_credentials_unless_local_is_sele
   To continue, choose one:
     • Fix BOUNDARY_API_URL or boundary.api_url in baml.toml.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
                 );
@@ -1051,8 +1045,7 @@ fn corrupt_saved_login_errors_for_query_and_execution_but_explicit_local_recordi
         (
             ["run", "main"],
             "Execution cancelled.",
-            r#"    • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off."#,
+            "    • Record locally: rerun with BOUNDARY_API_KEY=local.",
         ),
         (
             ["query", "SELECT 7"],
@@ -1061,7 +1054,6 @@ fn corrupt_saved_login_errors_for_query_and_execution_but_explicit_local_recordi
         ),
     ] {
         let output = Command::new(common::baml_cli())
-            .args(["--agent-skill-check", "off"])
             .args(args)
             .current_dir(temp.path())
             .env("BAML_HOME", &home)
@@ -1093,7 +1085,7 @@ fn corrupt_saved_login_errors_for_query_and_execution_but_explicit_local_recordi
 
     for (variable, value) in [("BOUNDARY_API_KEY", "local"), ("BAML_TELEMETRY", "off")] {
         let output = Command::new(common::baml_cli())
-            .args(["--agent-skill-check", "off", "run", "main"])
+            .args(["run", "main"])
             .current_dir(temp.path())
             .env("BAML_HOME", &home)
             .env("BAML_CLI_ALLOW_DIRECT", "1")

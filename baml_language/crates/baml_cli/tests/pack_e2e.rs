@@ -143,7 +143,6 @@ function main() -> string {{
             .env("BAML_CLI_ALLOW_DIRECT", "1")
             .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
             .env("DO_NOT_TRACK", "1")
-            .env("BAML_TELEMETRY", "off")
             .env("BOUNDARY_API_KEY", "local")
             .env_remove("BAML_CONTEXT")
             .output()
@@ -204,7 +203,6 @@ naming_convention = "preserve-case"
             .env("BAML_HOME", project.path().join("packed-home"))
             .env("BOUNDARY_API_KEY", "local")
             .env("DO_NOT_TRACK", "1")
-            .env("BAML_TELEMETRY", "off")
             .env(
                 "BAML_CONTEXT",
                 if expected != "<unset>" {
@@ -836,7 +834,7 @@ fn pack_e2e_baml_context_env() {
 fn pack_child_preserves_streams_environment_and_status() {
     use std::{io::Write as _, process::Stdio};
     let built = common::ensure_built();
-    let (_tmp, bin) = pack_project(
+    let (tmp, bin) = pack_project(
         built,
         r#"
         function main() -> never {
@@ -848,8 +846,10 @@ fn pack_child_preserves_streams_environment_and_status() {
     );
     let mut child = command(bin)
         .env("BAML_HANDOFF_REMOVE", "inherited")
-        // A saved Boundary login on the machine would add a warning to stderr.
-        .env("BAML_TELEMETRY", "off")
+        // A saved Boundary login on the machine would add a warning to stderr;
+        // isolate BAML_HOME so local recordings stay inside the test tempdir.
+        .env("BAML_HOME", tmp.path().join("baml-home"))
+        .env("BOUNDARY_API_KEY", "local")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1024,7 +1024,7 @@ fn pack_e2e_gc_settings_are_baked_and_overridable() {
             .env("BAML_HOME", common::shared_baml_home())
             .env("BAML_CLI_ALLOW_DIRECT", "1")
             .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
-            .env("BAML_TELEMETRY", "off")
+            .env("BOUNDARY_API_KEY", "local")
             .envs(env.iter().copied())
             .output()
             .unwrap()

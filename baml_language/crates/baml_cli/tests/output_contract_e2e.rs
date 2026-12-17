@@ -40,6 +40,7 @@ fn project(source: &str) -> tempfile::TempDir {
     .unwrap();
     std::fs::create_dir(dir.path().join("baml_src")).unwrap();
     std::fs::write(dir.path().join("baml_src/main.baml"), source).unwrap();
+    common::install_matching_skill(dir.path());
     dir
 }
 
@@ -185,6 +186,7 @@ fn commands_without_a_result_are_silent_in_every_format() {
 
     // Scaffolding refuses an existing destination, so each format gets its own.
     let scratch = tempfile::tempdir().unwrap();
+    common::install_matching_skill(scratch.path());
     for (format, new, init) in [
         ("text", "created_text", "initialized_text"),
         ("json", "created_json", "initialized_json"),

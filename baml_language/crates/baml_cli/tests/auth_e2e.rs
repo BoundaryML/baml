@@ -182,7 +182,6 @@ fn session() -> Value {
 
 fn run_baml(home: &std::path::Path, base: &str, args: &[&str]) -> (bool, String) {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_baml-cli"))
-        .args(["--agent-skill-check", "off"])
         .args(args)
         .current_dir(home)
         .env_remove("BOUNDARY_API_KEY")
@@ -234,7 +233,7 @@ fn status_command(
 ) -> std::process::Output {
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
     std::process::Command::new(env!("CARGO_BIN_EXE_baml-cli"))
-        .args(["--agent-skill-check", "off", "cloud", "auth", "status"])
+        .args(["cloud", "auth", "status"])
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .current_dir(directory)
         .env("BAML_HOME", home)

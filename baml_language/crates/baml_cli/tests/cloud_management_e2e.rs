@@ -102,7 +102,6 @@ impl Cloud {
         let home: &Path = self.home.path();
         let mut command = Command::new(env!("CARGO_BIN_EXE_baml-cli"));
         command
-            .args(["--agent-skill-check", "off"])
             .args(args)
             .current_dir(home)
             .env_remove("BOUNDARY_API_KEY")

@@ -103,8 +103,8 @@ class Run:
         return min(45, remaining)
 
     def query(self, project, fixture, phase, name, *, unchanged=False):
-        result, wall = invoke([self.args.baml, "--agent-skill-check", "off", "local", "recordings", "query", "--project-dir", project, "--output-format", "json",
-                               "--max-wall", "40s", QUERIES[name]], self.timeout())
+        result, wall = invoke([self.args.baml, "local", "recordings", "query", "--project-dir", project, "--output-format", "json",
+                               "--max-wall", "40s", QUERIES[name]], self.timeout(), dict(os.environ, CI="true"))
         outcome = result["outcome"]
         check(outcome["status"] == "complete", f"Incomplete result: {outcome}")
         refresh = outcome["refresh"]

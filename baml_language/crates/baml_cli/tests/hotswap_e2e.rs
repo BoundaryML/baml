@@ -26,6 +26,7 @@ fn baml(home: &Path, args: &[&str]) -> Command {
         .args(args)
         .current_dir(WATCH_FIXTURE)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("CI", "true")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .env("BAML_HOME", home)
         .env("BOUNDARY_API_KEY", "local");

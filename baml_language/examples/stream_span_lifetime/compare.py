@@ -23,19 +23,24 @@ def main():
     args = parser.parse_args()
     local = str(args.local_cli.resolve())
     output = Path(tempfile.mkdtemp(prefix="baml-stream-spans-"))
-    env = dict(os.environ, BOUNDARY_API_KEY="local", BAML_TELEMETRY=args.telemetry)
+    env = dict(os.environ, CI="true", BOUNDARY_API_KEY="local", BAML_TELEMETRY=args.telemetry)
     for name, command in [("nightly", ["baml"]), ("local", [local])]:
         project = output / name
         (project / "baml_src").mkdir(parents=True)
         for file in ["baml.toml", "baml_src/main.baml"]:
             shutil.copyfile(HERE / file, project / file)
-        run_env = dict(env, BAML_TOOLCHAIN=args.nightly) if name == "nightly" else env
+        # The pinned nightly predates the CI=true skill-check silence.
+        run_env = (
+            dict(env, BAML_TOOLCHAIN=args.nightly, DEV_BAML_CLI_DISABLE_AGENT_DETECTION="1")
+            if name == "nightly"
+            else env
+        )
         # Run from the project directory: the pinned nightly predates `--project-dir`.
-        subprocess.run(command + ["run", "main", "--agent-skill-check", "off"],
+        subprocess.run(command + ["run", "main"],
             cwd=project, env=run_env, check=True)
         # Read both formats with the updated local reader.
         result = subprocess.run([local, "local", "recordings", "query", "--project-dir", str(project),
-            "--agent-skill-check", "off", "--output-format", "json", SQL],
+            "--output-format", "json", SQL],
             env=env, check=True, capture_output=True, text=True)
         (output / f"{name}.json").write_text(result.stdout)
         evidence = json.loads(result.stdout)

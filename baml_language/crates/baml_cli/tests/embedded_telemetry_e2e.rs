@@ -15,7 +15,6 @@ use wiremock::{
 
 fn cli(project: &Path, api: &str, args: &[&str]) -> Output {
     Command::new(common::baml_cli())
-        .args(["--agent-skill-check", "off"])
         .args(args)
         .current_dir(project)
         .env("BOUNDARY_API_URL", api)
@@ -820,7 +819,6 @@ fn embedding_requires_a_named_nonempty_variable_without_falling_back_to_other_cr
         .unwrap();
         for value in [None, Some(""), Some("  "), Some("local")] {
             let mut cli = Command::new(common::baml_cli());
-            cli.args(["--agent-skill-check", "off"]);
             if command == "build" {
                 cli.args(["build", "--vm", "main", "-o", "out"]);
             } else {
@@ -869,7 +867,6 @@ fn embedding_requires_a_named_nonempty_variable_without_falling_back_to_other_cr
         )
         .unwrap();
         let mut cli = Command::new(common::baml_cli());
-        cli.args(["--agent-skill-check", "off"]);
         if command == "build" {
             cli.args(["build", "--vm", "main", "-o", "out"]);
         } else {
@@ -995,6 +992,7 @@ fn wrapper_boundaries_record_sanitized_errors_and_exit_status_without_inputs() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
+    common::install_matching_skill(&home);
     let binary = temp.path().join(if cfg!(windows) {
         "wrapper.exe"
     } else {
@@ -1652,16 +1650,7 @@ BOUNDARY_API_KEY = "BOUNDARY_API_KEY"
         .mount(&server)
         .await;
     let build = Command::new(common::baml_cli())
-        .args([
-            "--agent-skill-check",
-            "off",
-            "build",
-            "--vm",
-            "main",
-            "--embed-telemetry",
-            "-o",
-            "out",
-        ])
+        .args(["build", "--vm", "main", "--embed-telemetry", "-o", "out"])
         .current_dir(temp.path())
         .env("BOUNDARY_API_URL", server.uri())
         .env("BAML_WRAPPER_BOUNDARY_API_KEY", key)
@@ -1752,7 +1741,6 @@ async fn non_unicode_embedding_credentials_prevent_pack_and_sdk_output() {
         vec!["bridge", "build", "--embed-telemetry"],
     ] {
         let output = Command::new(common::baml_cli())
-            .args(["--agent-skill-check", "off"])
             .args(args)
             .current_dir(temp.path())
             .env("BOUNDARY_API_URL", server.uri())

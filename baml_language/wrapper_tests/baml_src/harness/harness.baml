@@ -173,6 +173,12 @@ class Fixture {
             index += 1;
             for (let entry in baml.fs.read_dir(`${self.root}/${directory}`)) {
                 let child = `${directory}/${entry.name}`;
+                // Local runtime recordings are written under `$BAML_HOME/btel`
+                // whenever `BOUNDARY_API_KEY=local`; ignore them when asserting
+                // that toolchain commands leave toolchain state untouched.
+                if (child == "baml/btel") {
+                    continue;
+                }
                 if (entry.is_dir) {
                     directories.push(child);
                     entries.push(`${child}/`);
