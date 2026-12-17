@@ -58,6 +58,9 @@ pub struct MirPackageInput<'a> {
     pub display_name: Name,
     pub kind: PackageKind,
     pub edges: Vec<PackageEdge>,
+    /// Keeps the symbols of this package apart from those of another one with
+    /// the same interface.
+    pub symbol_suffix: Option<String>,
     pub meta: &'a BcuMeta,
     pub module: &'a BcuModule,
 }
@@ -69,6 +72,8 @@ pub struct LinkedPackage {
     pub display_name: Name,
     pub kind: PackageKind,
     pub edges: Vec<PackageEdge>,
+    /// As in [`MirPackageInput`].
+    pub symbol_suffix: Option<String>,
     pub meta_digest: Digest,
     pub module_digest: Digest,
     pub meta: BcuMeta,

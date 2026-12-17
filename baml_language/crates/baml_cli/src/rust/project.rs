@@ -13,17 +13,18 @@ use baml_db::{
     baml_compiler2_emit::OptLevel,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
     baml_compiler2_mir::lower_package_local,
-    discover_rust_files,
-    project_resolution::{BAML_WORKSPACE_TOML, project_source_root},
+    discover_rust_files, outside_suffix,
+    project_resolution::project_source_root,
 };
 use baml_rust_workspace::package::{
     GeneratedCrate, Locations, connectors_crate_name, connectors_of_types_crate, placeholder_crate,
-    types_crate_name, user_crate_name,
+    suffixed, types_crate_name, user_crate_name,
 };
 
 use super::{
     CARGO_TOML, DO_NOT_EDIT, GENERATED_DIR, LIB_RS, RUST_DIR,
     files::{self, HomeManifest, PackageManifest},
+    outside::{Home, OutsidePackage, write_versions},
     package::generate,
     real_path, relative, resolve_inside,
     sdk::resolve_rust_sdk,
@@ -47,6 +48,9 @@ pub(crate) struct RustPackage {
     pub(crate) home: PathBuf,
     /// The `name` in its `Cargo.toml`.
     pub(crate) crate_name: String,
+    /// What tells it from another package with the same name. Only a package
+    /// that is not a part of the project has it.
+    pub(super) suffix: Option<String>,
     /// The files of the user that baml created or updated just now.
     pub(crate) written: Vec<(Written, PathBuf)>,
 }
@@ -54,31 +58,33 @@ pub(crate) struct RustPackage {
 impl RustPackage {
     /// The folder of the crate that connects it to compiled BAML.
     pub(super) fn connectors(&self) -> PathBuf {
-        self.home
-            .join(GENERATED_DIR)
-            .join(connectors_crate_name(&self.name))
+        self.home.join(GENERATED_DIR).join(suffixed(
+            &connectors_crate_name(&self.name),
+            self.suffix.as_deref(),
+        ))
     }
 }
 
 /// The top of the workspace that the package at `root` is in, or its folder.
-pub(crate) fn home_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf> {
-    let dir = dir_of(db, root)?;
-    let top = dir
-        .ancestors()
-        .find(|folder| folder.join(BAML_WORKSPACE_TOML).is_file());
-    Ok(top.unwrap_or(&dir).to_path_buf())
+pub(crate) fn home_of(db: &ProjectDatabase, root: SourceRoot) -> Home {
+    Home::new(real_path(&baml_db::home_of(db, root)))
+}
+
+/// Whether the package at `root` is a part of the project at `home`.
+fn is_ours(db: &ProjectDatabase, root: SourceRoot, home: &Home) -> bool {
+    home_of(db, root).dir == home.dir
 }
 
 fn dir_of(db: &ProjectDatabase, root: SourceRoot) -> Result<PathBuf> {
     Ok(real_path(&std::path::absolute(root.path(db))?))
 }
 
-/// What to do about Rust in a package that is not a part of the project.
+/// What to do about Rust in packages that are not a part of the project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Outside {
     Skip,
-    /// An error, because its files are not ours to change.
-    Refuse,
+    /// Also write their crates, to compile them.
+    Include,
 }
 
 /// [`sync`] for the packages at `roots`, which all have the home `home`, and
@@ -86,7 +92,7 @@ pub(crate) enum Outside {
 pub(crate) fn sync_all(
     db: &ProjectDatabase,
     roots: &[SourceRoot],
-    home: &Path,
+    home: &Home,
     outside: Outside,
 ) -> Result<Vec<RustPackage>> {
     let lang = lang_roots(db);
@@ -100,7 +106,7 @@ pub(crate) fn sync_all(
                 all.push(*package);
             }
         }
-        if outside == Outside::Refuse || home_of(db, root)? == home {
+        if outside == Outside::Include || is_ours(db, root, home) {
             packages.extend(sync(db, root, home)?);
         }
     }
@@ -111,12 +117,12 @@ pub(crate) fn sync_all(
 }
 
 /// Writes the Rust crates of the package at `root`, and the files it needs to
-/// start with. `None` if it has no Rust. An error if it has, and is not a part
-/// of the project at `home`, because its files are not ours to change.
+/// start with. `None` if it has no Rust. If it is not a part of the project at
+/// `home`, nothing is written into its own folder.
 pub(crate) fn sync(
     db: &ProjectDatabase,
     root: SourceRoot,
-    home: &Path,
+    home: &Home,
 ) -> Result<Option<RustPackage>> {
     // Most packages have no Rust, and for those this has to cost nothing.
     let may_have_rust = root
@@ -135,7 +141,7 @@ pub(crate) fn sync(
         .clone();
     // The user's `Cargo.toml` refers to the generated crate, so that has to
     // stay after the last Rust function is gone.
-    let is_ours = home_of(db, root)? == home;
+    let is_ours = is_ours(db, root, home);
     if !bcu.has_rust() && !(has_manifest && is_ours) {
         return Ok(None);
     }
@@ -148,24 +154,16 @@ pub(crate) fn sync(
         );
     };
     if !is_ours {
-        bail!(
-            "the package `{name}` in {} has Rust code and is outside this project, which does not \
-             work yet. Move it into {}",
-            dir.display(),
-            if home.join(BAML_WORKSPACE_TOML).is_file() {
-                home.join("packages").display().to_string()
-            } else {
-                "a workspace together with this project".to_owned()
-            }
-        );
+        return sync_outside(db, root, home, &bcu, name.as_str()).map(Some);
     }
     let mut package = RustPackage {
         crate_name: manifest
             .as_ref()
             .map_or_else(|| user_crate_name(&name), |manifest| manifest.name.clone()),
         dir,
-        home: home.to_path_buf(),
+        home: home.dir.clone(),
         name,
+        suffix: None,
         written: Vec::new(),
     };
     files::check_toolchain(&package.home)?;
@@ -189,8 +187,9 @@ pub(crate) fn sync(
         user_crate: relative(&package.connectors(), &package.dir),
         user_crate_name: package.crate_name.clone(),
         types_crate: Path::new("..").join(types_crate_name(&package.name)),
+        has_versions: !home.outside().is_empty(),
     };
-    let generated = generate(db, root, &package.name, &bcu, &locations)?;
+    let generated = generate(db, root, &home.dir, (&package.name, None), &bcu, &locations)?;
     let _lock = lock(&package.home)?;
     files::create_missing(&mut package, &generated.starter)?;
     let source_dir = project_source_root(&package.dir);
@@ -198,6 +197,56 @@ pub(crate) fn sync(
     write_crate(&package.home, &generated.types)?;
     write_crate(&package.home, &generated.connectors)?;
     Ok(Some(package))
+}
+
+/// [`sync`] for a package that has Rust and is not a part of the project.
+fn sync_outside(
+    db: &ProjectDatabase,
+    root: SourceRoot,
+    home: &Home,
+    bcu: &BcuModule,
+    name: &str,
+) -> Result<RustPackage> {
+    let dir = dir_of(db, root)?;
+    let missing = |what: &Path| {
+        anyhow!(
+            "the package `{name}` in {} has Rust functions, but no `{}`. It is outside this \
+             project, so baml does not create one. Its author has to run `baml check` in it and \
+             write the Rust code",
+            dir.display(),
+            what.display()
+        )
+    };
+    let outside = OutsidePackage::read(&home.dir, &dir, name)?;
+    let outside = outside.ok_or_else(|| missing(Path::new(CARGO_TOML)))?;
+    let lib_rs = project_source_root(&dir).join(LIB_RS);
+    if !lib_rs.is_file() {
+        return Err(missing(&relative(&dir, &lib_rs)));
+    }
+    let suffix = outside_suffix(db, &home.dir, root);
+    let package = RustPackage {
+        name: name.to_owned(),
+        home: home.dir.clone(),
+        crate_name: outside.crate_name(),
+        suffix: suffix.clone(),
+        written: Vec::new(),
+        dir,
+    };
+    let types = suffixed(&types_crate_name(name), suffix.as_deref());
+    let locations = Locations {
+        runtime: resolve_rust_sdk()?,
+        user_crate: relative(&package.connectors(), &outside.folder(&home.dir)),
+        user_crate_name: package.crate_name.clone(),
+        types_crate: Path::new("..").join(types),
+        has_versions: false,
+    };
+    let own = (name, suffix.as_deref());
+    let generated = generate(db, root, &home.dir, own, bcu, &locations)?;
+    let _lock = lock(&home.dir)?;
+    outside.write(&home.dir)?;
+    write_crate(&home.dir, &generated.types)?;
+    write_crate(&home.dir, &generated.connectors)?;
+    Ok(package)
 }
 
 /// Keeps other baml processes from changing the files of this home until the
@@ -230,7 +279,8 @@ fn lock(home: &Path) -> Result<fs::File> {
 ///
 /// Cargo reads every package of a workspace, also those that this command did
 /// not look at. After a fresh clone their generated crates are missing.
-pub(super) fn complete(home: &Path) -> Result<HomeManifest> {
+pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
+    let home = &*project.dir;
     let _lock = lock(home)?;
     write_inside(home, &home.join(".baml/.gitignore"), "*\n")?;
     // `cargo fmt` also goes through the generated crates.
@@ -238,10 +288,12 @@ pub(super) fn complete(home: &Path) -> Result<HomeManifest> {
     write_inside(home, &home.join(".baml/rustfmt.toml"), no_format)?;
     let folder = home.join(GENERATED_DIR);
     let manifest = HomeManifest::read(home)?;
+    write_versions(project, manifest.generated.is_empty())?;
+    let has_versions = !project.outside().is_empty();
     let start = format!("# {DO_NOT_EDIT}");
     for name in &manifest.generated {
         let krate = resolve_inside(home, &folder.join(name))?;
-        let placeholder = placeholder_crate(name, &resolve_rust_sdk()?);
+        let placeholder = placeholder_crate(name, &resolve_rust_sdk()?, has_versions);
         for (path, text) in &placeholder.files {
             let path = resolve_inside(home, &krate.join(path))?;
             // The path to baml's own crate changes when baml is updated.
@@ -258,8 +310,9 @@ pub(super) fn complete(home: &Path) -> Result<HomeManifest> {
     // that baml did not write stays.
     for path in entries_in(&folder)? {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let is_used = manifest
-            .generated
+        let outside = project.outside().iter().map(OutsidePackage::types_crate);
+        let used: Vec<String> = manifest.generated.iter().cloned().chain(outside).collect();
+        let is_used = used
             .iter()
             .any(|types| *types == name || connectors_of_types_crate(types) == name);
         let is_ours = || {

@@ -145,6 +145,7 @@ pub(super) fn without_progress(stderr: &str) -> String {
         line.starts_with("  ")
             && words.next().is_some_and(|word| {
                 [
+                    "Adding",
                     "Blocking",
                     "Compiling",
                     "Downloaded",

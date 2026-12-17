@@ -40,7 +40,14 @@ use baml_type::wire::Digest;
 ///   deterministic 16-hex-char prefix of their `.bmeta` content digest
 ///   (`h<16-hex>`), permanently eliminating duplicate-`display_name` collisions
 ///   and remaining invariant across dependency aliases.
-pub fn mangle_package_id(lang: Option<LangPackage>, meta_digest: &Digest) -> String {
+/// - The digest is of what a package declares, not of its Rust code. Two
+///   packages that differ only in that get their own names from `suffix`, which
+///   packages from outside the project have.
+pub fn mangle_package_id(
+    lang: Option<LangPackage>,
+    meta_digest: &Digest,
+    suffix: Option<&str>,
+) -> String {
     if let Some(lp) = lang {
         return lp.manifest_name().to_owned();
     }
@@ -49,6 +56,7 @@ pub fn mangle_package_id(lang: Option<LangPackage>, meta_digest: &Digest) -> Str
     for byte in &meta_digest[..8] {
         let _ = write!(out, "{byte:02x}");
     }
+    out.push_str(suffix.unwrap_or_default());
     out
 }
 

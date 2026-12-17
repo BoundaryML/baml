@@ -1878,6 +1878,11 @@ mod tests {
                 }
             }
         }
+
+        // A suffix tells them apart, so now it can depend on both.
+        program.packages[1].symbol_suffix = Some("7f3a91c2".into());
+        compile(&program, &roots, None, &TargetTriple::host(), &opts)
+            .expect("packages with their own symbols compile");
     }
 
     #[test]

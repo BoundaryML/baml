@@ -82,7 +82,7 @@ pub(crate) fn build_native_artifact(
     };
 
     let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
-    let home = rust::home_of(db, root)?;
+    let home = rust::home_of(db, root);
     let packages = reachable_rust(db, root, &home, linked, roots)?;
     let (object, extras) = if packages.is_empty() {
         config
@@ -141,7 +141,7 @@ pub(crate) fn build_native_artifact(
 fn reachable_rust(
     db: &ProjectDatabase,
     root: SourceRoot,
-    home: &Path,
+    home: &rust::Home,
     linked: &LinkedMirProgram,
     roots: &CompileRoots,
 ) -> Result<Vec<RustPackage>> {
@@ -173,6 +173,6 @@ fn reachable_rust(
         }
     }
     // Their Rust can use the Rust of a package that BAML does not call.
-    rust::sync_all(db, &sources, home, Outside::Skip)?;
+    rust::sync_all(db, &sources, home, Outside::Include)?;
     Ok(packages)
 }

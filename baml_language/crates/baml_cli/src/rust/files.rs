@@ -4,7 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use baml_db::project_resolution::{BAML_TOML, project_source_root};
+use baml_db::{
+    outside_suffix_of_folder,
+    project_resolution::{BAML_TOML, project_source_root},
+};
 use baml_rust_workspace::{
     mod_lines::{update_mod_lines, without_dots},
     package::types_crate_name,
@@ -197,8 +200,14 @@ pub(super) struct HomeManifest {
 }
 
 impl HomeManifest {
+    /// Empty if there is none, as in a project without Rust of its own.
     pub(super) fn read(home: &Path) -> Result<Self> {
-        let table = read_toml(&home.join(CARGO_TOML))?;
+        let path = home.join(CARGO_TOML);
+        let table = if path.is_file() {
+            read_toml(&path)?
+        } else {
+            toml::Table::new()
+        };
         let shared = table
             .get("workspace")
             .and_then(|workspace| workspace.get("dependencies")?.as_table());
@@ -217,7 +226,7 @@ impl HomeManifest {
 /// The `Cargo.toml` next to a package's `baml.toml`.
 pub(super) struct PackageManifest {
     pub(super) name: String,
-    table: toml::Table,
+    pub(super) table: toml::Table,
 }
 
 impl PackageManifest {
@@ -379,7 +388,19 @@ pub(super) fn check_dependencies(
         else {
             continue;
         };
-        if other.join(BAML_TOML).is_file() && !uses.contains(&other) {
+        if !other.join(BAML_TOML).is_file() {
+            continue;
+        }
+        if outside_suffix_of_folder(&package.home, &other).is_some() {
+            bail!(
+                "{} uses the Rust code of the BAML package in {}, which is outside this project. \
+                 Only BAML can call such a package. Remove `{name}` from the `[dependencies]`, or \
+                 move that package into this project",
+                path.display(),
+                other.display()
+            );
+        }
+        if !uses.contains(&other) {
             bail!(
                 "{} uses the Rust code of the BAML package in {}, so it has to depend on that \
                  package in BAML too. Add it to the `[dependencies]` in {}",

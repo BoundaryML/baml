@@ -113,14 +113,9 @@ impl Command for CheckArgs {
             return Ok(Outcome::new((), ExitCode::Failure));
         };
 
-        let home = rust::home_of(&db, roots[0])?;
-        // Only compiling needs the Rust of a package outside the project.
-        let outside = if self.rust {
-            Outside::Refuse
-        } else {
-            Outside::Skip
-        };
-        let packages = rust::sync_all(&db, &roots, &home, outside)?;
+        let home = rust::home_of(&db, roots[0]);
+        // Nothing in the project's own Rust needs the Rust of packages outside it.
+        let packages = rust::sync_all(&db, &roots, &home, Outside::Skip)?;
         for package in &packages {
             for (written, path) in &package.written {
                 let verb = match written {

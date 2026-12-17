@@ -12,14 +12,15 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use baml_rust_workspace::package::{STRICT_FEATURE, types_crate_name};
+use baml_rust_workspace::package::{STRICT_FEATURE, suffixed, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, RUST_DIR, RustOptions,
+    CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, OUTSIDE_DIR, RUST_DIR, RustOptions, VERSIONS_DIR,
     cargo::Cargo,
     files::HomeManifest,
     output::{self, Compiled},
+    outside::Home,
     project::{RustPackage, complete},
     read, relative, slashes, write, write_inside,
 };
@@ -31,15 +32,16 @@ use crate::{
 /// Compiles `packages` for a program whose root package has its home at `home`.
 pub(crate) fn build(
     packages: &[RustPackage],
-    home: &Path,
+    project: &Home,
     output_kind: NativeOutputKind,
     config: &NativeBuildConfig<'_>,
 ) -> Result<ExtraLinkInputs> {
     let started = Instant::now();
     let cargo = Cargo::find(config.rust)?;
-    let manifest = complete(home)?;
+    let manifest = complete(project)?;
+    let home = &*project.dir;
     let program = Program::write(packages, home, &manifest, config.rust.strict)?;
-    lock(&cargo, home, &program.dir, config.rust.locked)?;
+    lock(&cargo, home, &manifest, &program.dir, config.rust.locked)?;
 
     let triple = config.target_triple;
     let is_cross = triple != native_link::host_target_triple();
@@ -79,7 +81,11 @@ pub(crate) fn build(
             .flatten()
             .map(|hint| format!("\n{hint}"))
             .unwrap_or_default();
-        bail!("the Rust code does not compile\n\n{}{hint}", stderr.trim());
+        let outside = outside_hint(packages, home, &stderr);
+        bail!(
+            "the Rust code does not compile\n\n{}{hint}{outside}",
+            stderr.trim()
+        );
     }
     let compiled = Compiled::read(&output, &program.name)?;
     if compiled.new_crates > 0 {
@@ -97,14 +103,14 @@ pub(crate) fn build(
 }
 
 /// Runs `cargo check` on the Rust that the users of `packages` wrote.
-pub(crate) fn check(packages: &[RustPackage], home: &Path, options: RustOptions) -> Result<()> {
+pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions) -> Result<()> {
     if packages.is_empty() {
         return Ok(());
     }
     let cargo = Cargo::find(options)?;
     let ids: Vec<String> = packages.iter().map(package_id).collect::<Result<_>>()?;
     let command = || {
-        let mut command = cargo.command(home);
+        let mut command = cargo.command(&home.dir);
         command.args(["check", "--quiet"]);
         if console::colors_enabled_stderr() {
             command.args(["--color", "always"]);
@@ -218,7 +224,9 @@ impl Program {
 fn check_names(packages: &[RustPackage]) -> Result<()> {
     for (index, package) in packages.iter().enumerate() {
         let mut before = packages[..index].iter();
-        if let Some(other) = before.find(|other| other.name == package.name) {
+        if let Some(other) =
+            before.find(|other| other.name == package.name && other.suffix == package.suffix)
+        {
             bail!(
                 "two packages of this program are both named `{}`, so their Rust cannot be in one \
                  program: {} and {}",
@@ -275,10 +283,37 @@ fn with_absolute_paths(patch: &toml::Value, home: &Path) -> toml::Value {
     patch
 }
 
+/// Says which of the packages in an error are not the user's to fix.
+fn outside_hint(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
+    let stderr = stderr.replace('\\', "/");
+    let is_named = |package: &&RustPackage| {
+        let folder = suffixed(&package.name, package.suffix.as_deref());
+        package.suffix.is_some() && stderr.contains(&format!("{OUTSIDE_DIR}/{folder}/"))
+    };
+    let outside = packages.iter().filter(is_named).map(|package| {
+        format!(
+            "\n\n`{}` is outside this project, in {}. Its author has to fix it",
+            package.name,
+            relative(home, &package.dir).display()
+        )
+    });
+    outside.collect()
+}
+
 /// Makes the program use the library versions of the project's `Cargo.lock`.
-fn lock(cargo: &Cargo, home: &Path, program: &Path, locked: bool) -> Result<()> {
-    complete_lockfile(cargo, home, locked)?;
-    let versions = read(&home.join(CARGO_LOCK))?;
+fn lock(
+    cargo: &Cargo,
+    home: &Path,
+    manifest: &HomeManifest,
+    program: &Path,
+    locked: bool,
+) -> Result<()> {
+    let versions = if manifest.generated.is_empty() {
+        lock_without_rust(cargo, home, locked)?
+    } else {
+        complete_lockfile(cargo, home, locked)?;
+        read(&home.join(CARGO_LOCK))?
+    };
     copy_lockfile(&versions, program)?;
     if locked {
         // The copy never has the program's own crates at first, so `--locked`
@@ -294,6 +329,52 @@ fn lock(cargo: &Cargo, home: &Path, program: &Path, locked: bool) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// The `Cargo.lock` of a project that has no Rust, but uses packages that do.
+/// Cargo cannot write it, because there is no `Cargo.toml` for it.
+fn lock_without_rust(cargo: &Cargo, home: &Path, locked: bool) -> Result<String> {
+    let path = home.join(CARGO_LOCK);
+    let before = if path.is_file() {
+        read(&path)?
+    } else {
+        "version = 4\n".to_owned()
+    };
+    let versions = home.join(VERSIONS_DIR);
+    copy_lockfile(&before, &versions)?;
+    complete_lockfile(cargo, &versions, false)?;
+    let after = only_libraries(&read(&versions.join(CARGO_LOCK))?);
+    if home.join(CARGO_TOML).is_file() {
+        // The lockfile is of something else.
+        return Ok(after);
+    }
+    if after != before {
+        if locked {
+            bail!(
+                "`--locked` is set, and {} would have to change",
+                path.display()
+            );
+        }
+        write_inside(home, &path, &after)?;
+    }
+    Ok(after)
+}
+
+/// A lockfile without the crates that are folders, such as those that baml
+/// writes.
+fn only_libraries(lockfile: &str) -> String {
+    const PACKAGE: &str = "[[package]]\n";
+    let mut parts = lockfile.split(PACKAGE);
+    let start = parts.next().unwrap_or_default().to_owned();
+    let mut libraries = start;
+    for part in parts.filter(|part| part.contains("\nsource = ")) {
+        libraries.push_str(PACKAGE);
+        libraries.push_str(part.trim_end());
+        libraries.push_str("\n\n");
+    }
+    libraries.truncate(libraries.trim_end().len());
+    libraries.push('\n');
+    libraries
 }
 
 /// Adds what is missing to the `Cargo.lock` in `dir`, as Cargo would in a build.

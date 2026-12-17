@@ -23,7 +23,11 @@ pub use baml_linker_types::EmittedPackage;
 use baml_mir_linker::{MirLinkError, MirPackageInput, PackageEdge, PackageIdx};
 use bex_vm_types::Program;
 
-use crate::{ProjectDatabase, check::ProjectDiagnostics};
+use crate::{
+    ProjectDatabase,
+    check::ProjectDiagnostics,
+    outside::{home_of, outside_suffix},
+};
 
 /// Where a driver looks before emitting a package: a store of outputs
 /// produced earlier for the same inputs. A package's output is a pure
@@ -380,6 +384,8 @@ pub struct ProgramPackage<A> {
     pub display_name: Name,
     pub kind: baml_mir_linker::PackageKind,
     pub edges: Vec<PackageEdge>,
+    /// From [`outside_suffix`](crate::outside_suffix).
+    pub symbol_suffix: Option<String>,
     pub artifacts: A,
 }
 
@@ -417,6 +423,7 @@ impl<A> ProgramPackages<A> {
                 display_name: package.display_name.clone(),
                 kind: package.kind,
                 edges: package.edges.clone(),
+                symbol_suffix: package.symbol_suffix.clone(),
                 meta,
                 module,
             })
@@ -520,6 +527,7 @@ fn program_packages<'db, A>(
         })
         .collect();
 
+    let home = home_of(db, root);
     let packages = ordered_roots
         .iter()
         .map(|&package| {
@@ -545,6 +553,7 @@ fn program_packages<'db, A>(
                         })
                     })
                     .collect(),
+                symbol_suffix: outside_suffix(db, &home, package),
             })
         })
         .collect::<Result<_, CompileProgramError>>()?;
@@ -719,6 +728,47 @@ mod tests {
             "function f() -> int { 0 }",
         );
         (db, root)
+    }
+
+    #[test]
+    fn a_package_outside_the_project_has_symbols_of_its_own() {
+        let files = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(files.path().join("home/packages/auth")).unwrap();
+        std::fs::create_dir_all(files.path().join("theirs/auth")).unwrap();
+        std::fs::write(files.path().join("home/baml.workspace.toml"), "").unwrap();
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let mut add = |path: &str, kind, code: &str| {
+            let dir = files.path().join(path);
+            let root = db.add_source_root(SourceRootSpec::new(&dir, kind)).unwrap();
+            db.add_or_update_file_in(root, &dir.join("main.baml"), code);
+            root
+        };
+        let app = add(
+            "home/apps/app",
+            SourceRootKind::Workspace,
+            "function main() -> string { ours.which() + theirs.which() }",
+        );
+        let which = "rust function which() -> string";
+        let ours = add("home/packages/auth", SourceRootKind::Dependency, which);
+        let theirs = add("theirs/auth", SourceRootKind::Dependency, which);
+        for (name, root) in [("ours", ours), ("theirs", theirs)] {
+            let name = Name::new(name);
+            db.add_dependency(app, baml_base::Dependency { name, root })
+                .unwrap();
+        }
+
+        let linked = compile_program_linked_mir(&db, app, OptLevel::Zero).unwrap();
+        let package = |name: &str| {
+            let found = linked.packages.iter().find(|p| p.display_name == *name);
+            found.unwrap_or_else(|| panic!("no package `{name}`"))
+        };
+        assert_eq!(package("ours").meta_digest, package("theirs").meta_digest);
+        assert_eq!(package("ours").symbol_suffix, None);
+        let home = home_of(&db, app);
+        let suffix = outside_suffix(&db, &home, theirs);
+        assert_eq!(suffix.as_ref().map(String::len), Some(8));
+        assert_eq!(package("theirs").symbol_suffix, suffix);
     }
 
     #[test]

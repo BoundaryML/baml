@@ -551,6 +551,7 @@ pub fn package<'a>(
                 target: PackageIdx(target),
             })
             .collect(),
+        symbol_suffix: None,
         meta,
         module,
     }
@@ -582,6 +583,7 @@ pub fn linked_program(
             display_name: Name::new(display_name),
             kind: PackageKind::Ordinary,
             edges: Vec::new(),
+            symbol_suffix: None,
             meta_digest: Default::default(),
             module_digest: Default::default(),
             meta: BcuMeta {

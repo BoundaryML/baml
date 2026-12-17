@@ -43,9 +43,16 @@ const PACKAGE_ALIAS: &str = "BamlPackage";
 /// The feature that makes each `baml_todo!` a compile error.
 pub const STRICT_FEATURE: &str = "strict";
 
+/// The crate in `.baml/rust/versions/`. Cargo only writes the versions of
+/// libraries into the user's `Cargo.lock` that a crate in their workspace names.
+pub const VERSIONS_CRATE: &str = "outside_versions";
+
 /// A package with Rust functions or Rust classes.
 pub struct PackageInput<'a> {
     pub name: &'a str,
+    /// What tells it from another package with the same name. Only the names of
+    /// its Cargo packages have it. Rust code never sees it.
+    pub suffix: Option<&'a str>,
     pub own: PackageId,
     /// The package itself and everything it depends on.
     pub packages: HashMap<PackageId, VisiblePackage<'a>>,
@@ -84,6 +91,8 @@ pub struct Locations {
     pub user_crate_name: String,
     /// From the folder of the connectors to that of the types.
     pub types_crate: PathBuf,
+    /// Whether the user's workspace has the crate [`VERSIONS_CRATE`].
+    pub has_versions: bool,
 }
 
 /// A crate to write to a folder. Paths are relative to it.
@@ -154,6 +163,15 @@ pub fn connectors_of_types_crate(types: &str) -> String {
     format!("{CONNECTORS_PREFIX}{package}")
 }
 
+/// `name`, with the suffix of a package that is not a part of the project.
+#[must_use]
+pub fn suffixed(name: &str, suffix: Option<&str>) -> String {
+    match suffix {
+        Some(suffix) => format!("{name}_{suffix}"),
+        None => name.to_owned(),
+    }
+}
+
 /// Generates the crates of a package.
 ///
 /// # Errors
@@ -173,25 +191,31 @@ pub fn generate_package(
     types.finish();
 
     let types_name = types_crate_name(input.name);
+    let types_package = suffixed(&types_name, input.suffix);
     let starter = starter(&types, &traits, &types_name);
     Ok(GeneratedPackage {
         types: GeneratedCrate {
             files: BTreeMap::from([
                 (
                     "Cargo.toml".into(),
-                    types_manifest(&types_name, &locations.runtime),
+                    types_manifest(
+                        &types_package,
+                        &types_name,
+                        &locations.runtime,
+                        locations.has_versions,
+                    ),
                 ),
                 ("src/lib.rs".into(), types_crate(&types, &traits)?),
             ]),
-            name: types_name.clone(),
+            name: types_package.clone(),
         },
         connectors: {
-            let name = connectors_crate_name(input.name);
+            let name = suffixed(&connectors_crate_name(input.name), input.suffix);
             GeneratedCrate {
                 files: BTreeMap::from([
                     (
                         "Cargo.toml".into(),
-                        connectors_manifest(&name, &types_name, locations),
+                        connectors_manifest(&name, &types_package, &types_name, locations),
                     ),
                     (
                         "src/lib.rs".into(),
@@ -212,13 +236,16 @@ const DO_NOT_EDIT: &str = "// Written by baml. Your changes would be lost.\n\n";
 /// Stands in for the types crate `name` of a package that baml has not looked at
 /// yet, so that Cargo can load a workspace with it.
 #[must_use]
-pub fn placeholder_crate(name: &str, runtime: &Path) -> GeneratedCrate {
+pub fn placeholder_crate(name: &str, runtime: &Path, has_versions: bool) -> GeneratedCrate {
     let code = "compile_error!(\"run `baml check` in this project first\");\n";
     GeneratedCrate {
         name: name.to_owned(),
         files: [
             ("src/lib.rs".into(), format!("{DO_NOT_EDIT}{code}")),
-            ("Cargo.toml".into(), types_manifest(name, runtime)),
+            (
+                "Cargo.toml".into(),
+                types_manifest(name, name, runtime, has_versions),
+            ),
         ]
         .into(),
     }
@@ -229,8 +256,15 @@ fn toml_path(path: &Path) -> toml::Value {
     slashes(path).into()
 }
 
-fn types_manifest(name: &str, runtime: &Path) -> String {
+/// `lib` is what Rust code calls the crate `name`.
+fn types_manifest(name: &str, lib: &str, runtime: &Path, has_versions: bool) -> String {
     let runtime = toml_path(runtime);
+    let lib = lib_name(name, lib);
+    let versions = if has_versions {
+        format!("{VERSIONS_CRATE} = {{ path = \"../../versions\", optional = true }}\n")
+    } else {
+        String::new()
+    };
     format!(
         "# Written by baml. Your changes would be lost.\n\
          [package]\n\
@@ -240,7 +274,7 @@ fn types_manifest(name: &str, runtime: &Path) -> String {
          publish = false\n\
          \n\
          [lib]\n\
-         doctest = false\n\
+         {lib}doctest = false\n\
          test = false\n\
          \n\
          [lints]\n\
@@ -250,11 +284,30 @@ fn types_manifest(name: &str, runtime: &Path) -> String {
          serde = [\"baml_native_rt/serde\"]\n\
          \n\
          [dependencies]\n\
-         baml_native_rt = {{ path = {runtime}, features = [\"tokio\"] }}\n"
+         baml_native_rt = {{ path = {runtime}, features = [\"tokio\"] }}\n\
+         {versions}"
     )
 }
 
-fn connectors_manifest(name: &str, types_name: &str, locations: &Locations) -> String {
+/// The line for `[lib]` in a crate that Rust code calls something else.
+fn lib_name(name: &str, lib: &str) -> String {
+    if name == lib {
+        return String::new();
+    }
+    format!("name = \"{}\"\n", lib.replace('-', "_"))
+}
+
+fn connectors_manifest(
+    name: &str,
+    types_package: &str,
+    types_name: &str,
+    locations: &Locations,
+) -> String {
+    let package = if types_package == types_name {
+        String::new()
+    } else {
+        format!("package = \"{types_package}\", ")
+    };
     format!(
         "# Written by baml. Your changes would be lost.\n\
          [package]\n\
@@ -273,7 +326,7 @@ fn connectors_manifest(name: &str, types_name: &str, locations: &Locations) -> S
          {STRICT_FEATURE} = [\"{types_name}/{STRICT_FEATURE}\"]\n\
          \n\
          [dependencies]\n\
-         {types_name} = {{ path = {} }}\n\
+         {types_name} = {{ {package}path = {} }}\n\
          {USER_CRATE} = {{ package = \"{}\", path = {} }}\n",
         toml_path(&locations.types_crate),
         locations.user_crate_name,
@@ -699,6 +752,7 @@ mod tests {
         };
         let input = PackageInput {
             name: "test",
+            suffix: None,
             own: OWN,
             packages: [(OWN, own)].into(),
             functions,
@@ -708,6 +762,7 @@ mod tests {
             user_crate: runtime.into(),
             user_crate_name: "test".into(),
             types_crate: runtime.into(),
+            has_versions: false,
         };
         generate_package(&input, &locations)
     }
