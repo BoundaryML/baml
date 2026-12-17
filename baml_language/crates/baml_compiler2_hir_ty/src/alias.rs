@@ -19,11 +19,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use baml_base::Name;
 use baml_compiler2_hir::{
     contributions::Definition,
+    item_data::GenericParamData,
     type_ref::{TypeRefId, TypeRefKind, TypeRefStore},
 };
 use baml_type::{DeclName, ParamTy, Ty};
 
-use crate::lower::{LowerCtx, ResolvedTypeDefinition, lower_ctx_for_file, qualify_def};
+use crate::{
+    lower::{
+        ConcreteProjections, LowerCtx, ResolvedTypeDefinition, lower_ctx_for_file, qualify_def,
+    },
+    package_interface::ExportedType,
+};
 
 /// What lowering does with a use of an alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +146,11 @@ enum Reading {
     /// of its associated types. For an alias, its body, and then this of the
     /// declaration the body names.
     Defaults,
+    /// An interface's `requires` targets, and theirs in turn. Reading a
+    /// default reads them, to find whether the default leads back to itself
+    /// ([`crate::interfaces::cyclic_self_references`]). For an alias, its
+    /// body, and then this of the declaration the body names.
+    Requires,
     /// Where a projection looks for the interface that declares its member:
     /// an interface's `requires` targets and its associated types' bounds.
     /// For an alias, its body, and then this of the declaration the body
@@ -163,6 +174,10 @@ type Node = (DeclName, Reading);
 /// A class is not: lowering a class's name reads nothing of its fields. That
 /// is why recursion through a class is allowed.
 ///
+/// An `implements` block is not either. A projection from a class reads the
+/// block that binds its member, and what the block reads is not followed from
+/// here. `Mentions` says what is assumed instead.
+///
 /// A package cannot name a package that depends on it, so no cycle leaves
 /// the package.
 #[salsa::tracked(returns(ref))]
@@ -171,6 +186,8 @@ pub fn package_alias_cycles(
     root: baml_base::SourceRoot,
 ) -> AliasCycles {
     let mut graph: HashMap<Node, HashSet<Node>> = HashMap::new();
+    let mut coarse: HashMap<Node, HashSet<Node>> = HashMap::new();
+    let mut follows_blocks: Vec<Node> = Vec::new();
     let mut aliases: HashMap<DeclName, bool> = HashMap::new();
     for ns in baml_compiler2_hir::package::package_items(db, root)
         .namespaces
@@ -182,7 +199,7 @@ pub fn package_alias_cycles(
                 Definition::TypeAlias(alias) => {
                     let data = baml_compiler2_hir::item_data::type_alias_data(db, *alias);
                     let ctx = lower_ctx_for_file(db, alias.file(db));
-                    let params: Vec<&Name> = data.generic_params.iter().map(|p| &p.name).collect();
+                    let params = type_params(&ctx, &data.generic_params, &data.type_refs);
                     let mentions = |ids: &mut dyn Iterator<Item = TypeRefId>| {
                         let mut mentions = Mentions::new(&ctx, &params, &data.type_refs);
                         ids.for_each(|id| mentions.collect(id, AliasPlace::Head));
@@ -192,20 +209,34 @@ pub fn package_alias_cycles(
                     let bounds = data.generic_params.iter().flat_map(|p| p.bounds.iter());
                     let whole = mentions(&mut data.value.iter().chain(bounds).copied());
                     let body = (head.clone(), Reading::Body);
-                    for reading in [Reading::Defaults, Reading::Closure] {
+                    for reading in [Reading::Defaults, Reading::Requires, Reading::Closure] {
                         let named = value.heads().map(|name| (name.clone(), reading));
                         graph.insert(
                             (head.clone(), reading),
                             named.chain([body.clone()]).collect(),
                         );
                     }
+                    if whole.follows_blocks {
+                        follows_blocks.push(body.clone());
+                    }
+                    coarse.insert(body.clone(), whole.coarse().collect());
                     graph.insert(body, whole.reads().collect());
                     aliases.insert(head, !params.is_empty());
                 }
                 Definition::Interface(interface) => {
                     let data = baml_compiler2_hir::item_data::interface_data(db, *interface);
                     let ctx = lower_ctx_for_file(db, interface.file(db));
-                    let params: Vec<&Name> = data.generic_params.iter().map(|p| &p.name).collect();
+                    let mut params = type_params(&ctx, &data.generic_params, &data.type_refs);
+                    params.push(TypeParam {
+                        name: Name::new("Self"),
+                        bounds: vec![head.clone()],
+                        declares: Some(
+                            data.associated_types
+                                .iter()
+                                .map(|assoc| assoc.name.clone())
+                                .collect(),
+                        ),
+                    });
                     let mut defaults = Mentions::new(&ctx, &params, &data.type_refs);
                     let mut closure = Mentions::new(&ctx, &params, &data.type_refs);
                     for assoc in &data.associated_types {
@@ -216,31 +247,61 @@ pub fn package_alias_cycles(
                             closure.collect(bound, AliasPlace::Head);
                         }
                     }
+                    // [`Reading::Requires`] lowers a target outside the
+                    // interface's scope, where neither a parameter nor `Self`
+                    // is bounded by anything.
+                    let mut requires = Mentions::new(&ctx, &[], &data.type_refs);
                     for target in &data.requires {
+                        requires.collect(*target, AliasPlace::Head);
                         closure.collect(*target, AliasPlace::Head);
                     }
+                    let has_default = data.associated_types.iter().any(|a| a.default.is_some());
                     // Both are lowered under the interface's own bounds.
                     for bound in data.generic_params.iter().flat_map(|p| p.bounds.iter()) {
-                        if data.associated_types.iter().any(|a| a.default.is_some()) {
+                        if has_default {
                             defaults.collect(*bound, AliasPlace::Head);
                         }
                         closure.collect(*bound, AliasPlace::Head);
                     }
-                    // A projection from `Self` looks in this interface.
                     let own = (head.clone(), Reading::Closure);
-                    let of_self = defaults.projects.then_some(own.clone());
+                    let of_self = defaults.projects.then_some(own);
+                    for (reading, mentions, own) in [
+                        (Reading::Defaults, &defaults, of_self),
+                        (Reading::Requires, &requires, None),
+                        (Reading::Closure, &closure, None),
+                    ] {
+                        let node = (head.clone(), reading);
+                        if mentions.follows_blocks {
+                            follows_blocks.push(node.clone());
+                        }
+                        coarse.insert(node, mentions.coarse().chain(own).collect());
+                    }
+                    let own = (head.clone(), Reading::Requires);
+                    let checked = has_default.then(|| own.clone());
                     graph.insert(
-                        (head, Reading::Defaults),
-                        defaults.reads().chain(of_self).collect(),
+                        (head.clone(), Reading::Defaults),
+                        defaults.reads().chain(checked).collect(),
                     );
+                    let next = requires
+                        .heads()
+                        .map(|name| (name.clone(), Reading::Requires));
+                    graph.insert(own, requires.reads().chain(next).collect());
                     let next = closure.heads().map(|name| (name.clone(), Reading::Closure));
-                    graph.insert(own, closure.reads().chain(next).collect());
+                    graph.insert(
+                        (head, Reading::Closure),
+                        closure.reads().chain(next).collect(),
+                    );
                 }
                 Definition::Class(_)
                 | Definition::Enum(_)
                 | Definition::Function(_)
                 | Definition::Let(_) => {}
             }
+        }
+    }
+    for node in leading_to(&follows_blocks, &graph, &coarse) {
+        if let Some(more) = coarse.remove(&node) {
+            graph.entry(node).or_default().extend(more);
         }
     }
     // A name that is no node (a class, an enum, another package's item) leads
@@ -253,9 +314,13 @@ pub fn package_alias_cycles(
     for cycle in baml_type::decl_cycles::cycles(&graph) {
         // Looking through closures ends by itself: each interface is visited
         // once. So a cycle counts only for the aliases it lowers.
-        let lowered = cycle
-            .iter()
-            .filter(|(name, reading)| aliases.contains_key(name) && *reading != Reading::Closure);
+        let lowered = cycle.iter().filter(|(name, reading)| {
+            aliases.contains_key(name)
+                && match reading {
+                    Reading::Body | Reading::Defaults => true,
+                    Reading::Requires | Reading::Closure => false,
+                }
+        });
         if lowered.clone().any(|(name, _)| aliases[name]) {
             cycles
                 .rejected
@@ -276,7 +341,7 @@ pub fn package_alias_cycles(
                     Reading::Body if header => Recursion::Header,
                     Reading::Body => Recursion::Body,
                     Reading::Defaults => Recursion::Defaults,
-                    Reading::Closure => unreachable!("filtered out above"),
+                    Reading::Requires | Reading::Closure => unreachable!("filtered out above"),
                 };
                 let known = cycles.recursive.entry(name.clone()).or_insert(recursion);
                 *known = recursion.max(*known);
@@ -286,26 +351,132 @@ pub fn package_alias_cycles(
     cycles
 }
 
+/// The nodes from which `ends` can be reached by the edges of either graph,
+/// `ends` included.
+fn leading_to(
+    ends: &[Node],
+    graph: &HashMap<Node, HashSet<Node>>,
+    coarse: &HashMap<Node, HashSet<Node>>,
+) -> HashSet<Node> {
+    let mut reversed: HashMap<&Node, Vec<&Node>> = HashMap::new();
+    for (node, targets) in graph.iter().chain(coarse) {
+        for target in targets {
+            reversed.entry(target).or_default().push(node);
+        }
+    }
+    let mut found: HashSet<Node> = ends.iter().cloned().collect();
+    let mut queue: Vec<&Node> = ends.iter().collect();
+    while let Some(node) = queue.pop() {
+        for &from in reversed.get(node).into_iter().flatten() {
+            if found.insert(from.clone()) {
+                queue.push(from);
+            }
+        }
+    }
+    found
+}
+
+/// A type parameter that a declaration's types may name.
+struct TypeParam {
+    name: Name,
+    /// The names at the head of its bounds.
+    bounds: Vec<DeclName>,
+    /// The associated types that its bounds themselves declare, one entry for
+    /// each bound that declares it. `None` if a bound is not an interface by
+    /// name.
+    declares: Option<Vec<Name>>,
+}
+
+impl TypeParam {
+    fn one_bound_declares(&self, member: &Name) -> bool {
+        self.declares.as_ref().is_some_and(|declares| {
+            let mut declaring = declares.iter().filter(|name| *name == member);
+            declaring.next().is_some() && declaring.next().is_none()
+        })
+    }
+}
+
+fn type_params(
+    ctx: &LowerCtx<'_>,
+    declared: &[GenericParamData],
+    store: &TypeRefStore,
+) -> Vec<TypeParam> {
+    let mut params: Vec<TypeParam> = declared
+        .iter()
+        .map(|param| TypeParam {
+            name: param.name.clone(),
+            bounds: Vec::new(),
+            declares: None,
+        })
+        .collect();
+    // The names a bound mentions do not depend on what the parameters are
+    // bounded by, so the parameters can still be without bounds here.
+    let bounds: Vec<_> = declared
+        .iter()
+        .map(|param| {
+            let mut mentions = Mentions::new(ctx, &params, store);
+            let mut declares = Some(Vec::new());
+            for bound in &param.bounds {
+                mentions.collect(*bound, AliasPlace::Head);
+                declares = declares
+                    .zip(mentions.interface_members(*bound))
+                    .map(|(all, own)| [all, own].concat());
+            }
+            (mentions.heads().cloned().collect(), declares)
+        })
+        .collect();
+    for (param, (bounds, declares)) in params.iter_mut().zip(bounds) {
+        param.bounds = bounds;
+        param.declares = declares;
+    }
+    params
+}
+
 /// The aliases and interfaces named by some of the types one declaration
-/// writes.
+/// writes, and those that its projections look in.
+///
+/// Two kinds of projection read nothing but the interfaces that bound a type
+/// parameter `T` (in an interface, `Self` is bounded by that interface):
+///
+/// - `T.Item`, where exactly one bound of `T` declares `Item` itself.
+/// - `(T as Interface).Item`, where the interface is written by name, without
+///   arguments.
+///
+/// Any other projection may read `implements` blocks. `Q.Item` and
+/// `(Q as J).Item`, for a class `Q`, look for the block and read what it
+/// binds. `T.A.B` does if `T.A` turns out to be a class. An interface found
+/// further away, or written with arguments, may have to be compared with
+/// another, and that reduces the projections in their arguments.
+///
+/// Blocks are not nodes of the graph, so what such a projection reads is not
+/// known here. [`package_alias_cycles`] then assumes more than is read: that
+/// each projection looks in every name its declaration mentions. It assumes
+/// that of the declaration with the projection, and of all that lead to it,
+/// because what a block reads can lead back to any of them.
 struct Mentions<'a, 'db> {
     ctx: &'a LowerCtx<'db>,
-    /// The declaration's own type parameters.
-    params: &'a [&'a Name],
+    /// The type parameters in scope.
+    params: &'a [TypeParam],
     store: &'a TypeRefStore,
     found: Vec<(DeclName, AliasPlace)>,
+    /// The names whose [`Reading::Closure`] a projection reads.
+    searched: Vec<DeclName>,
     /// Whether any of the types is or holds a projection.
     projects: bool,
+    /// Whether any of the projections may read an `implements` block.
+    follows_blocks: bool,
 }
 
 impl<'a, 'db> Mentions<'a, 'db> {
-    fn new(ctx: &'a LowerCtx<'db>, params: &'a [&'a Name], store: &'a TypeRefStore) -> Self {
+    fn new(ctx: &'a LowerCtx<'db>, params: &'a [TypeParam], store: &'a TypeRefStore) -> Self {
         Mentions {
             ctx,
             params,
             store,
             found: Vec::new(),
+            searched: Vec::new(),
             projects: false,
+            follows_blocks: false,
         }
     }
 
@@ -319,17 +490,22 @@ impl<'a, 'db> Mentions<'a, 'db> {
 
     /// What lowering the types reads.
     fn reads(&self) -> impl Iterator<Item = Node> {
-        self.found.iter().flat_map(|(name, place)| {
+        let named = self.found.iter().map(|(name, place)| {
             let reading = match place {
                 AliasPlace::Head => Reading::Body,
                 AliasPlace::Value => Reading::Defaults,
             };
-            let closure = self.projects.then_some(Reading::Closure);
-            [Some(reading), closure]
-                .into_iter()
-                .flatten()
-                .map(|reading| (name.clone(), reading))
-        })
+            (name.clone(), reading)
+        });
+        let searched = self.searched.iter();
+        named.chain(searched.map(|name| (name.clone(), Reading::Closure)))
+    }
+
+    /// What lowering the types is assumed to read besides, where it may
+    /// follow an `implements` block.
+    fn coarse(&self) -> impl Iterator<Item = Node> {
+        let found = self.found.iter().filter(|_| self.projects);
+        found.map(|(name, _)| (name.clone(), Reading::Closure))
     }
 
     /// Adds the names written in the type `id`, which is itself at `place`.
@@ -352,8 +528,19 @@ impl<'a, 'db> Mentions<'a, 'db> {
                 each(&mut associated_type_bindings.iter().map(|binding| binding.ty));
                 // A path rooted in a parameter is that parameter, or a
                 // projection from it, whatever else has the same spelling.
-                if self.params.contains(&&path[0]) || path[0].as_str() == "Self" {
-                    self.projects |= path.len() > 1;
+                // Two parameters with one name are an error reported elsewhere;
+                // either may be the one lowering reads.
+                let named: Vec<_> = self.params.iter().filter(|p| p.name == path[0]).collect();
+                if !named.is_empty() {
+                    if path.len() > 1 {
+                        self.projects = true;
+                        self.follows_blocks |= match (named.as_slice(), path.segments()) {
+                            ([param], [_, member]) => !param.one_bound_declares(member),
+                            _ => true,
+                        };
+                        let bounds = named.iter().flat_map(|param| &param.bounds);
+                        self.searched.extend(bounds.cloned());
+                    }
                     return;
                 }
                 let head = self.ctx.type_path_head(path.origin(), path);
@@ -362,20 +549,35 @@ impl<'a, 'db> Mentions<'a, 'db> {
                 for len in 1..path.len() {
                     if let Some(prefix) = self.ctx.resolve_type(head, &path[..len]) {
                         self.projects = true;
+                        self.follows_blocks = true;
                         self.note(&prefix, AliasPlace::Head);
                     }
                 }
                 if let Some(whole) = self.ctx.resolve_type(head, path) {
                     self.note(&whole, place);
+                    if place == AliasPlace::Head && self.may_be_an_argument(&whole) {
+                        for arg in generic_args {
+                            self.collect(*arg, AliasPlace::Head);
+                        }
+                    }
                 }
             }
             TypeRefKind::AssociatedTypeProjection {
                 base, interface, ..
             } => {
                 each(&mut std::iter::once(*base));
-                self.projects = true;
                 if let Some(interface) = interface {
                     self.collect(*interface, AliasPlace::Head);
+                }
+                if self.is_unresolved(*base) {
+                    return;
+                }
+                self.projects = true;
+                match self.param_of(*base) {
+                    Some(param) if interface.is_some_and(|id| self.is_bare_interface(id)) => {
+                        self.searched.extend(param.bounds.iter().cloned());
+                    }
+                    Some(_) | None => self.follows_blocks = true,
                 }
             }
             TypeRefKind::Optional { inner } | TypeRefKind::List { inner } => {
@@ -413,6 +615,84 @@ impl<'a, 'db> Mentions<'a, 'db> {
         }
     }
 
+    /// The type parameter that the type `id` is, if it is one.
+    fn param_of(&self, id: TypeRefId) -> Option<&'a TypeParam> {
+        let params = self.params;
+        let TypeRefKind::Path { path, .. } = &self.store[id].kind else {
+            return None;
+        };
+        let [name] = path.segments() else {
+            return None;
+        };
+        let mut named = params.iter().filter(|param| param.name == *name);
+        named.next().filter(|_| named.next().is_none())
+    }
+
+    /// Whether the type `id` is a name that nothing in scope has, or is
+    /// projected from one. It lowers to the error type, and a projection from
+    /// that looks nowhere.
+    fn is_unresolved(&self, mut id: TypeRefId) -> bool {
+        while let TypeRefKind::AssociatedTypeProjection { base, .. } = &self.store[id].kind {
+            id = *base;
+        }
+        let TypeRefKind::Path { path, .. } = &self.store[id].kind else {
+            return false;
+        };
+        let head = self.ctx.type_path_head(path.origin(), path);
+        !self.params.iter().any(|param| param.name == path[0])
+            && (1..=path.len()).all(|len| self.ctx.resolve_type(head, &path[..len]).is_none())
+    }
+
+    /// Whether the type `id` is an interface by name, without arguments.
+    fn is_bare_interface(&self, id: TypeRefId) -> bool {
+        matches!(
+            &self.store[id].kind,
+            TypeRefKind::Path {
+                generic_args,
+                associated_type_bindings,
+                ..
+            } if generic_args.is_empty() && associated_type_bindings.is_empty()
+        ) && self.interface_members(id).is_some()
+    }
+
+    /// The associated types declared by the interface that the type `id`
+    /// names. `None` if it names no interface, or names one through an alias.
+    fn interface_members(&self, id: TypeRefId) -> Option<Vec<Name>> {
+        let TypeRefKind::Path { path, .. } = &self.store[id].kind else {
+            return None;
+        };
+        if self.params.iter().any(|param| param.name == path[0]) {
+            return None;
+        }
+        let head = self.ctx.type_path_head(path.origin(), path);
+        match self.ctx.resolve_type(head, path)? {
+            ResolvedTypeDefinition::Source(Definition::Interface(interface)) => {
+                let data = baml_compiler2_hir::item_data::interface_data(self.ctx.db(), interface);
+                Some(
+                    data.associated_types
+                        .iter()
+                        .map(|a| a.name.clone())
+                        .collect(),
+                )
+            }
+            ResolvedTypeDefinition::Exported(exported) => match *exported {
+                ExportedType::Interface {
+                    associated_types, ..
+                } => Some(associated_types.into_iter().map(|a| a.name).collect()),
+                ExportedType::Class { .. }
+                | ExportedType::Enum { .. }
+                | ExportedType::TypeAlias { .. } => None,
+            },
+            ResolvedTypeDefinition::Source(
+                Definition::Class(_)
+                | Definition::Enum(_)
+                | Definition::TypeAlias(_)
+                | Definition::Function(_)
+                | Definition::Let(_),
+            ) => None,
+        }
+    }
+
     fn note(&mut self, resolved: &ResolvedTypeDefinition<'db>, place: AliasPlace) {
         let ResolvedTypeDefinition::Source(def) = resolved else {
             return;
@@ -430,7 +710,49 @@ impl<'a, 'db> Mentions<'a, 'db> {
             | Definition::Function(_)
             | Definition::Let(_) => return,
         };
-        self.found.push((qualify_def(db, *def, name), place));
+        let name = qualify_def(db, *def, name);
+        self.found.push((name, place));
+    }
+
+    /// Whether a use of `resolved` may be the same type as one of its
+    /// arguments, as with `type Id<T> = T`. An alias of another alias with
+    /// arguments counts, because that one may pass an argument through.
+    fn may_be_an_argument(&self, resolved: &ResolvedTypeDefinition<'db>) -> bool {
+        let db = self.ctx.db();
+        match resolved {
+            ResolvedTypeDefinition::Source(Definition::TypeAlias(alias)) => {
+                let data = baml_compiler2_hir::item_data::type_alias_data(db, *alias);
+                let Some(value) = data.value else {
+                    return false;
+                };
+                let TypeRefKind::Path {
+                    path, generic_args, ..
+                } = &data.type_refs[value].kind
+                else {
+                    return false;
+                };
+                if data.generic_params.iter().any(|p| p.name == path[0]) {
+                    return path.len() == 1;
+                }
+                let ctx = lower_ctx_for_file(db, alias.file(db));
+                let head = ctx.type_path_head(path.origin(), path);
+                !generic_args.is_empty() && ctx.names_generic_alias(head, path)
+            }
+            ResolvedTypeDefinition::Exported(exported) => matches!(
+                **exported,
+                ExportedType::TypeAlias {
+                    resolved: Ty::TypeVar(_),
+                    ..
+                }
+            ),
+            ResolvedTypeDefinition::Source(
+                Definition::Class(_)
+                | Definition::Enum(_)
+                | Definition::Interface(_)
+                | Definition::Function(_)
+                | Definition::Let(_),
+            ) => false,
+        }
     }
 }
 
@@ -484,11 +806,15 @@ impl AliasTemplate {
 
 /// The template of the alias `name`, from its source or from its package's
 /// interface. `None` when `name` names no alias.
-pub fn alias_template(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<AliasTemplate> {
+pub fn alias_template(
+    db: &dyn baml_compiler2_hir::Db,
+    name: &DeclName,
+    concrete_projections: ConcreteProjections,
+) -> Option<AliasTemplate> {
     if let Some(Definition::TypeAlias(alias)) = crate::facts::definition_of(db, name) {
         return Some(AliasTemplate {
             params: crate::lower::type_alias_generic_frame(db, alias),
-            body: crate::lower::type_alias_body(db, alias).clone(),
+            body: crate::lower::type_alias_body(db, alias, concrete_projections).clone(),
         });
     }
     match crate::package_interface::mounted_type_row(db, name) {

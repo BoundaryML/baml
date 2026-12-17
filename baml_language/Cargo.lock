@@ -442,6 +442,7 @@ dependencies = [
  "salsa",
  "sha2",
  "smol_str",
+ "stacker",
  "strsim",
  "sys_regex",
  "text-size",

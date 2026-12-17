@@ -118,6 +118,9 @@ struct DeferredAnnotationWf {
     type_ref: BodyTypeRefId,
     ty: Ty,
     scoped_bounds: Vec<(baml_type::ParamTy, Vec<baml_type::Interface>)>,
+    /// What lowering the annotation reported, so the deferred check does not
+    /// report it again (`crate::lower::unreported_bound_errors`).
+    reported: Vec<crate::lower::LoweringDiag>,
 }
 
 /// Cached body-annotation lowering plus any intrinsic annotation diagnostics
@@ -998,6 +1001,8 @@ struct ThrowsChannel {
 #[derive(Debug, Clone)]
 struct ThrowsContract {
     declared: Ty,
+    /// The members of the clause written as uses of an alias with parameters.
+    aliases: crate::lower::ThrowsAliases,
     contributions: Vec<(ExprId, Ty)>,
     at: ExprId,
 }
@@ -9959,6 +9964,17 @@ impl<'db> InferenceContext<'db> {
             .map(|type_ref| self.lower_body_annotation(type_ref));
         // Capture openness before inference solves a written effect hole.
         let coverage_clause = written_throws.clone().filter(|ty| !ty.has_infer());
+        let coverage_aliases = signature.as_ref().and_then(|sig| sig.throws).map_or_else(
+            crate::lower::ThrowsAliases::default,
+            |type_ref| {
+                let type_refs = Arc::clone(&self.type_refs);
+                self.lower.throws_aliases(
+                    &type_refs.store,
+                    type_refs.raw_id(type_ref),
+                    &self.scoped_type_params(),
+                )
+            },
+        );
 
         // The scope the lambda opened, via the semantic index's SPAN-FREE
         // lambda join (keyed by the lambda expression itself). Registering
@@ -10069,6 +10085,7 @@ impl<'db> InferenceContext<'db> {
                 if let Some(coverage_clause) = coverage_clause {
                     self.throws_contracts.push(ThrowsContract {
                         declared: coverage_clause,
+                        aliases: coverage_aliases,
                         contributions: channel,
                         at: def.body.unwrap_or(expr),
                     });
@@ -12394,7 +12411,9 @@ impl<'db> InferenceContext<'db> {
         // so their holes solve first and then every head (aliases,
         // classes, interfaces) has its declared bounds checked.
         let has_hole = lowered.contains_hole();
+        let mut reported = Vec::new();
         if has_hole {
+            reported.clone_from(&diagnostics);
             self.queue_body_lowering_diagnostics(diagnostics);
         } else {
             self.queue_judged_body_type(type_ref, &lowered, diagnostics);
@@ -12411,6 +12430,7 @@ impl<'db> InferenceContext<'db> {
                 type_ref,
                 ty: instantiated.clone(),
                 scoped_bounds,
+                reported,
             });
         }
         let in_probe = self.silent_probe_depth > 0;
@@ -12578,6 +12598,7 @@ impl<'db> InferenceContext<'db> {
             type_ref,
             ty,
             scoped_bounds,
+            reported,
         } in deferred
         {
             let env = if scoped_bounds.is_empty() {
@@ -12588,7 +12609,7 @@ impl<'db> InferenceContext<'db> {
                 std::borrow::Cow::Owned(env)
             };
             let lowered = ty_to_lowering_ty(&self.table.resolve_completely(&ty));
-            for error in crate::interfaces::type_generic_bound_errors(self.db, &env, &lowered) {
+            for error in crate::lower::unreported_bound_errors(self.db, &env, &lowered, &reported) {
                 self.report(PendingDiag::AnnotWf { type_ref, error });
             }
         }
@@ -13418,6 +13439,11 @@ impl<'db> InferenceContext<'db> {
     fn judge_throws_contract_coverage(&mut self, contract: ThrowsContract) {
         let ThrowsContract {
             declared,
+            aliases:
+                crate::lower::ThrowsAliases {
+                    uses: alias_uses,
+                    named: named_aliases,
+                },
             contributions,
             at: root,
         } = contract;
@@ -13443,14 +13469,36 @@ impl<'db> InferenceContext<'db> {
         // nested in a container is normalized too), so the aliases come
         // from the written surface and every fact equivalent to a member
         // they stand for leaves the per-fact judgment below.
+        // An alias that the body of a used alias names (`Base` in
+        // `type Errors<T> = Base | T`) is part of that use, unless the
+        // clause also writes it.
+        let named_by_a_use: Vec<baml_type::Ty> = alias_uses
+            .iter()
+            .flat_map(|alias_use| {
+                crate::package_interface::flatten_ty_to_facts(&alias_use.replaced)
+            })
+            .collect();
         let written_aliases: Vec<baml_type::Ty> =
             crate::package_interface::flatten_ty_to_facts(&rendered_plain(&declared))
                 .into_iter()
-                .filter(|fact| matches!(fact, baml_type::Ty::TypeAlias(..)))
+                .filter(|fact| {
+                    matches!(fact, baml_type::Ty::TypeAlias(..))
+                        && (named_aliases.contains(fact) || !named_by_a_use.contains(fact))
+                })
                 .collect();
+        // A use of an alias with parameters was replaced by its body when
+        // the clause was lowered, so what it stands for comes with it.
+        let alias_uses: Vec<(String, std::collections::BTreeSet<baml_type::Ty>)> = alias_uses
+            .into_iter()
+            .map(|alias_use| {
+                let members = self.alias_member_facts(&alias_use.replaced);
+                (alias_use.written, members)
+            })
+            .collect();
         let alias_members: std::collections::BTreeSet<baml_type::Ty> = written_aliases
             .iter()
             .flat_map(|alias| self.alias_member_facts(alias))
+            .chain(alias_uses.iter().flat_map(|(_, members)| members.clone()))
             .collect();
         let declared_facts: std::collections::BTreeSet<baml_type::Ty> = written_aliases
             .iter()
@@ -13566,6 +13614,12 @@ impl<'db> InferenceContext<'db> {
             })
             .map(|ty| ty.spell(&self.viewpoint()))
             .collect();
+        extra_types.extend(
+            alias_uses
+                .iter()
+                .filter(|(_, members)| !members.iter().any(&leaf_covered))
+                .map(|(written, _)| written.clone()),
+        );
         extra_types.sort();
         if !extra_types.is_empty() {
             self.report(PendingDiag::ExtraneousThrows {
@@ -14543,8 +14597,14 @@ impl<'db> InferenceContext<'db> {
             && let ThrowsClause::Closed(declared) = self.throws_channels[0].clause.clone()
             && let Some(root) = self.body_root
         {
+            let aliases = self
+                .owner_function()
+                .map_or_else(crate::lower::ThrowsAliases::default, |function| {
+                    crate::lower::declared_throws_aliases(self.db, function).clone()
+                });
             self.throws_contracts.push(ThrowsContract {
                 declared,
+                aliases,
                 contributions: std::mem::take(&mut self.throws_channels[0].contributions),
                 at: root,
             });

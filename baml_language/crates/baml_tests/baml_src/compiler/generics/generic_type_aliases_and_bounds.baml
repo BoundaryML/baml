@@ -176,6 +176,78 @@ test "an interface may bound its associated types by an alias of itself" {
     }
 }
 
+test "an alias may project from an interface that does not lead back to it" {
+    // `Item` is looked up in `J`. That says nothing about `I`, whose bound
+    // names the alias.
+    for (
+        let source in [
+            `
+            interface J { type Item; }
+            class Q { v: int, implements J { type Item = int; } }
+            interface I<X> { type A extends G<Q>; }
+            type G<T extends J> = I<T.Item>;
+            `,
+            `
+            interface J { type Item; }
+            class Q { v: int, implements J { type Item = int; } }
+            interface I<X> { type A extends G<Q>; }
+            type G<T extends J> = I<(T as J).Item>;
+            `,
+        ]
+    ) {
+        let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": source });
+        assert.equal(diags.length(), 0);
+    }
+}
+
+test "an alias that projects from a class is taken to look in every interface it names" {
+    // A projection from a class is read coarsely, so `I` counts as searched.
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface J { type Item; }
+        class Q { v: int, implements J { type Item = int; } }
+        interface I<X> { type A extends G; }
+        type G = I<(Q as J).Item>;
+    ` });
+    assert.equal(diags.map((diag) -> string { diag.code }), ["E0145", "E0001"]);
+}
+
+test "an alias that reaches itself through the interface of a projection is rejected" {
+    for (
+        let source in [
+            // `Item` is found in what `J` requires, which names the alias.
+            `
+            class Q { v: int }
+            interface K<X> { type Item; }
+            interface J requires K<G<Q>> {}
+            type G<T extends J> = T.Item[];
+            `,
+            // The same one step later, from the bound of `A`.
+            `
+            class Q { v: int }
+            interface K<X> { type B; }
+            interface L requires K<G<Q>> {}
+            interface J { type A extends L; }
+            type G<T extends J> = T.A.B[];
+            `,
+        ]
+    ) {
+        let diags = root.compiler.CompileDiagnostics({ "main.baml": source });
+        assert.equal(diags.map((diag) -> string { diag.code }), ["E0068"]);
+    }
+}
+
+test "an alias that reaches itself through what a defaulted interface requires is rejected" {
+    // BUG: this program is valid. The default of `Item` does not depend on
+    // what `J` requires, but the cycle check takes reading a default to read
+    // the requirements too, so it reports a cycle that is not there.
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface K<X> {}
+        interface J requires K<G<int>> { type Item = int; }
+        type G<T> = T | J;
+    ` });
+    assert.equal(diags.map((diag) -> string { diag.code }), ["E0068"]);
+}
+
 test "a recursive alias may use a generic alias" {
     let diags = root.compiler.CompileSuccessDiagnostics({ "main.baml": `
         type Wrap<T> = T[];
@@ -505,4 +577,91 @@ test "a recursive alias of an interface is a bound and a requires and implements
         function use(q: Q) -> int throws never { want(q) + bounded(q) }
     ` });
     assert.equal(diags.map((diag) -> string { diag.code }), []);
+}
+
+test "a recursive alias of an interface means the same from another package" {
+    // As a bound `dep.Rec` is what is written, which leaves `B` open, and
+    // as a type it has the default `B = string`.
+    let dep = root.compiler.CompileFixturePackage({ "main.baml": `
+        interface Two { type A; type B = string; function b(self) -> Self.B throws never; }
+        type Rec = Two<A = Rec[]>;
+        function first(all: Rec[]) -> Rec throws never { all[0] }
+    ` });
+    let diags = root.compiler.CompileDiagnostics(
+        {
+            "main.baml": `
+                class D { v: int }
+                implement dep.Two for D {
+                    type A = dep.Rec[];
+                    type B = int;
+                    function b(self) -> int throws never { 7 }
+                }
+                function bounded<T extends dep.Rec>(x: T) -> int throws never { 1 }
+                function meets_the_bound() -> int throws never { bounded(D { v: 1 }) }
+                function typed(x: dep.Rec) -> string throws never { x.b() }
+                function is_no_rec() -> string throws never { typed(D { v: 1 }) }
+                function nor_an_element() -> string throws never { dep.first([D { v: 1 }]).b() }
+            `,
+        },
+        packages = { "dep": dep },
+    );
+    assert.equal(diags.map((diag) -> string { diag.code }), ["E0001", "E0001"]);
+}
+
+test "an alias with parameters in a throws clause is one shared set of errors" {
+    // Throwing one member covers the alias, as it does for an alias without
+    // parameters.
+    root.compiler.AssertSuccessLacksMessage(
+        { "main.baml": `
+            type Errors<T> = T | string
+            function throws_one() -> int throws Errors<int> { throw 1 }
+        ` },
+        "extraneous throws",
+    );
+    root.compiler.AssertSuccessHasMessage(
+        { "main.baml": `
+            type Errors<T> = T | string
+            function throws_none() -> int throws Errors<int> | bool { throw true }
+        ` },
+        "extraneous throws declaration: Errors<int>",
+    );
+    // An alias that the used alias's body names is part of that use. One
+    // the clause writes as well is a declaration of its own.
+    root.compiler.AssertSuccessLacksMessage(
+        { "main.baml": `
+            type Base = int | string
+            type Errors<T> = Base | T
+            function throws_one() -> int throws Errors<bool> { throw true }
+        ` },
+        "extraneous throws",
+    );
+    root.compiler.AssertSuccessHasMessage(
+        { "main.baml": `
+            type Base = int | string
+            type Errors<T> = Base | T
+            function throws_one() -> int throws Base | Errors<bool> { throw true }
+        ` },
+        "extraneous throws declaration: Base",
+    );
+    // `Errors<int>?` is `Errors<int> | null`.
+    root.compiler.AssertSuccessLacksMessage(
+        { "main.baml": `
+            type Errors<T> = T | string
+            function throws_one() -> int throws Errors<int>? { throw 1 }
+        ` },
+        "string",
+    );
+}
+
+test "a bound an alias argument fails is one error in an annotation with an inference hole" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        class Bad { x: int }
+        class Sorted<T extends baml.ops.Compare> { items: T[] }
+        type SortedOf<T extends baml.ops.Compare> = Sorted<T>;
+        class Two<A, B> { a: A?, b: B }
+        function f() -> void throws never {
+            let x: Two<SortedOf<Bad>, _> = Two { a: null, b: 1 };
+        }
+    ` });
+    assert.equal(diags.map((diag) -> string { diag.code }), ["E0001"]);
 }

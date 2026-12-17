@@ -503,6 +503,9 @@ pub enum DiagnosticId {
     /// Replacing a use of a type alias by the alias's body would build a type
     /// past the size limit (E0204).
     TypeAliasUseTooLarge,
+    /// An associated type is bound to a type that never resolves, because it
+    /// leads back to itself or takes too many steps (E0205).
+    UnresolvableAssociatedTypeBinding,
 }
 
 impl DiagnosticId {
@@ -725,6 +728,7 @@ impl DiagnosticId {
             DiagnosticId::CallSiteInlineFunctionValue => "E0202",
             DiagnosticId::MacroError => "E0203",
             DiagnosticId::TypeAliasUseTooLarge => "E0204",
+            DiagnosticId::UnresolvableAssociatedTypeBinding => "E0205",
         }
     }
 }

@@ -22,6 +22,18 @@ use baml_type::{
     },
 };
 
+/// The `implements` block that `Self` stands for in one of its own bindings,
+/// where the block's target is one of its parameters
+/// (`implement<T> I for T`). No search among the blocks finds such a block by
+/// its target, so what it binds is asked of it directly.
+#[derive(Clone)]
+pub(crate) struct SelfBlock<'db> {
+    pub(crate) self_param: ParamTy,
+    /// What the block implements, with no associated types written on it.
+    pub(crate) interface: Interface,
+    pub(crate) block: baml_compiler2_hir::loc::ImplLoc<'db>,
+}
+
 pub struct Facts<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
     /// The order of the package whose compilation asks, which a type this
@@ -31,6 +43,7 @@ pub struct Facts<'db> {
     /// The current scope's param env (I2): each rigid variable's declared
     /// bound conjunction, as plain constraints (the trait's vocabulary).
     bounds: rustc_hash::FxHashMap<ParamTy, Vec<Interface>>,
+    self_block: Option<SelfBlock<'db>>,
     /// Canonicalization asks for the same recursive alias and enum facts many
     /// times inside one body. Cache the owned plain rows at the oracle boundary
     /// instead of repeatedly materializing them from interned compiler data.
@@ -70,9 +83,17 @@ impl<'db> Facts<'db> {
             db,
             written: None,
             bounds,
+            self_block: None,
             alias_defs: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
             enum_variants: std::cell::RefCell::new(rustc_hash::FxHashMap::default()),
         }
+    }
+
+    /// See [`SelfBlock`].
+    #[must_use]
+    pub(crate) fn with_self_block(mut self, self_block: Option<SelfBlock<'db>>) -> Facts<'db> {
+        self.self_block = self_block;
+        self
     }
 
     /// `ty` with a top-level alias chain followed to its target
@@ -138,15 +159,18 @@ pub fn definition_of<'db>(
         .lookup_type(name.namespace(), name.name())
 }
 
-/// Resolves an alias without retaining the result in a memo. One-shot
+/// The type a reference to the alias `name` stands for, resolved without
+/// retaining the result in a memo. One-shot
 /// fact-poor contexts use this directly; repeated scans use a cached context.
 pub(crate) fn uncached_alias_def(db: &dyn baml_compiler2_hir::Db, name: &DeclName) -> Option<Ty> {
     if let Some(Definition::TypeAlias(alias)) = definition_of(db, name) {
         return Some(crate::lower::type_alias_value(db, alias));
     }
     match crate::package_interface::mounted_type_row(db, name) {
+        // A package exports an alias as it is written. A reference by name
+        // stands for it as a type (`crate::lower::type_alias_value`).
         Some(crate::package_interface::ExportedType::TypeAlias { resolved, .. }) => {
-            Some(resolved.clone())
+            Some(crate::lower::interface_as_type(db, resolved))
         }
         _ => None,
     }
@@ -323,6 +347,23 @@ impl TypeContext for Facts<'_> {
         } else {
             base
         };
+        if let Ty::TypeVar(param) = base
+            && let Some(own) = &self.self_block
+            && own.self_param == *param
+            && own.interface.name == interface.name
+            && own.interface.generics == interface.generics
+        {
+            return match &crate::impl_bindings::impl_associated_type(
+                self.db,
+                own.block,
+                member.clone(),
+            )
+            .ty
+            {
+                Some(ty) => ProjectionStep::Reduced(ty.to_plain()),
+                None => ProjectionStep::Opaque,
+            };
+        }
         if let Ty::TypeVar(param) = base {
             let base_interned = crate::impls::interned_ty(base);
             let mut candidates: Vec<baml_type::interned::Ty> = Vec::new();
