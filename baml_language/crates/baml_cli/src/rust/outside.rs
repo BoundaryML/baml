@@ -443,7 +443,7 @@ pub(super) fn write_versions(home: &Home, is_root: bool) -> Result<()> {
         }
         // The folder is baml's from its first file on, also if the build
         // stops before the others are written.
-        own_crate(&home.dir, &versions)?;
+        own_versions(&home.dir, &versions)?;
         write_crate(&home.dir, &versions, &manifest)?;
         for (manifest, folder) in crates {
             own_crate(&home.dir, &folder)?;
@@ -502,17 +502,8 @@ fn own_folder(home: &Path, folder: &Path) -> Result<PathBuf> {
 /// or from baml.
 fn own_crate(home: &Path, folder: &Path) -> Result<PathBuf> {
     let resolved = own_folder(home, folder)?;
-    // Also baml's: a folder of only crates and lockfiles from baml, after a
-    // build that stopped before it wrote the rest.
-    let only_from_baml = fs::read_dir(folder).map_or(true, |entries| {
-        entries.flatten().all(|entry| {
-            is_written_by_baml(&entry.path())
-                || [CARGO_LOCK, "copied.lock"]
-                    .iter()
-                    .any(|name| entry.file_name() == **name)
-        })
-    });
-    if !only_from_baml && !is_written_by_baml(folder) {
+    let is_empty = fs::read_dir(folder).map_or(true, |mut entries| entries.next().is_none());
+    if !is_empty && !is_written_by_baml(folder) {
         bail!(
             "baml has to write to {}, but it has files that are not from baml. Move them \
              somewhere else",
@@ -520,6 +511,28 @@ fn own_crate(home: &Path, folder: &Path) -> Result<PathBuf> {
         );
     }
     Ok(resolved)
+}
+
+/// [`own_crate`] for `.baml/rust/versions`, which is also baml's if it has
+/// only crates and lockfiles from baml: a build may have stopped before it
+/// wrote the rest.
+fn own_versions(home: &Path, folder: &Path) -> Result<PathBuf> {
+    let only_from_baml = fs::read_dir(folder).is_ok_and(|entries| {
+        entries.flatten().all(|entry| {
+            let Ok(kind) = entry.file_type() else {
+                return false;
+            };
+            let is_lockfile = kind.is_file()
+                && [CARGO_LOCK, "copied.lock"]
+                    .iter()
+                    .any(|name| entry.file_name() == **name);
+            is_lockfile || (kind.is_dir() && is_written_by_baml(&entry.path()))
+        })
+    });
+    if only_from_baml {
+        return own_folder(home, folder);
+    }
+    own_crate(home, folder)
 }
 
 fn is_written_by_baml(folder: &Path) -> bool {
@@ -679,10 +692,11 @@ mod tests {
         own_crate(&home, &folder).unwrap();
         fs::create_dir_all(&folder).unwrap();
         own_crate(&home, &folder).unwrap();
-        let inner = folder.join("inner");
-        fs::create_dir(&inner).unwrap();
-        fs::write(inner.join(CARGO_TOML), format!("# {DO_NOT_EDIT}\n")).unwrap();
-        own_crate(&home, &folder).unwrap();
+        // The lockfiles of baml count only in `versions`.
+        fs::write(folder.join("copied.lock"), "mine").unwrap();
+        let error = own_crate(&home, &folder).unwrap_err().to_string();
+        assert!(error.contains("files that are not from baml"), "{error}");
+        fs::remove_file(folder.join("copied.lock")).unwrap();
         fs::write(folder.join("notes.txt"), "mine").unwrap();
         let error = own_crate(&home, &folder).unwrap_err().to_string();
         assert!(error.contains("files that are not from baml"), "{error}");
@@ -691,6 +705,20 @@ mod tests {
         fs::write(folder.join(CARGO_TOML), "[package]\n").unwrap();
         let error = own_folder(&home, &folder).unwrap_err().to_string();
         assert!(error.contains("not from baml"), "{error}");
+
+        // What a build that stopped leaves in `versions`.
+        let versions = home.join(VERSIONS_DIR);
+        let inner = versions.join("auth");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join(CARGO_TOML), format!("# {DO_NOT_EDIT}\n")).unwrap();
+        fs::write(versions.join(CARGO_LOCK), "").unwrap();
+        own_versions(&home, &versions).unwrap();
+        let error = own_crate(&home, &versions).unwrap_err().to_string();
+        assert!(error.contains("files that are not from baml"), "{error}");
+        fs::create_dir(versions.join("copied.lock")).unwrap();
+        let error = own_versions(&home, &versions).unwrap_err().to_string();
+        assert!(error.contains("files that are not from baml"), "{error}");
+        fs::remove_dir_all(&versions).unwrap();
 
         // A link to another folder in the project.
         fs::remove_dir_all(home.join(OUTSIDE_DIR)).unwrap();
