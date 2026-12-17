@@ -244,9 +244,12 @@ impl Command for Query<'_> {
                         "note: querying local recordings; `baml cloud auth login` to query Boundary Cloud",
                     );
                 }
-                // Recordings are kept in the folder of the package that made them.
+                // Recordings are kept at the top of the workspace.
                 let root = one_project_root(project_dir, "baml local recordings query")?;
-                self.run_local(&folder_or(root, project_dir)?, sql)
+                self.run_local(
+                    &crate::project_load::baml_home(&folder_or(root, project_dir)?),
+                    sql,
+                )
             }
         }?;
         outcome.value.failed = outcome.status != ExitCode::Success;

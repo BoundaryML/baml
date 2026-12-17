@@ -896,7 +896,7 @@ fn user_file_roots(
     let baml_home = baml_home.filter(|value| !value.is_empty());
     let project = cwd
         .filter(|_| baml_home.is_none())
-        .and_then(baml_project_root::find_baml_project_root);
+        .and_then(baml_project_root::find_baml_home);
     let btel = baml_env::baml_home_from(baml_home, home_dir).join("btel");
     project
         .map(|root| (root.join(RECORDINGS_DIRECTORY), root.join(CAS_DIRECTORY)))

@@ -104,7 +104,6 @@ pub struct CheckedRoot(SourceRoot);
 impl CheckedRoot {
     /// The world again, in `db`. `db` has to be a clone of the database that
     /// it was checked in, with no change since.
-    #[must_use]
     pub fn in_db(self, db: &ProjectDatabase) -> CheckedWorld<'_> {
         CheckedWorld { db, root: self.0 }
     }

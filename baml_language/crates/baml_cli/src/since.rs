@@ -412,7 +412,7 @@ fn analyze(
 
 /// Whether `file` is something the CLI itself writes below the package `root`.
 fn is_cli_output(root: &Path, file: &Path) -> bool {
-    let telemetry_dir = root.join(".baml/btel");
+    let telemetry_dir = crate::project_load::baml_home(root).join(".baml/btel");
     file.starts_with(telemetry_dir.join("recordings"))
         || file.starts_with(telemetry_dir.join("cas"))
         || file.strip_prefix(&telemetry_dir).is_ok_and(|file| {

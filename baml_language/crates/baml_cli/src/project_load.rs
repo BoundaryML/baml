@@ -469,6 +469,12 @@ pub(crate) fn is_in_project(from: Option<&Path>) -> Result<bool> {
 /// [`find_project_root_from`], where the top of a workspace has to be in order,
 /// and several packages are an error that asks for the one `command` should act
 /// on.
+/// Where baml keeps what it writes for the package at `root`: the top of its
+/// workspace, or the package's own folder.
+pub(crate) fn baml_home(root: &Path) -> PathBuf {
+    bex_events::history::path::history_home(root)
+}
+
 pub(crate) fn one_project_root(from: Option<&Path>, command: &str) -> Result<Option<PathBuf>> {
     let (_, location) = locate(from)?;
     if location.package.is_some() || location.workspace.is_none() {
