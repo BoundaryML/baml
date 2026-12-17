@@ -1,0 +1,30 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [parse] E0105
+
+  × `//baml:in_class_only` can only be attached to interface definitions.
+   ╭─[main.baml:4:1]
+ 4 │ //baml:in_class_only
+   · ──────────┬─────────
+   ·           ╰── invalid directive
+   ╰────
+
+  [parse] E0105
+
+  × `//baml:in_class_only` can only be attached to interface definitions.
+   ╭─[main.baml:7:1]
+ 7 │ //baml:in_class_only
+   · ──────────┬─────────
+   ·           ╰── invalid directive
+   ╰────
+
+  [parse] E0105
+
+  × `//baml:in_class_only` can only be attached to interface definitions.
+    ╭─[main.baml:10:1]
+ 10 │ //baml:in_class_only
+    · ──────────┬─────────
+    ·           ╰── invalid directive
+    ╰────

@@ -267,6 +267,8 @@ function pt_render_prompt_companion_output_format_fn() -> string {
 
 test "render_prompt_companion_interpolates_ctx_output_format" {
     assert.contains(pt_render_prompt_companion_output_format_fn(), "Make a person.")
+    // The default prefix an LLM function's `ctx.output_format()` renders with.
+    assert.contains(pt_render_prompt_companion_output_format_fn(), "Answer in JSON using this schema:")
     assert.contains(pt_render_prompt_companion_output_format_fn(), "name")
     assert.contains(pt_render_prompt_companion_output_format_fn(), "age")
 }
@@ -301,7 +303,21 @@ test "render_prompt_companion_returns_promptast_messages" {
     let messages = pt_render_prompt_messages_fn()
     assert.equal(messages.length(), 2)
     assert.equal(messages[0].role, "system")
+    assert.equal(messages[0].content, "Follow the rules.")
     assert.equal(messages[1].role, "user")
+    assert.equal(messages[1].content, "Hello Ada.")
+}
+
+function pt_render_prompt_media_fn() -> string {
+    let photo = image.from_url("https://example.com/render-photo.png", "image/png")
+    PtStructuredImage@render_prompt(photo = photo).messages()[0].content
+}
+
+test "render_prompt_companion_keeps_media_in_promptast" {
+    assert.contains(
+        pt_render_prompt_media_fn(),
+        "image::url(https://example.com/render-photo.png, loaded=false)",
+    )
 }
 
 function PtStructuredImage(photo: image) -> string {
@@ -381,4 +397,73 @@ test "prompt_output_format_can_render_null_as_omit" {
     assert.contains(pt_output_format_null_as_omit_fn(), "nickname: string or omit,")
     // …and the default null rendering is replaced.
     assert.is_true(pt_output_format_null_as_omit_fn().includes("string or null") == false)
+}
+
+// B-626: provider construction reads no credentials, so a declared client
+// with no `api_key` renders its function's prompt offline.
+const PtNoKeyClient = openai.ResponsesClient.new(model = "gpt-4o-mini")
+
+function PtNoKeyExtract(raw: string) -> Person {
+    client: PtNoKeyClient
+    prompt: `
+        Extract from ${raw}.
+        ${ctx.output_format()}
+    `
+}
+
+function pt_no_key_prompt_fn() -> string {
+    PtNoKeyExtract@spec("hello").prompt().text()
+}
+
+test "declared_client_without_api_key_renders_offline" {
+    assert.contains(pt_no_key_prompt_fn(), "Extract from hello.")
+    assert.contains(pt_no_key_prompt_fn(), "name: string")
+}
+
+// An LLM function's backtick prompt interpolates its arguments with their
+// display forms: a string as-is, an int in base ten, an enum as its variant name.
+function PtGreetWithAge(name: string, age: int) -> string {
+    client: "openai/gpt-4o"
+    prompt: `Hello, ${name}! You are ${age} years old.`
+}
+
+test "spec_prompt_interpolates_string_and_int_arguments" {
+    assert.equal(PtGreetWithAge@spec("Alice", 30).prompt().text(), "[system]\nHello, Alice! You are 30 years old.")
+}
+
+enum PtCategory {
+    SPORTS
+    TECH
+}
+
+function PtCategorize(category: PtCategory) -> string {
+    client: "openai/gpt-4o"
+    prompt: `Category: ${category}`
+}
+
+test "spec_prompt_interpolates_enum_argument_as_variant_name" {
+    assert.equal(PtCategorize@spec(PtCategory.SPORTS).prompt().text(), "[system]\nCategory: SPORTS")
+}
+
+// A `-> json` function asks for any valid JSON instead of spelling out every
+// arm of the `json` union.
+function PtExtractAnyJson() -> json {
+    client: "openai/gpt-4o"
+    prompt: `
+        Return whatever JSON you like.
+
+        ${ctx.output_format()}
+    `
+}
+
+function pt_any_json_prompt_fn() -> string {
+    PtExtractAnyJson@spec().prompt().text()
+}
+
+test "json_return_output_format_asks_for_valid_json" {
+    assert.contains(pt_any_json_prompt_fn(), "Respond with valid JSON.")
+}
+
+test "json_return_output_format_does_not_enumerate_union_arms" {
+    assert.is_true(!pt_any_json_prompt_fn().includes("null or bool or int"))
 }

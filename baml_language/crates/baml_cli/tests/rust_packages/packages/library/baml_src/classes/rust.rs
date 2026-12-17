@@ -84,9 +84,10 @@ impl impls::root::classes::Namespace for Package {
     }
 
     fn hold(counter: Arc<Counter>) -> Holder {
+        let object = || baml_library::rust_object(counter.clone());
         Holder {
-            others: vec![counter.clone().into(), counter.clone().into()],
-            counter: counter.into(),
+            others: vec![object(), object()],
+            counter: object(),
         }
     }
 

@@ -60,24 +60,25 @@ const STEPS: Step[] = [
   {
     body: (
       <>
-        Run this from the repository where you want BAML. Namespaces follow the
-        folders, so an agent can find its way around with <Cmd>ls</Cmd>.
+        Run this from the repository where you want BAML. This installs a BAML
+        skill for Claude Code, Codex, and other coding agents, matched to your
+        toolchain&rsquo;s version. With it, your agent reads code with{' '}
+        <Cmd>baml describe</Cmd>, runs functions with <Cmd>baml run</Cmd>, and
+        runs tests with <Cmd>baml test</Cmd>.
       </>
     ),
-    commands: [{ cmd: 'baml init' }],
-    title: 'Start a project',
+    commands: [{ cmd: 'baml skill add' }],
+    title: 'Give your agent the BAML skill',
   },
   {
     body: (
       <>
-        This installs a BAML skill for Claude Code, Codex, and other coding
-        agents, matched to your toolchain&rsquo;s version. With it, your agent
-        reads code with <Cmd>baml describe</Cmd>, runs functions with{' '}
-        <Cmd>baml run</Cmd>, and runs tests with <Cmd>baml test</Cmd>.
+        Namespaces follow the folders, so an agent can find its way around with{' '}
+        <Cmd>ls</Cmd>.
       </>
     ),
-    commands: [{ cmd: 'baml agent install' }],
-    title: 'Give your agent the BAML skill',
+    commands: [{ cmd: 'baml init' }],
+    title: 'Start a project',
   },
   {
     body: 'Any BAML function runs from the command line, with its parameters as flags.',
@@ -337,8 +338,8 @@ export default function QuickstartPage() {
               needs updating. Update it with your package manager (
               <Cmd>brew upgrade baml</Cmd>) or with <Cmd>baml self update</Cmd>.
               If you change your project&rsquo;s toolchain version, run{' '}
-              <Cmd>baml agent install</Cmd> again when the CLI asks. If
-              something doesn&rsquo;t work, tell us on Discord.
+              <Cmd>baml skill add</Cmd> again when the CLI asks. If something
+              doesn&rsquo;t work, tell us on Discord.
             </p>
           </div>
         </div>

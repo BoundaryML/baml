@@ -19,6 +19,12 @@ fn baml_cli_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_baml-cli"))
 }
 
+fn baml_cli_cmd() -> Command {
+    let mut cmd = Command::new(baml_cli_bin());
+    cmd.env("CI", "true").env("BAML_CLI_ALLOW_DIRECT", "1");
+    cmd
+}
+
 fn wasm_archives_present() -> bool {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
@@ -78,7 +84,7 @@ function write_and_read(path: string, content: string) -> string {
 
     // 1. Pack sidecar `.wasm` + `.mjs` + `.d.mts` (multi-subcommand CLI)
     let out_base = tmp.path().join("my app"); // intentionally includes a space to test URL encoding!
-    let status = Command::new(baml_cli_bin())
+    let status = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -205,7 +211,7 @@ console.log("ESM_OK");
 
     // 4. Test `--wasm-embed` single-file gzipped `.mjs`
     let embed_base = tmp.path().join("embedded_app");
-    let embed_status = Command::new(baml_cli_bin())
+    let embed_status = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -295,7 +301,7 @@ function main() -> string {{
     let src = tmp.path().join("stress.baml");
     std::fs::write(&src, baml_src).expect("write stress.baml");
 
-    let out = Command::new(baml_cli_bin())
+    let out = baml_cli_cmd()
         .env("BAML_GC_STRESS", "1")
         .args(["run", "--wasm", "--file", src.to_str().unwrap(), "main"])
         .output()
@@ -349,7 +355,7 @@ function try_fs() -> bool {
     .expect("write worker_app.baml");
 
     let out_base = tmp.path().join("worker_app");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -891,7 +897,7 @@ function healthy_sem() -> int {
     .expect("write deadlock.baml");
 
     let out_base = tmp.path().join("deadlock");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -1104,7 +1110,7 @@ function ping(x: int) -> int {
     .expect("write adversarial_worker.baml");
 
     let out_base = tmp.path().join("adv_worker");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -1503,7 +1509,7 @@ function echo_val(v: int) -> int {
     .expect("write regressions.baml");
 
     let out_base = tmp.path().join("regressions");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -1561,7 +1567,7 @@ function echo_val(v: int) -> int {
     std::fs::write(&rb_mjs, "PREVIOUS_MJS").unwrap();
     std::fs::write(&rb_wasm, "PREVIOUS_WASM").unwrap();
     std::fs::create_dir(&rb_dts).unwrap();
-    let rb_pack = Command::new(baml_cli_bin())
+    let rb_pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -1834,7 +1840,7 @@ function entry_token() -> string {
     .expect("write cli_check.baml");
 
     // 1. `--output-format json` emits valid JSON (`"hello"`), not bare `hello`.
-    let json_out = Command::new(baml_cli_bin())
+    let json_out = baml_cli_cmd()
         .args([
             "run",
             "--wasm",
@@ -1858,7 +1864,7 @@ function entry_token() -> string {
     );
 
     // 2. Target mode preserves entry token in `baml.sys.argv()[1]`.
-    let argv_out = Command::new(baml_cli_bin())
+    let argv_out = baml_cli_cmd()
         .args([
             "run",
             "--wasm",
@@ -1880,7 +1886,7 @@ function entry_token() -> string {
     );
 
     // 3. Expression mode preserves expression body in `baml.sys.argv()[1]`.
-    let expr_out = Command::new(baml_cli_bin())
+    let expr_out = baml_cli_cmd()
         .args(["run", "--wasm", "-e", "baml.sys.argv()[1]"])
         .output()
         .expect("run --wasm -e");
@@ -1934,10 +1940,8 @@ function try_fs() -> string {
     .expect("write main.baml");
 
     // 1. Build the Cloudflare Workers recipe bundle via `baml build --recipe cloudflare-workers`.
-    let build = Command::new(baml_cli_bin())
+    let build = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "-p",
             "edge_app",
@@ -2188,16 +2192,8 @@ console.log("CF_RECIPE_BUNDLE_OK");
     // 5. Rebuilding preserves user edits to `worker.mjs` and `wrangler.jsonc`.
     let custom_marker = "// USER_CUSTOM_WORKER_MARKER\n";
     std::fs::write(&worker_mjs, format!("{custom_marker}{worker_src}")).expect("customize worker");
-    let rebuild = Command::new(baml_cli_bin())
-        .args([
-            "--agent-skill-check",
-            "off",
-            "build",
-            "--recipe",
-            "cloudflare-workers",
-            "-o",
-            "./worker",
-        ])
+    let rebuild = baml_cli_cmd()
+        .args(["build", "--recipe", "cloudflare-workers", "-o", "./worker"])
         .current_dir(tmp.path())
         .output()
         .expect("rebuild cloudflare-workers bundle");
@@ -2235,10 +2231,8 @@ function try_fs() -> string {
 
     // 1. `baml build --recipe cloudflare-workers` emits a full Workers bundle.
     let out_dir = tmp.path().join("dist_worker");
-    let build = Command::new(baml_cli_bin())
+    let build = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--recipe",
             "cloudflare-workers",
@@ -2262,11 +2256,9 @@ function try_fs() -> string {
     assert!(out_dir.join("wrangler.jsonc").is_file());
 
     // 2. `baml run --recipe cloudflare-workers` runs in the Workers isolate.
-    let run_ok = Command::new(baml_cli_bin())
+    let run_ok = baml_cli_cmd()
         .env("CF_TAG", "edge")
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--recipe",
             "cloudflare-workers",
@@ -2290,11 +2282,9 @@ function try_fs() -> string {
     assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "edge:Ada:2");
 
     // 3. `--output-format json` emits JSON.
-    let run_json = Command::new(baml_cli_bin())
+    let run_json = baml_cli_cmd()
         .env("CF_TAG", "edge")
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--recipe",
             "cloudflare-workers",
@@ -2318,10 +2308,8 @@ function try_fs() -> string {
     );
 
     // 4. Filesystem is blocked inside `baml run --recipe cloudflare-workers`.
-    let run_fs = Command::new(baml_cli_bin())
+    let run_fs = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--recipe",
             "cloudflare-workers",
@@ -2342,11 +2330,9 @@ function try_fs() -> string {
     );
 
     // 5. Default `baml run` (without `--recipe` or `--wasm`) still runs normally.
-    let run_default = Command::new(baml_cli_bin())
+    let run_default = baml_cli_cmd()
         .env("CF_TAG", "local")
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--file",
             src.to_str().unwrap(),
@@ -2387,10 +2373,8 @@ fn bridge_add_and_build_package_selector_e2e() {
     .expect("write main.baml");
 
     // 1. Add a Python bridge with implicit current package.
-    let add = Command::new(baml_cli_bin())
+    let add = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "bridge",
             "add",
             "--language",
@@ -2408,8 +2392,8 @@ fn bridge_add_and_build_package_selector_e2e() {
     );
 
     // 2. `baml bridge build` builds configured bridges.
-    let build_cfg = Command::new(baml_cli_bin())
-        .args(["--agent-skill-check", "off", "bridge", "build"])
+    let build_cfg = baml_cli_cmd()
+        .args(["bridge", "build"])
         .current_dir(&pkg_dir)
         .output()
         .expect("baml bridge build");
@@ -2421,10 +2405,8 @@ fn bridge_add_and_build_package_selector_e2e() {
     assert!(tmp.path().join("py_cfg/baml_sdk/__init__.py").is_file());
 
     // 3. Ad-hoc `baml bridge build -p demo_pkg --language python --destination ../py_adhoc`.
-    let build_adhoc = Command::new(baml_cli_bin())
+    let build_adhoc = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "bridge",
             "build",
             "-p",
@@ -2445,10 +2427,8 @@ fn bridge_add_and_build_package_selector_e2e() {
     assert!(tmp.path().join("py_adhoc/baml_sdk/__init__.py").is_file());
 
     // 4. Mismatched `-p` fails with usage error (exit code 2).
-    let wrong_pkg = Command::new(baml_cli_bin())
+    let wrong_pkg = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "bridge",
             "build",
             "-p",
@@ -2481,9 +2461,10 @@ fn build_wasm_target_libs_tar_gz(archives_dir: &Path) -> Vec<u8> {
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| {
                 p.is_file()
-                    && p.extension().is_some_and(|ext| ext == "a")
                     && p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
-                        name == "libbex2_wasm_runtime.a" || name.starts_with("libstd_")
+                        (p.extension().is_some_and(|ext| ext == "a")
+                            && (name == "libbex2_wasm_runtime.a" || name.starts_with("libstd_")))
+                            || name == "baml_wasm_compiler.wasm"
                     })
             })
             .collect();
@@ -2572,6 +2553,7 @@ fn scrubbed_cli_command(cli: &Path, manifest_base_url: &str) -> Command {
     for var in [
         "BAML_WASM_RUNTIME_LIB",
         "BAML_WASM_STD_LIB_DIR",
+        "BAML_WASM_COMPILER",
         "BAML_TOOLCHAIN_DIR",
         "BAML_RUNTIME_LIB",
         "BAML_NATIVE_STD_LIB_DIR",
@@ -2652,8 +2634,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     let raw_wasm = raw_out_dir.join("app.wasm");
     let run1 = scrubbed_cli_command(&fake_cli, &server.uri())
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--target",
             "wasm32-unknown-unknown",
@@ -2725,14 +2705,7 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     //    cache hit -> 0 additional archive downloads!
     let wasm_bundle = project.join("bundle/app");
     let run2 = scrubbed_cli_command(&fake_cli, &server.uri())
-        .args([
-            "--agent-skill-check",
-            "off",
-            "build",
-            "--wasm",
-            "-o",
-            wasm_bundle.to_str().unwrap(),
-        ])
+        .args(["build", "--wasm", "-o", wasm_bundle.to_str().unwrap()])
         .current_dir(&project)
         .output()
         .expect("2nd run: baml build --wasm");
@@ -2746,8 +2719,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     let cf_out = project.join("cf_worker");
     let run3 = scrubbed_cli_command(&fake_cli, &server.uri())
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--recipe",
             "cloudflare-workers",
@@ -2774,6 +2745,12 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     );
 
     // Execute the built `--wasm` CLI in Node and verify output.
+    // Also verify plain builds without `reflect.Package.compile` do NOT emit a
+    // `.compiler.wasm` sidecar (filtered out cleanly by reachability & linker).
+    assert!(
+        !project.join("bundle/app.compiler.wasm").exists(),
+        "plain Wasm bundle must not emit `.compiler.wasm` when `reflect.Package.compile` is unused"
+    );
     let exec_out = Command::new("node")
         .arg(project.join("bundle/app.mjs"))
         .args(["--name", "Ada"])
@@ -2785,6 +2762,94 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         String::from_utf8_lossy(&exec_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&exec_out.stdout).trim(), "lazy:Ada");
+
+    // 2b. If `baml_wasm_compiler.wasm` was bundled in the release archive, verify
+    //     that a `reflect.Package.compile` project works end-to-end through the
+    //     same lazily downloaded toolchain with ZERO dev overrides or env vars:
+    //     both `baml run --recipe node-wasm` and `baml build --wasm` -> `node`.
+    if wasm_lib_dir.join("baml_wasm_compiler.wasm").is_file() {
+        let reflect_project = work.path().join("reflect_pkg");
+        std::fs::create_dir_all(reflect_project.join("baml_src")).expect("mkdir reflect baml_src");
+        std::fs::write(
+            reflect_project.join("baml.toml"),
+            "[package]\nname = \"lazy_reflect_app\"\n",
+        )
+        .expect("write reflect baml.toml");
+        std::fs::write(
+            reflect_project.join("baml_src/main.baml"),
+            r#"function main() -> string throws unknown {
+  let pkg = reflect.Package.compile({
+    "dyn.baml": "function answer() -> int { return 42; }",
+  });
+  let f = pkg.get_function<() -> int>("root.answer");
+  return `reflect:${f()}`;
+}
+"#,
+        )
+        .expect("write reflect main.baml");
+
+        let reflect_run = scrubbed_cli_command(&fake_cli, &server.uri())
+            .args(["run", "--recipe", "node-wasm", "main"])
+            .current_dir(&reflect_project)
+            .output()
+            .expect("baml run --recipe node-wasm (reflect.Package.compile)");
+        assert!(
+            reflect_run.status.success(),
+            "lazy-downloaded reflect.Package.compile run failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&reflect_run.stdout),
+            String::from_utf8_lossy(&reflect_run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&reflect_run.stdout).trim(),
+            "reflect:42"
+        );
+
+        let reflect_bundle = reflect_project.join("dist/app");
+        let reflect_build = scrubbed_cli_command(&fake_cli, &server.uri())
+            .args(["build", "--wasm", "-o", reflect_bundle.to_str().unwrap()])
+            .current_dir(&reflect_project)
+            .output()
+            .expect("baml build --wasm (reflect.Package.compile)");
+        assert!(
+            reflect_build.status.success(),
+            "lazy-downloaded reflect.Package.compile build failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&reflect_build.stdout),
+            String::from_utf8_lossy(&reflect_build.stderr)
+        );
+        assert!(
+            reflect_project.join("dist/app.compiler.wasm").is_file(),
+            "expected `app.compiler.wasm` sibling sidecar for `reflect.Package.compile` bundle"
+        );
+        let reflect_node = Command::new("node")
+            .env_remove("BAML_WASM_COMPILER")
+            .arg(reflect_project.join("dist/app.mjs"))
+            .output()
+            .expect("node dist/app.mjs (reflect.Package.compile)");
+        assert!(
+            reflect_node.status.success(),
+            "node dist/app.mjs failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&reflect_node.stdout),
+            String::from_utf8_lossy(&reflect_node.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&reflect_node.stdout).trim(),
+            "reflect:42"
+        );
+
+        let reqs_after_reflect = server.received_requests().await.expect("requests");
+        assert_eq!(
+            archive_hits(&reqs_after_reflect),
+            1,
+            "reflect.Package.compile must reuse the single cached wasm32 download"
+        );
+    } else {
+        let required = std::env::var("BAML_WASM_E2E_REQUIRED").ok().as_deref() == Some("1");
+        assert!(
+            !required,
+            "BAML_WASM_E2E_REQUIRED=1 is set, but baml_wasm_compiler.wasm was missing from {}",
+            wasm_lib_dir.display()
+        );
+    }
 
     // 3. Negative cases: bad SHA-256, 404, and truncated archive fail cleanly
     //    and leave NO half-extracted `lib/wasm32-unknown-unknown/` behind.
@@ -2820,8 +2885,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         let neg_out = neg_dir.join("out.wasm");
         let neg_run = scrubbed_cli_command(&neg_cli, &neg_server.uri())
             .args([
-                "--agent-skill-check",
-                "off",
                 "build",
                 "--target",
                 "wasm32-unknown-unknown",
@@ -2889,8 +2952,8 @@ test "reads host filesystem" {{
     .expect("write main.baml");
 
     // 1. `baml test --wasm` is removed and rejected with usage exit code 2.
-    let removed = Command::new(baml_cli_bin())
-        .args(["--agent-skill-check", "off", "test", "--wasm", "--all"])
+    let removed = baml_cli_cmd()
+        .args(["test", "--wasm", "--all"])
         .current_dir(&project)
         .output()
         .expect("baml test --wasm");
@@ -2904,16 +2967,9 @@ test "reads host filesystem" {{
 
     // 2. `baml test --recipe node-wasm --all` runs inside Node+Wasm where both
     //    pure/env AND `baml.fs.read` tests pass.
-    let test_node = Command::new(baml_cli_bin())
+    let test_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
-        .args([
-            "--agent-skill-check",
-            "off",
-            "test",
-            "--recipe",
-            "node-wasm",
-            "--all",
-        ])
+        .args(["test", "--recipe", "node-wasm", "--all"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe node-wasm");
@@ -2926,11 +2982,9 @@ test "reads host filesystem" {{
 
     // 3. `baml test --recipe cloudflare-workers` passes pure/env tests inside the
     //    strict Workers isolate...
-    let test_cf_ok = Command::new(baml_cli_bin())
+    let test_cf_ok = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
-            "--agent-skill-check",
-            "off",
             "test",
             "--recipe",
             "cloudflare-workers",
@@ -2950,11 +3004,9 @@ test "reads host filesystem" {{
 
     // 4. ...and FAILS the filesystem test inside the Cloudflare Workers isolate
     //    because `baml.fs` is unavailable there!
-    let test_cf_fs = Command::new(baml_cli_bin())
+    let test_cf_fs = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
-            "--agent-skill-check",
-            "off",
             "--output-format",
             "json",
             "test",
@@ -3005,11 +3057,9 @@ test "reads host filesystem" {{
     );
 
     // 5. `baml run --recipe node-wasm` and `baml build --recipe node-wasm` work end-to-end.
-    let run_node = Command::new(baml_cli_bin())
+    let run_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--recipe",
             "node-wasm",
@@ -3030,10 +3080,8 @@ test "reads host filesystem" {{
     assert_eq!(String::from_utf8_lossy(&run_node.stdout).trim(), "ok:Grace");
 
     let node_dist = project.join("dist_node_wasm");
-    let build_node = Command::new(baml_cli_bin())
+    let build_node = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--recipe",
             "node-wasm",
@@ -3144,16 +3192,9 @@ impl impls::root::Namespace for Package {
 
     // 1. `baml test --recipe node-wasm` compiles the Rust crate for wasm32-unknown-unknown,
     //    links it with the BAML object + wasm runtime, and executes the tests in Node.
-    let test_node = Command::new(baml_cli_bin())
+    let test_node = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
-        .args([
-            "--agent-skill-check",
-            "off",
-            "test",
-            "--recipe",
-            "node-wasm",
-            "--all",
-        ])
+        .args(["test", "--recipe", "node-wasm", "--all"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe node-wasm");
@@ -3166,16 +3207,9 @@ impl impls::root::Namespace for Package {
 
     // 2. `baml test --recipe cloudflare-workers` runs the same Rust-backed BAML
     //    tests inside the strict Workers V8 isolate.
-    let test_cf = Command::new(baml_cli_bin())
+    let test_cf = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
-        .args([
-            "--agent-skill-check",
-            "off",
-            "test",
-            "--recipe",
-            "cloudflare-workers",
-            "--all",
-        ])
+        .args(["test", "--recipe", "cloudflare-workers", "--all"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe cloudflare-workers");
@@ -3188,11 +3222,9 @@ impl impls::root::Namespace for Package {
 
     // 3. `baml build --wasm` emits `.wasm` + `.mjs` + `.d.mts` and runs cleanly in Node.
     let out_base = tmp.path().join("rust_wasm_out");
-    let build_wasm = Command::new(baml_cli_bin())
+    let build_wasm = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--wasm",
             "-f",
@@ -3230,11 +3262,9 @@ impl impls::root::Namespace for Package {
     let raw_dir = tmp.path().join("raw_wasm_out");
     std::fs::create_dir_all(&raw_dir).expect("create raw_wasm_out");
     let raw_wasm = raw_dir.join("module.wasm");
-    let build_raw = Command::new(baml_cli_bin())
+    let build_raw = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--target",
             "wasm32-unknown-unknown",
@@ -3414,7 +3444,7 @@ function check_all() -> string {
 
     let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err";
 
-    let wasm_out = Command::new(baml_cli_bin())
+    let wasm_out = baml_cli_cmd()
         .args([
             "run",
             "--wasm",
@@ -3434,5 +3464,260 @@ function check_all() -> string {
         String::from_utf8_lossy(&wasm_out.stdout).trim(),
         expected,
         "wasm JSON edge cases mismatch"
+    );
+}
+
+#[test]
+fn pack_wasm_reflect_compile_sidecar_e2e() {
+    if !wasm_e2e_ready() {
+        return;
+    }
+
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| workspace_root.join("target"));
+    let sidecar_wasm =
+        target_dir.join("wasm32-unknown-unknown/wasm-runtime/baml_wasm_compiler.wasm");
+    if !sidecar_wasm.is_file() {
+        let required = std::env::var("BAML_WASM_E2E_REQUIRED").ok().as_deref() == Some("1");
+        assert!(
+            !required,
+            "BAML_WASM_E2E_REQUIRED=1 is set, but sidecar compiler.wasm was not found at {}",
+            sidecar_wasm.display()
+        );
+        eprintln!(
+            "skipping pack_wasm_reflect_compile_sidecar_e2e: sidecar not built at {}",
+            sidecar_wasm.display()
+        );
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let src = tmp.path().join("host_compile.baml");
+    std::fs::write(
+        &src,
+        r####"
+class HostInput {
+  x int
+}
+
+function host_double(n: int) -> int {
+  return n * 2;
+}
+
+function slow_double(n: int) -> int {
+  baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+  return n * 2;
+}
+
+function compile_once() -> int throws unknown {
+  let pkg = reflect.Package.compile({
+    "once.baml": "function f() -> int { return 7; }",
+  });
+  let f = pkg.get_function<() -> int>("root.f");
+  return f();
+}
+
+function run_sidecar_suite() -> string throws unknown {
+  // 1. Standalone dynamic package.
+  let dep = reflect.Package.compile({
+    "dep.baml": "function answer() -> int { return 42; }",
+  });
+  let dep_fn = dep.get_function<() -> int>("root.answer");
+  let a = dep_fn();
+
+  // 2. Mount both the dynamic `dep` package and the host package (`Package.current()`),
+  //    and return a host stdlib nominal class (`baml.json.DecodeError`) to verify
+  //    host TypeDefId preservation across reflection contract checks.
+  let consumer = reflect.Package.compile(
+    {
+      "main.baml": `
+function combined(inp: app.HostInput) -> int {
+  return dep.answer() + app.host_double(inp.x);
+}
+
+function make_decode_err() -> baml.json.DecodeError {
+  return baml.json.DecodeError { path: "root.x", message: "expected int" };
+}
+
+function parse_dynamic_json() -> int {
+  let j = baml.json.parse("{\\"k\\":9}") catch (_) { _ => null };
+  return match (j) {
+    let m: map<string, baml.json.json> => match (m["k"]) {
+      let n: int => n,
+      _ => -1,
+    },
+    _ => -2,
+  };
+}
+`,
+    },
+    packages = { "dep": dep, "app": reflect.Package.current() },
+  );
+  let combined_fn = consumer.get_function<(HostInput) -> int>("root.combined");
+  let b = combined_fn(HostInput { x: 4 });
+  let err_fn = consumer.get_function<() -> baml.json.DecodeError>("root.make_decode_err");
+  let err_val = err_fn();
+  let json_fn = consumer.get_function<() -> int>("root.parse_dynamic_json");
+  let jv = json_fn();
+
+  // 3. Compile-time type error surfaces normalized `phase == "type"`, non-null
+  //    source `span` pointing to `bad.baml`, and expected/found types in `message`.
+  let diag_info = {
+    let _ = reflect.Package.compile({
+      "bad.baml": "function bad() -> int { return \"not an int\"; }",
+    });
+    "unexpected_ok"
+  } catch (e) {
+    let ce: reflect.errors.CompilationError => {
+      let d = ce.diagnostics[0];
+      let phase = d.phase ?? "none";
+      let span_file = match (d.span) {
+        let s: reflect.Span => s.file ?? "none",
+        null => "null",
+      };
+      let span_nonempty = match (d.span) {
+        let s: reflect.Span => s.end > s.start,
+        null => false,
+      };
+      let has_types = d.message.includes("int") && d.message.includes("not an int") && d.primary_label != null;
+      `${phase}|${span_file}|${span_nonempty}|${has_types}`
+    },
+  };
+
+  return `${a}|${b}|${err_val.path}|${jv}|${diag_info}`;
+}
+"####,
+    )
+    .expect("write host_compile.baml");
+
+    let out_base = tmp.path().join("host_compile");
+    let pack = baml_cli_cmd()
+        .args([
+            "build",
+            "--wasm",
+            "--file",
+            src.to_str().unwrap(),
+            "--function",
+            "run_sidecar_suite",
+            "--function",
+            "slow_double",
+            "--function",
+            "compile_once",
+            "-o",
+            out_base.to_str().unwrap(),
+        ])
+        .output()
+        .expect("pack --wasm host_compile");
+    assert!(
+        pack.status.success(),
+        "pack --wasm host_compile failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&pack.stdout),
+        String::from_utf8_lossy(&pack.stderr)
+    );
+    assert!(
+        tmp.path().join("host_compile.compiler.wasm").is_file(),
+        "expected sibling host_compile.compiler.wasm to be emitted"
+    );
+
+    let harness = tmp.path().join("sidecar_harness.mjs");
+    std::fs::write(
+        &harness,
+        format!(
+            r#"
+import assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as mod from "./host_compile.mjs";
+
+// 1. Default instantiation auto-loads the sibling `host_compile.compiler.wasm`.
+const rt = await mod.instantiate();
+try {{
+  const res = await rt.call("run_sidecar_suite", {{}});
+  assert.equal(res, "42|50|root.x|9|type|bad.baml|true|true");
+}} finally {{
+  rt.close();
+}}
+
+// 2. OOM failure isolation: an allocation failure delivering one reflected
+//    package's instantiation result must fail ONLY that `reflect.Package.compile`
+//    call while keeping unrelated in-flight calls and the runtime instance alive.
+const compilerBytes = await fs.readFile({sidecar_json});
+const compiler = await WebAssembly.compile(compilerBytes);
+const origInstantiate = WebAssembly.instantiate;
+let failNextHostAlloc = false;
+let injectedOnce = false;
+WebAssembly.instantiate = async function patchedInstantiate(source, imports) {{
+  const res = await origInstantiate.call(WebAssembly, source, imports);
+  if (!(source instanceof WebAssembly.Module)) {{
+    const realInst = res.instance;
+    const wrappedExports = Object.create(realInst.exports, {{
+      baml_wasm_alloc: {{
+        enumerable: true,
+        value(len) {{
+          if (failNextHostAlloc) {{
+            failNextHostAlloc = false;
+            return 0;
+          }}
+          return realInst.exports.baml_wasm_alloc(len);
+        }},
+      }},
+    }});
+    return {{ module: res.module, instance: {{ exports: wrappedExports }} }};
+  }}
+  if (!injectedOnce) {{
+    injectedOnce = true;
+    failNextHostAlloc = true;
+  }}
+  return res;
+}};
+
+let rt2 = null;
+try {{
+  rt2 = await mod.instantiate({{ compiler }});
+  const inflight = rt2.call("slow_double", {{ n: 21 }});
+  const failedCompile = rt2.call("compile_once", {{}});
+  await assert.rejects(
+    failedCompile,
+    (err) => err instanceof mod.BamlError,
+    "expected OOM during reflect.Package.compile completion to reject only that call with BamlError",
+  );
+  assert.equal(injectedOnce, true, "expected OOM fault injection to fire");
+  assert.equal(failNextHostAlloc, false, "expected injected baml_wasm_alloc failure to be consumed");
+  assert.equal(
+    await inflight,
+    42,
+    "unrelated in-flight call must still succeed after reflected-package completion OOM",
+  );
+  assert.equal(
+    await rt2.call("compile_once", {{}}),
+    7,
+    "runtime must remain open and retire the failed reservation so subsequent compiles succeed",
+  );
+  console.log("SIDECAR_E2E_OK");
+}} finally {{
+  WebAssembly.instantiate = origInstantiate;
+  rt2?.close();
+}}
+"#,
+            sidecar_json = serde_json::to_string(sidecar_wasm.to_str().unwrap()).unwrap(),
+        ),
+    )
+    .expect("write sidecar_harness.mjs");
+
+    let run = Command::new("node")
+        .arg(&harness)
+        .output()
+        .expect("run sidecar_harness.mjs");
+    assert!(
+        run.status.success(),
+        "sidecar E2E failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&run.stdout).trim(),
+        "SIDECAR_E2E_OK"
     );
 }

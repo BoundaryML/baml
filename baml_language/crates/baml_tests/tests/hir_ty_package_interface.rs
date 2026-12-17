@@ -222,7 +222,9 @@ fn locator_spelling(locator: &Locator) -> Name {
     match locator {
         Locator::Prelude(language) => Name::new(language.manifest_name()),
         Locator::Direct { edge, .. } => edge.clone(),
-        Locator::Transitive { digest } => Name::new(baml_bcu::mangle_package_id(None, digest)),
+        Locator::Transitive { digest } => {
+            Name::new(baml_bcu::mangle_package_id(None, digest, None))
+        }
     }
 }
 

@@ -1,0 +1,53 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== main.baml ===
+SourceFile@129..251
+  items: ClassDef@129..168
+    docs: Bogus@129..149
+      tokens: DirectiveComment "//baml:in_class_only" @129..149
+    kw: Class "class" @150..155
+    name: Name@156..157
+      token: Word "A" @156..157
+    l: LBrace "{" @158..159
+    members: Field@160..166
+      name: Name@160..161
+        token: Word "x" @160..161
+      colon: Colon ":" @161..162
+      ty: PathType@163..166
+        head: Name@163..166
+          token: Word "int" @163..166
+    r: RBrace "}" @167..168
+  items: FunctionDef@170..216
+    docs: Bogus@170..190
+      tokens: DirectiveComment "//baml:in_class_only" @170..190
+    kw: Function "function" @191..199
+    name: Name@200..201
+      token: Word "f" @200..201
+    params: ParamList@201..203
+      l: LParen "(" @201..202
+      r: RParen ")" @202..203
+    ret: ReturnType@204..210
+      arrow: Arrow "->" @204..206
+      ty: PathType@207..210
+        head: Name@207..210
+          token: Word "int" @207..210
+    body: Block@211..216
+      l: LBrace "{" @211..212
+      tail: LiteralExpr@213..214
+        token: Integer "1" @213..214
+      r: RBrace "}" @215..216
+  items: EnumDef@218..251
+    docs: Bogus@218..238
+      tokens: DirectiveComment "//baml:in_class_only" @218..238
+    kw: Enum "enum" @239..243
+    name: Name@244..245
+      token: Word "E" @244..245
+    l: LBrace "{" @246..247
+    members: EnumVariant@248..249
+      name: Name@248..249
+        token: Word "A" @248..249
+    r: RBrace "}" @250..251
+error @129..149: `//baml:in_class_only` can only be attached to interface definitions.
+error @170..190: `//baml:in_class_only` can only be attached to interface definitions.
+error @218..238: `//baml:in_class_only` can only be attached to interface definitions.

@@ -14,7 +14,7 @@ test.each([
         // process.exit() can cut off an asynchronous write to a pipe.
         writeSync(1, 'called ' + callFunctionSync(rt, 'Echo', { n: 1 }).result() + '\\n');
         ${ending}
-    `], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, BAML_TELEMETRY: 'off' } });
+    `], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, BOUNDARY_API_KEY: 'local' } });
     // The bridge loaded and ran the call before the process ended.
     expect(child.stdout).toContain('called 1');
     expect(child.status).toBe(status);

@@ -63,8 +63,9 @@ pub(crate) fn create_engine_with_context(
         boundary.api_url.as_deref(),
     )
     .unwrap_or_else(|| {
+        // At the top of the workspace, for every package in it.
         TelemetryRecording::local_files(
-            project_root,
+            crate::project_load::baml_home(project_root),
             btel_settings::publisher::RecordingConfig::default(),
         )
     })

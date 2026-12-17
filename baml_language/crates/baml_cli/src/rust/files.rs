@@ -4,14 +4,17 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use baml_db::project_resolution::{BAML_TOML, project_source_root};
+use baml_db::{
+    outside_suffix_of_folder,
+    project_resolution::{BAML_TOML, project_source_root},
+};
 use baml_rust_workspace::{
     mod_lines::{update_mod_lines, without_dots},
     package::types_crate_name,
 };
 
 use super::{
-    CARGO_TOML, GENERATED_DIR, LIB_RS, RUST_VERSION,
+    CARGO_TOML, LIB_RS, RUST_VERSION, RustDirs,
     project::{RustPackage, Written},
     read, read_toml, real_path, relative, slashes, write_inside,
 };
@@ -110,11 +113,12 @@ fn package_manifest(name: &str, types: &str, is_in_workspace: bool) -> String {
              workspace = true\n"
         ));
     } else {
+        let generated = RustDirs::generated_from_home(types);
         out.push_str(&format!(
             "[workspace] # keeps Cargo from looking for one in a parent folder\n\
              \n\
              [dependencies]\n\
-             {types} = {{ path = \"{GENERATED_DIR}/{types}\" }}\n\
+             {types} = {{ path = \"{generated}\" }}\n\
              \n\
              [lints.rust]\n\
              refining_impl_trait = \"allow\"\n"
@@ -170,7 +174,7 @@ fn list_in_workspace(text: &str, member: &str, types: &str, is_new: bool) -> Res
         .context("`workspace.dependencies` is not a table")?;
     if !dependencies.contains_key(types) {
         let mut source = toml_edit::InlineTable::new();
-        source.insert("path", format!("{GENERATED_DIR}/{types}").into());
+        source.insert("path", RustDirs::generated_from_home(types).into());
         dependencies.insert(types, toml_edit::value(source));
     }
     if is_new && !workspace.contains_key("lints") {
@@ -197,12 +201,18 @@ pub(super) struct HomeManifest {
 }
 
 impl HomeManifest {
+    /// Empty if there is none, as in a project without Rust of its own.
     pub(super) fn read(home: &Path) -> Result<Self> {
-        let table = read_toml(&home.join(CARGO_TOML))?;
+        let path = home.join(CARGO_TOML);
+        let table = if path.is_file() {
+            read_toml(&path)?
+        } else {
+            toml::Table::new()
+        };
         let shared = table
             .get("workspace")
             .and_then(|workspace| workspace.get("dependencies")?.as_table());
-        let folder = home.join(GENERATED_DIR);
+        let folder = RustDirs::of(home).generated();
         let generated = dependencies(&table)
             .chain(shared.into_iter().flatten())
             .filter_map(|(_, dependency)| dependency.get("path")?.as_str())
@@ -217,7 +227,7 @@ impl HomeManifest {
 /// The `Cargo.toml` next to a package's `baml.toml`.
 pub(super) struct PackageManifest {
     pub(super) name: String,
-    table: toml::Table,
+    pub(super) table: toml::Table,
 }
 
 impl PackageManifest {
@@ -299,7 +309,7 @@ pub(super) fn check_dependencies(
         let source = if is_in_workspace {
             "workspace = true".to_owned()
         } else {
-            format!("path = \"{GENERATED_DIR}/{types}\"")
+            format!("path = \"{}\"", RustDirs::generated_from_home(&types))
         };
         bail!(
             "{} does not use `{types}`, the crate that baml generates for the package `{}`. Add \
@@ -311,6 +321,11 @@ pub(super) fn check_dependencies(
         );
     }
     if !is_in_workspace {
+        for (name, dependency) in dependencies(&manifest.table) {
+            if let Some(other) = dependency.get("path").and_then(toml::Value::as_str) {
+                check_is_ours(package, name, &real_path(&package.dir.join(other)))?;
+            }
+        }
         return Ok(());
     }
     if manifest.table.contains_key("workspace") {
@@ -331,7 +346,7 @@ pub(super) fn check_dependencies(
     let shared = shared
         .get("workspace")
         .and_then(|workspace| workspace.get("dependencies"));
-    let generated = format!("{GENERATED_DIR}/{types}");
+    let generated = RustDirs::generated_from_home(&types);
     let is_wrong = |path: &str| plain(path) != Path::new(&generated);
     if shared
         .and_then(|shared| shared.get(&types)?.get("path")?.as_str())
@@ -350,7 +365,7 @@ pub(super) fn check_dependencies(
                 "{} has its own path for `{types}`, which is now in {}. Change the line to:\n\n  \
                  {types} = {{ workspace = true }}\n",
                 path.display(),
-                package.home.join(GENERATED_DIR).display()
+                RustDirs::of(&package.home).generated().display()
             );
         }
         if !is_shared || dependency.get("features").is_some() {
@@ -379,7 +394,11 @@ pub(super) fn check_dependencies(
         else {
             continue;
         };
-        if other.join(BAML_TOML).is_file() && !uses.contains(&other) {
+        if !other.join(BAML_TOML).is_file() {
+            continue;
+        }
+        check_is_ours(package, name, &other)?;
+        if !uses.contains(&other) {
             bail!(
                 "{} uses the Rust code of the BAML package in {}, so it has to depend on that \
                  package in BAML too. Add it to the `[dependencies]` in {}",
@@ -390,6 +409,21 @@ pub(super) fn check_dependencies(
         }
     }
     Ok(())
+}
+
+/// Stops if `other` is the folder of a BAML package outside the project.
+fn check_is_ours(package: &RustPackage, name: &str, other: &Path) -> Result<()> {
+    if !other.join(BAML_TOML).is_file() || outside_suffix_of_folder(&package.home, other).is_none()
+    {
+        return Ok(());
+    }
+    bail!(
+        "{} uses the Rust code of the BAML package in {}, which is outside this project. Only \
+         BAML can call such a package. Remove `{name}` from the `[dependencies]`, or move that \
+         package into this project",
+        package.dir.join(CARGO_TOML).display(),
+        other.display()
+    );
 }
 
 /// What a package says about a library, as the root `Cargo.toml` has to say it.

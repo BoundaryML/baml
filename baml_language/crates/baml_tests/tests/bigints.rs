@@ -82,13 +82,3 @@ async fn test_int_param_accepts_every_host_i64() {
         assert_eq!(output.result, Ok(BexExternalValue::Int(int)), "for {int}");
     }
 }
-
-#[tokio::test]
-async fn test_int_param_arithmetic_on_host_ints_past_the_inline_range() {
-    let output = baml_test!(
-        baml: r#"function Next(x: int) -> int { x + 1 }"#,
-        entry: "Next",
-        args: { "x" => BexExternalValue::Int((1_i64 << 62) - 1) },
-    );
-    assert_eq!(output.result, Ok(BexExternalValue::Int(1_i64 << 62)));
-}

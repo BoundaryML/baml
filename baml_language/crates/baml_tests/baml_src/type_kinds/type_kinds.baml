@@ -389,13 +389,15 @@ test "nested_class_of_a_runtime_package_type_reads_back" {
 }
 
 test "function_views_of_a_runtime_package_keep_its_definitions" {
-    let package = reflect.Package.compile(
-        { "schema.baml": `enum Choice { FIRST SECOND } function pick(c: Choice) -> Choice { c }` },
-    );
+    let package = reflect.Package.compile({
+        "schema.baml": `enum Choice { FIRST SECOND } class PickErr { detail string } function pick(c: Choice) -> Choice throws PickErr { c }`,
+    });
 
     let view = package.functions().get("root.pick") ?? throw "missing pick";
     let returned = view.return_type().as_enum() ?? throw "expected a return enum";
     let returned_row = returned.values().at(0) ?? throw "no return rows";
+    let thrown = view.throws_type().as_class() ?? throw "expected a throws class";
+    let thrown_field = thrown.fields().at(0) ?? throw "no throws fields";
     let param = view.params().at(0) ?? throw "expected a param";
     let param_enum = param.type.as_enum() ?? throw "expected a param enum";
     let param_row = param_enum.values().at(1) ?? throw "no param rows";
@@ -404,12 +406,130 @@ test "function_views_of_a_runtime_package_keep_its_definitions" {
     let sig = reflect.signature(callable);
     let sig_returns = sig.returns.as_enum() ?? throw "expected a signature return enum";
     let sig_return_row = sig_returns.values().at(0) ?? throw "no signature return rows";
+    let sig_errors = sig.errors.as_class() ?? throw "expected a signature error class";
+    let sig_error_field = sig_errors.fields().at(0) ?? throw "no signature error fields";
     let arg = sig.args.at(0) ?? throw "expected a signature arg";
     let sig_arg = arg.type.as_enum() ?? throw "expected a signature arg enum";
     let sig_arg_row = sig_arg.values().at(1) ?? throw "no signature arg rows";
 
     assert.equal(returned_row.name, "FIRST");
+    assert.equal(thrown_field.name, "detail");
     assert.equal(param_row.name, "SECOND");
     assert.equal(sig_return_row.name, "FIRST");
+    assert.equal(sig_error_field.name, "detail");
     assert.equal(sig_arg_row.name, "SECOND")
+}
+
+class NotFoundErr {
+    id: string,
+}
+
+class ConflictErr {
+    reason: string,
+}
+
+type PureCallback = (x: int) -> int throws never;
+
+type UnionThrowsCallback = (x: int) -> bool throws NotFoundErr | ConflictErr;
+
+type UnknownThrowsCallback = () -> void throws unknown;
+
+function throw_union_handler(x: int) -> bool throws NotFoundErr | ConflictErr {
+    if (x == 0) {
+        throw NotFoundErr { id: "missing" };
+    }
+    if (x < 0) {
+        throw ConflictErr { reason: "negative" };
+    }
+    true
+}
+
+function pure_handler(x: int) -> int throws never {
+    x + 1
+}
+
+function generic_error_handler<E>(x: int, err: E) -> int throws E {
+    if (x < 0) {
+        throw err;
+    }
+    x
+}
+
+class ThrowsService {
+    prefix: string,
+
+    function run(self, x: int) -> string throws NotFoundErr | ConflictErr {
+        if (x == 0) {
+            throw NotFoundErr { id: self.prefix };
+        }
+        if (x < 0) {
+            throw ConflictErr {
+                reason: self.prefix,
+            };
+        }
+        self.prefix
+    }
+}
+
+test "function_throws_type_reflects_error_signatures" {
+    let cb_view = reflect.Type.of<Callback>().as_function() ?? throw "callback";
+    assert.equal(cb_view.throws_type(), string.type());
+
+    let pure_view = reflect.Type.of<PureCallback>().as_function() ?? throw "pure";
+    assert.equal(pure_view.throws_type(), reflect.Type.of<never>());
+
+    let unknown_view = reflect.Type.of<UnknownThrowsCallback>().as_function() ?? throw "unknown";
+    assert.equal(unknown_view.throws_type(), reflect.Type.of<unknown>());
+
+    let union_fn = reflect.Type.of<UnionThrowsCallback>().as_function() ?? throw "union fn";
+    assert.equal(
+        union_fn.throws_type(),
+        reflect.Type.of<NotFoundErr | ConflictErr>(),
+    );
+    let union_err = union_fn.throws_type().as_union() ?? throw "throws union";
+    assert.equal(union_err.member_types().length(), 2);
+
+    let handler_view = reflect.Type.of_value(throw_union_handler).as_function() ?? throw "handler";
+    assert.equal(
+        handler_view.throws_type(),
+        reflect.Type.of<NotFoundErr | ConflictErr>(),
+    );
+
+    let pure_val_view = reflect.Type.of_value(pure_handler).as_function() ?? throw "pure val";
+    assert.equal(pure_val_view.throws_type(), reflect.Type.of<never>());
+
+    let spec_fn: (x: int, err: ConflictErr) -> int throws ConflictErr =
+        generic_error_handler<ConflictErr>;
+    let spec_view = reflect.Type.of_value(spec_fn).as_function() ?? throw "generic spec";
+    assert.equal(spec_view.throws_type(), ConflictErr.type());
+
+    let lam = (x: int) -> int throws NotFoundErr {
+        if (x < 0) {
+            throw NotFoundErr { id: "neg" };
+        }
+        x
+    };
+    let lam_view = reflect.Type.of_value(lam).as_function() ?? throw "lambda";
+    assert.equal(lam_view.throws_type(), NotFoundErr.type());
+
+    let svc = ThrowsService { prefix: "ok" };
+    let bound_view = reflect.Type.of_value(svc.run).as_function() ?? throw "bound method";
+    assert.equal(
+        bound_view.throws_type(),
+        reflect.Type.of<NotFoundErr | ConflictErr>(),
+    );
+
+    let pkg_fn = reflect.Package.current()
+        .functions()
+        .get("root.type_kinds.throw_union_handler")
+        ?? throw "pkg fn";
+    assert.equal(
+        pkg_fn.throws_type(),
+        reflect.Type.of<NotFoundErr | ConflictErr>(),
+    );
+    let pkg_pure = reflect.Package.current()
+        .functions()
+        .get("root.type_kinds.pure_handler")
+        ?? throw "pkg pure";
+    assert.equal(pkg_pure.throws_type(), reflect.Type.of<never>())
 }

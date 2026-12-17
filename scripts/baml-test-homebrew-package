@@ -19,7 +19,7 @@ def main():
     parser.add_argument("--formula", type=Path, required=True)
     parser.add_argument("--wrapper-dir", type=Path, required=True)
     args = parser.parse_args()
-    environment = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_ANALYTICS="1", DO_NOT_TRACK="1", BAML_TELEMETRY="off")
+    environment = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_INSTALL_CLEANUP="1", HOMEBREW_NO_ANALYTICS="1", DO_NOT_TRACK="1", BOUNDARY_API_KEY="local")
 
     def run(*command, capture=False, check=True):
         return subprocess.run(command, env=environment, check=check, capture_output=capture, text=True)

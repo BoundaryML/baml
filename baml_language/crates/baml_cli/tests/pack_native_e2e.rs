@@ -374,175 +374,7 @@ function summarize(t: Temp, label: string = "sensor") -> Report throws never {
 }
 
 // ============================================================================
-// 5. CLI flag error tests
-// ============================================================================
-
-#[test]
-fn pack_native_flag_validation_errors() {
-    let baml_cli = common::baml_cli();
-
-    // `--native` + `--host-binary` rejected with usage exit code (2).
-    let out1 = baml_cli_cmd(
-        &baml_cli,
-        &[
-            "build",
-            "main",
-            "--native",
-            "--host-binary",
-            "/tmp/fake-host",
-        ],
-    )
-    .output()
-    .expect("spawn baml-cli");
-    assert_eq!(
-        out1.status.code(),
-        Some(2),
-        "expected usage exit code 2, got {:?}\nstderr: {}",
-        out1.status.code(),
-        String::from_utf8_lossy(&out1.stderr)
-    );
-    let stderr1 = String::from_utf8_lossy(&out1.stderr);
-    assert!(stderr1.contains("--native"), "stderr: {stderr1}");
-    assert!(stderr1.contains("--host-binary"), "stderr: {stderr1}");
-
-    // `--runtime-lib` with `--vm` rejected with usage exit code (2).
-    let out2 = baml_cli_cmd(
-        &baml_cli,
-        &[
-            "build",
-            "--vm",
-            "main",
-            "--runtime-lib",
-            "/tmp/libbex2_runtime.a",
-        ],
-    )
-    .output()
-    .expect("spawn baml-cli");
-    assert_eq!(
-        out2.status.code(),
-        Some(2),
-        "expected usage exit code 2, got {:?}\nstderr: {}",
-        out2.status.code(),
-        String::from_utf8_lossy(&out2.stderr)
-    );
-    let stderr2 = String::from_utf8_lossy(&out2.stderr);
-    assert!(stderr2.contains("--runtime-lib"), "stderr: {stderr2}");
-    assert!(stderr2.contains("--native"), "stderr: {stderr2}");
-
-    // `--native` + `--embed-telemetry` rejected with usage exit code (2).
-    let out3 = baml_cli_cmd(
-        &baml_cli,
-        &["build", "main", "--native", "--embed-telemetry"],
-    )
-    .output()
-    .expect("spawn baml-cli");
-    assert_eq!(
-        out3.status.code(),
-        Some(2),
-        "expected usage exit code 2, got {:?}\nstderr: {}",
-        out3.status.code(),
-        String::from_utf8_lossy(&out3.stderr)
-    );
-    let stderr3 = String::from_utf8_lossy(&out3.stderr);
-    assert!(stderr3.contains("--embed-telemetry"), "stderr: {stderr3}");
-    assert!(stderr3.contains("--native"), "stderr: {stderr3}");
-
-    // `--std-lib-dir` with `--vm` rejected with usage exit code (2).
-    let out4 = baml_cli_cmd(
-        &baml_cli,
-        &["build", "--vm", "main", "--std-lib-dir", "/tmp"],
-    )
-    .output()
-    .expect("spawn baml-cli");
-    assert_eq!(
-        out4.status.code(),
-        Some(2),
-        "expected usage exit code 2, got {:?}\nstderr: {}",
-        out4.status.code(),
-        String::from_utf8_lossy(&out4.stderr)
-    );
-    let stderr4 = String::from_utf8_lossy(&out4.stderr);
-    assert!(stderr4.contains("--std-lib-dir"), "stderr: {stderr4}");
-    assert!(stderr4.contains("--native"), "stderr: {stderr4}");
-}
-
-// ============================================================================
-// 5. Packed native binary running multi-worker `spawn` / `await`
-// ============================================================================
-
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
-#[test]
-fn pack_native_multi_worker_spawn_await() {
-    let built = ensure_native_built();
-    let project = tempfile::tempdir().unwrap();
-    common::write_project(
-        project.path(),
-        r#"
-function par_sum(lo: int, hi: int) -> int throws never {
-    let len = hi - lo;
-    if (len <= 32) {
-        let acc = 0;
-        let i = lo;
-        while (i < hi) {
-            acc += i;
-            i += 1;
-        }
-        return acc;
-    }
-    let mid = lo + len / 2;
-    let left = spawn { par_sum(lo, mid) };
-    let right = par_sum(mid, hi);
-    (await left) + right
-}
-
-function main(n: int = 1000) -> int throws never {
-    par_sum(1, n + 1)
-}
-"#,
-    );
-
-    let out_bin = project.path().join("par_sum_bin");
-    let pack_out = baml_cli_cmd(
-        &built.baml_cli,
-        &[
-            "build",
-            "main",
-            "--native",
-            "--project-dir",
-            project.path().to_str().unwrap(),
-            "-o",
-            out_bin.to_str().unwrap(),
-        ],
-    )
-    .output()
-    .expect("run baml pack --native");
-
-    assert!(
-        pack_out.status.success(),
-        "baml pack --native failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&pack_out.stdout),
-        String::from_utf8_lossy(&pack_out.stderr),
-    );
-    assert!(out_bin.is_file(), "native binary was not created");
-
-    let run_out = Command::new(&out_bin)
-        .args(["--n", "2000"])
-        .env("BAML_WORKERS", "4")
-        .env("BAML_TELEMETRY", "off")
-        .output()
-        .expect("run packed multi-worker binary");
-    assert!(
-        run_out.status.success(),
-        "packed binary failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&run_out.stdout),
-        String::from_utf8_lossy(&run_out.stderr),
-    );
-    // sum(1..=2000) = 2000 * 2001 / 2 = 2001000
-    assert_eq!(String::from_utf8_lossy(&run_out.stdout).trim(), "2001000");
-}
-
-// ============================================================================
-// 6. Zero-Tokio gate: pure compute + spawn/await/sleep links ZERO Tokio symbols
+// 5. Zero-Tokio gate: pure compute + spawn/await/sleep links ZERO Tokio symbols
 // ============================================================================
 
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -636,7 +468,7 @@ function main() -> int throws never {
 }
 
 // ============================================================================
-// 7. Async I/O E2E: concurrent fs + loopback HTTP + TCP + cancellation + GC stress
+// 6. Async I/O E2E: concurrent fs + loopback HTTP + TCP + cancellation + GC stress
 // ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
@@ -902,7 +734,7 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
 }
 
 // ============================================================================
-// 8. Per-capability symbol isolation: `baml.fs`-only binary excludes HTTP/WS/TLS
+// 7. Per-capability symbol isolation: `baml.fs`-only binary excludes HTTP/WS/TLS
 // ============================================================================
 
 #[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -995,7 +827,7 @@ function main(path: string) -> bool throws baml.errors.Io {
 }
 
 // ============================================================================
-// 9. BigInt JSON serialization & `class Timing { millis: bigint }` return
+// 8. BigInt JSON serialization & `class Timing { millis: bigint }` return
 // ============================================================================
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]

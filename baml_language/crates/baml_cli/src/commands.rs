@@ -190,10 +190,13 @@ pub(crate) enum Commands {
 
     #[command(
         subcommand,
-        about = "Install the toolchain's BAML agent skill for this project",
-        after_long_help = "Examples:\n  Install the bundled skill:\n    baml agent install\n\n  Install in a specific project:\n    baml agent install --project-dir ./my-project"
+        about = "Add or refresh the toolchain's BAML agent skill for this project",
+        after_long_help = "Examples:\n  Add the bundled skill:\n    baml skill add\n\n  Add in a specific project:\n    baml skill add --project-dir ./my-project"
     )]
-    Agent(crate::agent_command::AgentCommand),
+    Skill(crate::skill_command::SkillCommand),
+
+    #[command(subcommand, about = "Deprecated alias for `baml skill`", hide = true)]
+    Agent(crate::skill_command::AgentCommand),
 
     #[command(
         about = "Show or change BAML CLI telemetry preferences",
@@ -422,8 +425,9 @@ impl RuntimeCli {
             Commands::Login(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Logout(args) => crate::auth::AuthCommands::run_one(args, cx),
             Commands::Ide(crate::ide_command::IdeCommand::Install(args)) => run_command(args, cx),
-            Commands::Agent(crate::agent_command::AgentCommand::Install(args)) => {
-                run_command(args, cx)
+            Commands::Skill(crate::skill_command::SkillCommand::Add(args)) => run_command(args, cx),
+            Commands::Agent(crate::skill_command::AgentCommand::Install(args)) => {
+                run_command(&crate::skill_command::DeprecatedAgentInstall(args), cx)
             }
             Commands::Telemetry(args) => run_command(args, cx),
             Commands::Help(args) => run_command(args, cx),
@@ -449,6 +453,7 @@ impl Commands {
                 | Self::Build(_)
                 | Self::Bridge(_)
                 | Self::Describe(_)
+                | Self::CodeQuality(_)
                 | Self::Playground(_)
                 | Self::Query(_)
                 | Self::Local(_)
@@ -727,6 +732,9 @@ mod tests {
             &["baml", "run", "main", "--output-format", "debug"],
             &["baml", "codequality", "--output-format", "table"],
             &["baml", "agent", "install", "--dir", "x"],
+            &["baml", "skill", "add", "--dir", "x"],
+            &["baml", "check", "--agent-skill-check", "off"],
+            &["baml", "check", "--agent-skill-check=off"],
         ] {
             assert!(
                 RuntimeCli::command().try_get_matches_from(argv).is_err(),
@@ -805,8 +813,6 @@ mod tests {
             "always",
             "--diagnostic-format",
             "agent",
-            "--agent-skill-check",
-            "off",
         ]);
 
         assert_eq!(cli.output.preset, crate::output::OutputPreset::Human);
@@ -819,10 +825,6 @@ mod tests {
             cli.output.diagnostic_format,
             Some(crate::output::DiagnosticFormatChoice::Agent)
         );
-        assert_eq!(
-            cli.output.agent_skill_check,
-            crate::output::AgentSkillCheckChoice::Off
-        );
     }
 
     #[test]
@@ -834,7 +836,6 @@ mod tests {
             "color",
             "hyperlinks",
             "diagnostic_format",
-            "agent_skill_check",
         ] {
             let arg = command
                 .get_arguments()

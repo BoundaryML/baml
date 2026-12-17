@@ -34,7 +34,7 @@ name: Sync GitHub Actions mirror
 
 on:
   push:
-    branches: [canary]
+    branches: [main, canary]
     paths:
       - "LICENSE"
       - "packaging/github-actions/**"
@@ -63,7 +63,7 @@ jobs:
   sync-setup-baml:
     name: Sync to BoundaryML/setup-baml
     needs: test
-    if: github.ref == 'refs/heads/canary'
+    if: github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     outputs:
@@ -92,7 +92,7 @@ jobs:
   sync-baml-action:
     name: Sync to BoundaryML/baml-action
     needs: [test, sync-setup-baml]
-    if: github.ref == 'refs/heads/canary'
+    if: github.ref_name == github.event.repository.default_branch && (github.ref_name == 'canary' || github.ref_name == 'main')
     runs-on: ubuntu-latest
     environment: infisical-github-baml-language-release
     steps:

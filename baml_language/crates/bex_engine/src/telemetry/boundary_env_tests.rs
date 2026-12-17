@@ -110,7 +110,6 @@ fn from_boundary_env() {
   To continue, choose one:
     • Fix BOUNDARY_API_URL or boundary.api_url in baml.toml.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
-    • Disable recording: rerun with BAML_TELEMETRY=off.
 
   Execution cancelled."#
                 )

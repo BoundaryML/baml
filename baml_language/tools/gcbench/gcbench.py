@@ -92,9 +92,8 @@ class Variant:
 
     @property
     def env_vars(self):
-        """What a run adds to the inherited environment: no telemetry unless the
-        variant's env says otherwise."""
-        return {"BAML_TELEMETRY": "off"} | self.env
+        """What a run adds to the inherited environment."""
+        return dict(self.env)
 
     def describe(self):
         d = {"label": self.label, "env": self.env_vars, "pack_toml": self.pack_toml,
@@ -534,9 +533,10 @@ def gc_probe(inst, w, exe, timeout):
         root = Path(root)
         (root / "baml_src").mkdir()
         (root / "baml.toml").write_text('[package]\nname = "gcbench_probe"\n')
-        level = env_vars.get("BAML_TELEMETRY", "off")
+        level = env_vars.get("BAML_TELEMETRY")
+        probe_level = "low" if (not level or level.strip().lower() in ("off", "false", "0", "no")) else level
         env = run_env(inst) | {"BAML_HOME": str(root / ".baml"),
-                                     "BAML_TELEMETRY": "low" if level == "off" else level}
+                                     "BAML_TELEMETRY": probe_level}
         t = run_once([exe], env, timeout)
         if outcome(w, t)[0] != "ok":
             return {"error": f"probe run failed: {describe_failure(t) if t['exit'] != 'timeout' else 'timeout'}"}

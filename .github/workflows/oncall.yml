@@ -98,7 +98,7 @@ jobs:
         with:
           # Use a PAT so the generated pull_request event triggers CI.
           token: ${{ secrets.SAM_GITHUB_BOUNDARYML_READWRITE }}
-          base: canary
+          base: ${{ github.event.repository.default_branch || 'canary' }}
           branch: oncall/fill-schedule
           title: "oncall: fill schedule horizon"
           commit-message: "fill schedule to 4mo horizon"

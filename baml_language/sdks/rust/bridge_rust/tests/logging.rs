@@ -65,7 +65,6 @@ fn the_bridge_logs_only_through_the_log_facade() {
         .env(CHILD, "1")
         .env("BAML_LOG", "trace")
         .env("BAML_HOME", &home)
-        .env("BAML_TELEMETRY", "off")
         .env("BOUNDARY_API_KEY", "local")
         .env_remove("BOUNDARY_API_URL")
         .env_remove("BOUNDARY_PROJECT")

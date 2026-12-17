@@ -1,0 +1,63 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [parse] E0105
+
+  × Invalid trace hook directive on function `no_equals`.
+  │ Expected `/// baml:$trace=hook_name` with a function reference.
+  │ help: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.
+   ╭─[main.baml:5:1]
+ 5 │ /// baml:$trace
+   · ───────┬───────
+   ·        ╰── invalid directive
+   ╰────
+
+  [parse] E0105
+
+  × Invalid trace hook directive on function `empty_reference`.
+  │ Expected `/// baml:$trace=hook_name` with a function reference.
+  │ help: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.
+   ╭─[main.baml:8:1]
+ 8 │ /// baml:$trace=
+   · ────────┬───────
+   ·         ╰── invalid directive
+   ╰────
+
+  [parse] E0105
+
+  × Invalid trace hook directive on function `called_reference`.
+  │ Expected `/// baml:$trace=hook_name` with a function reference.
+  │ help: Use a function name without call parentheses, for example `/// baml:$trace=trace.empty_span`.
+    ╭─[main.baml:11:1]
+ 11 │ /// baml:$trace=trace.hidden()
+    · ───────────────┬──────────────
+    ·                ╰── invalid directive
+    ╰────
+
+  [parse] E0105
+
+  × The internal trace_passthrough directive must immediately precede a function definition.
+    ╭─[main.baml:14:1]
+ 14 │ //baml:trace_passthrough
+    · ────────────┬───────────
+    ·             ╰── invalid directive
+    ╰────
+
+  [parse] E0105
+
+  × `///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment
+    ╭─[main.baml:18:5]
+ 18 │     /// baml:$trace=missing
+    ·     ───────────┬───────────
+    ·                ╰── invalid directive
+    ╰────
+
+  [parse] E0105
+
+  × `///` doc comments and `//baml:` directives must directly precede the declaration they belong to; use `//` for a plain comment
+   ╭─[trailing.baml:3:1]
+ 3 │ /// baml:$trace=missing
+   · ───────────┬───────────
+   ·            ╰── invalid directive
+   ╰────

@@ -170,7 +170,7 @@ jobs:
         run: |
           all=()
           if env -u BAML_TOOLCHAIN baml test --help | grep -q -- --all; then all=(--all); fi
-          env -u BAML_TOOLCHAIN baml --agent-skill-check off --color never test "${all[@]}"
+          env -u BAML_TOOLCHAIN baml --color never test "${all[@]}"
 
       - name: Lint Bash
         working-directory: packaging/github-actions/baml-action

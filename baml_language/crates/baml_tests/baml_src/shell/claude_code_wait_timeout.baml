@@ -1,0 +1,61 @@
+// The Claude Code client's `timeout_ms` also bounds waiting for the process to
+// exit after it has produced its result and closed stdout. The timeout surfaces
+// as a `baml.errors.Timeout` that carries the configured duration.
+
+function CcTimeoutProbeSpec() -> string {
+    client: "openai/gpt-4o-mini"
+    prompt: `Return one string. ${ctx.output_format()}`
+}
+
+function cc_timeout_probe_input() -> ai.ModelTurnInput {
+    let spec = CcTimeoutProbeSpec@spec();
+    ai.ModelTurnInput {
+        prompt: spec.prompt_template,
+        journal: ai.Journal.new(spec),
+        toolbox: spec.tools(),
+        output_type: spec.output_type(),
+    }
+}
+
+// A fake `claude` executable that prints a result line, closes stdout, and
+// then keeps running.
+function cc_timeout_probe_script() -> string {
+    "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"result\"}'\nexec 1>&-\nexec sleep 60\n"
+}
+
+// "ok", or the first property of the thrown timeout that was wrong.
+function cc_process_wait_timeout_outcome() -> string {
+    let dir = baml.fs.make_temp_dir("baml-claude-code-timeout-");
+    defer { baml.fs.remove_dir_all(dir) }
+    let executable = baml.path.join([dir, "claude-code-timeout-probe.sh"]);
+    baml.fs.write(executable, cc_timeout_probe_script());
+    baml.fs.chmod(executable, 0o700);
+    let cl = claude_code.ClaudeCodeClient.new(
+        model = "offline-timeout-probe",
+        executable = executable,
+        // Leaves room for process startup and result parsing under load; the
+        // wait after the result is what must time out.
+        timeout_ms = 5000,
+    );
+    let _ = cl.invoke(cc_timeout_probe_input()) catch_all (e) {
+        let timeout: baml.errors.Timeout => {
+            if (!timeout.message.includes("timed out after 5000ms")) {
+                return `message: ${timeout.message}`;
+            }
+            if ((timeout.duration?.to_milliseconds() ?? -1n) != 5000n) {
+                return "the timeout does not carry the configured duration";
+            }
+            return "ok";
+        },
+        _ => { return `unexpected: ${e.to_string()}`; },
+    };
+    "accepted"
+}
+
+testset "claude_code_unix" {
+    if (baml.sys.platform() != "windows") {
+        test "claude_code_process_wait_respects_timeout" {
+            assert.equal(cc_process_wait_timeout_outcome(), "ok")
+        }
+    }
+}

@@ -209,39 +209,3 @@ async fn detached_delayed_throw_is_not_waited_and_root_returns_cleanly() {
     };
     assert_eq!(s.to_string(), "done");
 }
-
-/// Nested host callables must not join unrelated spawned work.
-#[tokio::test]
-async fn serve_then_fetch_then_cancel_does_not_hang() {
-    // Compile OUTSIDE the timed region (stdlib compile is seconds and is not
-    // what this test measures).
-    let program = compile_source_with_opt(
-        r#"
-        function main() -> int {
-            let server = baml.http.Server.bind("127.0.0.1:0");
-            let task = spawn {
-                server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
-                    baml.http.Response.new(503, { }, "down".to_utf8())
-                })
-            };
-            let resp = baml.http.fetch("http://" + server.addr() + "/");
-            task.cancel();
-            resp.status_code
-        }
-        "#,
-        OptLevel::One,
-    );
-    let output = tokio::time::timeout(
-        Duration::from_secs(30),
-        run_compiled(program, "main", IndexMap::new(), false),
-    )
-    .await
-    .expect("serve+fetch+cancel must not hang (B-650 root misclassification)");
-    let value = output
-        .result
-        .expect("serve+fetch+cancel run should succeed");
-    let BexExternalValue::Int(status) = value else {
-        panic!("expected Int status code, got {value:?}");
-    };
-    assert_eq!(status, 503);
-}

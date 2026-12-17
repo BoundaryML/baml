@@ -86,17 +86,6 @@ pub(crate) struct OutputArgs {
         display_order = 90
     )]
     pub diagnostic_format: Option<DiagnosticFormatChoice>,
-
-    #[arg(
-        long = "agent-skill-check",
-        value_enum,
-        value_name = "MODE",
-        help = "Control BAML agent skill validation",
-        default_value_t = AgentSkillCheckChoice::Auto,
-        global = true,
-        hide = true
-    )]
-    pub agent_skill_check: AgentSkillCheckChoice,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -140,23 +129,13 @@ pub(crate) enum DiagnosticFormatChoice {
     Concise,
 }
 
-#[derive(ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum AgentSkillCheckChoice {
-    /// Require a matching skill for agents; warn for humans.
-    #[default]
-    Auto,
-    /// Fail when the matching skill is missing or outdated.
-    Require,
-    /// Warn when the matching skill is missing or outdated.
-    Warn,
-    /// Skip agent skill validation.
-    Off,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentSkillCheckPolicy {
+    /// Fail immediately on command #1 when missing or mismatched (detected agents).
     Require,
-    Warn,
+    /// Warn on commands 1..=3 within 10 minutes per directory, then error on #4+.
+    WarnThenRequire,
+    /// Skip all validation and counter state (CI environments).
     Off,
 }
 
@@ -183,6 +162,7 @@ pub(crate) struct DiagnosticPolicy {
 
 #[derive(Clone, Copy)]
 struct OutputSignals {
+    is_ci: bool,
     running_in_agent: bool,
     color_forced: bool,
     stdout_auto_color: bool,
@@ -205,7 +185,7 @@ const DEFAULT_POLICY: OutputPolicy = OutputPolicy {
         show_error_codes: true,
     },
     progress: true,
-    agent_skill_check: AgentSkillCheckPolicy::Warn,
+    agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
 };
 
 static OUTPUT_POLICY: RwLock<OutputPolicy> = RwLock::new(DEFAULT_POLICY);
@@ -300,11 +280,12 @@ fn resolve(args: OutputArgs, signals: OutputSignals) -> OutputPolicy {
             DiagnosticFormatChoice::Concise => DiagnosticFormat::Concise,
         };
     }
-    policy.agent_skill_check = match args.agent_skill_check {
-        AgentSkillCheckChoice::Auto if signals.running_in_agent => AgentSkillCheckPolicy::Require,
-        AgentSkillCheckChoice::Auto | AgentSkillCheckChoice::Warn => AgentSkillCheckPolicy::Warn,
-        AgentSkillCheckChoice::Require => AgentSkillCheckPolicy::Require,
-        AgentSkillCheckChoice::Off => AgentSkillCheckPolicy::Off,
+    policy.agent_skill_check = if signals.is_ci {
+        AgentSkillCheckPolicy::Off
+    } else if signals.running_in_agent {
+        AgentSkillCheckPolicy::Require
+    } else {
+        AgentSkillCheckPolicy::WarnThenRequire
     };
 
     policy
@@ -327,7 +308,7 @@ impl OutputPreset {
                     show_error_codes: true,
                 },
                 progress: false,
-                agent_skill_check: AgentSkillCheckPolicy::Warn,
+                agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
             },
             Self::Human | Self::Auto => OutputPolicy {
                 stdout: StreamPolicy {
@@ -343,7 +324,7 @@ impl OutputPreset {
                     show_error_codes: true,
                 },
                 progress: true,
-                agent_skill_check: AgentSkillCheckPolicy::Warn,
+                agent_skill_check: AgentSkillCheckPolicy::WarnThenRequire,
             },
         }
     }
@@ -365,10 +346,11 @@ fn resolve_hyperlinks(choice: HyperlinkChoice, is_terminal: bool) -> bool {
     }
 }
 
-/// Capture the shared agent signal and each stream's terminal capabilities
+/// Capture the shared CI/agent signals and each stream's terminal capabilities
 /// before resolving output presets and the agent skill-check policy.
 fn output_signals() -> Result<OutputSignals, baml_env::EnvError> {
     Ok(OutputSignals {
+        is_ci: env_is_ci(),
         running_in_agent: baml_env::agent::detect()?.is_some(),
         color_forced: env_truthy("CLICOLOR_FORCE"),
         stdout_auto_color: auto_color(&console::Term::stdout()),
@@ -376,6 +358,15 @@ fn output_signals() -> Result<OutputSignals, baml_env::EnvError> {
         stdout_is_terminal: std::io::stdout().is_terminal(),
         stderr_is_terminal: std::io::stderr().is_terminal(),
     })
+}
+
+fn env_is_ci() -> bool {
+    baml_env::raw_var("CI").is_some_and(|value| is_ci_value(&value))
+}
+
+fn is_ci_value(value: &str) -> bool {
+    let v = value.trim().to_ascii_lowercase();
+    !v.is_empty() && !matches!(v.as_str(), "0" | "false" | "no" | "off")
 }
 
 fn auto_color(term: &console::Term) -> bool {
@@ -396,6 +387,7 @@ mod tests {
     use super::*;
 
     const INTERACTIVE: OutputSignals = OutputSignals {
+        is_ci: false,
         running_in_agent: false,
         color_forced: false,
         stdout_auto_color: true,
@@ -411,7 +403,6 @@ mod tests {
             color: None,
             hyperlinks: None,
             diagnostic_format: None,
-            agent_skill_check: AgentSkillCheckChoice::Auto,
         }
     }
 
@@ -453,7 +444,10 @@ mod tests {
         assert!(policy.stderr.hyperlinks);
         assert_eq!(policy.diagnostics.format, DiagnosticFormat::Human);
         assert!(policy.progress);
-        assert_eq!(policy.agent_skill_check, AgentSkillCheckPolicy::Warn);
+        assert_eq!(
+            policy.agent_skill_check,
+            AgentSkillCheckPolicy::WarnThenRequire
+        );
     }
 
     #[test]
@@ -491,31 +485,27 @@ mod tests {
     }
 
     #[test]
-    fn explicit_agent_skill_check_overrides_detection() {
-        for (choice, running_in_agent, expected) in [
-            (
-                AgentSkillCheckChoice::Require,
-                false,
-                AgentSkillCheckPolicy::Require,
-            ),
-            (
-                AgentSkillCheckChoice::Warn,
-                true,
-                AgentSkillCheckPolicy::Warn,
-            ),
-            (AgentSkillCheckChoice::Off, true, AgentSkillCheckPolicy::Off),
-        ] {
-            let mut output_args = args(OutputPreset::Auto);
-            output_args.agent_skill_check = choice;
+    fn ci_disables_skill_check_even_when_agent_is_detected() {
+        for running_in_agent in [false, true] {
             let policy = resolve(
-                output_args,
+                args(OutputPreset::Auto),
                 OutputSignals {
+                    is_ci: true,
                     running_in_agent,
                     ..INTERACTIVE
                 },
             );
+            assert_eq!(policy.agent_skill_check, AgentSkillCheckPolicy::Off);
+        }
+    }
 
-            assert_eq!(policy.agent_skill_check, expected);
+    #[test]
+    fn ci_value_parser_treats_truthy_values_as_ci() {
+        for truthy in ["true", "TRUE", "1", "yes", "on", "GitHub Actions", " true "] {
+            assert!(is_ci_value(truthy), "{truthy:?} should be truthy");
+        }
+        for falsy in ["", "   ", "0", "false", "FALSE", "no", "off", " false "] {
+            assert!(!is_ci_value(falsy), "{falsy:?} should be falsy");
         }
     }
 
