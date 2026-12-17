@@ -1,0 +1,11 @@
+[package]
+name = "versions"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+old = { package = "strsim", version = "=0.10.0" }
+strsim = "=0.11.1"
+
+[workspace]

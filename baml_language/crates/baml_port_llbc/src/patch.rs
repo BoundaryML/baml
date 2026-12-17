@@ -12,16 +12,19 @@
 //! tests, which the native build does not have.
 
 use anyhow::{Context, Result, bail};
-use cargo_metadata::{Metadata, MetadataCommand, Package, PackageId};
+use cargo_metadata::{Message, Metadata, MetadataCommand, Package, PackageId, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use syn::ext::IdentExt;
 
+use crate::cargo::Graph;
+use crate::units::Unit;
+
 /// A crate the bindings depend on.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub(crate) struct Krate {
-    /// The name code uses for it, which is Charon's.
+    /// Its name in the port (see `Unit`), which the bindings use too.
     pub name: String,
     pub package: String,
     pub version: String,
@@ -31,6 +34,8 @@ pub(crate) struct Krate {
     /// others come through `[patch.crates-io]`.
     pub member: bool,
     pub features: Vec<String>,
+    /// What its own code calls the crates it depends on, by `name`.
+    pub externs: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -49,7 +54,8 @@ pub(crate) struct Sources {
     /// the bindings can build and take apart their values. One a macro
     /// declares keeps the visibility the macro gives it.
     open_types: BTreeSet<String>,
-    /// The directory each crate's package was copied from, by crate name.
+    /// The directory each crate's package was copied from, as Charon writes it,
+    /// by crate name.
     originals: BTreeMap<String, PathBuf>,
     /// The directory Charon ran in, which relative source paths start from.
     workspace: Option<PathBuf>,
@@ -88,6 +94,26 @@ impl Sources {
         Some(self.crates.get(krate)?.path.join(rel))
     }
 
+    /// Whether code in the crate `from` can name items of `to`: they are the
+    /// same, or `from` depends on `to`, if only through others. Any other
+    /// dependency added to `from` could make a cycle.
+    pub(crate) fn can_name(&self, from: &str, to: &str) -> bool {
+        let mut seen = BTreeSet::from([from]);
+        let mut next = vec![from];
+        while let Some(krate) = next.pop() {
+            if krate == to {
+                return true;
+            }
+            let externs = self.crates.get(krate).into_iter().flat_map(|k| &k.externs);
+            next.extend(
+                externs
+                    .map(|(name, _)| name.as_str())
+                    .filter(|n| seen.insert(n)),
+            );
+        }
+        false
+    }
+
     pub(crate) fn is_test_only(&self, key: &str) -> bool {
         self.test_only.iter().any(|p| {
             key == p
@@ -106,6 +132,10 @@ const ALIAS: &str = "__baml_port_";
 
 /// The patched copies live in `out/rust`.
 const DIR: &str = "rust";
+
+/// The directory, in the copy of the workspace, of the copies of packages that
+/// are for one program.
+const BINS: &str = "__bins";
 
 /// Copies and patches the workspace at `dir` and every crate it depends on.
 pub(crate) fn from_cargo(dir: &Path, out: &Path) -> Result<Sources> {
@@ -139,7 +169,14 @@ pub(crate) fn from_cargo(dir: &Path, out: &Path) -> Result<Sources> {
         sources.lock = Some(lock);
     }
     let pkgs: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
-    let host = Cfg::host()?;
+    let units = crate::units::units(&meta, &graph)?;
+    let build = Build {
+        cfg: Cfg::host()?,
+        script_cfgs: script_cfgs(&meta, &graph)?,
+        meta: &meta,
+        units: &units,
+        out,
+    };
     for id in &graph.members {
         let p = pkgs[id];
         let root = p
@@ -150,7 +187,22 @@ pub(crate) fn from_cargo(dir: &Path, out: &Path) -> Result<Sources> {
             .as_std_path()
             .strip_prefix(ws_root)
             .with_context(|| format!("member {} is outside the workspace", p.name))?;
-        add_package(&mut sources, &host, out, &meta, p, &ws_copy.join(rel), true)?;
+        let copy = ws_copy.join(rel);
+        let mut own = units.iter().filter(|u| u.package == *id);
+        // Cargo builds one library per package, so a program is a library of
+        // its own in another copy, unless the package has no library.
+        let first = own.clone().find(|u| u.bin.is_none()).or_else(|| own.next());
+        for u in units.iter().filter(|u| u.package == *id) {
+            if first.is_some_and(|f| f.name == u.name) {
+                build.add(&mut sources, p, u, &copy)?;
+            } else {
+                let copy_of_bin = ws_copy.join(BINS).join(&u.name);
+                copy_dir(root.as_std_path(), &out.join(&copy_of_bin))?;
+                let library = first.filter(|f| f.bin.is_none());
+                separate(p, u, library.map(|_| &*copy), &copy_of_bin, &ws_copy, out)?;
+                build.add(&mut sources, p, u, &copy_of_bin)?;
+            }
+        }
     }
     for id in &graph.deps {
         let p = pkgs[id];
@@ -160,7 +212,9 @@ pub(crate) fn from_cargo(dir: &Path, out: &Path) -> Result<Sources> {
             .context("manifest has no directory")?;
         let copy = Path::new(DIR).join(format!("{}-{}", p.name, p.version));
         copy_dir(root.as_std_path(), &out.join(&copy))?;
-        add_package(&mut sources, &host, out, &meta, p, &copy, false)?;
+        for u in units.iter().filter(|u| u.package == *id) {
+            build.add(&mut sources, p, u, &copy)?;
+        }
     }
     Ok(sources)
 }
@@ -184,6 +238,7 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
         Cfg::host()?,
         &out.join(&copy).join("src/lib.rs"),
         krate,
+        krate,
     )?;
     sources.crates.insert(
         krate.to_owned(),
@@ -194,75 +249,208 @@ pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources>
             path: copy,
             member: true,
             features: vec![],
+            externs: BTreeMap::new(),
         },
     );
     Ok(sources)
 }
 
-fn add_package(
-    sources: &mut Sources,
-    host: &Cfg,
-    out: &Path,
-    meta: &Metadata,
-    p: &Package,
-    copy: &Path,
-    member: bool,
-) -> Result<()> {
-    let root = p
-        .manifest_path
-        .parent()
-        .context("manifest has no directory")?;
-    let features: Vec<String> = meta
-        .resolve
-        .as_ref()
-        .and_then(|r| r.nodes.iter().find(|n| n.id == p.id))
-        .map(|n| n.features.iter().map(ToString::to_string).collect())
-        .unwrap_or_default();
-    let cfg = host.with_features(&features);
-    let lib = p.targets.iter().find(|t| t.is_lib() || t.is_proc_macro());
-    let target = match lib {
-        Some(t) => t,
-        // A member with only a binary becomes a library too.
-        None => {
-            let Some(bin) = p.targets.iter().find(|t| t.is_bin()).filter(|_| member) else {
-                return Ok(());
-            };
-            let rel = bin.src_path.strip_prefix(root)?;
-            make_lib(&out.join(copy).join("Cargo.toml"), rel.as_str())?;
-            bin
+/// The `--cfg`s the build scripts of `graph` pass to rustc, by package.
+fn script_cfgs(meta: &Metadata, graph: &Graph) -> Result<BTreeMap<PackageId, Vec<String>>> {
+    let built: BTreeSet<&PackageId> = graph.members.iter().chain(&graph.deps).collect();
+    let mut targets = meta
+        .packages
+        .iter()
+        .filter(|p| built.contains(&p.id))
+        .flat_map(|p| &p.targets);
+    if !targets.any(cargo_metadata::Target::is_custom_build) {
+        return Ok(BTreeMap::new());
+    }
+    let output = std::process::Command::new("cargo")
+        .current_dir(&meta.workspace_root)
+        .args(["check", "--quiet", "--locked", "--workspace"])
+        .args(["--message-format", "json"])
+        .output()
+        .context("running `cargo check`")?;
+    if !output.status.success() {
+        bail!(
+            "`cargo check` failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let mut cfgs = BTreeMap::new();
+    for message in Message::parse_stream(output.stdout.as_slice()) {
+        if let Message::BuildScriptExecuted(script) = message? {
+            cfgs.insert(script.package_id, script.cfgs);
         }
-    };
-    let name = target.name.replace('-', "_");
-    let rel = target.src_path.strip_prefix(root)?;
-    patch_crate(sources, cfg, &out.join(copy).join(rel.as_std_path()), &name)?;
-    sources
-        .originals
-        .insert(name.clone(), root.as_std_path().to_owned());
-    sources.crates.insert(
-        name.clone(),
-        Krate {
-            name,
-            package: p.name.to_string(),
-            version: p.version.to_string(),
-            path: copy.to_owned(),
-            member,
-            features,
-        },
-    );
+    }
+    Ok(cfgs)
+}
+
+/// What the copies of a build's crates are made from.
+struct Build<'a> {
+    meta: &'a Metadata,
+    units: &'a [Unit],
+    cfg: Cfg,
+    script_cfgs: BTreeMap<PackageId, Vec<String>>,
+    out: &'a Path,
+}
+
+impl Build<'_> {
+    /// Patches `copy`, a copy of the package `p`, as the crate `unit`.
+    fn add(&self, sources: &mut Sources, p: &Package, unit: &Unit, copy: &Path) -> Result<()> {
+        let features: Vec<String> = self
+            .meta
+            .resolve
+            .as_ref()
+            .and_then(|r| r.nodes.iter().find(|n| n.id == p.id))
+            .map(|n| n.features.iter().map(ToString::to_string).collect())
+            .unwrap_or_default();
+        let mut cfg = self.cfg.with_features(&features);
+        if let Some(of_script) = self.script_cfgs.get(&p.id) {
+            cfg.set.extend(Cfg::parse(&of_script.join("\n")).set);
+        }
+        let of_unit = |t: &&Target| match &unit.bin {
+            Some(bin) => t.is_bin() && t.name == *bin,
+            None => t.is_lib() || t.is_proc_macro(),
+        };
+        let target = p.targets.iter().find(of_unit);
+        let target = target.with_context(|| format!("`{}` has no target", unit.name))?;
+        let rel = target.src_path.as_std_path().strip_prefix(&unit.root)?;
+        let dir = self.out.join(copy);
+        if unit.bin.is_some() {
+            let path = rel.to_str().context("a source path is not UTF-8")?;
+            make_lib(&dir.join("Cargo.toml"), &unit.name, path)?;
+        }
+        patch_crate(sources, cfg, &dir.join(rel), &unit.name, &unit.rustc_name)?;
+        sources
+            .originals
+            .insert(unit.name.clone(), unit.sources.clone());
+        let separate = copy.components().any(|c| c.as_os_str() == BINS);
+        sources.crates.insert(
+            unit.name.clone(),
+            Krate {
+                name: unit.name.clone(),
+                package: if separate {
+                    unit.name.clone()
+                } else {
+                    p.name.to_string()
+                },
+                version: p.version.to_string(),
+                path: copy.to_owned(),
+                member: unit.member,
+                features,
+                externs: crate::units::externs(self.meta, self.units, unit),
+            },
+        );
+        Ok(())
+    }
+}
+
+/// Makes `copy`, a copy of the package `p`, a package with just the program
+/// `unit`, which depends on the copy of the package's library, if it has one.
+fn separate(
+    p: &Package,
+    unit: &Unit,
+    library: Option<&Path>,
+    copy: &Path,
+    workspace: &Path,
+    out: &Path,
+) -> Result<()> {
+    let up = "../".repeat(copy.strip_prefix(workspace)?.components().count());
+    let root = unit
+        .root
+        .strip_prefix(&unit.workspace)
+        .context("a member is outside the workspace")?;
+    let original = format!("{up}{}", root.display());
+    edit_manifest(&out.join(copy).join("Cargo.toml"), |doc| {
+        for key in [
+            "lib",
+            "bin",
+            "test",
+            "bench",
+            "example",
+            "workspace",
+            "dev-dependencies",
+        ] {
+            doc.remove(key);
+        }
+        doc["package"]["name"] = toml_edit::value(&unit.name);
+        doc["package"]["autobins"] = toml_edit::value(false);
+        relocate(doc.as_table_mut(), &original);
+        for (_, table) in doc
+            .get_mut("target")
+            .and_then(|t| t.as_table_like_mut())
+            .into_iter()
+            .flat_map(|t| t.iter_mut())
+        {
+            if let Some(table) = table.as_table_like_mut() {
+                relocate(table, &original);
+            }
+        }
+        if let Some(library) = library {
+            let mut t = toml_edit::InlineTable::new();
+            let path = format!("{up}{}", library.strip_prefix(workspace)?.display());
+            t.insert("path", path.into());
+            doc.entry("dependencies")
+                .or_insert_with(toml_edit::table)
+                .as_table_like_mut()
+                .context("`dependencies` is not a table in the manifest")?
+                .insert(&p.name, toml_edit::value(t));
+        }
+        Ok(())
+    })?;
+    // A workspace lists its members, and a package alone in one is its root.
+    let manifest = out.join(workspace).join("Cargo.toml");
+    edit_manifest(&manifest, |doc| {
+        if let Some(members) = doc
+            .get_mut("workspace")
+            .and_then(|w| w.get_mut("members"))
+            .and_then(|m| m.as_array_mut())
+        {
+            members.push(format!("{BINS}/{}", unit.name));
+        }
+        Ok(())
+    })
+}
+
+/// Makes the path dependencies in `table` start from `original`.
+fn relocate(table: &mut dyn toml_edit::TableLike, original: &str) {
+    for kind in ["dependencies", "build-dependencies"] {
+        let deps = table.get_mut(kind).and_then(|d| d.as_table_like_mut());
+        for (_, dep) in deps.into_iter().flat_map(|d| d.iter_mut()) {
+            let Some(dep) = dep.as_table_like_mut() else {
+                continue;
+            };
+            if let Some(path) = dep.get("path").and_then(|p| p.as_str()) {
+                let path = format!("{original}/{path}");
+                dep.insert("path", toml_edit::value(path));
+            }
+        }
+    }
+}
+
+fn edit_manifest(
+    manifest: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<()>,
+) -> Result<()> {
+    let mut doc: toml_edit::DocumentMut = std::fs::read_to_string(manifest)?
+        .parse()
+        .with_context(|| format!("parsing {}", manifest.display()))?;
+    edit(&mut doc)?;
+    std::fs::write(manifest, doc.to_string())?;
     Ok(())
 }
 
-/// Adds a `[lib]` target at `path` to the manifest.
-fn make_lib(manifest: &Path, path: &str) -> Result<()> {
-    let text = std::fs::read_to_string(manifest)?;
-    let mut doc: toml_edit::DocumentMut = text
-        .parse()
-        .with_context(|| format!("parsing {}", manifest.display()))?;
-    let mut lib = toml_edit::Table::new();
-    lib.insert("path", toml_edit::value(path));
-    doc.insert("lib", toml_edit::Item::Table(lib));
-    std::fs::write(manifest, doc.to_string())?;
-    Ok(())
+/// Adds a `[lib]` target `name` at `path` to the manifest.
+fn make_lib(manifest: &Path, name: &str, path: &str) -> Result<()> {
+    edit_manifest(manifest, |doc| {
+        let mut lib = toml_edit::Table::new();
+        lib.insert("name", toml_edit::value(name));
+        lib.insert("path", toml_edit::value(path));
+        doc.insert("lib", toml_edit::Item::Table(lib));
+        Ok(())
+    })
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<()> {
@@ -297,7 +485,15 @@ fn copy_link(_: &Path, _: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn patch_crate(sources: &mut Sources, cfg: Cfg, root: &Path, krate: &str) -> Result<()> {
+/// `name` is what the port calls the crate, and `rustc_name` what the crates
+/// that depend on it do.
+fn patch_crate(
+    sources: &mut Sources,
+    cfg: Cfg,
+    root: &Path,
+    name: &str,
+    rustc_name: &str,
+) -> Result<()> {
     let dir = root
         .parent()
         .context("crate root has no directory")?
@@ -306,14 +502,17 @@ fn patch_crate(sources: &mut Sources, cfg: Cfg, root: &Path, krate: &str) -> Res
         sources,
         cfg,
         seen: BTreeSet::new(),
+        rustc_name,
     };
-    p.file(root, &dir, krate, false)
+    p.file(root, &dir, name, false)
 }
 
 struct Patcher<'s> {
     sources: &'s mut Sources,
     cfg: Cfg,
     seen: BTreeSet<PathBuf>,
+    /// What the crates that depend on this one call it.
+    rustc_name: &'s str,
 }
 
 impl Patcher<'_> {
@@ -356,7 +555,7 @@ impl Patcher<'_> {
             match item {
                 syn::Item::Mod(m) => {
                     strip_lint_levels(&mut m.attrs);
-                    let shadows_crate = !path.contains("::") && m.ident.unraw() == path;
+                    let shadows_crate = !path.contains("::") && m.ident.unraw() == self.rustc_name;
                     if shadows_crate && !matches!(m.vis, syn::Visibility::Public(_)) {
                         let alias =
                             syn::Ident::new(&format!("{ALIAS}{}", m.ident.unraw()), m.ident.span());
@@ -387,6 +586,10 @@ impl Patcher<'_> {
                         let flat = dir.join(format!("{name}.rs"));
                         let nested = dir.join(&name).join("mod.rs");
                         let file = if flat.exists() { flat } else { nested };
+                        // Published crates can leave out the files of their tests.
+                        if child_test && !file.exists() {
+                            continue;
+                        }
                         if !file.exists() {
                             bail!("module {child} has no file in {}", dir.display());
                         }
@@ -716,7 +919,7 @@ mod tests {
         std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
         let mut sources = Sources::default();
         let cfg = Cfg::parse("unix\n");
-        patch_crate(&mut sources, cfg, &root, "k").unwrap();
+        patch_crate(&mut sources, cfg, &root, "k", "k").unwrap();
         let u = std::fs::read_to_string(dir.path().join("u.rs")).unwrap();
         assert!(u.contains("pub fn on_unix"), "{u}");
         let lib = std::fs::read_to_string(&root).unwrap();
@@ -743,7 +946,7 @@ mod tests {
         .unwrap();
         std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
         let lib = std::fs::read_to_string(&root).unwrap();
         let u = std::fs::read_to_string(dir.path().join("u.rs")).unwrap();
         assert!(lib.contains("pub mod u;"), "{lib}");
@@ -763,7 +966,7 @@ mod tests {
         std::fs::write(dir.path().join("k.rs"), "pub fn f() {}\nfn g() {}\n").unwrap();
         std::fs::write(dir.path().join("memmem.rs"), "").unwrap();
         let mut sources = Sources::default();
-        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k").unwrap();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
         let lib = std::fs::read_to_string(&root).unwrap();
         assert!(lib.contains("\nmod k;"), "{lib}");
         assert!(lib.contains("pub mod __baml_port_k"), "{lib}");

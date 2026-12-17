@@ -18,8 +18,8 @@ use crate::patch::{Krate, Sources};
 use anyhow::Result;
 use charon_lib::ast::{
     Field, FieldId, FunDecl, FunDeclId, FunSource, GlobalDeclId, GlobalSource, ImplElem, IntegerTy,
-    ItemId, PathElem, RefKind, Region, ScalarTy, Ty, TyKind, TypeDeclId, TypeDeclKind, TypeDeclRef,
-    Variant, VariantId,
+    ItemId, PathElem, RefKind, Region, ScalarTy, TraitDeclRef, Ty, TyKind, TypeDeclId,
+    TypeDeclKind, TypeDeclRef, Variant, VariantId,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -389,7 +389,7 @@ impl Gen<'_, '_> {
             }
             FunSource::TraitImpl { trait_ref, .. } => format!(
                 "{}::{}({args})",
-                self.trait_path(trait_ref.id)?,
+                self.implemented(trait_ref, d, f)?,
                 ident(&self.cx.short(d.def_id))
             ),
             FunSource::GlobalInitializer(g) => self.global_path(g.id)?,
@@ -502,16 +502,23 @@ impl Gen<'_, '_> {
             let ty = p.param_ty();
             let name = p.rust_name();
             let name = match p.pass {
-                Pass::Borrow(_) => name.to_owned(),
-                // The function may have declared it `mut`.
-                Pass::Value | Pass::Replaced => format!("mut {name}"),
+                Pass::Borrow(RefKind::Shared) => name.to_owned(),
+                // The function may have declared it `mut`, and the statements
+                // borrow it anew.
+                Pass::Borrow(RefKind::Mut) | Pass::Value | Pass::Replaced => format!("mut {name}"),
                 Pass::Refilled => {
                     let at = outline::AT;
                     let _ = write!(prelude, "let {name} = &mut {at}{name};");
                     format!("mut {at}{name}")
                 }
             };
-            params.push(format!("{name}: {}", self.ty(&ty)?));
+            let written = match ty.kind() {
+                TyKind::Ref(Region::Static, to, RefKind::Shared) if matches!(to.kind(), TyKind::Adt(r) if self.cx.adt(r) == Adt::Str) => {
+                    "&'static str".to_owned()
+                }
+                _ => self.ty(&ty)?,
+            };
+            params.push(format!("{name}: {written}"));
             args.push(self.param(&mut b, &ty, &format!("__p{i}"))?);
         }
         let call = format!("{module}::{}::{name}({})", outline::MODULE, args.join(", "));
@@ -636,6 +643,32 @@ impl Gen<'_, '_> {
     }
 
     /// A trait's path as user code names it.
+    /// What a method of the impl of `of` that `d` is in is called on: the
+    /// trait, or the type as the trait when no `self` tells rustc the type.
+    fn implemented(&self, of: &TraitDeclRef, d: &FunDecl, f: &FnInst) -> Result<String, String> {
+        let path = self.trait_path(of.id)?;
+        if crate::cx::takes_self(&d.signature) {
+            return Ok(path);
+        }
+        let mut types = vec![];
+        for t in &of.generics.types {
+            let t = if f.is_whole() {
+                t.clone()
+            } else {
+                crate::inst::instantiate(t.clone(), &f.args)
+            };
+            types.push(self.ty(&t)?);
+        }
+        let Some((own, args)) = types.split_first() else {
+            return Ok(path);
+        };
+        Ok(if args.is_empty() {
+            format!("<{own} as {path}>")
+        } else {
+            format!("<{own} as {path}<{}>>", args.join(", "))
+        })
+    }
+
     fn trait_path(&self, id: impl Into<ItemId> + Copy) -> Result<String, String> {
         let key = self.cx.item_key(id);
         let segs: Vec<&str> = key.split("::").collect();

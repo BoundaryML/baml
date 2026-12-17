@@ -1695,8 +1695,5 @@ fn unions_of_classes_that_hold_rust_classes_are_owned() {
     let bare = TyTemplate::Union(Box::new([class_ty(0), class_ty(2)]));
     let bcu = pass_through_bcu(types(), bare);
     let err = generate_workspace("unions", &bcu, &[], &default_test_opts());
-    assert!(matches!(
-        err,
-        Err(CodegenError::RequiresGcDirective { .. })
-    ));
+    assert!(matches!(err, Err(CodegenError::RequiresGcDirective { .. })));
 }

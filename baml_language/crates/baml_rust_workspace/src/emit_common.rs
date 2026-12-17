@@ -1104,7 +1104,7 @@ impl OwnedGenerics {
     }
 
     /// The parameters of `__from_raw_with` that make each `rust class`.
-    fn from_callbacks(&self) -> Vec<TokenStream> {
+    fn decode_callbacks(&self) -> Vec<TokenStream> {
         let each = self.params.iter().zip(&self.callbacks);
         each.map(|(gp, cb)| {
             quote! {
@@ -1115,7 +1115,7 @@ impl OwnedGenerics {
     }
 
     /// The parameters of `__to_raw_with` that encode each `rust class`.
-    fn to_callbacks(&self) -> Vec<TokenStream> {
+    fn encode_callbacks(&self) -> Vec<TokenStream> {
         let each = self.params.iter().zip(&self.callbacks);
         each.map(|(gp, cb)| {
             quote! {
@@ -1175,12 +1175,7 @@ fn render_concrete_union(
                 }
             }
         });
-        let dec = render_from_raw_expr(
-            vty,
-            mctx,
-            &quote! { ctx },
-            &quote! { raw },
-        );
+        let dec = render_from_raw_expr(vty, mctx, &quote! { ctx }, &quote! { raw });
         let check = match vty {
             PlannedTy::Int => quote! {
                 if let ::core::option::Option::Some(v) = raw.as_int() {
@@ -1279,12 +1274,7 @@ fn render_concrete_union(
         };
         decode_checks.push(check);
 
-        let enc = render_to_raw_expr(
-            vty,
-            mctx,
-            &quote! { ctx },
-            &quote! { v },
-        );
+        let enc = render_to_raw_expr(vty, mctx, &quote! { ctx }, &quote! { v });
         encode_arms.push(quote! { Self::#vi(v) => #enc });
 
         let si = rust_ident(&format!("__ts{idx}"));
@@ -1309,8 +1299,8 @@ fn render_concrete_union(
     };
 
     if !rust_classes.is_empty() {
-        let from_cb_params = generics.from_callbacks();
-        let to_cb_params = generics.to_callbacks();
+        let from_cb_params = generics.decode_callbacks();
+        let to_cb_params = generics.encode_callbacks();
         return quote! {
             #[derive(Debug, Clone)]
             pub enum #union_ty {
@@ -1593,8 +1583,8 @@ fn render_common_node(
                         }
                     } else {
                         // Generic `Owned<__R0, ...>` for plain classes containing same-crate `rust class` fields.
-                        let from_cb_params = generics.from_callbacks();
-                        let to_cb_params = generics.to_callbacks();
+                        let from_cb_params = generics.decode_callbacks();
+                        let to_cb_params = generics.encode_callbacks();
                         quote! {
                             #[derive(Debug, Clone)]
                             pub struct Owned<#(#gp_idents),*> {

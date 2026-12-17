@@ -494,6 +494,7 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
         let name = cx.fn_name(d.def_id);
         cx.current.borrow_mut().clone_from(&name);
         let mut l = Lower::new(cx, &d.generics, body, cx.is_unit(&d.signature.output));
+        l.of = Some(d.def_id);
         let outlines = boundary.outlines.get(&d.def_id).into_iter().flatten();
         l.outlines = outlines
             .enumerate()

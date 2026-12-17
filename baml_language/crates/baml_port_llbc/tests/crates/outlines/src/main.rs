@@ -110,6 +110,42 @@ fn seek_before_start(text: &str, by: i64) -> std::io::Result<i64> {
     Ok(by + 1)
 }
 
+fn line_length(reader: &mut Reader) -> u64 {
+    reader.scan(1) as u64
+}
+
+/// The statement lends a local that the function declared `mut`.
+fn length_after(text: &str, by: i64) -> u64 {
+    let mut reader = Reader::new(text);
+    let sum = reader.inner.seek(SeekFrom::Current(by)).unwrap_or(0) + line_length(&mut reader);
+    sum * 2
+}
+
+/// The statement needs the `use` of the block it is in.
+fn bytes_after(text: &str, by: u64) -> usize {
+    let mut left = 0;
+    if by > 0 {
+        use std::io::Read as _;
+        let mut inner = Cursor::new(text.as_bytes().to_vec());
+        inner.set_position(by);
+        left += inner.bytes().count();
+    }
+    left * 3
+}
+
+/// The statement borrows a local it only reads, next to others' text.
+fn longest_name(reader: &mut Reader, text: &str, names: &[String]) -> String {
+    let own = text.to_uppercase();
+    let mut longest = 0;
+    if reader.inner.position() == 0 {
+        let all = std::iter::once(&own)
+            .chain(names)
+            .map(|own| String::len(&own));
+        longest += all.max().unwrap_or(0);
+    }
+    format!("{own} {longest}")
+}
+
 /// Data without a `Clone`.
 enum Order {
     Name,
@@ -253,6 +289,10 @@ fn print_to<S: Sink>(sink: S, texts: &[&str]) -> (S, usize) {
 }
 
 fn main() {
+    println!("{}", bytes_after("one", 1));
+    let names = ["four".to_string(), "seven".to_string()];
+    println!("{}", longest_name(&mut Reader::new("a"), "six", &names));
+    println!("{}", length_after("one\nthree\n", 4));
     let (lines, read) = print_to(Lines(vec![]), &["abc\nd", "xyz"]);
     println!("printed {} {read}", lines.0.join("|"));
     println!("printed {}", print_to(Count(0), &["abc\nd", "xyz"]).0.0);
@@ -285,7 +325,11 @@ fn main() {
             Err(err) => println!("{:?}", err.kind()),
         }
     }
-    println!("after {} {}", reader.position_after(1), reader.position_after(9));
+    println!(
+        "after {} {}",
+        reader.position_after(1),
+        reader.position_after(9)
+    );
     let mut words = vec![];
     add_line(&mut reader, &mut words);
     add_line(&mut reader, &mut words);
@@ -327,7 +371,8 @@ impl Search {
     /// The statement reads only fields.
     fn first_at(&self, text: &str) -> u64 {
         let mut cursor = Cursor::new(text);
-        let at = cursor.seek(SeekFrom::Start(self.start)).unwrap_or(0) + self.patterns.all.len() as u64;
+        let at =
+            cursor.seek(SeekFrom::Start(self.start)).unwrap_or(0) + self.patterns.all.len() as u64;
         self.runs.set(self.runs.get() + 1);
         if self.patterns.literal { at } else { at + 100 }
     }

@@ -149,7 +149,7 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
 
 /// Starts the part of a patched file that holds outlines, which runs to
 /// the end of the file.
-const OUTLINES: &str = "\n// Statements `baml port` keeps in Rust.\n";
+const OUTLINES: &str = "\n// Statements the port keeps in Rust.\n";
 
 /// The files that hold outlines, from one fill to the next.
 const OUTLINED: &str = "outlined.json";
@@ -442,33 +442,26 @@ fn add_named_crates(
         let item: syn::Item = syn::parse_str(item).with_context(|| format!("parsing {key}"))?;
         named.visit_item(&item);
     }
-    let manifest = out.join(&own.path).join("Cargo.toml");
-    let doc: toml_edit::DocumentMut = std::fs::read_to_string(&manifest)?.parse()?;
-    let deps = doc.get("dependencies").and_then(|d| d.as_table_like());
     let mut missing: Vec<&Krate> = crates
         .iter()
         .filter(|k| k.name != own.name && named.0.contains(&k.name))
-        .filter(|k| !deps.is_some_and(|d| d.contains_key(&k.name) || d.contains_key(&k.package)))
         .collect();
-    let alias = |k: &Krate| {
-        let package =
-            |d: &toml_edit::Item| d.get("package").and_then(|p| p.as_str()).map(str::to_owned);
-        let mut all = deps?.iter();
-        let (name, _) = all.find(|(_, d)| package(d).as_ref() == Some(&k.package))?;
-        Some((k.name.clone(), name.replace('-', "_")))
-    };
-    let aliases: BTreeMap<String, String> = missing.iter().filter_map(|k| alias(k)).collect();
-    if !aliases.is_empty() {
+    let aliases: BTreeMap<String, String> = missing
+        .iter()
+        .filter_map(|k| Some((k.name.clone(), own.externs.get(&k.name)?.clone())))
+        .collect();
+    if aliases.iter().any(|(name, to)| name != to) {
         for (_, item) in fns.iter_mut() {
             let mut parsed: syn::Item = syn::parse_str(item)?;
             syn::visit_mut::VisitMut::visit_item_mut(&mut Rename(&aliases), &mut parsed);
             *item = parsed.to_token_stream().to_string();
         }
-        missing.retain(|k| !aliases.contains_key(&k.name));
     }
+    missing.retain(|k| !aliases.contains_key(&k.name));
     if missing.is_empty() {
         return Ok(());
     }
+    let manifest = out.join(&own.path).join("Cargo.toml");
     add_dependencies(&manifest, own.path.components().count(), missing)
 }
 
@@ -477,8 +470,9 @@ fn add_patches(manifest: &Path, crates: &[Krate]) -> Result<()> {
     let mut table = toml_edit::Table::new();
     for k in crates.iter().filter(|k| !k.member) {
         let mut t = toml_edit::InlineTable::new();
+        t.insert("package", k.package.as_str().into());
         t.insert("path", from_out(1, &k.path).into());
-        table.insert(&k.package, toml_edit::value(t));
+        table.insert(&k.name, toml_edit::value(t));
     }
     let mut patch = toml_edit::Table::new();
     patch.set_implicit(true);

@@ -70,7 +70,9 @@ pub(crate) fn settle(data: &mut CrateData, sources: &patch::Sources, choices: &m
             assert!(added > 0, "asked twice for {asked:?}");
             continue;
         }
-        let (callers, generic) = specialize::candidates(&cx, &boundary);
+        let (callers, generic) = specialize::candidates(&cx, &boundary, &|krate| {
+            sources.crates.get(krate).is_some_and(|k| k.member)
+        });
         let plan = choices.specializer.plan(&cx, callers, &generic);
         if !plan.is_empty() {
             drop(cx);

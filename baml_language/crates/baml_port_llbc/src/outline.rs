@@ -164,6 +164,18 @@ impl Outline {
         }
     }
 
+    /// The types its signature names.
+    fn types(&self) -> impl Iterator<Item = &Ty> {
+        let exit = match &self.exit {
+            Exit::Returns(t) | Exit::Always(t) => Some(t),
+            Exit::Finishes | Exit::ReturnsUnit => None,
+        };
+        let params = self.params.iter().map(|p| &p.ty);
+        let results = self.results.iter().map(|r| &r.ty);
+        let rest = exit.into_iter().chain(&self.throws).chain(&self.self_ty);
+        params.chain(results).chain(rest)
+    }
+
     /// What it returns when it does not throw, in BAML; `None` for nothing.
     pub(crate) fn value_ty(&self, cx: &Cx, g: &GenericParams) -> Option<B> {
         let results = self.results_ty(cx, g);
@@ -309,19 +321,21 @@ impl<'c, 'a> Outliner<'c, 'a> {
             return Err("a call comes from another file".into());
         }
         let is_item = |s: &&syn::Stmt| matches!(s, syn::Stmt::Item(_));
-        let own_uses = block.stmts.iter().filter_map(|s| match s {
-            syn::Stmt::Item(syn::Item::Use(u)) => Some((vec![], u.to_token_stream().to_string())),
-            _ => None,
-        });
+        let mut own_uses = Uses(vec![]);
+        own_uses.visit_block(block);
         let test_uses = ast.items.iter().filter_map(|item| match item {
             syn::Item::Use(u) if crate::emit::is_test(d) => {
                 let mut names = vec![];
                 functions(&u.tree, &mut names);
-                Some((names, test_use(u)?.to_string()))
+                Some(Use {
+                    names,
+                    text: test_use(u)?.to_string(),
+                    block: None,
+                })
             }
             _ => None,
         });
-        let uses = own_uses.chain(test_uses).collect();
+        let uses = own_uses.0.into_iter().chain(test_uses).collect();
         let inner = block.stmts.iter().filter_map(|s| match s {
             syn::Stmt::Item(item) => Some(item),
             _ => None,
@@ -333,6 +347,13 @@ impl<'c, 'a> Outliner<'c, 'a> {
             accept: &|o| {
                 if o.self_ty.is_some() && !self_ty.as_ref().is_some_and(is_closed) {
                     return Err("its `Self` has no type".into());
+                }
+                let mut crates = o.types().flat_map(|t| crates_of(self.cx, t));
+                let foreign = |k: &String| {
+                    self.sources.has_crate(k) && !self.sources.can_name(&file.crate_name, k)
+                };
+                if let Some(k) = crates.find(foreign) {
+                    return Err(format!("its crate does not depend on `{k}`"));
                 }
                 if let Some(p) = parameters.iter().find(|p| mentions_word(&o.source, p)) {
                     return Err(format!("it names the type parameter `{p}`"));
@@ -769,7 +790,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
                 {
                     s = syn::parse_quote!(return #e;);
                 }
-                Compared(&params).visit_stmt_mut(&mut s);
+                Reads(params.iter().collect()).visit_stmt_mut(&mut s);
                 if !matches!(exit, Exit::Always(_)) {
                     rewrite.visit_stmt_mut(&mut s);
                     // What the outline returns follows its last statement.
@@ -784,9 +805,12 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let with_uses = |tokens: &TokenStream| {
             let source = tokens.to_string();
             let named = |name: &String| mentions_word(&source, name);
-            let uses = own.uses.iter();
-            let uses = uses.filter(|(names, _)| names.is_empty() || names.iter().any(named));
-            uses.map(|(_, text)| text.as_str()).collect::<String>() + &source
+            let uses = own.uses.iter().filter(|u| {
+                u.block
+                    .is_none_or(|(from, to)| from <= span.1 && span.2 <= to)
+                    && (u.names.is_empty() || u.names.iter().any(named))
+            });
+            uses.map(|u| u.text.as_str()).collect::<String>() + &source
         };
         let source = with_uses(&tokens);
         // With a shadowed parameter, its name is not all its own.
@@ -830,6 +854,17 @@ fn is_closed(t: &Ty) -> bool {
     closed
 }
 
+/// The crates of the types in `t`.
+fn crates_of(cx: &Cx, t: &Ty) -> BTreeSet<String> {
+    let mut crates = BTreeSet::new();
+    t.dyn_visit(|id: &TypeDeclId| {
+        if let Some(PathElem::Ident(krate, _)) = cx.k.item_name(*id).first() {
+            crates.insert(krate.to_string());
+        }
+    });
+    crates
+}
+
 /// Whether the word `name` is in `source`.
 fn mentions_word(source: &str, name: &str) -> bool {
     let mut words = source.split(|c: char| !c.is_alphanumeric() && c != '_');
@@ -842,10 +877,37 @@ struct Own<'f> {
     body: &'f llbc::ExprBody,
     accept: Accept<'f>,
     self_ty: Option<Ty>,
-    /// The `use`s its statements can need, which go in front of them. Those of
-    /// only functions have their names, and are left out when none is used: the
-    /// function can be one that only tests have.
-    uses: Vec<(Vec<String>, String)>,
+    /// The `use`s its statements can need, which go in front of them.
+    uses: Vec<Use>,
+}
+
+struct Use {
+    /// The names of one of only functions, which is left out when none is
+    /// used: the function can be one that only tests have.
+    names: Vec<String>,
+    text: String,
+    /// The block of the function that it is for.
+    block: Option<(Loc, Loc)>,
+}
+
+/// The `use`s in a block and those nested in it.
+struct Uses(Vec<Use>);
+
+impl Visit<'_> for Uses {
+    fn visit_block(&mut self, b: &syn::Block) {
+        for s in &b.stmts {
+            if let syn::Stmt::Item(syn::Item::Use(u)) = s {
+                self.0.push(Use {
+                    names: vec![],
+                    text: u.to_token_stream().to_string(),
+                    block: Some(syn_span(b.span())),
+                });
+            }
+        }
+        syn::visit::visit_block(self, b);
+    }
+
+    fn visit_item(&mut self, _: &syn::Item) {}
 }
 
 /// The import `u` makes when the crate is compiled for its tests, without the
@@ -1481,10 +1543,10 @@ impl<'s> Visit<'s> for Scan {
 }
 
 /// Reads each parameter the outline borrows through its reference where it is
-/// compared, as comparisons don't do that by themselves.
-struct Compared<'p>(&'p [Param]);
+/// compared or borrowed, as neither does that by itself.
+struct Reads<'p>(Vec<&'p Param>);
 
-impl Compared<'_> {
+impl Reads<'_> {
     fn read(&self, e: &mut syn::Expr) {
         let syn::Expr::Path(p) = &*e else { return };
         let Some(name) = p.path.get_ident() else {
@@ -1500,7 +1562,30 @@ impl Compared<'_> {
     }
 }
 
-impl VisitMut for Compared<'_> {
+/// The names a pattern binds.
+struct Bound(BTreeSet<String>);
+
+impl Visit<'_> for Bound {
+    fn visit_pat_ident(&mut self, p: &syn::PatIdent) {
+        self.0.insert(p.ident.to_string());
+        syn::visit::visit_pat_ident(self, p);
+    }
+}
+
+impl VisitMut for Reads<'_> {
+    fn visit_expr_reference_mut(&mut self, r: &mut syn::ExprReference) {
+        syn::visit_mut::visit_expr_reference_mut(self, r);
+        self.read(&mut r.expr);
+    }
+    fn visit_expr_closure_mut(&mut self, c: &mut syn::ExprClosure) {
+        let mut own = Bound(BTreeSet::new());
+        for p in &c.inputs {
+            own.visit_pat(p);
+        }
+        let outer = self.0.iter().copied();
+        let mut inner = Reads(outer.filter(|p| !own.0.contains(&p.name)).collect());
+        inner.visit_expr_mut(&mut c.body);
+    }
     fn visit_expr_binary_mut(&mut self, b: &mut syn::ExprBinary) {
         use syn::BinOp;
         syn::visit_mut::visit_expr_binary_mut(self, b);

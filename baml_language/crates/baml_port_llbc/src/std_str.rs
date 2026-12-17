@@ -52,7 +52,7 @@ pub(crate) fn call(l: &mut Lower, key: &str, args: &mut Vec<Expr>, tys: &[Ty]) -
             Expr::bin("!=", digit, Expr::null())
         }
         "char::is_control" => rstd(l, "char_is_control", vec![], std::mem::take(args)),
-        "char::escape_debug" => rstd(l, "escape_debug", vec![], std::mem::take(args)),
+        "char::escape_debug" => rstd(l, "char_escape_debug", vec![], std::mem::take(args)),
         "core::char::from_u32" | "core::char::convert::from_u32" | "char::from_u32" => {
             rstd(l, "char_from_u32", vec![], std::mem::take(args))
         }

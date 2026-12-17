@@ -113,3 +113,12 @@ fn lists_by_hand() {
     let seq = Seq(Some(vec![Byte(1), Byte(b'x')]));
     assert_eq!(format!("{seq:?} {:?}", Seq(None)), "Seq[b1, b120, \"end\"] Seq[]");
 }
+
+#[test]
+fn debug_of_characters_that_do_not_show() {
+    assert_eq!(format!("{:?}", '\u{301}'), "'\\u{301}'");
+    assert_eq!(format!("{:?}", "e\u{301}"), "\"e\u{301}\"");
+    assert_eq!(format!("{:?}", "\u{301}e"), "\"\\u{301}e\"");
+    assert_eq!(format!("{:?}", "\u{200b}\u{a0} \u{4e16}"), "\"\\u{200b}\\u{a0} \u{4e16}\"");
+    assert_eq!(format!("{:?}", "\"\u{e000}\""), "\"\\\"\\u{e000}\\\"\"");
+}

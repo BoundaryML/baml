@@ -164,12 +164,12 @@ impl Cx<'_> {
         r.generics.types.iter().take(held).collect()
     }
 
-    /// The method that clones an `r`, a type of the crate's own.
-    fn clone_method(&self, r: &TypeDeclRef) -> Option<FunDeclId> {
+    /// The method that clones an `id`, a type of the crate's own.
+    pub(crate) fn clone_method(&self, id: TypeDeclId) -> Option<FunDeclId> {
         let imp = self.k.trait_impls.iter().find(|imp| {
             self.item_key(imp.impl_trait.id) == "core::clone::Clone"
                 && matches!(imp.impl_trait.generics.types.iter().next().map(Ty::kind),
-                    Some(TyKind::Adt(of)) if of.id == r.id)
+                    Some(TyKind::Adt(of)) if of.id == id)
         })?;
         // Those of a derived impl are the type's own.
         if !is_derived(imp) && !imp.generics.types.is_empty() {
@@ -544,7 +544,11 @@ fn cloned(l: &mut Lower, e: Expr, t: &Ty) -> Option<Expr> {
             if r.generics.types.iter().any(|t| l.cx.shares(t)) {
                 return None;
             }
-            let clone = l.cx.clone_method(r)?;
+            let clone = l.cx.clone_method(r.id)?;
+            // The `clone` of a `Copy` type is itself such a copy.
+            if l.of == Some(clone) {
+                return None;
+            }
             let mut given = GenericArgs::empty();
             if !l.cx.k.fun_decls[clone].generics.types.is_empty() {
                 given.types = r.generics.types.clone();

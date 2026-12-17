@@ -174,7 +174,49 @@ impl Output {
     }
 }
 
+/// A handle that copies without a call, so its `clone` is only a copy.
+#[derive(Clone, Copy)]
+struct Kind {
+    id: std::any::TypeId,
+}
+
+impl Kind {
+    fn text() -> Kind {
+        Kind {
+            id: std::any::TypeId::of::<String>(),
+        }
+    }
+
+    fn byte() -> Kind {
+        Kind {
+            id: std::any::TypeId::of::<u8>(),
+        }
+    }
+
+    fn is(self, other: Kind) -> bool {
+        self.id == other.id
+    }
+}
+
+struct Kinds {
+    own: Kind,
+}
+
+impl Kinds {
+    fn own(&self) -> Kind {
+        self.own
+    }
+}
+
+fn show_kinds() {
+    let kinds = Kinds { own: Kind::text() };
+    let own = kinds.own();
+    println!("{} {}", own.is(Kind::text()), kinds.own().is(Kind::byte()));
+    println!("{}", own.clone().is(kinds.own()));
+}
+
 fn main() {
+    show_kinds();
     show_seen();
     for rule in RULES {
         report(*rule, "one\ntwo\nthree");

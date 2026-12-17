@@ -8,8 +8,8 @@ use crate::cx::Cx;
 use charon_lib::ast::{
     AstVisitable, ClauseDbVar, ClauseReplacement, ConstGenericDbVar, ConstantExprKind, DeBruijnId,
     DeBruijnVar, FnPtr, FnPtrKind, FunDeclId, FunSig, GenericArgs, GenericParams, OutlivesPred,
-    Region, RegionDbVar, TraitRefKind, Ty, TyKind, TyVisitable, TypeDbVar, TypeDeclId, TypeDeclRef,
-    VarsVisitor,
+    Region, RegionDbVar, TraitRef, TraitRefKind, TranslatedCrate, Ty, TyKind, TyVisitable,
+    TypeDbVar, TypeDeclId, TypeDeclRef, VarsVisitor,
 };
 use std::cmp::Ordering;
 
@@ -89,13 +89,18 @@ impl<Id: Copy> Inst<Id> {
 }
 
 /// `args` with each reference for a type parameter that must be `'static`
-/// as one that is.
-pub(crate) fn lasting(g: &GenericParams, args: &GenericArgs) -> GenericArgs {
+/// as one that is. A bound can say that it must, or the impl that meets one.
+pub(crate) fn lasting(k: &TranslatedCrate, g: &GenericParams, args: &GenericArgs) -> GenericArgs {
+    let outlives = g.outlives.iter().filter_map(|p| match &p.skip_binder {
+        OutlivesPred(Region::Llo(t), Region::Static) => Some(t),
+        _ => None,
+    });
+    let clauses = g.trait_clauses.iter().zip(&args.trait_refs);
+    let met = clauses
+        .filter(|(_, proof)| is_for_static(k, &proof.0.skip_binder))
+        .filter_map(|(c, _)| c.trait_.skip_binder.generics.types.iter().next());
     let mut args = args.clone();
-    for p in &g.outlives {
-        let OutlivesPred(Region::Llo(t), Region::Static) = &p.skip_binder else {
-            continue;
-        };
+    for t in outlives.chain(met) {
         let TyKind::TypeVar(v) = t.kind() else {
             continue;
         };
@@ -106,6 +111,19 @@ pub(crate) fn lasting(g: &GenericParams, args: &GenericArgs) -> GenericArgs {
         }
     }
     args
+}
+
+/// Whether `proof` is an impl for a `'static` reference, or needs one.
+fn is_for_static(k: &TranslatedCrate, proof: &TraitRef) -> bool {
+    let TraitRefKind::TraitImpl(r) = &proof.kind else {
+        return false;
+    };
+    // The lifetimes of a use are erased, but not those of the impl.
+    let header = k.trait_impls.get(r.id).map(|i| &i.impl_trait.generics);
+    let mut types = header.into_iter().flat_map(|g| &g.types);
+    let mut within = r.generics.trait_refs.iter();
+    types.any(|t| matches!(t.kind(), TyKind::Ref(Region::Static, ..)))
+        || within.any(|t| is_for_static(k, &t.0.skip_binder))
 }
 
 /// `x`, written inside an item, at the item's generic arguments `args`.

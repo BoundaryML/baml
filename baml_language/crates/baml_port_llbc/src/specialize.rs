@@ -60,8 +60,13 @@ impl Plan {
 
 /// The functions whose calls may go to copies, and the generic functions
 /// worth copying: those `main` reaches through functions that are ported or
-/// are kept in Rust for reasons a copy may not have.
-pub(crate) fn candidates(cx: &Cx, b: &Boundary) -> (BTreeSet<FunDeclId>, BTreeSet<FunDeclId>) {
+/// are kept in Rust for reasons a copy may not have, and those of the crates
+/// `is_member` names, which the port has whether `main` reaches them or not.
+pub(crate) fn candidates(
+    cx: &Cx,
+    b: &Boundary,
+    is_member: &dyn Fn(&str) -> bool,
+) -> (BTreeSet<FunDeclId>, BTreeSet<FunDeclId>) {
     let movable = |id: &FunDeclId| {
         b.unportable.get(id).is_some_and(|why| {
             why.iter().all(|w| {
@@ -81,6 +86,13 @@ pub(crate) fn candidates(cx: &Cx, b: &Boundary) -> (BTreeSet<FunDeclId>, BTreeSe
         Some(r) => {
             // A copy may let its caller port, and that one its own.
             let mut all = r.ported;
+            all.extend(cx.k.fun_decls.iter().map(|d| d.def_id).filter(|f| {
+                let krate = match cx.k.item_name(*f).first() {
+                    Some(PathElem::Ident(name, _)) => is_member(name),
+                    _ => false,
+                };
+                krate && !b.in_rust(*f)
+            }));
             let mut work: Vec<FunDeclId> = all.iter().copied().collect();
             while let Some(f) = work.pop() {
                 let callees = b.callees.get(&f).into_iter().flatten();
@@ -407,13 +419,18 @@ impl<'k> Copier<'k> {
         self.copy_closures(&d.body, args);
         d.def_id = copy;
         d.item_meta.name = renamed(&d.item_meta.name, copy.index());
-        let lasting = inst::lasting(&d.generics, args);
+        let lasting = inst::lasting(self.k, &d.generics, args);
         d.generics = GenericParams::empty();
         d.signature = Box::new(inst::instantiate(*d.signature, &lasting));
         d.src = inst::instantiate(d.src, args);
         d.body = inst::instantiate(d.body, args);
         self.finish(&mut *d.signature);
         self.finish(&mut d.body);
+        if let Body::Structured(b) = &mut d.body {
+            for (local, t) in b.locals.locals.iter_mut().skip(1).zip(&d.signature.inputs) {
+                local.ty = t.clone();
+            }
+        }
         self.k
             .item_names
             .insert(ItemId::Fun(copy), d.item_meta.name.clone());

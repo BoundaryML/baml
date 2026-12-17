@@ -118,6 +118,9 @@ fn outlines() {
         &[
             "outlines::main",
             "outlines::{Printer<S>}::print",
+            "outlines::bytes_after",
+            "outlines::length_after",
+            "outlines::longest_name",
             "outlines::printer_for",
             "outlines::seek_all",
             "outlines::{Search}::first_at",
@@ -127,6 +130,9 @@ fn outlines() {
             "outlines::{Settings}::order",
         ],
         &[
+            "outlines::bytes_after",
+            "outlines::length_after",
+            "outlines::longest_name",
             "outlines::seek_all",
             "outlines::{Search}::first_at",
             "outlines::{Search}::report",
@@ -316,6 +322,7 @@ fn handles() {
         "handles",
         &[
             "handles::main",
+            "handles::show_kinds",
             "handles::show_seen",
             "handles::build",
             "handles::describe",
@@ -454,4 +461,36 @@ fn json() {
         &["json::Printer", "json::Stats", "serde_json::value::Value"],
     );
     assert!(!boundary.contains("\nrust serde"), "{boundary}");
+}
+
+#[test]
+fn versions() {
+    port_and_run(
+        "versions",
+        &[
+            "versions_bin::main",
+            "versions_bin::total",
+            "versions::distances",
+            "versions::chosen",
+        ],
+        &[],
+        &["versions::Distances"],
+    );
+}
+
+#[test]
+fn builders() {
+    port_and_run(
+        "builders",
+        &[
+            "args::Parser::try_parse",
+            "args::{PossibleValue}::alias",
+            "builders::{FileType}::to_possible_value",
+            "builders::impl_ValueEnum_for_FileType::described",
+            "builders::merge",
+            "builders::separated",
+        ],
+        &[],
+        &["args::PossibleValue"],
+    );
 }

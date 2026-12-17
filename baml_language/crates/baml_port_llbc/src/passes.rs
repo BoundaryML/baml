@@ -574,6 +574,37 @@ fn is_empty_list(e: &Expr) -> bool {
     }
 }
 
+/// Whether BAML gives the list `e`, or what its `into_iter` gives, another type
+/// than `t`: it has no items, or they are variants of the enum in `t`.
+fn is_narrower_list(t: &B, e: &Expr) -> bool {
+    match (t, e) {
+        (B::Array(t), Expr::Array(items)) => {
+            items.is_empty() || items.iter().any(|x| is_narrower(t, x))
+        }
+        (_, Expr::Op(Op::IntoIter, of)) => of.len() == 1 && is_narrower_list(t, &of[0]),
+        _ => false,
+    }
+}
+
+/// Whether the literal `e` is of a narrower type than `t`.
+fn is_narrower(t: &B, e: &Expr) -> bool {
+    match (t, e) {
+        (B::Optional(_), Expr::Lit(_) | Expr::Construct(..)) => true,
+        (_, Expr::Construct(class, _)) => class != t,
+        (B::Tuple(ts), Expr::Tuple(es)) => ts.iter().zip(es).any(|(t, e)| is_narrower(t, e)),
+        (B::Array(_), Expr::Array(_)) => is_narrower_list(t, e),
+        _ => false,
+    }
+}
+
+/// The list that `e` is, or that its `into_iter` iterates.
+fn listed(e: Expr) -> Expr {
+    match e {
+        Expr::Op(Op::IntoIter, mut of) if of.len() == 1 => listed(of.remove(0)),
+        e => e,
+    }
+}
+
 fn inline_block(
     locals: &[Local],
     b: &mut Block,
@@ -588,21 +619,22 @@ fn inline_block(
             inline_block(locals, inner, cands, dead);
         }
         s.header_exprs_mut(&mut |e| {
-            // The type of the empty list put in last.
-            let mut empty = None;
+            // The type of the list put in last, if BAML gives it another.
+            let mut narrowed = None;
             e.rewrite(&mut |x| {
                 if let Expr::Local(l) = x
                     && let Some(i) = pending.iter().position(|(p, ..)| p == l)
                 {
                     let t = &locals[*l].ty;
                     *x = pending.remove(i).1;
-                    empty = is_empty_list(x).then(|| t.clone());
+                    narrowed = is_narrower_list(t, x).then(|| t.clone());
                 } else if let Expr::Method(list, m, _) = x
                     && m == "iter"
-                    && is_empty_list(list)
-                    && let Some(t) = empty.take()
+                    && let Some(t) = narrowed.take()
+                    && is_narrower_list(&t, list)
                 {
-                    **list = typed(t, Expr::Array(vec![]));
+                    let items = std::mem::replace(&mut **list, Expr::null());
+                    **list = typed(t, listed(items));
                 }
             });
         });

@@ -2370,8 +2370,8 @@ impl<'a> Planner<'a> {
                     ThrowsPlan::Never => {}
                     ThrowsPlan::Single(ty) => {
                         // The sync glue boxes a same-crate `rust class` error itself.
-                        let owned = ty.has_owned()
-                            || (!is_async && ty.has_owned_in_crate(crate_name));
+                        let owned =
+                            ty.has_owned() || (!is_async && ty.has_owned_in_crate(crate_name));
                         if !owned {
                             gc_reason = Some(
                                 "thrown type has no owned Rust form (requires //rust:gc)".into(),
@@ -2982,9 +2982,9 @@ fn owned_fields(fields: &[(String, PlannedTy)]) -> Vec<OwnedField> {
 
 fn collect_type_paths_in_ty(ty: &PlannedTy, f: &mut impl FnMut(&TypePath)) {
     match ty {
-        PlannedTy::Enum { path: p, .. }
-        | PlannedTy::LiteralEnum(p)
-        | PlannedTy::LiteralUnit(p) => f(p),
+        PlannedTy::Enum { path: p, .. } | PlannedTy::LiteralEnum(p) | PlannedTy::LiteralUnit(p) => {
+            f(p);
+        }
         PlannedTy::Class {
             path,
             owned_rust_class_params,
@@ -3204,12 +3204,12 @@ mod tests {
         TypePath::new(vec!["vendor".into(), dep.into()], name.into())
     }
 
-    fn class_fields<'a>(
-        plan: &'a RustWorkspacePlan,
+    fn class_fields(
+        plan: &RustWorkspacePlan,
         dep: &str,
         cls: &str,
         expect_owned: bool,
-    ) -> &'a [(String, P)] {
+    ) -> Vec<(String, P)> {
         let PlannedTypeDef::Class {
             owned_fields,
             alloc_fields,
@@ -3222,15 +3222,17 @@ mod tests {
             panic!("{dep}.{cls} should be a class");
         };
         if expect_owned {
-            owned_fields
+            let fields = owned_fields
                 .as_deref()
-                .unwrap_or_else(|| panic!("{dep}.{cls} should be owned-eligible"))
+                .unwrap_or_else(|| panic!("{dep}.{cls} should be owned-eligible"));
+            let field = |f: &OwnedField| (f.name.clone(), f.ty.clone());
+            fields.iter().map(field).collect()
         } else {
             assert!(
                 owned_fields.is_none(),
                 "{dep}.{cls} must not be owned-eligible"
             );
-            alloc_fields.as_deref().expect("alloc_fields")
+            alloc_fields.clone().expect("alloc_fields")
         }
     }
 
@@ -3249,7 +3251,7 @@ mod tests {
         expect_owned: bool,
         expected: &[(&str, P)],
     ) {
-        assert_field_slice(class_fields(plan, dep, cls, expect_owned), expected);
+        assert_field_slice(&class_fields(plan, dep, cls, expect_owned), expected);
     }
 
     #[test]

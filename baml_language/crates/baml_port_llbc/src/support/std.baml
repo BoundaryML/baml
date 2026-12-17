@@ -2086,16 +2086,37 @@ function debug_list<T>(xs: T[], show: (T) -> string) -> string {
 
 /// What Rust's `{:?}` prints for a string.
 function debug_str(s: string) -> string {
-  `"${s.chars().map((c) -> { if (c == "\"") { "\\\"" } else { escape_debug(c) } }).join("")}"`
+  let parts = s.chars().map((c) -> { if (c == "\"") { "\\\"" } else { escape_debug(c, false) } });
+  // Only the first character has none before it to combine with.
+  if (parts) {
+    let first = s.chars()[0];
+    if (first != "\"") {
+      parts[0] = escape_debug(first, true);
+    }
+  }
+  `"${parts.join("")}"`
 }
 
 /// What Rust's `{:?}` prints for a character.
 function debug_char(c: string) -> string {
-  `'${if (c == "'") { "\\'" } else { escape_debug(c) }}'`
+  `'${if (c == "'") { "\\'" } else { escape_debug(c, true) }}'`
 }
 
-/// A character as `{:?}` prints it between quotes, other than a quote.
-function escape_debug(c: string) -> string {
+/// `char::escape_debug`.
+function char_escape_debug(c: string) -> string {
+  if (c == "'" || c == "\"") { `\\${c}` } else { escape_debug(c, true) }
+}
+
+/// Characters `{:?}` escapes because they combine with the one before.
+const COMBINING = baml.regex.new("\\p{Grapheme_Extend}");
+
+/// Characters `{:?}` escapes because they show as nothing: controls, such as
+/// U+200B, private and unassigned ones, and spaces other than " ".
+const UNPRINTABLE = baml.regex.new("[\\p{Other}\\p{Separator}--\\x20]");
+
+/// A character as `{:?}` prints it between quotes, other than a quote. One that
+/// combines with the character before it is escaped if it is `alone`.
+function escape_debug(c: string, alone: bool) -> string {
   match (c) {
     "\\" => "\\\\",
     "\n" => "\\n",
@@ -2105,7 +2126,9 @@ function escape_debug(c: string) -> string {
       let code = c.to_code_points()[0];
       if (code == 0) {
         "\\0"
-      } else if (code < 32 || code == 127) {
+      } else if (code >= 32 && code < 127) {
+        c
+      } else if (UNPRINTABLE.has_match(c) || (alone && COMBINING.has_match(c))) {
         `\\u{${int_hex(code, false, false)}}`
       } else {
         c

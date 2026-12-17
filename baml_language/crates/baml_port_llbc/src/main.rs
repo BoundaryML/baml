@@ -65,6 +65,7 @@ mod std_table;
 mod support;
 mod threads;
 mod traits;
+mod units;
 mod views;
 mod writes;
 
@@ -119,11 +120,13 @@ enum Cmd {
     /// Internal to `cargo`: write a per-crate translation's file table.
     #[command(hide = true)]
     ListFiles { file: PathBuf, out: PathBuf },
-    /// Internal to `cargo`: renumber a per-crate translation's files.
+    /// Internal to `cargo`: renumber a per-crate translation's files and
+    /// rename its crates.
     #[command(hide = true)]
     Renumber {
         file: PathBuf,
-        table: PathBuf,
+        own: usize,
+        shared: PathBuf,
         out: PathBuf,
     },
 }
@@ -178,7 +181,12 @@ fn main() -> Result<()> {
             };
         }
         Cmd::ListFiles { file, out } => return cargo::list_files(file, out),
-        Cmd::Renumber { file, table, out } => return cargo::renumber(file, table, out),
+        Cmd::Renumber {
+            file,
+            own,
+            shared,
+            out,
+        } => return cargo::renumber(file, *own, shared, out),
     };
     let ov = boundary::Overrides {
         leaves: match cli.command {

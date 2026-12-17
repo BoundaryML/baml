@@ -19,10 +19,14 @@ use charon_lib::pretty::Pretty;
 use charon_lib::transform::ctx::{TransformCtx, TransformPass};
 use charon_lib::transform::simplify_output::{remove_unused_clauses, unbind_item_vars};
 use clap::Parser;
+use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use crate::units::{self, Unit, units};
 
 /// Options for every translation.
 const CHARON_FLAGS: &[&str] = &[
@@ -154,20 +158,6 @@ pub(crate) fn graph(meta: &Metadata) -> Result<Graph> {
         .filter(|id| !members.contains(id))
         .cloned()
         .collect();
-    let mut by_name: BTreeMap<String, Vec<&PackageId>> = BTreeMap::new();
-    for id in members.iter().copied().chain(&deps) {
-        by_name
-            .entry(pkg[id].name.replace('-', "_"))
-            .or_default()
-            .push(id);
-    }
-    if let Some((name, ids)) = by_name.iter().find(|(_, ids)| ids.len() > 1) {
-        let versions: Vec<String> = ids.iter().map(|id| pkg[id].version.to_string()).collect();
-        bail!(
-            "crate `{name}` is needed in several versions ({}); Charon names its output by crate, so they would overwrite each other",
-            versions.join(", ")
-        );
-    }
     Ok(Graph {
         members: members.into_iter().cloned().collect(),
         deps,
@@ -206,6 +196,74 @@ fn run_charon(
     Ok(())
 }
 
+/// One run of Charon.
+struct Batch {
+    /// Indices of the units it is for.
+    units: Vec<usize>,
+    args: Vec<String>,
+    test: bool,
+}
+
+/// The runs that translate `units`. Charon selects and writes crates by name,
+/// so each crate that shares its name has a run of its own.
+fn batches(units: &[Unit]) -> Vec<Batch> {
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
+    for u in units {
+        *names.entry(&u.rustc_name).or_default() += 1;
+    }
+    let shared: BTreeSet<&PackageId> = units
+        .iter()
+        .filter(|u| names[u.rustc_name.as_str()] > 1)
+        .map(|u| &u.package)
+        .collect();
+    let mut batches = vec![];
+    for member in [true, false] {
+        let of_group = || units.iter().enumerate().filter(|(_, u)| u.member == member);
+        // A library other members need is compiled with and without its tests,
+        // and Charon writes both to one file. One job at a time, the one that
+        // nothing waits for, with the tests, comes last.
+        let jobs = member.then(|| "--jobs=1".to_owned());
+        let together: Vec<usize> = of_group()
+            .filter(|(_, u)| !shared.contains(&u.package))
+            .map(|(i, _)| i)
+            .collect();
+        if !together.is_empty() {
+            let packages: BTreeSet<&str> = together.iter().map(|&i| &*units[i].spec).collect();
+            let mut args: Vec<String> = packages
+                .into_iter()
+                .flat_map(|p| ["-p".to_owned(), p.to_owned()])
+                .collect();
+            // Cargo rejects `--lib` when no package given has a library.
+            if together.iter().any(|&i| units[i].bin.is_none()) {
+                args.push("--lib".to_owned());
+            }
+            if member {
+                args.push("--bins".to_owned());
+            }
+            args.extend(jobs.clone());
+            batches.push(Batch {
+                units: together,
+                args,
+                test: member,
+            });
+        }
+        for (i, u) in of_group().filter(|(_, u)| shared.contains(&u.package)) {
+            let mut args = vec!["-p".to_owned(), u.spec.clone()];
+            match &u.bin {
+                Some(bin) => args.extend(["--bin".to_owned(), bin.clone()]),
+                None => args.push("--lib".to_owned()),
+            }
+            args.extend(jobs.clone());
+            batches.push(Batch {
+                units: vec![i],
+                args,
+                test: member,
+            });
+        }
+    }
+    batches
+}
+
 /// Translates the workspace at `dir` and its dependency closure into one crate.
 pub(crate) fn translate(charon: &Path, dir: &Path) -> Result<CrateData> {
     let meta = MetadataCommand::new()
@@ -218,53 +276,29 @@ pub(crate) fn translate(charon: &Path, dir: &Path) -> Result<CrateData> {
         .exec()
         .context("running `cargo metadata`")?;
     let graph = graph(&meta)?;
-    let pkg: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
-    let spec = |id: &PackageId| format!("{}@{}", pkg[id].name, pkg[id].version);
+    let units = units(&meta, &graph)?;
 
     let tmp = tempfile::tempdir().context("creating a scratch directory")?;
-    let members_dir = tmp.path().join("members");
-    let deps_dir = tmp.path().join("deps");
-    let mut args: Vec<String> = vec![];
-    for id in &graph.members {
-        args.extend(["-p".to_owned(), spec(id)]);
-    }
-    // Cargo rejects `--lib` when no package given has a library.
-    let has_lib = |id: &PackageId| {
-        pkg[id]
-            .targets
-            .iter()
-            .any(|t| t.is_lib() || t.is_proc_macro())
-    };
-    if graph.members.iter().any(has_lib) {
-        args.push("--lib".to_owned());
-    }
-    args.push("--bins".to_owned());
-    // A library other members need is compiled with and without its tests,
-    // and Charon writes both to one file. One job at a time, the one that
-    // nothing waits for, with the tests, comes last.
-    args.push("--jobs=1".to_owned());
-    run_charon(charon, dir, &members_dir, true, &args)?;
-    if !graph.deps.is_empty() {
-        let mut args: Vec<String> = vec![];
-        for id in &graph.deps {
-            args.extend(["-p".to_owned(), spec(id)]);
+    let mut files = vec![None; units.len()];
+    for (n, batch) in batches(&units).iter().enumerate() {
+        let dest = tmp.path().join(format!("batch_{n}"));
+        run_charon(charon, dir, &dest, batch.test, &batch.args)?;
+        for entry in std::fs::read_dir(&dest)? {
+            let entry = entry?;
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            let krate = file_name.split('.').next().unwrap_or_default();
+            let own = batch.units.iter().find(|i| units[**i].rustc_name == krate);
+            if let Some(&i) = own {
+                files[i] = Some(entry.path());
+            }
         }
-        args.push("--lib".to_owned());
-        run_charon(charon, dir, &deps_dir, false, &args)?;
     }
-
-    let mut files: Vec<PathBuf> = [&members_dir, &deps_dir]
+    let files = files
         .into_iter()
-        .filter(|d| d.exists())
-        .map(std::fs::read_dir)
-        .collect::<std::io::Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .map(|e| e.map(|e| e.path()))
-        .collect::<std::io::Result<Vec<_>>>()?;
-    // Merge in a fixed order so the output does not depend on the file system.
-    files.sort();
-    let files = renumber_all(&files, tmp.path())?;
+        .zip(&units)
+        .map(|(f, u)| f.with_context(|| format!("charon wrote no translation of `{}`", u.name)))
+        .collect::<Result<Vec<PathBuf>>>()?;
+    let files = renumber_all(&files, &units, tmp.path())?;
     let mut krates = files
         .iter()
         .map(|f| {
@@ -276,7 +310,10 @@ pub(crate) fn translate(charon: &Path, dir: &Path) -> Result<CrateData> {
     plain_impl_names(&mut krates);
     let name = meta
         .root_package()
-        .or_else(|| graph.members.first().map(|id| pkg[id]))
+        .or_else(|| {
+            let first = graph.members.first()?;
+            meta.packages.iter().find(|p| p.id == *first)
+        })
         .map_or_else(|| "workspace".to_owned(), |p| p.name.replace('-', "_"));
     Ok(merge(krates, name))
 }
@@ -354,9 +391,10 @@ fn keep_overrides(krates: &mut [CrateData]) {
 // renumbered, alone in its own process, to one shared file table: shared
 // values then carry valid ids, and the merge's remap is the identity.
 
-/// Renumbers the per-crate files in `files` to one file table; returns the
-/// renumbered files, in the same order.
-fn renumber_all(files: &[PathBuf], scratch: &Path) -> Result<Vec<PathBuf>> {
+/// Renumbers the translations in `files`, one for each of `units`, to one file
+/// table, and gives the crates their names in the port; returns the rewritten
+/// files, in the same order.
+fn renumber_all(files: &[PathBuf], units: &[Unit], scratch: &Path) -> Result<Vec<PathBuf>> {
     let exe = std::env::current_exe().context("locating this executable")?;
     let lists: Vec<PathBuf> = files
         .iter()
@@ -370,17 +408,26 @@ fn renumber_all(files: &[PathBuf], scratch: &Path) -> Result<Vec<PathBuf>> {
         .collect();
     run_parallel(&exe, &jobs)?;
     let mut table: BTreeMap<FileName, File> = BTreeMap::new();
-    for l in &lists {
+    // The libraries come first, so what one of them holds is not taken for a
+    // file of a program in its package.
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    order.sort_by_key(|&i| units[i].bin.is_some());
+    for i in order {
+        let l = &lists[i];
         let list: Vec<File> = serde_json::from_reader(std::io::BufReader::new(
             std::fs::File::open(l).with_context(|| format!("opening {}", l.display()))?,
         ))?;
-        for f in list {
-            // Prefer a copy that kept the source text.
-            let keep = table
-                .get(&f.name)
-                .is_none_or(|old| old.contents.is_none() && f.contents.is_some());
-            if keep {
-                table.insert(f.name.clone(), f);
+        for mut f in list {
+            units::rename_file(&mut f, &units[i], units);
+            match table.entry(f.name.clone()) {
+                Entry::Vacant(e) => {
+                    e.insert(f);
+                }
+                // Prefer a copy that kept the source text.
+                Entry::Occupied(mut e) if e.get().contents.is_none() => {
+                    e.get_mut().contents = f.contents;
+                }
+                Entry::Occupied(_) => {}
             }
         }
     }
@@ -393,7 +440,11 @@ fn renumber_all(files: &[PathBuf], scratch: &Path) -> Result<Vec<PathBuf>> {
         })
         .collect();
     let table_path = scratch.join("files.json");
-    serde_json::to_writer(std::fs::File::create(&table_path)?, &table)?;
+    let shared = Shared {
+        files: table,
+        units: units.to_vec(),
+    };
+    serde_json::to_writer(std::fs::File::create(&table_path)?, &shared)?;
     let outs: Vec<PathBuf> = files
         .iter()
         .enumerate()
@@ -407,10 +458,12 @@ fn renumber_all(files: &[PathBuf], scratch: &Path) -> Result<Vec<PathBuf>> {
     let jobs: Vec<Vec<std::ffi::OsString>> = files
         .iter()
         .zip(&outs)
-        .map(|(f, o)| {
+        .enumerate()
+        .map(|(i, (f, o))| {
             vec![
                 "renumber".into(),
                 f.into(),
+                i.to_string().into(),
                 table_path.clone().into(),
                 o.into(),
             ]
@@ -450,12 +503,23 @@ pub(crate) fn list_files(file: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Rewrites the per-crate translation `file` to use the file table in `table`.
-pub(crate) fn renumber(file: &Path, table: &Path, out: &Path) -> Result<()> {
+/// What every translation is rewritten with.
+#[derive(Serialize, Deserialize)]
+struct Shared {
+    files: Vec<File>,
+    units: Vec<Unit>,
+}
+
+/// Rewrites `file`, the translation of the unit numbered `own`, to use the
+/// file table and the crate names in `shared`.
+pub(crate) fn renumber(file: &Path, own: usize, shared: &Path, out: &Path) -> Result<()> {
     let mut k = CrateData::deserialize_from_file(file, SerializationFormat::Postcard)
         .with_context(|| format!("reading {}", file.display()))?;
-    let table: Vec<File> =
-        serde_json::from_reader(std::io::BufReader::new(std::fs::File::open(table)?))?;
+    let Shared {
+        files: table,
+        units,
+    } = serde_json::from_reader(std::io::BufReader::new(std::fs::File::open(shared)?))?;
+    units::rename(&mut k.translated, &units[own], &units)?;
     let ids: BTreeMap<&FileName, FileId> = table.iter().map(|f| (&f.name, f.id)).collect();
     let map: Vec<FileId> = k
         .translated

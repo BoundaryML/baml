@@ -32,6 +32,8 @@ const INLINED_ITEMS: usize = 16;
 
 pub(crate) struct Lower<'a, 'b> {
     pub cx: &'b Cx<'a>,
+    /// The function it is the body of, unless that is a closure or a constant.
+    pub of: Option<FunDeclId>,
     pub g: &'b GenericParams,
     pub locals: Vec<Local>,
     /// Rust type of each local, parallel to `locals`.
@@ -172,6 +174,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let (single_def, reassigned) = all_defs.keys().partition(|l| all_defs[*l].len() == 1);
         Lower {
             cx,
+            of: None,
             g,
             locals,
             rty,
@@ -501,7 +504,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                         self.cx
                             .hole("reference to a function that returns new values")
                     }
-                    Some(id) => Expr::Path(vec![self.cx.fn_ref(id)]),
+                    Some(id) => self.generic_ref(f, id),
                     None => self.called_ref(f).unwrap_or_else(|| {
                         self.cx
                             .hole(format!("function reference {}", self.cx.callee_key(f)))
@@ -512,6 +515,30 @@ impl<'a, 'b> Lower<'a, 'b> {
                 .cx
                 .hole(format!("constant {}", c.to_string_with_ctx(&self.cx.fmt))),
         }
+    }
+
+    /// The ported function `id` used as a value, with the type arguments that
+    /// its own type does not tell.
+    fn generic_ref(&mut self, f: &FnPtr, id: FunDeclId) -> Expr {
+        let path = Expr::Path(vec![self.cx.fn_ref(id)]);
+        let d = &self.cx.k.fun_decls[id];
+        let Some((_, given)) = crate::inst::callee(self.cx, f) else {
+            return path;
+        };
+        let mut told = std::collections::BTreeSet::new();
+        for t in &d.signature.inputs {
+            crate::cx::inferable_vars(&self.cx.ty(t, &d.generics), &mut told);
+        }
+        let params = self.cx.fn_type_params(&d.generics, 0);
+        if params.iter().all(|p| told.contains(&p.name)) {
+            return path;
+        }
+        let types = given
+            .types
+            .iter_enumerated()
+            .filter_map(|(i, t)| self.cx.type_arg(i, &d.generics, t, self.g))
+            .collect();
+        Expr::TypeArgs(Box::new(path), types)
     }
 
     /// The bound function `name` used as a value: a lambda that calls it, as
@@ -570,6 +597,11 @@ impl<'a, 'b> Lower<'a, 'b> {
     /// A global whose initializer folds to one closed expression is inlined;
     /// others are referenced by name.
     fn global(&mut self, id: GlobalDeclId) -> Expr {
+        if let Some(g) = self.cx.k.global_decls.get(id)
+            && let Some(v) = std_global(&self.cx.key(&g.item_meta.name))
+        {
+            return v;
+        }
         if let Some(init) = self.cx.rust_initialized.borrow().get(&id) {
             return Expr::Call(vec![self.cx.fn_ref(*init)], vec![]);
         }
@@ -584,10 +616,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             self.cx.globals_used.borrow_mut().insert(id);
             name.clone()
         };
-        let key = self.cx.key(&g.item_meta.name);
-        if let Some(v) = std_global(&key) {
-            return v;
-        }
         if self.cx.mentions_rust_type(&g.ty) || self.cx.changing_statics().contains(&id) {
             return named();
         }
@@ -620,7 +648,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                 if g.item_meta.is_local {
                     return named();
                 }
-                self.cx.hole(format!("global {key}"))
+                self.cx
+                    .hole(format!("global {}", self.cx.key(&g.item_meta.name)))
             }
         }
     }
@@ -2846,6 +2875,9 @@ pub(crate) fn llbc_diverges(stmts: &[llbc::Statement]) -> bool {
 /// The value of a `core` constant from the fixed std table, as its key names it.
 pub(crate) fn std_global(key: &str) -> Option<Expr> {
     match key {
+        "std::path::MAIN_SEPARATOR" | "std::path::MAIN_SEPARATOR_STR" => {
+            return Some(Expr::str("/"));
+        }
         "std::process::{ExitCode}::SUCCESS" => return Some(Expr::int(0)),
         "std::process::{ExitCode}::FAILURE" => return Some(Expr::int(1)),
         "core::time::{Duration}::ZERO" => {

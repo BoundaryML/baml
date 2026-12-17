@@ -263,8 +263,12 @@ pub(crate) fn compute(
         .iter()
         .filter(|d| d.item_meta.is_local)
         .collect();
-    let (uses, dropped) = uses(cx, &local_fns);
-    let drops: BTreeSet<FunDeclId> = uses.keys().copied().filter(|f| is_drop(cx, *f)).collect();
+    let (mentions, dropped, copied) = uses(cx, &local_fns);
+    let drops: BTreeSet<FunDeclId> = mentions
+        .keys()
+        .copied()
+        .filter(|f| is_drop(cx, *f))
+        .collect();
     let mut bound_types: BTreeMap<TypeInst, Vec<Blocker>> = BTreeMap::new();
     for d in k.type_decls.iter().filter(|d| d.item_meta.is_local) {
         let blockers = type_blockers(cx, d.def_id);
@@ -281,9 +285,14 @@ pub(crate) fn compute(
     let statics = crate::statics::readers(cx, &local_fns);
     let reached = crate::emit::binary_main(cx).map(|main| {
         let mut callees: BTreeMap<FunDeclId, Vec<FunDeclId>> = BTreeMap::new();
-        for (callee, us) in &uses {
+        for (callee, us) in &mentions {
             for u in us {
                 callees.entry(u.caller).or_default().push(*callee);
+            }
+        }
+        for c in &copied {
+            for f in &c.by {
+                callees.entry(*f).or_default().push(c.clone);
             }
         }
         closure(main, |f| callees.get(&f).into_iter().flatten().copied())
@@ -291,6 +300,7 @@ pub(crate) fn compute(
     let mut freed = BTreeSet::new();
     let mut bound_for = vec![];
     loop {
+        let uses = with_clones(&mentions, &copied, &bound_types);
         let program = Program {
             uses: &uses,
             drops: &drops,
@@ -1631,7 +1641,7 @@ pub(crate) fn accessor_name(cx: &Cx, class: &str, t: &TypeInst, a: &Access) -> S
 /// it, through a closure or trait impl it builds, or through a global it
 /// reads. A call names the use it makes; any other mention of a generic
 /// function could be any use.
-fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropped) {
+fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropped, Vec<Copied>) {
     let k = cx.k;
     let global_fns = |g: GlobalDeclId| -> Vec<FunDeclId> {
         let mut out = vec![];
@@ -1643,6 +1653,7 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
     let mut dispatch = crate::dispatch::Dispatch::new(cx);
     let mut out: BTreeMap<FunDeclId, BTreeSet<Use>> = BTreeMap::new();
     let mut dropped_by = Dropped::new();
+    let mut copied_by: BTreeMap<TypeDeclId, BTreeSet<FunDeclId>> = BTreeMap::new();
     for d in fns {
         let mut calls: BTreeMap<FunDeclId, BTreeSet<Option<FnInst>>> = BTreeMap::new();
         d.body.dyn_visit(|f: &FnPtr| {
@@ -1667,6 +1678,13 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
         d.dyn_visit(|t: &TypeDeclId| {
             if let Some(TypeSource::Closure { info }) = k.type_decls.get(*t).map(|t| &t.src) {
                 refs.insert(info.closure_body.id);
+            }
+        });
+        d.body.dyn_visit(|o: &Operand| {
+            if let Operand::Copy(p, ..) = o {
+                p.ty.dyn_visit(|t: &TypeDeclId| {
+                    copied_by.entry(*t).or_default().insert(d.def_id);
+                });
             }
         });
         // An impl passed to a generic function may have any of its methods
@@ -1765,7 +1783,53 @@ fn uses(cx: &Cx, fns: &[&FunDecl]) -> (BTreeMap<FunDeclId, BTreeSet<Use>>, Dropp
             }
         }
     }
-    (out, dropped_by)
+    let copies = copied_by.into_iter().filter_map(|(id, by)| {
+        let mut holds = BTreeSet::from([id]);
+        let mut work = vec![id];
+        while let Some(t) = work.pop() {
+            for t in cx.field_tys(t) {
+                t.dyn_visit(|t: &TypeDeclId| {
+                    if holds.insert(*t) {
+                        work.push(*t);
+                    }
+                });
+            }
+        }
+        let clone = cx.clone_method(id)?;
+        Some(Copied { holds, clone, by })
+    });
+    (out, dropped_by, copies.collect())
+}
+
+/// A type with a `clone` of the crate's own, which Rust code copies.
+struct Copied {
+    /// The type, and those of what it holds.
+    holds: BTreeSet<TypeDeclId>,
+    clone: FunDeclId,
+    /// The functions that copy one.
+    by: BTreeSet<FunDeclId>,
+}
+
+/// `uses` with the calls of `clone` that the port makes where Rust copies a
+/// value that is a handle or holds one (see `copies`).
+fn with_clones(
+    uses: &BTreeMap<FunDeclId, BTreeSet<Use>>,
+    copied: &[Copied],
+    bound_types: &BTreeMap<TypeInst, Vec<Blocker>>,
+) -> BTreeMap<FunDeclId, BTreeSet<Use>> {
+    let mut uses = uses.clone();
+    let bound: BTreeSet<TypeDeclId> = bound_types.keys().map(|t| t.id).collect();
+    for c in copied.iter().filter(|c| !c.holds.is_disjoint(&bound)) {
+        let callers = c.by.iter().filter(|f| **f != c.clone);
+        uses.entry(c.clone)
+            .or_default()
+            .extend(callers.map(|caller| Use {
+                caller: *caller,
+                inst: Some(Inst::whole(c.clone)),
+                passed_to: None,
+            }));
+    }
+    uses
 }
 
 /// The types that code drops, and the functions that drop each.
@@ -1936,7 +2000,7 @@ pub(crate) fn in_out_params(
 /// that returns a `&mut` it was given returns nothing (see
 /// [`returned_param`]).
 pub(crate) fn signature(cx: &Cx, d: &FunDecl, f: &FnInst) -> FunSig {
-    let mut sig = rust_signature(d, f);
+    let mut sig = rust_signature(cx, d, f);
     if returned_param(cx, d, f).is_some() {
         let output = match sig.output.kind() {
             TyKind::Adt(r) => {
@@ -1951,12 +2015,12 @@ pub(crate) fn signature(cx: &Cx, d: &FunDecl, f: &FnInst) -> FunSig {
     sig
 }
 
-fn rust_signature(d: &FunDecl, f: &FnInst) -> FunSig {
+fn rust_signature(cx: &Cx, d: &FunDecl, f: &FnInst) -> FunSig {
     let sig = (*d.signature).clone();
     if f.is_whole() {
         sig
     } else {
-        inst::instantiate(sig, &inst::lasting(&d.generics, &f.args))
+        inst::instantiate(sig, &inst::lasting(cx.k, &d.generics, &f.args))
     }
 }
 
@@ -1965,7 +2029,7 @@ fn rust_signature(d: &FunDecl, f: &FnInst) -> FunSig {
 /// the returned type. BAML has the value already, so the `rust function`
 /// returns nothing, after the shim checks that it is the one given.
 pub(crate) fn returned_param(cx: &Cx, d: &FunDecl, f: &FnInst) -> Option<usize> {
-    let sig = rust_signature(d, f);
+    let sig = rust_signature(cx, d, f);
     let output = match sig.output.kind() {
         TyKind::Adt(r) if cx.adt(r) == Adt::Result => &r.generics.types[TypeVarId::new(0)],
         _ => &sig.output,

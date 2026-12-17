@@ -235,7 +235,7 @@ cargo_metadata = { version = "0.23.1" }
 caseless = "0.2.2"
 cbindgen = "=0.29.0"
 cc = "1.2"
-# Charon reads Rust into LLBC for `baml port`; its library must match the `charon` binary's revision.
+# Charon reads Rust into LLBC for `baml_port_llbc`; its library must match the `charon` binary's revision.
 charon = { git = "https://github.com/AeneasVerif/charon", rev = "53716fd984254d368f4f1aa80c3726c0e2b94b77", default-features = false }
 clap = { version = "4.4.6", features = [ "cargo", "derive" ] }
 console = "0.16"

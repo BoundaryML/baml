@@ -2,12 +2,6 @@
 include!(concat!(env!("OUT_DIR"), "/syntax.rs"));
 include!("ast.rs");
 
-/// For standalone generators built with a different Rust toolchain.
-pub const MODULE_SOURCE: &str = concat!(
-    include_str!(concat!(env!("OUT_DIR"), "/syntax.rs")),
-    include_str!("ast.rs")
-);
-
 #[cfg(test)]
 mod tests {
     use super::*;

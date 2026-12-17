@@ -1091,6 +1091,12 @@ pub(crate) fn call(
         {
             rstd(l, "option_items", vec![*item], args)
         }
+        // What `&T: IntoIterator` iterates is up to the type; callers hand over
+        // the items only of a `T: IntoIterator`.
+        "IntoIterator::into_iter" if matches!(tys[0].kind(), TyKind::Ref(_, t, _) if t.is_type_var()) =>
+        {
+            return Mapped::Expr(l.cx.hole("iterates a reference to a type parameter"));
+        }
         "IntoIterator for T::into_iter"
         | "IntoIterator for &mut Vec::into_iter"
         | "IntoIterator for &mut [T]::into_iter"

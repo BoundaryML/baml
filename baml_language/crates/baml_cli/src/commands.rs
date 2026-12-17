@@ -126,9 +126,6 @@ pub(crate) enum Commands {
     #[command(about = "Check BAML source files for compiler errors")]
     Check(crate::check_command::CheckArgs),
 
-    #[command(about = "Port a Rust function to BAML (experimental)")]
-    Port(crate::port_command::PortArgs),
-
     #[command(about = "Format BAML source files", name = "fmt")]
     Format(crate::format::FormatArgs),
 
@@ -392,7 +389,6 @@ impl RuntimeCli {
             Commands::New(args) => run_command(args, cx),
             Commands::Init(args) => run_command(args, cx),
             Commands::Check(args) => run_command(args, cx),
-            Commands::Port(args) => run_command(args, cx),
             Commands::Format(args) => run_command(args, cx),
             Commands::Test(args) => run_command(args, cx),
             Commands::Run(args) => run_raw(args, cx),
@@ -444,7 +440,6 @@ impl Commands {
             Self::New(_)
                 | Self::Init(_)
                 | Self::Check(_)
-                | Self::Port(_)
                 | Self::Format(_)
                 | Self::Test(_)
                 | Self::Run(_)

@@ -294,7 +294,9 @@ pub(crate) fn render_marker_ty(
             let r = render_marker_ty(root, style, ret);
             quote! { #func_t<#args, #r> }
         }
-        PlannedTy::Json | PlannedTy::ConcreteUnion { .. } | PlannedTy::Any => rt_ty(root, style, "Any"),
+        PlannedTy::Json | PlannedTy::ConcreteUnion { .. } | PlannedTy::Any => {
+            rt_ty(root, style, "Any")
+        }
     }
 }
 
@@ -572,29 +574,29 @@ pub(crate) fn render_from_raw_expr(
             if let Some((params, _)) = ty.rust_class_params() =>
         {
             match mctx {
-            MarshalContext::PlainCommon { .. } => {
-                unreachable!("generic Owned type reached PlainCommon from_raw: {path:?}")
-            }
-            MarshalContext::GenericCommon {
-                bindings_root,
-                rc_callbacks,
-            } => {
-                let p = render_owned_path(bindings_root, ty, path);
-                let cb_args = params.iter().map(|rc| {
-                    let cb = &rc_callbacks[rc];
-                    quote! { &#cb }
-                });
-                quote! {
-                    unsafe { #p::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
+                MarshalContext::PlainCommon { .. } => {
+                    unreachable!("generic Owned type reached PlainCommon from_raw: {path:?}")
                 }
-            }
-            MarshalContext::Glue {
-                bindings_root,
-                user_root,
-                is_stdlib: _,
-            } => {
-                let p = render_owned_path(bindings_root, ty, path);
-                let cb_args = params.iter().map(|rc| {
+                MarshalContext::GenericCommon {
+                    bindings_root,
+                    rc_callbacks,
+                } => {
+                    let p = render_owned_path(bindings_root, ty, path);
+                    let cb_args = params.iter().map(|rc| {
+                        let cb = &rc_callbacks[rc];
+                        quote! { &#cb }
+                    });
+                    quote! {
+                        unsafe { #p::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
+                    }
+                }
+                MarshalContext::Glue {
+                    bindings_root,
+                    user_root,
+                    is_stdlib: _,
+                } => {
+                    let p = render_owned_path(bindings_root, ty, path);
+                    let cb_args = params.iter().map(|rc| {
                     let cls_path = render_type_path(user_root, rc);
                     quote! {
                         |__rc_ctx, __rc_raw| {
@@ -603,11 +605,11 @@ pub(crate) fn render_from_raw_expr(
                         }
                     }
                 });
-                quote! {
-                    unsafe { #p::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
+                    quote! {
+                        unsafe { #p::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
+                    }
                 }
             }
-        }
         }
         PlannedTy::Map { key, value } => {
             let k = render_from_raw_expr(key, mctx, &c, &r);
@@ -867,23 +869,20 @@ fn render_to_raw_expr_inner(
             if let Some((params, symbols)) = ty.rust_class_params() =>
         {
             match mctx {
-            MarshalContext::PlainCommon { .. } => {
-                unreachable!("generic Owned type reached PlainCommon to_raw: {path:?}")
-            }
-            MarshalContext::GenericCommon { rc_callbacks, .. } => {
-                let cb_args = params.iter().map(|rc| {
-                    let cb = &rc_callbacks[rc];
-                    quote! { &#cb }
-                });
-                quote! {
-                    unsafe { (#val_expr).__to_raw_with(#ctx_expr, #(#cb_args),*) }
+                MarshalContext::PlainCommon { .. } => {
+                    unreachable!("generic Owned type reached PlainCommon to_raw: {path:?}")
                 }
-            }
-            MarshalContext::Glue { user_root, .. } => {
-                let cb_args = params
-                    .iter()
-                    .zip(symbols)
-                    .map(|(rc, sym)| {
+                MarshalContext::GenericCommon { rc_callbacks, .. } => {
+                    let cb_args = params.iter().map(|rc| {
+                        let cb = &rc_callbacks[rc];
+                        quote! { &#cb }
+                    });
+                    quote! {
+                        unsafe { (#val_expr).__to_raw_with(#ctx_expr, #(#cb_args),*) }
+                    }
+                }
+                MarshalContext::Glue { user_root, .. } => {
+                    let cb_args = params.iter().zip(symbols).map(|(rc, sym)| {
                         let cls_path = render_type_path(user_root, rc);
                         let cls_sym = rust_ident(sym);
                         quote! {
@@ -901,11 +900,11 @@ fn render_to_raw_expr_inner(
                             }
                         }
                     });
-                quote! {
-                    unsafe { (#val_expr).__to_raw_with(#ctx_expr, #(#cb_args),*) }
+                    quote! {
+                        unsafe { (#val_expr).__to_raw_with(#ctx_expr, #(#cb_args),*) }
+                    }
                 }
             }
-        }
         }
         PlannedTy::Map { key, value } => {
             let k = render_to_raw_expr_inner(key, mctx, true, &c, &v);
