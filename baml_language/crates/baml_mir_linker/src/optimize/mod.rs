@@ -137,6 +137,30 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
     {
         panic!("LinkedMirProgram invariant violated after optimize({opt:?}): {err}");
     }
+    if cfg!(debug_assertions) {
+        program
+            .funcs
+            .par_iter()
+            .enumerate()
+            .for_each(|(id, (package, lf))| {
+                let package = &program.package(*package).display_name;
+                let name = format_args!("func {id} {:?} of package `{package}`", lf.key);
+                verify_definite_assignment(&lf.body, &name, opt);
+            });
+    }
+}
+
+/// Panic unless every read in `func` and its lambdas is definitely assigned
+/// and every captured access has its cell ([`baml_bcu::mir::definite_assignment`]).
+fn verify_definite_assignment(func: &MirFunction, name: &dyn std::fmt::Display, opt: OptLevel) {
+    if let MirFunctionKind::Bytecode(body) = &func.kind
+        && let Err(broken) = baml_bcu::mir::definite_assignment::check(body, func.arity, name)
+    {
+        panic!("MIR invariant violated after optimize({opt:?}): {broken}\n\n{body:#?}");
+    }
+    for (idx, lambda) in func.lambdas.iter().enumerate() {
+        verify_definite_assignment(lambda, &format_args!("lambda[{idx}] of {name}"), opt);
+    }
 }
 
 /// Reconcile pre-link conservative `AggregateKind::Class::finalizable` flags
