@@ -23,8 +23,8 @@ use std::{
 };
 
 use baml_base::{
-    ClaimedIdentity, Dependency, FileId, InvalidSourcePath, Name, SourceFile, SourcePath,
-    SourceRoot, SourceRootKind, SourceRootTable,
+    Dependency, FileId, InvalidSourcePath, Name, PackageClaim, SourceFile, SourcePath, SourceRoot,
+    SourceRootKind, SourceRootTable,
 };
 use baml_compiler2_hir::{
     inputs::{LangRootsInput, SeededCallableThrows, SeededStdlibInterface, SeededThrowFacts},
@@ -74,8 +74,9 @@ pub struct SourceRootSpec {
     /// here, and every root they name must already be live.
     pub dependencies: Vec<Dependency>,
     /// What the package's manifest claims it is. Ignored for a root served
-    /// from an interface, whose blob states the claim it was compiled under.
-    pub claim: ClaimedIdentity,
+    /// from an interface, whose blob states the claim it was compiled under,
+    /// without a version.
+    pub claim: PackageClaim,
 }
 
 impl SourceRootSpec {
@@ -87,7 +88,7 @@ impl SourceRootSpec {
             self_name: None,
             interface: None,
             dependencies: Vec::new(),
-            claim: ClaimedIdentity::default(),
+            claim: PackageClaim::default(),
         }
     }
 
@@ -110,7 +111,7 @@ impl SourceRootSpec {
     }
 
     #[must_use]
-    pub fn claiming(mut self, claim: ClaimedIdentity) -> Self {
+    pub fn claiming(mut self, claim: PackageClaim) -> Self {
         self.claim = claim;
         self
     }
@@ -704,9 +705,10 @@ impl ProjectDatabase {
             .map(|bytes| Self::decode_interface(kind, bytes))
             .transpose()?;
         let dependencies = self.in_edge_order(self.complete_dependencies(kind, dependencies)?);
-        let claim = wire_interface
-            .as_ref()
-            .map_or(claim, |wire| wire.claimed.clone());
+        let claim = wire_interface.as_ref().map_or(claim, |wire| PackageClaim {
+            identity: wire.claimed.clone(),
+            version: None,
+        });
 
         // Revive the tombstoned input if a root lived at this path before —
         // creating a fresh input would leak the old one forever.
@@ -720,7 +722,7 @@ impl ProjectDatabase {
                 root.set_kind(self).to(kind);
                 root.set_self_name(self).to(self_name);
                 root.set_exclude_tests(self).to(false);
-                root.set_claim(self).to(ClaimedIdentity::default());
+                root.set_claim(self).to(PackageClaim::default());
                 root.set_interface(self).to(interface);
                 root.set_dependencies(self).to(dependencies);
                 root
@@ -771,9 +773,10 @@ impl ProjectDatabase {
     }
 
     /// State what `root`'s manifest claims the package is. A tracked input
-    /// change: the claim is part of the package's interface, so the root's
-    /// interface digest and everything compiled against it follow.
-    pub fn set_claimed_identity(&mut self, root: SourceRoot, claim: ClaimedIdentity) {
+    /// change: the identity is part of the package's interface, so the root's
+    /// interface digest and everything compiled against it follow. The version
+    /// is part of its compiled unit alone.
+    pub fn set_package_claim(&mut self, root: SourceRoot, claim: PackageClaim) {
         debug_assert!(
             root.interface(self).is_none(),
             "a root served from an interface takes its claim from the blob"

@@ -16,7 +16,7 @@ pub(super) fn program_with_version(source: &str, version: &str) -> bex_vm_types:
     let root = db.workspace_root().unwrap();
     let manifest =
         baml_db::manifest::parse(&format!("[package]\nversion = {version:?}\n")).unwrap();
-    db.set_claimed_identity(root, baml_db::manifest::claimed_identity(&manifest));
+    db.set_package_claim(root, baml_db::manifest::package_claim(&manifest));
     db.get_bytecode(root).unwrap()
 }
 

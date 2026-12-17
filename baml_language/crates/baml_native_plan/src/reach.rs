@@ -2724,6 +2724,7 @@ mod tests {
             kind,
             edges: Vec::new(),
             symbol_suffix: None,
+            claimed_version: None,
             meta_digest: Digest::default(),
             module_digest: Digest::default(),
             meta: BcuMeta {

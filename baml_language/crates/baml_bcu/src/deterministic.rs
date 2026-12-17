@@ -341,6 +341,7 @@ mod tests {
         BcuModuleTables {
             meta_digest: [7; 32],
             compiler_version: "test".to_owned(),
+            claimed_version: None,
             dependencies: direct(&[("zeta", [9; 32]), ("alpha", [9; 32])]),
             files: Vec::new(),
             file_line_starts: Vec::new(),

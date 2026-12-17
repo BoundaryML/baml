@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use baml_base::{ClaimedIdentity, Name, SourceRootKind};
+use baml_base::{Name, PackageClaim, SourceRootKind};
 
 /// A source root to add or replace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub struct RootSpec {
     /// project.
     pub self_name: Option<Name>,
     /// What the project's manifest claims the package is.
-    pub claim: ClaimedIdentity,
+    pub claim: PackageClaim,
     /// The packages it depends on, as the name it gives each and the path of
     /// its root. They are linked once the whole batch is in, so a batch can
     /// list its roots in any order.

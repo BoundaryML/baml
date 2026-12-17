@@ -184,7 +184,6 @@ impl TyRenderStrategy<WireName> for WireTyRenderer {
 }
 
 fn claimed_label(claimed: &baml_base::ClaimedIdentity) -> Option<String> {
-    let mut parts = Vec::new();
     let mut pkg = String::new();
     if let Some(registry) = &claimed.registry {
         pkg.push_str(registry);
@@ -197,17 +196,7 @@ fn claimed_label(claimed: &baml_base::ClaimedIdentity) -> Option<String> {
     if let Some(name) = &claimed.name {
         pkg.push_str(name);
     }
-    if !pkg.is_empty() {
-        parts.push(pkg);
-    }
-    if let Some(version) = &claimed.version {
-        parts.push(version.clone());
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" "))
-    }
+    (!pkg.is_empty()).then_some(pkg)
 }
 
 pub(crate) fn hex_digest(digest: &Digest) -> String {
@@ -704,7 +693,6 @@ mod tests {
                 registry: None,
                 organization: Some("acme".to_owned()),
                 name: Some("app".to_owned()),
-                version: Some("1.2.3".to_owned()),
             },
             compiler_version: COMPILER_VERSION.to_owned(),
             dependencies: {
@@ -756,7 +744,7 @@ mod tests {
         assert_eq!(digest_a, digest_b);
 
         let mut modified = meta.clone();
-        modified.claimed.version = Some("1.2.4".to_owned());
+        modified.claimed.name = Some("renamed".to_owned());
         assert_ne!(digest_a, modified.payload_digest());
 
         let mut modified_rows = meta.clone();
@@ -781,7 +769,7 @@ mod tests {
 
         let expected = format!(
             "\
-bmeta acme/app 1.2.3 (compiler {COMPILER_VERSION}) {{
+bmeta acme/app (compiler {COMPILER_VERSION}) {{
   deps {{
     root -> http = http
     http = {http_digest} -> net = http.net

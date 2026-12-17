@@ -418,7 +418,7 @@ fn prepare_linked_mir(
         .source_roots()
         .into_iter()
         .filter(|r| r.kind(db) == SourceRootKind::Stdlib)
-        .filter_map(|r| Some((r.claim(db).name?, r)))
+        .filter_map(|r| Some((r.claim(db).identity.name?, r)))
         .collect();
 
     let mut guard = TempRootsGuard::new(db);

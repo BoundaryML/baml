@@ -117,6 +117,10 @@ pub struct BcuModuleTables {
     pub meta_digest: Digest,
     /// Compiler version that produced this `.bcu` (`COMPILER_VERSION`).
     pub compiler_version: String,
+    /// The version the package's manifest claims. The `.bmeta` leaves it out,
+    /// so that a new version with the same interface does not recompile the
+    /// package's dependents.
+    pub claimed_version: Option<String>,
     /// Dependency table: `DepSlot(0)` = SELF, of which the table stores only
     /// its edges; `DepSlot(k)` = `dependencies[k - 1]`.
     pub dependencies: Dependencies,
@@ -499,6 +503,7 @@ impl BcuModule {
 
         hash_borsh(&mut writer, &self.meta_digest);
         hash_borsh(&mut writer, &self.compiler_version);
+        hash_borsh(&mut writer, &self.claimed_version);
         hash_borsh(&mut writer, &self.dependencies);
         hash_borsh(&mut writer, &self.type_defs);
 
