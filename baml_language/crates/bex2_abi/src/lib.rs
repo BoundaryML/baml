@@ -6,10 +6,12 @@
 
 pub mod abi;
 pub mod exceptions;
+pub mod image;
 pub mod layout;
 pub mod program_descriptor;
 pub mod runtime_imports;
 pub mod runtime_symbols;
+pub mod scion;
 pub mod static_meta;
 pub mod worker;
 
@@ -19,9 +21,11 @@ pub use abi::*;
 /// The site table format, for the wasm emitter (see [`bex2_heap_types::site_table`]).
 pub use bex2_heap_types::site_table;
 pub use exceptions::*;
+pub use image::*;
 pub use layout::*;
 pub use program_descriptor::*;
 pub use runtime_symbols::*;
+pub use scion::*;
 pub use static_meta::*;
 pub use worker::*;
 

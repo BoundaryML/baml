@@ -83,6 +83,7 @@ impl<Target, Text> FixupValue<Target, Text> {
     }
 }
 
-/// A type an image describes, by its number among them.
+/// A type an image describes (a [`TypeDesc`](crate::TypeDesc)), by its
+/// number among them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub struct ImageTypeId(pub u32);
