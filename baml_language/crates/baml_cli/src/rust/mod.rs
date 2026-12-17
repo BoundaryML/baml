@@ -11,7 +11,7 @@
 //! .baml/rust/generated/           baml_auth and connectors_auth, always up to date
 //! .baml/rust/outside/             packages that are not a part of the project
 //! .baml/rust/versions/            the libraries of those, for the `Cargo.lock`
-//! .baml/rust/program/             what is compiled for one program
+//! .baml/rust/program/             one Cargo workspace for every program
 //! .baml/rust/target/              what Cargo compiled for baml
 //! ```
 //!
@@ -98,9 +98,9 @@ impl RustDirs {
         self.rust().join("versions")
     }
 
-    /// What is compiled for the program `id`.
-    pub(crate) fn program(&self, id: &str) -> PathBuf {
-        self.rust().join("program").join(id)
+    /// The Cargo workspace with a crate for each program.
+    pub(crate) fn programs(&self) -> PathBuf {
+        self.rust().join("program")
     }
 
     /// What Cargo compiled, for every command of baml.
@@ -200,6 +200,28 @@ fn resolve_inside(home: &Path, path: &Path) -> Result<PathBuf> {
         );
     };
     Ok(home.join(inside))
+}
+
+/// Keeps other baml processes from changing what `path` guards until the
+/// result is dropped. `path` is a file in the project at `home`.
+fn lock_file(home: &Path, path: &Path) -> Result<std::fs::File> {
+    let path = resolve_inside(home, path)?;
+    let folder = path.parent().expect("a file is in a folder");
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("cannot create the folder {}", folder.display()))?;
+    let file = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    match file.lock() {
+        // Some network drives have no locks.
+        Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
+            Err(error).with_context(|| format!("cannot lock {}", path.display()))
+        }
+        _ => Ok(file),
+    }
 }
 
 /// `path` without links. Windows adds `\\?\` to such a path, which Cargo does

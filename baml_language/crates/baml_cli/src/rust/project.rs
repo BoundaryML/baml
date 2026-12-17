@@ -24,6 +24,7 @@ use baml_rust_workspace::package::{
 use super::{
     CARGO_TOML, DO_NOT_EDIT, LIB_RS, RustDirs,
     files::{self, HomeManifest, PackageManifest},
+    lock_file,
     outside::{Home, OutsidePackage, write_versions},
     package::generate,
     real_path, relative, resolve_inside,
@@ -272,23 +273,7 @@ fn lock(home: &Path) -> Result<fs::File> {
     // Covers every folder that baml writes to or deletes from.
     let dirs = RustDirs::of(home);
     resolve_inside(home, &dirs.generated())?;
-    let folder = dirs.rust();
-    fs::create_dir_all(&folder)
-        .with_context(|| format!("cannot create the folder {}", folder.display()))?;
-    let path = resolve_inside(home, &folder.join("lock"))?;
-    let file = fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
-    match file.lock() {
-        // Some network drives have no locks.
-        Err(error) if error.kind() != std::io::ErrorKind::Unsupported => {
-            Err(error).with_context(|| format!("cannot lock {}", path.display()))
-        }
-        _ => Ok(file),
-    }
+    lock_file(home, &dirs.rust().join("lock"))
 }
 
 /// Makes the Cargo workspace at `home` one that Cargo can load, and returns its
