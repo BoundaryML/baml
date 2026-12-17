@@ -19,7 +19,7 @@ cargo_metadata.workspace = true
 charon.workspace = true
 clap.workspace = true
 fixedbitset.workspace = true
-prettyplease.workspace = true
+prettyplease = { workspace = true, features = ["verbatim"] }
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 quote.workspace = true
 serde.workspace = true

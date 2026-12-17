@@ -952,6 +952,18 @@ mod tests {
     }
 
     #[test]
+    fn keeps_an_item_syn_only_parses_as_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        // `linkme` fills a static that has no value of its own.
+        std::fs::write(&root, "#[distributed_slice]\nstatic ALL: [u8];\n").unwrap();
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        let lib = std::fs::read_to_string(&root).unwrap();
+        assert!(lib.contains("static ALL: [u8];"), "{lib}");
+    }
+
+    #[test]
     fn a_private_module_named_like_its_crate_gets_an_alias() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("lib.rs");
