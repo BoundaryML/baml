@@ -106,7 +106,7 @@ pub(super) fn emit_trait(
         });
         quote! {
             #[doc = #doc]
-            type #name: crate::glue::RustClass #methods;
+            type #name: crate::glue::RustClass<crate::__Pkg> #methods;
         }
     });
     let relative = format!(

@@ -169,7 +169,11 @@ pub unsafe trait Class: BamlType {
 
 /// The struct behind a `rust class`. Safe to implement, because each object
 /// also knows which struct is in it, and that is checked.
-pub trait RustClass: Send + Sync + 'static {
+///
+/// `Pkg` is the marker of the generated crate that implements it. Without it,
+/// two packages that each `impl RustClass for <Package as Trait>::Struct` could
+/// not be linked into one crate: Rust cannot tell that the two structs differ.
+pub trait RustClass<Pkg>: Send + Sync + 'static {
     fn class() -> RustClassObject;
 }
 

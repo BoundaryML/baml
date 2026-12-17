@@ -194,6 +194,12 @@ impl<'a> Syntax<'a> {
                 Form::Name => self.api("Bytes"),
                 _ => self.api("BamlBytes"),
             },
+            // What returns the struct of the package's own class: `Arc<T>`
+            // becomes BAML through the package's marker.
+            RustTy::RustClass { nameable: true, .. } if form == Form::Name => match &self.paths {
+                Paths::Full(krate) => quote!(#krate::glue::OwnRustObject<#krate::__Pkg>),
+                Paths::Short(_) => self.api("RustObject"),
+            },
             RustTy::RustClass { .. } => self.api("RustObject"),
             RustTy::Json => object(self.api("Json")),
             RustTy::Any => object(self.api("Any")),
