@@ -125,6 +125,22 @@ testset "pass rate tolerates a minority" with testing.PassRate(0.5) {
     }
 }
 
+// One passing leaf out of three is below a 0.7 threshold, so the testset fails
+// after running every child.
+testset "pass rate fails below its threshold" with expect_set_fail(testing.PassRate(0.7), 3) {
+    test "passes" {
+        null
+    }
+
+    test "fails once" {
+        assert.is_true(false);
+    }
+
+    test "fails twice" {
+        assert.is_true(false);
+    }
+}
+
 // FailFast must abandon the testset at the first non-passing child, so exactly
 // one child report comes back even though two were registered.
 testset "fail fast stops at the first failure" with expect_set_fail(testing.FailFast(), 1) {

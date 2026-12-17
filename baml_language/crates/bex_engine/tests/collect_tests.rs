@@ -36,30 +36,6 @@ async fn collect_tests(engine: &Arc<BexEngine>) -> Result<BexExternalValue, Engi
         .await
 }
 
-/// A project with two top-level tests should produce a non-null registry Handle.
-#[tokio::test]
-async fn collect_tests_returns_registry_handle() {
-    let source = r#"
-        test "foo" {
-            null
-        }
-
-        test "bar" {
-            null
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    assert!(
-        matches!(registry, BexExternalValue::Handle(_)),
-        "expected Handle for project with tests, got: {registry:?}"
-    );
-}
-
 /// A project with no test blocks still answers with a registry: an empty one.
 #[tokio::test]
 async fn collect_tests_no_tests_returns_an_empty_registry() {
@@ -92,28 +68,6 @@ async fn collect_tests_no_tests_returns_an_empty_registry() {
     assert!(
         matches!(&names, BexExternalValue::Array { items, .. } if items.is_empty()),
         "expected no test names for an empty project, got: {names:?}"
-    );
-}
-
-/// A project with a testset should produce a non-null registry Handle.
-#[tokio::test]
-async fn collect_tests_with_testset_returns_handle() {
-    let source = r#"
-        testset "suite" {
-            test "inner" {
-                null
-            }
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    assert!(
-        matches!(registry, BexExternalValue::Handle(_)),
-        "expected Handle for project with testset, got: {registry:?}"
     );
 }
 
@@ -208,22 +162,6 @@ async fn run_named_test(
         .await
 }
 
-/// Helper: run a named testset via the registry's `run_testset` method.
-async fn run_named_testset(
-    engine: &Arc<BexEngine>,
-    registry: BexExternalValue,
-    name: &str,
-) -> Result<BexExternalValue, bex_engine::EngineError> {
-    engine
-        .call_function(
-            "testing.TestRegistry.run_testset",
-            vec![registry, BexExternalValue::String(name.to_string().into())],
-            bex_engine::FunctionCallContextBuilder::new(CallId::next()).build(),
-            true,
-        )
-        .await
-}
-
 /// Helper: run every registered child through the stdlib's parallel test path.
 async fn run_all_tests(
     engine: &Arc<BexEngine>,
@@ -266,13 +204,6 @@ fn int_field(value: &BexExternalValue, name: &str) -> i64 {
     match unwrap_union(field(value, name)) {
         BexExternalValue::Int(value) => *value,
         other => panic!("expected int field {name}, got: {other:?}"),
-    }
-}
-
-fn array_len_field(value: &BexExternalValue, name: &str) -> usize {
-    match unwrap_union(field(value, name)) {
-        BexExternalValue::Array { items, .. } => items.len(),
-        other => panic!("expected array field {name}, got: {other:?}"),
     }
 }
 
@@ -320,189 +251,6 @@ async fn collect_tests_run_test_catches_typed_throwing_body() {
         }
         other => panic!("expected runs array field, got: {other:?}"),
     }
-}
-
-#[tokio::test]
-async fn collect_tests_run_test_catches_assertion_panic() {
-    let source = r#"
-        test "assertion becomes failure" {
-            assert.is_true(false)
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    let report = run_named_test(&engine, registry, "root::assertion becomes failure")
-        .await
-        .expect("run_test should normalize assertion panic into a report");
-
-    assert_eq!(outcome(&report), "fail");
-    assert_eq!(array_len_field(&report, "runs"), 1);
-}
-
-#[tokio::test]
-async fn collect_tests_quorum_runner_passes_and_fails() {
-    let source = r#"
-        testset "suite" {
-            let passing_attempts = 0;
-            test "three of five" with testing.Quorum(5, 3) {
-                passing_attempts += 1
-                assert.is_true(passing_attempts <= 3)
-            }
-
-            let failing_attempts = 0;
-            test "two of five" with testing.Quorum(5, 3) {
-                failing_attempts += 1
-                assert.is_true(failing_attempts <= 2)
-            }
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-    expand_testset(&engine, registry.clone(), "root::suite")
-        .await
-        .expect("expand_set should succeed");
-
-    let pass_report = run_named_test(&engine, registry.clone(), "root::suite::three of five")
-        .await
-        .expect("quorum pass should return report");
-    assert_eq!(outcome(&pass_report), "pass");
-    assert_eq!(array_len_field(&pass_report, "runs"), 5);
-
-    let fail_report = run_named_test(&engine, registry, "root::suite::two of five")
-        .await
-        .expect("quorum fail should return report");
-    assert_eq!(outcome(&fail_report), "fail");
-    assert_eq!(array_len_field(&fail_report, "runs"), 5);
-}
-
-#[tokio::test]
-async fn collect_tests_retry_stops_after_first_success() {
-    let source = r#"
-        testset "suite" {
-            let attempts = 0;
-            test "eventually passes" with testing.Retry(3) {
-                attempts += 1
-                assert.is_true(attempts == 2)
-            }
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-    expand_testset(&engine, registry.clone(), "root::suite")
-        .await
-        .expect("expand_set should succeed");
-
-    let report = run_named_test(&engine, registry, "root::suite::eventually passes")
-        .await
-        .expect("retry should return report");
-    assert_eq!(outcome(&report), "pass");
-    assert_eq!(array_len_field(&report, "runs"), 2);
-}
-
-#[tokio::test]
-async fn collect_tests_pass_rate_runner_uses_child_outcomes() {
-    let source = r#"
-        testset "passes" with testing.PassRate(0.6) {
-            test "one" { assert.is_true(true) }
-            test "two" { assert.is_true(true) }
-            test "three" { assert.is_true(false) }
-        }
-
-        testset "fails" with testing.PassRate(0.7) {
-            test "one" { assert.is_true(true) }
-            test "two" { assert.is_true(false) }
-            test "three" { assert.is_true(false) }
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    let pass_report = run_named_testset(&engine, registry.clone(), "root::passes")
-        .await
-        .expect("pass-rate pass should return report");
-    assert_eq!(outcome(&pass_report), "pass", "{pass_report:?}");
-    assert_eq!(int_field(&pass_report, "passed"), 2);
-    assert_eq!(int_field(&pass_report, "failed"), 1);
-
-    let fail_report = run_named_testset(&engine, registry, "root::fails")
-        .await
-        .expect("pass-rate fail should return report");
-    assert_eq!(outcome(&fail_report), "fail", "{fail_report:?}");
-    assert_eq!(int_field(&fail_report, "passed"), 1);
-    assert_eq!(int_field(&fail_report, "failed"), 2);
-}
-
-#[tokio::test]
-async fn collect_tests_fail_fast_stops_after_first_failure() {
-    let source = r#"
-        testset "suite" with testing.FailFast() {
-            test "one" { assert.is_true(false) }
-            test "two" { assert.is_true(true) }
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    let report = run_named_testset(&engine, registry, "root::suite")
-        .await
-        .expect("fail-fast should return report");
-    assert_eq!(outcome(&report), "fail", "{report:?}");
-    assert_eq!(int_field(&report, "total"), 1);
-    assert_eq!(array_len_field(&report, "results"), 1);
-}
-
-#[tokio::test]
-async fn collect_tests_sequential_runs_children_in_source_order() {
-    let tmp = tempfile::tempdir().expect("create temp dir for sequential-order test");
-    let path = tmp
-        .path()
-        .join("sequential_order.txt")
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    let source = r#"
-        testset "suite" with testing.Sequential() {
-            let path = "__PATH__";
-            baml.fs.write(path, "");
-            test "one" {
-                let f = baml.fs.open(path, "a");
-                f.write("1");
-                f.close();
-            }
-            test "two" {
-                assert.equal(baml.fs.read(path), "1");
-            }
-        }
-    "#
-    .replace("__PATH__", &path);
-
-    let engine = make_engine(&source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    let report = run_named_testset(&engine, registry, "root::suite")
-        .await
-        .expect("sequential should return report");
-    assert_eq!(outcome(&report), "pass", "{report:?}");
-    assert_eq!(int_field(&report, "passed"), 2);
-    assert_eq!(int_field(&report, "failed"), 0);
 }
 
 /// A testset with an inline for loop should expand successfully and find tests.
@@ -681,30 +429,6 @@ async fn collect_tests_testset_let_then_if_condition() {
     assert!(
         repr.contains("root::ifcond::gated"),
         "expected test 'root::ifcond::gated' to be registered (enabled=true): {repr}"
-    );
-}
-
-/// A project with multiple testsets should produce a non-null registry Handle.
-#[tokio::test]
-async fn collect_tests_multiple_testsets_returns_handle() {
-    let source = r#"
-        testset "group_a" {
-            test "a1" { null }
-            test "a2" { null }
-        }
-        testset "group_b" {
-            test "b1" { null }
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    assert!(
-        matches!(registry, BexExternalValue::Handle(_)),
-        "expected Handle for project with multiple testsets, got: {registry:?}"
     );
 }
 
@@ -1072,34 +796,6 @@ async fn collect_tests_expand_nested_testsets_full_depth() {
     final_ser.expect("final serialize should succeed");
 }
 
-/// A `let`-bound local inside a `test` body must resolve to its binding so the
-/// value keeps its runtime type. Regression guard: the test-body lambda was once
-/// given a synthetic span disjoint from the body's real source offsets, so HIR
-/// offset-based name resolution never found the `let n` binding — `n` resolved to
-/// a null placeholder and `n + 1` crashed with
-/// `CannotApplyBinOp { left: Object(Any), right: Int, op: Add }`.
-#[tokio::test]
-async fn test_body_let_local_resolves_to_binding() {
-    let source = r#"
-        test "t" {
-            let n: int = 5;
-            assert.equal(n + 1, 6);
-            let r = "x";
-            assert.equal(r, "x");
-        }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    let report = run_named_test(&engine, registry, "root::t")
-        .await
-        .expect("run_test should not crash on a let-bound local");
-    assert_outcome(&report, "pass");
-}
-
 /// Class spreads inside concurrently spawned test bodies must retain a valid
 /// frame-local region. `TestRegistry.run_all` spawns every child, and each
 /// child races its body against a timeout future.
@@ -1183,31 +879,6 @@ fn report_outcome(report: &BexExternalValue) -> String {
 
 fn assert_outcome(report: &BexExternalValue, expected: &str) {
     assert_eq!(report_outcome(report), expected, "unexpected test outcome");
-}
-
-/// Two `test` blocks may reuse the same `let` binding name without conflict —
-/// each test body lowers to its own lambda scope, so the bindings are isolated.
-#[tokio::test]
-async fn test_bodies_reuse_same_let_name_without_conflict() {
-    let source = r#"
-        test "a" { let x: int = 1; assert.equal(x, 1); }
-        test "b" { let x: int = 2; assert.equal(x, 2); }
-    "#;
-
-    let engine = make_engine(source);
-    let registry = collect_tests(&engine)
-        .await
-        .expect("collect_tests should succeed");
-
-    let a = run_named_test(&engine, registry.clone(), "root::a")
-        .await
-        .expect("run_test a should succeed");
-    assert_outcome(&a, "pass");
-
-    let b = run_named_test(&engine, registry, "root::b")
-        .await
-        .expect("run_test b should succeed");
-    assert_outcome(&b, "pass");
 }
 
 /// `let` resolution honors lexical scoping across a testset and its inner tests:

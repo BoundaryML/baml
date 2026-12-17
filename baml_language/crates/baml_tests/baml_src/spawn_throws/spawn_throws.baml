@@ -105,3 +105,85 @@ function caught_not_preempted_by_unrelated_await_fn() -> int {
 test "caught_not_preempted_by_unrelated_await" {
     assert.equal(caught_not_preempted_by_unrelated_await_fn(), 99)
 }
+
+// B-405: an `await` of an unrelated future must not surface an error from a
+// future this task still observes later — whether the future was returned
+// across a call, kept in a container, rethrown to a caller, or handed to a
+// combinator.
+function boom_string() -> int throws string {
+    throw "boom"
+}
+
+function slow_seven() -> int {
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50n));
+    7
+}
+
+function start_failing() -> baml.future.Future<int, string> {
+    spawn { boom_string() }
+}
+
+function returned_future_not_preempted_fn() -> int {
+    let failing = start_failing();
+    let unrelated = spawn { slow_seven() };
+    let _ = await unrelated;
+    (await failing) catch (e) { let e => 99 }
+}
+
+test "returned_future_not_preempted_by_unrelated_await" {
+    assert.equal(returned_future_not_preempted_fn(), 99)
+}
+
+function contained_future_not_preempted_fn() -> int {
+    let futures = [spawn { boom_string() }];
+    let unrelated = spawn { slow_seven() };
+    let _ = await unrelated;
+    (await futures[0]) catch (e) { let e => 99 }
+}
+
+test "contained_future_not_preempted_by_unrelated_await" {
+    assert.equal(contained_future_not_preempted_fn(), 99)
+}
+
+class RethrowProgress {
+    passed_unrelated_await: bool
+}
+
+// Records that the unrelated `await` returned before `failing` is awaited, so an
+// error delivered early at the unrelated `await` cannot pass for the rethrow.
+function rethrow_after_unrelated_await(progress: RethrowProgress) -> int throws string {
+    let failing = spawn { boom_string() };
+    let unrelated = spawn { slow_seven() };
+    let _ = (await unrelated) catch (e) { baml.errors.Io => 0 };
+    progress.passed_unrelated_await = true;
+    await failing
+}
+
+function rethrown_error_not_preempted_fn() -> int {
+    let progress = RethrowProgress { passed_unrelated_await: false };
+    let caught = rethrow_after_unrelated_await(progress) catch (e) { let e: string => 99 };
+    if (progress.passed_unrelated_await) { caught } else { -1 }
+}
+
+test "rethrown_error_not_preempted_by_unrelated_await" {
+    assert.equal(rethrown_error_not_preempted_fn(), 99)
+}
+
+// Throws only when asked to, so it shares `boom_string`'s future type.
+function forty_two_unless(fail: bool) -> int throws string {
+    if (fail) {
+        throw "asked to fail"
+    }
+    42
+}
+
+function combinator_not_preempted_fn() -> int {
+    let futures = [spawn { boom_string() }, spawn { forty_two_unless(false) }];
+    let unrelated = spawn { slow_seven() };
+    let _ = await unrelated;
+    await baml.future.any(futures) catch (e) { let e => -1 }
+}
+
+test "combinator_observation_not_preempted_by_unrelated_await" {
+    assert.equal(combinator_not_preempted_fn(), 42)
+}
