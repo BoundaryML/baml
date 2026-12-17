@@ -934,7 +934,7 @@ fn arm_fields(
                 .map(|f| {
                     let fid = f.ident.as_ref().unwrap();
                     let e = conv(&f.ty, quote!(#fid));
-                    quote!( #fid: #e )
+                    crate::emit::field_init(fid, &e)
                 })
                 .collect();
             (quote!( { #(#names),* } ), quote!( { #(#convs),* } ))

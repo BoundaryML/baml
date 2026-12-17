@@ -365,14 +365,12 @@ fn verify_bcu_module(
         .unwrap_or_else(|e| panic!("[{pkg_label}] BcuResolver::new failed: {e}"));
 
     assert_eq!(resolver.resolve_slot(DepSlot::SELF), Some(root));
-    for idx in 0..module.dependencies.len() {
+    for (idx, dep) in module.dependencies.iter().enumerate() {
         let slot = DepSlot::of_dependency_index(idx);
         let dep_root = resolver
             .resolve_slot(slot)
             .unwrap_or_else(|| panic!("[{pkg_label}] unresolved DepSlot({})", slot.0));
-        if let Locator::Direct { digest, .. } | Locator::Transitive { digest, .. } =
-            &module.dependencies[idx]
-        {
+        if let Locator::Direct { digest, .. } | Locator::Transitive { digest, .. } = dep {
             assert_eq!(
                 *digest,
                 interface_digest(db, dep_root),
@@ -382,12 +380,11 @@ fn verify_bcu_module(
         }
     }
 
-    for idx in 0..module.files.len() {
+    for (idx, file) in module.files.iter().enumerate() {
         let fid = BcuFileId::new(u32::try_from(idx).unwrap());
         assert!(
             resolver.resolve_file(fid).is_some(),
-            "[{pkg_label}] unresolved file f{idx} = {:?}",
-            module.files[idx]
+            "[{pkg_label}] unresolved file f{idx} = {file:?}",
         );
     }
 

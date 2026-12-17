@@ -1,0 +1,188 @@
+//! Calls between ported code and types BAML holds as handles.
+
+use std::fmt::Arguments;
+use std::io::{BufRead, BufWriter, Cursor, Stdout, Write};
+
+/// Holds a reader, so it crosses to BAML as a handle.
+struct Lines {
+    inner: Cursor<Vec<u8>>,
+    prefix: String,
+}
+
+impl Lines {
+    fn new(text: &str) -> Lines {
+        Lines {
+            inner: Cursor::new(text.as_bytes().to_vec()),
+            prefix: String::new(),
+        }
+    }
+
+    /// Returns the handle it is given.
+    fn prefix(&mut self, prefix: &str) -> &mut Lines {
+        self.prefix = prefix.to_string();
+        let _ = self.inner.fill_buf();
+        self
+    }
+
+    /// Returns the handle it is given, or an error.
+    fn skip(&mut self, lines: usize) -> Result<&mut Lines, String> {
+        for _ in 0..lines {
+            let mut line = String::new();
+            if self.inner.read_line(&mut line).unwrap_or(0) == 0 {
+                return Err(format!("fewer than {lines} lines"));
+            }
+        }
+        Ok(self)
+    }
+
+    /// Takes text that is formatted only when the call is made.
+    fn next(&mut self, label: Arguments) -> String {
+        let mut line = String::new();
+        let _ = self.inner.read_line(&mut line);
+        format!("{}{label}={}", self.prefix, line.trim_end())
+    }
+}
+
+fn build(text: &str, skip: usize) -> Result<Lines, String> {
+    let mut lines = Lines::new(text);
+    lines.prefix("draft").prefix("> ");
+    lines.skip(skip)?.prefix("# ");
+    Ok(lines)
+}
+
+enum Mark {
+    Plain,
+    Text(String),
+}
+
+impl Mark {
+    fn text(self) -> String {
+        match self {
+            Mark::Plain => String::new(),
+            Mark::Text(text) => text,
+        }
+    }
+}
+
+/// Implemented by types that only a trait object names.
+trait Rule: Sync {
+    fn name(&self) -> &'static str;
+    fn short(&self) -> Option<char> {
+        None
+    }
+    fn apply(&self, text: &str) -> Result<String, String>;
+    /// Sets a field of a handle, so implementations stay in Rust.
+    fn mark(&self, lines: &mut Lines, with: Mark) -> Result<(), String>;
+}
+
+struct Upper;
+
+impl Rule for Upper {
+    fn name(&self) -> &'static str {
+        "upper"
+    }
+    fn short(&self) -> Option<char> {
+        Some('u')
+    }
+    fn apply(&self, text: &str) -> Result<String, String> {
+        Ok(text.to_uppercase())
+    }
+    fn mark(&self, lines: &mut Lines, _: Mark) -> Result<(), String> {
+        std::str::from_utf8(lines.inner.get_ref().split_at(1).0)
+            .map_err(|e| e.to_string())
+            .and_then(|s| Err(format!("{s}{}", Mark::Plain.text())))
+    }
+}
+
+struct Pick {
+    line: usize,
+}
+
+impl Rule for Pick {
+    fn name(&self) -> &'static str {
+        "pick"
+    }
+    fn apply(&self, text: &str) -> Result<String, String> {
+        let mut lines = build(text, self.line)?;
+        Ok(lines.next(format_args!("{}", self.line)))
+    }
+    fn mark(&self, lines: &mut Lines, with: Mark) -> Result<(), String> {
+        lines.prefix = with.text().repeat(self.line);
+        Ok(())
+    }
+}
+
+static RULES: &[&dyn Rule] = &[&Upper, &Pick { line: 1 }, &Pick { line: 9 }];
+
+fn describe(rule: &dyn Rule) -> String {
+    match rule.short() {
+        Some(c) => format!("-{c}, --{}", rule.name()),
+        None => format!("--{}", rule.name()),
+    }
+}
+
+fn report(rule: &dyn Rule, text: &str) {
+    match rule.apply(text) {
+        Ok(out) => println!("{}: {out}", describe(rule)),
+        Err(err) => println!("{} failed: {err}", describe(rule)),
+    }
+    let mut lines = Lines::new(text);
+    match rule.mark(&mut lines, Mark::Text("*".to_string())) {
+        Ok(()) => println!("{}", lines.next(format_args!("marked"))),
+        Err(err) => println!("{err}"),
+    }
+}
+
+/// Changed by code that could be BAML and read by code that can't, so all of
+/// it stays in Rust.
+static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(3);
+
+fn set_seen(n: usize) {
+    SEEN.store(n, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn seen() -> usize {
+    SEEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn seen_by_rust() -> usize {
+    let n = seen();
+    let p: *const usize = &n;
+    unsafe { *p }
+}
+
+fn show_seen() {
+    println!("{} {}", seen(), seen_by_rust());
+    set_seen(8);
+    println!("{} {}", seen(), seen_by_rust());
+}
+
+/// Writes what it buffers when it is dropped.
+struct Output {
+    inner: BufWriter<Stdout>,
+}
+
+impl Output {
+    fn new() -> Output {
+        Output {
+            inner: BufWriter::new(std::io::stdout()),
+        }
+    }
+
+    fn put(&mut self, text: &str) {
+        let _ = self.inner.write_all(text.as_bytes());
+    }
+}
+
+fn main() {
+    show_seen();
+    for rule in RULES {
+        report(*rule, "one\ntwo\nthree");
+    }
+    let found = RULES.iter().find(|r| r.name() == "pick");
+    println!("{}", found.map_or("none", |r| r.name()));
+    let at = RULES.iter().position(|r| r.short().is_none());
+    println!("{at:?}");
+    let mut output = Output::new();
+    output.put("no newline at the end");
+}

@@ -211,3 +211,25 @@ source: crates/baml_tests/src/generated_tests.rs
  193 │     pair(Side.Left, Side.Right);
      ·     ───────────────────────────
      ╰────
+
+  [type] E0002
+
+  × cannot infer type parameter `E`
+     ╭─[bounded_generic_concreteness.baml:218:13]
+ 218 │     let p = ErrPair { a: k };
+     ·             ────────────────
+     ╰────
+
+  [type] E0001
+
+  × type argument `unknown` is not concrete; a type parameter bounded by `IntoErr<!error>` requires a concrete type that implements it (a union, an interface, `unknown` or `never` has no single
+  │ runtime type to dispatch on, and a literal type is a subset of its concrete type, not one)
+     ╭─[bounded_generic_concreteness.baml:219:5]
+ 219 │     pair(p, p);
+     ·     ──────────
+     ╰────
+  ╰─▶   ☞ required for `ErrPair<unknown, !error>` to implement `Combinable`
+           ╭─[bounded_generic_concreteness.baml:219:5]
+       219 │     pair(p, p);
+           ·     ──────────
+           ╰────

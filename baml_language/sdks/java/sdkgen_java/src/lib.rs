@@ -422,7 +422,7 @@ fn to_source_code_internal(
                 arms: arm_entries.clone(),
             });
             union_registry.push(UnionReg {
-                alias_fqn: Some(alias_fqn.clone()),
+                alias_fqn: Some(alias_fqn),
                 union_binary,
                 arms: arm_entries,
             });

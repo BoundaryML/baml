@@ -7,24 +7,35 @@ use std::{
         Arc, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bex2_blocking::{CancelFlag, spawn_blocking, spawn_blocking_cancellable};
 
 use crate::bindings::{
-    OwnedThrow,
+    BigInt, OwnedThrow,
     errors::{InvalidArgument, Io, ParseError},
     fs::{
         ChmodError, DirEntry, MakeTempDirError, Metadata, MkdirOptions, Mode, OpenError, ReadError,
         Whence,
     },
+    time::Instant as BamlInstant,
 };
 
 const MAX_READ_LIMIT: usize = 16 * 1024 * 1024;
 static ATOMIC_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub struct Natives;
+
+fn instant_owned(t: SystemTime) -> BamlInstant::Owned {
+    let nanos = match t.duration_since(UNIX_EPOCH) {
+        Ok(after) => i128::try_from(after.as_nanos()),
+        Err(before) => i128::try_from(before.duration().as_nanos()).map(|n| -n),
+    };
+    BamlInstant::Owned {
+        _nanoseconds: BigInt::from_i128(nanos.expect("a `SystemTime` fits in 128 bits")),
+    }
+}
 
 pub mod fs {
     use std::sync::{Arc, Mutex};
@@ -298,6 +309,9 @@ impl crate::bindings::fs::Rust for Natives {
                 is_dir,
                 is_executable,
                 modified_ms,
+                modified: meta.modified().ok().map(instant_owned),
+                accessed: meta.accessed().ok().map(instant_owned),
+                created: meta.created().ok().map(instant_owned),
             })
         })
         .await

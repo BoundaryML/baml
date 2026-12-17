@@ -192,3 +192,21 @@ test "pid_is_positive" {
 test "pid_is_stable" {
     assert.equal(baml.sys.pid(), baml.sys.pid());
 }
+
+// ============================================================================
+// host_info() tests
+// ============================================================================
+
+// Whether a child that inherits the stream sees a terminal there too.
+function child_sees_terminal_fn(fd: int) -> bool {
+    baml.sys.shell(`test -t ${fd}`).ok()
+}
+
+test "host_info_terminals" {
+    if (baml.sys.platform() != "windows") {
+        let info = baml.sys.host_info();
+        assert.equal(info.stdin_is_terminal, child_sees_terminal_fn(0));
+        assert.equal(info.stdout_is_terminal, child_sees_terminal_fn(1));
+        assert.equal(info.stderr_is_terminal, child_sees_terminal_fn(2));
+    }
+}

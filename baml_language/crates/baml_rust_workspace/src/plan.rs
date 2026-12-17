@@ -82,7 +82,13 @@ pub enum PlannedTy {
     /// Generated zero-sized unit struct for a single BAML literal (e.g. `"v1"`, `NB-88`).
     LiteralUnit(TypePath),
     /// Generated Rust enum for a distinguishable concrete union (e.g. `int | string`).
-    ConcreteUnion(TypePath),
+    ConcreteUnion {
+        path: TypePath,
+        /// The `rust class`es its members hold, as in `Class`.
+        owned_rust_class_params: Vec<TypePath>,
+        owned_rust_class_symbols: Vec<String>,
+        owned_rust_class_crate: Option<String>,
+    },
     Class {
         path: TypePath,
         is_rust_class: bool,
@@ -128,8 +134,11 @@ impl PlannedTy {
             | Self::Json
             | Self::Enum { .. }
             | Self::LiteralEnum(_)
-            | Self::LiteralUnit(_)
-            | Self::ConcreteUnion(_) => true,
+            | Self::LiteralUnit(_) => true,
+            Self::ConcreteUnion {
+                owned_rust_class_params,
+                ..
+            } => owned_rust_class_params.is_empty(),
             Self::Class { has_owned, .. } => *has_owned,
             Self::List(inner) | Self::Option(inner) => inner.has_owned(),
             Self::Map { key, value } => key.has_owned() && value.has_owned(),
@@ -154,8 +163,15 @@ impl PlannedTy {
             | Self::Json
             | Self::Enum { .. }
             | Self::LiteralEnum(_)
-            | Self::LiteralUnit(_)
-            | Self::ConcreteUnion(_) => true,
+            | Self::LiteralUnit(_) => true,
+            Self::ConcreteUnion {
+                owned_rust_class_params,
+                owned_rust_class_crate,
+                ..
+            } => {
+                owned_rust_class_params.is_empty()
+                    || owned_rust_class_crate.as_deref() == Some(crate_name)
+            }
             Self::Class {
                 has_owned,
                 is_rust_class,
@@ -173,6 +189,24 @@ impl PlannedTy {
             }
             Self::Tuple(elems) => elems.iter().all(|e| e.has_owned_in_crate(crate_name)),
             Self::TypeHandle | Self::Func { .. } | Self::Any => false,
+        }
+    }
+
+    /// The `rust class`es the owned form of this class or union is generic
+    /// over, with their symbols; `None` when it is not generic.
+    pub(crate) fn rust_class_params(&self) -> Option<(&[TypePath], &[String])> {
+        match self {
+            Self::Class {
+                owned_rust_class_params: params,
+                owned_rust_class_symbols: symbols,
+                ..
+            }
+            | Self::ConcreteUnion {
+                owned_rust_class_params: params,
+                owned_rust_class_symbols: symbols,
+                ..
+            } if !params.is_empty() => Some((params, symbols)),
+            _ => None,
         }
     }
 
@@ -212,7 +246,7 @@ impl PlannedTy {
             Self::Enum { path: p, .. }
             | Self::LiteralEnum(p)
             | Self::LiteralUnit(p)
-            | Self::ConcreteUnion(p)
+            | Self::ConcreteUnion { path: p, .. }
             | Self::Class { path: p, .. } => to_pascal_case(&p.name),
             Self::List(_) => "List".into(),
             Self::Map { .. } => "Map".into(),
@@ -230,7 +264,7 @@ impl PlannedTy {
             Self::Enum { path: p, .. }
             | Self::LiteralEnum(p)
             | Self::LiteralUnit(p)
-            | Self::ConcreteUnion(p)
+            | Self::ConcreteUnion { path: p, .. }
             | Self::Class { path: p, .. } => {
                 let mut parts: Vec<String> = p.modules.iter().map(|m| to_pascal_case(m)).collect();
                 parts.push(to_pascal_case(&p.name));
@@ -239,6 +273,16 @@ impl PlannedTy {
             _ => self.variant_short_name(),
         }
     }
+}
+
+/// One field of a generated `C::Owned` struct.
+#[derive(Debug, Clone)]
+pub struct OwnedField {
+    pub name: String,
+    pub ty: PlannedTy,
+    /// Whether the field is a `Box`: its type holds the class itself, other
+    /// than in a list or map.
+    pub boxed: bool,
 }
 
 /// Type definition emitted into `common_bindings`.
@@ -251,7 +295,7 @@ pub enum PlannedTypeDef {
         is_rust_class: bool,
         is_panic: bool,
         /// `Some(fields)` iff `C::Owned` should be generated (either plain or generic over `owned_rust_class_params`).
-        owned_fields: Option<Vec<(String, PlannedTy)>>,
+        owned_fields: Option<Vec<OwnedField>>,
         /// Same-crate `rust class` generic parameters on `C::Owned<...>` (empty for non-generic `C::Owned`).
         owned_rust_class_params: Vec<TypePath>,
         /// `Some(fields)` for every non-`rust`, non-generic class so a safe
@@ -283,6 +327,8 @@ pub enum PlannedTypeDef {
         path: TypePath,
         runtime_name: String,
         variants: Vec<(String, PlannedTy)>,
+        /// As in `Class`.
+        owned_rust_class_params: Vec<TypePath>,
     },
 }
 
@@ -524,6 +570,10 @@ struct Planner<'a> {
     /// For plain classes whose owned fields contain same-crate `rust class`es:
     /// `(sorted_rust_class_params, owning_crate_name)`.
     class_owned_rust_params: HashMap<TypePath, (Vec<TypePath>, Option<String>)>,
+    /// Classes on a cycle that were taken to be owned before that was known.
+    assumed_owned: BTreeSet<TypePath>,
+    /// Classes on a cycle that turned out not to be owned.
+    cycle_denied: HashSet<TypePath>,
     /// Resolved `is_rust_class` flag per `TypePath` (classes).
     class_is_rust: HashMap<TypePath, bool>,
     /// Owning crate name per local `rust class` `TypePath`.
@@ -616,6 +666,8 @@ impl<'a> Planner<'a> {
             json_type_defs: HashSet::new(),
             class_has_owned: HashMap::new(),
             class_owned_rust_params: HashMap::new(),
+            assumed_owned: BTreeSet::new(),
+            cycle_denied: HashSet::new(),
             class_is_rust: HashMap::new(),
             class_rust_crate: HashMap::new(),
             class_symbol: HashMap::new(),
@@ -961,15 +1013,29 @@ impl<'a> Planner<'a> {
         expand(self, &resolved, &mut Vec::new())
     }
 
-    /// Compute owned eligibility for every class (preventing infinite recursion on
-    /// cyclic classes by marking cycle edges as non-owned). Plain classes whose
+    /// Compute owned eligibility for every class. Plain classes whose
     /// fields reference only owned types plus same-crate `rust class`es produce
     /// generic `C::Owned<Arc<R0>, ...>` structs.
+    ///
+    /// A class on a cycle is first assumed to be owned without parameters. If
+    /// that turns out wrong, what was computed from it may be wrong too, so
+    /// everything is computed again with the class non-owned.
     fn compute_owned_eligibility(&mut self) {
         let all_paths: Vec<TypePath> = self.raw_types.keys().cloned().collect();
-        let mut visiting = HashSet::new();
-        for path in &all_paths {
-            self.compute_class_owned_info(path, &mut visiting);
+        loop {
+            for path in &all_paths {
+                self.compute_class_owned_info(path, &mut HashSet::new());
+            }
+            let wrong: Vec<TypePath> = std::mem::take(&mut self.assumed_owned)
+                .into_iter()
+                .filter(|p| !self.class_has_owned[p])
+                .collect();
+            if wrong.is_empty() {
+                break;
+            }
+            self.cycle_denied.extend(wrong);
+            self.class_has_owned.clear();
+            self.class_owned_rust_params.clear();
         }
 
         // Now materialize `common_types` with resolved `PlannedTy` fields.
@@ -1005,7 +1071,7 @@ impl<'a> Planner<'a> {
                             None
                         };
                     let owned_fields = if has_owned || !owned_rust_class_params.is_empty() {
-                        lowered_fields.clone()
+                        lowered_fields.as_deref().map(owned_fields)
                     } else {
                         None
                     };
@@ -1048,7 +1114,7 @@ impl<'a> Planner<'a> {
                             None
                         };
                     let owned_fields = if has_owned {
-                        lowered_fields.clone()
+                        lowered_fields.as_deref().map(owned_fields)
                     } else {
                         None
                     };
@@ -1089,6 +1155,66 @@ impl<'a> Planner<'a> {
                 }
             }
         }
+        self.box_recursive_fields();
+    }
+
+    /// Boxes each field of an owned struct that would make the struct hold itself.
+    fn box_recursive_fields(&mut self) {
+        let mut boxed = vec![];
+        for (path, def) in &self.common_types {
+            let PlannedTypeDef::Class {
+                owned_fields: Some(fields),
+                ..
+            } = def
+            else {
+                continue;
+            };
+            for (i, f) in fields.iter().enumerate() {
+                if self.holds_by_value(&f.ty, path, &mut HashSet::new()) {
+                    boxed.push((path.clone(), i));
+                }
+            }
+        }
+        for (path, i) in boxed {
+            if let Some(PlannedTypeDef::Class {
+                owned_fields: Some(fields),
+                ..
+            }) = self.common_types.get_mut(&path)
+            {
+                fields[i].boxed = true;
+            }
+        }
+    }
+
+    /// Whether the owned form of `ty` holds one of `target` with no list or
+    /// map between them.
+    fn holds_by_value(
+        &self,
+        ty: &PlannedTy,
+        target: &TypePath,
+        seen: &mut HashSet<TypePath>,
+    ) -> bool {
+        match ty {
+            PlannedTy::Option(inner) => self.holds_by_value(inner, target, seen),
+            PlannedTy::Tuple(elems) => elems.iter().any(|e| self.holds_by_value(e, target, seen)),
+            PlannedTy::Class { path, .. } | PlannedTy::ConcreteUnion { path, .. } => {
+                path == target
+                    || seen.insert(path.clone())
+                        && match self.common_types.get(path) {
+                            Some(PlannedTypeDef::Class {
+                                owned_fields: Some(fields),
+                                ..
+                            }) => fields
+                                .iter()
+                                .any(|f| self.holds_by_value(&f.ty, target, seen)),
+                            Some(PlannedTypeDef::ConcreteUnion { variants, .. }) => variants
+                                .iter()
+                                .any(|(_, v)| self.holds_by_value(v, target, seen)),
+                            _ => false,
+                        }
+            }
+            _ => false,
+        }
     }
 
     /// Computes owned eligibility for a class `path`, returning `Some(rust_classes)`
@@ -1112,8 +1238,11 @@ impl<'a> Planner<'a> {
             return None;
         }
         if !visiting.insert(path.clone()) {
-            // Cyclic class: non-owned in v1 (avoids infinite-size Rust structs).
-            return None;
+            if self.cycle_denied.contains(path) {
+                return None;
+            }
+            self.assumed_owned.insert(path.clone());
+            return Some(BTreeSet::new());
         }
 
         let Some(info) = self.raw_types.get(path).cloned() else {
@@ -1270,9 +1399,8 @@ impl<'a> Planner<'a> {
                                 &non_null,
                                 visiting,
                                 |this, m, v| {
-                                    let mut sub_rcs = BTreeSet::new();
-                                    this.collect_template_owned_rust_classes(m, v, &mut sub_rcs)
-                                        && sub_rcs.is_empty()
+                                    !this.is_rust_class_template(m)
+                                        && this.collect_template_owned_rust_classes(m, v, out_rcs)
                                 },
                                 Self::template_disc_key,
                             )
@@ -1289,6 +1417,13 @@ impl<'a> Planner<'a> {
             | TyTemplate::AssociatedTypeProjection { .. }
             | TyTemplate::Unknown => false,
         }
+    }
+
+    fn is_rust_class_template(&self, tmpl: &TyTemplate) -> bool {
+        matches!(tmpl, TyTemplate::Class(id, _) if self
+            .type_def_paths
+            .get(id)
+            .is_some_and(|path| self.class_is_rust.get(path).copied().unwrap_or(false)))
     }
 
     fn is_distinguishable_owned_union<T>(
@@ -1539,7 +1674,7 @@ impl<'a> Planner<'a> {
     ) -> PlannedTy {
         let lookup_key = (ns.to_vec(), members.clone());
         if let Some(existing) = self.concrete_union_types.get(&lookup_key) {
-            return PlannedTy::ConcreteUnion(existing.clone());
+            return self.build_planned_union(existing.clone());
         }
 
         let base_name = {
@@ -1570,15 +1705,46 @@ impl<'a> Planner<'a> {
             variants.push((vname, ty));
         }
 
+        let params: BTreeSet<TypePath> = variants
+            .iter()
+            .filter_map(|(_, ty)| ty.rust_class_params())
+            .flat_map(|(params, _)| params.iter().cloned())
+            .collect();
         self.common_types.insert(
             path.clone(),
             PlannedTypeDef::ConcreteUnion {
                 path: path.clone(),
                 runtime_name,
                 variants,
+                owned_rust_class_params: params.into_iter().collect(),
             },
         );
-        PlannedTy::ConcreteUnion(path)
+        self.build_planned_union(path)
+    }
+
+    fn build_planned_union(&self, path: TypePath) -> PlannedTy {
+        let params = match self.common_types.get(&path) {
+            Some(PlannedTypeDef::ConcreteUnion {
+                owned_rust_class_params,
+                ..
+            }) => owned_rust_class_params.clone(),
+            _ => vec![],
+        };
+        PlannedTy::ConcreteUnion {
+            path,
+            owned_rust_class_symbols: self.class_symbols(&params),
+            owned_rust_class_crate: params
+                .first()
+                .and_then(|rc| self.class_rust_crate.get(rc).cloned()),
+            owned_rust_class_params: params,
+        }
+    }
+
+    fn class_symbols(&self, classes: &[TypePath]) -> Vec<String> {
+        classes
+            .iter()
+            .map(|rc| self.class_symbol.get(rc).cloned().unwrap_or_default())
+            .collect()
     }
 
     fn lower_literal(&mut self, lit: &baml_type::Literal, ns: &[String], hint: &str) -> PlannedTy {
@@ -1611,10 +1777,7 @@ impl<'a> Planner<'a> {
             .get(&path)
             .cloned()
             .unwrap_or_default();
-        let owned_rust_class_symbols: Vec<String> = owned_rust_class_params
-            .iter()
-            .map(|rc| self.class_symbol.get(rc).cloned().unwrap_or_default())
-            .collect();
+        let owned_rust_class_symbols = self.class_symbols(&owned_rust_class_params);
         let symbol_name = self.class_symbol.get(&path).cloned().unwrap_or_default();
         PlannedTy::Class {
             path,
@@ -1680,7 +1843,9 @@ impl<'a> Planner<'a> {
                             break;
                         }
                         let lowered = lower_elem(self, m, ns, hint);
-                        if !lowered.has_owned() {
+                        // A member that is a `rust class` itself would make its
+                        // `From` impl overlap the one every type has.
+                        if !lowered.has_owned() && lowered.rust_class_params().is_none() {
                             distinguishable = false;
                             break;
                         }
@@ -1688,7 +1853,13 @@ impl<'a> Planner<'a> {
                             lowered_members.push(lowered);
                         }
                     }
-                    if distinguishable && lowered_members.len() >= 2 {
+                    let crates: BTreeSet<&String> = lowered_members
+                        .iter()
+                        .filter_map(|m| m.rust_class_params())
+                        .flat_map(|(params, _)| params)
+                        .filter_map(|rc| self.class_rust_crate.get(rc))
+                        .collect();
+                    if distinguishable && crates.len() < 2 && lowered_members.len() >= 2 {
                         let union_ty = self.register_concrete_union(ns, hint, lowered_members);
                         return if has_null {
                             PlannedTy::Option(Box::new(union_ty))
@@ -2198,7 +2369,10 @@ impl<'a> Planner<'a> {
                 match &throws {
                     ThrowsPlan::Never => {}
                     ThrowsPlan::Single(ty) => {
-                        if !ty.has_owned() {
+                        // The sync glue boxes a same-crate `rust class` error itself.
+                        let owned = ty.has_owned()
+                            || (!is_async && ty.has_owned_in_crate(crate_name));
+                        if !owned {
                             gc_reason = Some(
                                 "thrown type has no owned Rust form (requires //rust:gc)".into(),
                             );
@@ -2455,15 +2629,12 @@ impl<'a> Planner<'a> {
                     for rc in owned_rust_class_params {
                         enqueue(rc, &mut reachable, &mut queue);
                     }
-                    for fields in [owned_fields.as_ref(), alloc_fields.as_ref()]
-                        .into_iter()
-                        .flatten()
-                    {
-                        for (_, fty) in fields {
-                            collect_type_paths_in_ty(fty, &mut |p| {
-                                enqueue(p, &mut reachable, &mut queue);
-                            });
-                        }
+                    let owned = owned_fields.iter().flatten().map(|f| &f.ty);
+                    let alloc = alloc_fields.iter().flatten().map(|(_, ty)| ty);
+                    for fty in owned.chain(alloc) {
+                        collect_type_paths_in_ty(fty, &mut |p| {
+                            enqueue(p, &mut reachable, &mut queue);
+                        });
                     }
                 }
                 PlannedTypeDef::ConcreteUnion { variants, .. } => {
@@ -2685,6 +2856,9 @@ fn collect_trait_same_crate_rust_classes(
         if !m.returns_own_rust_class {
             collect_rust_classes_in_ty(&m.return_ty, enclosing, &mut paths);
         }
+        if let ThrowsPlan::Single(t) = &m.throws {
+            collect_rust_classes_in_ty(t, enclosing, &mut paths);
+        }
     }
     if paths.is_empty() {
         return BTreeMap::new();
@@ -2731,6 +2905,10 @@ fn collect_rust_classes_in_ty(
         }
         PlannedTy::Class {
             is_rust_class: false,
+            owned_rust_class_params,
+            ..
+        }
+        | PlannedTy::ConcreteUnion {
             owned_rust_class_params,
             ..
         } => {
@@ -2791,13 +2969,28 @@ fn flatten_wire_union<'a, N: Head>(members: &'a [Ty<N>], out: &mut Vec<&'a Ty<N>
     }
 }
 
+fn owned_fields(fields: &[(String, PlannedTy)]) -> Vec<OwnedField> {
+    fields
+        .iter()
+        .map(|(name, ty)| OwnedField {
+            name: name.clone(),
+            ty: ty.clone(),
+            boxed: false,
+        })
+        .collect()
+}
+
 fn collect_type_paths_in_ty(ty: &PlannedTy, f: &mut impl FnMut(&TypePath)) {
     match ty {
         PlannedTy::Enum { path: p, .. }
         | PlannedTy::LiteralEnum(p)
-        | PlannedTy::LiteralUnit(p)
-        | PlannedTy::ConcreteUnion(p) => f(p),
+        | PlannedTy::LiteralUnit(p) => f(p),
         PlannedTy::Class {
+            path,
+            owned_rust_class_params,
+            ..
+        }
+        | PlannedTy::ConcreteUnion {
             path,
             owned_rust_class_params,
             ..

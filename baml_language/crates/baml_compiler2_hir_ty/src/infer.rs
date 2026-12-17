@@ -13171,7 +13171,7 @@ impl<'db> InferenceContext<'db> {
             // to `e` (`Boom => e.m` sees `Boom`, not the whole set).
             let entry_flow = self.flow.clone();
             if let Some(binding) = self.binding_for_pattern(clause.binding) {
-                self.flow.insert(binding, outcome.matched_ty.clone());
+                self.flow.insert(binding, outcome.matched_ty);
             }
             self.set_diverges(Diverges::Maybe);
             let arm_ty = self.infer_branch(body, arm.body, &branch_expectation);
@@ -15116,7 +15116,7 @@ impl<'db> InferenceContext<'db> {
                         (
                             TirTypeError::BoundedTypeArgNotConcrete {
                                 arg: self.plain_finalized(&arg),
-                                bound: Box::new([self.materialize_interface(&bound)]),
+                                bound: Box::new([self.plain_finalized_interface(&bound)]),
                             },
                             expr,
                         )
@@ -15924,7 +15924,7 @@ impl<'db> InferenceContext<'db> {
                         result
                             .type_mismatches
                             .entry(at)
-                            .or_insert((declared.clone().into_ty(), extra.clone().into_ty()));
+                            .or_insert((declared.into_ty(), extra.clone().into_ty()));
                         diags.push(TirDiagnostic {
                             error: TirTypeError::ThrowsContractViolation {
                                 declared: declared_plain,
@@ -17700,18 +17700,21 @@ impl<'db> InferenceContext<'db> {
 
     /// [`materialize_ty`](Self::materialize_ty)'s satellite twin, for
     /// interface constraints - total field-by-field through the same edge.
-    fn materialize_interface(&mut self, iface: &InferInterface) -> baml_type::Interface {
+    /// [`plain_finalized`](Self::plain_finalized) for a diagnostic's
+    /// interface payload: a bound's arguments can still hold an unsolved
+    /// variable, as in `Into<E>` when nothing pinned `E`.
+    fn plain_finalized_interface(&mut self, iface: &InferInterface) -> baml_type::Interface {
         baml_type::Interface::new(
             iface.name.clone(),
             iface
                 .generics
                 .iter()
-                .map(|ty| self.materialize_ty(ty))
+                .map(|ty| self.plain_finalized(ty))
                 .collect(),
             iface
                 .associated_types
                 .iter()
-                .map(|(name, ty)| (name.clone(), self.materialize_ty(ty)))
+                .map(|(name, ty)| (name.clone(), self.plain_finalized(ty)))
                 .collect(),
         )
     }

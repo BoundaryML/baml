@@ -482,6 +482,49 @@ impl TypeContext for Facts<'_> {
         } else {
             base
         };
+        // A rigid projection base (`(T as Ser).S`) answers from its
+        // associated type's declared bound realized at the base's own
+        // qualifier (rustc's alias-bound candidates): with `type S extends
+        // Sub<Error = Self.Error>`, `((T as Ser).S as Sub).Error` reduces to
+        // `(T as Ser).Error`.
+        if let Ty::AssociatedTypeProjection {
+            base: qualifier,
+            interface: declaring,
+            member: assoc,
+        } = base
+        {
+            let Some(bound) =
+                crate::impls::realized_assoc_bound_plain(self.db, declaring, qualifier, assoc)
+            else {
+                return ProjectionStep::Opaque;
+            };
+            let Some(bound) = bound.as_interface() else {
+                return ProjectionStep::Opaque;
+            };
+            let base_interned = crate::impls::interned_ty(base);
+            let have = InferInterface::from_constraint(&bound);
+            let mut candidates: Vec<baml_type::interned::Ty> = Vec::new();
+            for head in crate::impls::requires_heads(self.db, &have, &base_interned, 8) {
+                if !crate::impls::head_matches(&head, &target, &eq) {
+                    continue;
+                }
+                if let Some((_, value)) = head
+                    .associated_types
+                    .iter()
+                    .find(|(name, _)| name == member)
+                    && !candidates.contains(value)
+                {
+                    candidates.push(value.clone());
+                }
+            }
+            return match candidates.as_slice() {
+                [only] => match baml_type::interned::ClosedTy::try_from(only) {
+                    Ok(only) => ProjectionStep::Reduced(only.to_plain()),
+                    Err(_) => ProjectionStep::Opaque,
+                },
+                _ => ProjectionStep::Opaque,
+            };
+        }
         if let Ty::TypeVar(param) = base {
             let base_interned = crate::impls::interned_ty(base);
             let mut candidates: Vec<baml_type::interned::Ty> = Vec::new();

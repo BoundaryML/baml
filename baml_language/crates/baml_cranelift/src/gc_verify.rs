@@ -25,6 +25,10 @@
 //!      buffers) are defined by their writing call and consumed by their subsequent
 //!      load/call; any *intervening* safepoint between writer and reader fails
 //!      verification.
+//!    - A call that is the first to touch a slot defines its contents, even when
+//!      stores append to them later (`virtual_resolve` writes the frame's type
+//!      arguments, and the caller stores the method's own after them), so what an
+//!      earlier loop iteration left in the slot is dead before that call.
 
 use cranelift_codegen::ir::{
     self, Block, ExternalName, Function, Inst, InstructionData, Opcode, StackSlot, StackSlotKind,
@@ -292,6 +296,8 @@ pub(crate) fn verify_gc_safepoints(
         succs.insert(bb, s);
     }
 
+    let definers = defining_calls(func, &slot_alias, &succs);
+
     // 3b. Forward may-be-written analysis for `store_tainted_slots`: a store-populated
     //     `ExplicitSlot` can only hold a stale GC pointer at safepoint `C` if it was
     //     actually stored into on some path BEFORE `C` (prevents false positives when
@@ -363,6 +369,7 @@ pub(crate) fn verify_gc_safepoints(
                     &tainted_vals,
                     &store_tainted_slots,
                     &call_out_slots,
+                    &definers,
                     &mut cur_v,
                     &mut cur_s,
                 );
@@ -423,8 +430,8 @@ pub(crate) fn verify_gc_safepoints(
                 let call_slots = explicit_slots_in_call_args(func, inst, &slot_alias);
                 let rooted_slots = func.dfg.user_stack_map_entries(inst).unwrap_or(&[]);
                 for &slot in &cur_s {
-                    let is_own_out_slot =
-                        call_out_slots.contains(&slot) && call_slots.contains(&slot);
+                    let is_own_out_slot = definers.get(&slot) == Some(&inst)
+                        || (call_out_slots.contains(&slot) && call_slots.contains(&slot));
                     let is_gc_rooted = rooted_slots.iter().any(|e| e.slot == slot);
                     let is_unwritten_store_slot = store_tainted_slots.contains(&slot)
                         && !written_before_inst[idx].contains(&slot);
@@ -449,6 +456,7 @@ pub(crate) fn verify_gc_safepoints(
                 &tainted_vals,
                 &store_tainted_slots,
                 &call_out_slots,
+                &definers,
                 &mut cur_v,
                 &mut cur_s,
             );
@@ -456,6 +464,51 @@ pub(crate) fn verify_gc_safepoints(
     }
 
     Ok(())
+}
+
+/// The call that is the first to touch each `ExplicitSlot`, for those that no
+/// load or store touches first: nothing is in the slot before it.
+fn defining_calls(
+    func: &Function,
+    slot_alias: &FxHashMap<Value, (StackSlot, i64)>,
+    succs: &FxHashMap<Block, Vec<Block>>,
+) -> FxHashMap<StackSlot, Inst> {
+    // Reverse postorder visits a block that dominates another before it.
+    let mut postorder = Vec::new();
+    let mut visited: FxHashSet<Block> = func.layout.entry_block().into_iter().collect();
+    let mut stack: Vec<(Block, usize)> = visited.iter().map(|&bb| (bb, 0)).collect();
+    while let Some((bb, next)) = stack.last_mut() {
+        if let Some(&succ) = succs.get(bb).and_then(|s| s.get(*next)) {
+            *next += 1;
+            if visited.insert(succ) {
+                stack.push((succ, 0));
+            }
+        } else {
+            postorder.push(*bb);
+            stack.pop();
+        }
+    }
+
+    let mut touched: FxHashSet<StackSlot> = FxHashSet::default();
+    let mut definers = FxHashMap::default();
+    for &bb in postorder.iter().rev() {
+        for inst in func.layout.block_insts(bb) {
+            if let Some((slot, ..)) = store_into_explicit_slot(func, inst, slot_alias) {
+                touched.insert(slot);
+            }
+            if let Some((slot, _)) = load_from_explicit_slot(func, inst, slot_alias) {
+                touched.insert(slot);
+            }
+            if is_any_call(func, inst) {
+                for slot in explicit_slots_in_call_args(func, inst, slot_alias) {
+                    if touched.insert(slot) {
+                        definers.insert(slot, inst);
+                    }
+                }
+            }
+        }
+    }
+    definers
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -466,6 +519,7 @@ fn step_backward(
     tainted_vals: &FxHashSet<Value>,
     store_tainted_slots: &FxHashSet<StackSlot>,
     call_out_slots: &FxHashSet<StackSlot>,
+    definers: &FxHashMap<StackSlot, Inst>,
     cur_v: &mut FxHashSet<Value>,
     cur_s: &mut FxHashSet<StackSlot>,
 ) {
@@ -489,7 +543,9 @@ fn step_backward(
     }
     if is_any_call(func, inst) {
         for slot in explicit_slots_in_call_args(func, inst, slot_alias) {
-            if store_tainted_slots.contains(&slot) {
+            if definers.get(&slot) == Some(&inst) {
+                cur_s.remove(&slot);
+            } else if store_tainted_slots.contains(&slot) {
                 // Store-populated buffer is consumed (read) by this call.
                 cur_s.insert(slot);
             } else if call_out_slots.contains(&slot) {
@@ -891,6 +947,79 @@ mod tests {
             "ExplicitSlot",
             "verifier MUST reject call-out ExplicitSlot live across intervening safepoint",
         );
+    }
+
+    /// A loop whose body has a call fill a slot, appends a `Value` to it at an
+    /// offset only known at run time and passes it on, then reaches a safepoint.
+    /// With `bad`, another safepoint comes between the store and its consumer.
+    fn loop_that_appends_to_a_call_out_slot(bad: bool) -> Function {
+        let mut func = Function::with_name_signature(
+            UserFuncName::user(0, 9),
+            make_sig(&[types::I128, types::I64, types::I8], &[]),
+        );
+        let mut fb_ctx = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
+        let entry = builder.create_block();
+        let body = builder.create_block();
+        let exit = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+
+        builder.switch_to_block(entry);
+        let &[value, offset, again] = builder.block_params(entry) else {
+            unreachable!()
+        };
+        builder.declare_value_needs_stack_map(value);
+        let safepoint = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
+        let resolve = import_user_fn(&mut builder, 11, make_sig(&[types::I64], &[]));
+        let consume = import_user_fn(&mut builder, 12, make_sig(&[types::I64], &[]));
+        let slot =
+            builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 32, 4));
+        builder.ins().jump(body, &[]);
+
+        builder.switch_to_block(body);
+        let _ = builder.ins().call(safepoint, &[]);
+        let base = builder.ins().stack_addr(types::I64, slot, 0);
+        let _ = builder.ins().call(resolve, &[base]);
+        let end = builder.ins().iadd(base, offset);
+        let (header, payload) = builder.ins().isplit(value);
+        builder.ins().store(MemFlagsData::trusted(), header, end, 0);
+        builder
+            .ins()
+            .store(MemFlagsData::trusted(), payload, end, 8);
+        if bad {
+            let _ = builder.ins().call(safepoint, &[]);
+        }
+        let _ = builder.ins().call(consume, &[base]);
+        builder.ins().brif(again, body, &[], exit, &[]);
+
+        builder.switch_to_block(exit);
+        builder.ins().return_(&[]);
+        builder.seal_all_blocks();
+        builder.finalize(TEST_CFG);
+        func
+    }
+
+    #[test]
+    fn allows_appending_to_a_call_out_slot_in_a_loop() {
+        verify_gc_safepoints(
+            &loop_that_appends_to_a_call_out_slot(false),
+            "ok_appended_slot",
+            &FxHashSet::default(),
+            &FxHashSet::default(),
+        )
+        .expect("what an earlier iteration left in the slot is dead");
+    }
+
+    #[test]
+    fn catches_an_appended_call_out_slot_across_safepoint() {
+        let err = verify_gc_safepoints(
+            &loop_that_appends_to_a_call_out_slot(true),
+            "bad_appended_slot",
+            &FxHashSet::default(),
+            &FxHashSet::default(),
+        )
+        .expect_err("verifier MUST reject an appended slot live across a safepoint");
+        assert!(err.detail.contains("ExplicitSlot"), "{err}");
     }
 
     #[test]

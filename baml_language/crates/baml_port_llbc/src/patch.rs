@@ -1,0 +1,775 @@
+//! Patched copies of the ported crates, which the bindings of the bound
+//! functions call into.
+//!
+//! A copy differs from its original in that every item a path can reach is
+//! `pub`, so code outside the crate can name what the boundary keeps in
+//! Rust; that no type is `#[non_exhaustive]`, so the bindings can build
+//! and match the ones that cross by value; that lint levels are no longer
+//! `deny` or `forbid`, which newly public items could trip; and that a
+//! binary crate is also a library. The
+//! walk follows `mod` declarations from each crate root, the way rustc
+//! does, and records which modules and functions are compiled only for
+//! tests, which the native build does not have.
+
+use anyhow::{Context, Result, bail};
+use cargo_metadata::{Metadata, MetadataCommand, Package, PackageId};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use syn::ext::IdentExt;
+
+/// A crate the bindings depend on.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub(crate) struct Krate {
+    /// The name code uses for it, which is Charon's.
+    pub name: String,
+    pub package: String,
+    pub version: String,
+    /// The patched copy, relative to the port's output directory.
+    pub path: PathBuf,
+    /// Whether it is a workspace member, which is depended on by path;
+    /// others come through `[patch.crates-io]`.
+    pub member: bool,
+    pub features: Vec<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Sources {
+    pub crates: BTreeMap<String, Krate>,
+    /// Paths of modules and functions compiled only for tests.
+    test_only: BTreeSet<String>,
+    /// A lock file to start the native workspace from, relative to the
+    /// output directory.
+    pub lock: Option<PathBuf>,
+    /// Files the walk could not patch, and why.
+    pub notes: Vec<String>,
+    /// Module paths reached through another public path (see `ALIAS`).
+    aliases: BTreeMap<String, String>,
+    /// Structs and enums the patch made public with all their fields, so
+    /// the bindings can build and take apart their values. One a macro
+    /// declares keeps the visibility the macro gives it.
+    open_types: BTreeSet<String>,
+    /// The directory each crate's package was copied from, by crate name.
+    originals: BTreeMap<String, PathBuf>,
+    /// The directory Charon ran in, which relative source paths start from.
+    workspace: Option<PathBuf>,
+}
+
+impl Sources {
+    pub(crate) fn has_crate(&self, name: &str) -> bool {
+        self.crates.contains_key(name)
+    }
+
+    /// `path` (`a::b::c`) through the public alias of a module on it.
+    pub(crate) fn public_path(&self, path: &str) -> String {
+        for (from, to) in &self.aliases {
+            if let Some(rest) = path.strip_prefix(from.as_str())
+                && (rest.is_empty() || rest.starts_with("::"))
+            {
+                return format!("{to}{rest}");
+            }
+        }
+        path.to_owned()
+    }
+
+    /// Whether the patch opened the struct or enum at `path` (`a::b::T`).
+    pub(crate) fn is_open(&self, path: &str) -> bool {
+        self.open_types.contains(path)
+    }
+
+    /// The patched copy of the source file `file` of the crate `krate`,
+    /// relative to the port's output directory.
+    pub(crate) fn copy_of(&self, krate: &str, file: &Path) -> Option<PathBuf> {
+        let file = match (&self.workspace, file.is_relative()) {
+            (Some(ws), true) => ws.join(file),
+            _ => file.to_owned(),
+        };
+        let rel = file.strip_prefix(self.originals.get(krate)?).ok()?;
+        Some(self.crates.get(krate)?.path.join(rel))
+    }
+
+    pub(crate) fn is_test_only(&self, key: &str) -> bool {
+        self.test_only.iter().any(|p| {
+            key == p
+                || key
+                    .strip_prefix(p.as_str())
+                    .is_some_and(|r| r.starts_with("::"))
+        })
+    }
+}
+
+/// The prefix of the public alias of a private root module named like its
+/// crate. Making `mod memchr` of crate `memchr` public would change what
+/// `use memchr::{memchr, memmem}` means downstream: the path would start
+/// from the module that `use` brings in, not from the crate.
+const ALIAS: &str = "__baml_port_";
+
+/// The patched copies live in `out/rust`.
+const DIR: &str = "rust";
+
+/// Copies and patches the workspace at `dir` and every crate it depends on.
+pub(crate) fn from_cargo(dir: &Path, out: &Path) -> Result<Sources> {
+    let meta = MetadataCommand::new()
+        .current_dir(dir)
+        .other_options(vec![
+            "--locked".to_owned(),
+            "--filter-platform".to_owned(),
+            target_lexicon::HOST.to_string(),
+        ])
+        .exec()
+        .context("running `cargo metadata`")?;
+    let graph = crate::cargo::graph(&meta)?;
+    let dest = out.join(DIR);
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest)?;
+    }
+    std::fs::create_dir_all(&dest)?;
+    let ws_root = meta.workspace_root.as_std_path();
+    let ws_name = ws_root
+        .file_name()
+        .map_or_else(|| "workspace".into(), |n| n.to_string_lossy().into_owned());
+    let ws_copy = Path::new(DIR).join(&ws_name);
+    copy_dir(ws_root, &out.join(&ws_copy))?;
+    let mut sources = Sources {
+        workspace: Some(dir.to_owned()),
+        ..Sources::default()
+    };
+    let lock = ws_copy.join("Cargo.lock");
+    if out.join(&lock).exists() {
+        sources.lock = Some(lock);
+    }
+    let pkgs: BTreeMap<&PackageId, &Package> = meta.packages.iter().map(|p| (&p.id, p)).collect();
+    let host = Cfg::host()?;
+    for id in &graph.members {
+        let p = pkgs[id];
+        let root = p
+            .manifest_path
+            .parent()
+            .context("manifest has no directory")?;
+        let rel = root
+            .as_std_path()
+            .strip_prefix(ws_root)
+            .with_context(|| format!("member {} is outside the workspace", p.name))?;
+        add_package(&mut sources, &host, out, &meta, p, &ws_copy.join(rel), true)?;
+    }
+    for id in &graph.deps {
+        let p = pkgs[id];
+        let root = p
+            .manifest_path
+            .parent()
+            .context("manifest has no directory")?;
+        let copy = Path::new(DIR).join(format!("{}-{}", p.name, p.version));
+        copy_dir(root.as_std_path(), &out.join(&copy))?;
+        add_package(&mut sources, &host, out, &meta, p, &copy, false)?;
+    }
+    Ok(sources)
+}
+
+/// Copies and patches the single crate root `file`.
+pub(crate) fn from_file(file: &Path, krate: &str, out: &Path) -> Result<Sources> {
+    let dest = out.join(DIR);
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest)?;
+    }
+    let copy = Path::new(DIR).join(krate);
+    std::fs::create_dir_all(out.join(&copy).join("src"))?;
+    std::fs::copy(file, out.join(&copy).join("src/lib.rs"))?;
+    std::fs::write(
+        out.join(&copy).join("Cargo.toml"),
+        format!("[package]\nname = \"{krate}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"),
+    )?;
+    let mut sources = Sources::default();
+    patch_crate(
+        &mut sources,
+        Cfg::host()?,
+        &out.join(&copy).join("src/lib.rs"),
+        krate,
+    )?;
+    sources.crates.insert(
+        krate.to_owned(),
+        Krate {
+            name: krate.to_owned(),
+            package: krate.to_owned(),
+            version: "0.0.0".into(),
+            path: copy,
+            member: true,
+            features: vec![],
+        },
+    );
+    Ok(sources)
+}
+
+fn add_package(
+    sources: &mut Sources,
+    host: &Cfg,
+    out: &Path,
+    meta: &Metadata,
+    p: &Package,
+    copy: &Path,
+    member: bool,
+) -> Result<()> {
+    let root = p
+        .manifest_path
+        .parent()
+        .context("manifest has no directory")?;
+    let features: Vec<String> = meta
+        .resolve
+        .as_ref()
+        .and_then(|r| r.nodes.iter().find(|n| n.id == p.id))
+        .map(|n| n.features.iter().map(ToString::to_string).collect())
+        .unwrap_or_default();
+    let cfg = host.with_features(&features);
+    let lib = p.targets.iter().find(|t| t.is_lib() || t.is_proc_macro());
+    let target = match lib {
+        Some(t) => t,
+        // A member with only a binary becomes a library too.
+        None => {
+            let Some(bin) = p.targets.iter().find(|t| t.is_bin()).filter(|_| member) else {
+                return Ok(());
+            };
+            let rel = bin.src_path.strip_prefix(root)?;
+            make_lib(&out.join(copy).join("Cargo.toml"), rel.as_str())?;
+            bin
+        }
+    };
+    let name = target.name.replace('-', "_");
+    let rel = target.src_path.strip_prefix(root)?;
+    patch_crate(sources, cfg, &out.join(copy).join(rel.as_std_path()), &name)?;
+    sources
+        .originals
+        .insert(name.clone(), root.as_std_path().to_owned());
+    sources.crates.insert(
+        name.clone(),
+        Krate {
+            name,
+            package: p.name.to_string(),
+            version: p.version.to_string(),
+            path: copy.to_owned(),
+            member,
+            features,
+        },
+    );
+    Ok(())
+}
+
+/// Adds a `[lib]` target at `path` to the manifest.
+fn make_lib(manifest: &Path, path: &str) -> Result<()> {
+    let text = std::fs::read_to_string(manifest)?;
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("parsing {}", manifest.display()))?;
+    let mut lib = toml_edit::Table::new();
+    lib.insert("path", toml_edit::value(path));
+    doc.insert("lib", toml_edit::Item::Table(lib));
+    std::fs::write(manifest, doc.to_string())?;
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    let mut entries = std::fs::read_dir(from)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for e in entries {
+        let name = e.file_name();
+        if name == "target" || name == ".git" {
+            continue;
+        }
+        let ty = e.file_type()?;
+        if ty.is_dir() {
+            copy_dir(&e.path(), &to.join(&name))?;
+        } else if ty.is_file() {
+            std::fs::copy(e.path(), to.join(&name))?;
+        } else if ty.is_symlink() {
+            copy_link(&e.path(), &to.join(&name))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn copy_link(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+}
+
+/// Windows has no one kind of link, and needs a right to make any.
+#[cfg(not(unix))]
+fn copy_link(_: &Path, _: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn patch_crate(sources: &mut Sources, cfg: Cfg, root: &Path, krate: &str) -> Result<()> {
+    let dir = root
+        .parent()
+        .context("crate root has no directory")?
+        .to_owned();
+    let mut p = Patcher {
+        sources,
+        cfg,
+        seen: BTreeSet::new(),
+    };
+    p.file(root, &dir, krate, false)
+}
+
+struct Patcher<'s> {
+    sources: &'s mut Sources,
+    cfg: Cfg,
+    seen: BTreeSet<PathBuf>,
+}
+
+impl Patcher<'_> {
+    /// Patches the module file `file`, whose child modules live in `dir`.
+    fn file(&mut self, file: &Path, dir: &Path, path: &str, test: bool) -> Result<()> {
+        if !self.seen.insert(file.to_owned()) {
+            return Ok(());
+        }
+        let text =
+            std::fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
+        let mut ast = match syn::parse_file(&text) {
+            Ok(ast) => ast,
+            Err(e) => {
+                self.sources
+                    .notes
+                    .push(format!("{}: not patched: {e}", file.display()));
+                return Ok(());
+            }
+        };
+        strip_lint_levels(&mut ast.attrs);
+        let here = file
+            .parent()
+            .context("module file has no directory")?
+            .to_owned();
+        self.items(&mut ast.items, dir, &here, path, test)?;
+        std::fs::write(file, prettyplease::unparse(&ast))?;
+        Ok(())
+    }
+
+    fn items(
+        &mut self,
+        items: &mut Vec<syn::Item>,
+        dir: &Path,
+        here: &Path,
+        path: &str,
+        test: bool,
+    ) -> Result<()> {
+        let mut aliases = vec![];
+        for item in items.iter_mut() {
+            match item {
+                syn::Item::Mod(m) => {
+                    strip_lint_levels(&mut m.attrs);
+                    let shadows_crate = !path.contains("::") && m.ident.unraw() == path;
+                    if shadows_crate && !matches!(m.vis, syn::Visibility::Public(_)) {
+                        let alias =
+                            syn::Ident::new(&format!("{ALIAS}{}", m.ident.unraw()), m.ident.span());
+                        self.sources.aliases.insert(
+                            format!("{path}::{}", m.ident.unraw()),
+                            format!("{path}::{alias}"),
+                        );
+                        aliases.push((m.attrs.clone(), m.ident.clone(), alias));
+                    } else {
+                        m.vis = public();
+                    }
+                    if !self.cfg.enabled(&m.attrs, true) {
+                        continue;
+                    }
+                    let name = m.ident.unraw().to_string();
+                    let child = format!("{path}::{name}");
+                    let child_test = test || !self.cfg.enabled(&m.attrs, false);
+                    if child_test && !test {
+                        self.sources.test_only.insert(child.clone());
+                    }
+                    if let Some((_, content)) = &mut m.content {
+                        self.items(content, &dir.join(&name), here, &child, child_test)?;
+                    } else if let Some(p) = self.cfg.path_attr(&m.attrs, true) {
+                        let file = here.join(p);
+                        let child_dir = file.parent().unwrap_or(here).to_owned();
+                        self.file(&file, &child_dir, &child, child_test)?;
+                    } else {
+                        let flat = dir.join(format!("{name}.rs"));
+                        let nested = dir.join(&name).join("mod.rs");
+                        let file = if flat.exists() { flat } else { nested };
+                        if !file.exists() {
+                            bail!("module {child} has no file in {}", dir.display());
+                        }
+                        self.file(&file, &dir.join(&name), &child, child_test)?;
+                    }
+                }
+                syn::Item::Fn(f) => {
+                    strip_lint_levels(&mut f.attrs);
+                    f.vis = public();
+                    let harness = f.attrs.iter().any(|a| a.path().is_ident("test"));
+                    if !test
+                        && (harness
+                            || (self.cfg.enabled(&f.attrs, true)
+                                && !self.cfg.enabled(&f.attrs, false)))
+                    {
+                        self.sources
+                            .test_only
+                            .insert(format!("{path}::{}", f.sig.ident.unraw()));
+                    }
+                }
+                syn::Item::Impl(imp) => {
+                    strip_lint_levels(&mut imp.attrs);
+                    if imp.trait_.is_none() {
+                        for it in &mut imp.items {
+                            match it {
+                                syn::ImplItem::Fn(f) => f.vis = public(),
+                                syn::ImplItem::Const(c) => c.vis = public(),
+                                syn::ImplItem::Type(t) => t.vis = public(),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                syn::Item::Struct(s) => {
+                    s.vis = public();
+                    self.sources
+                        .open_types
+                        .insert(format!("{path}::{}", s.ident.unraw()));
+                    strip_non_exhaustive(&mut s.attrs);
+                    for f in &mut s.fields {
+                        f.vis = public();
+                    }
+                }
+                syn::Item::Enum(e) => {
+                    e.vis = public();
+                    self.sources
+                        .open_types
+                        .insert(format!("{path}::{}", e.ident.unraw()));
+                    strip_non_exhaustive(&mut e.attrs);
+                    for v in &mut e.variants {
+                        strip_non_exhaustive(&mut v.attrs);
+                    }
+                }
+                syn::Item::Union(u) => u.vis = public(),
+                syn::Item::Type(t) => t.vis = public(),
+                syn::Item::Const(c) => c.vis = public(),
+                syn::Item::Static(s) => s.vis = public(),
+                syn::Item::Trait(t) => t.vis = public(),
+                syn::Item::TraitAlias(t) => t.vis = public(),
+                syn::Item::Macro(m)
+                    if m.mac
+                        .path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident == "cfg_if") =>
+                {
+                    let tokens = std::mem::take(&mut m.mac.tokens);
+                    m.mac.tokens = self.cfg_if(tokens, dir, here, path, test)?;
+                }
+                _ => {}
+            }
+        }
+        for (attrs, module, alias) in aliases {
+            let cfgs: Vec<&syn::Attribute> =
+                attrs.iter().filter(|a| a.path().is_ident("cfg")).collect();
+            items.push(syn::parse_quote! {
+                #(#cfgs)*
+                #[doc(hidden)]
+                pub mod #alias {
+                    pub use super::#module::*;
+                }
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Patcher<'_> {
+    /// The arms of a `cfg_if!`, with the items of the arm it selects (the
+    /// first whose `cfg` holds) patched like a module's.
+    fn cfg_if(
+        &mut self,
+        tokens: proc_macro2::TokenStream,
+        dir: &Path,
+        here: &Path,
+        path: &str,
+        test: bool,
+    ) -> Result<proc_macro2::TokenStream> {
+        use proc_macro2::{Delimiter, Group, TokenTree};
+        use quote::ToTokens as _;
+        let mut out = proc_macro2::TokenStream::new();
+        // The tokens since the last arm: `if #[cfg(..)]`, `else if ..`, `else`.
+        let mut head: Vec<TokenTree> = vec![];
+        let mut selected = false;
+        for tt in tokens {
+            match tt {
+                TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
+                    let attrs: Vec<syn::Attribute> = head
+                        .windows(2)
+                        .filter_map(|w| match (&w[0], &w[1]) {
+                            (TokenTree::Punct(p), TokenTree::Group(b))
+                                if p.as_char() == '#' && b.delimiter() == Delimiter::Bracket =>
+                            {
+                                syn::parse2::<syn::Meta>(b.stream()).ok()
+                            }
+                            _ => None,
+                        })
+                        .map(|meta| syn::parse_quote!(#[#meta]))
+                        .collect();
+                    out.extend(head.drain(..));
+                    let holds = self.cfg.enabled(&attrs, true);
+                    if selected || !holds {
+                        out.extend([TokenTree::Group(g)]);
+                        continue;
+                    }
+                    selected = true;
+                    let mut file: syn::File = syn::parse2(g.stream())
+                        .with_context(|| format!("parsing a `cfg_if!` arm in {path}"))?;
+                    self.items(&mut file.items, dir, here, path, test)?;
+                    let mut patched = Group::new(Delimiter::Brace, file.to_token_stream());
+                    patched.set_span(g.span());
+                    out.extend([TokenTree::Group(patched)]);
+                }
+                other => head.push(other),
+            }
+        }
+        out.extend(head);
+        Ok(out)
+    }
+}
+
+fn public() -> syn::Visibility {
+    syn::Visibility::Public(syn::token::Pub::default())
+}
+
+/// Drops `deny` and `forbid` lint levels.
+/// `#[non_exhaustive]` only stops other crates from building or fully
+/// matching a type, which is what the bindings do to cross it by value.
+fn strip_non_exhaustive(attrs: &mut Vec<syn::Attribute>) {
+    attrs.retain(|a| !a.path().is_ident("non_exhaustive"));
+}
+
+fn strip_lint_levels(attrs: &mut Vec<syn::Attribute>) {
+    attrs.retain(|a| !(a.path().is_ident("deny") || a.path().is_ident("forbid")));
+}
+
+/// The configuration a crate compiles in: the host's `rustc --print cfg`
+/// and the crate's features. `test` is a parameter of each question.
+#[derive(Clone, Default)]
+pub(crate) struct Cfg {
+    set: BTreeSet<(String, Option<String>)>,
+}
+
+impl Cfg {
+    pub(crate) fn host() -> Result<Cfg> {
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let out = std::process::Command::new(rustc)
+            .args(["--print", "cfg"])
+            .output()
+            .context("running `rustc --print cfg`")?;
+        if !out.status.success() {
+            bail!("`rustc --print cfg` failed");
+        }
+        Ok(Cfg::parse(&String::from_utf8(out.stdout)?))
+    }
+
+    /// Reads `rustc --print cfg` output: `unix`, `target_os="macos"`.
+    fn parse(text: &str) -> Cfg {
+        let set = text
+            .lines()
+            .map(|l| match l.split_once('=') {
+                Some((k, v)) => (k.to_owned(), Some(v.trim_matches('"').to_owned())),
+                None => (l.to_owned(), None),
+            })
+            .collect();
+        Cfg { set }
+    }
+
+    fn with_features(&self, features: &[String]) -> Cfg {
+        let mut c = self.clone();
+        c.set.extend(
+            features
+                .iter()
+                .map(|f| ("feature".to_owned(), Some(f.clone()))),
+        );
+        c
+    }
+
+    /// The value of the predicate `m`.
+    fn eval(&self, m: &syn::Meta, test: bool) -> bool {
+        match m {
+            syn::Meta::Path(p) => {
+                let Some(name) = p.get_ident().map(ToString::to_string) else {
+                    return false;
+                };
+                (test && name == "test") || self.set.contains(&(name, None))
+            }
+            syn::Meta::NameValue(nv) => {
+                let (
+                    Some(name),
+                    syn::Expr::Lit(syn::ExprLit {
+                        lit: syn::Lit::Str(s),
+                        ..
+                    }),
+                ) = (nv.path.get_ident(), &nv.value)
+                else {
+                    return false;
+                };
+                self.set.contains(&(name.to_string(), Some(s.value())))
+            }
+            syn::Meta::List(l) => {
+                let ms = metas(&l.tokens);
+                if l.path.is_ident("all") {
+                    ms.iter().all(|m| self.eval(m, test))
+                } else if l.path.is_ident("any") {
+                    ms.iter().any(|m| self.eval(m, test))
+                } else if l.path.is_ident("not") {
+                    ms.len() == 1 && !self.eval(&ms[0], test)
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
+    /// The attributes in effect: `cfg_attr`s whose predicate holds are
+    /// expanded, and the rest kept as they are.
+    fn active(&self, attrs: &[syn::Attribute], test: bool) -> Vec<syn::Meta> {
+        let mut out = vec![];
+        for a in attrs {
+            if let syn::Meta::List(l) = &a.meta
+                && l.path.is_ident("cfg_attr")
+            {
+                let ms = metas(&l.tokens);
+                if let Some((pred, rest)) = ms.split_first()
+                    && self.eval(pred, test)
+                {
+                    out.extend(rest.iter().cloned());
+                }
+            } else {
+                out.push(a.meta.clone());
+            }
+        }
+        out
+    }
+
+    /// Whether every `cfg` on an item holds.
+    fn enabled(&self, attrs: &[syn::Attribute], test: bool) -> bool {
+        self.active(attrs, test).iter().all(|m| match m {
+            syn::Meta::List(l) if l.path.is_ident("cfg") => {
+                let ms = metas(&l.tokens);
+                ms.len() == 1 && self.eval(&ms[0], test)
+            }
+            _ => true,
+        })
+    }
+
+    fn path_attr(&self, attrs: &[syn::Attribute], test: bool) -> Option<String> {
+        self.active(attrs, test).into_iter().find_map(|m| match m {
+            syn::Meta::NameValue(nv) if nv.path.is_ident("path") => match nv.value {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s),
+                    ..
+                }) => Some(s.value()),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+}
+
+/// The comma-separated metas in `tokens`.
+fn metas(tokens: &proc_macro2::TokenStream) -> Vec<syn::Meta> {
+    use syn::parse::Parser;
+    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated
+        .parse2(tokens.clone())
+        .map(|p| p.into_iter().collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(s: &str) -> syn::Meta {
+        syn::parse_str(s).unwrap()
+    }
+
+    #[test]
+    fn cfg_predicates() {
+        let cfg = Cfg::parse("unix\ntarget_os=\"macos\"\n").with_features(&["std".into()]);
+        let holds = |s: &str, test: bool| cfg.eval(&meta(s), test);
+        assert!(holds("test", true));
+        assert!(!holds("test", false));
+        assert!(holds("all(unix, target_os = \"macos\")", false));
+        assert!(!holds("windows", false));
+        assert!(holds("any(test, unix)", false));
+        assert!(holds("not(test)", false));
+        assert!(holds("feature = \"std\"", false));
+        assert!(!holds("feature = \"alloc\"", false));
+    }
+
+    #[test]
+    fn walk_makes_items_public_and_records_test_modules() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(
+            &root,
+            "#![deny(missing_docs)]\nmod a;\n#[cfg_attr(unix, path = \"u.rs\")]\n#[cfg_attr(windows, path = \"w.rs\")]\nmod os;\n#[cfg(windows)]\nmod gone;\nfn f() {}\n#[cfg(test)]\nmod tests { fn helper() {} }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("a.rs"),
+            "pub(crate) struct S;\nimpl S { fn m(&self) {} }\n#[cfg(test)]\nfn only() {}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
+        let mut sources = Sources::default();
+        let cfg = Cfg::parse("unix\n");
+        patch_crate(&mut sources, cfg, &root, "k").unwrap();
+        let u = std::fs::read_to_string(dir.path().join("u.rs")).unwrap();
+        assert!(u.contains("pub fn on_unix"), "{u}");
+        let lib = std::fs::read_to_string(&root).unwrap();
+        let a = std::fs::read_to_string(dir.path().join("a.rs")).unwrap();
+        assert!(!lib.contains("deny"));
+        assert!(lib.contains("pub mod a;"));
+        assert!(lib.contains("pub fn f()"));
+        assert!(a.contains("pub struct S;"));
+        assert!(a.contains("pub fn m(&self)"));
+        assert!(sources.is_test_only("k::tests::helper"));
+        assert!(sources.is_test_only("k::a::only"));
+        assert!(!sources.is_test_only("k::a::S"));
+        assert!(!sources.is_test_only("k::testsuite"));
+    }
+
+    #[test]
+    fn cfg_if_patches_the_arm_it_selects() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(
+            &root,
+            "cfg_if::cfg_if! {\n  if #[cfg(windows)] { mod w; }\n  else if #[cfg(unix)] { mod u; fn g() {} }\n  else { mod other; }\n}\n#[test]\nfn t() {}\nstruct P(u8);\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k").unwrap();
+        let lib = std::fs::read_to_string(&root).unwrap();
+        let u = std::fs::read_to_string(dir.path().join("u.rs")).unwrap();
+        assert!(lib.contains("pub mod u;"), "{lib}");
+        assert!(lib.contains("pub fn g()"), "{lib}");
+        assert!(!lib.contains("pub mod w"), "{lib}");
+        assert!(!lib.contains("pub mod other"), "{lib}");
+        assert!(lib.contains("pub struct P(pub u8);"), "{lib}");
+        assert!(u.contains("pub fn on_unix"), "{u}");
+        assert!(sources.is_test_only("k::t"));
+    }
+
+    #[test]
+    fn a_private_module_named_like_its_crate_gets_an_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(&root, "pub use crate::k::f;\nmod k;\npub mod memmem;\n").unwrap();
+        std::fs::write(dir.path().join("k.rs"), "pub fn f() {}\nfn g() {}\n").unwrap();
+        std::fs::write(dir.path().join("memmem.rs"), "").unwrap();
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k").unwrap();
+        let lib = std::fs::read_to_string(&root).unwrap();
+        assert!(lib.contains("\nmod k;"), "{lib}");
+        assert!(lib.contains("pub mod __baml_port_k"), "{lib}");
+        assert!(lib.contains("pub use super::k::*;"), "{lib}");
+        assert_eq!(sources.public_path("k::k::g"), "k::__baml_port_k::g");
+        assert_eq!(sources.public_path("k::kk::g"), "k::kk::g");
+        assert_eq!(sources.public_path("k::memmem::x"), "k::memmem::x");
+    }
+}

@@ -860,6 +860,28 @@ test "fs_deep_copy_shares_the_open_file" {
 }
 
 // ============================================================================
+// metadata
+// ============================================================================
+
+function fs_metadata_times_fn() -> string {
+    let dir = baml.fs.make_temp_dir("baml_fs_times_");
+    let path = baml.path.join([dir, "a.txt"]);
+    baml.fs.write(path, "x");
+    let meta = baml.fs.metadata(path);
+    baml.fs.remove_dir_all(dir);
+    let modified = meta.modified?.to_timestamp_milliseconds()?.to_int();
+    let read = match (meta.accessed) {
+        null => false,
+        let t: baml.time.Instant => t.elapsed().to_hours() == 0n,
+    };
+    `${modified == meta.modified_ms}|${read}`
+}
+
+test "fs_metadata_has_the_file_times" {
+    assert.equal(fs_metadata_times_fn(), "true|true")
+}
+
+// ============================================================================
 // make_temp_dir
 // ============================================================================
 

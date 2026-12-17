@@ -22,6 +22,17 @@ use syn::{Attribute, Fields, GenericParam, Generics, Index, parse_quote};
 
 use crate::parse::{Child, Family, MVariant, Member, Satellite};
 
+/// `field: expr`, or the shorthand `field` when `expr` is the binding of the
+/// same name: generated code carries the caller's spans, so clippy's
+/// `redundant_field_names` would otherwise flag the user's type definition.
+pub(crate) fn field_init(fid: &Ident, expr: &TokenStream) -> TokenStream {
+    if *fid == expr.to_string() {
+        quote!(#fid)
+    } else {
+        quote!(#fid: #expr)
+    }
+}
+
 pub(crate) fn emit(family: &Family) -> TokenStream {
     let mut out = TokenStream::new();
     for member in &family.members {
@@ -582,7 +593,7 @@ fn map_arm(family: &Family, param: &Ident, name: &Ident, v: &MVariant) -> TokenS
                 };
                 let expr = map_expr(family, param, &field.ty, quote!(#fid));
                 binds.push(quote!(#fid));
-                inits.push(quote!(#fid: #expr));
+                inits.push(field_init(fid, &expr));
             }
             quote! { Self::#id { #(#binds),* } => #name::#id { #(#inits),* }, }
         }
@@ -847,7 +858,7 @@ fn child_map_arm(family: &Family, name: &Ident, v: &MVariant) -> TokenStream {
                 };
                 let expr = child_map_expr(family, &field.ty, quote!(#fid));
                 binds.push(quote!(#fid));
-                inits.push(quote!(#fid: #expr));
+                inits.push(field_init(fid, &expr));
             }
             quote! { #name::#id { #(#binds),* } => #name::#id { #(#inits),* }, }
         }

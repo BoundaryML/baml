@@ -1,0 +1,361 @@
+//! Ports a Rust crate to BAML through Charon's LLBC.
+
+#![allow(
+    clippy::many_single_char_names,
+    reason = "IR walkers name nodes by the initial of their kind"
+)]
+
+mod any_error;
+mod as_ref;
+mod boundary;
+mod cargo;
+mod checks;
+mod chosen;
+mod conventions;
+mod conversions;
+mod copies;
+mod cows;
+mod cx;
+mod debug;
+mod defaults;
+mod dispatch;
+mod drops;
+mod dyn_calls;
+mod early_exits;
+mod emit;
+mod equality;
+mod fill;
+mod format;
+mod frees;
+mod fresh;
+mod inline;
+mod inst;
+mod ir;
+mod item_writes;
+mod iter;
+mod location;
+mod lower;
+mod names;
+mod newtypes;
+mod os;
+mod outline;
+mod overflow;
+mod parts;
+mod passes;
+mod patch;
+mod process;
+mod promoted;
+mod reached;
+mod results;
+mod scans;
+mod settle;
+mod shim;
+mod sizes;
+mod slice_casts;
+mod specialize;
+mod stand_ins;
+mod statics;
+mod std_collections;
+mod std_combinators;
+mod std_num;
+mod std_path;
+mod std_str;
+mod std_sync;
+mod std_table;
+mod support;
+mod threads;
+mod traits;
+mod views;
+mod writes;
+
+use anyhow::{Context, Result, bail};
+use charon_lib::export::CrateData;
+use charon_lib::options::SerializationFormat;
+use clap::{Parser, Subcommand};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+#[derive(Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+    /// The BAML project directory to write.
+    #[arg(long, global = true, default_value = "baml_port")]
+    out: PathBuf,
+    /// The `baml-cli` to check the port with. Given, functions BAML rejects
+    /// stay in Rust, and the port repeats until BAML accepts it.
+    #[arg(long = "baml-cli", global = true, env = "BAML_CLI")]
+    checker: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Port one Rust file (a library crate root), tests included.
+    Rustc {
+        file: PathBuf,
+        /// The `charon` binary, built from the revision this crate depends on.
+        #[arg(long, env = "CHARON", default_value = "charon")]
+        charon: PathBuf,
+    },
+    /// Port the Cargo workspace in `dir` with every crate it depends on, at the
+    /// versions `Cargo.lock` pins; the members' unit tests are included.
+    Cargo {
+        dir: PathBuf,
+        /// A crate, or the path of a module, type or function, to keep in
+        /// Rust. Ported code calls it through bindings; only what can't cross
+        /// the boundary is ported with its callers.
+        #[arg(long = "leaf")]
+        leaves: Vec<String>,
+        #[arg(long, env = "CHARON", default_value = "charon")]
+        charon: PathBuf,
+    },
+    /// Port an LLBC file (JSON) Charon already wrote. With no sources at
+    /// hand, the bindings of bound functions only panic.
+    Llbc { file: PathBuf },
+    /// Write the native crate behind a port's `rust function`s, from the
+    /// `shim.json` the port wrote.
+    Fill,
+    /// Internal to `cargo`: write a per-crate translation's file table.
+    #[command(hide = true)]
+    ListFiles { file: PathBuf, out: PathBuf },
+    /// Internal to `cargo`: renumber a per-crate translation's files.
+    #[command(hide = true)]
+    Renumber {
+        file: PathBuf,
+        table: PathBuf,
+        out: PathBuf,
+    },
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let (mut data, sources) = match &cli.command {
+        Cmd::Llbc { file } => (
+            CrateData::deserialize_from_file(file, SerializationFormat::Json)
+                .with_context(|| format!("reading {}", file.display()))?,
+            patch::Sources::default(),
+        ),
+        Cmd::Rustc { file, charon } => {
+            std::fs::create_dir_all(&cli.out)?;
+            let llbc = cli.out.join("crate.llbc");
+            let status = Command::new(charon)
+                .arg("rustc")
+                .args(cargo::single_crate_flags())
+                .arg("--dest-file")
+                .arg(&llbc)
+                .args(["--", "--test", "--crate-type=lib", "--edition=2021"])
+                .arg(file)
+                .status()
+                .with_context(|| format!("running {}", charon.display()))?;
+            if !status.success() {
+                bail!("charon failed on {}", file.display());
+            }
+            let data = CrateData::deserialize_from_file(&llbc, SerializationFormat::Json)
+                .with_context(|| format!("reading {}", llbc.display()))?;
+            let krate = data.translated.crate_name.clone();
+            (data, patch::from_file(file, &krate, &cli.out)?)
+        }
+        Cmd::Cargo { dir, charon, .. } => {
+            let dir = &dir
+                .canonicalize()
+                .with_context(|| format!("finding {}", dir.display()))?;
+            let data = cargo::translate(charon, dir)?;
+            (data, patch::from_cargo(dir, &cli.out)?)
+        }
+        Cmd::Fill => {
+            let baml_cli = cli.checker.as_deref().unwrap_or(Path::new("baml-cli"));
+            return match fill::fill(&cli.out, baml_cli)? {
+                fill::Filled::Crate(_) | fill::Filled::Nothing => Ok(()),
+                fill::Filled::Ice(diags) => anyhow::bail!(
+                    "the BAML compiler failed on {}",
+                    diags
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+            };
+        }
+        Cmd::ListFiles { file, out } => return cargo::list_files(file, out),
+        Cmd::Renumber { file, table, out } => return cargo::renumber(file, table, out),
+    };
+    let ov = boundary::Overrides {
+        leaves: match cli.command {
+            Cmd::Cargo { leaves, .. } => leaves.iter().map(|l| l.replace('-', "_")).collect(),
+            _ => BTreeSet::new(),
+        },
+        ..boundary::Overrides::default()
+    };
+    let all: Vec<_> = data.translated.fun_decls.iter().map(|d| d.def_id).collect();
+    conversions::resolve(&mut data.translated, &all);
+    overflow::fold(&mut data.translated);
+    dyn_calls::restore(&mut data.translated);
+    promoted::sink(&mut data.translated);
+    early_exits::restore(&mut data.translated);
+    port(&mut data, &sources, &cli.out, cli.checker.as_deref(), ov)
+}
+
+/// Ports `data` into the BAML project `out`: settles what stays in Rust,
+/// writes the port, and checks it. An error either compiler finds is one of
+/// this tool, so the port fails with the functions that have them.
+fn port(
+    data: &mut CrateData,
+    sources: &patch::Sources,
+    out: &Path,
+    baml_cli: Option<&Path>,
+    ov: boundary::Overrides,
+) -> Result<()> {
+    let scalars = newtypes::scalars(&cx::Cx::new(&data.translated), &ov);
+    slice_casts::rewrite(&mut data.translated, &scalars);
+    inline::rewrite(&mut data.translated);
+    let mut choices = settle::Choices {
+        ov,
+        scalars,
+        conventions: conventions::Conventions::default(),
+        specializer: specialize::Specializer::default(),
+        scans: scans::Scans::default(),
+        // Without a check there is no native build to keep holes out of.
+        binds: baml_cli.is_some(),
+    };
+    settle::settle(data, sources, &mut choices);
+    let cx = choices.cx(&data.translated);
+    let boundary = choices.boundary(&cx, sources);
+    let port = build(&cx, &boundary, sources);
+    let layout = write(&cx, &boundary, sources, &port, out)?;
+    let Some(baml_cli) = baml_cli else {
+        return Ok(());
+    };
+    let errors = checks::check(baml_cli, out)?;
+    if !errors.is_empty() {
+        bail!(
+            "BAML rejects {} places in the port, a bug in this tool:\n{}",
+            errors.len(),
+            layout.describe(&errors)
+        );
+    }
+    let rust = match fill::fill(out, baml_cli)? {
+        fill::Filled::Crate(rust) => rust,
+        fill::Filled::Nothing => return Ok(()),
+        fill::Filled::Ice(errors) => bail!(
+            "the BAML compiler failed on parts of the port:\n{}",
+            layout.describe(&errors)
+        ),
+    };
+    let errors = checks::rust_check(&out.join("baml_native"))?;
+    if !errors.is_empty() {
+        bail!(
+            "rustc rejects {} places in the bindings, a bug in this tool:\n{}",
+            errors.len(),
+            checks::describe_rust(&rust, &errors)
+        );
+    }
+    Ok(())
+}
+
+/// The port for one boundary.
+struct Port {
+    files: BTreeMap<Vec<String>, Vec<baml_codegen::Item>>,
+    spec: shim::Spec,
+    keys: shim::Keys,
+}
+
+fn build(cx: &cx::Cx, boundary: &boundary::Boundary, sources: &patch::Sources) -> Port {
+    cx.bind_rust(boundary);
+    *cx.dispatched.borrow_mut() = traits::dispatched(cx, boundary);
+    for g in cx.k.global_decls.iter() {
+        if let charon_lib::ast::ConstantExprKind::Call(f, _) = g.value.kind()
+            && let Some(f) = f.kind.as_fun()
+            && boundary.is_bound(*f)
+        {
+            cx.rust_initialized.borrow_mut().insert(g.def_id, *f);
+        }
+    }
+    let mut files: BTreeMap<Vec<String>, Vec<baml_codegen::Item>> = BTreeMap::new();
+    let items = emit::crate_items(cx, boundary)
+        .into_iter()
+        .chain(traits::trait_items(cx, boundary))
+        .chain(emit::instances(cx, boundary))
+        .chain(emit::entry(cx, boundary).map(|item| (vec![], item)))
+        .collect();
+    let dependencies: BTreeSet<String> = sources
+        .crates
+        .values()
+        .filter(|c| !c.member)
+        .map(|c| cx::Cx::namespace(&c.name, true))
+        .collect();
+    let items = reached::only(items, &|ns| dependencies.contains(ns));
+    let written: BTreeSet<String> = items
+        .iter()
+        .filter_map(|(ns, item)| Some(shim::key(ns, reached::name(item)?)))
+        .collect();
+    for (ns, mut item) in items {
+        emit::localize(&mut item, &ns);
+        files.entry(ns).or_default().push(item);
+    }
+    let (spec, keys) = shim::spec(cx, boundary, sources, &written);
+    Port { files, spec, keys }
+}
+
+/// Writes `port`, and returns where each item went.
+fn write(
+    cx: &cx::Cx,
+    boundary: &boundary::Boundary,
+    sources: &patch::Sources,
+    port: &Port,
+    out: &Path,
+) -> Result<checks::Layout> {
+    let src = out.join("baml_src");
+    if src.exists() {
+        std::fs::remove_dir_all(&src)?;
+    }
+    std::fs::create_dir_all(&src)?;
+    let ns_dir = |ns: &[String]| src.join(ns.iter().collect::<PathBuf>());
+    // Every file name is unique, so `baml check` names each file by it alone.
+    let mut root = String::new();
+    for s in cx.support.borrow().iter() {
+        match support::namespace(*s) {
+            Some((ns, file)) => {
+                let dir = ns_dir(&[ns.to_owned()]);
+                std::fs::create_dir_all(&dir)?;
+                std::fs::write(dir.join(format!("{ns}.{file}.baml")), support::source(*s))?;
+            }
+            None => {
+                root.push_str(support::source(*s));
+                root.push('\n');
+            }
+        }
+    }
+    let mut layout = checks::Layout::default();
+    for (ns, items) in &port.files {
+        let (name, mut text) = if ns.is_empty() {
+            ("root.baml".to_owned(), std::mem::take(&mut root))
+        } else {
+            (format!("{}.baml", ns.join(".")), String::new())
+        };
+        for item in items {
+            layout.push(&name, &mut text, item);
+        }
+        if ns.is_empty() {
+            root = text;
+            continue;
+        }
+        let dir = ns_dir(ns);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(name), text)?;
+    }
+    std::fs::write(src.join("root.baml"), root)?;
+    let toml = out.join("baml.toml");
+    if !toml.exists() {
+        std::fs::write(toml, "[package]\nname = \"port\"\n")?;
+    }
+    let holes: Vec<String> = cx.holes.borrow().iter().cloned().collect();
+    std::fs::write(out.join("holes.txt"), holes.join("\n") + "\n")?;
+    std::fs::write(out.join("boundary.txt"), boundary::report(cx, boundary))?;
+    std::fs::write(
+        out.join("shim.json"),
+        serde_json::to_string_pretty(&port.spec)?,
+    )?;
+    std::fs::write(out.join("patch.txt"), sources.notes.join("\n") + "\n")?;
+    Ok(layout)
+}

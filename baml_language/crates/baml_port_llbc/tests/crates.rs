@@ -1,0 +1,457 @@
+//! Ports each `tests/crates/*` binary, packs it into a native executable and
+//! checks that it prints what the Rust original does. Needs `CHARON` and
+//! `BAML_CLI`, as `fixtures.rs` does.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn tool(var: &str) -> PathBuf {
+    PathBuf::from(
+        std::env::var_os(var).unwrap_or_else(|| panic!("set {var} to run the crate tests")),
+    )
+}
+
+fn run(command: &mut Command) -> Output {
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{command:?} failed:\n{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+/// Ports the crate `name`; `in_baml` must run as BAML, with a statement of
+/// each of `outlined` left in Rust, and `classes` be no handles.
+fn port_and_run(name: &str, in_baml: &[&str], outlined: &[&str], classes: &[&str]) {
+    port_with_leaves(name, &[], in_baml, outlined, classes);
+}
+
+/// [`port_and_run`], with what `leaves` names kept in Rust. Gives the report
+/// of which functions run where.
+fn port_with_leaves(
+    name: &str,
+    leaves: &[&str],
+    in_baml: &[&str],
+    outlined: &[&str],
+    classes: &[&str],
+) -> String {
+    let krate = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/crates")
+        .join(name);
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates");
+    let out = tmp.join(name);
+    let _ = std::fs::remove_dir_all(&out);
+    let original = run(Command::new(env!("CARGO"))
+        .args(["run", "--quiet", "--locked", "--manifest-path"])
+        .arg(krate.join("Cargo.toml"))
+        .env("CARGO_TARGET_DIR", tmp.join("original")));
+
+    let port = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_baml_port_llbc"));
+        command
+            .env("CHARON", tool("CHARON"))
+            .env("BAML_CLI", tool("BAML_CLI"))
+            .arg("--out")
+            .arg(&out);
+        command
+    };
+    run(port()
+        .arg("cargo")
+        .args(leaves.iter().flat_map(|l| ["--leaf", l]))
+        .arg(&krate));
+    run(port().arg("fill"));
+    let boundary = std::fs::read_to_string(out.join("boundary.txt")).unwrap();
+    // A copy of a generic function has a number after its name.
+    let is_copy = |rest: &str| {
+        let number = rest.strip_prefix('#').unwrap_or_default();
+        !number.is_empty() && number.bytes().all(|c| c.is_ascii_digit())
+    };
+    let handles = boundary.split("\n# ").next().unwrap_or_default();
+    for t in classes {
+        assert!(
+            !handles.contains(&format!("\n{t} := ")),
+            "{t} is a handle:\n{boundary}"
+        );
+    }
+    for f in in_baml {
+        let listed = boundary.lines().any(|l| {
+            l.strip_prefix(&format!("baml {f}"))
+                .is_some_and(|rest| rest.is_empty() || is_copy(rest))
+        });
+        assert!(listed, "{f} does not run as BAML:\n{boundary}");
+    }
+    for f in outlined {
+        let listed = boundary.lines().any(|l| {
+            l.split_once(" (")
+                .and_then(|(name, _)| name.strip_prefix(f))
+                .is_some_and(|rest| rest.is_empty() || is_copy(rest))
+        });
+        assert!(listed, "{f} has no outline:\n{boundary}");
+    }
+
+    let binary = tmp.join(format!("{name}.port"));
+    run(Command::new(tool("BAML_CLI"))
+        .args([
+            "pack",
+            "main",
+            "--native",
+            "--agent-skill-check",
+            "off",
+            "-o",
+        ])
+        .arg(&binary)
+        .current_dir(&out));
+    let ported = run(&mut Command::new(&binary));
+    assert_eq!(
+        String::from_utf8_lossy(&ported.stdout),
+        String::from_utf8_lossy(&original.stdout)
+    );
+    boundary
+}
+
+#[test]
+fn outlines() {
+    port_and_run(
+        "outlines",
+        &[
+            "outlines::main",
+            "outlines::{Printer<S>}::print",
+            "outlines::printer_for",
+            "outlines::seek_all",
+            "outlines::{Search}::first_at",
+            "outlines::{Search}::report",
+            "outlines::{Settings}::catalog",
+            "outlines::{Settings}::names",
+            "outlines::{Settings}::order",
+        ],
+        &[
+            "outlines::seek_all",
+            "outlines::{Search}::first_at",
+            "outlines::{Search}::report",
+        ],
+        &["outlines::Search", "outlines::Patterns"],
+    );
+}
+
+#[test]
+fn any_errors() {
+    port_and_run(
+        "any_errors",
+        &[
+            "any_errors::main",
+            "any_errors::number",
+            "any_errors::small",
+            "any_errors::is_broken_pipe",
+            "any_errors::depth",
+            "any_errors::show",
+        ],
+        &[],
+        &["any_errors::Failure"],
+    );
+}
+
+#[test]
+fn files() {
+    port_and_run(
+        "files",
+        &[
+            "files::main",
+            "files::patterns_from_reader",
+            "files::all_bytes",
+            "files::pieces",
+            "files::halves",
+            "files::tree",
+            "files::about",
+        ],
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn in_outs() {
+    port_and_run(
+        "in_outs",
+        &["in_outs::main", "in_outs::run", "in_outs::show"],
+        &[],
+        &["in_outs::State", "in_outs::Totals"],
+    );
+}
+
+#[test]
+fn borrows() {
+    port_and_run(
+        "borrows",
+        &["borrows::main"],
+        &[],
+        &["borrows::Input", "borrows::Piece"],
+    );
+}
+
+#[test]
+fn leaves() {
+    let boundary = port_with_leaves(
+        "leaves",
+        &["engine", "leaves::hot"],
+        &[
+            "leaves::main",
+            "leaves::lines",
+            "leaves::check",
+            "leaves::marks",
+            "leaves::setup",
+            "leaves::describe",
+            "leaves::{Label}::new",
+            "leaves::{Reader}::new",
+            "leaves::{Reader}::read",
+        ],
+        &[],
+        &[
+            "leaves::Label",
+            "leaves::Mode",
+            "leaves::Reader",
+            "engine::Input",
+        ],
+    );
+    assert!(
+        boundary.contains("\nrust leaves::hot::replace\n"),
+        "{boundary}"
+    );
+}
+
+#[test]
+fn bounds() {
+    port_and_run(
+        "bounds",
+        &[
+            "bounds::main",
+            "bounds::show",
+            "sinks::{Printer<W>}::sink_with_path",
+        ],
+        &[],
+        &["sinks::Sink<'p, M, W>"],
+    );
+}
+
+#[test]
+fn args() {
+    port_and_run(
+        "args",
+        &[
+            "args::main",
+            "args::{args::Parser}::parse",
+            "lexopt::{lexopt::Parser}::next",
+        ],
+        &[],
+        &["args::Low", "lexopt::Parser"],
+    );
+}
+
+#[test]
+fn pools() {
+    port_and_run("pools", &["pools::main", "pools::{Set}::new"], &[], &[]);
+}
+
+#[test]
+fn threads() {
+    port_and_run(
+        "threads",
+        &[
+            "threads::main",
+            "threads::visit",
+            "threads::searched",
+            "threads::listed",
+            "threads::objects",
+            "threads::{threads::Worker<'_0>}::run",
+            "threads::{Cache}::node",
+            "threads::{Reader}::read_to_end",
+            "threads::tried",
+            "threads::dropped",
+            "threads::kept",
+        ],
+        &[],
+        &["threads::Worker", "threads::Stack", "threads::Noisy"],
+    );
+}
+
+#[test]
+fn slices() {
+    port_and_run(
+        "slices",
+        &[
+            "slices::main",
+            "slices::line",
+            "slices::words",
+            "slices::after",
+        ],
+        &[],
+        &["slices::Buffer", "slices::Reader"],
+    );
+}
+
+#[test]
+fn recursive() {
+    port_and_run(
+        "recursive",
+        &[
+            "recursive::main",
+            "recursive::text",
+            "recursive::depth",
+            "recursive::describe",
+        ],
+        &[],
+        &[
+            "recursive::Node",
+            "recursive::Repeat",
+            "recursive::Style",
+            "recursive::Failure",
+        ],
+    );
+}
+
+#[test]
+fn handles() {
+    port_and_run(
+        "handles",
+        &[
+            "handles::main",
+            "handles::show_seen",
+            "handles::build",
+            "handles::describe",
+            "handles::report",
+        ],
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn searching() {
+    port_and_run(
+        "searching",
+        &[
+            "searching::main",
+            "searching::run",
+            "searching::search",
+            "searching::files",
+            "searching::print_stats",
+            "searching::{Args}::walk",
+            "searching::{Args}::sort",
+            "searching::{HaystackBuilder}::build_from_result",
+        ],
+        &["searching::types"],
+        &[],
+    );
+}
+
+#[test]
+fn errors() {
+    port_and_run(
+        "errors",
+        &[
+            "errors::main",
+            "errors::types",
+            "errors::globs",
+            "errors::limit",
+            "errors::counted",
+            "errors::add_lines",
+            "errors::checked_size",
+        ],
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn loops() {
+    port_and_run(
+        "loops",
+        &[
+            "loops::main",
+            "loops::{Worker}::count",
+            "loops::{Worker}::list",
+            "loops::{Worker}::search",
+            "loops::{Worker}::nested",
+        ],
+        &["loops::{Worker}::search"],
+        &[],
+    );
+}
+
+#[test]
+fn generics() {
+    port_and_run(
+        "generics",
+        &[
+            "generics::main",
+            "generics::number",
+            "generics::parse",
+            "generics::{Outcome<T>}::and_then",
+            "generics::impl_Context_for_Result::context",
+            "generics::run",
+            "generics::{Worker<W>}::search",
+            "generics::intervals::check",
+            "generics::intervals::impl_Interval_for_Bytes::folded",
+            "generics::ids::check",
+            "generics::ids::shift_all",
+            "generics::ids::{WithIds<I>}::new",
+            "generics::ids::impl_Iterator_for_WithIds::next",
+            "generics::ids::impl_Iterator_for_Twice::next",
+            "generics::ids::impl_Iterator_for_Doubled::next",
+            "generics::pieces::check",
+            "generics::pieces::{Piece}::new",
+            "generics::pieces::join",
+            "generics::ranges::check",
+            "generics::ranges::bounds",
+            "generics::visitors::run",
+            "generics::visitors::{Parser}::parse",
+        ],
+        &["generics::{Worker<W>}::search"],
+        &[
+            "generics::intervals::Set<generics::intervals::Bytes>",
+            "generics::intervals::Set<Chars>",
+            "generics::visitors::Parser",
+        ],
+    );
+}
+
+#[test]
+fn processes() {
+    port_and_run(
+        "processes",
+        &[
+            "processes::main",
+            "processes::{Reader}::new",
+            "processes::{Reader}::close",
+            "processes::impl_Read_for_Reader::read",
+            "processes::impl_Drop_for_Reader::drop",
+            "processes::stops_early",
+            "processes::from_file",
+            "processes::through_pipes",
+            "processes::at_once",
+        ],
+        &[],
+        &["processes::Reader"],
+    );
+}
+
+#[test]
+fn json() {
+    let boundary = port_with_leaves(
+        "json",
+        &[],
+        &[
+            "json::main",
+            "json::messages",
+            "json::summary",
+            "json::{Printer<W>}::message",
+            "json::impl_Serialize_for_Message::serialize",
+            "serde_json::value::to_value",
+            "serde_json::ser::to_writer",
+        ],
+        &[],
+        &["json::Printer", "json::Stats", "serde_json::value::Value"],
+    );
+    assert!(!boundary.contains("\nrust serde"), "{boundary}");
+}

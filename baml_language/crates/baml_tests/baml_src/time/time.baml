@@ -359,3 +359,24 @@ test "zoned_sub_across_timezones_measures_absolute_time" {
     let same = utc.with_timezone("Asia/Tokyo");
     assert.equal((utc - same).to_nanoseconds(), 0n)
 }
+
+test "instants_order_in_time" {
+    let early = baml.time.Instant.from_timestamp_seconds(-1n);
+    let late = baml.time.Instant.from_timestamp_seconds(1n);
+    assert.is_true(early < late);
+    assert.is_true(late >= late);
+    assert.equal(early.cmp(late), baml.ops.Ordering.Less);
+    assert.equal(late.cmp(late), baml.ops.Ordering.Equal);
+    assert.equal(early.max(late), late);
+    assert.equal(early.min(late), early);
+    assert.equal([late, early].sort(), [early, late])
+}
+
+test "durations_order_by_signed_length" {
+    let back = baml.time.Duration.from_hours(-1n);
+    let short = baml.time.Duration.from_minutes(1n);
+    let long = baml.time.Duration.from_hours(1n);
+    assert.equal([long, back, short].sort(), [back, short, long]);
+    assert.is_true(back < short && short < long);
+    assert.is_true(baml.time.Duration.from_minutes(60n) <= long)
+}

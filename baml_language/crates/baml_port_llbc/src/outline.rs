@@ -1,0 +1,1549 @@
+//! Outlining: a function that calls Rust BAML can't reach still ports when
+//! some of its statements hold every such call. Each run of consecutive ones
+//! stays in Rust, as a function generated next to the original in the patched
+//! copy of its file, and the ported body calls it through the shim in their
+//! place. The generated function is the statements' own text, with each
+//! `return` rewritten to report that the function returned; it returns the
+//! locals they set that the rest of the body uses. In a function that returns
+//! a `Result` the generated one does too, so a `?` stays as it is, and an
+//! error it returns is one the function returns.
+
+use crate::cx::{Adt, Cx};
+use crate::patch::Sources;
+use baml_codegen::Ty as B;
+use charon_lib::ast::llbc_ast as llbc;
+use charon_lib::ast::{
+    AstVisitable, BorrowKind, FieldId, FileId, FileName, FnPtr, FunDecl, FunDeclId, FunSource,
+    GenericArgs, GenericParams, ImplElem, LocalId, Operand, PathElem, Place, PlaceKind,
+    ProjectionElem, RefKind, Region, Rvalue, ScalarTy, SpanData, TraitRefKind, Ty, TyKind,
+    TypeDeclId, TypeVarId,
+};
+use proc_macro2::{TokenStream, TokenTree};
+use quote::ToTokens;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use syn::spanned::Spanned;
+use syn::visit::Visit;
+use syn::visit_mut::VisitMut;
+
+mod fields;
+mod scope;
+
+/// Statements of a ported function that run in Rust.
+#[derive(Clone)]
+pub(crate) struct Outline {
+    /// The statements of the function it replaces: consecutive ones of one
+    /// block.
+    pub stmts: BTreeSet<llbc::StatementId>,
+    /// The first of them, where the call goes.
+    pub first: llbc::StatementId,
+    /// The locals it reads, which it takes as parameters of the same names.
+    pub params: Vec<Param>,
+    /// The locals it sets that the rest of the function uses, which it
+    /// returns.
+    pub results: Vec<SetLocal>,
+    pub exit: Exit,
+    /// The drops of the function's own that it does: those of what only its
+    /// statements use.
+    pub drops: BTreeSet<llbc::StatementId>,
+    /// What its `Self` is, when its source names it.
+    pub self_ty: Option<Ty>,
+    /// The error of the function's `Result`, when the statements can return
+    /// one.
+    pub throws: Option<Ty>,
+    /// The statements' Rust source, each `return` rewritten for `exit`
+    /// unless they always return.
+    pub source: String,
+    /// The callees it keeps in Rust.
+    pub callees: BTreeSet<FunDeclId>,
+    /// The same outline with the fields it reads in place of the structs
+    /// they are in, so those need not cross.
+    pub by_field: Option<Box<Outline>>,
+    /// The patched copy of the function's file, relative to the port's
+    /// output directory.
+    pub file: PathBuf,
+}
+
+#[derive(Clone)]
+pub(crate) struct Param {
+    pub local: usize,
+    /// The path from the local to what it takes, each field with its struct.
+    pub fields: Vec<(TypeDeclId, FieldId)>,
+    pub name: String,
+    pub ty: Ty,
+    pub pass: Pass,
+}
+
+/// How an outline gets a local of its function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Pass {
+    /// As it is: a copy of a scalar or a reference, or moved in.
+    Value,
+    Borrow(RefKind),
+    /// As it is, and the outline's results give it a new value.
+    Replaced,
+    /// The list a `&mut` local refers to, by value: the outline's results
+    /// give it new contents.
+    Refilled,
+}
+
+#[derive(Clone)]
+pub(crate) struct SetLocal {
+    pub local: usize,
+    pub name: String,
+    pub ty: Ty,
+    /// Whether the local is a `&mut` to a list, and the result its contents
+    /// (see [`Pass::Refilled`]).
+    pub refilled: bool,
+}
+
+impl SetLocal {
+    /// The value it has at the end of the outline.
+    pub(crate) fn source(&self) -> String {
+        if self.refilled {
+            format!("{AT}{}", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// Starts the name of the list a [`Pass::Refilled`] parameter refers to.
+pub(crate) const AT: &str = "__at_";
+
+/// What an outline's source calls the function's `self` and `Self`, which a
+/// free function can't use.
+pub(crate) const SELF: &str = "__self";
+pub(crate) const SELF_TY: &str = "__Self";
+
+impl Param {
+    /// Its name in the outline's source.
+    pub(crate) fn rust_name(&self) -> &str {
+        if self.name == "self" {
+            SELF
+        } else {
+            &self.name
+        }
+    }
+
+    /// The type of the outline's parameter.
+    pub(crate) fn param_ty(&self) -> Ty {
+        match self.pass {
+            Pass::Borrow(kind) => TyKind::Ref(Region::Erased, self.ty.clone(), kind).into_ty(),
+            Pass::Value | Pass::Replaced | Pass::Refilled => self.ty.clone(),
+        }
+    }
+}
+
+/// How control leaves outlined statements, other than with an error.
+#[derive(Clone)]
+pub(crate) enum Exit {
+    /// Only by finishing them.
+    Finishes,
+    /// Possibly by returning from the function, whose result (or the `Ok` of
+    /// it) is of this type: the outline returns `Some` of it then, else
+    /// `None`.
+    Returns(Ty),
+    /// Possibly by returning from a function with no result: the outline
+    /// returns whether it did, or `None` then when it has results.
+    ReturnsUnit,
+    /// Always by returning from the function, whose result (or the `Ok` of
+    /// it) is of this type: the outline returns it.
+    Always(Ty),
+}
+
+impl Outline {
+    /// The type of `results`, in BAML; `None` when there are none.
+    pub(crate) fn results_ty(&self, cx: &Cx, g: &GenericParams) -> Option<B> {
+        let mut types: Vec<B> = self.results.iter().map(|r| cx.ty(&r.ty, g)).collect();
+        match types.len() {
+            0 | 1 => types.pop(),
+            _ => Some(B::Tuple(types)),
+        }
+    }
+
+    /// What it returns when it does not throw, in BAML; `None` for nothing.
+    pub(crate) fn value_ty(&self, cx: &Cx, g: &GenericParams) -> Option<B> {
+        let results = self.results_ty(cx, g);
+        match &self.exit {
+            Exit::Finishes => results,
+            Exit::ReturnsUnit => Some(results.map_or(B::Bool, |t| B::Optional(Box::new(t)))),
+            Exit::Returns(t) => Some(B::Optional(Box::new(cx.ty(t, g)))),
+            Exit::Always(t) => (!cx.is_unit(t)).then(|| cx.ty(t, g)),
+        }
+    }
+}
+
+/// The name of the `i`th outline of `f`, in BAML and in Rust.
+pub(crate) fn name(cx: &Cx, f: FunDeclId, i: usize) -> String {
+    let f = cx.fn_name(f);
+    match i {
+        0 => format!("{f}__outline"),
+        _ => format!("{f}__outline_{}", i + 1),
+    }
+}
+
+/// Whether `o` is accepted by `accept`, or the same outline by whole structs.
+fn choose(o: Outline, accept: Accept) -> Result<Outline, String> {
+    if let Some(fields) = &o.by_field
+        && accept(fields).is_ok()
+    {
+        return Ok((**fields).clone());
+    }
+    accept(&o).map(|()| Outline {
+        by_field: None,
+        ..o
+    })
+}
+
+/// Says why an outline can't be used, if it can't.
+pub(crate) type Accept<'f> = &'f dyn Fn(&Outline) -> Result<(), String>;
+
+/// How many statements with no call in them an outline takes on either side to
+/// become one that can cross.
+const MOST_ADDED: usize = 3;
+
+/// The module of the generated functions, at the end of each patched file
+/// that has one.
+pub(crate) const MODULE: &str = "__baml_outlines";
+
+/// Finds outlines, reading each source file once.
+pub(crate) struct Outliner<'c, 'a> {
+    cx: &'c Cx<'a>,
+    sources: &'c Sources,
+    files: RefCell<BTreeMap<FileId, Option<Rc<syn::File>>>>,
+    only_in_tests: RefCell<BTreeMap<FunDeclId, bool>>,
+    /// What [`Self::try_stmts`] gave, by the function and where the statements
+    /// start and end.
+    tried: RefCell<BTreeMap<Stretch, Result<Outline, String>>>,
+}
+
+type Stretch = (FunDeclId, Loc, Loc);
+
+impl<'c, 'a> Outliner<'c, 'a> {
+    pub(crate) fn new(cx: &'c Cx<'a>, sources: &'c Sources) -> Self {
+        Outliner {
+            cx,
+            sources,
+            files: RefCell::default(),
+            only_in_tests: RefCell::default(),
+            tried: RefCell::default(),
+        }
+    }
+
+    /// The outlines of the innermost statements of `d` that hold every
+    /// mention of `callees` and all of `holes`, or why there are none.
+    pub(crate) fn outline(
+        &self,
+        d: &FunDecl,
+        callees: &BTreeSet<FunDeclId>,
+        holes: &[SpanData],
+        accept: Accept,
+    ) -> Result<Vec<Outline>, String> {
+        let charon_lib::ast::Body::Structured(body) = &d.body else {
+            return Err("no body".into());
+        };
+        if !matches!(
+            d.src,
+            FunSource::Normal | FunSource::InherentImpl { .. } | FunSource::TraitImpl { .. }
+        ) {
+            return Err("not a function".into());
+        }
+        // A copy has the source of the generic function it was made of.
+        let mut copies = self.cx.copy_ids.iter();
+        let written = match copies.find(|(_, copy)| **copy == d.def_id) {
+            Some(((of, _), _)) => &self.cx.k.fun_decls[*of],
+            None => d,
+        };
+        // An outline is not generic, so it can name none of these.
+        let types = written.generics.types.iter().map(|t| t.name.clone());
+        let consts = written.generics.const_generics.iter();
+        let parameters: Vec<String> = types.chain(consts.map(|c| c.name.clone())).collect();
+        let name: Vec<&PathElem> = d.item_meta.name.elems().collect();
+        let (PathElem::Ident(last, _), rest) = name.split_last().ok_or("no name")? else {
+            return Err("no name".into());
+        };
+        let imp = match rest.split_last() {
+            Some((PathElem::Impl(imp), _)) => Some(imp),
+            _ => None,
+        };
+        let modules = &rest[..rest.len() - usize::from(imp.is_some())];
+        if !modules.iter().all(|e| matches!(e, PathElem::Ident(..))) {
+            return Err("declared in a function".into());
+        }
+        let self_ty = match imp {
+            None => None,
+            Some(ImplElem::Ty(t)) => Some(t.skip_binder.clone()),
+            Some(ImplElem::Trait { impl_id: id, .. }) => {
+                let imp = &self.cx.k.trait_impls[*id].impl_trait;
+                imp.generics.types.iter().next().cloned()
+            }
+        };
+        let span = d.item_meta.span.data();
+        let file = self
+            .cx
+            .k
+            .files
+            .get(span.file_id)
+            .ok_or("its file is unknown")?;
+        let FileName::Local(path) = &file.name else {
+            return Err("its file is not local".into());
+        };
+        let copy = self
+            .sources
+            .copy_of(&file.crate_name, path)
+            .ok_or("its file has no patched copy")?;
+        let ast = self.parse(span.file_id).ok_or("its file does not parse")?;
+        let block = fn_block(&ast, last.as_str(), span.beg.line, imp.is_some())
+            .ok_or("not declared at the top of its file")?;
+
+        let mut sites = holes.to_vec();
+        let hit = |s: &llbc::Statement| mentions(self.cx, s, callees);
+        leaf_spans(&body.body, &hit, &|_| false, &mut sites);
+        if sites.is_empty() {
+            return Err("no statement calls them".into());
+        }
+        if sites.iter().any(|s| s.file_id != span.file_id) {
+            return Err("a call comes from another file".into());
+        }
+        let is_item = |s: &&syn::Stmt| matches!(s, syn::Stmt::Item(_));
+        let own_uses = block.stmts.iter().filter_map(|s| match s {
+            syn::Stmt::Item(syn::Item::Use(u)) => Some((vec![], u.to_token_stream().to_string())),
+            _ => None,
+        });
+        let test_uses = ast.items.iter().filter_map(|item| match item {
+            syn::Item::Use(u) if crate::emit::is_test(d) => {
+                let mut names = vec![];
+                functions(&u.tree, &mut names);
+                Some((names, test_use(u)?.to_string()))
+            }
+            _ => None,
+        });
+        let uses = own_uses.chain(test_uses).collect();
+        let inner = block.stmts.iter().filter_map(|s| match s {
+            syn::Stmt::Item(item) => Some(item),
+            _ => None,
+        });
+        let items = ast.items.iter().chain(inner);
+        let own = Own {
+            d,
+            body,
+            accept: &|o| {
+                if o.self_ty.is_some() && !self_ty.as_ref().is_some_and(is_closed) {
+                    return Err("its `Self` has no type".into());
+                }
+                if let Some(p) = parameters.iter().find(|p| mentions_word(&o.source, p)) {
+                    return Err(format!("it names the type parameter `{p}`"));
+                }
+                if written.def_id != d.def_id
+                    && let charon_lib::ast::Body::Structured(of) = &written.body
+                    && let Some(m) = scope::lost_method(self.cx, (of, body), &o.stmts, &items)
+                {
+                    return Err(format!("it calls `{m}` of a type parameter"));
+                }
+                accept(o)
+            },
+            self_ty: self_ty.clone(),
+            uses,
+        };
+        let mut covered = 0;
+        let mut found = self.cover(&own, &block.stmts, true, &sites, &mut covered)?;
+        if covered == block.stmts.iter().filter(|s| !is_item(s)).count() {
+            return Err("it is all of the function".into());
+        }
+        for o in &mut found {
+            o.callees.clone_from(callees);
+            o.file.clone_from(&copy);
+        }
+        Ok(found)
+    }
+
+    /// Outlines of statements in `stmts`, or in blocks nested in them, that
+    /// hold all of `sites`: as few statements in each as will do. Adds how
+    /// many of `stmts` they take whole to `covered`. `tail` says whether the
+    /// value of `stmts` is the function's.
+    fn cover(
+        &self,
+        own: &Own,
+        stmts: &[syn::Stmt],
+        tail: bool,
+        sites: &[SpanData],
+        covered: &mut usize,
+    ) -> Result<Vec<Outline>, String> {
+        let mut by_stmt: BTreeMap<usize, Vec<SpanData>> = BTreeMap::new();
+        for site in sites {
+            let at = stmts.iter().position(|s| contains(s.span(), site));
+            let at = at.ok_or("no statements hold every call")?;
+            by_stmt.entry(at).or_default().push(*site);
+        }
+        let last = by_stmt.keys().next_back().copied().unwrap_or(0);
+        let mut out = vec![];
+        let mut next = 0;
+        for (&at, sites) in &by_stmt {
+            if at < next {
+                continue;
+            }
+            let is_tail = |i: usize| {
+                tail && i + 1 == stmts.len() && matches!(stmts[i], syn::Stmt::Expr(_, None))
+            };
+            let nested = self.cover_nested(own, &stmts[at], is_tail(at), sites);
+            if let Ok(found) = nested {
+                out.extend(found);
+                next = at + 1;
+                continue;
+            }
+            let mut why = nested.err().flatten();
+            // More statements after it, up to the last that has a call, then
+            // more before it, such as the `let` of a local it changes, then
+            // more on both sides, such as the uses of a borrow it makes.
+            let after = (at..=last).map(|end| (at, end));
+            let before = (next..at).rev().map(|start| (start, at));
+            let ends = at + 1..stmts.len().min(at + MOST_ADDED + 1);
+            let around = ends.flat_map(|end| {
+                let starts = (next.max(at.saturating_sub(MOST_ADDED))..=at).rev();
+                starts.map(move |start| (start, end))
+            });
+            let mut around: Vec<_> = around
+                .filter(|(start, end)| *start < at || *end > last)
+                .collect();
+            around.sort_by_key(|(start, end)| end - start);
+            let mut tries = after.chain(before).chain(around);
+            let found = tries.find_map(|(start, end)| {
+                let tried = self
+                    .tried(own, &stmts[start..=end], is_tail(end))
+                    .and_then(|o| choose(o, own.accept));
+                match tried {
+                    Ok(o) => Some((o, start, end)),
+                    Err(e) => {
+                        why.get_or_insert(e);
+                        None
+                    }
+                }
+            });
+            let Some((o, start, end)) = found else {
+                return Err(why.unwrap_or_else(|| "no statements hold every call".into()));
+            };
+            out.push(o);
+            *covered += end + 1 - start;
+            next = end + 1;
+        }
+        Ok(out)
+    }
+
+    /// [`Self::cover`] for the blocks directly in `s`; the error is why one
+    /// fails, if they hold every site at all.
+    fn cover_nested(
+        &self,
+        own: &Own,
+        s: &syn::Stmt,
+        tail: bool,
+        sites: &[SpanData],
+    ) -> Result<Vec<Outline>, Option<String>> {
+        let mut blocks = Blocks::default();
+        blocks.visit_stmt(s);
+        let mut by_block: BTreeMap<usize, Vec<SpanData>> = BTreeMap::new();
+        for site in sites {
+            let holds = |b: &Vec<syn::Stmt>| b.iter().any(|s| contains(s.span(), site));
+            let at = blocks.0.iter().position(holds).ok_or(None)?;
+            by_block.entry(at).or_default().push(*site);
+        }
+        let tail = tail
+            && matches!(
+                s,
+                syn::Stmt::Expr(
+                    syn::Expr::If(_) | syn::Expr::Match(_) | syn::Expr::Block(_),
+                    _
+                )
+            );
+        let mut out = vec![];
+        for (at, sites) in by_block {
+            out.extend(self.cover(own, &blocks.0[at], tail, &sites, &mut 0)?);
+        }
+        Ok(out)
+    }
+
+    /// The list a `&mut` to it stands for, when it crosses by copy.
+    fn refilled(&self, t: &Ty) -> Option<Ty> {
+        match t.kind() {
+            TyKind::Ref(_, list, RefKind::Mut)
+                if matches!(list.kind(), TyKind::Adt(_))
+                    && crate::boundary::in_out_elem(self.cx, list).is_some() =>
+            {
+                Some(list.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a changed value of `t` crosses as a new one.
+    fn is_replaceable(&self, t: &Ty) -> bool {
+        match t.kind() {
+            TyKind::Scalar(_) => true,
+            TyKind::Adt(r) => {
+                self.cx.adt(r) == Adt::String || crate::boundary::in_out_elem(self.cx, t).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    fn only_in_tests(&self, id: FunDeclId) -> bool {
+        if let Some(known) = self.only_in_tests.borrow().get(&id) {
+            return *known;
+        }
+        let found = self.cx.k.fun_decls.get(id).is_some_and(|d| {
+            let at = d.item_meta.span.data();
+            self.parse(at.file_id)
+                .is_some_and(|file| only_in_tests(&file, at.beg.line))
+        });
+        self.only_in_tests.borrow_mut().insert(id, found);
+        found
+    }
+
+    fn parse(&self, id: FileId) -> Option<Rc<syn::File>> {
+        self.files
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| {
+                let text = self.cx.k.files.get(id)?.contents.as_deref()?;
+                syn::parse_file(text).ok().map(Rc::new)
+            })
+            .clone()
+    }
+
+    /// [`Self::try_stmts`], which gives the same for the same statements.
+    fn tried(&self, own: &Own, stmts: &[syn::Stmt], tail: bool) -> Result<Outline, String> {
+        let (Some(first), Some(last)) = (stmts.first(), stmts.last()) else {
+            return Err("no statements".into());
+        };
+        let key = (own.d.def_id, start(first.span()), syn_span(last.span()).1);
+        if let Some(known) = self.tried.borrow().get(&key) {
+            return known.clone();
+        }
+        let found = self.try_stmts(own, stmts, tail);
+        self.tried.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    /// The outline of `stmts`, its `callees` and `file` left to the caller.
+    fn try_stmts(&self, own: &Own, stmts: &[syn::Stmt], tail: bool) -> Result<Outline, String> {
+        let (Some(head), Some(last)) = (stmts.first(), stmts.last()) else {
+            return Err("no statements".into());
+        };
+        let (d, body) = (own.d, own.body);
+        let span = (
+            d.item_meta.span.data().file_id,
+            start(head.span()),
+            syn_span(last.span()).1,
+        );
+        let mut scan = Scan::default();
+        for s in stmts {
+            scan.visit_stmt(s);
+        }
+        if let Some(why) = scan.leaves {
+            return Err(why.into());
+        }
+        let output = &d.signature.output;
+        let result = match output.kind() {
+            TyKind::Adt(r) if self.cx.adt(r) == Adt::Result => {
+                let arg = |i: usize| r.generics.types[TypeVarId::new(i)].clone();
+                Some((arg(0), arg(1)))
+            }
+            _ => None,
+        };
+        if scan.tries && result.is_none() {
+            return Err("it has a `?` on an `Option`".into());
+        }
+        // A last expression with no `;` whose value is the function's.
+        let is_tail = tail
+            && !matches!(last, syn::Stmt::Expr(syn::Expr::Return(_), _))
+            && !self.cx.is_unit(output)
+            && sets_result(&body.body, span);
+        let returns = scan.returns || scan.tries || is_tail;
+        let (block, range, epi) = region(&body.body, span)?;
+        if !epi.is_empty() && !returns {
+            return Err("it leaves the function without a `return`".into());
+        }
+        let ids: BTreeSet<llbc::StatementId> = block.statements[range.clone()]
+            .iter()
+            .map(|s| s.id)
+            .collect();
+        let first = block.statements[range.start].id;
+
+        let returning = is_tail || matches!(last, syn::Stmt::Expr(syn::Expr::Return(_), _));
+        // The epilogues run in the ported function, as its own return, and
+        // storage markers say nothing about which locals cross.
+        let unmarked = |s: &mut llbc::Statement, also: &dyn Fn(llbc::StatementId) -> bool| {
+            s.dyn_visit_mut(|s: &mut llbc::Statement| {
+                if also(s.id)
+                    || matches!(
+                        s.kind,
+                        llbc::StatementKind::StorageLive(_) | llbc::StatementKind::StorageDead(_)
+                    )
+                {
+                    s.kind = llbc::StatementKind::Nop;
+                }
+            });
+        };
+        let is_last = block.statements[range.end..].iter().all(ends);
+        let mut taken: Vec<llbc::Statement> = block.statements[range].to_vec();
+        for s in &mut taken {
+            without_unwinds(s);
+            unmarked(s, &|id| epi.contains(&id));
+            // Nothing after them reads the flags of what they move.
+            if returning && sets_drop_flag(&s.kind) && !is_named(body, &s.kind) {
+                s.kind = llbc::StatementKind::Nop;
+            }
+        }
+        let taken: Vec<&llbc::Statement> = taken.iter().collect();
+        let mut missing = false;
+        for s in &taken {
+            s.dyn_visit(|f: &FnPtr| {
+                missing |=
+                    crate::inst::callee(self.cx, f).is_some_and(|(id, _)| self.only_in_tests(id));
+            });
+        }
+        if missing {
+            return Err("it calls a function that only tests have".into());
+        }
+        let mut mentioned = BTreeSet::new();
+        for s in &taken {
+            s.dyn_visit(|l: &LocalId| {
+                mentioned.insert(l.index());
+            });
+        }
+        let mut rest = body.body.clone();
+        for s in &mut rest.statements {
+            without_unwinds(s);
+            unmarked(s, &|id| ids.contains(&id));
+        }
+        let mut outside: BTreeSet<usize> = (1..=body.locals.arg_count).collect();
+        rest.dyn_visit(|s: &llbc::Statement| {
+            // A drop of a local outside says only that the local ends there.
+            if !matches!(s.kind, llbc::StatementKind::Drop { .. }) {
+                each_local(s, &mut |l| {
+                    outside.insert(l);
+                });
+            }
+        });
+        let mut drops = BTreeSet::new();
+        rest.dyn_visit(|s: &llbc::Statement| {
+            if let llbc::StatementKind::Drop { place, .. } = &s.kind
+                && let Some(l) = place.local_id().map(LocalId::index)
+                && mentioned.contains(&l)
+                && !outside.contains(&l)
+                && self.cx.drops(&place.ty)
+            {
+                drops.insert(s.id);
+            }
+        });
+        if !drops.is_empty() && !is_last && !returning {
+            return Err("it would drop a value before its scope ends".into());
+        }
+        let changes = Changes::of(&taken);
+        if changes.set.contains(&0) && !returns && !self.cx.is_unit(output) {
+            return Err("it sets the result".into());
+        }
+        let mut params: Vec<Param> = vec![];
+        let mut results: Vec<SetLocal> = vec![];
+        for &l in mentioned.intersection(&outside) {
+            let local = &body.locals.locals[LocalId::new(l)];
+            if l == 0 || (changes.set.contains(&l) && self.cx.is_unit(&local.ty)) {
+                continue;
+            }
+            let name = local
+                .name
+                .clone()
+                .filter(|n| n == "self" || syn::parse_str::<syn::Ident>(n).is_ok())
+                .ok_or("it reads a temporary of the function")?;
+            let own_local = inside(&local.span.data(), span);
+            let set = changes.set.contains(&l) && !returning;
+            // A result can shadow what it is made of, as in `let x = f(x)`.
+            let mut of_name = params.iter().filter(|p| p.name == name);
+            let shadows = set && own_local && of_name.clone().all(|p| p.pass == Pass::Value);
+            if of_name.next().is_some() && !shadows || results.iter().any(|r| r.name == name) {
+                return Err(format!("two locals are named `{name}`"));
+            }
+            if set && own_local {
+                results.push(SetLocal {
+                    local: l,
+                    name,
+                    ty: local.ty.clone(),
+                    refilled: false,
+                });
+                continue;
+            }
+            let reference = matches!(local.ty.kind(), TyKind::Ref(..));
+            let moved = changes.moved.contains(&l) && !reference;
+            // Statements can take what they move whole: nothing reads it
+            // after them, unless a move was on a way that returned. Nothing at
+            // all runs after statements that always return.
+            let whole = !(scan.returns
+                || scan.tries
+                || changes.moved_in_part.contains(&l)
+                || changes.set.contains(&l));
+            let borrowed = changes.borrowed.contains(&l);
+            let given = moved && !borrowed && (returning || whole);
+            let borrowed = borrowed && !moved;
+            let mut ty = local.ty.clone();
+            let pass = if let Some(list) = self.refilled(&ty) {
+                ty = list;
+                Pass::Refilled
+            } else if (set || borrowed) && self.is_replaceable(&ty) {
+                Pass::Replaced
+            } else if changes.set.contains(&l) || (moved && !given) {
+                return Err(format!("it sets or moves `{name}`"));
+            } else if borrowed && !reference {
+                Pass::Borrow(RefKind::Mut)
+            } else if reference || given || self.cx.is_copy(&ty) {
+                Pass::Value
+            } else {
+                Pass::Borrow(RefKind::Shared)
+            };
+            if matches!(pass, Pass::Replaced | Pass::Refilled) {
+                results.push(SetLocal {
+                    local: l,
+                    name: name.clone(),
+                    ty: ty.clone(),
+                    refilled: pass == Pass::Refilled,
+                });
+            }
+            params.push(Param {
+                local: l,
+                fields: vec![],
+                name,
+                ty,
+                pass,
+            });
+        }
+        // A result whose name a later local of the statements has would
+        // return that one.
+        for r in &results {
+            let span_of = |l: usize| body.locals.locals[LocalId::new(l)].span.data();
+            let shadowed = mentioned.iter().any(|&l| {
+                let local = &body.locals.locals[LocalId::new(l)];
+                l != r.local && local.name.as_deref() == Some(&r.name) && inside(&span_of(l), span)
+            });
+            if shadowed {
+                return Err(format!("two locals are named `{}`", r.name));
+            }
+        }
+        let value = result.as_ref().map_or(output, |(ok, _)| ok);
+        let exit = if is_tail {
+            Exit::Always(value.clone())
+        } else if !scan.returns {
+            Exit::Finishes
+        } else if self.cx.is_unit(value) {
+            Exit::ReturnsUnit
+        } else if returning {
+            Exit::Always(value.clone())
+        } else {
+            Exit::Returns(value.clone())
+        };
+        if matches!(exit, Exit::Returns(_)) && !results.is_empty() {
+            return Err("it sets locals, and may return a value from the function".into());
+        }
+        if returns && results.iter().any(|r| r.refilled) {
+            return Err("it changes a list, and may return from the function".into());
+        }
+        if matches!(exit, Exit::Always(_)) {
+            // Nothing is left to read them.
+            results.clear();
+        }
+        let throws = result.map(|(_, e)| e).filter(|_| returns);
+        let mut rewrite = Rewrite {
+            unit: matches!(exit, Exit::ReturnsUnit),
+            sets: !results.is_empty(),
+            result: throws.is_some(),
+        };
+        let mut names_self = false;
+        let tokens: TokenStream = stmts
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let mut s = s.clone();
+                if let syn::Stmt::Expr(e, None) = &s
+                    && is_tail
+                    && i + 1 == stmts.len()
+                {
+                    s = syn::parse_quote!(return #e;);
+                }
+                Compared(&params).visit_stmt_mut(&mut s);
+                if !matches!(exit, Exit::Always(_)) {
+                    rewrite.visit_stmt_mut(&mut s);
+                    // What the outline returns follows its last statement.
+                    if let syn::Stmt::Expr(_, semi @ None) = &mut s {
+                        *semi = Some(syn::token::Semi::default());
+                    }
+                }
+                without_self(s.to_token_stream(), &mut names_self)
+            })
+            .collect();
+        // Before anything compares the source with the rejected outlines.
+        let with_uses = |tokens: &TokenStream| {
+            let source = tokens.to_string();
+            let named = |name: &String| mentions_word(&source, name);
+            let uses = own.uses.iter();
+            let uses = uses.filter(|(names, _)| names.is_empty() || names.iter().any(named));
+            uses.map(|(_, text)| text.as_str()).collect::<String>() + &source
+        };
+        let source = with_uses(&tokens);
+        // With a shadowed parameter, its name is not all its own.
+        let shadowed = results.iter().any(|r| {
+            params
+                .iter()
+                .any(|p| p.local != r.local && p.name == r.name)
+        });
+        let by_field = (!shadowed)
+            .then(|| fields::split(self.cx, &params, &tokens, &taken))
+            .flatten();
+        let mut whole = Outline {
+            stmts: ids,
+            first,
+            params,
+            results,
+            self_ty: names_self.then(|| own.self_ty.clone()).flatten(),
+            exit,
+            drops,
+            throws,
+            source,
+            callees: BTreeSet::new(),
+            by_field: None,
+            file: PathBuf::new(),
+        };
+        whole.by_field = by_field.map(|(params, tokens)| {
+            Box::new(Outline {
+                params,
+                source: with_uses(&tokens),
+                ..whole.clone()
+            })
+        });
+        Ok(whole)
+    }
+}
+
+/// Whether `t` has no type parameter in it.
+fn is_closed(t: &Ty) -> bool {
+    let mut closed = true;
+    t.dyn_visit(|t: &Ty| closed &= !matches!(t.kind(), TyKind::TypeVar(_)));
+    closed
+}
+
+/// Whether the word `name` is in `source`.
+fn mentions_word(source: &str, name: &str) -> bool {
+    let mut words = source.split(|c: char| !c.is_alphanumeric() && c != '_');
+    words.any(|w| w == name)
+}
+
+/// The function an [`Outliner`] works on.
+struct Own<'f> {
+    d: &'f FunDecl,
+    body: &'f llbc::ExprBody,
+    accept: Accept<'f>,
+    self_ty: Option<Ty>,
+    /// The `use`s its statements can need, which go in front of them. Those of
+    /// only functions have their names, and are left out when none is used: the
+    /// function can be one that only tests have.
+    uses: Vec<(Vec<String>, String)>,
+}
+
+/// The import `u` makes when the crate is compiled for its tests, without the
+/// condition: outlines are compiled without them. A path relative to the
+/// module of `u` means something else among the outlines.
+fn test_use(u: &syn::ItemUse) -> Option<TokenStream> {
+    let [cfg] = u.attrs.as_slice() else {
+        return None;
+    };
+    let only_tests = cfg.path().is_ident("cfg")
+        && cfg
+            .parse_args::<syn::Ident>()
+            .is_ok_and(|condition| condition == "test");
+    let relative =
+        matches!(&u.tree, syn::UseTree::Path(p) if p.ident == "super" || p.ident == "self");
+    (only_tests && !relative).then(|| {
+        let mut u = u.clone();
+        u.attrs.clear();
+        u.to_token_stream()
+    })
+}
+
+/// Adds the names `tree` imports to `names` if all are of functions, as far as
+/// the case of their first letters tells.
+fn functions(tree: &syn::UseTree, names: &mut Vec<String>) {
+    fn all(tree: &syn::UseTree, names: &mut Vec<String>) -> bool {
+        let name = match tree {
+            syn::UseTree::Path(p) => return all(&p.tree, names),
+            syn::UseTree::Group(g) => return g.items.iter().all(|t| all(t, names)),
+            syn::UseTree::Glob(_) => return false,
+            syn::UseTree::Name(n) => n.ident.to_string(),
+            syn::UseTree::Rename(r) => r.rename.to_string(),
+        };
+        let function = name.starts_with(|c: char| c.is_lowercase()) && name != "self";
+        names.push(name);
+        function
+    }
+    if !all(tree, names) {
+        names.clear();
+    }
+}
+
+/// Whether the item around `line` of `file`, or one it is in, is there only
+/// when the crate is compiled for its tests.
+fn only_in_tests(file: &syn::File, line: u32) -> bool {
+    struct Find {
+        line: u32,
+        found: bool,
+    }
+    impl Find {
+        fn look(&mut self, span: proc_macro2::Span, attrs: &[syn::Attribute]) {
+            self.found |= contains_line(span, self.line)
+                && attrs.iter().any(|a| {
+                    a.path().is_ident("cfg")
+                        && a.parse_args::<syn::Ident>()
+                            .is_ok_and(|condition| condition == "test")
+                });
+        }
+    }
+    impl<'f> Visit<'f> for Find {
+        fn visit_item_fn(&mut self, f: &'f syn::ItemFn) {
+            self.look(f.span(), &f.attrs);
+        }
+        fn visit_impl_item_fn(&mut self, f: &'f syn::ImplItemFn) {
+            self.look(f.span(), &f.attrs);
+        }
+        fn visit_item_impl(&mut self, i: &'f syn::ItemImpl) {
+            self.look(i.span(), &i.attrs);
+            syn::visit::visit_item_impl(self, i);
+        }
+        fn visit_item_mod(&mut self, m: &'f syn::ItemMod) {
+            self.look(m.span(), &m.attrs);
+            syn::visit::visit_item_mod(self, m);
+        }
+    }
+    let mut find = Find { line, found: false };
+    find.visit_file(file);
+    find.found
+}
+
+/// The body of the function `name` around `line` at the top of a file, or of
+/// the method in an impl there.
+fn fn_block<'f>(
+    file: &'f syn::File,
+    name: &str,
+    line: u32,
+    method: bool,
+) -> Option<&'f syn::Block> {
+    let here = |span, sig: &syn::Signature| sig.ident == name && contains_line(span, line);
+    file.items.iter().find_map(|i| match i {
+        syn::Item::Fn(f) if !method && here(f.span(), &f.sig) => Some(&*f.block),
+        syn::Item::Impl(imp) if method => imp.items.iter().find_map(|i| match i {
+            syn::ImplItem::Fn(f) if here(f.span(), &f.sig) => Some(&f.block),
+            _ => None,
+        }),
+        _ => None,
+    })
+}
+
+/// `t` with `self` and `Self` renamed to [`SELF`] and [`SELF_TY`], in macro
+/// arguments too; `names_ty` becomes true when it has a `Self`.
+fn without_self(t: TokenStream, names_ty: &mut bool) -> TokenStream {
+    use proc_macro2::{Group, Ident};
+    let mut out: Vec<TokenTree> = vec![];
+    let mut rest = t.into_iter().peekable();
+    while let Some(t) = rest.next() {
+        out.push(match t {
+            // `self::path` is a module, not the receiver.
+            TokenTree::Ident(i)
+                if i == "self"
+                    && !matches!(rest.peek(), Some(TokenTree::Punct(p)) if p.as_char() == ':') =>
+            {
+                Ident::new(SELF, i.span()).into()
+            }
+            TokenTree::Ident(i) if i == "Self" => {
+                *names_ty = true;
+                Ident::new(SELF_TY, i.span()).into()
+            }
+            TokenTree::Group(g) => {
+                let mut inner = Group::new(g.delimiter(), without_self(g.stream(), names_ty));
+                inner.set_span(g.span());
+                inner.into()
+            }
+            t => t,
+        });
+    }
+    out.into_iter().collect()
+}
+
+/// Whether the leaf statement `s` mentions one of `callees`.
+fn mentions(cx: &Cx, s: &llbc::Statement, callees: &BTreeSet<FunDeclId>) -> bool {
+    let mut hit = false;
+    s.dyn_visit(|f: &FnPtr| {
+        hit |= crate::inst::callee(cx, f).is_some_and(|(id, _)| callees.contains(&id));
+    });
+    s.dyn_visit(|f: &FunDeclId| hit |= callees.contains(f));
+    // A generic function may call any method of an impl it is given.
+    s.dyn_visit(|g: &GenericArgs| {
+        for t in &g.trait_refs {
+            if let TraitRefKind::TraitImpl(r) = &t.0.skip_binder.kind
+                && let Some(imp) = cx.k.trait_impls.get(r.id)
+            {
+                hit |= imp
+                    .methods
+                    .iter()
+                    .any(|m| callees.contains(&m.skip_binder.id));
+            }
+        }
+    });
+    hit
+}
+
+/// The spans of the leaf statements of `b` that are a `hit`, and of the
+/// switches on a `scrutinee`.
+pub(crate) fn leaf_spans(
+    b: &llbc::Block,
+    hit: &dyn Fn(&llbc::Statement) -> bool,
+    scrutinee: &dyn Fn(&Place) -> bool,
+    out: &mut Vec<SpanData>,
+) {
+    for s in &b.statements {
+        match &s.kind {
+            llbc::StatementKind::Loop(inner) => leaf_spans(inner, hit, scrutinee, out),
+            llbc::StatementKind::Switch { data, branches } => {
+                let mut found = false;
+                data.scrutinee.dyn_visit(|p: &Place| found |= scrutinee(p));
+                if found {
+                    out.push(s.span.data());
+                }
+                for br in branches {
+                    leaf_spans(br, hit, scrutinee, out);
+                }
+            }
+            _ if hit(s) => out.push(s.span.data()),
+            _ => {}
+        }
+    }
+}
+
+/// Whether `s` is one of those that end a scope.
+fn ends(s: &llbc::Statement) -> bool {
+    use llbc::StatementKind as K;
+    match &s.kind {
+        K::Drop { .. }
+        | K::StorageLive(_)
+        | K::StorageDead(_)
+        | K::Nop
+        | K::Return
+        | K::Break(_)
+        | K::Continue(_) => true,
+        K::Assign(p, _) => p.ty.is_unit(),
+        _ => false,
+    }
+}
+
+/// Empties the blocks `s` and the statements in it run when they panic,
+/// which only drop locals.
+fn without_unwinds(s: &mut llbc::Statement) {
+    s.dyn_visit_mut(|k: &mut llbc::StatementKind| match k {
+        llbc::StatementKind::Call { on_unwind, .. }
+        | llbc::StatementKind::Drop { on_unwind, .. }
+        | llbc::StatementKind::Assert { on_unwind, .. } => on_unwind.statements.clear(),
+        _ => {}
+    });
+}
+
+/// The block whose statements in `range` are those within `span`, with
+/// the storage markers between them, and the epilogues nested in them.
+fn region(
+    b: &llbc::Block,
+    span: InFile,
+) -> Result<
+    (
+        &llbc::Block,
+        std::ops::Range<usize>,
+        BTreeSet<llbc::StatementId>,
+    ),
+    String,
+> {
+    let mut found: Vec<(&llbc::Block, usize)> = vec![];
+    let mut epi = BTreeSet::new();
+    within(b, span, &mut found, &mut epi);
+    // A switch is not part of the source when all it holds is one branch
+    // of an `if` before: the rest of a block whose other branch left it.
+    while let [(block, i)] = found[..]
+        && let llbc::StatementKind::Switch { branches, .. } = &block.statements[i].kind
+        && let mut held = branches.iter().filter(|b| {
+            b.statements
+                .iter()
+                .any(|s| !matches!(s.kind, llbc::StatementKind::Nop))
+        })
+        && let (Some(branch), None) = (held.next(), held.next())
+    {
+        found.clear();
+        epi = BTreeSet::new();
+        let tail = epilogue(branch, span);
+        epi.extend(branch.statements[tail..].iter().map(|s| s.id));
+        within(branch, span, &mut found, &mut epi);
+    }
+    let Some((block, _)) = found.first() else {
+        return Err("no statement of the body is within it".into());
+    };
+    if found.iter().any(|(b, _)| b.id != block.id) {
+        return Err("its statements are in different blocks".into());
+    }
+    let lo = found.iter().map(|(_, i)| *i).min().unwrap_or(0);
+    let hi = found.iter().map(|(_, i)| *i).max().unwrap_or(0);
+    let gap = (lo..=hi).any(|i| {
+        !found.iter().any(|(_, j)| *j == i)
+            // What a macro such as `vec!` does has its span in std.
+            && block.statements[i].span.data().file_id == span.0
+            && !matches!(
+                block.statements[i].kind,
+                llbc::StatementKind::StorageLive(_)
+                    | llbc::StatementKind::StorageDead(_)
+                    | llbc::StatementKind::Nop
+            )
+    });
+    if gap {
+        return Err("its statements are not consecutive".into());
+    }
+    Ok((block, lo..hi + 1, epi))
+}
+
+/// The outermost statements of `b` within `span`. Charon can give a loop
+/// a span that covers the whole function, so a loop or switch is within
+/// when every statement nested in it is.
+fn within<'b>(
+    b: &'b llbc::Block,
+    span: InFile,
+    out: &mut Vec<(&'b llbc::Block, usize)>,
+    epi: &mut BTreeSet<llbc::StatementId>,
+) {
+    for (i, s) in b.statements.iter().enumerate() {
+        if leaves_inside(s, span, epi) {
+            out.push((b, i));
+            continue;
+        }
+        match &s.kind {
+            llbc::StatementKind::Loop(inner) => within(inner, span, out, epi),
+            llbc::StatementKind::Switch { branches, .. } => {
+                for br in branches {
+                    within(br, span, out, epi);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether `s` is within `span`: by its own span if it is a leaf, else by
+/// those of the leaves nested in it, of which it has at least one. Storage
+/// markers, which can have no span, don't count, and neither does the
+/// epilogue of a `return` (see [`epilogue`]), which is added to `epi`, nor a
+/// jump of a loop that is itself within, whose span can end where the function
+/// does.
+fn leaves_inside(s: &llbc::Statement, span: InFile, epi: &mut BTreeSet<llbc::StatementId>) -> bool {
+    fn block(
+        b: &llbc::Block,
+        span: InFile,
+        epi: &mut BTreeSet<llbc::StatementId>,
+        leaves: &mut usize,
+        loops: usize,
+    ) -> bool {
+        let tail = epilogue(b, span);
+        for s in &b.statements[..tail] {
+            if !stmt(s, span, epi, leaves, loops) {
+                return false;
+            }
+        }
+        epi.extend(b.statements[tail..].iter().map(|s| s.id));
+        true
+    }
+    fn stmt(
+        s: &llbc::Statement,
+        span: InFile,
+        epi: &mut BTreeSet<llbc::StatementId>,
+        leaves: &mut usize,
+        loops: usize,
+    ) -> bool {
+        match &s.kind {
+            llbc::StatementKind::Loop(b) => block(b, span, epi, leaves, loops + 1),
+            llbc::StatementKind::Switch { branches, .. } => {
+                branches.iter().all(|b| block(b, span, epi, leaves, loops))
+            }
+            llbc::StatementKind::Break(n) | llbc::StatementKind::Continue(n) if *n < loops => true,
+            llbc::StatementKind::StorageLive(_)
+            | llbc::StatementKind::StorageDead(_)
+            | llbc::StatementKind::Nop => true,
+            _ => {
+                *leaves += 1;
+                inside(&s.span.data(), span)
+            }
+        }
+    }
+    let mut leaves = 0;
+    let mut mine = BTreeSet::new();
+    let ok = stmt(s, span, &mut mine, &mut leaves, 0) && leaves > 0;
+    if ok {
+        epi.extend(mine);
+    }
+    ok
+}
+
+/// Whether a statement of `b` within `span` assigns the function's result.
+fn sets_result(b: &llbc::Block, span: InFile) -> bool {
+    let mut found = false;
+    for s in &b.statements {
+        each_stmt(s, &mut |s| {
+            let dest = match &s.kind {
+                llbc::StatementKind::Assign(p, _) => p,
+                llbc::StatementKind::Call { dest, .. } => dest,
+                _ => return,
+            };
+            found |= matches!(dest.kind, PlaceKind::Local(l) if l.index() == 0)
+                && inside(&s.span.data(), span);
+        });
+    }
+    found
+}
+
+/// Whether the local a statement assigns has a name in the source.
+fn is_named(body: &llbc::ExprBody, s: &llbc::StatementKind) -> bool {
+    matches!(s, llbc::StatementKind::Assign(p, _)
+        if matches!(p.kind, PlaceKind::Local(l) if body.locals.locals[l].name.is_some()))
+}
+
+/// Whether a statement only sets a local `bool` to a constant, as those that
+/// track whether a local still needs its drop do.
+fn sets_drop_flag(s: &llbc::StatementKind) -> bool {
+    matches!(s, llbc::StatementKind::Assign(flag, value)
+        if matches!(flag.kind, PlaceKind::Local(l) if l.index() != 0)
+            && matches!(flag.ty.kind(), TyKind::Scalar(ScalarTy::Bool))
+            && matches!(**value, Rvalue::Use(Operand::Const(_), _)))
+}
+
+/// Where the epilogue of `b` starts: the statements after a `return` in
+/// the source that drop the function's locals and return, which are
+/// outside the statement that returns. Lowering leaves them out, since
+/// the ported function returns when its outline says the statement did.
+fn epilogue(b: &llbc::Block, span: InFile) -> usize {
+    if !matches!(
+        b.statements.last().map(|s| &s.kind),
+        Some(llbc::StatementKind::Return)
+    ) {
+        return b.statements.len();
+    }
+    let in_epilogue = |s: &llbc::Statement| {
+        !inside(&s.span.data(), span)
+            && match &s.kind {
+                llbc::StatementKind::Return
+                | llbc::StatementKind::Drop { .. }
+                | llbc::StatementKind::StorageLive(_)
+                | llbc::StatementKind::StorageDead(_)
+                | llbc::StatementKind::Nop => true,
+                kind => sets_drop_flag(kind),
+            }
+    };
+    b.statements
+        .iter()
+        .rposition(|s| !in_epilogue(s))
+        .map_or(0, |last| last + 1)
+}
+
+/// What statements do to locals, other than read them. What they do through
+/// a reference a local holds is not done to the local.
+#[derive(Default)]
+struct Changes {
+    /// Assigned, in whole or in part.
+    set: BTreeSet<usize>,
+    moved: BTreeSet<usize>,
+    moved_in_part: BTreeSet<usize>,
+    /// Borrowed mutably.
+    borrowed: BTreeSet<usize>,
+}
+
+impl Changes {
+    fn of(stmts: &[&llbc::Statement]) -> Self {
+        let root = |p: &Place| -> Option<usize> {
+            let mut p = p;
+            loop {
+                match &p.kind {
+                    PlaceKind::Local(l) => return Some(l.index()),
+                    PlaceKind::Projection(proj) => {
+                        if matches!(proj.1, ProjectionElem::Deref)
+                            && matches!(proj.0.ty.kind(), TyKind::Ref(..))
+                        {
+                            return None;
+                        }
+                        p = &proj.0;
+                    }
+                    PlaceKind::Global(_) => return None,
+                }
+            }
+        };
+        let mut out = Changes::default();
+        for s in stmts {
+            each_stmt(s, &mut |s| match &s.kind {
+                llbc::StatementKind::Assign(p, _) => out.set.extend(root(p)),
+                llbc::StatementKind::Call { dest, .. } => out.set.extend(root(dest)),
+                _ => {}
+            });
+            s.dyn_visit(|r: &Rvalue| match r {
+                Rvalue::Ref { place, kind, .. }
+                    if !matches!(kind, BorrowKind::Shared | BorrowKind::Shallow) =>
+                {
+                    out.borrowed.extend(root(place));
+                }
+                Rvalue::RawPtr { place, .. } => out.borrowed.extend(root(place)),
+                _ => {}
+            });
+            s.dyn_visit(|o: &Operand| {
+                if let Operand::Move(p) = o {
+                    out.moved.extend(root(p));
+                    if !matches!(p.kind, PlaceKind::Local(_)) {
+                        out.moved_in_part.extend(root(p));
+                    }
+                }
+            });
+        }
+        out
+    }
+}
+
+/// Applies `f` to each local `s` mentions itself, not in a statement nested
+/// in it.
+fn each_local(s: &llbc::Statement, f: &mut dyn FnMut(usize)) {
+    let mut own = s.clone();
+    match &mut own.kind {
+        llbc::StatementKind::Loop(b) => b.statements.clear(),
+        llbc::StatementKind::Switch { branches, .. } => {
+            for b in branches {
+                b.statements.clear();
+            }
+        }
+        _ => {}
+    }
+    own.dyn_visit(|l: &LocalId| f(l.index()));
+}
+
+/// Applies `f` to `s` and each statement nested in it.
+/// Runs `f` on every statement of `b`, nested ones included.
+pub(crate) fn each_in(b: &llbc::Block, f: &mut dyn FnMut(&llbc::Statement)) {
+    for s in &b.statements {
+        each_stmt(s, f);
+    }
+}
+
+fn each_stmt(s: &llbc::Statement, f: &mut dyn FnMut(&llbc::Statement)) {
+    f(s);
+    let blocks: Vec<&llbc::Block> = match &s.kind {
+        llbc::StatementKind::Loop(b) => vec![b],
+        llbc::StatementKind::Switch { branches, .. } => branches.iter().collect(),
+        _ => vec![],
+    };
+    for b in blocks {
+        for s in &b.statements {
+            each_stmt(s, f);
+        }
+    }
+}
+
+/// `(line, column)`, 1-based lines and 0-based columns in characters, as
+/// both Charon and `proc_macro2` count.
+type Loc = (usize, usize);
+type InFile = (FileId, Loc, Loc);
+
+fn syn_span(s: proc_macro2::Span) -> (Loc, Loc) {
+    let (b, e) = (s.start(), s.end());
+    ((b.line, b.column), (e.line, e.column))
+}
+
+fn start(s: proc_macro2::Span) -> Loc {
+    syn_span(s).0
+}
+
+fn inside(d: &SpanData, (file, lo, hi): InFile) -> bool {
+    if d.file_id != file {
+        return false;
+    }
+    let b = (d.beg.line as usize, d.beg.col as usize);
+    let e = (d.end.line as usize, d.end.col as usize);
+    lo <= b && e <= hi
+}
+
+fn contains(s: proc_macro2::Span, d: &SpanData) -> bool {
+    let (lo, hi) = syn_span(s);
+    inside(d, (d.file_id, lo, hi))
+}
+
+fn contains_line(s: proc_macro2::Span, line: u32) -> bool {
+    let ((lo, _), (hi, _)) = syn_span(s);
+    (lo..=hi).contains(&(line as usize))
+}
+
+/// The outermost blocks of a statement, outside closures, `async` blocks and
+/// nested items, which run apart from it. The body of a match arm that is not
+/// a block counts as a block of that one expression.
+#[derive(Default)]
+struct Blocks(Vec<Vec<syn::Stmt>>);
+
+impl<'s> Visit<'s> for Blocks {
+    fn visit_block(&mut self, b: &'s syn::Block) {
+        self.0.push(b.stmts.clone());
+    }
+    fn visit_arm(&mut self, a: &'s syn::Arm) {
+        if let Some((_, guard)) = &a.guard {
+            self.visit_expr(guard);
+        }
+        match &*a.body {
+            syn::Expr::Block(b) if b.label.is_none() => self.visit_block(&b.block),
+            e => self.0.push(vec![syn::Stmt::Expr(e.clone(), None)]),
+        }
+    }
+    fn visit_expr_closure(&mut self, _: &'s syn::ExprClosure) {}
+    fn visit_expr_async(&mut self, _: &'s syn::ExprAsync) {}
+    fn visit_item(&mut self, _: &'s syn::Item) {}
+}
+
+/// How a statement can leave the function or the loops around it.
+#[derive(Default)]
+struct Scan {
+    returns: bool,
+    /// It has a `?`.
+    tries: bool,
+    /// Why control can leave the statement other than by finishing or
+    /// returning, if it can.
+    leaves: Option<&'static str>,
+    loops: usize,
+}
+
+impl Scan {
+    fn in_loop(&mut self, f: impl FnOnce(&mut Self)) {
+        self.loops += 1;
+        f(self);
+        self.loops -= 1;
+    }
+}
+
+impl<'s> Visit<'s> for Scan {
+    fn visit_expr_return(&mut self, e: &'s syn::ExprReturn) {
+        self.returns = true;
+        syn::visit::visit_expr_return(self, e);
+    }
+    fn visit_expr_try(&mut self, e: &'s syn::ExprTry) {
+        self.tries = true;
+        syn::visit::visit_expr_try(self, e);
+    }
+    fn visit_expr_await(&mut self, _: &'s syn::ExprAwait) {
+        self.leaves.get_or_insert("it awaits");
+    }
+    fn visit_expr_yield(&mut self, _: &'s syn::ExprYield) {
+        self.leaves.get_or_insert("it yields");
+    }
+    fn visit_expr_break(&mut self, e: &'s syn::ExprBreak) {
+        if e.label.is_some() || self.loops == 0 {
+            self.leaves.get_or_insert("a `break` leaves it");
+        }
+        syn::visit::visit_expr_break(self, e);
+    }
+    fn visit_expr_continue(&mut self, e: &'s syn::ExprContinue) {
+        if e.label.is_some() || self.loops == 0 {
+            self.leaves.get_or_insert("a `continue` leaves it");
+        }
+    }
+    fn visit_expr_for_loop(&mut self, e: &'s syn::ExprForLoop) {
+        self.visit_expr(&e.expr);
+        self.in_loop(|s| s.visit_block(&e.body));
+    }
+    fn visit_expr_while(&mut self, e: &'s syn::ExprWhile) {
+        self.visit_expr(&e.cond);
+        self.in_loop(|s| s.visit_block(&e.body));
+    }
+    fn visit_expr_loop(&mut self, e: &'s syn::ExprLoop) {
+        self.in_loop(|s| s.visit_block(&e.body));
+    }
+    fn visit_macro(&mut self, m: &'s syn::Macro) {
+        // A macro's tokens are not parsed; one that may leave is not outlined.
+        let leaves = m.tokens.clone().into_iter().any(|t| match t {
+            proc_macro2::TokenTree::Ident(i) => {
+                ["return", "break", "continue", "await", "yield"].contains(&i.to_string().as_str())
+            }
+            proc_macro2::TokenTree::Punct(p) => p.as_char() == '?',
+            _ => false,
+        });
+        if leaves {
+            self.leaves.get_or_insert("a macro in it may leave it");
+        }
+    }
+    fn visit_expr_closure(&mut self, _: &'s syn::ExprClosure) {}
+    fn visit_expr_async(&mut self, _: &'s syn::ExprAsync) {}
+    fn visit_item(&mut self, _: &'s syn::Item) {}
+}
+
+/// Reads each parameter the outline borrows through its reference where it is
+/// compared, as comparisons don't do that by themselves.
+struct Compared<'p>(&'p [Param]);
+
+impl Compared<'_> {
+    fn read(&self, e: &mut syn::Expr) {
+        let syn::Expr::Path(p) = &*e else { return };
+        let Some(name) = p.path.get_ident() else {
+            return;
+        };
+        let borrowed = self.0.iter().any(|p| {
+            matches!(p.pass, Pass::Borrow(_))
+                && (name == &p.name || p.name == SELF && name == "self")
+        });
+        if borrowed {
+            *e = syn::parse_quote!((*#e));
+        }
+    }
+}
+
+impl VisitMut for Compared<'_> {
+    fn visit_expr_binary_mut(&mut self, b: &mut syn::ExprBinary) {
+        use syn::BinOp;
+        syn::visit_mut::visit_expr_binary_mut(self, b);
+        if matches!(
+            b.op,
+            BinOp::Eq(_) | BinOp::Ne(_) | BinOp::Lt(_) | BinOp::Le(_) | BinOp::Gt(_) | BinOp::Ge(_)
+        ) {
+            self.read(&mut b.left);
+            self.read(&mut b.right);
+        }
+    }
+    fn visit_item_mut(&mut self, _: &mut syn::Item) {}
+}
+
+/// Rewrites each `return e` of a statement to `return Some(e)`, or each
+/// `return` to `return true` in a function with no result, or to `return
+/// None` when the statements set locals to give back. In a function with a
+/// `Result` it is the `Ok` that changes so.
+struct Rewrite {
+    unit: bool,
+    sets: bool,
+    result: bool,
+}
+
+impl VisitMut for Rewrite {
+    fn visit_expr_mut(&mut self, e: &mut syn::Expr) {
+        syn::visit_mut::visit_expr_mut(self, e);
+        if let syn::Expr::Return(r) = e {
+            let inner: syn::Expr = r.expr.take().map_or_else(|| syn::parse_quote!(()), |x| *x);
+            let value: syn::Expr = match (self.result, self.unit) {
+                (false, true) if self.sets => syn::parse_quote!(::core::option::Option::None),
+                (true, true) if self.sets => {
+                    syn::parse_quote!((#inner).map(|()| ::core::option::Option::None))
+                }
+                (false, true) => syn::parse_quote!(true),
+                (false, false) => syn::parse_quote!(::core::option::Option::Some(#inner)),
+                (true, true) => syn::parse_quote!((#inner).map(|()| true)),
+                (true, false) => syn::parse_quote!((#inner).map(::core::option::Option::Some)),
+            };
+            r.expr = Some(Box::new(value));
+        }
+    }
+    fn visit_expr_closure_mut(&mut self, _: &mut syn::ExprClosure) {}
+    fn visit_expr_async_mut(&mut self, _: &mut syn::ExprAsync) {}
+    fn visit_item_mut(&mut self, _: &mut syn::Item) {}
+}

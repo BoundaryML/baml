@@ -143,6 +143,14 @@ rust "fast" class Counter {
     rust function load(self, tag: string) -> string throws ParseError
 }
 
+rust "fast" function limit(start: int) -> int throws Counter
+
+rust "fast" function checked_counter(start: int) -> Counter throws Counter
+
+rust "slow" class Gauge {}
+
+rust "slow" function gauge_limit(start: int) -> int throws Gauge
+
 //rust:gc
 rust function inspect_any(x: unknown) -> unknown
 
@@ -176,6 +184,20 @@ rust function call_dynamic(x: unknown) -> unknown throws unknown
 
     let ws = generate_workspace("native_pkg", bcu, &dep_metas, &opts)
         .expect("generate_workspace succeeds in strict mode");
+
+    // A same-crate `rust class` thrown from an owned sync function is boxed by the glue.
+    let glue_fast = &ws.generated_files[Path::new("generated/glue_fast/src/lib.rs")];
+    assert_eq!(
+        glue_fast.matches("write_raw_result_with").count(),
+        2,
+        "{glue_fast}"
+    );
+    let glue_slow = &ws.generated_files[Path::new("generated/glue_slow/src/lib.rs")];
+    assert_eq!(
+        glue_slow.matches("write_raw_result_with").count(),
+        1,
+        "{glue_slow}"
+    );
 
     let tmp = TempDir::new().unwrap();
     let native_dir = tmp.path().join("baml_native");

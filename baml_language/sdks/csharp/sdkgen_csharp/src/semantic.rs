@@ -1585,7 +1585,7 @@ fn collect_methods<'a>(
             callable_fqn.member(&BaseName::new("$async")),
             format!("{}_async", callable_source_identity(identity)),
             CSharpNameKind::Function,
-            CSharpScope::Type(owner_fqn.clone()),
+            CSharpScope::Type(owner_fqn),
         );
         let cancellation_request = generated_request(
             callable_fqn.member(&BaseName::new("$cancellation")),
@@ -1888,7 +1888,7 @@ fn collect_functions<'a>(
                 callable_source_identity(identity)
             )
         } else {
-            callable_source_identity(identity).clone()
+            callable_source_identity(identity)
         };
         let field_request = helper_request(program_fqn, &format!("{helper_family}_function"));
         let generic_params = function

@@ -1524,3 +1524,179 @@ impl baml_bindings::Functions for Functions {
     assert!(umbrella_dir.join("Cargo.toml").exists());
     assert!(umbrella_dir.join("src/lib.rs").exists());
 }
+
+fn class_def(name: &str, fields: Vec<LocalClassField>) -> LocalTypeDef {
+    LocalTypeDef {
+        namespace: vec![],
+        name: Name::new(name),
+        decl: LocalTypeDecl::Class(make_class_decl(fields, None, false, 0)),
+    }
+}
+
+fn class_ty(id: u32) -> TyTemplate {
+    TyTemplate::Class(TypeDefId::new(id), Box::new([]))
+}
+
+fn optional(ty: TyTemplate) -> TyTemplate {
+    TyTemplate::Union(Box::new([ty, TyTemplate::Null]))
+}
+
+/// A module with one `rust function` named `pass`, from `ty` to `ty`.
+fn pass_through_bcu(local_types: Vec<LocalTypeDef>, ty: TyTemplate) -> BcuModule {
+    BcuModule {
+        meta_digest: Digest::default(),
+        compiler_version: "0.0.0-test".to_string(),
+        dependencies: Vec::new(),
+        files: Vec::new(),
+        file_line_starts: Vec::new(),
+        foreign_file_owners: Vec::new(),
+        type_defs: SymbolTable::from_parts(local_types, Vec::new()),
+        globals: SymbolTable::new(),
+        funcs: SymbolTable::from_parts(
+            vec![make_rust_fn(
+                FuncKey::Free(WireName::qualified(
+                    DepSlot::SELF,
+                    vec![],
+                    Name::new("pass"),
+                )),
+                None,
+                RustDirectives::NONE,
+                &["x"],
+                vec![ty.clone()],
+                ty,
+                TyTemplate::Never,
+                &[],
+            )],
+            Vec::new(),
+        ),
+        impl_rules: Vec::new(),
+        global_init_order: Vec::new(),
+        init_func: None,
+        test_init: None,
+        well_known_types: Vec::new(),
+    }
+}
+
+#[test]
+fn cyclic_classes_are_owned_with_boxed_fields() {
+    // Tree { next: Tree?, children: Tree[], branch: Branch | Leaf }
+    // Branch { of: Tree }, Leaf { value: int }
+    let bcu = pass_through_bcu(
+        vec![
+            class_def(
+                "Tree",
+                vec![
+                    make_field("next", optional(class_ty(0))),
+                    make_field("children", TyTemplate::List(Box::new(class_ty(0)))),
+                    make_field(
+                        "branch",
+                        TyTemplate::Union(Box::new([class_ty(1), class_ty(2)])),
+                    ),
+                ],
+            ),
+            class_def("Branch", vec![make_field("of", class_ty(0))]),
+            class_def("Leaf", vec![make_field("value", TyTemplate::Int)]),
+        ],
+        class_ty(0),
+    );
+    let ws = generate_workspace("cyclic", &bcu, &[], &default_test_opts())
+        .expect("a class that holds itself has an owned form");
+    let common = &ws.generated_files[Path::new("generated/common_bindings/src/lib.rs")];
+    for field in ["next", "branch", "of"] {
+        assert!(
+            common.contains(&format!("pub {field}: ::std::boxed::Box<")),
+            "`{field}` must be boxed:\n{common}"
+        );
+    }
+    for field in ["children", "value"] {
+        assert!(
+            !common.contains(&format!("pub {field}: ::std::boxed::Box<")),
+            "`{field}` must not be boxed:\n{common}"
+        );
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let native_dir = tmp.path().join("baml_native");
+    sync_workspace_to_disk(&native_dir, &ws).expect("sync_workspace_to_disk");
+    run_cargo_check_offline(&native_dir);
+}
+
+#[test]
+fn a_cycle_with_a_type_that_has_no_owned_form_is_not_owned() {
+    // Good { bad: Bad? }, Bad { good: Good, any: unknown }, End { good: Good }
+    for ty in 0..3 {
+        let bcu = pass_through_bcu(
+            vec![
+                class_def("Good", vec![make_field("bad", optional(class_ty(1)))]),
+                class_def(
+                    "Bad",
+                    vec![
+                        make_field("good", class_ty(0)),
+                        make_field("any", TyTemplate::Unknown),
+                    ],
+                ),
+                class_def("End", vec![make_field("good", class_ty(0))]),
+            ],
+            class_ty(ty),
+        );
+        let err = generate_workspace("cyclic", &bcu, &[], &default_test_opts());
+        assert!(
+            matches!(err, Err(CodegenError::RequiresGcDirective { .. })),
+            "type {ty}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn unions_of_classes_that_hold_rust_classes_are_owned() {
+    // Forced { of: Encoding }, Off {}, where `Encoding` is a `rust class`
+    // Settings { mode: Forced | Off, others: (Forced | Off)[], last: (Forced | Off)? }
+    let mode = || TyTemplate::Union(Box::new([class_ty(1), class_ty(2)]));
+    let types = || {
+        vec![
+            LocalTypeDef {
+                namespace: vec![],
+                name: Name::new("Encoding"),
+                decl: LocalTypeDecl::Class(make_class_decl(
+                    vec![],
+                    Some(RustClassMeta { crate_name: None }),
+                    false,
+                    0,
+                )),
+            },
+            class_def("Forced", vec![make_field("of", class_ty(0))]),
+            class_def("Off", vec![]),
+            class_def(
+                "Settings",
+                vec![
+                    make_field("mode", mode()),
+                    make_field("others", TyTemplate::List(Box::new(mode()))),
+                    make_field("last", optional(mode())),
+                ],
+            ),
+        ]
+    };
+    for ty in [mode(), class_ty(3), optional(mode())] {
+        let bcu = pass_through_bcu(types(), ty.clone());
+        let ws = generate_workspace("unions", &bcu, &[], &default_test_opts())
+            .unwrap_or_else(|e| panic!("{ty:?} has an owned form: {e}"));
+        let common = &ws.generated_files[Path::new("generated/common_bindings/src/lib.rs")];
+        assert!(
+            common.contains("Forced(crate::Forced::Owned<__R0>)"),
+            "{common}"
+        );
+        let tmp = TempDir::new().unwrap();
+        let native_dir = tmp.path().join("baml_native");
+        sync_workspace_to_disk(&native_dir, &ws).expect("sync_workspace_to_disk");
+        run_cargo_check_offline(&native_dir);
+    }
+
+    // A union with a `rust class` itself has none.
+    let bare = TyTemplate::Union(Box::new([class_ty(0), class_ty(2)]));
+    let bcu = pass_through_bcu(types(), bare);
+    let err = generate_workspace("unions", &bcu, &[], &default_test_opts());
+    assert!(matches!(
+        err,
+        Err(CodegenError::RequiresGcDirective { .. })
+    ));
+}

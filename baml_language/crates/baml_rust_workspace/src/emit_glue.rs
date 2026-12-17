@@ -311,6 +311,23 @@ fn emit_shim(
                 user_root,
                 is_stdlib,
             };
+            // An error with no `__IntoThrownRawVal` of its own (a `rust class`) is
+            // encoded here, as a result of its type would be.
+            let err_to_raw = match &func.throws {
+                ThrowsPlan::Single(err_ty) if needs_custom_marshal(err_ty) => {
+                    let enc =
+                        render_to_raw_expr(err_ty, mctx, &quote! { __ctx }, &quote! { __val });
+                    Some(quote! {
+                        |__ctx, __err| match __err.into_error() {
+                            ::core::result::Result::Ok(__val) => (#enc, false),
+                            ::core::result::Result::Err(__panic) => unsafe {
+                                __glue::__IntoThrownRawVal::into_thrown_raw(__panic, __ctx)
+                            },
+                        }
+                    })
+                }
+                _ => None,
+            };
             let ret_stmt = match (func.returns_own_rust_class, is_throwing) {
                 (true, false) => {
                     let cls_sym = rust_ident(
@@ -332,12 +349,29 @@ fn emit_shim(
                             .as_deref()
                             .expect("own_rust_class_symbol must be set"),
                     );
-                    quote! {
-                        unsafe extern "C" {
-                            static #cls_sym: *const u8;
-                        }
-                        #invoke_in_native
-                        __glue::write_rust_class_result_by_class(ctx, out, #cls_sym, res);
+                    match &err_to_raw {
+                        Some(err_to_raw) => quote! {
+                            unsafe extern "C" {
+                                static #cls_sym: *const u8;
+                            }
+                            #invoke_in_native
+                            __glue::write_raw_result_with(
+                                ctx,
+                                out,
+                                res,
+                                |__ctx, __val| unsafe {
+                                    __glue::box_rust_class_by_class(__ctx, #cls_sym, __val)
+                                },
+                                #err_to_raw,
+                            );
+                        },
+                        None => quote! {
+                            unsafe extern "C" {
+                                static #cls_sym: *const u8;
+                            }
+                            #invoke_in_native
+                            __glue::write_rust_class_result_by_class(ctx, out, #cls_sym, res);
+                        },
                     }
                 }
                 (false, false) => {
@@ -361,7 +395,30 @@ fn emit_shim(
                     }
                 }
                 (false, true) => {
-                    if needs_custom_marshal(&func.return_ty) {
+                    if let Some(err_to_raw) = &err_to_raw {
+                        let enc = if needs_custom_marshal(&func.return_ty) {
+                            render_to_raw_expr(
+                                &func.return_ty,
+                                mctx,
+                                &quote! { __ctx },
+                                &quote! { __val },
+                            )
+                        } else {
+                            quote! {
+                                unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx) }
+                            }
+                        };
+                        quote! {
+                            #invoke_in_native
+                            __glue::write_raw_result_with(
+                                ctx,
+                                out,
+                                res,
+                                |__ctx, __val| #enc,
+                                #err_to_raw,
+                            );
+                        }
+                    } else if needs_custom_marshal(&func.return_ty) {
                         let enc = render_to_raw_expr(
                             &func.return_ty,
                             mctx,

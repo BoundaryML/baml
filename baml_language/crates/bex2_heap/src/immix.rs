@@ -134,9 +134,7 @@ impl ImmixBlockMeta {
         *word |= bit;
         let first_line = (addr - self.start_addr) >> IMMIX_LINE_SHIFT;
         let last_line = (addr + size - 1 - self.start_addr) >> IMMIX_LINE_SHIFT;
-        for l in first_line..=last_line {
-            self.line_mark_table[l] = 1;
-        }
+        self.line_mark_table[first_line..=last_line].fill(1);
         #[allow(clippy::cast_possible_truncation)]
         {
             self.live_bytes = self.live_bytes.saturating_add(size as u32);
@@ -150,9 +148,7 @@ impl ImmixBlockMeta {
     pub fn mark_lines_for_promoted(&mut self, addr: usize, size: usize) {
         let first_line = (addr - self.start_addr) >> IMMIX_LINE_SHIFT;
         let last_line = (addr + size - 1 - self.start_addr) >> IMMIX_LINE_SHIFT;
-        for l in first_line..=last_line {
-            self.line_mark_table[l] = 1;
-        }
+        self.line_mark_table[first_line..=last_line].fill(1);
         #[allow(clippy::cast_possible_truncation)]
         {
             self.live_bytes = self.live_bytes.saturating_add(size as u32);

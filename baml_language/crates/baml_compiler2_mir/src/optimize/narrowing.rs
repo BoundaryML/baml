@@ -143,6 +143,13 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
         let checker = |sub: &DeclRuntimeTy| self.facts.is_subtype(&Ty::from(sub), &Ty::from(sup));
         let is = match self.get(member) {
+            Member::Is(DeclRuntimeTy::Literal(Literal::Float(text), _))
+                if text
+                    .parse::<f64>()
+                    .is_ok_and(|value| holds_float(sup, value.to_bits())) =>
+            {
+                true
+            }
             Member::Is(sub) => checker(&sub),
             Member::All(parts) => parts.iter().any(|part| self.is_subtype(*part, sup)),
             Member::OfKind(_) | Member::TupleOf(_) => checker(&DeclRuntimeTy::Unknown),
@@ -948,7 +955,16 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => self.value_of(known, place),
             Operand::Constant(constant) => {
-                let ty = constant_ty(self.types.lookup, constant);
+                // A float literal type keeps its written digits, so a float
+                // constant is the literal type of its value, which
+                // `is_subtype` compares by value.
+                let ty = match constant {
+                    Constant::Float(value) => Some(DeclRuntimeTy::Literal(
+                        Literal::Float(format!("{value:?}")),
+                        Freshness::Regular,
+                    )),
+                    _ => constant_ty(self.types.lookup, constant),
+                };
                 let possible = self.types.members(&ty.unwrap_or(DeclRuntimeTy::Unknown));
                 (Places::new(), possible)
             }
@@ -1258,6 +1274,65 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             }
         }
     }
+    /// A switch on an int's own value: an arm's target sees the value its
+    /// key is, and `otherwise` sees none of them.
+    fn int_switch(
+        &self,
+        known: &Known,
+        discriminant: &Operand,
+        arms: &[(SwitchKey, BlockId)],
+        otherwise: BlockId,
+    ) -> Vec<(BlockId, Known)> {
+        let (holders, possible) = self.operand_value(known, discriminant);
+        let literal = |value: i64| {
+            self.types.type_id(&DeclRuntimeTy::Literal(
+                Literal::Int(value),
+                Freshness::Regular,
+            ))
+        };
+        let ints = possible.iter().all(|member| {
+            matches!(
+                self.types.get(*member),
+                Member::Is(DeclRuntimeTy::Int | DeclRuntimeTy::Literal(Literal::Int(_), _))
+            )
+        });
+        if !ints || possible.is_empty() {
+            return arms
+                .iter()
+                .map(|(_, target)| *target)
+                .chain([otherwise])
+                .map(|target| (target, known.clone()))
+                .collect();
+        }
+        let mut edges = Vec::new();
+        let mut rest = possible.clone();
+        for (key, target) in arms {
+            let passed = match key {
+                SwitchKey::Int(value) => {
+                    let own = literal(*value);
+                    let can_be = possible.iter().any(|member| match self.types.get(*member) {
+                        Member::Is(ty) => self.types.is_subtype(own, &ty),
+                        _ => true,
+                    });
+                    rest.retain(|member| *member != own);
+                    if can_be {
+                        Possible::from([own])
+                    } else {
+                        Possible::new()
+                    }
+                }
+                SwitchKey::Class(_) => possible.clone(),
+            };
+            edges.push((*target, passed));
+        }
+        edges.push((otherwise, rest));
+        edges
+            .into_iter()
+            .filter(|(_, possible)| !possible.is_empty())
+            .map(|(target, possible)| (target, Self::knowing(known.clone(), &holders, &possible)))
+            .collect()
+    }
+
     fn switch(
         &self,
         known: &Known,
@@ -1276,6 +1351,7 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         let (holders, on_kind) = match says {
             Some(Says::KindOf(holders)) => (holders.clone(), true),
             Some(Says::VariantOf(holders)) => (holders.clone(), false),
+            None => return self.int_switch(known, discriminant, arms, otherwise),
             _ => return to_every_target(),
         };
         // Nothing says what the switched value is.
@@ -1560,7 +1636,13 @@ pub(super) fn unproven<'db>(
                 } => Some(*local),
                 _ => None,
             });
-        for place in &bound[before..] {
+        // A switch on a value tests it here, so what the test shows is
+        // carried to the arms.
+        let switched = match &block.terminator {
+            Some(Terminator::Switch { discriminant, .. }) => read(discriminant),
+            _ => None,
+        };
+        for place in bound[before..].iter().chain(switched) {
             place_blocks
                 .entry(place.clone())
                 .and_modify(|only| *only = only.filter(|only| *only == block.id))
@@ -1748,6 +1830,19 @@ pub(super) fn unproven<'db>(
         }
     }
     found
+}
+
+/// Whether `ty` holds the float whose bits are `bits`: `float`, or a float
+/// literal type spelling that value, alone or in a union.
+fn holds_float(ty: &DeclRuntimeTy, bits: u64) -> bool {
+    match ty {
+        DeclRuntimeTy::Float => true,
+        DeclRuntimeTy::Literal(Literal::Float(text), _) => text
+            .parse::<f64>()
+            .is_ok_and(|value| value.to_bits() == bits),
+        DeclRuntimeTy::Union(parts) => parts.iter().any(|part| holds_float(part, bits)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

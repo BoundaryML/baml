@@ -119,6 +119,8 @@ pub fn next_call_id() -> u32 {
     allocate_candidate(&NEXT_CALL_ID)
 }
 
+// `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
+#[allow(deprecated)]
 fn allocate_candidate(counter: &AtomicU32) -> u32 {
     counter
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| {

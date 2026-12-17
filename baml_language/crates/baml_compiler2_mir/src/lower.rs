@@ -5421,7 +5421,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         func_data: &baml_compiler2_hir::item_data::FunctionData,
         parameter_defaults: &baml_compiler2_hir::signature::FunctionParameterDefaults,
     ) -> Lowered<()> {
-        for index in 0..func_data.params.len() {
+        for (index, param) in func_data.params.iter().enumerate() {
             let Some(default_ref) = parameter_defaults.param_default(index) else {
                 continue;
             };
@@ -5430,7 +5430,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let Some(&param_local) = self.binding_locals.get(&binding) else {
                 unreachable!("every parameter is declared before the prologue")
             };
-            let param = &func_data.params[index];
             let ty = self.local_decl_ty(param_local);
             // A closure capturing the parameter captures this local, which is
             // celled here, before either arm writes it.

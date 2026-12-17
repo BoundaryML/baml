@@ -139,6 +139,8 @@ mod os {
                 .ok()
                 .and_then(|n| i64::try_from(n.get()).ok())
                 .unwrap_or(0),
+            stdin_is_terminal: std::io::stdin().is_terminal(),
+            stdout_is_terminal: std::io::stdout().is_terminal(),
             stderr_is_terminal: std::io::stderr().is_terminal(),
         }
     }
@@ -211,6 +213,8 @@ mod web {
             platform: PLATFORM.to_string(),
             architecture: "wasm32".to_string(),
             cpu_count: 1,
+            stdin_is_terminal: false,
+            stdout_is_terminal: false,
             stderr_is_terminal: false,
         }
     }

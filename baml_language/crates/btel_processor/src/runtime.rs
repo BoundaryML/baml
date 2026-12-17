@@ -241,6 +241,8 @@ impl TelemetryRuntime {
         }
         let result = Arc::new(RuntimeStatus::default());
         let completion = Arc::clone(&result);
+        // `fetch_update` is deprecated for `try_update`, which needs Rust 1.95; the MSRV is older.
+        #[allow(deprecated)]
         let id = NEXT_RUNTIME
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .expect("telemetry runtime identity space exhausted");

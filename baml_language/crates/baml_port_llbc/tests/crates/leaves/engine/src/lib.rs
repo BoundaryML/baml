@@ -1,0 +1,194 @@
+//! Stands for the crates `--leaf` keeps in Rust.
+
+/// Like `encoding_rs::Encoding`: equal only to itself, and only ever seen as
+/// a reference to one of the statics.
+#[derive(Debug)]
+pub struct Encoding {
+    name: &'static str,
+    width: usize,
+}
+
+impl PartialEq for Encoding {
+    fn eq(&self, other: &Encoding) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+static WIDE_INIT: Encoding = Encoding {
+    name: "wide",
+    width: 2,
+};
+static NARROW_INIT: Encoding = Encoding {
+    name: "narrow",
+    width: 1,
+};
+pub static WIDE: &Encoding = &WIDE_INIT;
+pub static NARROW: &Encoding = &NARROW_INIT;
+
+impl Encoding {
+    pub fn for_label(label: &str) -> Option<&'static Encoding> {
+        [WIDE, NARROW].into_iter().find(|e| e.name == label)
+    }
+
+    pub fn for_bom(bytes: &[u8]) -> Option<(&'static Encoding, usize)> {
+        match bytes {
+            [0xff, 0xfe, ..] => Some((WIDE, 2)),
+            [0xef, ..] => Some((NARROW, 1)),
+            _ => None,
+        }
+    }
+
+    pub fn name(&'static self) -> &'static str {
+        self.name
+    }
+
+    pub fn new_decoder(&'static self) -> Decoder {
+        Decoder {
+            encoding: self,
+            units: 0,
+        }
+    }
+}
+
+pub struct Decoder {
+    encoding: &'static Encoding,
+    units: usize,
+}
+
+impl Decoder {
+    pub fn decode(&mut self, bytes: &[u8]) -> usize {
+        self.units += bytes.len() / self.encoding.width;
+        self.units
+    }
+
+    pub fn encoding(&self) -> &'static Encoding {
+        self.encoding
+    }
+}
+
+/// Like `regex_automata::Input`.
+#[derive(Clone)]
+pub struct Input<'h> {
+    haystack: &'h [u8],
+    from: usize,
+    earliest: bool,
+}
+
+impl<'h> Input<'h> {
+    pub fn new<H: ?Sized + AsRef<[u8]>>(haystack: &'h H) -> Input<'h> {
+        Input {
+            haystack: haystack.as_ref(),
+            from: 0,
+            earliest: false,
+        }
+    }
+
+    pub fn from(mut self, from: usize) -> Input<'h> {
+        self.from = from;
+        self
+    }
+}
+
+/// A handle that others can read as bytes.
+pub struct Needle {
+    bytes: std::cell::UnsafeCell<Vec<u8>>,
+}
+
+unsafe impl Sync for Needle {}
+
+impl Needle {
+    pub fn new(text: &str) -> Needle {
+        Needle {
+            bytes: std::cell::UnsafeCell::new(text.into()),
+        }
+    }
+}
+
+impl AsRef<[u8]> for Needle {
+    fn as_ref(&self) -> &[u8] {
+        unsafe { &*self.bytes.get() }
+    }
+}
+
+pub struct Finder {
+    table: std::cell::UnsafeCell<[bool; 256]>,
+}
+
+unsafe impl Sync for Finder {}
+
+impl Finder {
+    pub fn new(any_of: &[u8]) -> Finder {
+        let mut table = [false; 256];
+        for b in any_of {
+            table[usize::from(*b)] = true;
+        }
+        Finder {
+            table: std::cell::UnsafeCell::new(table),
+        }
+    }
+
+    pub fn find(&self, input: &Input<'_>) -> Option<usize> {
+        let table = unsafe { &*self.table.get() };
+        (input.from..input.haystack.len()).find(|i| table[usize::from(input.haystack[*i])])
+    }
+
+    pub fn find_iter<'h>(&self, haystack: &'h [u8]) -> Found<'_, 'h> {
+        Found {
+            finder: self,
+            input: Input::new(haystack),
+        }
+    }
+}
+
+/// Like `memchr::Memchr`.
+#[derive(Clone)]
+pub struct Found<'f, 'h> {
+    finder: &'f Finder,
+    input: Input<'h>,
+}
+
+impl<'h> Iterator for Found<'_, 'h> {
+    type Item = (usize, &'h [u8]);
+
+    fn next(&mut self) -> Option<(usize, &'h [u8])> {
+        let at = self.finder.find(&self.input)?;
+        self.input.from = at + 1;
+        Some((at, &self.input.haystack[at..]))
+    }
+}
+
+/// A plain value, whose text only this crate knows.
+#[derive(Clone, Debug)]
+pub struct BadPattern {
+    pub pattern: String,
+    pub at: usize,
+}
+
+impl std::fmt::Display for BadPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        Marked(&mut self.pattern.chars(), self.at).fmt(f)
+    }
+}
+
+struct Marked<'a, 'p>(&'a mut std::str::Chars<'p>, usize);
+
+impl Marked<'_, '_> {
+    fn fmt(&mut self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for c in self.0.by_ref() {
+            write!(f, "{c}")?;
+        }
+        write!(f, "\n{}^ unclosed", " ".repeat(self.1))
+    }
+}
+
+impl std::error::Error for BadPattern {}
+
+pub fn check(pattern: &str) -> Result<usize, BadPattern> {
+    match (pattern.rfind('('), pattern.rfind(')')) {
+        (Some(at), end) if end.is_none_or(|end| end < at) => Err(BadPattern {
+            pattern: pattern.to_owned(),
+            at,
+        }),
+        _ => Ok(pattern.len()),
+    }
+}

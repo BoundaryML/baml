@@ -99,6 +99,8 @@ baml_type_runtime = { path = "crates/baml_type_runtime" }
 baml_type_macros = { path = "crates/baml_type_macros" }
 baml_parser = { path = "crates/baml_parser" }
 baml_syntax = { path = "crates/baml_syntax" }
+baml_codegen = { path = "crates/baml_codegen" }
+baml_port_llbc = { path = "crates/baml_port_llbc" }
 baml_syntax_macros = { path = "crates/baml_syntax_macros" }
 baml_builtins2 = { path = "crates/baml_builtins2" }
 baml_builtins2_codegen = { path = "crates/baml_builtins2_codegen" }
@@ -233,6 +235,8 @@ cargo_metadata = { version = "0.23.1" }
 caseless = "0.2.2"
 cbindgen = "=0.29.0"
 cc = "1.2"
+# Charon reads Rust into LLBC for `baml port`; its library must match the `charon` binary's revision.
+charon = { git = "https://github.com/AeneasVerif/charon", rev = "53716fd984254d368f4f1aa80c3726c0e2b94b77", default-features = false }
 clap = { version = "4.4.6", features = [ "cargo", "derive" ] }
 console = "0.16"
 console_error_panic_hook = "0.1"
@@ -253,6 +257,7 @@ divan = "0.1.21"
 # crate rustc and rust-analyzer build their inference tables on.
 ena = "0.14"
 find-msvc-tools = "0.1"
+fixedbitset = "0.5.7"
 flate2 = { version = "1" }
 fs2 = "0.4"
 futures = { version = "0.3.30", features = [ "executor" ] }
@@ -476,6 +481,8 @@ needless_continue = "allow"            # An explicit continue can be more readab
 unnecessary_debug_formatting = "allow" # too many instances, the display also doesn't quote the path which is often desired in logs where we use them the most often.
 # Without the hashes we run into a `rustfmt` bug in some snapshot tests, see #13250
 needless_raw_string_hashes = "allow"
+# New in Rust 1.100; its suggestion, `assert_eq!(v, [] as [T; 0])`, reads worse than `assert!(v.is_empty())`.
+assert_is_empty = "allow"
 # Disallowed restriction lints
 ignore_without_reason = "allow"          # Too many exsisting instances, and there's no auto fix.
 print_stdout = "deny"                    # deny print! and println! (LSP requires stdout/stderr for communication)

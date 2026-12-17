@@ -1,0 +1,10 @@
+[package]
+name = "pools"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+regex-automata = { version = "0.4", default-features = false, features = ["std"] }
+
+[workspace]

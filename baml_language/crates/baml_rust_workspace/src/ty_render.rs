@@ -160,6 +160,15 @@ pub(crate) fn render_owned_ty(
     render_owned_ty_inner(root, style, rc_render, false, ty)
 }
 
+/// The path of the owned form of `ty`, a class or union named `path`.
+fn render_owned_path(root: &TokenStream, ty: &PlannedTy, path: &TypePath) -> TokenStream {
+    let p = render_type_path(root, path);
+    match ty {
+        PlannedTy::ConcreteUnion { .. } => p,
+        _ => quote! { #p::Owned },
+    }
+}
+
 fn render_owned_ty_inner(
     root: &TokenStream,
     style: RenderStyle<'_>,
@@ -179,8 +188,7 @@ fn render_owned_ty_inner(
         PlannedTy::Json => rt_ty(root, style, "Json"),
         PlannedTy::Enum { path, .. }
         | PlannedTy::LiteralEnum(path)
-        | PlannedTy::LiteralUnit(path)
-        | PlannedTy::ConcreteUnion(path) => render_type_path(root, path),
+        | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
         PlannedTy::Class {
             path,
             is_rust_class: true,
@@ -195,24 +203,21 @@ fn render_owned_ty_inner(
                 cls_ty
             }
         }
-        PlannedTy::Class {
-            path,
-            owned_rust_class_params,
-            ..
-        } => {
-            let p = render_type_path(root, path);
-            if owned_rust_class_params.is_empty() {
-                quote! { #p::Owned }
-            } else {
-                let args = owned_rust_class_params.iter().map(|rc_path| {
-                    let cls_ty = render_rust_class_ty(rc_render, rc_path);
-                    if matches!(rc_render, RustClassRender::GenericParams(_)) {
-                        cls_ty
-                    } else {
-                        quote! { ::std::sync::Arc<#cls_ty> }
-                    }
-                });
-                quote! { #p::Owned<#(#args),*> }
+        PlannedTy::Class { path, .. } | PlannedTy::ConcreteUnion { path, .. } => {
+            let p = render_owned_path(root, ty, path);
+            match ty.rust_class_params() {
+                None => p,
+                Some((params, _)) => {
+                    let args = params.iter().map(|rc_path| {
+                        let cls_ty = render_rust_class_ty(rc_render, rc_path);
+                        if matches!(rc_render, RustClassRender::GenericParams(_)) {
+                            cls_ty
+                        } else {
+                            quote! { ::std::sync::Arc<#cls_ty> }
+                        }
+                    });
+                    quote! { #p<#(#args),*> }
+                }
             }
         }
         PlannedTy::List(inner) => {
@@ -289,7 +294,7 @@ pub(crate) fn render_marker_ty(
             let r = render_marker_ty(root, style, ret);
             quote! { #func_t<#args, #r> }
         }
-        PlannedTy::Json | PlannedTy::ConcreteUnion(_) | PlannedTy::Any => rt_ty(root, style, "Any"),
+        PlannedTy::Json | PlannedTy::ConcreteUnion { .. } | PlannedTy::Any => rt_ty(root, style, "Any"),
     }
 }
 
@@ -427,7 +432,7 @@ pub(crate) fn render_trait_method_signature(
             quote! { ::core::result::Result<#ok_ty, #root::AsyncPanic<'s>> }
         }
         (CallMode::OwnedSync { .. } | CallMode::OwnedAsync, ThrowsPlan::Single(err_ty)) => {
-            let e = render_owned_ty(root, style, RustClassRender::Forbidden, err_ty);
+            let e = render_owned_ty(root, style, rc_render, err_ty);
             quote! { ::core::result::Result<#ok_ty, #root::OwnedThrow<#e>> }
         }
         (CallMode::GcSync, ThrowsPlan::Single(err_ty)) => {
@@ -493,10 +498,9 @@ pub(crate) fn needs_custom_marshal(ty: &PlannedTy) -> bool {
             is_rust_class: true,
             ..
         } => true,
-        PlannedTy::Class {
-            owned_rust_class_params,
-            ..
-        } => !owned_rust_class_params.is_empty(),
+        PlannedTy::Class { .. } | PlannedTy::ConcreteUnion { .. } => {
+            ty.rust_class_params().is_some()
+        }
         PlannedTy::List(inner) | PlannedTy::Option(inner) => needs_custom_marshal(inner),
         PlannedTy::Tuple(elems) => elems.len() > 2 || elems.iter().any(needs_custom_marshal),
         _ => false,
@@ -564,26 +568,24 @@ pub(crate) fn render_from_raw_expr(
                 }
             }
         },
-        PlannedTy::Class {
-            path,
-            is_rust_class: false,
-            owned_rust_class_params,
-            ..
-        } if !owned_rust_class_params.is_empty() => match mctx {
+        PlannedTy::Class { path, .. } | PlannedTy::ConcreteUnion { path, .. }
+            if let Some((params, _)) = ty.rust_class_params() =>
+        {
+            match mctx {
             MarshalContext::PlainCommon { .. } => {
-                unreachable!("generic Owned class reached PlainCommon from_raw: {path:?}")
+                unreachable!("generic Owned type reached PlainCommon from_raw: {path:?}")
             }
             MarshalContext::GenericCommon {
                 bindings_root,
                 rc_callbacks,
             } => {
-                let p = render_type_path(bindings_root, path);
-                let cb_args = owned_rust_class_params.iter().map(|rc| {
+                let p = render_owned_path(bindings_root, ty, path);
+                let cb_args = params.iter().map(|rc| {
                     let cb = &rc_callbacks[rc];
                     quote! { &#cb }
                 });
                 quote! {
-                    unsafe { #p::Owned::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
+                    unsafe { #p::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
                 }
             }
             MarshalContext::Glue {
@@ -591,8 +593,8 @@ pub(crate) fn render_from_raw_expr(
                 user_root,
                 is_stdlib: _,
             } => {
-                let p = render_type_path(bindings_root, path);
-                let cb_args = owned_rust_class_params.iter().map(|rc| {
+                let p = render_owned_path(bindings_root, ty, path);
+                let cb_args = params.iter().map(|rc| {
                     let cls_path = render_type_path(user_root, rc);
                     quote! {
                         |__rc_ctx, __rc_raw| {
@@ -602,10 +604,11 @@ pub(crate) fn render_from_raw_expr(
                     }
                 });
                 quote! {
-                    unsafe { #p::Owned::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
+                    unsafe { #p::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
                 }
             }
-        },
+        }
+        }
         PlannedTy::Map { key, value } => {
             let k = render_from_raw_expr(key, mctx, &c, &r);
             let v = render_from_raw_expr(value, mctx, &c, &r);
@@ -703,8 +706,13 @@ pub(crate) fn render_baml_type_expr(
                 unsafe { #g::#ctor(#ctx_expr, #sym) }
             }}
         }
-        PlannedTy::ConcreteUnion(path) => {
+        PlannedTy::ConcreteUnion { path, .. } => {
             let union_path = render_type_path(bindings_root, path);
+            if let Some((params, _)) = ty.rust_class_params() {
+                // What it holds makes no difference to its BAML type.
+                let args = params.iter().map(|_| quote! { () });
+                return quote! { unsafe { #union_path::<#(#args),*>::__baml_type(#ctx_expr) } };
+            }
             quote! {
                 unsafe {
                     <#union_path as #g::__ToRawVal<::baml_native_rt::BamlCtx>>::baml_type(#ctx_expr)
@@ -855,18 +863,15 @@ fn render_to_raw_expr_inner(
                 }
             }
         },
-        PlannedTy::Class {
-            path,
-            is_rust_class: false,
-            owned_rust_class_params,
-            owned_rust_class_symbols,
-            ..
-        } if !owned_rust_class_params.is_empty() => match mctx {
+        PlannedTy::Class { path, .. } | PlannedTy::ConcreteUnion { path, .. }
+            if let Some((params, symbols)) = ty.rust_class_params() =>
+        {
+            match mctx {
             MarshalContext::PlainCommon { .. } => {
-                unreachable!("generic Owned class reached PlainCommon to_raw: {path:?}")
+                unreachable!("generic Owned type reached PlainCommon to_raw: {path:?}")
             }
             MarshalContext::GenericCommon { rc_callbacks, .. } => {
-                let cb_args = owned_rust_class_params.iter().map(|rc| {
+                let cb_args = params.iter().map(|rc| {
                     let cb = &rc_callbacks[rc];
                     quote! { &#cb }
                 });
@@ -875,9 +880,9 @@ fn render_to_raw_expr_inner(
                 }
             }
             MarshalContext::Glue { user_root, .. } => {
-                let cb_args = owned_rust_class_params
+                let cb_args = params
                     .iter()
-                    .zip(owned_rust_class_symbols.iter())
+                    .zip(symbols)
                     .map(|(rc, sym)| {
                         let cls_path = render_type_path(user_root, rc);
                         let cls_sym = rust_ident(sym);
@@ -900,7 +905,8 @@ fn render_to_raw_expr_inner(
                     unsafe { (#val_expr).__to_raw_with(#ctx_expr, #(#cb_args),*) }
                 }
             }
-        },
+        }
+        }
         PlannedTy::Map { key, value } => {
             let k = render_to_raw_expr_inner(key, mctx, true, &c, &v);
             let val = render_to_raw_expr_inner(value, mctx, true, &c, &v);

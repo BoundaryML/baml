@@ -363,6 +363,11 @@ fn emit_throw_from_impls(crate_root: &TokenStream, plan: &RustWorkspacePlan) -> 
                     }
                 });
             }
+            // As with classes, a generic one is no error type.
+            PlannedTypeDef::ConcreteUnion {
+                owned_rust_class_params,
+                ..
+            } if !owned_rust_class_params.is_empty() => {}
             PlannedTypeDef::ConcreteUnion { path, .. } => {
                 let p = render_type_path(crate_root, path);
                 from_impls.push(quote! {
@@ -633,6 +638,16 @@ fn emit_common_lib_rs_inner(plan: &RustWorkspacePlan, allow_workspace_lints: boo
         }
 
         #owned_throw_err_impls
+
+        impl<E> OwnedThrow<E> {
+            /// The thrown error, or the panic that interrupted the call.
+            pub fn into_error(self) -> ::core::result::Result<E, OwnedPanic> {
+                match self {
+                    Self::Error(err) => ::core::result::Result::Ok(err),
+                    Self::Panic(panic) => ::core::result::Result::Err(panic),
+                }
+            }
+        }
 
         impl<E> ::core::convert::From<OwnedPanic> for OwnedThrow<E> {
             fn from(panic: OwnedPanic) -> Self {
@@ -1037,6 +1052,80 @@ fn render_field_ref_read(ty: &PlannedTy, raw_expr: &TokenStream) -> TokenStream 
     }
 }
 
+/// The type parameters of an owned form, one for each `rust class` it holds,
+/// and the callbacks that convert them.
+struct OwnedGenerics {
+    params: Vec<proc_macro2::Ident>,
+    callbacks: Vec<proc_macro2::Ident>,
+    param_of: BTreeMap<TypePath, proc_macro2::Ident>,
+    callback_of: BTreeMap<TypePath, proc_macro2::Ident>,
+}
+
+impl OwnedGenerics {
+    fn new(classes: &[TypePath]) -> Self {
+        let idents = |prefix: &str| -> Vec<proc_macro2::Ident> {
+            (0..classes.len())
+                .map(|i| rust_ident(&format!("{prefix}{i}")))
+                .collect()
+        };
+        let by_class = |idents: &[proc_macro2::Ident]| {
+            classes
+                .iter()
+                .cloned()
+                .zip(idents.iter().cloned())
+                .collect()
+        };
+        let (params, callbacks) = (idents("__R"), idents("__f"));
+        Self {
+            param_of: by_class(&params),
+            callback_of: by_class(&callbacks),
+            params,
+            callbacks,
+        }
+    }
+
+    fn render(&self) -> RustClassRender<'_> {
+        if self.params.is_empty() {
+            RustClassRender::Forbidden
+        } else {
+            RustClassRender::GenericParams(&self.param_of)
+        }
+    }
+
+    fn marshal<'a>(&'a self, bindings_root: &'a TokenStream) -> MarshalContext<'a> {
+        if self.params.is_empty() {
+            MarshalContext::PlainCommon { bindings_root }
+        } else {
+            MarshalContext::GenericCommon {
+                bindings_root,
+                rc_callbacks: &self.callback_of,
+            }
+        }
+    }
+
+    /// The parameters of `__from_raw_with` that make each `rust class`.
+    fn from_callbacks(&self) -> Vec<TokenStream> {
+        let each = self.params.iter().zip(&self.callbacks);
+        each.map(|(gp, cb)| {
+            quote! {
+                #cb: impl ::core::ops::Fn(*mut ::baml_native_rt::BamlCtx, ::baml_native_rt::__glue::RawVal) -> #gp
+            }
+        })
+        .collect()
+    }
+
+    /// The parameters of `__to_raw_with` that encode each `rust class`.
+    fn to_callbacks(&self) -> Vec<TokenStream> {
+        let each = self.params.iter().zip(&self.callbacks);
+        each.map(|(gp, cb)| {
+            quote! {
+                #cb: impl ::core::ops::Fn(*mut ::baml_native_rt::BamlCtx, #gp) -> ::baml_native_rt::__glue::RawVal
+            }
+        })
+        .collect()
+    }
+}
+
 fn render_concrete_union(
     crate_root: &TokenStream,
     plan: &RustWorkspacePlan,
@@ -1044,7 +1133,18 @@ fn render_concrete_union(
     enum_ident: &proc_macro2::Ident,
     runtime_name: &str,
     variants: &[(String, PlannedTy)],
+    rust_classes: &[TypePath],
 ) -> TokenStream {
+    let generics = OwnedGenerics::new(rust_classes);
+    let mctx = generics.marshal(crate_root);
+    let gp_idents = &generics.params;
+    // `<>` is valid where an item has no type parameters.
+    let generic = quote! { <#(#gp_idents),*> };
+    let union_ty = if rust_classes.is_empty() {
+        quote! { #enum_ident }
+    } else {
+        quote! { #enum_ident #generic }
+    };
     let mut var_defs = Vec::with_capacity(variants.len());
     let mut from_impls = Vec::with_capacity(variants.len());
     let mut decode_checks = Vec::with_capacity(variants.len());
@@ -1054,21 +1154,30 @@ fn render_concrete_union(
 
     for (idx, (vname, vty)) in variants.iter().enumerate() {
         let vi = rust_ident(vname);
-        let ty_ts = render_owned_ty(crate_root, style, RustClassRender::Forbidden, vty);
+        let ty_ts = render_owned_ty(crate_root, style, generics.render(), vty);
         var_defs.push(quote! { #vi(#ty_ts) });
         from_impls.push(quote! {
-            impl ::core::convert::From<#ty_ts> for #enum_ident {
+            impl #generic ::core::convert::From<#ty_ts> for #union_ty {
                 #[inline]
                 fn from(v: #ty_ts) -> Self {
                     Self::#vi(v)
                 }
             }
+            impl #generic ::core::convert::TryFrom<#union_ty> for #ty_ts {
+                type Error = #union_ty;
+                #[inline]
+                fn try_from(v: #union_ty) -> ::core::result::Result<Self, #union_ty> {
+                    #[allow(unreachable_patterns)]
+                    match v {
+                        #enum_ident::#vi(v) => ::core::result::Result::Ok(v),
+                        other => ::core::result::Result::Err(other),
+                    }
+                }
+            }
         });
         let dec = render_from_raw_expr(
             vty,
-            MarshalContext::PlainCommon {
-                bindings_root: crate_root,
-            },
+            mctx,
             &quote! { ctx },
             &quote! { raw },
         );
@@ -1172,9 +1281,7 @@ fn render_concrete_union(
 
         let enc = render_to_raw_expr(
             vty,
-            MarshalContext::PlainCommon {
-                bindings_root: crate_root,
-            },
+            mctx,
             &quote! { ctx },
             &quote! { v },
         );
@@ -1193,6 +1300,58 @@ fn render_concrete_union(
         .iter()
         .map(|si| quote! { unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, #si) } })
         .collect();
+
+    let baml_type_body = quote! {
+        let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
+        #(#type_push_stmts)*
+        let __member_tys = [#(#type_read_exprs),*];
+        unsafe { ::baml_native_rt::__glue::type_compound(ctx, 4, &__member_tys) }
+    };
+
+    if !rust_classes.is_empty() {
+        let from_cb_params = generics.from_callbacks();
+        let to_cb_params = generics.to_callbacks();
+        return quote! {
+            #[derive(Debug, Clone)]
+            pub enum #union_ty {
+                #(#var_defs,)*
+            }
+
+            #(#from_impls)*
+
+            impl #generic #union_ty {
+                #[doc(hidden)]
+                pub unsafe fn __from_raw_with(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                    raw: ::baml_native_rt::__glue::RawVal,
+                    #(#from_cb_params,)*
+                ) -> Self {
+                    let _ = ctx;
+                    #(#decode_checks)*
+                    panic!("unexpected runtime value for union {}", #runtime_name);
+                }
+
+                #[doc(hidden)]
+                pub unsafe fn __to_raw_with(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                    #(#to_cb_params,)*
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    let _ = ctx;
+                    match self {
+                        #(#encode_arms,)*
+                    }
+                }
+
+                #[doc(hidden)]
+                pub unsafe fn __baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    #baml_type_body
+                }
+            }
+        };
+    }
 
     let serde_attrs = serde_derive_attrs(true, true);
     let delegates = emit_throw_and_async_delegates(&quote! { #enum_ident }, false);
@@ -1239,10 +1398,7 @@ fn render_concrete_union(
             unsafe fn baml_type(
                 ctx: *mut ::baml_native_rt::BamlCtx,
             ) -> ::baml_native_rt::__glue::RawVal {
-                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                #(#type_push_stmts)*
-                let __member_tys = [#(#type_read_exprs),*];
-                unsafe { ::baml_native_rt::__glue::type_compound(ctx, 4, &__member_tys) }
+                #baml_type_body
             }
         }
 
@@ -1272,51 +1428,28 @@ fn render_common_node(
                 let mod_ident = rust_ident(&path.name);
                 let cls_sym = rust_ident(symbol_name);
                 let owned_struct = owned_fields.as_ref().map(|fields| {
-                    let gp_idents: Vec<proc_macro2::Ident> = (0..owned_rust_class_params.len())
-                        .map(|i| rust_ident(&format!("__R{i}")))
-                        .collect();
-                    let cb_idents: Vec<proc_macro2::Ident> = (0..owned_rust_class_params.len())
-                        .map(|i| rust_ident(&format!("__f{i}")))
-                        .collect();
-                    let gp_map: BTreeMap<TypePath, proc_macro2::Ident> = owned_rust_class_params
-                        .iter()
-                        .cloned()
-                        .zip(gp_idents.iter().cloned())
-                        .collect();
-                    let cb_map: BTreeMap<TypePath, proc_macro2::Ident> = owned_rust_class_params
-                        .iter()
-                        .cloned()
-                        .zip(cb_idents.iter().cloned())
-                        .collect();
-                    let (rc_render, mctx) = if owned_rust_class_params.is_empty() {
-                        (
-                            RustClassRender::Forbidden,
-                            MarshalContext::PlainCommon {
-                                bindings_root: crate_root,
-                            },
-                        )
-                    } else {
-                        (
-                            RustClassRender::GenericParams(&gp_map),
-                            MarshalContext::GenericCommon {
-                                bindings_root: crate_root,
-                                rc_callbacks: &cb_map,
-                            },
-                        )
-                    };
-                    let field_defs = fields.iter().map(|(fname, fty)| {
-                        let f_ident = rust_ident(fname);
-                        let f_ty = render_owned_ty(crate_root, style, rc_render, fty);
+                    let generics = OwnedGenerics::new(owned_rust_class_params);
+                    let gp_idents = &generics.params;
+                    let (rc_render, mctx) = (generics.render(), generics.marshal(crate_root));
+                    let field_defs = fields.iter().map(|field| {
+                        let f_ident = rust_ident(&field.name);
+                        let mut f_ty = render_owned_ty(crate_root, style, rc_render, &field.ty);
+                        if field.boxed {
+                            f_ty = quote! { ::std::boxed::Box<#f_ty> };
+                        }
                         quote! { pub #f_ident: #f_ty }
                     });
-                    let from_fields = fields.iter().enumerate().map(|(idx, (fname, fty))| {
-                        let f_ident = rust_ident(fname);
-                        let f_expr = render_from_raw_expr(
-                            fty,
+                    let from_fields = fields.iter().enumerate().map(|(idx, field)| {
+                        let f_ident = rust_ident(&field.name);
+                        let mut f_expr = render_from_raw_expr(
+                            &field.ty,
                             mctx,
                             &quote! { ctx },
                             &quote! { unsafe { ::baml_native_rt::__glue::instance_get_field(raw, #idx) } },
                         );
+                        if field.boxed {
+                            f_expr = quote! { ::std::boxed::Box::new(#f_expr) };
+                        }
                         quote! { #f_ident: #f_expr }
                     });
                     let to_raw_body = if fields.is_empty() {
@@ -1336,15 +1469,16 @@ fn render_common_node(
                         let slot_idents: Vec<proc_macro2::Ident> = (0..fields.len())
                             .map(|idx| rust_ident(&format!("__s{idx}")))
                             .collect();
-                        let push_stmts = fields.iter().enumerate().map(|(idx, (fname, fty))| {
-                            let f_ident = rust_ident(fname);
+                        let push_stmts = fields.iter().enumerate().map(|(idx, field)| {
+                            let f_ident = rust_ident(&field.name);
                             let s_ident = &slot_idents[idx];
-                            let val_expr = render_to_raw_expr(
-                                fty,
-                                mctx,
-                                &quote! { ctx },
-                                &quote! { self.#f_ident },
-                            );
+                            let place = if field.boxed {
+                                quote! { (*self.#f_ident) }
+                            } else {
+                                quote! { self.#f_ident }
+                            };
+                            let val_expr =
+                                render_to_raw_expr(&field.ty, mctx, &quote! { ctx }, &place);
                             quote! {
                                 let __v = #val_expr;
                                 let #s_ident = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
@@ -1372,8 +1506,8 @@ fn render_common_node(
 
                     if owned_rust_class_params.is_empty() {
                         let is_single_message_err = fields.len() == 1
-                            && fields[0].0 == "message"
-                            && matches!(fields[0].1, PlannedTy::String);
+                            && fields[0].name == "message"
+                            && matches!(fields[0].ty, PlannedTy::String);
                         let single_msg_helpers =
                             (!plan.is_stdlib && is_single_message_err).then(|| {
                                 quote! {
@@ -1459,16 +1593,8 @@ fn render_common_node(
                         }
                     } else {
                         // Generic `Owned<__R0, ...>` for plain classes containing same-crate `rust class` fields.
-                        let from_cb_params = gp_idents.iter().zip(cb_idents.iter()).map(|(gp, cb)| {
-                            quote! {
-                                #cb: impl ::core::ops::Fn(*mut ::baml_native_rt::BamlCtx, ::baml_native_rt::__glue::RawVal) -> #gp
-                            }
-                        });
-                        let to_cb_params = gp_idents.iter().zip(cb_idents.iter()).map(|(gp, cb)| {
-                            quote! {
-                                #cb: impl ::core::ops::Fn(*mut ::baml_native_rt::BamlCtx, #gp) -> ::baml_native_rt::__glue::RawVal
-                            }
-                        });
+                        let from_cb_params = generics.from_callbacks();
+                        let to_cb_params = generics.to_callbacks();
                         quote! {
                             #[derive(Debug, Clone)]
                             pub struct Owned<#(#gp_idents),*> {
@@ -1837,6 +1963,7 @@ fn render_common_node(
                 path,
                 runtime_name,
                 variants,
+                owned_rust_class_params,
             } => {
                 let enum_ident = rust_ident(&path.name);
                 items.push(render_concrete_union(
@@ -1846,6 +1973,7 @@ fn render_common_node(
                     &enum_ident,
                     runtime_name,
                     variants,
+                    owned_rust_class_params,
                 ));
             }
         }

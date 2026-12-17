@@ -831,6 +831,36 @@ fn render_rust_toolchain_toml(channel: &str, cross_target: Option<&str>) -> Stri
     }
 }
 
+/// Check the staged native bindings with the same SDK toolchain as `pack`.
+/// Keep Cargo artifacts out of the project we are about to publish.
+pub(crate) fn check_staged_workspace(native: &Path, scratch: &Path) -> Result<()> {
+    let sdk = resolve_rust_sdk()?;
+    let mut cmd = Command::new("cargo");
+    if let Some(rustc) = configure_rust_toolchain(scratch, sdk.toolchain_channel.as_deref(), None)? {
+        cmd.env("RUSTC", rustc);
+    }
+    let output = cmd
+        .current_dir(scratch)
+        .args([
+            "check",
+            "--quiet",
+            "--workspace",
+            "--lib",
+            "--manifest-path",
+        ])
+        .arg(native.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(scratch.join("native-check"))
+        .output()
+        .context("failed to run Cargo check for the generated Rust bindings")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "generated Rust bindings failed Cargo check:\n{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
+}
+
 /// Configure pinned `rustc` for the umbrella build:
 /// - If `rustup` is on `PATH` (and `BAML_RUSTC` is unset), write
 ///   `rust-toolchain.toml` into `umbrella_dir` using `sdk_channel` or `"1.91.1"`,

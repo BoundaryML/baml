@@ -265,10 +265,10 @@ pub fn namespace_items<'db>(
     }
 
     for (name, contribs) in type_defs {
-        types.insert(name.clone(), contribs[0].definition);
+        types.insert(name, contribs[0].definition);
     }
     for (name, contribs) in value_defs {
-        values.insert(name.clone(), contribs[0].definition);
+        values.insert(name, contribs[0].definition);
     }
 
     // Sort conflicts by name for deterministic output.

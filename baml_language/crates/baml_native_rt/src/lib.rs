@@ -2559,7 +2559,6 @@ pub mod __glue {
         f64,
         bool,
         (),
-        Infallible,
         String,
         Vec<u8>,
         StrLease,
@@ -2567,7 +2566,32 @@ pub mod __glue {
         Json,
         BigInt,
     );
-    impl_scalar_async_delegates!(i64, f64, bool, (), Infallible);
+    impl_scalar_async_delegates!(i64, f64, bool, ());
+
+    // `Infallible` gets its own impls: `self.to_raw(ctx)` on an uninhabited
+    // `self` makes the rest of the delegate unreachable.
+    unsafe impl __IntoThrownRawVal for Infallible {
+        #[inline]
+        unsafe fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
+            match self {}
+        }
+    }
+    unsafe impl __AsyncToRawVal for Infallible {
+        #[inline]
+        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+            match self {}
+        }
+    }
+    unsafe impl __AsyncIntoThrownRawVal for Infallible {
+        #[inline]
+        unsafe fn async_into_thrown_raw(
+            self,
+            _ctx: *mut BamlCtx,
+            _op_ptr: *mut c_void,
+        ) -> (RawVal, bool) {
+            match self {}
+        }
+    }
 
     unsafe impl __FromRawVal for i64 {
         #[inline]
@@ -4231,10 +4255,26 @@ pub mod __glue {
         res: Result<T, E>,
         to_raw: impl FnOnce(*mut BamlCtx, T) -> RawVal,
     ) {
+        unsafe {
+            write_raw_result_with(ctx, out, res, to_raw, |c, err| err.into_thrown_raw(c));
+        }
+    }
+
+    /// Like [`write_raw_result`], with the error encoded by `err_to_raw`,
+    /// which also says whether it is a panic: for an error with no
+    /// `__IntoThrownRawVal` of its own, such as a `rust class`.
+    #[inline]
+    pub unsafe fn write_raw_result_with<T, E>(
+        ctx: *mut BamlCtx,
+        out: *mut RawVal,
+        res: Result<T, E>,
+        to_raw: impl FnOnce(*mut BamlCtx, T) -> RawVal,
+        err_to_raw: impl FnOnce(*mut BamlCtx, E) -> (RawVal, bool),
+    ) {
         match res {
             Ok(val) => unsafe { write_out(out, to_raw(ctx, val)) },
             Err(err) => {
-                let (err_raw, is_panic) = unsafe { err.into_thrown_raw(ctx) };
+                let (err_raw, is_panic) = err_to_raw(ctx, err);
                 unsafe {
                     ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic);
                     write_out(out, RawVal::NULL);

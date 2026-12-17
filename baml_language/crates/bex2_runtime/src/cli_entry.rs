@@ -478,7 +478,6 @@ pub unsafe fn run_packed_cli(
         let _ = stderr.flush();
         1
     } else {
-        let _ = stdout.flush();
         0
     };
 
@@ -1116,7 +1115,7 @@ pub unsafe extern "C" fn baml_rt_main(
     // `BAML_GC_STATS=1`).
     let mut stdout = std::io::stdout();
     let mut stderr = std::io::stderr();
-    unsafe {
+    let exit_code = unsafe {
         run_packed_cli(
             &args,
             export_table,
@@ -1128,5 +1127,10 @@ pub unsafe extern "C" fn baml_rt_main(
             &mut stdout,
             &mut stderr,
         )
-    }
+    };
+    // The C entrypoint bypasses Rust's normal stdout cleanup. This comes after
+    // `run_packed_cli` has torn down the heap, because dropping a native handle
+    // such as a `BufWriter<Stdout>` can still write to stdout.
+    let _ = stdout.flush();
+    exit_code
 }
