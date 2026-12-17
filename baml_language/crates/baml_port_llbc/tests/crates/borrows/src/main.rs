@@ -1,5 +1,6 @@
 //! Functions that stay in Rust and take or return structs that borrow.
 
+use std::borrow::Cow;
 use std::io::{Cursor, Seek, SeekFrom};
 use std::path::Path;
 
@@ -94,7 +95,31 @@ fn swapped(piece: Piece<'_>) -> Piece<'_> {
     }
 }
 
+/// A `Cow` kept in a struct: BAML has its text, not whether it is owned.
+struct Named<'a> {
+    name: Cow<'a, str>,
+}
+
+fn stored<'a>(n: &Named<'a>) -> Cow<'a, str> {
+    n.name.clone()
+}
+
+/// Stays in Rust, as what it matches on is no value BAML has.
+fn is_owned(text: &str, owned: bool) -> bool {
+    let name = if owned {
+        Cow::Owned(text.to_string())
+    } else {
+        Cow::Borrowed(text)
+    };
+    match stored(&Named { name }) {
+        Cow::Owned(_) => true,
+        Cow::Borrowed(_) => false,
+    }
+}
+
 fn main() {
+    // Only an owned one: a `Cow` crosses into Rust as text, which is owned.
+    println!("{}", is_owned("a", true));
     let text = b"a;bb;c".to_vec();
     let input = Input::new(&text);
     println!("{:?} {:?}", find(&input, b';'), find(&input, b'x'));

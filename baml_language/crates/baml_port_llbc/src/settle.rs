@@ -57,11 +57,17 @@ impl Choices {
 /// Makes every choice. One can call for another: a function that stays in
 /// Rust can make a type a handle, which a copy of a generic function then
 /// takes. So this goes on until none does.
-pub(crate) fn settle(data: &mut CrateData, sources: &patch::Sources, choices: &mut Choices) {
+pub(crate) fn settle(
+    data: &mut CrateData,
+    sources: &patch::Sources,
+    choices: &mut Choices,
+    stages: &mut crate::Stages,
+) {
     let mut verdicts = Verdicts::default();
     loop {
         let cx = choices.cx(&data.translated);
         let boundary = choices.boundary(&cx, sources);
+        stages.done("settle: boundary");
         if !boundary.conventions.is_empty() {
             drop(cx);
             let asked = &boundary.conventions;
@@ -77,12 +83,13 @@ pub(crate) fn settle(data: &mut CrateData, sources: &patch::Sources, choices: &m
         if !plan.is_empty() {
             drop(cx);
             choices.copy(&mut data.translated, plan, &generic);
+            stages.done("settle: copies");
             continue;
         }
         if !choices.binds {
             return;
         }
-        let keys = crate::build(&cx, &boundary, sources).keys;
+        let keys = crate::build(&cx, &boundary, sources, stages).keys;
         let holes = reached_holes(&cx, &boundary);
         let mut uncallable = keys.uncallable;
         uncallable.retain(|f, _| !choices.ov.opaque.contains_key(f));

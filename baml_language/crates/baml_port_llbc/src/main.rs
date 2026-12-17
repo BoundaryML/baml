@@ -46,6 +46,7 @@ mod passes;
 mod patch;
 mod process;
 mod promoted;
+mod prune;
 mod reached;
 mod results;
 mod scans;
@@ -75,6 +76,7 @@ use charon_lib::export::CrateData;
 use charon_lib::options::SerializationFormat;
 use clap::{Parser, Subcommand};
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -89,6 +91,26 @@ struct Cli {
     /// stay in Rust, and the port repeats until BAML accepts it.
     #[arg(long = "baml-cli", global = true, env = "BAML_CLI")]
     checker: Option<PathBuf>,
+    /// Print how long each stage takes, to stderr.
+    #[arg(long, global = true, hide = true)]
+    timings: bool,
+}
+
+/// How long each stage of a port takes, when asked for.
+struct Stages {
+    on: bool,
+    since: std::time::Instant,
+}
+
+impl Stages {
+    fn done(&mut self, stage: &str) {
+        if self.on {
+            let took = self.since.elapsed().as_secs_f64();
+            // Timings are for whoever asked; a closed stderr loses nothing.
+            let _ = writeln!(std::io::stderr().lock(), "{stage}: {took:.1}s");
+        }
+        self.since = std::time::Instant::now();
+    }
 }
 
 #[derive(Subcommand)]
@@ -147,6 +169,10 @@ enum Cmd {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let mut stages = Stages {
+        on: cli.timings,
+        since: std::time::Instant::now(),
+    };
     let (mut data, sources) = match &cli.command {
         Cmd::Llbc { file } => (
             CrateData::deserialize_from_file(file, SerializationFormat::Json)
@@ -185,8 +211,14 @@ fn main() -> Result<()> {
                 .canonicalize()
                 .with_context(|| format!("finding {}", dir.display()))?;
             let ws = cargo::Workspace::load(dir, package.as_deref(), !no_tests)?;
-            let data = cargo::translate(charon, dir, &ws, charon_out.as_deref())?;
-            (data, patch::from_cargo(dir, &cli.out, &ws)?)
+            let mut data = cargo::translate(charon, dir, &ws, charon_out.as_deref())?;
+            let sources = patch::from_cargo(dir, &cli.out, &ws)?;
+            stages.done("translate");
+            let members = sources.crates.values().filter(|c| c.member);
+            let members = members.map(|c| c.name.clone()).collect();
+            prune::to_members(&mut data.translated, &members);
+            stages.done("prune");
+            (data, sources)
         }
         Cmd::Fill => {
             let baml_cli = cli.checker.as_deref().unwrap_or(Path::new("baml-cli"));
@@ -224,7 +256,15 @@ fn main() -> Result<()> {
     dyn_calls::restore(&mut data.translated);
     promoted::sink(&mut data.translated);
     early_exits::restore(&mut data.translated);
-    port(&mut data, &sources, &cli.out, cli.checker.as_deref(), ov)
+    stages.done("passes");
+    port(
+        &mut data,
+        &sources,
+        &cli.out,
+        cli.checker.as_deref(),
+        ov,
+        &mut stages,
+    )
 }
 
 /// Ports `data` into the BAML project `out`: settles what stays in Rust,
@@ -236,10 +276,12 @@ fn port(
     out: &Path,
     baml_cli: Option<&Path>,
     ov: boundary::Overrides,
+    stages: &mut Stages,
 ) -> Result<()> {
     let scalars = newtypes::scalars(&cx::Cx::new(&data.translated), &ov);
     slice_casts::rewrite(&mut data.translated, &scalars);
     inline::rewrite(&mut data.translated);
+    stages.done("rewrites");
     let mut choices = settle::Choices {
         ov,
         scalars,
@@ -249,15 +291,19 @@ fn port(
         // Without a check there is no native build to keep holes out of.
         binds: baml_cli.is_some(),
     };
-    settle::settle(data, sources, &mut choices);
+    settle::settle(data, sources, &mut choices, stages);
+    stages.done("settle");
     let cx = choices.cx(&data.translated);
     let boundary = choices.boundary(&cx, sources);
-    let port = build(&cx, &boundary, sources);
+    stages.done("boundary");
+    let port = build(&cx, &boundary, sources, stages);
     let layout = write(&cx, &boundary, sources, &port, out)?;
+    stages.done("write");
     let Some(baml_cli) = baml_cli else {
         return Ok(());
     };
     let errors = checks::check(baml_cli, out)?;
+    stages.done("check");
     if !errors.is_empty() {
         bail!(
             "BAML rejects {} places in the port, a bug in this tool:\n{}",
@@ -273,6 +319,7 @@ fn port(
             layout.describe(&errors)
         ),
     };
+    stages.done("fill");
     let errors = checks::rust_check(&out.join("baml_native"))?;
     if !errors.is_empty() {
         bail!(
@@ -291,9 +338,15 @@ struct Port {
     keys: shim::Keys,
 }
 
-fn build(cx: &cx::Cx, boundary: &boundary::Boundary, sources: &patch::Sources) -> Port {
+fn build(
+    cx: &cx::Cx,
+    boundary: &boundary::Boundary,
+    sources: &patch::Sources,
+    stages: &mut Stages,
+) -> Port {
     cx.bind_rust(boundary);
     *cx.dispatched.borrow_mut() = traits::dispatched(cx, boundary);
+    stages.done("dispatch");
     for g in cx.k.global_decls.iter() {
         if let charon_lib::ast::ConstantExprKind::Call(f, _) = g.value.kind()
             && let Some(f) = f.kind.as_fun()
@@ -303,7 +356,9 @@ fn build(cx: &cx::Cx, boundary: &boundary::Boundary, sources: &patch::Sources) -
         }
     }
     let mut files: BTreeMap<Vec<String>, Vec<baml_codegen::Item>> = BTreeMap::new();
-    let items = emit::crate_items(cx, boundary)
+    let items = emit::crate_items(cx, boundary);
+    stages.done("lower");
+    let items = items
         .into_iter()
         .chain(traits::trait_items(cx, boundary))
         .chain(emit::instances(cx, boundary))
@@ -317,6 +372,7 @@ fn build(cx: &cx::Cx, boundary: &boundary::Boundary, sources: &patch::Sources) -
         .collect();
     let copies = cx.copies.keys().map(|&f| cx.fn_ref(f)).collect();
     let items = reached::only(items, &|ns| dependencies.contains(ns), &copies);
+    stages.done("items");
     let written: BTreeSet<String> = items
         .iter()
         .filter_map(|(ns, item)| Some(shim::key(ns, reached::name(item)?)))

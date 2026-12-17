@@ -166,7 +166,25 @@ impl Cx<'_> {
                         }
                     }
                 }
-                out
+                // One gives a flag only if its result comes from what it
+                // makes and from others that give one.
+                loop {
+                    let gives = |f: &FunDeclId| {
+                        let Some(body) = self.structured(*f) else {
+                            return false;
+                        };
+                        traced(&sources(self, body), 0)
+                            .is_some_and(|(_, fns)| fns.iter().all(|g| out.contains(g)))
+                    };
+                    let cannot: Vec<FunDeclId> =
+                        out.iter().copied().filter(|f| !gives(f)).collect();
+                    if cannot.is_empty() {
+                        return out;
+                    }
+                    for f in cannot {
+                        out.remove(&f);
+                    }
+                }
             })
             .contains(&id)
     }
@@ -186,6 +204,7 @@ pub(crate) fn flagged(cx: &Cx, body: &ExprBody, id: Option<FunDeclId>) -> BTreeS
     wanted
         .into_iter()
         .filter_map(|l| traced(&sources, l))
+        .filter(|(_, fns)| fns.iter().all(|f| cx.returns_flag(*f)))
         .flat_map(|(locals, _)| locals)
         .collect()
 }
