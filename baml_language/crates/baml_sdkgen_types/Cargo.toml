@@ -28,7 +28,6 @@ strum = { workspace = true }
 thiserror = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-fs2 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

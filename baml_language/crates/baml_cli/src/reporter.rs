@@ -19,11 +19,10 @@ use std::{
         Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use console::{Color, Style};
-use indicatif::HumanDuration;
 
 /// BAML purple for bold status verbs and section headers.
 const VERB_COLOR: Color = Color::TrueColor(0xA8, 0x55, 0xF7);
@@ -111,14 +110,50 @@ impl Reporter {
         if QUIET.load(Ordering::Relaxed) {
             return;
         }
-        // `{:#}` is `HumanDuration`'s alternate form — the compact
-        // `5s` / `2m` / `1h` shape, matching cargo's `Finished` line.
-        // The default `{}` form spells out `5 seconds`, which is too
-        // wordy for a one-line status.
-        let elapsed = HumanDuration(self.started.elapsed());
-        let line = format!("{} in {elapsed:#}", format_status(verb, msg.as_ref()));
+        let elapsed = compact_duration(self.started.elapsed());
+        let line = format!("{} in {elapsed}", format_status(verb, msg.as_ref()));
         eprintln!("{line}");
     }
+}
+
+/// `duration` rounded to one unit in the compact `5s` / `2m` / `1h` shape.
+///
+/// Rounds rather than truncates, and never shows `1` of a unit above
+/// seconds: from about 1.5 of a unit it shows the next smaller one (`89s`,
+/// not `1m`), so the precision stays roughly uniform.
+fn compact_duration(duration: Duration) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    const WEEK: u64 = 7 * DAY;
+    const YEAR: u64 = 365 * DAY;
+    const UNITS: [(u64, &str); 6] = [
+        (YEAR, "y"),
+        (WEEK, "w"),
+        (DAY, "d"),
+        (HOUR, "h"),
+        (MINUTE, "m"),
+        (1, "s"),
+    ];
+    let millis = duration.as_millis();
+    // A unit shows from `1.5 units - half the next unit`, compared in
+    // milliseconds doubled so both halves stay exact.
+    let index = UNITS
+        .windows(2)
+        .position(|pair| {
+            let [(unit, _), (next, _)] = pair else {
+                unreachable!("windows(2) yields pairs")
+            };
+            2 * millis + 1000 * u128::from(*next) >= 3000 * u128::from(*unit)
+        })
+        .unwrap_or(UNITS.len() - 1);
+    let (unit, name) = UNITS[index];
+    let unit_millis = 1000 * u128::from(unit);
+    let mut count = (millis + unit_millis / 2) / unit_millis;
+    if index < UNITS.len() - 1 {
+        count = count.max(2);
+    }
+    format!("{count}{name}")
 }
 
 impl Default for Reporter {
@@ -186,6 +221,23 @@ impl Reporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_duration_rounds_to_one_unit() {
+        let at = |seconds: f64| compact_duration(Duration::from_secs_f64(seconds));
+        assert_eq!(at(0.0), "0s");
+        assert_eq!(at(0.4), "0s");
+        assert_eq!(at(1.0), "1s");
+        assert_eq!(at(5.4), "5s");
+        assert_eq!(at(89.0), "89s");
+        assert_eq!(at(89.5), "2m");
+        assert_eq!(at(90.0), "2m");
+        assert_eq!(at(149.0), "2m");
+        assert_eq!(at(151.0), "3m");
+        assert_eq!(at(5_369.0), "89m");
+        assert_eq!(at(5_370.0), "2h");
+        assert_eq!(at(3.0 * 86_400.0), "3d");
+    }
 
     /// Status lines pad to cargo's 12-char column, putting the verb
     /// flush against where cargo prints `Compiling`. Counting on unstyled

@@ -506,22 +506,19 @@ pub(crate) fn fs_lock(
             .map_err(error)?;
         let started = Instant::now();
         loop {
-            match fs2::FileExt::try_lock_exclusive(&file) {
+            match file.try_lock() {
                 Ok(()) => {
                     let lock: owned::fs::Lock = Arc::new(LockHandle(Mutex::new(Some(file))));
                     return Ok(lock);
                 }
-                Err(e)
-                    if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
-                {
+                Err(std::fs::TryLockError::WouldBlock) => {
                     if started.elapsed() >= Duration::from_millis(timeout_ms.max(0).cast_unsigned())
                     {
                         return Err(error("Timed out waiting for filesystem lock").into());
                     }
                     std::thread::sleep(Duration::from_millis(25));
                 }
-                Err(e) => return Err(error(e).into()),
+                Err(std::fs::TryLockError::Error(e)) => return Err(error(e).into()),
             }
         }
     })

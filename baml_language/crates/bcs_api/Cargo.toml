@@ -12,7 +12,7 @@ workspace = true
 
 [features]
 default = [ "auth", "aws-crypto" ]
-auth = [ "dep:baml_env", "dep:dirs", "bcs-sdk/auth" ]
+auth = [ "dep:baml_env", "bcs-sdk/auth" ]
 cloud = [ "auth", "bcs-sdk/cloud" ]
 aws-crypto = [ "bcs-sdk/aws-crypto" ]
 ring-crypto = [ "bcs-sdk/ring-crypto" ]
@@ -20,7 +20,6 @@ ring-crypto = [ "bcs-sdk/ring-crypto" ]
 [dependencies]
 baml_env = { workspace = true, optional = true }
 bcs-sdk = { workspace = true, features = [ "vendored-protoc" ] }
-dirs = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]

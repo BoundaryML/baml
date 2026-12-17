@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 /// This is the single source of truth shared by the `baml` wrapper and the
 /// `baml-cli` toolchain binary. The rule lives in `baml_env::baml_home_from`.
 pub fn baml_home() -> PathBuf {
-    baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), dirs::home_dir())
+    baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), std::env::home_dir())
 }
 
 pub const MANIFEST_SCHEMA: u32 = 1;

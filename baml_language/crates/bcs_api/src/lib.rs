@@ -40,7 +40,7 @@ pub fn endpoint(configured: Option<&str>) -> error::Result<Endpoint> {
 /// host shares.
 #[cfg(feature = "auth")]
 pub fn store(endpoint: &Endpoint) -> Store {
-    let home = baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), dirs::home_dir());
+    let home = baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), std::env::home_dir());
     Store::in_home(endpoint, &home)
 }
 

@@ -5,12 +5,12 @@ use std::{
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Command, Output, Stdio},
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, mpsc},
+    thread::JoinHandle,
     time::Duration,
 };
 
 use anyhow::{Result, bail};
-use indicatif::{ProgressBar, ProgressStyle};
 
 use crate::native_link::{self, ExtraLinkInputs};
 
@@ -26,7 +26,7 @@ pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output>
     let stdout = child.stdout.take().expect("stdout is piped");
     let stderr = child.stderr.take().expect("stderr is piped");
 
-    let spinner = spinner();
+    let spinner = Spinner::start();
     let progress = Mutex::new(Progress::default());
     let show = |change: &dyn Fn(&mut Progress)| {
         let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
@@ -48,7 +48,7 @@ pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output>
         (stdout, stderr)
     });
     let status = child.wait()?;
-    spinner.finish_and_clear();
+    drop(spinner);
     Ok(Output {
         status,
         stdout,
@@ -56,19 +56,71 @@ pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output>
     })
 }
 
-fn spinner() -> ProgressBar {
-    let is_shown =
-        crate::output::progress() && !crate::reporter::quiet() && console::Term::stderr().is_term();
-    if !is_shown {
-        return ProgressBar::hidden();
+/// A one-line spinner on stderr that redraws itself every tick and clears
+/// its line when dropped. Shown only on a terminal, when progress is on.
+struct Spinner {
+    message: Arc<Mutex<String>>,
+    /// Dropping the sender stops the ticking thread.
+    ticker: Option<(mpsc::Sender<()>, JoinHandle<()>)>,
+}
+
+impl Spinner {
+    /// Braille dots circling one cell.
+    const FRAMES: [char; 8] = [
+        '\u{2801}', '\u{2802}', '\u{2804}', '\u{2840}', '\u{2880}', '\u{2820}', '\u{2810}',
+        '\u{2808}',
+    ];
+    const TICK: Duration = Duration::from_millis(80);
+
+    fn start() -> Self {
+        let message = Arc::new(Mutex::new(String::new()));
+        let term = console::Term::stderr();
+        let is_shown = crate::output::progress() && !crate::reporter::quiet() && term.is_term();
+        if !is_shown {
+            return Self {
+                message,
+                ticker: None,
+            };
+        }
+        let (stop, stopped) = mpsc::channel::<()>();
+        let shown = Arc::clone(&message);
+        let painter = crate::paint::Painter::stderr();
+        let thread = std::thread::spawn(move || {
+            for frame in Self::FRAMES.iter().cycle() {
+                let line = format!(
+                    "    {} {}",
+                    painter.accent(frame),
+                    shown.lock().unwrap_or_else(PoisonError::into_inner)
+                );
+                // A line wider than the terminal wraps, and `\r` would then
+                // redraw only its last row.
+                let width = usize::from(term.size().1);
+                let _ = term.clear_line();
+                let _ = term.write_str(&console::truncate_str(&line, width, ""));
+                if stopped.recv_timeout(Self::TICK) != Err(mpsc::RecvTimeoutError::Timeout) {
+                    break;
+                }
+            }
+            let _ = term.clear_line();
+        });
+        Self {
+            message,
+            ticker: Some((stop, thread)),
+        }
     }
-    let spinner = ProgressBar::new_spinner();
-    spinner.set_style(
-        ProgressStyle::with_template("    {spinner:.magenta} {msg}")
-            .expect("the template is valid"),
-    );
-    spinner.enable_steady_tick(Duration::from_millis(80));
-    spinner
+
+    fn set_message(&self, message: String) {
+        *self.message.lock().unwrap_or_else(PoisonError::into_inner) = message;
+    }
+}
+
+impl Drop for Spinner {
+    fn drop(&mut self) {
+        if let Some((stop, thread)) = self.ticker.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
+    }
 }
 
 /// Gives each line to `each`, and returns everything that was read.
