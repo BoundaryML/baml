@@ -206,3 +206,301 @@ test "catch_keeps_the_facts_of_completing_paths" {
     assert.equal(na_after_catch(NaBox { v: 10 }, true), -1);
     assert.equal(na_after_catch(null, false), 0)
 }
+
+class NaOther {
+    k: int,
+}
+
+function na_risky_two(n: int) -> int throws NaOops | NaOther {
+    if (n == 0) {
+        throw NaOops { m: "oops" };
+    }
+    if (n == 1) {
+        throw NaOther { k: 1 };
+    }
+    n
+}
+
+// Arms exclude each other: what one arm writes is nothing to another.
+function na_catch_sibling_write(x: NaBox | null, n: int) -> int {
+    if (x == null) {
+        return 0;
+    }
+    na_risky_two(n) catch (e) {
+        NaOops => x.v,
+        NaOther => {
+            x = null;
+            -1
+        },
+    }
+}
+
+test "catch_arms_do_not_see_each_others_writes" {
+    assert.equal(na_catch_sibling_write(NaBox { v: 7 }, 0), 7);
+    assert.equal(na_catch_sibling_write(NaBox { v: 7 }, 1), -1);
+    assert.equal(na_catch_sibling_write(NaBox { v: 7 }, 5), 5)
+}
+
+// -- match guards --------------------------------------------------------------
+
+// A guard runs before the arms after it, not before those above it.
+function na_guard_writes_later(x: NaBox | NaPair, y: NaBox | null, c: bool) -> int {
+    if (y == null) {
+        return 0;
+    }
+    match (x) {
+        let b: NaBox => b.v + y.v,
+        _ if ({
+            y = null;
+            c
+        }) =>
+            -1,
+        _ => -2,
+    }
+}
+
+test "a_guard_only_affects_later_arms" {
+    assert.equal(
+        na_guard_writes_later(NaBox { v: 1 }, NaBox { v: 4 }, true),
+        5,
+    );
+    assert.equal(
+        na_guard_writes_later(NaPair { w: 1 }, NaBox { v: 4 }, true),
+        -1,
+    );
+    assert.equal(
+        na_guard_writes_later(NaPair { w: 1 }, NaBox { v: 4 }, false),
+        -2,
+    )
+}
+
+// -- aliases -------------------------------------------------------------------
+
+type NaMaybeBox = NaBox?;
+
+type NaFlag = bool;
+
+type NaLetters = "a" | "b" | null;
+
+// Every test sees through an alias.
+function na_alias_null_test(x: NaMaybeBox) -> int {
+    if (x == null) {
+        return 0;
+    }
+    x.v
+}
+
+function na_alias_truthy(x: NaMaybeBox) -> int {
+    if (x) {
+        return x.v;
+    }
+    0
+}
+
+function na_alias_bool(f: NaFlag) -> true {
+    if (f) {
+        return f;
+    }
+    true
+}
+
+function na_alias_literals(s: NaLetters) -> string {
+    if (s) {
+        return s;
+    }
+    "none"
+}
+
+test "tests_see_through_aliases" {
+    assert.equal(na_alias_null_test(NaBox { v: 2 }), 2);
+    assert.equal(na_alias_null_test(null), 0);
+    assert.equal(na_alias_truthy(NaBox { v: 3 }), 3);
+    assert.equal(na_alias_truthy(null), 0);
+    assert.equal(na_alias_bool(true), true);
+    assert.equal(na_alias_bool(false), true);
+    assert.equal(na_alias_literals("a"), "a");
+    assert.equal(na_alias_literals(null), "none")
+}
+
+// -- bindings of a narrowed bool -------------------------------------------
+
+// A binding of a narrowed `bool` is a `bool`, as a binding of a written
+// `true` is.
+function na_bool_binding_widens(b: bool) -> bool {
+    if (b) {
+        let v = b;
+        v = false;
+        return v;
+    }
+    b
+}
+
+function na_bool_list_widens(b: bool) -> int {
+    if (b) {
+        let xs = [b];
+        xs.push(false);
+        return xs.length();
+    }
+    0
+}
+
+test "a_narrowed_bool_binding_widens" {
+    assert.equal(na_bool_binding_widens(true), false);
+    assert.equal(na_bool_binding_widens(false), false);
+    assert.equal(na_bool_list_widens(true), 2)
+}
+
+// -- truthiness the MIR verifier proves ------------------------------------
+
+// A branch on a `bool` local proves its value in the one block that reads it.
+function na_branch_then(b: bool) -> true {
+    if (b) {
+        return b;
+    }
+    true
+}
+
+function na_branch_else(b: bool) -> false {
+    if (b) {
+        return false;
+    }
+    b
+}
+
+function na_while_branch(b: bool) -> true {
+    while (b) {
+        return b;
+    }
+    true
+}
+
+function na_or_false_side(a: bool, b: bool) -> false {
+    if (a || b) {
+        return false;
+    }
+    a
+}
+
+// Instances, variants and `0n` decide their truthiness by type.
+function na_falsy_drops_instances(x: NaBox | null) -> int {
+    if (!x) {
+        let n: null = x;
+        return 0;
+    }
+    x.v
+}
+
+function na_falsy_drops_variants(c: 0 | NaColor) -> int {
+    if (!c) {
+        let zero: 0 = c;
+        return zero;
+    }
+    1
+}
+
+function na_truthy_drops_bigint_zero(x: 0n | NaBox) -> int {
+    if (x) {
+        let b: NaBox = x;
+        return b.v;
+    }
+    -1
+}
+
+test "truthiness_narrowings_pass_the_mir_verifier" {
+    assert.equal(na_branch_then(true), true);
+    assert.equal(na_branch_then(false), true);
+    assert.equal(na_branch_else(false), false);
+    assert.equal(na_branch_else(true), false);
+    assert.equal(na_while_branch(false), true);
+    assert.equal(na_while_branch(true), true);
+    assert.equal(na_or_false_side(false, false), false);
+    assert.equal(na_falsy_drops_instances(null), 0);
+    assert.equal(na_falsy_drops_instances(NaBox { v: 6 }), 6);
+    assert.equal(na_falsy_drops_variants(0), 0);
+    assert.equal(na_falsy_drops_variants(NaColor.Green), 1);
+    assert.equal(na_truthy_drops_bigint_zero(0n), -1);
+    assert.equal(na_truthy_drops_bigint_zero(NaBox { v: 9 }), 9)
+}
+
+// -- enum variants and interfaces --------------------------------------------
+
+interface NaNamed {
+    function name(self) -> string throws never;
+}
+
+implement NaNamed for NaColor {
+    function name(self) -> string {
+        "color"
+    }
+}
+
+function na_variant_named(c: NaColor.Red) -> NaNamed {
+    c
+}
+
+// A variant implements what its enum does, so a test of the interface takes
+// the whole enum.
+function na_interface_takes_enum(x: NaColor | int) -> int {
+    if (x is NaNamed) {
+        return 0;
+    }
+    x
+}
+
+test "variants_implement_what_their_enum_does" {
+    assert.equal(na_variant_named(NaColor.Red).name(), "color");
+    assert.equal(na_interface_takes_enum(NaColor.Blue), 0);
+    assert.equal(na_interface_takes_enum(5), 5)
+}
+
+// -- value tests the MIR verifier proves ---------------------------------------
+
+function na_need_false(f: false) -> int {
+    0
+}
+
+function na_need_three(t: 3) -> int {
+    t
+}
+
+// `!b` as a value tests `b`.
+function na_not_value(b: bool) -> bool {
+    !b && na_need_false(b) == 0
+}
+
+// A switch on an int tells its literals apart.
+function na_int_match_rest(x: 1 | 2 | 3) -> int {
+    match (x) {
+        1 | 2 => 0,
+        let rest => na_need_three(rest),
+    }
+}
+
+test "value_tests_pass_the_mir_verifier" {
+    assert.equal(na_not_value(false), true);
+    assert.equal(na_not_value(true), false);
+    assert.equal(na_int_match_rest(3), 3);
+    assert.equal(na_int_match_rest(2), 0)
+}
+
+// -- catch arms take values ----------------------------------------------------
+
+function na_throw_color(c: NaColor) -> int throws NaColor {
+    throw c;
+}
+
+function na_need_green_blue(c: NaColor.Green | NaColor.Blue) -> int {
+    2
+}
+
+function na_catch_variant_rest(c: NaColor) -> int {
+    na_throw_color(c) catch (e) {
+        NaColor.Red => 0,
+        let rest => na_need_green_blue(rest),
+    }
+}
+
+test "catch_arms_take_values" {
+    assert.equal(na_catch_variant_rest(NaColor.Red), 0);
+    assert.equal(na_catch_variant_rest(NaColor.Blue), 2)
+}

@@ -12847,14 +12847,11 @@ impl<'db> InferenceContext<'db> {
         clause: &baml_compiler2_ast::CatchClause,
         expected: &Expectation,
     ) -> Ty {
-        // An exception can leave the base at any point, and a handler may
-        // assign outer locals (including through a defer at its block exit).
+        // An exception can leave the base at any point (a defer there
+        // included), so an arm knows nothing of what the base writes. Arms
+        // exclude each other, and a throw from one goes past this clause.
         let mut entry_flow = self.flow.clone();
-        let mut writes = self.assigned_bindings(body, base);
-        for &arm in &clause.arms {
-            writes.extend(self.assigned_bindings(body, body.catch_arms[arm].body));
-        }
-        for binding in writes {
+        for binding in self.assigned_bindings(body, base) {
             entry_flow.remove(&binding);
         }
         let branch_expectation = expected.adjust_for_branches(&mut self.table);
@@ -13012,17 +13009,29 @@ impl<'db> InferenceContext<'db> {
             // definitely handled (and subtracts); otherwise a claim
             // overlapping a fact MAY receive it (narrowing view, no
             // subtraction).
+            // A total claim inside a fact takes its values from it
+            // (`Color.Red` from `Color`).
             let mut may: Vec<Ty> = Vec::new();
-            let mut definite: Vec<Ty> = Vec::new();
+            let mut left: Vec<Ty> = Vec::new();
             for fact in &facts {
                 if self.provable_subtype(fact, &claim) {
                     may.push(fact.clone());
-                    if claim_is_total {
-                        definite.push(fact.clone());
+                    if !claim_is_total {
+                        left.push(fact.clone());
                     }
-                } else if self.provable_subtype(&claim, fact) {
-                    may.push(fact.clone());
+                    continue;
                 }
+                if self.provable_subtype(&claim, fact) {
+                    may.push(fact.clone());
+                    if claim_is_total {
+                        let rest = self.narrow_minus(fact, &claim);
+                        if !matches!(rest.kind(), InferTy::Never) {
+                            left.push(rest);
+                        }
+                        continue;
+                    }
+                }
+                left.push(fact.clone());
             }
             // The panic side-rule: a claim naming panic types (classes
             // implementing `baml.panics.Panic`, `baml.panics.Panic` itself,
@@ -13093,7 +13102,10 @@ impl<'db> InferenceContext<'db> {
             // inside the arm body - the match-arm discipline applied
             // to `e` (`Boom => e.m` sees `Boom`, not the whole set).
             let entry_flow = self.flow.clone();
-            if let Some(binding) = self.binding_for_pattern(clause.binding) {
+            if let Some(binding) = self
+                .binding_for_pattern(clause.binding)
+                .and_then(|binding| self.narrowable(binding))
+            {
                 self.flow.insert(binding, outcome.matched_ty);
             }
             self.set_diverges(Diverges::Maybe);
@@ -13104,9 +13116,9 @@ impl<'db> InferenceContext<'db> {
                 exit_flows.push(arm_flow);
             }
             arm_tys.push(arm_ty);
-            // Definitely-handled facts leave the set; the survivors
-            // are the next arm's world and, at the end, the rethrow.
-            facts.retain(|fact| !definite.contains(fact));
+            // What is left of the facts is the next arm's world and, at
+            // the end, the rethrow.
+            facts = left;
         }
         self.set_diverges(entry_diverges.or(base_diverges.and(all_arms_diverge)));
         if let Some(flow) = self.merge_reaching(exit_flows) {

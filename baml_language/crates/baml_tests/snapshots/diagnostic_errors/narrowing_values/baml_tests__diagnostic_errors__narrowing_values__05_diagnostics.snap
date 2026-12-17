@@ -1,0 +1,20 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0007
+
+  × type `Oops | Other` has no member `m`: its members implement no common interface that declares `m`
+    ╭─[narrowing_values.baml:31:13]
+ 31 │             e.m.length()
+    ·             ──────────
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[narrowing_values.baml:56:25]
+ 56 │         let s: string = x;
+    ·                         ┬
+    ·                         ╰── expected `string`, found `Shade`
+    ╰────

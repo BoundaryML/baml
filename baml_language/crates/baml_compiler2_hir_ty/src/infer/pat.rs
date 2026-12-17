@@ -123,16 +123,8 @@ impl<'db> InferenceContext<'db> {
         let mut scrut_binding = self.narrowable_binding(body, scrutinee);
         let branch_expectation = expected.adjust_for_branches(&mut self.table);
 
-        // A guard runs before every later arm, whether or not it passes: the
-        // facts about what a guard assigns do not reach the arms.
-        for guard in arms.iter().filter_map(|&arm| body.match_arms[arm].guard) {
-            for binding in self.assigned_bindings(body, guard) {
-                self.flow.remove(&binding);
-            }
-        }
-
         let entry_diverges = self.diverges();
-        let entry_flow = self.flow.clone();
+        let mut entry_flow = self.flow.clone();
         let mut arm_flows = Vec::new();
         let mut arm_tys = Vec::new();
         let mut matrix_arms: Vec<DPat> = Vec::new();
@@ -171,12 +163,18 @@ impl<'db> InferenceContext<'db> {
                 arm_flows.push(arm_flow);
             }
             arm_tys.push(arm_ty);
-            // A later arm runs after this guard. Where the guard writes the
-            // variable, what an arm matches is no longer what it holds.
-            if let (Some(binding), Some(guard)) = (scrut_binding, arm.guard)
-                && self.assigned_bindings(body, guard).contains(&binding)
-            {
-                scrut_binding = None;
+            // A later arm runs after this guard, whether or not it passed:
+            // the facts about what it writes do not reach that arm. Where it
+            // writes the scrutinee, what an arm matches is no longer what
+            // the scrutinee holds.
+            if let Some(guard) = arm.guard {
+                let assigned = self.assigned_bindings(body, guard);
+                for binding in &assigned {
+                    entry_flow.remove(binding);
+                }
+                if scrut_binding.is_some_and(|binding| assigned.contains(&binding)) {
+                    scrut_binding = None;
+                }
             }
             if arm.guard.is_none() {
                 if outcome.consumes_matched {
@@ -528,17 +526,24 @@ impl<'db> InferenceContext<'db> {
         let key = self.metadata_key(expr)?;
         match self.index.path_resolution(key) {
             Some(baml_compiler2_hir::semantic_index::PathResolution::Local(binding)) => {
-                // Captured bindings are never narrowed (the lambda could
-                // observe a different value) - TIR's rule, kept.
-                let captured = self
-                    .index
-                    .scope_bindings
-                    .get(binding.scope.index() as usize)
-                    .is_some_and(|bindings| bindings.captured_bindings.contains(&binding));
-                (!captured).then_some(binding)
+                self.narrowable(binding)
             }
             _ => None,
         }
+    }
+
+    /// `binding`, unless a lambda captures it: a captured binding is never
+    /// narrowed, since the lambda could write it.
+    pub(super) fn narrowable(
+        &self,
+        binding: baml_compiler2_hir::semantic_index::BindingId,
+    ) -> Option<baml_compiler2_hir::semantic_index::BindingId> {
+        let captured = self
+            .index
+            .scope_bindings
+            .get(binding.scope.index() as usize)
+            .is_some_and(|bindings| bindings.captured_bindings.contains(&binding));
+        (!captured).then_some(binding)
     }
 
     // -- The per-shape lowering walk ------------------------------------------
@@ -2160,7 +2165,7 @@ fn claim_union_member(scrut: &Ty, dpat: DPat, claims: impl Fn(&Ty) -> bool) -> D
 }
 
 /// A scrutinee's members: union members, or the type itself.
-pub(super) fn scrut_members(scrut: &Ty) -> Vec<&Ty> {
+fn scrut_members(scrut: &Ty) -> Vec<&Ty> {
     match scrut.kind() {
         InferTy::Union(members) => members.iter().collect(),
         _ => vec![scrut],

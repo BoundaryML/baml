@@ -1161,10 +1161,14 @@ pub fn impls_for_type<'db>(
     //
     // Widen BEFORE the memo key is built, so both spellings share one
     // cache entry instead of the literal interning a second, empty one.
+    // An enum variant likewise implements what its enum does.
     if let baml_type::Ty::Literal(literal, _) = concrete {
         let widened =
             baml_type::Ty::from_primitive(baml_type::PrimitiveType::from_literal(literal));
         return impls_for_type(db, viewer, &widened);
+    }
+    if let baml_type::Ty::EnumVariant(name, _) = concrete {
+        return impls_for_type(db, viewer, &baml_type::Ty::Enum(name.clone()));
     }
     let key = ImplTypeKey::new(db, viewer, concrete.clone());
     let implementations: Vec<_> = impls_for_type_cached(db, key)
@@ -1739,9 +1743,14 @@ pub(crate) fn resolve_impl_checked<'db>(
     };
     // A literal-typed value implements what its base primitive does
     // (the receiver-class rule applied to impl goals): `1` proves
-    // `GrptChild<int>` through `implements GrptChild<int> for int`.
-    if let InferTy::Literal(literal, _) = concrete.kind() {
-        let widened = Ty::intern(crate::infer::literal_base(literal));
+    // `GrptChild<int>` through `implements GrptChild<int> for int`. An enum
+    // variant implements what its enum does.
+    let widened = match concrete.kind() {
+        InferTy::Literal(literal, _) => Some(Ty::intern(crate::infer::literal_base(literal))),
+        InferTy::EnumVariant(name, _) => Some(Ty::intern(InferTy::Enum(name.clone()))),
+        _ => None,
+    };
+    if let Some(widened) = widened {
         return resolve_impl_checked(db, &widened, interface);
     }
     resolve_within_depth(

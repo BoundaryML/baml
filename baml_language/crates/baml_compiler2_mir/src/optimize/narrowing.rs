@@ -610,15 +610,24 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
     }
 
     /// The truthiness every value of `member` has, where its type decides it.
+    /// Matches the checker's `truthiness`: only scalars, containers and
+    /// interfaces can hold either.
     fn literal_truthiness(&self, member: usize) -> Option<bool> {
         match self.get(member) {
             Member::Is(DeclRuntimeTy::Null) => Some(false),
-            Member::Is(DeclRuntimeTy::Literal(literal, _)) => match literal {
-                Literal::Bool(value) => Some(value),
-                Literal::Int(value) => Some(value != 0),
-                Literal::String(value) => Some(!value.is_empty()),
-                Literal::Bigint(_) | Literal::Float(_) => None,
-            },
+            Member::Is(DeclRuntimeTy::Literal(literal, _)) => Some(literal.is_truthy()),
+            Member::Is(
+                DeclRuntimeTy::Class(..)
+                | DeclRuntimeTy::Enum(_)
+                | DeclRuntimeTy::EnumVariant(..)
+                | DeclRuntimeTy::Function { .. }
+                | DeclRuntimeTy::Future(..)
+                | DeclRuntimeTy::Type
+                | DeclRuntimeTy::Resource
+                | DeclRuntimeTy::PromptAst
+                | DeclRuntimeTy::Tuple(_),
+            )
+            | Member::TupleOf(_) => Some(true),
             // A value of each part at once is falsy when any part says so.
             Member::All(parts) => parts
                 .iter()
@@ -877,6 +886,16 @@ impl Known {
     }
 }
 
+/// What a switch's keys are of.
+enum Keys {
+    /// The switched value's kind tag.
+    Kind,
+    /// The variant index of an enum value.
+    Variant,
+    /// The value itself.
+    Value,
+}
+
 struct Walk<'a, 'db, L: ?Sized> {
     body: &'a MirFunctionBody,
     types: Types<'a, 'db, L>,
@@ -1065,6 +1084,19 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
     }
 
     /// What the boolean or tag `value` computes says of the value it reads.
+    /// What `operand` says as a condition: what the test that computed it
+    /// says or, for a value no test computed (a `bool` local), its
+    /// truthiness.
+    fn tested(&self, known: &Known, operand: &Operand) -> Option<Says> {
+        self.says(known, &Rvalue::Use(operand.clone())).or_else(|| {
+            let truthy = Rvalue::UnaryOp {
+                op: UnaryOp::Truthy,
+                operand: operand.clone(),
+            };
+            self.says(known, &truthy)
+        })
+    }
+
     fn says(&self, known: &Known, value: &Rvalue) -> Option<Says> {
         match value {
             Rvalue::Use(Operand::Constant(Constant::Bool(value))) => {
@@ -1076,10 +1108,8 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             Rvalue::UnaryOp {
                 op: UnaryOp::Not,
                 operand,
-            } => match known.says.get(&read_local(operand)?)? {
-                Says::When([when_false, when_true]) => {
-                    Some(Says::When([when_true.clone(), when_false.clone()]))
-                }
+            } => match self.tested(known, operand)? {
+                Says::When([when_false, when_true]) => Some(Says::When([when_true, when_false])),
                 _ => None,
             },
             Rvalue::UnaryOp {
@@ -1208,19 +1238,8 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 then_block,
                 else_block,
             } => {
-                // A branch on a value no test computed is the truthiness of
-                // that value (a `bool` local tested directly).
-                let says = self
-                    .says(&known, &Rvalue::Use(condition.clone()))
-                    .or_else(|| {
-                        let operand = condition.clone();
-                        let truthy = Rvalue::UnaryOp {
-                            op: UnaryOp::Truthy,
-                            operand,
-                        };
-                        self.says(&known, &truthy)
-                    });
-                let Some(Says::When([when_false, when_true])) = says else {
+                let Some(Says::When([when_false, when_true])) = self.tested(&known, condition)
+                else {
                     return vec![(*then_block, known.clone()), (*else_block, known)];
                 };
                 [(then_block, when_true), (else_block, when_false)]
@@ -1289,11 +1308,20 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 .map(|target| (target, known.clone()))
                 .collect()
         };
+        // A switch on a constant goes where it keys.
+        if let Operand::Constant(Constant::Int(value)) = discriminant {
+            let target = arms
+                .iter()
+                .find(|(key, _)| *key == SwitchKey::Int(*value))
+                .map_or(otherwise, |(_, target)| *target);
+            return vec![(target, known.clone())];
+        }
         let says = read_local(discriminant).and_then(|local| known.says.get(&local));
-        let (holders, on_kind) = match says {
-            Some(Says::KindOf(holders)) => (holders.clone(), true),
-            Some(Says::VariantOf(holders)) => (holders.clone(), false),
-            _ => return to_every_target(),
+        let (holders, keys) = match says {
+            Some(Says::KindOf(holders)) => (holders.clone(), Keys::Kind),
+            Some(Says::VariantOf(holders)) => (holders.clone(), Keys::Variant),
+            // A switch on a value no test computed is on the value itself.
+            _ => (self.operand_value(known, discriminant).0, Keys::Value),
         };
         // Nothing says what the switched value is.
         let Some(holder) = holders.first() else {
@@ -1301,21 +1329,22 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         };
         let (_, possible) = self.value_of(known, self.numbered.places[*holder]);
         let side = |possible: &Possible, key: SwitchKey, passed: bool| {
-            if on_kind {
+            let is: &dyn Fn(&Member) -> Option<bool> = match keys {
                 // No value's own tag is the one a panic test asks for.
-                return match (key, passed) {
-                    (SwitchKey::Int(typetag::PANIC), true) => Possible::new(),
-                    (SwitchKey::Int(typetag::PANIC), false) => possible.clone(),
-                    _ => self.types.of_kind(possible, key, passed),
-                };
-            }
+                Keys::Kind => {
+                    return match (key, passed) {
+                        (SwitchKey::Int(typetag::PANIC), true) => Possible::new(),
+                        (SwitchKey::Int(typetag::PANIC), false) => possible.clone(),
+                        _ => self.types.of_kind(possible, key, passed),
+                    };
+                }
+                Keys::Variant => &|member| self.is_variant(member, key),
+                Keys::Value => &|member| self.is_value(member, key),
+            };
             possible
                 .iter()
                 .copied()
-                .filter(|member| {
-                    self.is_variant(&self.types.get(*member), key)
-                        .is_none_or(|is| is == passed)
-                })
+                .filter(|member| is(&self.types.get(*member)).is_none_or(|is| is == passed))
                 .collect()
         };
         let mut edges = Vec::new();
@@ -1330,6 +1359,19 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
             .filter(|(_, possible)| !possible.is_empty())
             .map(|(target, possible)| (target, Self::knowing(known.clone(), &holders, &possible)))
             .collect()
+    }
+
+    /// Whether `member` is the integer a switch on the value keys `key`.
+    fn is_value(&self, member: &Member, key: SwitchKey) -> Option<bool> {
+        match (member, key) {
+            (Member::Is(DeclRuntimeTy::Literal(Literal::Int(value), _)), SwitchKey::Int(key)) => {
+                Some(*value == key)
+            }
+            (Member::All(parts), _) => parts
+                .iter()
+                .find_map(|part| self.is_value(&self.types.get(*part), key)),
+            _ => None,
+        }
     }
 
     /// Whether `member` is the variant a switch on the variant index keys `key`.
@@ -1560,6 +1602,19 @@ pub(super) fn unproven<'db>(
         {
             bound.extend(read(source).cloned());
             bound.push(Place::Local(*destination));
+        }
+        // A branch or a switch on an untested value tests the value.
+        if let Some(
+            Terminator::Branch {
+                condition: tested, ..
+            }
+            | Terminator::Switch {
+                discriminant: tested,
+                ..
+            },
+        ) = &block.terminator
+        {
+            bound.extend(read(tested).cloned());
         }
         // A condition or a switched value is read where no place above is.
         let conditions = match &block.terminator {

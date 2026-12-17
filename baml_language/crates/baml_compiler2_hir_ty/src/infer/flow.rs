@@ -51,7 +51,7 @@ use baml_type::{
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use super::{Diverges, Expectation, InferenceContext, pat::scrut_members};
+use super::{Diverges, Expectation, InferenceContext};
 use crate::diagnostics::LoopHeaderSlot;
 
 /// The narrowing overlay: a binding's flow type where a fact about it is in
@@ -378,16 +378,38 @@ impl InferenceContext<'_> {
     // values (`true | false`, its variants), which a test can tell apart.
     // A member every value of which survives stays as written (identity and
     // literal freshness included), so a narrowing that removes nothing is
-    // its input; one that removes everything is `never`.
+    // its input; one that removes everything is `never`. Aliases are
+    // expanded first, so a test sees through them.
+
+    /// The members of `ty` as a union, through the aliases that spell it.
+    fn union_members(&self, ty: &Ty) -> Vec<Ty> {
+        fn go(this: &InferenceContext<'_>, ty: &Ty, fuel: u8, out: &mut Vec<Ty>) {
+            let expanded = crate::impls::expand_alias_head(ty, &this.facts);
+            match expanded.kind() {
+                InferTy::Union(members) if fuel > 0 => {
+                    for member in members {
+                        go(this, member, fuel - 1, out);
+                    }
+                }
+                _ if fuel > 0 && expanded != *ty => go(this, &expanded, fuel - 1, out),
+                _ => out.push(ty.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        go(self, ty, 16, &mut out);
+        out
+    }
 
     /// The values of one union member that a narrowing decides separately.
+    /// The values of `bool` are fresh, so a binding of one still widens to
+    /// `bool` as a binding of the whole would.
     fn member_values(&self, member: &Ty) -> Vec<Ty> {
         match member.kind() {
             InferTy::Bool => [true, false]
                 .map(|value| {
                     Ty::intern(InferTy::Literal(
                         baml_type::Literal::Bool(value),
-                        baml_type::Freshness::Regular,
+                        baml_type::Freshness::Fresh,
                     ))
                 })
                 .to_vec(),
@@ -411,7 +433,7 @@ impl InferenceContext<'_> {
     ) -> Ty {
         let mut kept = Vec::new();
         let mut changed = false;
-        for member in scrut_members(ty) {
+        for member in &self.union_members(ty) {
             let values = self.member_values(member);
             let refined: Vec<Ty> = values
                 .iter()
@@ -445,8 +467,9 @@ impl InferenceContext<'_> {
     /// is provably the smaller, else to `b`: a test of `b` proves at least
     /// that.
     pub(super) fn narrow_meet(&mut self, a: &Ty, b: &Ty) -> Ty {
-        let b_values: Vec<Ty> = scrut_members(b)
-            .into_iter()
+        let b_values: Vec<Ty> = self
+            .union_members(b)
+            .iter()
             .flat_map(|member| self.member_values(member))
             .collect();
         let mut undecided = false;
