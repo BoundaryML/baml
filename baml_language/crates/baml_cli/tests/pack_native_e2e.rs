@@ -998,6 +998,8 @@ function main(path: string) -> bool throws baml.errors.Io {
 // 8b. `print` / `eprint` compile to a direct `write(2)`, not the `std_io` glue
 // ============================================================================
 
+// Spawns tasks, which native x86_64 Windows does not support yet.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn pack_native_print_is_a_direct_write_without_std_io() {
     let built = ensure_native_built();
