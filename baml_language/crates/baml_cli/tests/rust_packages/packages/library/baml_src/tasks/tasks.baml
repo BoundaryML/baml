@@ -34,6 +34,9 @@ rust function done_in_10_ms(ms: int) -> bool
 rust function sum_on_tokio(count: int) -> int
 
 //rust:async
+rust function forgets_tokio_spawn() -> null
+
+//rust:async
 rust function was_cancelled() -> bool
 
 //rust:async
@@ -149,6 +152,16 @@ testset "async work" {
     }
     test "on Tokio" {
         assert.equal(sum_on_tokio(100), 4950)
+    }
+    test "a Tokio library outside Tokio" {
+        let text = { forgets_tokio_spawn().to_string() } catch_all_panics (e) {
+            let panic: baml.panics.UserPanic => panic.message,
+            _ => "another error",
+        };
+        assert.equal(
+            text,
+            "a Tokio library was used outside Tokio. In a `//rust:async` function, wrap that code in `baml.tokio_spawn(async move { ... }).await`",
+        )
     }
     test "two tasks change one list" {
         let items: Item[] = [];

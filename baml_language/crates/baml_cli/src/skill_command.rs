@@ -16,21 +16,31 @@ pub(crate) const SKILL_TEMPLATE: &str = include_str!("../../../../skills/baml-co
 const TOOLCHAIN_VERSION_PLACEHOLDER: &str = "{{BAML_TOOLCHAIN_VERSION}}";
 
 #[derive(clap::Subcommand, Clone, Debug)]
-pub(crate) enum AgentCommand {
-    #[command(about = "Install the BAML agent skill bundled with this toolchain")]
-    Install(AgentInstallArgs),
+pub(crate) enum SkillCommand {
+    #[command(about = "Add or refresh the BAML agent skill bundled with this toolchain")]
+    Add(SkillAddArgs),
 }
 
-/// Install or refresh the BAML agent skill bundled with this toolchain.
+/// Hidden backwards-compatible alias for `baml skill add`.
+#[derive(clap::Subcommand, Clone, Debug)]
+pub(crate) enum AgentCommand {
+    #[command(about = "Deprecated alias for `baml skill add`")]
+    Install(SkillAddArgs),
+}
+
+/// Add or refresh the BAML agent skill bundled with this toolchain.
 #[derive(Args, Clone, Debug)]
 #[command(after_long_help = "\
 Examples:
-  Install the bundled skill:
-    baml agent install
+  Add the bundled skill:
+    baml skill add
 
-  Install the bundled skill in a specific project:
-    baml agent install --project-dir ./my-project")]
-pub(crate) struct AgentInstallArgs {}
+  Add the bundled skill in a specific project:
+    baml skill add --project-dir ./my-project")]
+pub(crate) struct SkillAddArgs {}
+
+/// Wrapper around [`SkillAddArgs`] for the deprecated `baml agent install` alias.
+pub(crate) struct DeprecatedAgentInstall<'a>(pub(crate) &'a SkillAddArgs);
 
 #[derive(Debug)]
 struct Skill<'a> {
@@ -40,22 +50,22 @@ struct Skill<'a> {
 
 /// Where the skill was installed.
 #[derive(Debug, Serialize)]
-pub(crate) struct AgentInstalled {
+pub(crate) struct SkillAdded {
     pub root: PathBuf,
     /// Skill files written, relative to `root`.
     pub skills: Vec<PathBuf>,
 }
 
-impl Report for AgentInstalled {
+impl Report for SkillAdded {
     fn text(&self, out: &mut dyn Write, _style: &Style) -> io::Result<()> {
         writeln!(out, "{}", success_message(&self.root))
     }
 }
 
-impl Command for AgentInstallArgs {
-    type Output = AgentInstalled;
+impl Command for SkillAddArgs {
+    type Output = SkillAdded;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<AgentInstalled>> {
+    fn run(&self, cx: &CommandContext) -> Result<Outcome<SkillAdded>> {
         let root = match &cx.project_dir {
             Some(dir) => explicit_install_root(dir)?,
             None => detect_install_root()?,
@@ -68,11 +78,23 @@ impl Command for AgentInstallArgs {
                 content: &content,
             }],
         )?;
+        crate::skill_check::clear_counter_for_dir(&root);
         let skills = SKILLS_DIRS
             .iter()
             .map(|dir| Path::new(dir).join(SKILL_NAME).join("SKILL.md"))
             .collect();
-        Ok(Outcome::ok(AgentInstalled { root, skills }))
+        Ok(Outcome::ok(SkillAdded { root, skills }))
+    }
+}
+
+impl Command for DeprecatedAgentInstall<'_> {
+    type Output = SkillAdded;
+
+    fn run(&self, cx: &CommandContext) -> Result<Outcome<SkillAdded>> {
+        crate::reporter::print_warning(format_args!(
+            "`baml agent install` has been renamed to `baml skill add`; use `baml skill add` instead"
+        ));
+        self.0.run(cx)
     }
 }
 
@@ -208,7 +230,7 @@ fn install_skills_to(
     fs::create_dir_all(&skills_dir)
         .with_context(|| format!("failed to create {}", skills_dir.display()))?;
 
-    let tmp_dir = skills_dir.join(format!(".baml-agent-install-{}", std::process::id()));
+    let tmp_dir = skills_dir.join(format!(".baml-skill-add-{}", std::process::id()));
     if tmp_dir.exists() {
         fs::remove_dir_all(&tmp_dir)
             .with_context(|| format!("failed to remove stale {}", tmp_dir.display()))?;
@@ -316,9 +338,18 @@ fn write_atomic(path: &Path, content: &str) -> Result<()> {
 }
 
 fn success_message(root: &Path) -> String {
+    let version = baml_version::CANONICAL_VERSION;
+    let joined_skill = root
+        .join(".agents")
+        .join("skills")
+        .join(SKILL_NAME)
+        .join("SKILL.md");
+    let skill_path = dunce::simplified(&joined_skill);
+    let root = dunce::simplified(root);
     format!(
-        "Installed the BAML agent skill bundled with this toolchain in {}\n\nClaude Code:\n  .claude/skills/baml-core/SKILL.md\n\nCodex / OpenCode:\n  .agents/skills/baml-core/SKILL.md\n\nReplaced skills are kept in baml-old_skills/ next to the new one.\n\nRestart any already-running agent session to pick it up.",
-        root.display()
+        "Installed the BAML skill bundled with this toolchain ({version}) in {}:\n  .agents/skills/baml-core/SKILL.md\n  .claude/skills/baml-core/SKILL.md\n\nReplaced skills are kept in baml-old_skills/ next to the new one.\n\nNote for AI agents: already-running sessions do not auto-load newly added skills.\nRead {} now before writing or editing BAML code — this toolchain's syntax, stdlib, and semantics differ significantly from older BAML versions and model training data.",
+        root.display(),
+        skill_path.display()
     )
 }
 
@@ -598,8 +629,14 @@ mod tests {
     }
 
     #[test]
-    fn success_message_names_embedded_skill_paths() {
-        let message = success_message(Path::new("/tmp/project"));
+    fn success_message_names_embedded_skill_paths_and_instructs_agent_to_read() {
+        let root = Path::new("/tmp/project");
+        let message = success_message(root);
+        let expected_skill_path = root
+            .join(".agents")
+            .join("skills")
+            .join("baml-core")
+            .join("SKILL.md");
         assert!(message.contains("bundled with this toolchain"), "{message}");
         assert!(
             message.contains(".agents/skills/baml-core/SKILL.md"),
@@ -609,6 +646,11 @@ mod tests {
             message.contains(".claude/skills/baml-core/SKILL.md"),
             "{message}"
         );
+        assert!(
+            message.contains(&format!("Read {} now", expected_skill_path.display())),
+            "{message}"
+        );
+        assert!(message.contains("do not auto-load"), "{message}");
     }
 
     fn cwd_lock() -> &'static Mutex<()> {

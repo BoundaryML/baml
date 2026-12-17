@@ -101,14 +101,9 @@ set -euo pipefail
 home="$PWD/target/baml-type-quiz-home"
 mkdir -p "$home"
 printf '[update]\nauto_check = false\n' > "$home/config.toml"
-# Telemetry recording ships default-ON and this suite is the worst shape for
-# it: millions of small BAML calls, every one traced, for timings nobody
-# reads. It costs a large share of the CPU and writes gigabytes under
-# $BAML_HOME, which, unlike CI's throwaway directory, accumulates here and
-# slows every later run. The benchmarks pin it off for the same reason.
 BAML_CLI_ALLOW_DIRECT=1 \
 DEV_BAML_CLI_DISABLE_AGENT_DETECTION=1 \
-BAML_TELEMETRY=off \
+BOUNDARY_API_KEY=local \
 BAML_HOME="$home" \
     cargo run -p baml_cli -- test --test-timeout 15m --project-dir tools/type_quiz
 '''

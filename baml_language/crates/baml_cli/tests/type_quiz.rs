@@ -147,9 +147,7 @@ fn type_quiz_conformance() {
         .arg(workspace_root.join("tools/type_quiz"))
         .current_dir(&workspace_root)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
-        // This conformance suite makes millions of small BAML calls.
-        // It needs their results, not telemetry or recording files.
-        .env("BAML_TELEMETRY", "off")
+        .env("CI", "true")
         .env("BAML_HOME", &home)
         .status()
         .expect("baml_cli test should not fail");

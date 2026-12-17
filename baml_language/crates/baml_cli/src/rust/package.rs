@@ -3,7 +3,7 @@
 //! [`baml_rust_workspace::package`] writes the code. This module asks the
 //! compiler what the package has.
 
-use std::{collections::HashMap, convert::Infallible};
+use std::{collections::HashMap, convert::Infallible, path::Path};
 
 use anyhow::{Context as _, Result};
 use baml_bcu::{BcuModule, FuncKey, mangle_package_id, mir::MirFunctionKind};
@@ -11,6 +11,7 @@ use baml_db::{
     ProjectDatabase, SourceRoot,
     baml_compiler2_hir::package::{lang_roots, visible_packages},
     baml_compiler2_hir_ty::package_interface::{interface_digest, package_interface},
+    outside_suffix,
 };
 use baml_rust_workspace::package::{
     GeneratedPackage, Locations, PackageId, PackageInput, PackageInterface, RustFunction,
@@ -20,11 +21,13 @@ use baml_rust_workspace::package::{
 /// The name that a package has for itself.
 const OWN_NAME: &str = "root";
 
-/// Generates the crates of the package `name` at `root`.
+/// Generates the crates of the package `name` at `root`, for the project at
+/// `home`.
 pub(crate) fn generate(
     db: &ProjectDatabase,
     root: SourceRoot,
-    name: &str,
+    home: &Path,
+    (name, suffix): (&str, Option<&str>),
     bcu: &BcuModule,
     locations: &Locations,
 ) -> Result<GeneratedPackage> {
@@ -65,7 +68,11 @@ pub(crate) fn generate(
             };
             let visible = VisiblePackage {
                 module,
-                symbol_id: mangle_package_id(language, &interface_digest(db, *package)),
+                symbol_id: mangle_package_id(
+                    language,
+                    &interface_digest(db, *package),
+                    outside_suffix(db, home, *package).as_deref(),
+                ),
                 interface,
                 is_baml: language == Some(baml_db::LangPackage::Baml),
             };
@@ -75,6 +82,7 @@ pub(crate) fn generate(
 
     let input = PackageInput {
         name,
+        suffix,
         own: ids[&root],
         packages,
         functions: rust_functions(bcu),

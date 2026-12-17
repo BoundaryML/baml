@@ -985,6 +985,7 @@ class PlainData {
             display_name: Name::new("std_test"),
             kind: PackageKind::Ordinary,
             edges: Vec::new(),
+            symbol_suffix: None,
             meta: &bcu_meta,
             module: &decoded,
         }],

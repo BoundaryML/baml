@@ -182,8 +182,7 @@ PROFILES:
   Profile includes establish the initial candidates; direct CLI includes narrow
   them. Excludes accumulate and always win. Direct scalar options override
   profile scalar options. Profile args cannot contain --profile, --no-profile,
-  --project-dir, --package, --workspace, --agent-skill-check, --features,
-  --output-format, or --help.
+  --project-dir, --package, --workspace, --features, --output-format, or --help.
   With no default profile, all tests are selected.
 
 WORKSPACES:

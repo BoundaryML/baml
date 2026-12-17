@@ -74,7 +74,6 @@ defaults:
 env:
   # Release validation and documentation generation must not record CI traffic.
   DO_NOT_TRACK: '1'
-  BAML_TELEMETRY: 'off'
   BAML_WRAPPER_BCS_TELEMETRY: 'off'
   BOUNDARY_API_KEY: local
   CARGO_INCREMENTAL: 0
@@ -2401,7 +2400,6 @@ jobs:
             echo "BAML_BINARY=$baml_home/bin/baml"
             echo "BAML_HOME=$BAML_HOME"
             echo "BAML_TOOLCHAIN=$BAML_TOOLCHAIN"
-            echo "BAML_TELEMETRY=off"
           } >> "$GITHUB_ENV"
       - name: Validate canonical documentation snippets
         working-directory: typescript2/app-developer-docs

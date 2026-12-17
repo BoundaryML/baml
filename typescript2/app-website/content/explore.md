@@ -76,8 +76,8 @@ Just want to install it and run something? Install the toolchain and run a proje
 brew install baml
 # or: curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 
+baml skill add
 baml init
-baml agent install
 baml run main
 ```
 
@@ -498,8 +498,8 @@ irm https://pkg.boundaryml.com/install.ps1 | iex
 Then initialize a project, install the version-matched agent skill, and run its entry point:
 
 ```sh
+baml skill add
 baml init
-baml agent install
 baml run main
 ```
 

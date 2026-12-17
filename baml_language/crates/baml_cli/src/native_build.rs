@@ -18,7 +18,7 @@ use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use crate::{
     native_link::{self, ExtraLinkInputs, NativeOutputKind},
     reporter::Reporter,
-    rust::{self, Outside, RustOptions, RustPackage},
+    rust::{self, RustOptions, RustPackage},
 };
 
 /// How much to optimize the user's Rust.
@@ -82,8 +82,8 @@ pub(crate) fn build_native_artifact(
     };
 
     let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
-    let home = rust::home_of(db, root)?;
-    let packages = reachable_rust(db, root, &home, linked, roots)?;
+    let home = rust::home_of(db, root);
+    let ReachableRust { packages, all } = reachable_rust(db, root, &home, linked, roots)?;
     let (object, extras) = if packages.is_empty() {
         config
             .reporter
@@ -100,7 +100,7 @@ pub(crate) fn build_native_artifact(
         );
         let (object, extras) = std::thread::scope(|scope| {
             let baml = scope.spawn(compile);
-            let rust = rust::build(&packages, &home, output_kind, config);
+            let rust = rust::build(&packages, &all, &home, output_kind, config);
             let baml = baml
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -181,13 +181,14 @@ pub(crate) fn build_wasm_linked_module(
     };
 
     let runtime_lib = native_link::resolve_wasm_runtime_lib(config.runtime_lib)?;
-    let home = rust::home_of(db, root)?;
+    let home = rust::home_of(db, root);
     let needed_rust: Vec<_> =
         baml_wasm::reachable_user_rust_crates(linked, roots, host_image.is_some())
             .into_iter()
             .map(|needed| needed.package)
             .collect();
-    let packages = sync_rust_packages(db, root, &home, linked, &needed_rust)?;
+    let ReachableRust { packages, all } =
+        sync_rust_packages(db, root, &home, linked, &needed_rust)?;
     let (wasm_obj, extras) = if packages.is_empty() {
         config
             .reporter
@@ -204,7 +205,7 @@ pub(crate) fn build_wasm_linked_module(
         );
         let (wasm_obj, extras) = std::thread::scope(|scope| {
             let baml = scope.spawn(compile);
-            let rust = rust::build(&packages, &home, NativeOutputKind::Executable, config);
+            let rust = rust::build(&packages, &all, &home, NativeOutputKind::Executable, config);
             let baml = baml
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -357,13 +358,22 @@ fn build_wasm_host_image(
 
 /// The packages whose Rust functions the program can reach, with their crates
 /// written to disk.
+#[derive(Default)]
+struct ReachableRust {
+    /// The packages whose Rust functions the program can reach.
+    packages: Vec<RustPackage>,
+    /// Also those that only the Rust of the others uses.
+    all: Vec<RustPackage>,
+}
+
+/// The Rust that the program needs, with its crates written to disk.
 fn reachable_rust(
     db: &ProjectDatabase,
     root: SourceRoot,
-    home: &Path,
+    home: &rust::Home,
     linked: &LinkedMirProgram,
     roots: &CompileRoots,
-) -> Result<Vec<RustPackage>> {
+) -> Result<ReachableRust> {
     let needed: Vec<_> = baml_cranelift::reachable_user_rust_crates(linked, roots)
         .into_iter()
         .map(|needed| needed.package)
@@ -374,12 +384,12 @@ fn reachable_rust(
 fn sync_rust_packages(
     db: &ProjectDatabase,
     root: SourceRoot,
-    home: &Path,
+    home: &rust::Home,
     linked: &LinkedMirProgram,
     needed: &[baml_mir_linker::PackageIdx],
-) -> Result<Vec<RustPackage>> {
+) -> Result<ReachableRust> {
     if needed.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ReachableRust::default());
     }
     // The linked program has the packages in this order.
     let in_program: Vec<SourceRoot> = world_roots(db, root)
@@ -402,6 +412,6 @@ fn sync_rust_packages(
         }
     }
     // Their Rust can use the Rust of a package that BAML does not call.
-    rust::sync_all(db, &sources, home, Outside::Skip)?;
-    Ok(packages)
+    let all = rust::sync_all(db, &sources, home)?;
+    Ok(ReachableRust { packages, all })
 }

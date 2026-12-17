@@ -19,6 +19,12 @@ fn baml_cli_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_baml-cli"))
 }
 
+fn baml_cli_cmd() -> Command {
+    let mut cmd = Command::new(baml_cli_bin());
+    cmd.env("CI", "true").env("BAML_CLI_ALLOW_DIRECT", "1");
+    cmd
+}
+
 fn wasm_archives_present() -> bool {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
@@ -78,7 +84,7 @@ function write_and_read(path: string, content: string) -> string {
 
     // 1. Pack sidecar `.wasm` + `.mjs` + `.d.mts` (multi-subcommand CLI)
     let out_base = tmp.path().join("my app"); // intentionally includes a space to test URL encoding!
-    let status = Command::new(baml_cli_bin())
+    let status = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -205,7 +211,7 @@ console.log("ESM_OK");
 
     // 4. Test `--wasm-embed` single-file gzipped `.mjs`
     let embed_base = tmp.path().join("embedded_app");
-    let embed_status = Command::new(baml_cli_bin())
+    let embed_status = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -295,7 +301,7 @@ function main() -> string {{
     let src = tmp.path().join("stress.baml");
     std::fs::write(&src, baml_src).expect("write stress.baml");
 
-    let out = Command::new(baml_cli_bin())
+    let out = baml_cli_cmd()
         .env("BAML_GC_STRESS", "1")
         .args(["run", "--wasm", "--file", src.to_str().unwrap(), "main"])
         .output()
@@ -349,7 +355,7 @@ function try_fs() -> bool {
     .expect("write worker_app.baml");
 
     let out_base = tmp.path().join("worker_app");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -891,7 +897,7 @@ function healthy_sem() -> int {
     .expect("write deadlock.baml");
 
     let out_base = tmp.path().join("deadlock");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -1104,7 +1110,7 @@ function ping(x: int) -> int {
     .expect("write adversarial_worker.baml");
 
     let out_base = tmp.path().join("adv_worker");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -1503,7 +1509,7 @@ function echo_val(v: int) -> int {
     .expect("write regressions.baml");
 
     let out_base = tmp.path().join("regressions");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -1561,7 +1567,7 @@ function echo_val(v: int) -> int {
     std::fs::write(&rb_mjs, "PREVIOUS_MJS").unwrap();
     std::fs::write(&rb_wasm, "PREVIOUS_WASM").unwrap();
     std::fs::create_dir(&rb_dts).unwrap();
-    let rb_pack = Command::new(baml_cli_bin())
+    let rb_pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",
@@ -1834,7 +1840,7 @@ function entry_token() -> string {
     .expect("write cli_check.baml");
 
     // 1. `--output-format json` emits valid JSON (`"hello"`), not bare `hello`.
-    let json_out = Command::new(baml_cli_bin())
+    let json_out = baml_cli_cmd()
         .args([
             "run",
             "--wasm",
@@ -1858,7 +1864,7 @@ function entry_token() -> string {
     );
 
     // 2. Target mode preserves entry token in `baml.sys.argv()[1]`.
-    let argv_out = Command::new(baml_cli_bin())
+    let argv_out = baml_cli_cmd()
         .args([
             "run",
             "--wasm",
@@ -1880,7 +1886,7 @@ function entry_token() -> string {
     );
 
     // 3. Expression mode preserves expression body in `baml.sys.argv()[1]`.
-    let expr_out = Command::new(baml_cli_bin())
+    let expr_out = baml_cli_cmd()
         .args(["run", "--wasm", "-e", "baml.sys.argv()[1]"])
         .output()
         .expect("run --wasm -e");
@@ -1934,10 +1940,8 @@ function try_fs() -> string {
     .expect("write main.baml");
 
     // 1. Build the Cloudflare Workers recipe bundle via `baml build --recipe cloudflare-workers`.
-    let build = Command::new(baml_cli_bin())
+    let build = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "-p",
             "edge_app",
@@ -2188,16 +2192,8 @@ console.log("CF_RECIPE_BUNDLE_OK");
     // 5. Rebuilding preserves user edits to `worker.mjs` and `wrangler.jsonc`.
     let custom_marker = "// USER_CUSTOM_WORKER_MARKER\n";
     std::fs::write(&worker_mjs, format!("{custom_marker}{worker_src}")).expect("customize worker");
-    let rebuild = Command::new(baml_cli_bin())
-        .args([
-            "--agent-skill-check",
-            "off",
-            "build",
-            "--recipe",
-            "cloudflare-workers",
-            "-o",
-            "./worker",
-        ])
+    let rebuild = baml_cli_cmd()
+        .args(["build", "--recipe", "cloudflare-workers", "-o", "./worker"])
         .current_dir(tmp.path())
         .output()
         .expect("rebuild cloudflare-workers bundle");
@@ -2235,10 +2231,8 @@ function try_fs() -> string {
 
     // 1. `baml build --recipe cloudflare-workers` emits a full Workers bundle.
     let out_dir = tmp.path().join("dist_worker");
-    let build = Command::new(baml_cli_bin())
+    let build = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--recipe",
             "cloudflare-workers",
@@ -2262,11 +2256,9 @@ function try_fs() -> string {
     assert!(out_dir.join("wrangler.jsonc").is_file());
 
     // 2. `baml run --recipe cloudflare-workers` runs in the Workers isolate.
-    let run_ok = Command::new(baml_cli_bin())
+    let run_ok = baml_cli_cmd()
         .env("CF_TAG", "edge")
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--recipe",
             "cloudflare-workers",
@@ -2290,11 +2282,9 @@ function try_fs() -> string {
     assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "edge:Ada:2");
 
     // 3. `--output-format json` emits JSON.
-    let run_json = Command::new(baml_cli_bin())
+    let run_json = baml_cli_cmd()
         .env("CF_TAG", "edge")
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--recipe",
             "cloudflare-workers",
@@ -2318,10 +2308,8 @@ function try_fs() -> string {
     );
 
     // 4. Filesystem is blocked inside `baml run --recipe cloudflare-workers`.
-    let run_fs = Command::new(baml_cli_bin())
+    let run_fs = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--recipe",
             "cloudflare-workers",
@@ -2342,11 +2330,9 @@ function try_fs() -> string {
     );
 
     // 5. Default `baml run` (without `--recipe` or `--wasm`) still runs normally.
-    let run_default = Command::new(baml_cli_bin())
+    let run_default = baml_cli_cmd()
         .env("CF_TAG", "local")
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--file",
             src.to_str().unwrap(),
@@ -2387,10 +2373,8 @@ fn bridge_add_and_build_package_selector_e2e() {
     .expect("write main.baml");
 
     // 1. Add a Python bridge with implicit current package.
-    let add = Command::new(baml_cli_bin())
+    let add = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "bridge",
             "add",
             "--language",
@@ -2408,8 +2392,8 @@ fn bridge_add_and_build_package_selector_e2e() {
     );
 
     // 2. `baml bridge build` builds configured bridges.
-    let build_cfg = Command::new(baml_cli_bin())
-        .args(["--agent-skill-check", "off", "bridge", "build"])
+    let build_cfg = baml_cli_cmd()
+        .args(["bridge", "build"])
         .current_dir(&pkg_dir)
         .output()
         .expect("baml bridge build");
@@ -2421,10 +2405,8 @@ fn bridge_add_and_build_package_selector_e2e() {
     assert!(tmp.path().join("py_cfg/baml_sdk/__init__.py").is_file());
 
     // 3. Ad-hoc `baml bridge build -p demo_pkg --language python --destination ../py_adhoc`.
-    let build_adhoc = Command::new(baml_cli_bin())
+    let build_adhoc = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "bridge",
             "build",
             "-p",
@@ -2445,10 +2427,8 @@ fn bridge_add_and_build_package_selector_e2e() {
     assert!(tmp.path().join("py_adhoc/baml_sdk/__init__.py").is_file());
 
     // 4. Mismatched `-p` fails with usage error (exit code 2).
-    let wrong_pkg = Command::new(baml_cli_bin())
+    let wrong_pkg = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "bridge",
             "build",
             "-p",
@@ -2654,8 +2634,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     let raw_wasm = raw_out_dir.join("app.wasm");
     let run1 = scrubbed_cli_command(&fake_cli, &server.uri())
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--target",
             "wasm32-unknown-unknown",
@@ -2727,14 +2705,7 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     //    cache hit -> 0 additional archive downloads!
     let wasm_bundle = project.join("bundle/app");
     let run2 = scrubbed_cli_command(&fake_cli, &server.uri())
-        .args([
-            "--agent-skill-check",
-            "off",
-            "build",
-            "--wasm",
-            "-o",
-            wasm_bundle.to_str().unwrap(),
-        ])
+        .args(["build", "--wasm", "-o", wasm_bundle.to_str().unwrap()])
         .current_dir(&project)
         .output()
         .expect("2nd run: baml build --wasm");
@@ -2748,8 +2719,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
     let cf_out = project.join("cf_worker");
     let run3 = scrubbed_cli_command(&fake_cli, &server.uri())
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--recipe",
             "cloudflare-workers",
@@ -2820,14 +2789,7 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         .expect("write reflect main.baml");
 
         let reflect_run = scrubbed_cli_command(&fake_cli, &server.uri())
-            .args([
-                "--agent-skill-check",
-                "off",
-                "run",
-                "--recipe",
-                "node-wasm",
-                "main",
-            ])
+            .args(["run", "--recipe", "node-wasm", "main"])
             .current_dir(&reflect_project)
             .output()
             .expect("baml run --recipe node-wasm (reflect.Package.compile)");
@@ -2844,14 +2806,7 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
 
         let reflect_bundle = reflect_project.join("dist/app");
         let reflect_build = scrubbed_cli_command(&fake_cli, &server.uri())
-            .args([
-                "--agent-skill-check",
-                "off",
-                "build",
-                "--wasm",
-                "-o",
-                reflect_bundle.to_str().unwrap(),
-            ])
+            .args(["build", "--wasm", "-o", reflect_bundle.to_str().unwrap()])
             .current_dir(&reflect_project)
             .output()
             .expect("baml build --wasm (reflect.Package.compile)");
@@ -2930,8 +2885,6 @@ async fn lazy_wasm_target_libs_download_and_raw_target_e2e() {
         let neg_out = neg_dir.join("out.wasm");
         let neg_run = scrubbed_cli_command(&neg_cli, &neg_server.uri())
             .args([
-                "--agent-skill-check",
-                "off",
                 "build",
                 "--target",
                 "wasm32-unknown-unknown",
@@ -2999,8 +2952,8 @@ test "reads host filesystem" {{
     .expect("write main.baml");
 
     // 1. `baml test --wasm` is removed and rejected with usage exit code 2.
-    let removed = Command::new(baml_cli_bin())
-        .args(["--agent-skill-check", "off", "test", "--wasm", "--all"])
+    let removed = baml_cli_cmd()
+        .args(["test", "--wasm", "--all"])
         .current_dir(&project)
         .output()
         .expect("baml test --wasm");
@@ -3014,16 +2967,9 @@ test "reads host filesystem" {{
 
     // 2. `baml test --recipe node-wasm --all` runs inside Node+Wasm where both
     //    pure/env AND `baml.fs.read` tests pass.
-    let test_node = Command::new(baml_cli_bin())
+    let test_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
-        .args([
-            "--agent-skill-check",
-            "off",
-            "test",
-            "--recipe",
-            "node-wasm",
-            "--all",
-        ])
+        .args(["test", "--recipe", "node-wasm", "--all"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe node-wasm");
@@ -3036,11 +2982,9 @@ test "reads host filesystem" {{
 
     // 3. `baml test --recipe cloudflare-workers` passes pure/env tests inside the
     //    strict Workers isolate...
-    let test_cf_ok = Command::new(baml_cli_bin())
+    let test_cf_ok = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
-            "--agent-skill-check",
-            "off",
             "test",
             "--recipe",
             "cloudflare-workers",
@@ -3060,11 +3004,9 @@ test "reads host filesystem" {{
 
     // 4. ...and FAILS the filesystem test inside the Cloudflare Workers isolate
     //    because `baml.fs` is unavailable there!
-    let test_cf_fs = Command::new(baml_cli_bin())
+    let test_cf_fs = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
-            "--agent-skill-check",
-            "off",
             "--output-format",
             "json",
             "test",
@@ -3115,11 +3057,9 @@ test "reads host filesystem" {{
     );
 
     // 5. `baml run --recipe node-wasm` and `baml build --recipe node-wasm` work end-to-end.
-    let run_node = Command::new(baml_cli_bin())
+    let run_node = baml_cli_cmd()
         .env("RECIPE_TAG", "ok")
         .args([
-            "--agent-skill-check",
-            "off",
             "run",
             "--recipe",
             "node-wasm",
@@ -3140,10 +3080,8 @@ test "reads host filesystem" {{
     assert_eq!(String::from_utf8_lossy(&run_node.stdout).trim(), "ok:Grace");
 
     let node_dist = project.join("dist_node_wasm");
-    let build_node = Command::new(baml_cli_bin())
+    let build_node = baml_cli_cmd()
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--recipe",
             "node-wasm",
@@ -3254,16 +3192,9 @@ impl impls::root::Namespace for Package {
 
     // 1. `baml test --recipe node-wasm` compiles the Rust crate for wasm32-unknown-unknown,
     //    links it with the BAML object + wasm runtime, and executes the tests in Node.
-    let test_node = Command::new(baml_cli_bin())
+    let test_node = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
-        .args([
-            "--agent-skill-check",
-            "off",
-            "test",
-            "--recipe",
-            "node-wasm",
-            "--all",
-        ])
+        .args(["test", "--recipe", "node-wasm", "--all"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe node-wasm");
@@ -3276,16 +3207,9 @@ impl impls::root::Namespace for Package {
 
     // 2. `baml test --recipe cloudflare-workers` runs the same Rust-backed BAML
     //    tests inside the strict Workers V8 isolate.
-    let test_cf = Command::new(baml_cli_bin())
+    let test_cf = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
-        .args([
-            "--agent-skill-check",
-            "off",
-            "test",
-            "--recipe",
-            "cloudflare-workers",
-            "--all",
-        ])
+        .args(["test", "--recipe", "cloudflare-workers", "--all"])
         .current_dir(&project)
         .output()
         .expect("baml test --recipe cloudflare-workers");
@@ -3298,11 +3222,9 @@ impl impls::root::Namespace for Package {
 
     // 3. `baml build --wasm` emits `.wasm` + `.mjs` + `.d.mts` and runs cleanly in Node.
     let out_base = tmp.path().join("rust_wasm_out");
-    let build_wasm = Command::new(baml_cli_bin())
+    let build_wasm = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--wasm",
             "-f",
@@ -3340,11 +3262,9 @@ impl impls::root::Namespace for Package {
     let raw_dir = tmp.path().join("raw_wasm_out");
     std::fs::create_dir_all(&raw_dir).expect("create raw_wasm_out");
     let raw_wasm = raw_dir.join("module.wasm");
-    let build_raw = Command::new(baml_cli_bin())
+    let build_raw = baml_cli_cmd()
         .env("BAML_TELEMETRY", "off")
         .args([
-            "--agent-skill-check",
-            "off",
             "build",
             "--target",
             "wasm32-unknown-unknown",
@@ -3543,7 +3463,7 @@ function check_all() -> string {
 
     let expected = "true|-999|123456789012345678901234567890|true|0|parse_err|-777|20|7|-777|-777|2|true|-555|2|-666|ok|decode_err|map<string, baml.json.json>/true/baml.json.json[]";
 
-    let wasm_out = Command::new(baml_cli_bin())
+    let wasm_out = baml_cli_cmd()
         .args([
             "run",
             "--wasm",
@@ -3693,7 +3613,7 @@ function parse_dynamic_json() -> int {
     .expect("write host_compile.baml");
 
     let out_base = tmp.path().join("host_compile");
-    let pack = Command::new(baml_cli_bin())
+    let pack = baml_cli_cmd()
         .args([
             "build",
             "--wasm",

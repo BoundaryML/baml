@@ -210,13 +210,12 @@ def clean_env(home: Path, base_url: str) -> dict:
         {
             "BAML_HOME": str(home),
             "BAML_MANIFEST_BASE_URL": base_url,
-            "BAML_TELEMETRY": "off",
             "BAML_WRAPPER_BCS_TELEMETRY": "off",
             "DO_NOT_TRACK": "1",
             "BOUNDARY_API_KEY": "local",
-            # Behave the same whether or not this runs under a coding agent
-            # (which would otherwise require the BAML agent skill).
-            "DEV_BAML_CLI_DISABLE_AGENT_DETECTION": "1",
+            # Behave the same locally and in CI (and whether or not this runs
+            # under a coding agent, which would otherwise require the BAML skill).
+            "CI": "true",
         }
     )
     env["PATH"] = os.pathsep.join([str(home / "bin"), env.get("PATH", "")])

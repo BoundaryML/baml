@@ -46,6 +46,17 @@ pub fn find_baml_project_root(start: &Path) -> Option<PathBuf> {
     )
 }
 
+/// The folder where baml keeps what it writes for the project at `start`, such
+/// as `.baml/`: the top of the workspace it is in, or else the project's own
+/// folder.
+pub fn find_baml_home(start: &Path) -> Option<PathBuf> {
+    project_search_dir(start)
+        .ancestors()
+        .find(|dir| dir.join(BAML_WORKSPACE_TOML).is_file())
+        .map(Path::to_path_buf)
+        .or_else(|| find_baml_project_root(start))
+}
+
 /// The directory the BAML files of the project at `project_root` are in. No
 /// `.baml` file outside it belongs to the project.
 pub fn project_source_root(project_root: &Path) -> PathBuf {

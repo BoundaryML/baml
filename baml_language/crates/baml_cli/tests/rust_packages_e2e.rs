@@ -9,6 +9,7 @@ mod common;
 mod native;
 
 use std::{
+    collections::BTreeMap,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -140,6 +141,30 @@ impl Project {
             "rust function hash(text: string) -> string\n\
              function main() -> string { hash(\"hi\") }\n",
         );
+    }
+
+    /// A package `app` or `other`, after its folder, without Rust.
+    fn add_app(&self, folder: &str, dependencies: &str, main: &str) {
+        let name = folder.trim_end_matches('/').rsplit('/').next().unwrap();
+        self.write(
+            &format!("{folder}baml.toml"),
+            &format!("[package]\nname = \"{name}\"\n\n[dependencies]\n{dependencies}\n"),
+        );
+        self.write(
+            &format!("{folder}baml_src/main.baml"),
+            &format!("function main() -> string {{ {main} }}\n"),
+        );
+    }
+
+    /// Every file in `folder`, with its text.
+    fn files(&self, folder: &str) -> BTreeMap<PathBuf, String> {
+        let everything = format!("{}/**/*", self.path(folder).display());
+        glob::glob(&everything)
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|path| path.is_file())
+            .map(|path| (path.clone(), fs::read_to_string(path).unwrap()))
+            .collect()
     }
 
     fn write(&self, path: &str, content: &str) {
@@ -347,29 +372,488 @@ fn two_builds_at_the_same_time() {
 }
 
 #[test]
-fn a_package_outside_the_project_is_never_changed() {
+fn an_outside_package_that_its_author_has_not_finished() {
     let project = Project::empty();
-    project.add_package("packages/auth/", "auth");
-    project.write(
-        "apps/app/baml.toml",
-        "[package]\nname = \"app\"\n\n[dependencies]\nauth = { path = \"../../packages/auth\" }\n",
+    project.add_package("theirs/", "auth");
+    project.add_app(
+        "app/",
+        "auth = { path = \"../theirs\" }",
+        "auth.hash(\"app\")",
     );
-    project.write(
-        "apps/app/baml_src/main.baml",
-        "function main() -> string { auth.hash(\"app\") }\n",
-    );
-    let expected = ["`auth`", "outside this project"];
-    project.works("apps/app", &["check"]);
-    project.fails("apps/app", &["check", "--rust"], &expected);
-    project.fails("apps/app", &["run", "main", "--native"], &expected);
-    let everything = format!("{}/**/*.*", project.path("").display());
-    let files = glob::glob(&everything).unwrap().map(Result::unwrap);
-    assert_eq!(files.filter(|path| path.is_file()).count(), 4);
+    project.works("app", &["check", "--rust"]);
+    let run = ["run", "main", "--native"];
+    project.fails("app", &run, &["`auth`", "no `Cargo.toml`", "Its author"]);
+    let files = project.files("theirs");
+    assert_eq!(files.len(), 2, "{files:?}");
 
-    project.write("baml.workspace.toml", "");
-    project.write("packages/auth/baml_src/lib.rs", &name_function("auth"));
+    project.works("theirs", &["check"]);
+    project.write(
+        "theirs/baml_src/lib.rs",
+        "use baml_auth::impls;\nbaml_auth::link!(pub struct Package);\n\
+         impl impls::root::Namespace for Package {}\n",
+    );
+    project.fails("app", &run, &["`hash`", "theirs. Its author has to fix it"]);
+}
+
+/// `theirs/` is a workspace with the package `packages/auth`, which uses most
+/// of what a `Cargo.toml` can have.
+fn their_workspace(project: &Project) {
+    project.write("theirs/baml.workspace.toml", "");
+    project.add_package("theirs/packages/auth/", "auth");
+    project.write(
+        "theirs/Cargo.toml",
+        "[workspace]\nmembers = [\"packages/auth\", \"shared\"]\n\n\
+         [workspace.package]\nversion = \"1.2.3\"\nedition = \"2024\"\n\n\
+         [workspace.dependencies]\n\
+         baml_auth = { path = \".baml/rust/generated/baml_auth\" }\n\
+         shared = { path = \"shared\" }\nhex = \"=0.4.2\"\n\n\
+         [workspace.lints.rust]\nunused = \"deny\"\n",
+    );
+    project.write(
+        "theirs/shared/Cargo.toml",
+        "[package]\nname = \"shared\"\nversion.workspace = true\nedition.workspace = true\n\n\
+         [lints]\nworkspace = true\n",
+    );
+    project.write(
+        "theirs/shared/src/lib.rs",
+        "pub const NAME: &str = \"shared\";\n",
+    );
+    project.write(
+        "theirs/packages/auth/Cargo.toml",
+        "[package]\nname = \"auth\"\nversion.workspace = true\nedition.workspace = true\n\n\
+         [lib]\npath = \"baml_src/lib.rs\"\n\n\
+         [dependencies]\nbaml_auth = { workspace = true }\nhex = { workspace = true }\n\
+         shared = { workspace = true }\n\n[lints]\nworkspace = true\n",
+    );
+    project.write(
+        "theirs/packages/auth/build.rs",
+        "fn main() {\n    println!(\"cargo::rerun-if-changed=data/word.txt\");\n    \
+         let word = std::fs::read_to_string(\"data/word.txt\").unwrap();\n    \
+         println!(\"cargo::rustc-env=WORD={}\", word.trim());\n}\n",
+    );
+    project.write("theirs/packages/auth/data/word.txt", "one\n");
+    // Not how `cargo fmt` would write it.
+    project.write(
+        "theirs/packages/auth/baml_src/lib.rs",
+        "use baml_auth::{BamlStr, impls};\nbaml_auth::link!(pub struct Package);\n\
+         impl impls::root::Namespace for Package {\n\
+         fn hash(text: BamlStr) -> BamlStr {\n\
+         let unused = 1;\n\
+         format!(\"{} {} {} {} {text}\", hex::encode(\"a\"), shared::NAME,\n\
+         env!(\"WORD\"), env!(\"CARGO_PKG_VERSION\")).into() }\n}\n",
+    );
+}
+
+#[test]
+fn an_outside_package_is_never_changed() {
+    let project = Project::empty();
+    their_workspace(&project);
+    project.add_app(
+        "app/",
+        "auth = { path = \"../theirs/packages/auth\" }",
+        "auth.hash(\"app\")",
+    );
+    let before = project.files("theirs");
+    let run = ["run", "main", "--native"];
+    let printed = project.works("app", &run);
+    assert!(printed.contains("61 shared one 1.2.3 app"), "{printed}");
+    assert!(!printed.contains("unused"), "{printed}");
+
+    // A project without Rust gets the versions, and no other Cargo files.
+    let lock = fs::read_to_string(project.path("app/Cargo.lock")).unwrap();
+    assert!(
+        lock.contains("name = \"hex\"\nversion = \"0.4.2\""),
+        "{lock}"
+    );
+    assert!(!lock.contains("auth"), "{lock}");
+    let ours = fs::read_dir(project.path("app")).unwrap();
+    let mut ours: Vec<_> = ours.map(|entry| entry.unwrap().file_name()).collect();
+    ours.sort();
+    assert_eq!(ours, [".baml", "Cargo.lock", "baml.toml", "baml_src"]);
+
+    // As after a fresh clone.
+    fs::remove_dir_all(project.path("app/.baml")).unwrap();
+    project.works("app", &["run", "main", "--native", "--locked"]);
+    project.works("app", &["check", "--rust"]);
+    let again = fs::read_to_string(project.path("app/Cargo.lock")).unwrap();
+    assert_eq!(again, lock);
+    assert_eq!(project.files("theirs"), before);
+
+    // Changes are in the next build.
+    project.write("theirs/packages/auth/data/word.txt", "two\n");
+    project.replace("theirs/shared/src/lib.rs", "shared", "common");
+    let printed = project.works("app", &run);
+    assert!(printed.contains("61 common two 1.2.3 app"), "{printed}");
+    project.replace("theirs/packages/auth/baml_src/lib.rs", "{text}", "{text}!");
+    let printed = project.works("app", &run);
+    assert!(printed.contains("1.2.3 app!"), "{printed}");
+
+    fs::remove_file(project.path("app/Cargo.lock")).unwrap();
+    project.fails(
+        "app",
+        &["run", "main", "--native", "--locked"],
+        &["--locked"],
+    );
+    assert!(!project.path("app/Cargo.lock").exists());
+
+    // And nothing stays when it is no longer used.
+    project.works("app", &run);
+    project.write("app/baml.toml", "[package]\nname = \"app\"\n");
+    project.add_package("app/", "app");
+    project.works("app", &["check"]);
+    assert!(project.files("app/.baml/rust/outside").is_empty());
+    assert!(!project.path("app/.baml/rust/generated/baml_auth").exists());
+}
+
+#[test]
+fn outside_packages_with_the_names_of_ours() {
+    let project = Project::workspace();
+    their_workspace(&project);
+    project.add_app(
+        "apps/app/",
+        "auth = { path = \"../../packages/auth\" }\n\
+         theirs = { path = \"../../theirs/packages/auth\" }",
+        "auth.hash(theirs.hash(\"app\"))",
+    );
+    project.add_app(
+        "apps/other/",
+        "auth = { path = \"../../packages/auth\" }",
+        "auth.hash(\"other\")",
+    );
+    // A workspace cannot be inside another one.
+    let outer = Project::empty();
+    fs::rename(project.path("theirs"), outer.path("theirs")).unwrap();
+    let theirs = outer.path("theirs/packages/auth");
+    let theirs = theirs.display().to_string().replace('\\', "/");
+    project.replace("apps/app/baml.toml", "../../theirs/packages/auth", &theirs);
+
+    let before = outer.files("theirs");
     let printed = project.works("apps/app", &["run", "main", "--native"]);
-    assert!(printed.contains("auth app"), "{printed}");
+    assert!(
+        printed.contains("auth 61 shared one 1.2.3 app"),
+        "{printed}"
+    );
+
+    // The lockfile does not depend on what is built.
+    let lock = || fs::read_to_string(project.path("Cargo.lock")).unwrap();
+    let first = lock();
+    assert!(first.contains("name = \"hex\""), "{first}");
+    let printed = project.works("apps/other", &["run", "main", "--native", "--locked"]);
+    assert!(printed.contains("auth other"), "{printed}");
+    assert_eq!(lock(), first);
+    // This one has not been looked at before.
+    project.works("", &["check", "--rust"]);
+    let first = lock();
+    assert!(first.contains("name = \"hex\""), "{first}");
+    project.works("", &["check", "--rust", "--locked"]);
+
+    // Plain Cargo commands leave their code alone too.
+    for args in [&["fmt"][..], &["check", "--locked"], &["test", "--locked"]] {
+        let output = std::process::Command::new("cargo")
+            .args(args)
+            .current_dir(project.path(""))
+            .output()
+            .unwrap();
+        let text = text(&output);
+        assert!(output.status.success(), "{args:?}\n{text}");
+        assert!(!text.contains("hex"), "{args:?}\n{text}");
+    }
+    assert_eq!(lock(), first);
+    assert_eq!(outer.files("theirs"), before);
+
+    // Only BAML can use their Rust.
+    project.write(
+        "packages/search/baml.toml",
+        &format!(
+            "[package]\nname = \"search\"\n\n[dependencies]\ntheirs = {{ path = \"{theirs}\" }}\n"
+        ),
+    );
+    project.replace(
+        "Cargo.toml",
+        "[workspace.dependencies]\n",
+        &format!("[workspace.dependencies]\nauth = {{ path = \"{theirs}\" }}\n"),
+    );
+    project.replace(
+        "packages/search/Cargo.toml",
+        "[dependencies]\n",
+        "[dependencies]\nauth = { workspace = true }\n",
+    );
+    project.fails("", &["check"], &["Only BAML can call such a package"]);
+}
+
+#[test]
+fn outside_packages_that_use_each_other() {
+    let project = Project::empty();
+    their_workspace(&project);
+    let packages = "theirs/packages";
+    project.write(
+        &format!("{packages}/login/baml.toml"),
+        "[package]\nname = \"login\"\n\n[dependencies]\nauth = { path = \"../auth\" }\n",
+    );
+    project.write(
+        &format!("{packages}/login/baml_src/main.baml"),
+        "rust function login() -> string\n",
+    );
+    project.works("theirs", &["check"]);
+    project.replace(
+        "theirs/Cargo.toml",
+        "[workspace.dependencies]\n",
+        "[workspace.dependencies]\nauth = { path = \"packages/auth\" }\n",
+    );
+    project.replace(
+        "theirs/packages/login/Cargo.toml",
+        "[dependencies]\n",
+        "[dependencies]\nauth = { workspace = true }\n",
+    );
+    project.replace(
+        "theirs/packages/auth/baml_src/lib.rs",
+        "use baml_auth",
+        "pub const ID: &str = \"id\";\nuse baml_auth",
+    );
+    project.write(
+        "theirs/packages/login/baml_src/lib.rs",
+        "use baml_login::{BamlStr, impls};\nbaml_login::link!(pub struct Package);\n\
+         impl impls::root::Namespace for Package {\n    \
+         fn login() -> BamlStr { auth::ID.into() }\n}\n",
+    );
+    project.add_app(
+        "app/",
+        "login = { path = \"../theirs/packages/login\" }",
+        "login.login()",
+    );
+    let before = project.files("theirs");
+    let printed = project.works("app", &["run", "main", "--native"]);
+    assert!(printed.contains("id"), "{printed}");
+    assert_eq!(project.files("theirs"), before);
+
+    // A build that stopped after the first file of `versions`: one crate is
+    // missing, and one has no `lib.rs`.
+    let versions = project.path("app/.baml/rust/versions");
+    let crates: Vec<_> = fs::read_dir(&versions)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+    assert_eq!(crates.len(), 2, "{crates:?}");
+    fs::remove_dir_all(&crates[0]).unwrap();
+    fs::remove_file(crates[1].join("lib.rs")).unwrap();
+    let printed = project.works("app", &["run", "main", "--native"]);
+    assert!(printed.contains("id"), "{printed}");
+    // Or before it, by an older version of baml.
+    fs::remove_file(versions.join("Cargo.toml")).unwrap();
+    fs::remove_file(versions.join("lib.rs")).unwrap();
+    let printed = project.works("app", &["run", "main", "--native"]);
+    assert!(printed.contains("id"), "{printed}");
+
+    // BAML never calls `auth`, but its author is still the one to fix it.
+    project.replace("theirs/packages/auth/baml_src/lib.rs", "\"id\"", "1");
+    project.fails(
+        "app",
+        &["run", "main", "--native"],
+        &[
+            "`auth` is outside this project",
+            "packages/auth. Its author",
+        ],
+    );
+}
+
+#[test]
+fn what_outside_packages_need_from_their_authors_workspace() {
+    let project = Project::empty();
+    their_workspace(&project);
+    // A package with only a Rust library, which `auth` uses.
+    project.write(
+        "theirs/packages/helper/baml.toml",
+        "[package]\nname = \"helper\"\n",
+    );
+    project.write(
+        "theirs/packages/helper/baml_src/main.baml",
+        "function one() -> int { 1 }\n",
+    );
+    project.write(
+        "theirs/packages/helper/Cargo.toml",
+        "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+         [lib]\npath = \"baml_src/lib.rs\"\n\n[dependencies]\nbaml_helper = { workspace = true }\n",
+    );
+    project.write(
+        "theirs/packages/helper/baml_src/lib.rs",
+        "pub const WORD: &str = \"helper\";\n",
+    );
+    // And a BAML package with Rust, whose generated crate `auth` uses.
+    project.add_package("theirs/packages/search/", "search");
+    project.replace(
+        "theirs/packages/auth/baml.toml",
+        "name = \"auth\"\n",
+        "name = \"auth\"\n\n[dependencies]\nhelper = { path = \"../helper\" }\n\
+         search = { path = \"../search\" }\n",
+    );
+    project.works("theirs", &["check"]);
+    project.replace(
+        "theirs/Cargo.toml",
+        "shared = { path = \"shared\" }\n",
+        "shared = { path = \"shared\" }\nhelper = { path = \"packages/helper\" }\n",
+    );
+    project.replace(
+        "theirs/packages/auth/Cargo.toml",
+        "shared = { workspace = true }\n",
+        "shared = { workspace = true }\nhelper = { workspace = true }\n\
+         baml_search = { workspace = true }\n",
+    );
+    project.replace(
+        "theirs/packages/auth/baml_src/lib.rs",
+        "baml_auth::link!(pub struct Package);",
+        "baml_auth::link!(pub struct Package);\nuse baml_search::impls as _;\n\
+         pub const HELPER: &str = helper::WORD;",
+    );
+    project.add_app(
+        "app/",
+        "auth = { path = \"../theirs/packages/auth\" }",
+        "auth.hash(\"app\")",
+    );
+    let printed = project.works("app", &["run", "main", "--native"]);
+    assert!(printed.contains("61 shared one 1.2.3 app"), "{printed}");
+}
+
+#[test]
+fn a_native_check_of_every_package_of_a_workspace() {
+    let project = Project::workspace();
+    for name in ["a", "b", "c", "d"] {
+        project.write(
+            &format!("packages/{name}/baml.toml"),
+            &format!("[package]\nname = \"{name}\"\n"),
+        );
+        project.write(
+            &format!("packages/{name}/baml_src/main.baml"),
+            &format!("function {name}(x: int) -> string {{ `{name} ${{x}}` }}\n"),
+        );
+    }
+    let printed = project.works("", &["check", "--native", "--workspace"]);
+    assert!(printed.contains("(native)"), "{printed}");
+}
+
+#[test]
+fn check_and_native_builds_run_a_build_script_once() {
+    let project = Project::new();
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    // A library with a `build.rs`, outside the project like one from crates.io.
+    let library = Project::empty();
+    let count = library.path("count");
+    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
+    library.write(
+        "slow/Cargo.toml",
+        "[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    library.write("slow/src/lib.rs", "pub const WORD: &str = \"slow\";\n");
+    library.write(
+        "slow/build.rs",
+        &format!(
+            "use std::io::Write;\n\
+             fn main() {{\n    \
+             let mut file = std::fs::OpenOptions::new().create(true).append(true)\n        \
+             .open(\"{}\").unwrap();\n    \
+             writeln!(file, \"ran\").unwrap();\n}}\n",
+            slashes(&count)
+        ),
+    );
+    project.works("", &["check"]);
+    project.replace(
+        "Cargo.toml",
+        "[dependencies]\n",
+        &format!(
+            "[dependencies]\nslow = {{ path = \"{}\" }}\n",
+            slashes(&library.path("slow"))
+        ),
+    );
+    project.write(
+        "baml_src/run_once.baml",
+        "test \"run once\" { assert.equal(main(), main()) }\n",
+    );
+    let runs = || {
+        fs::read_to_string(&count)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    // Compiled BAML cannot switch between tasks on Windows yet.
+    let native: &[&str] = if cfg!(windows) {
+        &["run", "main", "--native"]
+    } else {
+        &["test", "--native"]
+    };
+    for command in [
+        &["check", "--rust"][..],
+        native,
+        &["check", "--rust"],
+        native,
+    ] {
+        project.works("", command);
+        assert_eq!(runs(), 1, "{command:?}");
+    }
+    assert!(!project.path("target").exists());
+
+    // And the other way round.
+    fs::remove_dir_all(project.path(".baml/rust/target")).unwrap();
+    fs::remove_file(&count).unwrap();
+    project.works("", native);
+    project.works("", &["check", "--rust"]);
+    assert_eq!(runs(), 1);
+}
+
+#[test]
+fn an_unfinished_outside_package_that_nothing_calls() {
+    let project = Project::new();
+    project.add_package("theirs/", "other");
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    project.write(
+        "baml.toml",
+        "[package]\nname = \"auth\"\n\n[dependencies]\nother = { path = \"theirs\" }\n",
+    );
+    let outer = Project::empty();
+    fs::rename(project.path("theirs"), outer.path("theirs")).unwrap();
+    let theirs = outer.path("theirs").display().to_string();
+    let theirs = theirs.replace('\\', "/");
+    project.replace("baml.toml", "\"theirs\"", &format!("\"{theirs}\""));
+    let printed = project.works("", &["run", "main", "--native"]);
+    assert!(printed.contains("auth hi"), "{printed}");
+
+    // With a `Cargo.toml` that has nothing to do with BAML, `--locked` has no
+    // `Cargo.lock` to check against.
+    let unrelated = Project::empty();
+    unrelated.write("baml.toml", "[package]\nname = \"app\"\n\n[dependencies]\n");
+    unrelated.replace(
+        "baml.toml",
+        "[dependencies]\n",
+        &format!(
+            "[dependencies]\nauth = {{ path = \"{}\" }}\n",
+            project.path("").display().to_string().replace('\\', "/")
+        ),
+    );
+    unrelated.write(
+        "baml_src/main.baml",
+        "function main() -> string { auth.main() }\n",
+    );
+    unrelated.write(
+        "Cargo.toml",
+        "[package]\nname = \"unrelated\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    unrelated.write("src/main.rs", "fn main() {}\n");
+    unrelated.fails(
+        "",
+        &["run", "main", "--native", "--locked"],
+        &["has nothing to do with BAML"],
+    );
+    let printed = unrelated.works("", &["run", "main", "--native"]);
+    assert!(printed.contains("auth hi"), "{printed}");
+    assert!(!unrelated.path("Cargo.lock").exists());
+
+    // Only BAML can use its Rust, also without a workspace.
+    outer.works("theirs", &["check"]);
+    project.replace(
+        "Cargo.toml",
+        "[dependencies]\n",
+        &format!("[dependencies]\nother = {{ path = \"{theirs}\" }}\n"),
+    );
+    project.fails("", &["check"], &["Only BAML can call such a package"]);
 }
 
 #[cfg(unix)]

@@ -3,7 +3,6 @@ source: crates/baml_cli/src/commands.rs
 expression: surface
 ---
 baml
-  --agent-skill-check <MODE> [default: auto] [global] (hidden)
   --color <WHEN> [global]
   --diagnostic-format <FORMAT> [global]
   --hyperlinks <WHEN> [global]
@@ -234,7 +233,9 @@ baml ide install
   --code [default: false]
   --cursor [default: false]
   -d, --output <PATH>
-baml agent
+baml skill
+baml skill add
+baml agent (hidden)
 baml agent install
 baml telemetry
 baml telemetry status

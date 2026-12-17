@@ -18,6 +18,7 @@ pub mod check;
 pub mod db;
 pub mod discovery;
 pub mod manifest;
+pub mod outside;
 pub mod program;
 pub use baml_project_root as project_resolution;
 pub mod stdlib_prefix;
@@ -41,9 +42,10 @@ pub use discovery::{
     discover_baml_files, discover_baml_files_in_tree, discover_rust_files,
     discover_rust_files_in_tree, is_rust_file,
 };
+pub use outside::{home_of, home_of_folder, outside_suffix, outside_suffix_of_folder, relative};
 pub use program::{
-    CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache, ProgramPackage,
-    ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
+    CheckedRoot, CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache,
+    ProgramPackage, ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
 };
 pub use project_resolution::{
     BAML_SRC_DIR, BAML_TOML, BAML_WORKSPACE_TOML, find_baml_project_root,

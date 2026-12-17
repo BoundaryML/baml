@@ -19,8 +19,8 @@ cargo build --release -p bex_engine --example resource_benchmark
 target/release/examples/resource_benchmark compile \
   --source crates/bex_engine/examples/resource_workloads/tiny.baml \
   --artifact target/tiny.program
-BAML_TELEMETRY=off target/release/examples/resource_benchmark run \
-  --artifact target/tiny.program --mode off --n 1
+BAML_TELEMETRY=medium target/release/examples/resource_benchmark run \
+  --artifact target/tiny.program --mode local --output-dir target/tiny-local --n 1
 ```
 
 Artifacts use the existing `Program` Borsh format, as used by the CLI bytecode
@@ -36,7 +36,6 @@ Every successful root must return its argument. Workers default explicitly to
 `Runtime::new` convention, and are reported; override with `--workers`.
 
 Modes are `off`, `auto-no-sink`, `local`, `cloud-fast`, and `cloud-slow`.
-The parent must set `BAML_TELEMETRY=off` for off and `medium` for all other modes.
 The historical `auto-no-sink` scenario name means automatic function policies at
 the medium level, with no recording destination.
 Local mode requires a fresh `--output-dir` under `target`. Cloud modes require

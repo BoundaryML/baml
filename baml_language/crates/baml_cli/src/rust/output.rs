@@ -140,11 +140,13 @@ impl Progress {
 /// What Cargo prints before each crate or step, such as `   Compiling serde`,
 /// gets lost between the errors.
 pub(super) fn without_progress(stderr: &str) -> String {
+    // Cargo makes its first word end in column 12. Other text can start with the
+    // same words.
     let is_progress = |line: &&str| {
-        let mut words = line.split_whitespace();
-        line.starts_with("  ")
-            && words.next().is_some_and(|word| {
-                [
+        line.split_at_checked(12).is_some_and(|(word, rest)| {
+            rest.starts_with(' ')
+                && [
+                    "Adding",
                     "Blocking",
                     "Compiling",
                     "Downloaded",
@@ -152,8 +154,8 @@ pub(super) fn without_progress(stderr: &str) -> String {
                     "Locking",
                     "Updating",
                 ]
-                .contains(&word)
-            })
+                .contains(&word.trim_start())
+        })
     };
     stderr
         .lines()
