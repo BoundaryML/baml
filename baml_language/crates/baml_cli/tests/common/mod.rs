@@ -53,6 +53,14 @@ pub fn installed_skill_content() -> String {
     )
 }
 
+/// Write the toolchain-matching BAML skill under `<dir>/.agents/skills/baml-core/SKILL.md`
+/// so e2e tests satisfy skill validation without relying on `CI=true`.
+pub fn install_matching_skill(dir: &std::path::Path) {
+    let skill_dir = dir.join(".agents/skills/baml-core");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(skill_dir.join("SKILL.md"), installed_skill_content()).unwrap();
+}
+
 /// Memoized host discovery for this test process. Nextest's filtered setup
 /// script prebuilds the host once for the whole run; plain `cargo test` falls
 /// back to one build shared by every case in its single process.
@@ -166,6 +174,7 @@ pub fn write_project(dir: &std::path::Path, main_source: &str) {
     let src = dir.join("baml_src");
     std::fs::create_dir_all(&src).unwrap();
     std::fs::write(src.join("main.baml"), main_source).unwrap();
+    install_matching_skill(dir);
 }
 
 pub fn assert_no_compile_file_status(stderr: &str) {

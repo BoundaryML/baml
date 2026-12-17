@@ -34,7 +34,7 @@ BAML looks like TypeScript, but every feature is built so agents make fewer mist
 
 ```bash
 brew install baml
-baml agent install
+baml skill add
 baml init
 baml ide install --code
 ```

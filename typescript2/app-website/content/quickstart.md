@@ -40,22 +40,12 @@ Confirm that the executable is available:
 baml --version
 ```
 
-## 2. Initialize a project
+## 2. Install version-matched agent guidance
 
 From the repository where you want to use BAML, run:
 
 ```sh
-baml init
-```
-
-This creates the initial BAML project structure. BAML namespaces follow the filesystem, so an agent can inspect the project layout directly with tools such as `ls`.
-
-## 3. Install version-matched agent guidance
-
-Run:
-
-```sh
-baml agent install
+baml skill add
 ```
 
 This installs the BAML skill for supported coding agents, including Claude Code and Codex. The installed skill belongs with the project and matches its BAML toolchain.
@@ -68,6 +58,16 @@ When an agent works on `.baml` files, it should use:
 - `baml test` to run tests
 
 Do not rely on unrelated or older online documentation when it disagrees with the installed toolchain.
+
+## 3. Initialize a project
+
+Run:
+
+```sh
+baml init
+```
+
+This creates the initial BAML project structure. BAML namespaces follow the filesystem, so an agent can inspect the project layout directly with tools such as `ls`.
 
 ## 4. Run the project
 
@@ -182,7 +182,7 @@ Or use the built-in updater:
 baml self update
 ```
 
-After changing project toolchain versions, run `baml agent install` again if the CLI tells you the installed agent guidance needs refreshing.
+After changing project toolchain versions, run the `baml skill add` refresh command suggested by the CLI (including any `--project-dir` argument) if it tells you the installed agent guidance needs refreshing.
 
 ## Getting help
 

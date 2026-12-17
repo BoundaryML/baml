@@ -25,7 +25,6 @@ defaults:
 env:
   # DO_NOT_TRACK controls PostHog; BCS has separate engine and packed controls.
   DO_NOT_TRACK: '1'
-  BAML_TELEMETRY: 'off'
   BAML_WRAPPER_BCS_TELEMETRY: 'off'
   BOUNDARY_API_KEY: local
   BAML_SCCACHE_R2_ACCESS_KEY_ID: ${{ secrets.BAML_SCCACHE_R2_ACCESS_KEY_ID }}

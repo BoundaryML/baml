@@ -44,6 +44,7 @@ pub mod agent {
         ("OPENCODE_CLIENT", "opencode"),
         ("CURSOR_TRACE_ID", "cursor"),
         ("REPL_ID", "replit"),
+        ("ANTIGRAVITY_AGENT", "antigravity"),
     ];
 
     /// The explicit `AI_AGENT` name, a known harness label, or `unknown` for

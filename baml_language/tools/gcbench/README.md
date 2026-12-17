@@ -73,8 +73,7 @@ away, and the program prints the first result and the accumulator.
 - **GC probe.** `build` runs each program once more, untimed, with telemetry on.
   The VM records every collection as a `baml.gc` span, and
   `baml-cli local recordings query` reads the spans back: the number of
-  collections and each pause. The collection at shutdown is left out. The timed
-  runs have telemetry off unless a variant's `env` sets `BAML_TELEMETRY`.
+  collections and each pause. The collection at shutdown is left out.
   `--no-gc-probe` skips the probe.
 - **Environment.** Inherited `BAML_GC_*`, `BAML_TELEMETRY`, `MALLOC_*`,
   `GLIBC_TUNABLES` and every swept variable are dropped. Only a variant sets

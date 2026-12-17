@@ -216,14 +216,14 @@ fn example_tests_pass() {
     let mut failures = Vec::new();
     for skill in skills() {
         let project = materialize(&skill);
+        common::install_matching_skill(project.path());
         let output = Command::new(common::baml_cli())
             .arg("test")
             .arg("--project-dir")
             .arg(project.path())
-            .args(["--agent-skill-check", "off", "--color", "never"])
+            .args(["--color", "never"])
             .env("BAML_CLI_ALLOW_DIRECT", "1")
             .env("BAML_HOME", common::shared_baml_home())
-            .env("BAML_TELEMETRY", "off")
             .output()
             .expect("spawn baml-cli test");
         if !output.status.success() {

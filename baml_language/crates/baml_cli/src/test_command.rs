@@ -53,8 +53,7 @@ PROFILES:
   Profile includes establish the initial candidates; direct CLI includes narrow
   them. Excludes accumulate and always win. Direct scalar options override
   profile scalar options. Profile args cannot contain --profile, --no-profile,
-  --project-dir, --package, --workspace, --agent-skill-check, --features,
-  --output-format, or --help.
+  --project-dir, --package, --workspace, --features, --output-format, or --help.
   With no default profile, all tests are selected.
 
 WORKSPACES:
@@ -1189,7 +1188,6 @@ impl TestArgs {
                     | "--project-dir"
                     | "--package"
                     | "--workspace"
-                    | "--agent-skill-check"
                     | "--features"
                     | "--output-format"
                     | "--help"
@@ -1198,12 +1196,11 @@ impl TestArgs {
                 || token.starts_with("--project-dir=")
                 || token.starts_with("--package=")
                 || (token.starts_with("-p") && !token.starts_with("--"))
-                || token.starts_with("--agent-skill-check=")
                 || token.starts_with("--features=")
                 || token.starts_with("--output-format=");
             if bootstrap {
                 anyhow::bail!(
-                    "invalid argument `{token}` in test profile `{name}`: profile args cannot contain --profile, --no-profile, --project-dir, --package, --workspace, --agent-skill-check, --features, --output-format, or --help"
+                    "invalid argument `{token}` in test profile `{name}`: profile args cannot contain --profile, --no-profile, --project-dir, --package, --workspace, --features, --output-format, or --help"
                 );
             }
         }
@@ -2895,17 +2892,6 @@ args = ["--since", "HEAD", "--fail-fast-ratio", "0.8", "--no-prioritization"]
             .unwrap_err()
             .to_string();
         assert!(error.contains("cannot contain --profile"), "{error}");
-
-        let error = TestArgs::parse_profile_args(
-            "bad_skill_check",
-            &["--agent-skill-check=off".to_string()],
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(
-            error.contains("cannot contain") && error.contains("--agent-skill-check"),
-            "{error}"
-        );
     }
 
     #[test]

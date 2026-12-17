@@ -396,11 +396,12 @@ fn materialize() -> tempfile::TempDir {
 }
 
 fn baml_outcomes(project: &Path, subject: &Subject, cases: &[Vec<String>]) -> Vec<Outcome> {
+    common::install_matching_skill(project);
     let cases_path = project.join(format!("{}.cases.json", subject.name));
     let out_path = project.join(format!("{}.out.json", subject.name));
     std::fs::write(&cases_path, serde_json::to_string(cases).unwrap()).unwrap();
     let output = Process::new(common::baml_cli())
-        .args(["--agent-skill-check", "off", "--color", "never", "run"])
+        .args(["--color", "never", "run"])
         .arg("--project-dir")
         .arg(project)
         .args(["conformance", "--", "--name", subject.name])
@@ -410,7 +411,7 @@ fn baml_outcomes(project: &Path, subject: &Subject, cases: &[Vec<String>]) -> Ve
         .arg(&out_path)
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("BAML_HOME", common::shared_baml_home())
-        .env("BAML_TELEMETRY", "off")
+        .env("BOUNDARY_API_KEY", "local")
         .env("DO_NOT_TRACK", "1")
         .output()
         .expect("spawn baml-cli run");
