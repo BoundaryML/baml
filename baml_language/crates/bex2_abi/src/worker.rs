@@ -16,10 +16,11 @@ use std::{
 
 use baml_type::TyTemplate;
 use bex2_heap::{
-    Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
-    MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator,
-    MutatorExt, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
-    StackMaps, class_alloc_size, instance_to_value, rust_instance_to_value,
+    ArenaAlloc, Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET,
+    MUTATOR_CARD_TABLE_BIAS_OFFSET, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,
+    MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, PackageArenaBuilder, PackageArenaSizer,
+    RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size, instance_to_value,
+    rust_instance_to_value,
 };
 use bex2_heap_types::{
     AbiArc, AbiMutPtr, AbiPtr, AbiUsize, ArenaList, ArenaMap, CalleeLayout, CellObject,
@@ -52,8 +53,8 @@ fn alloc_synthetic_class(
 ) -> ThinPtr<ClassObject> {
     let cls_size = class_alloc_size(fields.len());
     let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_unsized_object::<ClassObject>(cls_size);
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+    sizer.alloc_unsized_object::<ClassObject>(cls_size);
+    let mut builder = PackageArenaBuilder::new(sizer.capacity());
 
     let field_count = u16::try_from(fields.len()).expect("synthetic field count fits in u16");
 
@@ -411,10 +412,10 @@ impl Runtime {
             return existing;
         }
         let mut sizer = PackageArenaSizer::new();
-        sizer.reserve_object::<PackageObject>();
-        sizer.reserve_slice::<RawFunctionTypeParam>(type_arg_count as usize);
-        sizer.reserve_object::<RawFunctionObject>();
-        let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+        sizer.alloc_value::<PackageObject>();
+        sizer.alloc_slice::<RawFunctionTypeParam>(type_arg_count as usize);
+        sizer.alloc_value::<RawFunctionObject>();
+        let mut builder = PackageArenaBuilder::new(sizer.capacity());
         let arena_ptr = builder.arena_ptr();
 
         let pkg = builder.write_object(PackageObject::new(

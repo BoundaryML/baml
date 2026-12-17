@@ -29,9 +29,9 @@ use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CellObject,
     ClassObject, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
     ImplRuleTableObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
-    ObjectHeader, ObjectHeaderFlags, ObjectLayout, PackageArena, RealizedFunctionObject,
-    RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
+    ObjectHeader, ObjectHeaderFlags, ObjectLayout, RealizedFunctionObject, RustInstanceData,
+    RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinArc, ThinPtr,
+    TombstoneObject, TupleObject, TypeObject, Value, write_header,
 };
 
 #[cfg(feature = "gc_verifier")]
@@ -569,13 +569,14 @@ fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn 
         let arenas_guard = heap.arenas.lock().unwrap();
         for entry in arenas_guard.iter() {
             let arena_ref = unsafe { entry.arena.as_ref().get() };
-            let data_base = unsafe { PackageArena::data_ptr(entry.arena) };
+            // The contents are cells, so a pointer into them may be written through.
+            let contents = arena_ref.contents.as_ptr().cast::<u8>().cast_mut();
             for &pkg_ptr in &entry.packages {
                 let pkg_ref = unsafe { pkg_ptr.as_ref() };
                 if let Some(consts) = pkg_ref.global_consts.entries(arena_ref) {
                     for (_, val_ref) in consts {
                         let val_addr = (&raw const *val_ref) as usize;
-                        let val_ptr = data_base.with_addr(val_addr).cast::<Value>();
+                        let val_ptr = contents.with_addr(val_addr).cast::<Value>();
                         unsafe { visitor.visit_value(val_ptr, false) };
                     }
                 }

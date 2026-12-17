@@ -16,9 +16,9 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_heap::{
-    GcStats, Heap, ImmediateValue, LARGE_OBJECT_THRESHOLD, LINEAR_GROWTH_THRESHOLD, Mutator,
-    ONE_MIB, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator, StackMaps,
-    class_alloc_size, instance_to_value, map_entries_hashes_ptr, next_space_size_for,
+    ArenaAlloc, GcStats, Heap, ImmediateValue, LARGE_OBJECT_THRESHOLD, LINEAR_GROWTH_THRESHOLD,
+    Mutator, ONE_MIB, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
+    StackMaps, class_alloc_size, instance_to_value, map_entries_hashes_ptr, next_space_size_for,
     read_string_object_str, read_string_str, rust_instance_to_value,
 };
 use bex2_heap_types::{
@@ -54,8 +54,8 @@ fn build_test_class_in_arena(
 
     let cls_size = class_alloc_size(usize::from(field_count));
     let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_unsized_object::<ClassObject>(cls_size);
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+    sizer.alloc_unsized_object::<ClassObject>(cls_size);
+    let mut builder = PackageArenaBuilder::new(sizer.capacity());
 
     let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
     #[allow(clippy::ptr_as_ptr)]
@@ -122,10 +122,10 @@ fn build_test_function_in_arena(
     ThinPtr<RawFunctionObject>,
 ) {
     let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_object::<PackageObject>();
-    sizer.reserve_slice::<RawFunctionTypeParam>(type_param_count);
-    sizer.reserve_object::<RawFunctionObject>();
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+    sizer.alloc_value::<PackageObject>();
+    sizer.alloc_slice::<RawFunctionTypeParam>(type_param_count);
+    sizer.alloc_value::<RawFunctionObject>();
+    let mut builder = PackageArenaBuilder::new(sizer.capacity());
     let arena_ptr = builder.arena_ptr();
 
     let pkg = builder.write_object(PackageObject::new(
@@ -1281,10 +1281,10 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
         // Build a `PackageArena` with `PackageObject.global_consts` holding `s_val` and `arr_val`,
         // plus an `ArenaDrop::list` sentinel to verify `Heap::drop` releases the arena!
         let mut sizer = PackageArenaSizer::new();
-        sizer.reserve_slice::<ArenaDropCounter>(2);
-        sizer.reserve_map::<LocalName, Value>(2);
-        sizer.reserve_object::<PackageObject>();
-        let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+        sizer.alloc_slice::<ArenaDropCounter>(2);
+        sizer.alloc_slice::<(LocalName, Value)>(2);
+        sizer.alloc_value::<PackageObject>();
+        let mut builder = PackageArenaBuilder::new(sizer.capacity());
         let arena_ptr = builder.arena_ptr();
 
         let _sentinels =

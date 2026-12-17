@@ -1,29 +1,120 @@
 use std::{
     cell::UnsafeCell,
+    ops::Range,
     ptr::{self, NonNull},
 };
 
-use crate::{Object, Ref, ThinPtr};
+use crate::{Object, ObjectTail, Ref, ThinAccess, ThinPtr};
 
-/// For static packages, they all share a single `'static` `PackageArena`.
+/// For static packages, they all share a single `PackageArena`.
 /// For dynamic packages, each has its own `PackageArena` which is cleaned up when its package is.
+///
+/// An arena is one region of memory, and `contents` is all of it after these
+/// fields. `sections` says what is where in it: constants, machine code, and
+/// data. Once the arena is built only the data can be written; these fields
+/// and the constants cannot, and the machine code can be run.
+#[derive(ThinAccess)]
 #[repr(C, align(16))]
 pub struct PackageArena {
-    /// Size of `data` in bytes
-    size: u64,
+    /// Size of `contents` in bytes
+    pub size: u64,
     /// Frees the arena: whatever allocated it provides this.
-    /// `None` for the static package arena.
+    /// `None` for an arena that nothing frees.
     ///
     /// Called only by [`PackageArena::release`], once what the arena holds
     /// has been released.
     cleanup: Option<unsafe fn(ThinPtr<PackageArena>)>,
     /// What in the arena owns something that is not in it, and so has to be
-    /// released before the arena is freed. The one registered last is first.
-    drops: Option<ThinPtr<ArenaDrop>>,
-    // Cells, because what an arena holds is written while the arena is
-    // borrowed: a lock in a declaration is taken, a value that the collector
-    // moved is pointed at its new place.
-    data: [UnsafeCell<u8>],
+    /// released before the arena is freed: a list in the arena, before its
+    /// constants, that is no more writable than they are once the arena is
+    /// built. The one registered last is released first.
+    pub drops: ArenaList<ArenaDrop>,
+    /// What is where in `contents`.
+    pub sections: ArenaSections,
+    // Cells, because what an arena's data holds is written while the arena
+    // is borrowed: a field of a declaration that can change is changed, a
+    // value that the collector moved is pointed at its new place.
+    pub contents: [UnsafeCell<u8>],
+}
+
+// SAFETY: `size` is the length of `contents`, and nothing follows it.
+#[expect(unsafe_code)]
+unsafe impl ObjectTail for PackageArena {
+    unsafe fn tail_len(prefix: &Self) -> u64 {
+        prefix.size
+    }
+}
+
+/// A run of bytes inside an arena's `contents` that has its own access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct ArenaSection {
+    /// Byte offset from the start of the arena.
+    pub offset: u64,
+    /// Length in bytes. Zero when the arena has no such section.
+    pub len: u64,
+}
+
+impl ArenaSection {
+    /// The addresses this section covers in `arena`.
+    pub fn range_in(self, arena: ThinPtr<PackageArena>) -> Range<usize> {
+        let to_usize =
+            |n: u64| usize::try_from(n).unwrap_or_else(|_| unreachable!("an arena is in memory"));
+        let start = arena.addr().as_ptr().addr() + to_usize(self.offset);
+        start..start + to_usize(self.len)
+    }
+}
+
+/// The sizes of the three sections of an image: machine code compiled for
+/// an arena, with its constants and its static data.
+///
+/// The compiler lays an image out before the arena that will hold it exists,
+/// so where the sections lie relative to each other is fixed by their sizes
+/// alone, here, for the compiler and the arena builder both. Everything is
+/// placed relative to the start of the code, which is on a page boundary.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ImageExtents {
+    pub read_only: u64,
+    pub text: u64,
+    pub data: u64,
+}
+
+impl ImageExtents {
+    /// The largest alignment anything in an image can have: the smallest
+    /// page size of any target, so that the start of the code is a multiple
+    /// of it wherever the arena is mapped.
+    pub const MAX_ALIGN: u64 = 4096;
+
+    /// The largest page size of any target. The data starts a multiple of
+    /// this after the start of the code, which keeps it off the code's pages
+    /// whatever the page size turns out to be.
+    pub const MAX_PAGE: u64 = 65536;
+
+    /// How far before the start of the code the constants start: their
+    /// length, rounded up so that they are aligned wherever the code is.
+    pub const fn read_only_before_text(self) -> Option<u64> {
+        self.read_only.checked_next_multiple_of(Self::MAX_ALIGN)
+    }
+
+    /// How far after the start of the code the data starts.
+    pub const fn data_after_text(self) -> Option<u64> {
+        self.text.checked_next_multiple_of(Self::MAX_PAGE)
+    }
+}
+
+/// What is where in an arena's `contents`, in the order it is laid out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct ArenaSections {
+    /// An image's constants. They come after the arena's own fields and the
+    /// list of what it releases and before the code, and like those fields
+    /// are not writable once the arena is built.
+    pub read_only: ArenaSection,
+    /// Machine code. Executable and not writable once the arena is built.
+    pub text: ArenaSection,
+    /// An image's static data, then declarations and other mutable data.
+    /// Stays writable.
+    pub data: ArenaSection,
 }
 
 /// Aligned as an arena is, so that a pointer to a slice of these can be cast
@@ -33,78 +124,62 @@ pub struct PackageArena {
 struct ArenaStart;
 
 impl PackageArena {
-    /// Byte offset of `data` from the start of a [`PackageArena`].
+    /// Byte offset of `contents` from the start of a [`PackageArena`].
     #[expect(unsafe_code)]
-    pub const fn data_offset() -> usize {
+    pub const fn contents_offset() -> usize {
         #[repr(C, align(16))]
-        struct Scratch([u8; 64]);
-        let scratch = Scratch([0; 64]);
+        struct Scratch([u8; 128]);
+        let scratch = Scratch([0; 128]);
         let base = &raw const scratch;
         let wide = ptr::slice_from_raw_parts(base.cast::<ArenaStart>(), 0) as *const Self;
-        // SAFETY: only the address of `data` is taken, and the prefix fits inside `Scratch`.
+        // SAFETY: only the address of `contents` is taken, and the prefix fits inside `Scratch`.
         unsafe {
-            (&raw const (*wide).data)
+            (&raw const (*wide).contents)
                 .cast::<u8>()
                 .offset_from_unsigned(base.cast::<u8>())
         }
     }
 
     /// Constructs a wide `*mut PackageArena` from an aligned base pointer and
-    /// `data` byte length.
-    pub const fn ptr_from_raw(base: NonNull<u8>, data_len: usize) -> *mut Self {
-        ptr::slice_from_raw_parts_mut(base.cast::<ArenaStart>().as_ptr(), data_len) as *mut Self
+    /// `contents` byte length.
+    pub const fn ptr_from_raw(base: NonNull<u8>, contents_len: usize) -> *mut Self {
+        ptr::slice_from_raw_parts_mut(base.cast::<ArenaStart>().as_ptr(), contents_len) as *mut Self
     }
 
-    /// Initializes the header fields (`size`, `cleanup`, `drops = None`) of a
-    /// freshly allocated [`PackageArena`].
+    /// Initializes the header fields (`size`, `cleanup`, `sections`, and an
+    /// empty list of drops that starts at `drops`) of a freshly allocated
+    /// [`PackageArena`]. `drops` is `None` for an arena with room for none.
     ///
     /// # Safety
     ///
     /// - `ptr` must point to a 16-byte-aligned allocation of at least
-    ///   `Self::data_offset() + size` bytes.
+    ///   `Self::contents_offset() + size` bytes.
     /// - No other reference to the arena exists.
+    /// - `drops`, if given, is inside that allocation and aligned for an
+    ///   [`ArenaDrop`].
     #[expect(unsafe_code)]
     pub const unsafe fn init_header(
         ptr: *mut Self,
         size: u64,
         cleanup: Option<unsafe fn(ThinPtr<Self>)>,
+        sections: ArenaSections,
+        drops: Option<NonNull<ArenaDrop>>,
     ) {
         // SAFETY: caller's contract.
         unsafe {
             (&raw mut (*ptr).size).write(size);
             (&raw mut (*ptr).cleanup).write(cleanup);
-            (&raw mut (*ptr).drops).write(None);
+            // No elements yet, at a place that has room for more: see
+            // `push_drop`.
+            (&raw mut (*ptr).drops).write(ArenaList {
+                len: 0,
+                ptr: match drops {
+                    Some(first) => Some(ThinPtr::from_addr(first.cast())),
+                    None => None,
+                },
+            });
+            (&raw mut (*ptr).sections).write(sections);
         }
-    }
-
-    /// Size of `data` in bytes.
-    pub const fn size(&self) -> u64 {
-        self.size
-    }
-
-    /// Reads the `size` field from a [`ThinPtr<PackageArena>`].
-    ///
-    /// # Safety
-    ///
-    /// `arena` must point to an initialized [`PackageArena`] whose header is
-    /// not concurrently being written.
-    #[expect(unsafe_code)]
-    pub const unsafe fn size_from_ptr(arena: ThinPtr<Self>) -> u64 {
-        let prefix = Self::without_data(arena);
-        // SAFETY: caller's contract.
-        unsafe { (&raw const (*prefix).size).read() }
-    }
-
-    /// Returns a pointer to the first byte of `data` in `arena`.
-    ///
-    /// # Safety
-    ///
-    /// `arena` must point to an initialized [`PackageArena`].
-    #[expect(unsafe_code)]
-    pub const unsafe fn data_ptr(arena: ThinPtr<Self>) -> *mut u8 {
-        let prefix = Self::without_data(arena);
-        // SAFETY: only taking the address of the `data` field inside `arena`.
-        unsafe { (&raw mut (*prefix).data).cast::<u8>() }
     }
 
     /// Returns the list as a reference with the arena's lifetime if the list is in the arena.
@@ -117,7 +192,7 @@ impl PackageArena {
         }
         // Addresses and not pointers: until the list is known to be in the
         // arena, there is no allocation that its end is known to be within.
-        let arena = self.data.as_ptr_range();
+        let arena = self.contents.as_ptr_range();
         let list_start = list.cast::<u8>().addr();
         let list_size = ::core::mem::size_of::<T>().checked_mul(list.len())?;
         let list_end = list_start.checked_add(list_size)?;
@@ -139,23 +214,30 @@ impl PackageArena {
         }
     }
 
-    /// Registers `node` as something to release before the arena is freed.
+    /// Registers `drop` as something to release before the arena is freed.
     ///
     /// # Safety
     ///
-    /// - Nothing else is using the arena.
-    /// - `node` is in the arena, was made by [`ArenaDrop::list`] or
-    ///   [`ArenaDrop::object`] for something else that is in the arena, and
-    ///   has not been registered before.
+    /// - The arena is still being built: nothing else is using it, and its
+    ///   fields and its list of drops can be written.
+    /// - The list has room for one more than have been registered.
+    /// - `drop` was made by [`ArenaDrop::list`] or [`ArenaDrop::object`] for
+    ///   something that is in the arena and has not been registered before.
     #[expect(unsafe_code)]
-    pub unsafe fn register_drop(arena: ThinPtr<Self>, node: ThinPtr<ArenaDrop>) {
-        let arena = Self::without_data(arena);
-        // SAFETY: by the caller's contract the arena and the node are this
-        // call's alone.
+    pub unsafe fn push_drop(arena: ThinPtr<Self>, drop: ArenaDrop) {
+        let arena = Self::without_contents(arena);
+        // SAFETY: by the caller's contract the arena is this call's alone,
+        // and the place after the last registered is in its list.
         unsafe {
             let drops = &raw mut (*arena).drops;
-            (&raw mut (*node.addr().cast::<ArenaDrop>().as_ptr()).next).write(drops.read());
-            drops.write(Some(node));
+            let first = (&raw const (*drops).ptr)
+                .read()
+                .unwrap_or_else(|| unreachable!("the list has room for one more"));
+            let len = (&raw const (*drops).len).read();
+            let index = usize::try_from(len)
+                .unwrap_or_else(|_| unreachable!("the list of an arena is in memory"));
+            first.addr().cast::<ArenaDrop>().add(index).write(drop);
+            (&raw mut (*drops).len).write(len + 1);
         }
     }
 
@@ -168,49 +250,46 @@ impl PackageArena {
     /// for it before.
     #[expect(unsafe_code)]
     pub unsafe fn release(arena: ThinPtr<Self>) {
-        let prefix = Self::without_data(arena);
         // SAFETY: by the caller's contract the arena is this call's alone.
-        let (next, cleanup) = unsafe {
-            (
-                (&raw mut (*prefix).drops).replace(None),
-                (&raw const (*prefix).cleanup).read(),
-            )
-        };
+        let fields = unsafe { arena.as_ref() };
+        // Only read: a built arena's fields are not writable.
+        let (drops, cleanup) = (fields.drops().as_ptr(), *fields.cleanup());
         // Dropped once everything has been released, and also if one release
         // panics: the rest are then released as the panic unwinds, and the
         // arena is freed either way.
         let mut pending = Pending {
-            next,
+            first: drops.cast::<ArenaDrop>(),
+            remaining: drops.len(),
             arena,
             cleanup,
         };
-        while let Some(node) = pending.take() {
+        while let Some(drop) = pending.take() {
             // SAFETY: registered for something in the arena that nothing has
             // released, and taken off the list before it is run.
-            unsafe { (node.release)(node.target, node.len) }
+            unsafe { (drop.release)(drop.target, drop.len) }
         }
     }
 
-    /// A pointer to the arena with none of its data: its other fields are
+    /// A pointer to the arena with none of its contents: its other fields are
     /// reached through it.
-    const fn without_data(arena: ThinPtr<Self>) -> *mut Self {
+    const fn without_contents(arena: ThinPtr<Self>) -> *mut Self {
         ptr::slice_from_raw_parts_mut(arena.addr().cast::<ArenaStart>().as_ptr(), 0) as *mut Self
     }
 }
 
 impl<'h> Ref<'h, PackageArena> {
-    /// The arena with its data: a thin reference has no length for it.
+    /// The arena with its contents: a thin reference has no length for it.
     #[expect(unsafe_code)]
     pub fn get(self) -> &'h PackageArena {
         let start = self.addr().cast::<ArenaStart>().as_ptr().cast_const();
         // SAFETY: this refers to an arena that is allocated for all of
-        // `'h`, and its size is the length of its data.
+        // `'h`, and its size is the length of its contents.
         unsafe {
             let size = (&raw const (*(ptr::slice_from_raw_parts(start, 0) as *const PackageArena))
                 .size)
                 .read();
             let size = usize::try_from(size)
-                .unwrap_or_else(|_| unreachable!("the data of an arena is in memory"));
+                .unwrap_or_else(|_| unreachable!("the contents of an arena are in memory"));
             &*(ptr::slice_from_raw_parts(start, size) as *const PackageArena)
         }
     }
@@ -218,7 +297,11 @@ impl<'h> Ref<'h, PackageArena> {
 
 /// What is left to release of an arena, and the arena to free after it.
 struct Pending {
-    next: Option<ThinPtr<ArenaDrop>>,
+    /// The first of the arena's list of drops.
+    first: *const ArenaDrop,
+    /// How many of the list are left: the last of them is the next to
+    /// release.
+    remaining: usize,
     arena: ThinPtr<PackageArena>,
     cleanup: Option<unsafe fn(ThinPtr<PackageArena>)>,
 }
@@ -227,20 +310,19 @@ impl Pending {
     /// Takes the next thing to release off the list.
     #[expect(unsafe_code)]
     fn take(&mut self) -> Option<ArenaDrop> {
-        // SAFETY: a registered node is in the arena, which is not freed
+        self.remaining = self.remaining.checked_sub(1)?;
+        // SAFETY: a registered drop is in the arena, which is not freed
         // before this is dropped.
-        let node = unsafe { self.next?.addr().cast::<ArenaDrop>().read() };
-        self.next = node.next;
-        Some(node)
+        Some(unsafe { self.first.add(self.remaining).read() })
     }
 }
 
 impl Drop for Pending {
     #[expect(unsafe_code)]
     fn drop(&mut self) {
-        while let Some(node) = self.take() {
+        while let Some(drop) = self.take() {
             // SAFETY: as in `PackageArena::release`.
-            unsafe { (node.release)(node.target, node.len) }
+            unsafe { (drop.release)(drop.target, drop.len) }
         }
         if let Some(cleanup) = self.cleanup {
             // SAFETY: everything the arena holds has been released, and by
@@ -253,12 +335,10 @@ impl Drop for Pending {
 /// Something in a [`PackageArena`] that owns what is not in the arena: a
 /// name, the boxes of a type. An arena is bytes, so it is told what to
 /// release by one of these for each such thing, see
-/// [`PackageArena::register_drop`].
+/// [`PackageArena::push_drop`].
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct ArenaDrop {
-    /// The one registered before this one.
-    next: Option<ThinPtr<ArenaDrop>>,
     /// Releases what `target` owns.
     release: unsafe fn(NonNull<()>, usize),
     target: NonNull<()>,
@@ -289,7 +369,6 @@ impl ArenaDrop {
         }
 
         Self {
-            next: None,
             release: release::<T>,
             target: first.cast(),
             len,
@@ -315,7 +394,6 @@ impl ArenaDrop {
         }
 
         Self {
-            next: None,
             release,
             target: object.addr(),
             len: 0,
@@ -470,13 +548,16 @@ mod tests {
     use super::{ArenaDrop, ArenaList, ArenaStart, PackageArena};
     use crate::{BytesObject, ThinArc, ThinPtr};
 
-    /// An arena whose data is `DATA` zero bytes, and where its data starts.
+    /// An arena whose contents are `DATA` zero bytes, and where its contents start.
     struct Arena(NonNull<u8>);
 
     impl Arena {
-        const DATA: usize = 192;
-        // More than the fields before the data take up on any target.
-        const LAYOUT: Layout = match Layout::from_size_align(64 + Self::DATA, 16) {
+        const DATA: usize = 256;
+        /// Where in the contents the list of drops is: room for three, at
+        /// the end.
+        const DROPS: usize = Self::DATA - 3 * mem::size_of::<ArenaDrop>();
+        // More than the fields before the contents take up on any target.
+        const LAYOUT: Layout = match Layout::from_size_align(128 + Self::DATA, 16) {
             Ok(layout) => layout,
             Err(_) => unreachable!(),
         };
@@ -491,6 +572,12 @@ mod tests {
             unsafe {
                 (&raw mut (*wide).size).write(Self::DATA as u64);
                 (&raw mut (*wide).cleanup).write(cleanup);
+                (&raw mut (*wide).drops).write(ArenaList {
+                    len: 0,
+                    ptr: Some(mem::transmute::<*mut ArenaDrop, ThinPtr<[ArenaDrop]>>(
+                        arena.at::<ArenaDrop>(Self::DROPS),
+                    )),
+                });
                 assert!(Layout::for_value(&*wide).size() <= Self::LAYOUT.size());
             }
             arena
@@ -513,23 +600,23 @@ mod tests {
             unsafe { self.thin().as_ref().get() }
         }
 
-        /// Where a `T` that is `offset` bytes into the data goes.
+        /// Where a `T` that is `offset` bytes into the contents goes.
         #[expect(unsafe_code)]
         fn at<T>(&self, offset: usize) -> *mut T {
             // SAFETY: only the address of the field is taken, and the
-            // callers stay inside the data.
-            let place = unsafe { (&raw mut (*self.wide()).data).cast::<u8>().add(offset) };
+            // callers stay inside the contents.
+            let place = unsafe { (&raw mut (*self.wide()).contents).cast::<u8>().add(offset) };
             let place = NonNull::new(place).unwrap().cast::<T>().as_ptr();
             assert!(place.is_aligned());
             place
         }
 
-        /// Four numbers at the start of the data.
+        /// Four numbers at the start of the contents.
         #[expect(unsafe_code)]
         fn numbers(&self) -> *mut u64 {
             let numbers = self.at::<u64>(0);
             for index in 0..4 {
-                // SAFETY: inside the data, which nothing else is using.
+                // SAFETY: inside the contents, which nothing else is using.
                 unsafe { numbers.add(index).write(index as u64 + 1) }
             }
             numbers
@@ -572,7 +659,7 @@ mod tests {
             assert_eq!(in_arena(list(last, 2)), None);
             // Starts where the arena ends.
             assert_eq!(in_arena(list(numbers.byte_add(Arena::DATA), 1)), None);
-            // Starts in the fields before the data.
+            // Starts in the fields before the contents.
             assert_eq!(in_arena(list(numbers.sub(1), 2)), None);
             // In the arena, and not where a number can be.
             assert_eq!(in_arena(list(numbers.byte_add(1), 1)), None);
@@ -639,22 +726,20 @@ mod tests {
         drop(Freed(arena.addr().cast()));
     }
 
-    /// Writes `noted` and a node for them into the arena at `at`, and
-    /// registers the node.
+    /// Writes `noted` into the arena at `at`, and registers a drop for them.
     #[expect(unsafe_code)]
     fn register_noted(arena: &Arena, at: usize, noted: &[u8]) {
-        // SAFETY: `at` leaves room in the data for a node and the bytes,
-        // nothing else is using the arena, and the node is registered once.
+        // SAFETY: `at` leaves room in the contents for the bytes before the
+        // list of drops, the list has room for three, nothing else is using
+        // the arena, and the bytes are registered once.
         unsafe {
-            let node = arena.at::<ArenaDrop>(at);
-            let first = node.add(1).cast::<Noted>();
+            let first = arena.at::<Noted>(at);
             for (index, what) in noted.iter().enumerate() {
                 first.add(index).write(Noted(*what));
             }
-            node.write(ArenaDrop::list(NonNull::new(first).unwrap(), noted.len()));
-            PackageArena::register_drop(
+            PackageArena::push_drop(
                 arena.thin(),
-                ThinPtr::from_addr(NonNull::new(node).unwrap().cast()),
+                ArenaDrop::list(NonNull::new(first).unwrap(), noted.len()),
             );
         }
     }
@@ -667,19 +752,15 @@ mod tests {
         register_noted(&arena, 0, &[1, 2]);
         // An object that owns bytes outside the arena.
         let bytes = ThinArc::<[u8]>::from(&[7, 8][..]);
-        // SAFETY: at 96 there is room in the data for a node and an object
-        // after it, at the alignment of each; nothing else is using the
+        // SAFETY: at 96 there is room in the contents for an object, at its
+        // alignment, before the list of drops; nothing else is using the
         // arena.
         unsafe {
-            let node = arena.at::<ArenaDrop>(96);
-            let object = arena.at::<BytesObject>(96 + 40);
+            let object = arena.at::<BytesObject>(96);
             object.write(BytesObject::from_arc(bytes.clone()));
-            node.write(ArenaDrop::object(ThinPtr::from_addr(
-                NonNull::new(object).unwrap().cast(),
-            )));
-            PackageArena::register_drop(
+            PackageArena::push_drop(
                 arena.thin(),
-                ThinPtr::from_addr(NonNull::new(node).unwrap().cast()),
+                ArenaDrop::object(ThinPtr::from_addr(NonNull::new(object).unwrap().cast())),
             );
         }
         register_noted(&arena, 40, &[3]);
