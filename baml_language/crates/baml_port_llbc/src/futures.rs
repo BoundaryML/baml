@@ -10,13 +10,16 @@ use crate::iter::var;
 use crate::lower::Lower;
 use crate::std_enums::StdEnum;
 use crate::std_table::{Mapped, rstd, take};
+use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
-    AssocTypeId, FnOperand, FnPtr, FnPtrKind, FunSource, GenericParams, TraitDeclRef, TraitRef, Ty,
-    TyKind, TypeDeclId, TypeDeclRef, TypeSource, TypeVarId,
+    AssocTypeId, FnOperand, FnPtr, FnPtrKind, FunDecl, FunSource, GenericArgs, GenericParams,
+    Region, TraitDeclRef, TraitRef, TraitRefKind, Ty, TyKind, TypeDeclId, TypeDeclRef, TypeSource,
+    TypeVarId,
 };
+use std::collections::BTreeSet;
 
-const FUTURE: &str = "core::future::future::Future";
+pub(crate) const FUTURE: &str = "core::future::future::Future";
 
 /// What a future is in BAML, with the type of what it gives.
 pub(crate) enum Held {
@@ -124,15 +127,51 @@ impl Cx<'_> {
     }
 
     fn local_future(&self, r: &TypeDeclRef, g: &GenericParams) -> Option<Held> {
-        let imp = self
+        let mut impls = self
             .impls_for(r.id)
-            .find(|imp| imp.item_meta.is_local && self.item_key(imp.impl_trait.id) == FUTURE)?;
-        let output = imp.types.iter().next()?;
-        let output = output.skip_binder.value.clone();
-        let output = crate::inst::instantiate(output, &r.generics);
+            .filter(|imp| imp.item_meta.is_local && self.item_key(imp.impl_trait.id) == FUTURE);
+        let (imp, mut args) = impls.find_map(|imp| Some((imp, crate::inst::impl_args(imp, r)?)))?;
+        let output = imp.types.iter().next()?.skip_binder.value.clone();
+        let output = crate::inst::instantiate(output, &args);
         let poll = imp.methods.iter().next()?.skip_binder.id;
-        let poll = FnPtr::new(FnPtrKind::Fun(poll), *r.generics.clone());
+        // The method has lifetimes of its own.
+        let own = &self.k.fun_decls.get(poll)?.generics.regions;
+        while args.regions.len() < own.len() {
+            args.regions.push(Region::Erased);
+        }
+        let poll = FnPtr::new(FnPtrKind::Fun(poll), args);
         Some(Held::Local(poll, self.ty(&output, g)))
+    }
+
+    /// Whether `f` takes a local type that holds a future of another at `args`:
+    /// what it holds is no `rstd.Future`, which `f` would have for any.
+    pub(crate) fn wraps_future(&self, f: &FunDecl, args: &GenericArgs) -> bool {
+        let clauses = f.generics.trait_clauses.iter().zip(&args.trait_refs);
+        let held = clauses.filter_map(|(c, proof)| {
+            let bound = &c.trait_.skip_binder;
+            let TraitRefKind::TraitImpl(of) = &proof.0.skip_binder.kind else {
+                return None;
+            };
+            let imp = self.k.trait_impls.get(of.id)?;
+            let by = imp.impl_trait.generics.types.iter().next()?.as_adt();
+            let local = imp.item_meta.is_local && !by.is_some_and(|r| self.is_async(r.id));
+            match bound.generics.types.iter().next()?.kind() {
+                TyKind::TypeVar(v) if local && self.item_key(bound.id) == FUTURE => Some(var(*v)),
+                _ => None,
+            }
+        });
+        let held: BTreeSet<TypeVarId> = held.collect();
+        let is_held = |t: &Ty| matches!(t.kind(), TyKind::TypeVar(v) if held.contains(&var(*v)));
+        let mut wraps = false;
+        for t in &f.signature.inputs {
+            t.visit_once(|r: &TypeDeclRef| {
+                let d = self.k.type_decls.get(r.id);
+                let local = r.builtin.is_none() && d.is_some_and(|d| d.item_meta.is_local);
+                // The body of an `async` block is lowered where the block is.
+                wraps |= local && !self.is_async(r.id) && r.generics.types.iter().any(is_held);
+            });
+        }
+        wraps
     }
 
     fn is_future_trait(&self, r: &TraitDeclRef, of: TypeVarId) -> bool {
@@ -206,17 +245,21 @@ fn given(l: &mut Lower, x: Expr, held: &Held) -> Expr {
 
 /// `(cx) -> { poll(x, cx) }`, for `x` of a local type.
 fn poller(l: &mut Lower, x: Expr, poll: &FnPtr, output: &B) -> Expr {
+    let poll = &l.cx.to_copy(poll.clone());
     let FnPtrKind::Fun(id) = *poll.kind else {
         unreachable!("the method of an impl is a function")
     };
     if !l.cx.in_out(id).is_empty() {
         return l.cx.hole("`poll` of a future that BAML copies");
     }
-    let context = l.cx.k.fun_decls[id].signature.inputs[1].clone();
-    let cx = l.fresh(Some("cx".into()), context, Origin::Lambda);
+    let signature = (*l.cx.k.fun_decls[id].signature).clone();
+    let signature = crate::inst::instantiate(signature, &poll.generics);
+    let [this, context] = &signature.inputs[..] else {
+        unreachable!("`poll` takes a future and a context")
+    };
+    let cx = l.fresh(Some("cx".into()), context.clone(), Origin::Lambda);
     // Each call polls the same one.
-    let t = l.cx.k.fun_decls[id].signature.inputs[0].clone();
-    let of = l.fresh(Some("future".into()), t, Origin::User);
+    let of = l.fresh(Some("future".into()), this.clone(), Origin::User);
     l.prelude.push(Stmt::Set(of, x));
     let call = l.local_call(id, poll, vec![Expr::Local(of), Expr::Local(cx)]);
     let result = B::Union(
@@ -239,8 +282,13 @@ pub(crate) fn coerced(
     let Some(Held::Future(_)) = l.cx.future(to, params) else {
         return None;
     };
-    let held = l.cx.future(t, l.g)?;
-    Some(given(l, x, &held))
+    Some(match l.cx.future(t, l.g) {
+        Some(held) => given(l, x, &held),
+        None => {
+            let t = l.cx.ty_str(t);
+            l.cx.hole(format!("{t} as any future"))
+        }
+    })
 }
 
 /// A call of `poll`: with the future alone, it is an `.await`.
@@ -251,7 +299,12 @@ pub(crate) fn poll(l: &mut Lower, f: &FnOperand, args: &[Expr], tys: &[Ty]) -> O
     if !l.cx.is_poll(f) {
         return None;
     }
-    let held = l.cx.future(&tys[0], l.g);
+    let held = match l.cx.future(&tys[0], l.g) {
+        Some(Held::Future(output)) => Some(Held::Future(output)),
+        // The call says more about a local type than the type alone: its
+        // output can be a parameter that only the impl's bounds name.
+        held => called(l, f).or(held),
+    };
     let of = args[0].clone();
     Some(Mapped::Expr(match (held, args) {
         (None, _) => {
@@ -270,6 +323,15 @@ pub(crate) fn poll(l: &mut Lower, f: &FnOperand, args: &[Expr], tys: &[Ty]) -> O
         // A call of a method of its own.
         _ => return None,
     }))
+}
+
+/// The future of a local type that `f`, a `poll`, is of.
+fn called(l: &Lower, f: &FnPtr) -> Option<Held> {
+    let (id, args) = crate::inst::callee(l.cx, f)?;
+    let polled = crate::inst::signature_of(l.cx, f)?.output;
+    let output = polled.as_adt()?.generics.types.iter().next()?;
+    let poll = FnPtr::new(FnPtrKind::Fun(id), args);
+    Some(Held::Local(poll, l.cx.ty(output, l.g)))
 }
 
 /// `e` when `x` is `rstd.future(() -> { e })`.

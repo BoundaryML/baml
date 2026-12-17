@@ -290,7 +290,7 @@ fn batches(units: &[Unit], tests: bool) -> Vec<Batch> {
         // A library other members need is compiled with and without its tests,
         // and Charon writes both to one file. One job at a time, the one that
         // nothing waits for, with the tests, comes last.
-        let jobs = member.then(|| "--jobs=1".to_owned());
+        let jobs = (member && tests).then(|| "--jobs=1".to_owned());
         let together: Vec<usize> = of_group()
             .filter(|(_, u)| !shared.contains(&u.package))
             .map(|(i, _)| i)

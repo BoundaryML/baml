@@ -199,6 +199,7 @@ fn wanted_use(cx: &Cx, generic: &BTreeSet<FunDeclId>, f: &FnPtr) -> Option<Wante
             || bounds_no_class(cx, &args)
             || cx.wraps_list(&d.signature, &args)
             || cx.gives_items(&d.signature, &d.generics)
+            || cx.wraps_future(d, &args)
             || cx.cloned_arg(f, false).is_some())
     {
         return None;
@@ -367,18 +368,18 @@ pub(crate) fn writer_methods(cx: &Cx, f: &FnPtr) -> Option<[FnPtr; 2]> {
     Some([method("write")?, method("flush")?])
 }
 
-/// The methods of the writer or iterator `f` is called on that its port calls
+/// The methods of the writer, iterator or future `f` is called on that its port calls
 /// instead.
 pub(crate) fn called_for(cx: &Cx, f: &FnPtr) -> Vec<FnPtr> {
     let bytes = writer_methods(cx, f).into_iter().flatten();
     let mut all: Vec<FnPtr> = bytes.chain(text_writer(cx, f)).collect();
     let of_trait = match &*f.kind {
-        FnPtrKind::Trait(tref, _) => cx.next_of(tref),
+        FnPtrKind::Trait(tref, _) => cx.step_of(tref),
         FnPtrKind::Fun(_) => None,
     };
     let given = f.generics.trait_refs.iter();
     all.extend(of_trait);
-    all.extend(given.filter_map(|t| cx.next_of(&t.0.skip_binder)));
+    all.extend(given.filter_map(|t| cx.step_of(&t.0.skip_binder)));
     all
 }
 

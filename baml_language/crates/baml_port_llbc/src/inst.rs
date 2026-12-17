@@ -5,11 +5,12 @@
 //! declarations still port to BAML.
 
 use crate::cx::Cx;
+use crate::iter::var;
 use charon_lib::ast::{
     AstVisitable, ClauseDbVar, ClauseReplacement, ConstGenericDbVar, ConstantExprKind, DeBruijnId,
-    DeBruijnVar, FnPtr, FnPtrKind, FunDeclId, FunSig, GenericArgs, GenericParams, OutlivesPred,
-    Region, RegionDbVar, TraitRef, TraitRefKind, TranslatedCrate, Ty, TyKind, TyVisitable,
-    TypeDbVar, TypeDeclId, TypeDeclRef, VarsVisitor,
+    DeBruijnVar, FnPtr, FnPtrKind, FunDeclId, FunSig, GenericArgs, GenericParams, IndexVec,
+    OutlivesPred, PolyTraitRef, Region, RegionDbVar, TraitImpl, TraitRef, TraitRefKind,
+    TranslatedCrate, Ty, TyKind, TyVisitable, TypeDbVar, TypeDeclId, TypeDeclRef, VarsVisitor,
 };
 use std::cmp::Ordering;
 
@@ -104,7 +105,7 @@ pub(crate) fn lasting(k: &TranslatedCrate, g: &GenericParams, args: &GenericArgs
         let TyKind::TypeVar(v) = t.kind() else {
             continue;
         };
-        if let Some(arg) = args.types.get_mut(crate::iter::var(*v))
+        if let Some(arg) = args.types.get_mut(var(*v))
             && let TyKind::Ref(_, to, kind) = arg.kind()
         {
             *arg = TyKind::Ref(Region::Static, to.clone(), *kind).into_ty();
@@ -138,6 +139,54 @@ pub(crate) fn instantiate<T: TyVisitable>(x: T, args: &GenericArgs) -> T {
 /// `args` don't give.
 pub(crate) fn try_instantiate<T: TyVisitable>(x: T, args: &GenericArgs) -> Option<T> {
     bound(x).try_substitute(args).ok()
+}
+
+/// The arguments at which `imp` is the impl for the type `of`; `None` when it
+/// is for other uses of that type. Only a use of the impl has the proofs of
+/// its bounds, so these arguments have unknown ones, which still say what
+/// they are of.
+pub(crate) fn impl_args(imp: &TraitImpl, of: &TypeDeclRef) -> Option<GenericArgs> {
+    let header = imp.impl_trait.generics.types.iter().next()?.as_adt()?;
+    let g = &imp.generics;
+    let mut regions = vec![Region::Erased; g.regions.len()];
+    for (own, given) in header.generics.regions.iter().zip(&of.generics.regions) {
+        if let Region::Var(v) = own {
+            regions[var(*v).index()] = given.clone();
+        }
+    }
+    let mut types = vec![None; g.types.len()];
+    for (own, given) in header.generics.types.iter().zip(&of.generics.types) {
+        match own.kind() {
+            TyKind::TypeVar(v) => types[var(*v).index()] = Some(given.clone()),
+            _ if own == given => {}
+            _ => return None,
+        }
+    }
+    let mut consts = vec![None; g.const_generics.len()];
+    let given = &of.generics.const_generics;
+    for (own, given) in header.generics.const_generics.iter().zip(given) {
+        match own.kind() {
+            ConstantExprKind::Var(v) => consts[var(*v).index()] = Some(given.clone()),
+            _ if own == given => {}
+            _ => return None,
+        }
+    }
+    let mut args = GenericArgs {
+        regions: regions.into_iter().collect(),
+        types: types.into_iter().collect::<Option<_>>()?,
+        const_generics: consts.into_iter().collect::<Option<_>>()?,
+        trait_refs: IndexVec::new(),
+    };
+    for c in &g.trait_clauses {
+        let proof = try_instantiate(c.trait_.clone(), &args)?.map(|of| {
+            TraitRef::new(
+                TraitRefKind::Unknown("only a use of the impl has it".into()),
+                of,
+            )
+        });
+        args.trait_refs.push(PolyTraitRef(proof));
+    }
+    Some(args)
 }
 
 /// `x` with its item's own generics bound, as Charon's `substitute` takes it.

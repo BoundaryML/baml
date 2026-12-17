@@ -7,7 +7,7 @@
 //! adapters over either or over a local type that implements `Iterator`.
 
 use crate::cx::{Adt, Cx, Support, is_of};
-use crate::futures::Held;
+use crate::futures::{FUTURE, Held};
 use crate::ir::{Expr, Op, Origin, Stmt};
 use crate::lower::{Lower, big};
 use crate::std_num;
@@ -492,13 +492,15 @@ impl Cx<'_> {
         }
     }
 
-    /// The `next` of the iterator type that `bound` is a local impl for.
-    pub(crate) fn next_of(&self, bound: &TraitRef) -> Option<FnPtr> {
+    /// The `next` of the iterator, or the `poll` of the future, that `bound` is
+    /// a local impl for.
+    pub(crate) fn step_of(&self, bound: &TraitRef) -> Option<FnPtr> {
         let TraitRefKind::TraitImpl(of) = &bound.kind else {
             return None;
         };
         let imp = self.k.trait_impls.get(of.id)?;
-        if !imp.item_meta.is_local || self.item_key(imp.impl_trait.id) != ITERATOR {
+        let of_trait = self.item_key(imp.impl_trait.id);
+        if !imp.item_meta.is_local || !matches!(of_trait.as_str(), ITERATOR | FUTURE) {
             return None;
         }
         let id = imp.methods.get(TraitMethodId::ZERO)?.skip_binder.id;
@@ -594,7 +596,7 @@ fn type_var(t: &Ty) -> Option<TypeVarId> {
     }
 }
 
-pub(crate) fn var(v: DeBruijnVar<TypeVarId>) -> TypeVarId {
+pub(crate) fn var<Id>(v: DeBruijnVar<Id>) -> Id {
     match v {
         DeBruijnVar::Free(v) | DeBruijnVar::Bound(_, v) => v,
     }

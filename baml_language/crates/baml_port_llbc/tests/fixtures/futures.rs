@@ -222,3 +222,47 @@ fn in_traits() {
     assert_eq!(block_on(store.load("two")), None);
     assert_eq!(block_on(sized(One(10))), 23);
 }
+
+/// Its output is in terms of the bounds of its impl.
+struct Then<F, G> {
+    first: F,
+    then: G,
+}
+
+impl<T, G: Fn(F::Output) -> T, F: Future + Unpin> Future for Then<F, G>
+where
+    G: Unpin,
+{
+    type Output = Option<T>;
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match Pin::new(&mut this.first).poll(cx) {
+            Poll::Ready(value) => Poll::Ready(Some((this.then)(value))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+struct Same<F>(F);
+
+impl<F: Future + Unpin> Future for Same<F> {
+    type Output = F::Output;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        Pin::new(&mut self.0).poll(cx)
+    }
+}
+
+async fn combined() -> Option<usize> {
+    let text = Same(Countdown(2)).await;
+    let then = Then {
+        first: Same(Countdown(1)),
+        then: |s: &'static str| s.len(),
+    };
+    then.await.map(|n| n + text.len())
+}
+
+#[test]
+fn in_generic_types() {
+    assert_eq!(block_on(Same(Box::pin(add(1, 2)))), 3);
+    assert_eq!(block_on(combined()), Some(8));
+}
