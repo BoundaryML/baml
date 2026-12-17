@@ -56,3 +56,23 @@ impl<T: AsRawFd> AsDesc for &T {
 pub unsafe fn is_open<T: AsDesc>(file: T) -> bool {
     file.desc().0 >= 0
 }
+
+/// Like `tungstenite::stream::MaybeTlsStream`: bounds on the type, which an
+/// impl repeats and its methods use only some of.
+pub enum Stream<S: std::io::Read + std::io::Write> {
+    Plain(S),
+}
+
+impl<S: std::io::Read + std::io::Write> std::io::Write for Stream<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Stream::Plain(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Stream::Plain(s) => s.flush(),
+        }
+    }
+}

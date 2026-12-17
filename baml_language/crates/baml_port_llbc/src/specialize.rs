@@ -295,21 +295,22 @@ fn is_object(cx: &Cx, t: &Ty) -> bool {
 }
 
 /// The impl whose method `f` calls, or whose trait's own method.
-fn called_impl<'f>(
-    cx: &Cx,
-    f: &'f FnPtr,
-) -> Option<(charon_lib::ast::TraitImplId, &'f GenericArgs)> {
+fn called_impl(cx: &Cx, f: &FnPtr) -> Option<(charon_lib::ast::TraitImplId, GenericArgs)> {
     match &*f.kind {
         FnPtrKind::Trait(tref, _) => match &tref.kind {
-            TraitRefKind::TraitImpl(r) => Some((r.id, r.generics.as_ref())),
+            TraitRefKind::TraitImpl(r) => Some((r.id, r.generics.as_ref().clone())),
             _ => None,
         },
         FnPtrKind::Fun(id) => match &cx.k.fun_decls.get(*id)?.src {
-            FunSource::TraitImpl { impl_ref, .. } => Some((impl_ref.id, f.generics.as_ref())),
+            // In terms of the method's parameters, which a copy has none of.
+            FunSource::TraitImpl { impl_ref, .. } => {
+                let args = inst::try_instantiate(impl_ref.generics.as_ref().clone(), &f.generics)?;
+                Some((impl_ref.id, args))
+            }
             // Its first clause is that `Self` implements the trait.
             FunSource::TraitDefault { .. } => {
                 match &f.generics.trait_refs.iter().next()?.0.skip_binder.kind {
-                    TraitRefKind::TraitImpl(r) => Some((r.id, r.generics.as_ref())),
+                    TraitRefKind::TraitImpl(r) => Some((r.id, r.generics.as_ref().clone())),
                     _ => None,
                 }
             }
@@ -343,7 +344,7 @@ pub(crate) fn text_writer(cx: &Cx, f: &FnPtr) -> Option<FnPtr> {
     let (imp, args) = called_impl(cx, f)?;
     let imp = cx.k.trait_impls.get(imp)?;
     (imp.item_meta.is_local && cx.item_key(imp.impl_trait.id) == "core::fmt::Write")
-        .then(|| own_method(cx, imp, args, "write_str"))?
+        .then(|| own_method(cx, imp, &args, "write_str"))?
 }
 
 /// The `write` and `flush` of the writer that `f`, a method `io::Write`
@@ -358,10 +359,10 @@ pub(crate) fn writer_methods(cx: &Cx, f: &FnPtr) -> Option<[FnPtr; 2]> {
     let of = imp.impl_trait.generics.types.iter().next()?;
     let is_enum = matches!(of.kind(), TyKind::Adt(r)
         if matches!(cx.adt(r), Adt::DataEnum(_) | Adt::UnitEnum(_)));
-    if !is_enum && !bounds_no_class(cx, args) {
+    if !is_enum && !bounds_no_class(cx, &args) {
         return None;
     }
-    let method = |name| own_method(cx, imp, args, name);
+    let method = |name| own_method(cx, imp, &args, name);
     Some([method("write")?, method("flush")?])
 }
 

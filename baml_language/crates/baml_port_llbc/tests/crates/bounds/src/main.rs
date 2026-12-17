@@ -1,6 +1,7 @@
 //! Calls generic functions of another crate, some of whose bounds are unused.
 
-use sinks::{Matcher, Printer, Sink};
+use sinks::{Matcher, Printer, Sink, Stream};
+use std::io::{Read, Write};
 use std::path::Path;
 
 struct Word(&'static str);
@@ -18,7 +19,36 @@ fn show<M: Matcher, W: ToString>(sink: Sink<'_, M, W>, text: &str) {
     }
 }
 
+/// Takes what is written, and gives nothing to read.
+struct Buf(Vec<u8>);
+
+impl Read for Buf {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Write for Buf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn put<W: Write>(w: &mut W) -> std::io::Result<()> {
+    w.write_all(b"hi")?;
+    w.flush()
+}
+
 fn main() {
+    let mut stream = Stream::Plain(Buf(vec![]));
+    println!("{:?}", put(&mut stream));
+    let Stream::Plain(inner) = stream;
+    println!("{:?}", inner.0);
     let word = Word("b");
     let mut numbers = Printer { out: vec![1, 2] };
     show(numbers.sink_with_path(&word, "dir/a"), "ab");

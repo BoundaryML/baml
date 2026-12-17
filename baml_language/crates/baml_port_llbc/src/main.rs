@@ -119,6 +119,11 @@ enum Cmd {
         no_tests: bool,
         #[arg(long, env = "CHARON", default_value = "charon")]
         charon: PathBuf,
+        /// Keep Charon's translations in this directory, and reuse those a
+        /// run left there instead of running Charon again. For working on
+        /// this tool: nothing checks that they are still current.
+        #[arg(long, hide = true)]
+        charon_out: Option<PathBuf>,
     },
     /// Port an LLBC file (JSON) Charon already wrote. With no sources at
     /// hand, the bindings of bound functions only panic.
@@ -173,13 +178,14 @@ fn main() -> Result<()> {
             charon,
             package,
             no_tests,
+            charon_out,
             ..
         } => {
             let dir = &dir
                 .canonicalize()
                 .with_context(|| format!("finding {}", dir.display()))?;
             let ws = cargo::Workspace::load(dir, package.as_deref(), !no_tests)?;
-            let data = cargo::translate(charon, dir, &ws)?;
+            let data = cargo::translate(charon, dir, &ws, charon_out.as_deref())?;
             (data, patch::from_cargo(dir, &cli.out, &ws)?)
         }
         Cmd::Fill => {

@@ -328,14 +328,27 @@ fn batches(units: &[Unit], tests: bool) -> Vec<Batch> {
 }
 
 /// Translates the workspace at `dir` and its dependency closure into one crate.
-pub(crate) fn translate(charon: &Path, dir: &Path, ws: &Workspace) -> Result<CrateData> {
+/// With `kept`, Charon's translations are kept there, and a batch whose
+/// translation is there already is not run again; the merged crate is
+/// written there too.
+pub(crate) fn translate(
+    charon: &Path,
+    dir: &Path,
+    ws: &Workspace,
+    kept: Option<&Path>,
+) -> Result<CrateData> {
     let units = units(&ws.meta, &ws.graph)?;
 
     let tmp = tempfile::tempdir().context("creating a scratch directory")?;
+    let out = kept.unwrap_or(tmp.path());
     let mut files = vec![None; units.len()];
     for (n, batch) in batches(&units, ws.tests).iter().enumerate() {
-        let dest = tmp.path().join(format!("batch_{n}"));
-        run_charon(charon, dir, &dest, batch.test, &batch.args)?;
+        let dest = out.join(format!("batch_{n}"));
+        let done = out.join(format!("batch_{n}.done"));
+        if !done.exists() {
+            run_charon(charon, dir, &dest, batch.test, &batch.args)?;
+            std::fs::write(&done, batch.args.join(" "))?;
+        }
         for entry in std::fs::read_dir(&dest)? {
             let entry = entry?;
             let file_name = entry.file_name().to_string_lossy().into_owned();
@@ -361,7 +374,14 @@ pub(crate) fn translate(charon: &Path, dir: &Path, ws: &Workspace) -> Result<Cra
         .collect::<Result<Vec<_>>>()?;
     keep_overrides(&mut krates);
     plain_impl_names(&mut krates);
-    Ok(merge(krates, ws.name.clone()))
+    let merged = merge(krates, ws.name.clone());
+    if let Some(dir) = kept {
+        let file = dir.join("merged.llbc");
+        merged
+            .serialize_to_files(vec![(file, SerializationFormat::Postcard)], true)
+            .map_err(|()| anyhow::anyhow!("writing the merged crate to {}", dir.display()))?;
+    }
+    Ok(merged)
 }
 
 /// Leaves the proofs of their bounds out of the types that impls are named by.
