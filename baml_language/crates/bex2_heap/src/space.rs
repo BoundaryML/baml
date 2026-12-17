@@ -25,26 +25,12 @@ pub fn os_page_size() -> usize {
 
 #[cfg(unix)]
 fn detect_os_page_size() -> usize {
-    unsafe extern "C" {
-        fn sysconf(name: std::ffi::c_int) -> std::ffi::c_long;
+    let raw = crate::os_vm::page_size();
+    if raw.is_power_of_two() && raw >= 4096 {
+        raw
+    } else {
+        4096
     }
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd",
-        target_os = "dragonfly"
-    ))]
-    const SC_PAGESIZE: std::ffi::c_int = 29;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    const SC_PAGESIZE: std::ffi::c_int = 30;
-
-    let raw = unsafe { sysconf(SC_PAGESIZE) };
-    usize::try_from(raw)
-        .ok()
-        .filter(|&v| v.is_power_of_two() && v >= 4096)
-        .unwrap_or(4096)
 }
 
 #[cfg(windows)]
@@ -119,51 +105,18 @@ impl Space {
         let page = os_page_size();
         #[cfg(unix)]
         if aligned >= page && page.is_power_of_two() {
-            unsafe extern "C" {
-                fn mmap(
-                    addr: *mut std::ffi::c_void,
-                    len: usize,
-                    prot: std::ffi::c_int,
-                    flags: std::ffi::c_int,
-                    fd: std::ffi::c_int,
-                    offset: i64,
-                ) -> *mut std::ffi::c_void;
-            }
-            const PROT_READ_WRITE: std::ffi::c_int = 0x01 | 0x02;
-            #[cfg(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "freebsd",
-                target_os = "netbsd",
-                target_os = "openbsd",
-                target_os = "dragonfly"
-            ))]
-            const MAP_PRIVATE_ANON: std::ffi::c_int = 0x0002 | 0x1000;
-            #[cfg(any(target_os = "linux", target_os = "android"))]
-            const MAP_PRIVATE_ANON: std::ffi::c_int = 0x0002 | 0x0020;
-
             let mapped_len = aligned
                 .checked_add(page - 1)
                 .map(|v| v & !(page - 1))
                 .expect("semi-space mmap size overflow");
 
-            let ptr = unsafe {
-                mmap(
-                    std::ptr::null_mut(),
-                    mapped_len,
-                    PROT_READ_WRITE,
-                    MAP_PRIVATE_ANON,
-                    -1,
-                    0,
-                )
-            };
-            if ptr == usize::MAX as *mut std::ffi::c_void || ptr.is_null() {
+            let Ok(ptr) = crate::os_vm::map_rw(mapped_len, false) else {
                 let layout = Layout::from_size_align(mapped_len, page.max(VALUE_ALIGN))
                     .expect("valid space layout");
                 handle_alloc_error(layout);
-            }
+            };
             return Self {
-                start: ptr.cast::<u8>(),
+                start: ptr,
                 size: aligned,
                 align: page.max(VALUE_ALIGN),
                 mapped_len,
@@ -225,24 +178,9 @@ impl Space {
         let _ = len;
 
         #[cfg(unix)]
-        {
-            unsafe extern "C" {
-                fn madvise(
-                    addr: *mut std::ffi::c_void,
-                    len: usize,
-                    advice: std::ffi::c_int,
-                ) -> std::ffi::c_int;
-            }
-            // On Darwin (macOS/iOS), `MADV_DONTNEED` does NOT drop physical pages from
-            // `phys_footprint`; `MADV_FREE_REUSABLE` (7) returns pages to the OS ledger.
-            // On Linux, `MADV_DONTNEED` (4) immediately drops and zero-fills physical pages.
-            #[cfg(any(target_os = "macos", target_os = "ios"))]
-            const RELEASE_ADVICE: std::ffi::c_int = 7;
-            #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-            const RELEASE_ADVICE: std::ffi::c_int = 4;
-            unsafe {
-                let _ = madvise(aligned_start as *mut std::ffi::c_void, len, RELEASE_ADVICE);
-            }
+        // SAFETY: the page-aligned interior of this spare space, which holds no live objects.
+        unsafe {
+            crate::os_vm::release_pages(aligned_start, len);
         }
 
         #[cfg(windows)]
@@ -271,17 +209,8 @@ impl Space {
     /// Reclaims a previously released (`MADV_FREE_REUSABLE`) spare space before
     /// writing into it again so Darwin's physical-footprint ledger stays accurate.
     pub fn reclaim_for_reuse(&self) {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        #[cfg(unix)]
         {
-            unsafe extern "C" {
-                fn madvise(
-                    addr: *mut std::ffi::c_void,
-                    len: usize,
-                    advice: std::ffi::c_int,
-                ) -> std::ffi::c_int;
-            }
-            const MADV_FREE_REUSE: std::ffi::c_int = 8;
-
             if self.start.is_null() || self.size == 0 {
                 return;
             }
@@ -293,12 +222,8 @@ impl Space {
             if aligned_start >= aligned_end {
                 return;
             }
-            let len = aligned_end - aligned_start;
-            #[cfg(not(any(unix, windows)))]
-            let _ = len;
-            unsafe {
-                let _ = madvise(aligned_start as *mut std::ffi::c_void, len, MADV_FREE_REUSE);
-            }
+            // SAFETY: the page-aligned interior of this space, which it owns.
+            unsafe { crate::os_vm::reclaim_pages(aligned_start, aligned_end - aligned_start) };
         }
     }
 }
@@ -308,12 +233,8 @@ impl Drop for Space {
         if !self.start.is_null() && self.size > 0 {
             #[cfg(unix)]
             if self.mapped_len > 0 {
-                unsafe extern "C" {
-                    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> std::ffi::c_int;
-                }
-                unsafe {
-                    let _ = munmap(self.start.cast::<std::ffi::c_void>(), self.mapped_len);
-                }
+                // SAFETY: `start[..mapped_len]` is this space's own mapping.
+                unsafe { crate::os_vm::unmap(self.start, self.mapped_len) };
                 return;
             }
             let layout =

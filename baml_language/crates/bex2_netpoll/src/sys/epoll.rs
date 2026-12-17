@@ -1,54 +1,45 @@
 //! Linux `epoll` backend (`epoll_create1(EPOLL_CLOEXEC)`, `EPOLLET | EPOLLIN | EPOLLOUT | EPOLLRDHUP`,
 //! `eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)` for lock-free coalesced `wake()`, and `pidfd_open`
 //! for `std_process` child exit).
+//!
+//! Every call is a raw syscall through `rustix`'s `linux_raw` backend; libc is not on the path.
 
 use std::{
     io,
-    os::fd::RawFd,
+    mem::MaybeUninit,
+    os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd, RawFd},
     sync::atomic::{AtomicBool, Ordering},
+};
+
+use rustix::{
+    event::{
+        EventfdFlags, Timespec,
+        epoll::{self, CreateFlags, EventData, EventFlags},
+        eventfd,
+    },
+    io::Errno,
+    process::{Pid, PidfdFlags, pidfd_open},
 };
 
 use super::{Interest, ProcRegOutcome, SysEvent};
 use crate::poll_desc::WAKE_TOKEN;
 
 pub(crate) struct SysPoller {
-    epfd: RawFd,
-    wake_fd: RawFd,
+    epfd: OwnedFd,
+    wake_fd: OwnedFd,
     wake_pending: AtomicBool,
 }
 
 impl SysPoller {
     pub(crate) fn new() -> io::Result<Self> {
-        // SAFETY: Valid `epoll_create1` flag.
-        let epfd = unsafe { libc::epoll_create1(libc::EPOLL_CLOEXEC) };
-        if epfd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: Valid `eventfd` flags.
-        let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if wake_fd < 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: Close owned `epfd` on init error.
-            unsafe { libc::close(epfd) };
-            return Err(err);
-        }
-
-        let mut ev = libc::epoll_event {
-            events: (libc::EPOLLIN | libc::EPOLLET) as u32,
-            u64: WAKE_TOKEN,
-        };
-        // SAFETY: Valid `epfd`, `wake_fd`, and `epoll_event`.
-        let rc = unsafe { libc::epoll_ctl(epfd, libc::EPOLL_CTL_ADD, wake_fd, &raw mut ev) };
-        if rc < 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: Close owned FDs on init error.
-            unsafe {
-                libc::close(wake_fd);
-                libc::close(epfd);
-            }
-            return Err(err);
-        }
-
+        let epfd = epoll::create(CreateFlags::CLOEXEC)?;
+        let wake_fd = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)?;
+        epoll::add(
+            &epfd,
+            &wake_fd,
+            EventData::new_u64(WAKE_TOKEN),
+            EventFlags::IN | EventFlags::ET,
+        )?;
         Ok(Self {
             epfd,
             wake_fd,
@@ -57,48 +48,39 @@ impl SysPoller {
     }
 
     pub(crate) fn register_fd(&self, fd: RawFd, token: u64, interest: Interest) -> io::Result<()> {
-        let mut mask = libc::EPOLLET | libc::EPOLLRDHUP;
+        let mut flags = EventFlags::ET | EventFlags::RDHUP;
         match interest {
-            Interest::ReadOnly => mask |= libc::EPOLLIN,
-            Interest::WriteOnly => mask |= libc::EPOLLOUT,
-            Interest::ReadWrite => mask |= libc::EPOLLIN | libc::EPOLLOUT,
+            Interest::ReadOnly => flags |= EventFlags::IN,
+            Interest::WriteOnly => flags |= EventFlags::OUT,
+            Interest::ReadWrite => flags |= EventFlags::IN | EventFlags::OUT,
         }
-        let mut ev = libc::epoll_event {
-            events: mask as u32,
-            u64: token,
-        };
-        // SAFETY: Valid `epfd`, `fd`, and `epoll_event`.
-        let rc = unsafe { libc::epoll_ctl(self.epfd, libc::EPOLL_CTL_ADD, fd, &raw mut ev) };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        // SAFETY: the caller keeps `fd` open for the duration of this call.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        epoll::add(&self.epfd, fd, EventData::new_u64(token), flags)?;
         Ok(())
     }
 
     pub(crate) fn deregister_fd(&self, fd: RawFd) {
-        // SAFETY: Best-effort removal (`close(fd)` also removes from epoll).
-        let _ =
-            unsafe { libc::epoll_ctl(self.epfd, libc::EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+        // SAFETY: the caller keeps `fd` open for the duration of this call.
+        let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+        // Best-effort removal (`close(fd)` also removes from epoll).
+        let _ = epoll::delete(&self.epfd, fd);
     }
 
     pub(crate) fn register_proc_exit(&self, pid: u32, token: u64) -> io::Result<ProcRegOutcome> {
-        // SAFETY: `SYS_pidfd_open(pid, 0)` returns a pollable FD or -1 (ESRCH if exited).
-        let raw_fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0u32) };
-        if raw_fd < 0 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::ESRCH) {
-                return Ok(ProcRegOutcome::AlreadyExited);
-            }
-            return Err(err);
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        let pidfd = raw_fd as RawFd;
-        if let Err(err) = self.register_fd(pidfd, token, Interest::ReadOnly) {
-            // SAFETY: Close `pidfd` on registration failure.
-            unsafe { libc::close(pidfd) };
-            return Err(err);
-        }
-        Ok(ProcRegOutcome::PidFd(i64::from(pidfd)))
+        let pid = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let pidfd = match pidfd_open(pid, PidfdFlags::empty()) {
+            Ok(fd) => fd,
+            Err(Errno::SRCH) => return Ok(ProcRegOutcome::AlreadyExited),
+            Err(err) => return Err(err.into()),
+        };
+        // On failure `pidfd` drops and closes.
+        self.register_fd(pidfd.as_raw_fd(), token, Interest::ReadOnly)?;
+        // Ownership moves to the caller, which closes it on deregistration.
+        Ok(ProcRegOutcome::PidFd(i64::from(pidfd.into_raw_fd())))
     }
 
     #[allow(dead_code, clippy::unused_self)]
@@ -109,59 +91,50 @@ impl SysPoller {
         if self.wake_pending.swap(true, Ordering::AcqRel) {
             return;
         }
-        let one: u64 = 1;
-        // SAFETY: Writing 8 bytes to non-blocking `eventfd`.
-        let _ = unsafe { libc::write(self.wake_fd, (&raw const one).cast(), size_of::<u64>()) };
+        let _ = rustix::io::write(&self.wake_fd, &1u64.to_ne_bytes());
     }
 
     pub(crate) fn poll(&self, timeout_ns: u64, out: &mut [SysEvent]) -> io::Result<usize> {
         const MAX_BATCH: usize = 256;
         let cap = out.len().min(MAX_BATCH);
-        let mut raw = [libc::epoll_event { events: 0, u64: 0 }; MAX_BATCH];
+        let mut raw = [MaybeUninit::<epoll::Event>::uninit(); MAX_BATCH];
 
-        let timeout_ms: libc::c_int = if timeout_ns == u64::MAX {
-            -1
-        } else if timeout_ns == 0 {
-            0
+        let timeout = if timeout_ns == u64::MAX {
+            None
         } else {
-            // Round up sub-millisecond positive timeouts to 1 ms to avoid busy-spinning.
-            let ms = timeout_ns.div_ceil(1_000_000);
-            ms.min(libc::c_int::MAX as u64) as libc::c_int
+            // Round up sub-millisecond positive timeouts to 1 ms to avoid busy-spinning,
+            // and stay within `epoll_pwait`'s `c_int` millisecond range.
+            let ms = timeout_ns.div_ceil(1_000_000).min(i32::MAX as u64);
+            Some(Timespec {
+                tv_sec: (ms / 1_000) as i64,
+                tv_nsec: ((ms % 1_000) * 1_000_000) as i64,
+            })
         };
 
-        // SAFETY: Valid `epfd` and `raw[..cap]`.
-        let rc = unsafe {
-            libc::epoll_wait(self.epfd, raw.as_mut_ptr(), cap as libc::c_int, timeout_ms)
+        let (events, _) = match epoll::wait(&self.epfd, &mut raw[..cap], timeout.as_ref()) {
+            Ok(got) => got,
+            Err(Errno::INTR) => return Ok(0),
+            Err(err) => return Err(err.into()),
         };
-        if rc < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == io::ErrorKind::Interrupted {
-                return Ok(0);
-            }
-            return Err(err);
-        }
 
-        let n = rc as usize;
         let mut written = 0usize;
-        for ev in raw.iter().take(n) {
-            let token = ev.u64;
+        for ev in events.iter() {
+            let token = ev.data.u64();
             if token == WAKE_TOKEN {
-                let mut sink: u64 = 0;
+                let mut sink = [0u8; 8];
                 // Drain eventfd counter BEFORE clearing `wake_pending` so no wake is lost.
-                // SAFETY: Reading 8 bytes from non-blocking `eventfd`.
-                let _ =
-                    unsafe { libc::read(self.wake_fd, (&raw mut sink).cast(), size_of::<u64>()) };
+                let _ = rustix::io::read(&self.wake_fd, &mut sink);
                 self.wake_pending.store(false, Ordering::SeqCst);
                 continue;
             }
-            let flags = ev.events as libc::c_int;
-            let is_err = (flags & libc::EPOLLERR) != 0;
-            let is_hup = (flags & libc::EPOLLHUP) != 0;
-            let is_rdhup = (flags & libc::EPOLLRDHUP) != 0;
+            let flags = ev.flags;
+            let is_err = flags.contains(EventFlags::ERR);
+            let is_hup = flags.contains(EventFlags::HUP);
+            let is_rdhup = flags.contains(EventFlags::RDHUP);
             out[written] = SysEvent {
                 token,
-                readable: (flags & libc::EPOLLIN) != 0 || is_rdhup || is_err || is_hup,
-                writable: (flags & libc::EPOLLOUT) != 0 || is_err || is_hup,
+                readable: flags.contains(EventFlags::IN) || is_rdhup || is_err || is_hup,
+                writable: flags.contains(EventFlags::OUT) || is_err || is_hup,
                 error: is_err,
                 read_eof: is_rdhup || is_hup,
                 write_eof: is_hup,
@@ -169,15 +142,5 @@ impl SysPoller {
             written += 1;
         }
         Ok(written)
-    }
-}
-
-impl Drop for SysPoller {
-    fn drop(&mut self) {
-        // SAFETY: Owned FDs closed once on drop.
-        unsafe {
-            libc::close(self.wake_fd);
-            libc::close(self.epfd);
-        }
     }
 }

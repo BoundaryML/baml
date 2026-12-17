@@ -109,7 +109,7 @@ pub fn reachable_user_rust_crates(
     program: &LinkedMirProgram,
     roots: &CompileRoots,
 ) -> Vec<NeededRustCrate> {
-    reach::analyze(program, roots)
+    reach::analyze_with(program, roots, reach::ReachOptions::native())
         .needed_rust_crate_targets
         .into_iter()
         .filter(|c| !c.is_stdlib)

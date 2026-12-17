@@ -26,5 +26,8 @@ workspace = true
 baml_type = { workspace = true }
 bex2_heap_types = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = [ "mm", "param" ] }
+
 [package.metadata.ci]
 wasm_support = true

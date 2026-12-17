@@ -16,6 +16,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(all(target_os = "linux", not(baml_loom)))]
+use rustix::thread::futex;
+
 #[cfg(any(not(target_os = "linux"), baml_loom))]
 use crate::sync_primitives::{Condvar, Mutex};
 use crate::{
@@ -510,15 +513,7 @@ impl OSWorkerParker {
             // SeqCst swap pairs with park()'s EMPTY -> PARKED CAS and FUTEX_WAIT check.
             let prev = self.state.swap(token, Ordering::SeqCst);
             if prev == PARKER_PARKED {
-                // SAFETY: Valid futex word address, wake 1 private waiter.
-                unsafe {
-                    libc::syscall(
-                        libc::SYS_futex,
-                        (&raw const self.state).cast::<u32>(),
-                        libc::FUTEX_WAKE | libc::FUTEX_PRIVATE_FLAG,
-                        1i32,
-                    );
-                }
+                let _ = futex::wake(&self.state, futex::Flags::PRIVATE, 1);
             }
         }
         #[cfg(any(not(target_os = "linux"), baml_loom))]
@@ -557,16 +552,8 @@ impl OSWorkerParker {
                     .is_ok()
                 {
                     while self.state.load(Ordering::Acquire) == PARKER_PARKED {
-                        // SAFETY: Valid futex word address, wait while state == PARKER_PARKED.
-                        unsafe {
-                            libc::syscall(
-                                libc::SYS_futex,
-                                (&raw const self.state).cast::<u32>(),
-                                libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                                PARKER_PARKED,
-                                ptr::null::<libc::timespec>(),
-                            );
-                        }
+                        let _ =
+                            futex::wait(&self.state, futex::Flags::PRIVATE, PARKER_PARKED, None);
                     }
                 }
             }
@@ -621,20 +608,11 @@ impl OSWorkerParker {
                 )
                 .is_ok()
             {
-                let ts = libc::timespec {
-                    tv_sec: libc::time_t::try_from(timeout.as_secs()).unwrap_or(libc::time_t::MAX),
-                    tv_nsec: libc::c_long::from(timeout.subsec_nanos()),
+                let ts = futex::Timespec {
+                    tv_sec: i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX),
+                    tv_nsec: i64::from(timeout.subsec_nanos()),
                 };
-                // SAFETY: Valid futex word address and relative timeout `timespec`.
-                unsafe {
-                    libc::syscall(
-                        libc::SYS_futex,
-                        (&raw const self.state).cast::<u32>(),
-                        libc::FUTEX_WAIT | libc::FUTEX_PRIVATE_FLAG,
-                        PARKER_PARKED,
-                        &raw const ts,
-                    );
-                }
+                let _ = futex::wait(&self.state, futex::Flags::PRIVATE, PARKER_PARKED, Some(&ts));
                 self.state.store(PARKER_EMPTY, Ordering::Release);
             } else {
                 let _ = self.try_consume_notification();

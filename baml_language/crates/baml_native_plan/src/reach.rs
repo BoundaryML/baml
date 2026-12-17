@@ -552,6 +552,8 @@ enum Bep092Dispatch<'a> {
     NativeIntrinsic,
     /// `reflect._render_cause`, lowered directly to resumable `baml_rt_value_to_string_start`.
     ReflectRenderCause,
+    /// `baml.io.print` / `eprint` under [`ReachOptions::direct_syscalls`].
+    SysWrite(StdStream),
     /// BEP-092 C-ABI symbol exported directly by `bex2_runtime`.
     RuntimeBuiltin,
     /// BEP-092 C-ABI symbol exported by a separate `lib<crate>.a` archive.
@@ -577,6 +579,18 @@ fn classify_builtin(
     let crate_name = rust
         .as_ref()
         .map(|meta| effective_rust_crate(program, lf, meta));
+    if options.direct_syscalls
+        && kind == PackageKind::Language(LangPackage::Baml)
+        && let FuncKey::Free(ln) = &lf.key
+        && let [ns] = ln.namespace().as_slice()
+        && ns.as_str() == "io"
+    {
+        match ln.name().as_str() {
+            "print" => return Bep092Dispatch::SysWrite(StdStream::Stdout),
+            "eprint" => return Bep092Dispatch::SysWrite(StdStream::Stderr),
+            _ => {}
+        }
+    }
     match (kind, crate_name) {
         _ if reflect_free(&["call_any"]) && crate_name.flatten().is_none() => {
             Bep092Dispatch::NativeIntrinsic
@@ -623,6 +637,9 @@ pub enum BuiltinCallee {
     NativeIntrinsic,
     /// `reflect._render_cause`, lowered natively to resumable `baml_rt_value_to_string_start`.
     ReflectRenderCause,
+    /// `baml.io.print` / `eprint`, lowered natively to `baml_rt_sys_write`: a
+    /// direct `write(2)` that skips the `std_io` glue and its scheduler round trip.
+    SysWrite(StdStream),
     /// A BEP-092 `rust function` with a C symbol.
     Rust(Bep092RustFnSpec),
     /// A BEP-092 `rust function` whose key has no C symbol (an impl or
@@ -631,6 +648,14 @@ pub enum BuiltinCallee {
     /// Not implemented natively: calls raise through
     /// `baml_rt_unimplemented_native_stdlib` with this symbol.
     Unimplemented(String),
+}
+
+/// A standard output stream, numbered as its file descriptor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum StdStream {
+    Stdout = 1,
+    Stderr = 2,
 }
 
 /// A sorted, deduplicated table with a position lookup.
@@ -765,6 +790,21 @@ pub struct ReachOptions {
     /// Resolve `reflect.Package._compile` and `reflect.Package._finish` to
     /// runtime builtins instead of unimplemented stubs.
     pub runtime_compile_natives: bool,
+    /// Lower `baml.io.print` / `eprint` to [`BuiltinCallee::SysWrite`] (a direct
+    /// `write(2)` on a file descriptor) instead of the `std_io` BEP-092 glue.
+    /// Native targets only: wasm has no file descriptors.
+    pub direct_syscalls: bool,
+}
+
+impl ReachOptions {
+    /// Options for a native (Cranelift) build.
+    pub const fn native() -> Self {
+        Self {
+            open_world: false,
+            runtime_compile_natives: false,
+            direct_syscalls: true,
+        }
+    }
 }
 
 /// Computes the deterministic reachable closure of `program` from `roots`.
@@ -1300,6 +1340,7 @@ impl<'a> ReachState<'a> {
             }
             Bep092Dispatch::NativeIntrinsic => BuiltinCallee::NativeIntrinsic,
             Bep092Dispatch::ReflectRenderCause => BuiltinCallee::ReflectRenderCause,
+            Bep092Dispatch::SysWrite(stream) => BuiltinCallee::SysWrite(stream),
             Bep092Dispatch::RuntimeBuiltin | Bep092Dispatch::ExternalCrate(_) => {
                 resolve_bep092_rust_fn_spec(program, fid)
                     .map_or(BuiltinCallee::UnmappedRust, BuiltinCallee::Rust)
@@ -1319,6 +1360,11 @@ impl<'a> ReachState<'a> {
                 }
                 self.seed_panics_for_native();
                 self.seed_reflect_types();
+                return;
+            }
+            // No crate, glue, or async runtime: just the `string` parameter.
+            Bep092Dispatch::SysWrite(_) => {
+                self.visit_signature(&lf.body);
                 return;
             }
             Bep092Dispatch::RuntimeBuiltin | Bep092Dispatch::ExternalCrate(_) => {}

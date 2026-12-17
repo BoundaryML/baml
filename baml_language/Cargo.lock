@@ -1346,8 +1346,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "libc",
  "percent-encoding",
+ "rustix",
  "rustls",
  "rustls-pemfile",
  "rustls-pki-types",
@@ -1367,6 +1367,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_type",
  "bex2_heap_types",
+ "rustix",
 ]
 
 [[package]]
@@ -1408,6 +1409,7 @@ dependencies = [
  "bex2_scheduler",
  "libc",
  "loom",
+ "rustix",
 ]
 
 [[package]]
@@ -1422,6 +1424,7 @@ dependencies = [
  "borsh",
  "libc",
  "num-bigint",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -1434,8 +1437,8 @@ dependencies = [
  "bex2_abi",
  "bex2_heap",
  "bex2_heap_types",
- "libc",
  "loom",
+ "rustix",
 ]
 
 [[package]]

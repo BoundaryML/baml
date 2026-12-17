@@ -38,7 +38,9 @@ serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_o
 thiserror = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
+# Signal handling (`sigaction`, `sigaltstack`, `ucontext_t`), which `rustix` does not model.
 libc = { workspace = true }
+rustix = { workspace = true, features = [ "stdio" ] }
 
 [dev-dependencies]
 borsh = { workspace = true }

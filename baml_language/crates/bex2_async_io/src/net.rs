@@ -10,13 +10,11 @@
 //!   [`AsyncTcpStream`] (zero extra buffering or copy).
 
 #[cfg(unix)]
-use std::os::fd::RawFd;
+use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::{
     future::Future,
     io,
-    net::{
-        IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6, ToSocketAddrs,
-    },
+    net::{Shutdown, SocketAddr, ToSocketAddrs},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -52,290 +50,195 @@ pub async fn resolve_socket_addrs(addr: &str) -> io::Result<Vec<SocketAddr>> {
 
 #[cfg(unix)]
 mod sys_sock {
-    use std::ptr;
+    //! Socket syscalls through `rustix`: raw syscalls on Linux, libSystem on Darwin.
+    //!
+    //! Functions taking a [`RawFd`] require the caller to keep it open for the
+    //! duration of the call (an `in_flight` guard, or ownership).
 
-    use super::{
-        IpAddr, Ipv4Addr, Ipv6Addr, RawFd, Shutdown, SocketAddr, SocketAddrV4, SocketAddrV6, io,
+    use std::{
+        mem::MaybeUninit,
+        os::fd::{BorrowedFd, OwnedFd},
     };
 
-    #[cfg(target_os = "linux")]
-    pub(super) const SEND_FLAGS: libc::c_int = libc::MSG_NOSIGNAL;
-    #[cfg(not(target_os = "linux"))]
-    pub(super) const SEND_FLAGS: libc::c_int = 0;
+    use rustix::{
+        io::Errno,
+        net::{self, AddressFamily, RecvFlags, SendFlags, SocketAddrAny, SocketType, sockopt},
+    };
 
-    pub(super) fn configure_nonblocking_cloexec(fd: RawFd) -> io::Result<()> {
-        // SAFETY: Valid `fd`.
-        let fl = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if fl < 0 {
-            return Err(io::Error::last_os_error());
+    use super::{RawFd, Shutdown, SocketAddr, io};
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const SEND_FLAGS: SendFlags = SendFlags::NOSIGNAL;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const SEND_FLAGS: SendFlags = SendFlags::empty();
+
+    /// `ENOTCONN`, as `io::Error::raw_os_error` reports it.
+    pub(super) const ENOTCONN: i32 = Errno::NOTCONN.raw_os_error();
+
+    #[inline]
+    fn borrow<'a>(fd: RawFd) -> BorrowedFd<'a> {
+        // SAFETY: see the module docs.
+        unsafe { BorrowedFd::borrow_raw(fd) }
+    }
+
+    /// Retries `f` while it fails with `EINTR`.
+    #[inline]
+    fn retry_intr<T>(mut f: impl FnMut() -> rustix::io::Result<T>) -> io::Result<T> {
+        loop {
+            match f() {
+                Err(Errno::INTR) => {}
+                other => return other.map_err(io::Error::from),
+            }
         }
-        // SAFETY: Valid `fd`.
-        if unsafe { libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: Valid `fd`.
-        let fd_fl = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-        if fd_fl >= 0 {
-            // SAFETY: Valid `fd`.
-            let _ = unsafe { libc::fcntl(fd, libc::F_SETFD, fd_fl | libc::FD_CLOEXEC) };
-        }
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly"
-        ))]
-        {
-            let one: libc::c_int = 1;
-            // SAFETY: Valid `fd` and `c_int` option value.
-            let _ = unsafe {
-                libc::setsockopt(
-                    fd,
-                    libc::SOL_SOCKET,
-                    libc::SO_NOSIGPIPE,
-                    (&raw const one).cast(),
-                    size_of::<libc::c_int>() as libc::socklen_t,
-                )
-            };
-        }
+    }
+
+    /// Makes `fd` non-blocking and close-on-exec, and on Darwin/BSD turns off
+    /// `SIGPIPE` (Linux passes `MSG_NOSIGNAL` per send instead). On Linux the
+    /// first two come from `SOCK_NONBLOCK | SOCK_CLOEXEC` at creation instead.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn configure(fd: &OwnedFd) -> io::Result<()> {
+        rustix::io::ioctl_fionbio(fd, true)?;
+        rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)?;
+        let _ = sockopt::set_socket_nosigpipe(fd, true);
         Ok(())
+    }
+
+    pub(super) fn create_socket(addr: SocketAddr, ty: SocketType) -> io::Result<OwnedFd> {
+        let domain = match addr {
+            SocketAddr::V4(_) => AddressFamily::INET,
+            SocketAddr::V6(_) => AddressFamily::INET6,
+        };
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            Ok(net::socket_with(
+                domain,
+                ty,
+                net::SocketFlags::NONBLOCK | net::SocketFlags::CLOEXEC,
+                None,
+            )?)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let fd = net::socket(domain, ty, None)?;
+            configure(&fd)?;
+            Ok(fd)
+        }
     }
 
     pub(super) fn set_tcp_nodelay(fd: RawFd, nodelay: bool) -> io::Result<()> {
-        let val: libc::c_int = i32::from(nodelay);
-        // SAFETY: Valid `fd` and `c_int` option value.
-        if unsafe {
-            libc::setsockopt(
-                fd,
-                libc::IPPROTO_TCP,
-                libc::TCP_NODELAY,
-                (&raw const val).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        Ok(sockopt::set_tcp_nodelay(borrow(fd), nodelay)?)
     }
 
     pub(super) fn set_reuse_addr(fd: RawFd) -> io::Result<()> {
-        let one: libc::c_int = 1;
-        // SAFETY: Valid `fd` and `c_int` option value.
-        if unsafe {
-            libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_REUSEADDR,
-                (&raw const one).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+        Ok(sockopt::set_socket_reuseaddr(borrow(fd), true)?)
     }
 
-    pub(super) fn set_sock_buf_size(fd: RawFd, opt: libc::c_int, size: usize) -> io::Result<()> {
-        let val: libc::c_int = i32::try_from(size).unwrap_or(i32::MAX);
-        // SAFETY: Valid `fd` and `c_int` option value.
-        if unsafe {
-            libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                opt,
-                (&raw const val).cast(),
-                size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
+    pub(super) fn set_recv_buf_size(fd: RawFd, size: usize) -> io::Result<()> {
+        Ok(sockopt::set_socket_recv_buffer_size(borrow(fd), size)?)
+    }
+
+    pub(super) fn set_send_buf_size(fd: RawFd, size: usize) -> io::Result<()> {
+        Ok(sockopt::set_socket_send_buffer_size(borrow(fd), size)?)
     }
 
     pub(super) fn take_so_error(fd: RawFd) -> io::Result<Option<io::Error>> {
-        let mut err: libc::c_int = 0;
-        let mut len = size_of::<libc::c_int>() as libc::socklen_t;
-        // SAFETY: Valid `fd` and initialized out-parameters.
-        if unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_ERROR,
-                (&raw mut err).cast(),
-                &raw mut len,
-            )
-        } < 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        if err == 0 {
-            Ok(None)
-        } else {
-            Ok(Some(io::Error::from_raw_os_error(err)))
-        }
+        Ok(sockopt::socket_error(borrow(fd))?
+            .err()
+            .map(io::Error::from))
     }
 
-    pub(super) fn create_socket(addr: SocketAddr, sock_type: libc::c_int) -> io::Result<RawFd> {
-        let domain = match addr {
-            SocketAddr::V4(_) => libc::AF_INET,
-            SocketAddr::V6(_) => libc::AF_INET6,
-        };
-        #[cfg(target_os = "linux")]
-        let ty = sock_type | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
-        #[cfg(not(target_os = "linux"))]
-        let ty = sock_type;
-
-        // SAFETY: Valid `socket()` arguments.
-        let fd = unsafe { libc::socket(domain, ty, 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if let Err(e) = configure_nonblocking_cloexec(fd) {
-            // SAFETY: Closing newly created `fd` on error.
-            unsafe { libc::close(fd) };
-            return Err(e);
-        }
-        Ok(fd)
-    }
-
-    pub(super) fn socket_addr_to_storage(
-        addr: SocketAddr,
-    ) -> (libc::sockaddr_storage, libc::socklen_t) {
-        // SAFETY: Zeroed `sockaddr_storage` is valid for initializing IPv4/IPv6 fields.
-        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-        match addr {
-            SocketAddr::V4(v4) => {
-                let sa = libc::sockaddr_in {
-                    #[cfg(any(
-                        target_os = "macos",
-                        target_os = "ios",
-                        target_os = "freebsd",
-                        target_os = "netbsd",
-                        target_os = "openbsd",
-                        target_os = "dragonfly"
-                    ))]
-                    sin_len: size_of::<libc::sockaddr_in>() as u8,
-                    sin_family: libc::AF_INET as libc::sa_family_t,
-                    sin_port: v4.port().to_be(),
-                    sin_addr: libc::in_addr {
-                        s_addr: u32::from_ne_bytes(v4.ip().octets()),
-                    },
-                    sin_zero: [0; 8],
-                };
-                // SAFETY: `sockaddr_in` fits inside `sockaddr_storage`.
-                unsafe {
-                    (&raw mut storage).cast::<libc::sockaddr_in>().write(sa);
-                }
-                (storage, size_of::<libc::sockaddr_in>() as libc::socklen_t)
-            }
-            SocketAddr::V6(v6) => {
-                let sa = libc::sockaddr_in6 {
-                    #[cfg(any(
-                        target_os = "macos",
-                        target_os = "ios",
-                        target_os = "freebsd",
-                        target_os = "netbsd",
-                        target_os = "openbsd",
-                        target_os = "dragonfly"
-                    ))]
-                    sin6_len: size_of::<libc::sockaddr_in6>() as u8,
-                    sin6_family: libc::AF_INET6 as libc::sa_family_t,
-                    sin6_port: v6.port().to_be(),
-                    sin6_flowinfo: v6.flowinfo(),
-                    sin6_addr: libc::in6_addr {
-                        s6_addr: v6.ip().octets(),
-                    },
-                    sin6_scope_id: v6.scope_id(),
-                };
-                // SAFETY: `sockaddr_in6` fits inside `sockaddr_storage`.
-                unsafe {
-                    (&raw mut storage).cast::<libc::sockaddr_in6>().write(sa);
-                }
-                (storage, size_of::<libc::sockaddr_in6>() as libc::socklen_t)
-            }
-        }
-    }
-
-    pub(super) fn storage_to_socket_addr(
-        storage: &libc::sockaddr_storage,
-        len: libc::socklen_t,
-    ) -> io::Result<SocketAddr> {
-        match i32::from(storage.ss_family) {
-            libc::AF_INET if (len as usize) >= size_of::<libc::sockaddr_in>() => {
-                // SAFETY: Checked family and length.
-                let sa = unsafe { *ptr::from_ref(storage).cast::<libc::sockaddr_in>() };
-                let ip = Ipv4Addr::from(sa.sin_addr.s_addr.to_ne_bytes());
-                let port = u16::from_be(sa.sin_port);
-                Ok(SocketAddr::V4(SocketAddrV4::new(ip, port)))
-            }
-            libc::AF_INET6 if (len as usize) >= size_of::<libc::sockaddr_in6>() => {
-                // SAFETY: Checked family and length.
-                let sa = unsafe { *ptr::from_ref(storage).cast::<libc::sockaddr_in6>() };
-                let ip = Ipv6Addr::from(sa.sin6_addr.s6_addr);
-                let port = u16::from_be(sa.sin6_port);
-                Ok(SocketAddr::V6(SocketAddrV6::new(
-                    ip,
-                    port,
-                    sa.sin6_flowinfo,
-                    sa.sin6_scope_id,
-                )))
-            }
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unsupported socket address family",
-            )),
-        }
+    fn to_socket_addr(addr: Option<SocketAddrAny>) -> io::Result<SocketAddr> {
+        addr.and_then(|a| SocketAddr::try_from(a).ok())
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsupported socket address family",
+                )
+            })
     }
 
     pub(super) fn getsockname(fd: RawFd) -> io::Result<SocketAddr> {
-        // SAFETY: Zeroed storage.
-        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-        let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-        // SAFETY: Valid `fd` and out storage.
-        if unsafe { libc::getsockname(fd, (&raw mut storage).cast(), &raw mut len) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        storage_to_socket_addr(&storage, len)
+        to_socket_addr(Some(net::getsockname(borrow(fd))?))
     }
 
     pub(super) fn getpeername(fd: RawFd) -> io::Result<SocketAddr> {
-        // SAFETY: Zeroed storage.
-        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-        let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-        // SAFETY: Valid `fd` and out storage.
-        if unsafe { libc::getpeername(fd, (&raw mut storage).cast(), &raw mut len) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        storage_to_socket_addr(&storage, len)
+        to_socket_addr(net::getpeername(borrow(fd))?)
     }
 
     pub(super) fn shutdown_fd(fd: RawFd, how: Shutdown) -> io::Result<()> {
-        let how_c = match how {
-            Shutdown::Read => libc::SHUT_RD,
-            Shutdown::Write => libc::SHUT_WR,
-            Shutdown::Both => libc::SHUT_RDWR,
+        let how = match how {
+            Shutdown::Read => net::Shutdown::Read,
+            Shutdown::Write => net::Shutdown::Write,
+            Shutdown::Both => net::Shutdown::Both,
         };
-        // SAFETY: Valid `fd` and `shutdown` constant.
-        if unsafe { libc::shutdown(fd, how_c) } < 0 {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() != Some(libc::ENOTCONN) {
-                return Err(err);
-            }
+        match net::shutdown(borrow(fd), how) {
+            Ok(()) | Err(Errno::NOTCONN) => Ok(()),
+            Err(err) => Err(err.into()),
         }
-        Ok(())
     }
 
-    pub(super) fn default_any_addr(v6: bool) -> SocketAddr {
-        if v6 {
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
-        } else {
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+    /// Starts a non-blocking connect. `Ok(true)` means the handshake is still in progress.
+    pub(super) fn connect(fd: &OwnedFd, addr: SocketAddr) -> io::Result<bool> {
+        match net::connect(fd, &addr) {
+            Ok(()) => Ok(false),
+            Err(Errno::INPROGRESS | Errno::WOULDBLOCK) => Ok(true),
+            Err(err) => Err(err.into()),
         }
+    }
+
+    pub(super) fn bind(fd: &OwnedFd, addr: SocketAddr) -> io::Result<()> {
+        Ok(net::bind(fd, &addr)?)
+    }
+
+    pub(super) fn listen(fd: &OwnedFd, backlog: i32) -> io::Result<()> {
+        Ok(net::listen(fd, backlog)?)
+    }
+
+    /// Accepts one connection as a non-blocking, close-on-exec socket.
+    pub(super) fn accept(fd: RawFd) -> io::Result<(OwnedFd, Option<SocketAddrAny>)> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            retry_intr(|| {
+                net::acceptfrom_with(
+                    borrow(fd),
+                    net::SocketFlags::NONBLOCK | net::SocketFlags::CLOEXEC,
+                )
+            })
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let (peer, addr) = retry_intr(|| net::acceptfrom(borrow(fd)))?;
+            configure(&peer)?;
+            Ok((peer, addr))
+        }
+    }
+
+    pub(super) fn peer_addr_or_any(addr: Option<SocketAddrAny>) -> SocketAddr {
+        to_socket_addr(addr)
+            .unwrap_or_else(|_| SocketAddr::new(std::net::Ipv4Addr::UNSPECIFIED.into(), 0))
+    }
+
+    pub(super) fn recv(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
+        retry_intr(|| net::recv(borrow(fd), &mut *buf, RecvFlags::empty()).map(|(n, _)| n))
+    }
+
+    pub(super) fn recv_uninit(fd: RawFd, buf: &mut [MaybeUninit<u8>]) -> io::Result<usize> {
+        retry_intr(|| {
+            net::recv(borrow(fd), &mut *buf, RecvFlags::empty()).map(|((init, _), _)| init.len())
+        })
+    }
+
+    pub(super) fn send(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
+        retry_intr(|| net::send(borrow(fd), buf, SEND_FLAGS))
+    }
+
+    pub(super) fn send_to(fd: RawFd, buf: &[u8], target: SocketAddr) -> io::Result<usize> {
+        retry_intr(|| net::sendto(borrow(fd), buf, SEND_FLAGS, &target))
+    }
+
+    pub(super) fn recv_from(fd: RawFd, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        let (n, _, addr) = retry_intr(|| net::recvfrom(borrow(fd), &mut *buf, RecvFlags::empty()))?;
+        Ok((n, to_socket_addr(addr)?))
     }
 }
 
@@ -348,9 +251,12 @@ struct SocketInner {
 }
 
 impl SocketInner {
+    /// Registers `fd` with the poller, which takes ownership (and closes it on
+    /// teardown). On error `fd` is dropped and closed here.
     #[cfg(unix)]
-    fn register(fd: RawFd, interest: Interest) -> io::Result<Arc<Self>> {
-        let handle = OwnedPollHandle::register(fd, interest)?;
+    fn register(fd: OwnedFd, interest: Interest) -> io::Result<Arc<Self>> {
+        let handle = OwnedPollHandle::register(fd.as_raw_fd(), interest)?;
+        let _ = fd.into_raw_fd();
         Ok(Arc::new(Self { handle }))
     }
 
@@ -444,38 +350,13 @@ impl AsyncTcpStream {
     /// Connects asynchronously to a literal [`SocketAddr`] (zero blocking-pool hops!).
     #[cfg(unix)]
     pub async fn connect_addr(addr: SocketAddr) -> io::Result<Self> {
-        let fd = sys_sock::create_socket(addr, libc::SOCK_STREAM)?;
-        let _ = sys_sock::set_tcp_nodelay(fd, true);
+        let fd = sys_sock::create_socket(addr, rustix::net::SocketType::STREAM)?;
+        let _ = sys_sock::set_tcp_nodelay(fd.as_raw_fd(), true);
 
-        let (storage, len) = sys_sock::socket_addr_to_storage(addr);
         // Issue non-blocking `connect()` BEFORE registering `fd` with `kqueue`/`epoll` so
         // macOS `kqueue` never fires a spurious pre-connect `EVFILT_WRITE` / `EV_EOF`.
-        // SAFETY: Valid non-blocking `fd` and `sockaddr`.
-        let rc = unsafe { libc::connect(fd, (&raw const storage).cast(), len) };
-
-        let in_progress = if rc == 0 {
-            false
-        } else {
-            let err = io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EINPROGRESS)
-                || err.kind() == io::ErrorKind::WouldBlock
-            {
-                true
-            } else {
-                // SAFETY: Not registered in poller; close owned `fd`.
-                unsafe { libc::close(fd) };
-                return Err(err);
-            }
-        };
-
-        let inner = match SocketInner::register(fd, Interest::ReadWrite) {
-            Ok(inner) => inner,
-            Err(e) => {
-                // SAFETY: Not registered in poller; close owned `fd`.
-                unsafe { libc::close(fd) };
-                return Err(e);
-            }
-        };
+        let in_progress = sys_sock::connect(&fd, addr)?;
+        let inner = SocketInner::register(fd, Interest::ReadWrite)?;
 
         if in_progress {
             // Poll connect completion using `SO_ERROR` + `getpeername` + `EVFILT_WRITE`/`EPOLLOUT`
@@ -581,7 +462,7 @@ impl AsyncTcpStream {
     #[cfg(unix)]
     pub fn set_recv_buffer_size(&self, size: usize) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
-        sys_sock::set_sock_buf_size(guard.raw_fd() as RawFd, libc::SO_RCVBUF, size)
+        sys_sock::set_recv_buf_size(guard.raw_fd() as RawFd, size)
     }
 
     #[cfg(windows)]
@@ -593,7 +474,7 @@ impl AsyncTcpStream {
     #[cfg(unix)]
     pub fn set_send_buffer_size(&self, size: usize) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
-        sys_sock::set_sock_buf_size(guard.raw_fd() as RawFd, libc::SO_SNDBUF, size)
+        sys_sock::set_send_buf_size(guard.raw_fd() as RawFd, size)
     }
 
     #[cfg(windows)]
@@ -618,20 +499,13 @@ impl AsyncTcpStream {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
         let obs_gen = guard.readiness_gen(PollMode::Read);
         let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid writable memory.
-            let n = unsafe { libc::recv(fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
-            if n >= 0 {
-                return Ok(n as usize);
+        // Holding a generation-checked `in_flight` ref keeps `fd` open.
+        sys_sock::recv(fd, buf).map_err(|err| {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                guard.clear_ready_if_gen(PollMode::Read, obs_gen);
             }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
+            (err, obs_gen)
+        })
     }
 
     /// Optimistic non-blocking read (0 locks, 0 parks, 0 allocations when kernel buffer has data).
@@ -646,20 +520,16 @@ impl AsyncTcpStream {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
         let obs_gen = guard.readiness_gen(PollMode::Read);
         let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Holding `in_flight` ref; caller guarantees `dst..dst+len` is writable.
-            let n = unsafe { libc::recv(fd, dst.cast(), len, 0) };
-            if n >= 0 {
-                return Ok(n as usize);
+        // SAFETY: caller guarantees `dst..dst+len` is writable.
+        let buf =
+            unsafe { std::slice::from_raw_parts_mut(dst.cast::<std::mem::MaybeUninit<u8>>(), len) };
+        // Holding a generation-checked `in_flight` ref keeps `fd` open.
+        sys_sock::recv_uninit(fd, buf).map_err(|err| {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                guard.clear_ready_if_gen(PollMode::Read, obs_gen);
             }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
+            (err, obs_gen)
+        })
     }
 
     #[cfg(windows)]
@@ -677,20 +547,13 @@ impl AsyncTcpStream {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
         let obs_gen = guard.readiness_gen(PollMode::Write);
         let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid readable memory.
-            let n = unsafe { libc::send(fd, buf.as_ptr().cast(), buf.len(), sys_sock::SEND_FLAGS) };
-            if n >= 0 {
-                return Ok(n as usize);
+        // Holding a generation-checked `in_flight` ref keeps `fd` open.
+        sys_sock::send(fd, buf).map_err(|err| {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                guard.clear_ready_if_gen(PollMode::Write, obs_gen);
             }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Write, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
+            (err, obs_gen)
+        })
     }
 
     /// Optimistic non-blocking write (0 locks, 0 parks, 0 allocations when send buffer has space).
@@ -900,7 +763,7 @@ impl Future for ConnectFuture<'_> {
                 }
                 let conn = match sys_sock::getpeername(raw_fd) {
                     Ok(_) => true,
-                    Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => {
+                    Err(e) if e.raw_os_error() == Some(sys_sock::ENOTCONN) => {
                         guard.clear_ready_if_gen(PollMode::Write, obs_gen);
                         false
                     }
@@ -1180,31 +1043,11 @@ impl AsyncTcpListener {
     /// Synchronously binds a non-blocking TCP listener to a literal [`SocketAddr`].
     #[cfg(unix)]
     pub fn bind_addr(addr: SocketAddr) -> io::Result<Self> {
-        let fd = sys_sock::create_socket(addr, libc::SOCK_STREAM)?;
-        let _ = sys_sock::set_reuse_addr(fd);
-        let (storage, len) = sys_sock::socket_addr_to_storage(addr);
-        // SAFETY: Valid `fd` and `sockaddr`.
-        if unsafe { libc::bind(fd, (&raw const storage).cast(), len) } < 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: Close owned `fd` on error.
-            unsafe { libc::close(fd) };
-            return Err(err);
-        }
-        // SAFETY: Valid bound `fd`.
-        if unsafe { libc::listen(fd, 1024) } < 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: Close owned `fd` on error.
-            unsafe { libc::close(fd) };
-            return Err(err);
-        }
-        let inner = match SocketInner::register(fd, Interest::ReadOnly) {
-            Ok(inner) => inner,
-            Err(e) => {
-                // SAFETY: Not registered; close `fd`.
-                unsafe { libc::close(fd) };
-                return Err(e);
-            }
-        };
+        let fd = sys_sock::create_socket(addr, rustix::net::SocketType::STREAM)?;
+        let _ = sys_sock::set_reuse_addr(fd.as_raw_fd());
+        sys_sock::bind(&fd, addr)?;
+        sys_sock::listen(&fd, 1024)?;
+        let inner = SocketInner::register(fd, Interest::ReadOnly)?;
         Ok(Self { inner })
     }
 
@@ -1257,39 +1100,18 @@ impl AsyncTcpListener {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
         let obs_gen = guard.readiness_gen(PollMode::Read);
         let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Zeroed storage.
-            let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-            let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-            // SAFETY: Holding `in_flight` ref on listener `fd`.
-            let peer_fd = unsafe { libc::accept(fd, (&raw mut storage).cast(), &raw mut len) };
-            if peer_fd >= 0 {
-                if let Err(e) = sys_sock::configure_nonblocking_cloexec(peer_fd) {
-                    // SAFETY: Closing accepted `peer_fd` on setup error.
-                    unsafe { libc::close(peer_fd) };
-                    return Err((e, obs_gen));
-                }
-                let _ = sys_sock::set_tcp_nodelay(peer_fd, true);
-                let peer_addr = sys_sock::storage_to_socket_addr(&storage, len)
-                    .unwrap_or_else(|_| sys_sock::default_any_addr(false));
-                let inner = match SocketInner::register(peer_fd, Interest::ReadWrite) {
-                    Ok(inner) => inner,
-                    Err(e) => {
-                        // SAFETY: Closing unregistered `peer_fd`.
-                        unsafe { libc::close(peer_fd) };
-                        return Err((e, obs_gen));
-                    }
-                };
-                return Ok((AsyncTcpStream::from_inner(inner), peer_addr));
+        // Holding an `in_flight` ref keeps the listener `fd` open.
+        let (peer_fd, peer_addr) = sys_sock::accept(fd).map_err(|err| {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                guard.clear_ready_if_gen(PollMode::Read, obs_gen);
             }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
+            (err, obs_gen)
+        })?;
+        let _ = sys_sock::set_tcp_nodelay(peer_fd.as_raw_fd(), true);
+        let peer_addr = sys_sock::peer_addr_or_any(peer_addr);
+        let inner =
+            SocketInner::register(peer_fd, Interest::ReadWrite).map_err(|e| (e, obs_gen))?;
+        Ok((AsyncTcpStream::from_inner(inner), peer_addr))
     }
 
     /// Optimistic non-blocking accept.
@@ -1397,23 +1219,9 @@ impl AsyncUdpSocket {
     /// Synchronously binds a non-blocking UDP socket to a literal [`SocketAddr`].
     #[cfg(unix)]
     pub fn bind_addr(addr: SocketAddr) -> io::Result<Self> {
-        let fd = sys_sock::create_socket(addr, libc::SOCK_DGRAM)?;
-        let (storage, len) = sys_sock::socket_addr_to_storage(addr);
-        // SAFETY: Valid `fd` and `sockaddr`.
-        if unsafe { libc::bind(fd, (&raw const storage).cast(), len) } < 0 {
-            let err = io::Error::last_os_error();
-            // SAFETY: Close owned `fd` on error.
-            unsafe { libc::close(fd) };
-            return Err(err);
-        }
-        let inner = match SocketInner::register(fd, Interest::ReadWrite) {
-            Ok(inner) => inner,
-            Err(e) => {
-                // SAFETY: Close unregistered `fd`.
-                unsafe { libc::close(fd) };
-                return Err(e);
-            }
-        };
+        let fd = sys_sock::create_socket(addr, rustix::net::SocketType::DGRAM)?;
+        sys_sock::bind(&fd, addr)?;
+        let inner = SocketInner::register(fd, Interest::ReadWrite)?;
         Ok(Self { inner })
     }
 
@@ -1476,30 +1284,13 @@ impl AsyncUdpSocket {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
         let obs_gen = guard.readiness_gen(PollMode::Write);
         let fd = guard.raw_fd() as RawFd;
-        let (storage, len) = sys_sock::socket_addr_to_storage(target);
-        loop {
-            // SAFETY: Holding `in_flight` ref; valid buffer and `sockaddr`.
-            let n = unsafe {
-                libc::sendto(
-                    fd,
-                    buf.as_ptr().cast(),
-                    buf.len(),
-                    sys_sock::SEND_FLAGS,
-                    (&raw const storage).cast(),
-                    len,
-                )
-            };
-            if n >= 0 {
-                return Ok(n as usize);
+        // Holding an `in_flight` ref keeps `fd` open.
+        sys_sock::send_to(fd, buf, target).map_err(|err| {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                guard.clear_ready_if_gen(PollMode::Write, obs_gen);
             }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Write, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
+            (err, obs_gen)
+        })
     }
 
     /// Optimistic non-blocking `sendto`.
@@ -1530,34 +1321,13 @@ impl AsyncUdpSocket {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
         let obs_gen = guard.readiness_gen(PollMode::Read);
         let fd = guard.raw_fd() as RawFd;
-        loop {
-            // SAFETY: Zeroed storage.
-            let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
-            let mut len = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
-            // SAFETY: Holding `in_flight` ref; valid writable buffer and storage.
-            let n = unsafe {
-                libc::recvfrom(
-                    fd,
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    0,
-                    (&raw mut storage).cast(),
-                    &raw mut len,
-                )
-            };
-            if n >= 0 {
-                let peer =
-                    sys_sock::storage_to_socket_addr(&storage, len).map_err(|e| (e, obs_gen))?;
-                return Ok((n as usize, peer));
+        // Holding an `in_flight` ref keeps `fd` open.
+        sys_sock::recv_from(fd, buf).map_err(|err| {
+            if err.kind() == io::ErrorKind::WouldBlock {
+                guard.clear_ready_if_gen(PollMode::Read, obs_gen);
             }
-            let err = io::Error::last_os_error();
-            if err.kind() != io::ErrorKind::Interrupted {
-                if err.kind() == io::ErrorKind::WouldBlock {
-                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
-                }
-                return Err((err, obs_gen));
-            }
-        }
+            (err, obs_gen)
+        })
     }
 
     /// Optimistic non-blocking `recvfrom`.

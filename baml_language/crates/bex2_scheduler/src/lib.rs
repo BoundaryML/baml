@@ -1,8 +1,8 @@
 //! Clean-room M:N work-stealing scheduler (`bex2_scheduler`) for the `bex2_*`
 //! multi-worker AOT runtime.
 //!
-//! Depends ONLY on `bex2_heap_types`, `bex2_heap`, and `bex2_abi` (plus `libc` on Unix for
-//! slab-mapped stack arenas / `madvise`). Completely Tokio-free and OS-socket-free.
+//! Depends ONLY on `bex2_heap_types`, `bex2_heap`, and `bex2_abi` (plus `rustix` on Linux
+//! for raw `futex` syscalls; stack mappings go through `bex2_heap::os_vm`). Completely Tokio-free and OS-socket-free.
 //!
 //! Exports:
 //! - Slab-mapped [`BexStackArena`] / [`BexStackArenaPool`] and [`BexTaskStack`] ([`stack`]).

@@ -19,6 +19,8 @@ pub mod heap;
 pub mod immix;
 pub mod large_object_space;
 pub mod layout;
+#[cfg(unix)]
+pub mod os_vm;
 pub mod proofs;
 pub mod safepoint;
 pub mod sentinels;

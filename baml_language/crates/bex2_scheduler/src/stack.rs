@@ -101,17 +101,11 @@ fn scavenge_stack_pages(base: *mut u8, len: usize) {
     if base.is_null() || len == 0 {
         return;
     }
-    #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd"))]
+    #[cfg(unix)]
     // SAFETY: `base..base+len` is a page-aligned anonymous `mmap` slice exclusively
     // owned by the pool (no `BexTask` is currently executing on it).
     unsafe {
-        let _ = libc::madvise(base.cast::<libc::c_void>(), len, libc::MADV_FREE);
-    }
-    #[cfg(target_os = "linux")]
-    // SAFETY: `base..base+len` is a page-aligned anonymous `mmap` slice exclusively
-    // owned by the pool (no `BexTask` is currently executing on it).
-    unsafe {
-        let _ = libc::madvise(base.cast::<libc::c_void>(), len, libc::MADV_DONTNEED);
+        bex2_heap::os_vm::scavenge_pages(base, len);
     }
 }
 
@@ -150,37 +144,15 @@ impl BexTaskStack {
 
         #[cfg(unix)]
         {
-            #[cfg(target_os = "linux")]
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
-            #[cfg(not(target_os = "linux"))]
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
-
-            // SAFETY: Anonymous private read/write mapping with a page-aligned size.
-            let mapped = unsafe {
-                libc::mmap(
-                    ptr::null_mut(),
-                    total_size,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    flags,
-                    -1,
-                    0,
-                )
-            };
-            if mapped == libc::MAP_FAILED || mapped.is_null() {
-                return Err(io::Error::last_os_error());
-            }
+            let mapped = bex2_heap::os_vm::map_rw(total_size, true)?;
             // SAFETY: `mapped..mapped+guard_size` is the first page of our newly mapped VMA.
-            let prot_rc = unsafe { libc::mprotect(mapped, guard_size, libc::PROT_NONE) };
-            if prot_rc != 0 {
-                let err = io::Error::last_os_error();
+            if let Err(err) = unsafe { bex2_heap::os_vm::protect_none(mapped, guard_size) } {
                 // SAFETY: Roll back newly created mapping on `mprotect` failure.
-                unsafe {
-                    let _ = libc::munmap(mapped, total_size);
-                }
+                unsafe { bex2_heap::os_vm::unmap(mapped, total_size) };
                 return Err(err);
             }
             Ok(Self {
-                base: mapped.cast::<u8>(),
+                base: mapped,
                 total_size,
                 guard_size,
                 usable_size,
@@ -290,7 +262,7 @@ impl Drop for BexTaskStack {
         #[cfg(unix)]
         // SAFETY: Standalone `mmap` region exclusively owned by `self`.
         unsafe {
-            let _ = libc::munmap(self.base.cast::<libc::c_void>(), self.total_size);
+            bex2_heap::os_vm::unmap(self.base, self.total_size);
         }
         #[cfg(not(unix))]
         // SAFETY: Standalone heap allocation with matching layout.
@@ -335,27 +307,10 @@ impl BexStackArena {
 
         #[cfg(unix)]
         {
-            #[cfg(target_os = "linux")]
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_NORESERVE;
-            #[cfg(not(target_os = "linux"))]
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANON;
-
-            // SAFETY: Single anonymous private mapping for all 256 stacks (1 VMA).
-            let mapped = unsafe {
-                libc::mmap(
-                    ptr::null_mut(),
-                    byte_len,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    flags,
-                    -1,
-                    0,
-                )
-            };
-            if mapped == libc::MAP_FAILED || mapped.is_null() {
-                return Err(io::Error::last_os_error());
-            }
+            // Single anonymous private mapping for all 256 stacks (1 VMA).
+            let mapped = bex2_heap::os_vm::map_rw(byte_len, true)?;
             Ok(Self {
-                base: mapped.cast::<u8>(),
+                base: mapped,
                 byte_len,
                 slot_size,
             })
@@ -400,7 +355,7 @@ impl Drop for BexStackArena {
         #[cfg(unix)]
         // SAFETY: Contiguous arena mapping exclusively owned by this `BexStackArena`.
         unsafe {
-            let _ = libc::munmap(self.base.cast::<libc::c_void>(), self.byte_len);
+            bex2_heap::os_vm::unmap(self.base, self.byte_len);
         }
         #[cfg(not(unix))]
         // SAFETY: Contiguous heap allocation matching `allocate` layout.

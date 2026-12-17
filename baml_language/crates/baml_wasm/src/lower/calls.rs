@@ -1157,6 +1157,9 @@ impl<'a> FnCx<'_, 'a> {
                         self.resumable_op(RtImport::ValueToString, &[A::W, A::V(val)])
                             .map(Some)
                     }
+                    // Wasm reach runs without `ReachOptions::direct_syscalls`.
+                    BuiltinCallee::SysWrite(_) => Err(self
+                        .unsupported("BuiltinCall", "direct syscalls are native-only".to_string())),
                     BuiltinCallee::Rust(spec) => {
                         self.lower_bep092_call(spec, type_args, vals).map(Some)
                     }

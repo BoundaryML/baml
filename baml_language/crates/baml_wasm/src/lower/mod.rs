@@ -263,6 +263,8 @@ fn compile_impl(
         ReachOptions {
             runtime_compile_natives: true,
             open_world: matches!(mode, OutputMode::Dynamic(_)),
+            // No file descriptors: `print` goes through the `std_io` host glue.
+            direct_syscalls: false,
         },
     );
 

@@ -995,6 +995,137 @@ function main(path: string) -> bool throws baml.errors.Io {
 }
 
 // ============================================================================
+// 8b. `print` / `eprint` compile to a direct `write(2)`, not the `std_io` glue
+// ============================================================================
+
+#[test]
+fn pack_native_print_is_a_direct_write_without_std_io() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function chatter(id: int, n: int) -> int throws never {
+    let junk: int[] = [];
+    let i = 0;
+    while (i < n) {
+        junk.push(i * id);
+        baml.io.println("task " + id.to_string() + " line " + i.to_string() + " " + junk.length().to_string());
+        i += 1;
+    }
+    n
+}
+
+function main(tasks: int = 4, lines: int = 200) -> int throws never {
+    let pad = "";
+    let k = 0;
+    while (k < 1200) {
+        pad = pad + "x";
+        k += 1;
+    }
+    baml.io.print("no-newline|");
+    baml.io.println("big " + pad);
+    baml.io.eprint("stderr: ");
+    baml.io.eprintln("héllo ✓");
+    let futs: baml.future.Future<int, never>[] = [];
+    let t = 0;
+    while (t < tasks) {
+        let id = t;
+        futs.push(spawn { chatter(id, lines) });
+        t += 1;
+    }
+    let total = 0;
+    for (let f in futs) {
+        total += await f;
+    }
+    total
+}
+"#,
+    );
+
+    let out_bin = project.path().join("print_bin");
+    let pack_out = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "build",
+            "main",
+            "--native",
+            "--project-dir",
+            project.path().to_str().unwrap(),
+            "-o",
+            out_bin.to_str().unwrap(),
+        ],
+    )
+    .output()
+    .expect("run baml pack --native for print binary");
+    assert!(
+        pack_out.status.success(),
+        "baml pack --native failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&pack_out.stdout),
+        String::from_utf8_lossy(&pack_out.stderr),
+    );
+
+    // A collection on every allocation, on several workers, so collections
+    // run while other workers are inside the write.
+    let run_out = Command::new(&out_bin)
+        .env("BAML_WORKERS", "4")
+        .env("BAML_GC_STRESS", "1")
+        .env("BAML_TELEMETRY", "off")
+        .output()
+        .expect("run print binary");
+    let stdout = String::from_utf8_lossy(&run_out.stdout);
+    let stderr = String::from_utf8_lossy(&run_out.stderr);
+    assert!(
+        run_out.status.success(),
+        "print binary failed:\nstdout: {stdout}\nstderr: {stderr}"
+    );
+
+    let mut lines = stdout.lines();
+    assert_eq!(
+        lines.next(),
+        Some(format!("no-newline|big {}", "x".repeat(1200)).as_str()),
+        "a string longer than the runtime's 1 KiB inline copy buffer"
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    let mut result = None;
+    for line in lines {
+        match line.split(' ').collect::<Vec<_>>().as_slice() {
+            ["task", id, "line", i, len] => {
+                let i: usize = i.parse().unwrap();
+                assert_eq!(len.parse::<usize>().unwrap(), i + 1, "torn line: {line}");
+                assert!(seen.insert((id.to_string(), i)), "duplicate line: {line}");
+            }
+            [total] if result.is_none() => result = Some(total.to_string()),
+            _ => panic!("interleaved or unexpected line: {line:?}"),
+        }
+    }
+    assert_eq!(seen.len(), 4 * 200);
+    assert_eq!(result.as_deref(), Some("800"));
+    assert!(stderr.contains("stderr: héllo ✓\n"), "stderr was: {stderr}");
+
+    let nm_out = Command::new("nm")
+        .arg(&out_bin)
+        .output()
+        .expect("run nm on print binary");
+    assert!(nm_out.status.success(), "nm failed");
+    let symbols = String::from_utf8_lossy(&nm_out.stdout);
+    assert!(
+        symbols.contains("baml_rt_sys_write"),
+        "print must call `baml_rt_sys_write`"
+    );
+    let glue: Vec<&str> = symbols
+        .lines()
+        .filter(|line| line.contains("baml_1_2_io_"))
+        .take(5)
+        .collect();
+    assert!(
+        glue.is_empty(),
+        "a print-only binary must not link the `std_io` glue, found:\n{}",
+        glue.join("\n")
+    );
+}
+
+// ============================================================================
 // 9. BigInt JSON serialization & `class Timing { millis: bigint }` return
 // ============================================================================
 

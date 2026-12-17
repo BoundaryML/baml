@@ -4998,6 +4998,20 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 ))
             }
+            BuiltinCallee::SysWrite(stream) => {
+                let text = *eval_args
+                    .first()
+                    .ok_or_else(|| self.unsupported("baml.io.print", "missing `s` argument"))?;
+                let fd = self
+                    .builder
+                    .ins()
+                    .iconst(types::I32, i64::from(*stream as u32));
+                self.call_rt(
+                    |r| &r.sys_write,
+                    &[RtArg::Mutator, RtArg::Raw(fd), RtArg::Val(text)],
+                );
+                Ok(self.null_val())
+            }
             BuiltinCallee::Rust(spec) => {
                 self.lower_bep092_rust_call(spec, type_arg_vals, eval_args, unwind)
             }

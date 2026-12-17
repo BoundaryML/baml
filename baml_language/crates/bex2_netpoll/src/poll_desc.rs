@@ -506,7 +506,7 @@ impl PollDescriptor {
 
     /// Decrements the `in_flight` refcount. Returns `true` iff refcount reached `0` while
     /// `LIFECYCLE_CLOSED` is set — meaning THIS caller exclusively owns final teardown
-    /// (deregister, `libc::close`, `fd_generation` bump, and slab recycle).
+    /// (deregister, `close`, `fd_generation` bump, and slab recycle).
     #[inline]
     pub fn release_ref_raw(&self) -> bool {
         let prev = self.lifecycle.fetch_sub(1, Ordering::AcqRel);

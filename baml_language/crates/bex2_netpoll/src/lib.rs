@@ -1,10 +1,11 @@
 //! Zero-Tokio integrated edge-triggered OS netpoller (`bex2_netpoll`) for `bex2_scheduler`.
 //!
-//! - **macOS / BSD**: raw `libc::kqueue` (`EVFILT_READ` + `EVFILT_WRITE` armed once with
-//!   `EV_ADD | EV_CLEAR`, lock-free coalesced `EVFILT_USER` + `NOTE_TRIGGER` `wake()`,
-//!   and `EVFILT_PROC` + `NOTE_EXIT` for child processes).
-//! - **Linux**: raw `libc::epoll` (`EPOLL_CLOEXEC`, `EPOLLET | EPOLLIN | EPOLLOUT | EPOLLRDHUP`,
-//!   non-blocking `eventfd` for `wake()`, and `pidfd_open` for child processes).
+//! - **macOS / BSD**: `libc::kqueue` straight into libSystem (`EVFILT_READ` + `EVFILT_WRITE`
+//!   armed once with `EV_ADD | EV_CLEAR`, lock-free coalesced `EVFILT_USER` + `NOTE_TRIGGER`
+//!   `wake()`, and `EVFILT_PROC` + `NOTE_EXIT` for child processes).
+//! - **Linux**: raw `epoll` syscalls via `rustix`, no libc on the path (`EPOLL_CLOEXEC`,
+//!   `EPOLLET | EPOLLIN | EPOLLOUT | EPOLLRDHUP`, non-blocking `eventfd` for `wake()`, and
+//!   `pidfd_open` for child processes).
 //! - **Windows**: compiling `SysPoller` adapter stub preserving cross-platform builds.
 //! - **Type-stable [`PollDescriptorSlab`]**: 2-level lock-free directory (`4096 × 256` slots) with
 //!   single-word `[fd_generation: 39 | CLOSED: 1 | refs: 24]` lifecycle CAS (zero TOCTOU between
@@ -122,7 +123,7 @@ unsafe extern "C" {
 /// RAII syscall guard pinning `in_flight` refcount on a [`PollDescriptor`] for a single
 /// non-blocking OS syscall (`recv`, `send`, `accept`, `read`, `write`, `getsockopt`, ...).
 ///
-/// Guarantees `libc::close(fd)` and slab recycling CANNOT occur until this guard drops.
+/// Guarantees `close(fd)` and slab recycling CANNOT occur until this guard drops.
 #[cfg(not(baml_loom))]
 pub struct InFlightGuard<'a> {
     poller: &'a BexNetPoller,
@@ -664,7 +665,7 @@ impl BexNetPoller {
     /// 1. Single-word `SeqCst` CAS verifies `fd_generation == expected_seq` and sets `LIFECYCLE_CLOSED`.
     /// 2. Wakes **all** parked read and write waiters on `pd_ptr`.
     /// 3. Releases the owner's base reference via [`Self::release_ref`]; actual kernel
-    ///    deregistration, `libc::close(fd)`, `fd_generation` bump, and slab recycle fire immediately
+    ///    deregistration, `close(fd)`, `fd_generation` bump, and slab recycle fire immediately
     ///    once all `in_flight` syscalls finish (`refs == 0`).
     pub fn deregister_and_close_seq(&self, pd_ptr: *mut PollDescriptor, expected_seq: u64) {
         if pd_ptr.is_null() {
@@ -703,7 +704,7 @@ impl BexNetPoller {
     }
 
     /// Decrements the `in_flight` reference count on `pd_ptr`, executing final kernel
-    /// deregistration, `libc::close(fd)`, `fd_generation` bump, and slab recycle if refcount hit `0` while closed.
+    /// deregistration, `close(fd)`, `fd_generation` bump, and slab recycle if refcount hit `0` while closed.
     #[inline]
     pub fn release_ref(&self, pd_ptr: *mut PollDescriptor) {
         if pd_ptr.is_null() {
@@ -729,7 +730,7 @@ impl BexNetPoller {
                     let raw_fd = fd as std::os::fd::RawFd;
                     self.sys.deregister_fd(raw_fd);
                     // SAFETY: Exclusive ownership of Linux `pidfd` after `refs == 0`.
-                    unsafe { libc::close(raw_fd) };
+                    unsafe { rustix::io::close(raw_fd) };
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -741,7 +742,7 @@ impl BexNetPoller {
                     let raw_fd = fd as std::os::fd::RawFd;
                     self.sys.deregister_fd(raw_fd);
                     // SAFETY: Exclusive ownership of `raw_fd` after `refs == 0`.
-                    unsafe { libc::close(raw_fd) };
+                    unsafe { rustix::io::close(raw_fd) };
                 }
                 #[cfg(windows)]
                 {

@@ -215,7 +215,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     let mut module = ObjectModule::new(obj_builder);
 
     // 1. Reachability closure + deterministic symbol pre-declaration.
-    let reach = reach::analyze(program, roots);
+    let reach = reach::analyze_with(program, roots, reach::ReachOptions::native());
     let symbols = CompiledSymbols::declare(&mut module, program, &reach, c_conv, pack.is_some())?;
 
     // 2. Build the complete list of compilation jobs.

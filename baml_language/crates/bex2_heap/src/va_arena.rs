@@ -204,101 +204,39 @@ impl GrowOnlyRegions {
 
 #[cfg(unix)]
 mod os {
+    use crate::os_vm;
+
     pub(super) fn try_reserve(
         aligned_len: usize,
         align: usize,
         _page: usize,
     ) -> Option<(*mut u8, usize, usize, usize)> {
-        unsafe extern "C" {
-            fn mmap(
-                addr: *mut std::ffi::c_void,
-                len: usize,
-                prot: std::ffi::c_int,
-                flags: std::ffi::c_int,
-                fd: std::ffi::c_int,
-                offset: i64,
-            ) -> *mut std::ffi::c_void;
-        }
-        const PROT_NONE: std::ffi::c_int = 0x00;
-        #[cfg(any(
-            target_os = "macos",
-            target_os = "ios",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd",
-            target_os = "dragonfly"
-        ))]
-        const FLAGS: std::ffi::c_int = 0x0002 | 0x1000; // MAP_PRIVATE | MAP_ANON
-        #[cfg(any(target_os = "linux", target_os = "android"))]
-        const FLAGS: std::ffi::c_int = 0x0002 | 0x0020 | 0x4000; // MAP_PRIVATE | MAP_ANON | MAP_NORESERVE
-
         let raw_len = aligned_len.checked_add(align)?;
-        let ptr = unsafe { mmap(std::ptr::null_mut(), raw_len, PROT_NONE, FLAGS, -1, 0) };
-        if ptr == usize::MAX as *mut std::ffi::c_void || ptr.is_null() {
-            return None;
-        }
+        let ptr = os_vm::reserve(raw_len)?;
         let raw_addr = ptr as usize;
         let base = (raw_addr + align - 1) & !(align - 1);
         debug_assert!(base + aligned_len <= raw_addr + raw_len);
-        Some((ptr.cast::<u8>(), raw_len, base, aligned_len))
+        Some((ptr, raw_len, base, aligned_len))
     }
 
     pub(super) fn commit(start: usize, commit_len: usize) {
-        unsafe extern "C" {
-            fn mprotect(
-                addr: *mut std::ffi::c_void,
-                len: usize,
-                prot: std::ffi::c_int,
-            ) -> std::ffi::c_int;
-        }
-        const PROT_RW: std::ffi::c_int = 0x01 | 0x02;
-        let rc = unsafe { mprotect(start as *mut std::ffi::c_void, commit_len, PROT_RW) };
-        assert_eq!(rc, 0, "mprotect(PROT_READ|PROT_WRITE) failed for VA commit");
+        // SAFETY: the arena only commits ranges inside its own reservation.
+        unsafe { os_vm::commit(start, commit_len) };
     }
 
     pub(super) fn release_physical_pages(start: usize, rel_len: usize) {
-        unsafe extern "C" {
-            fn madvise(
-                addr: *mut std::ffi::c_void,
-                len: usize,
-                advice: std::ffi::c_int,
-            ) -> std::ffi::c_int;
-        }
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        const RELEASE_ADVICE: std::ffi::c_int = 7; // MADV_FREE_REUSABLE
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        const RELEASE_ADVICE: std::ffi::c_int = 4; // MADV_DONTNEED
-        unsafe {
-            let _ = madvise(start as *mut std::ffi::c_void, rel_len, RELEASE_ADVICE);
-        }
+        // SAFETY: the arena only releases free ranges inside its own reservation.
+        unsafe { os_vm::release_pages(start, rel_len) };
     }
 
     pub(super) fn reclaim_physical_pages(start: usize, len: usize) {
-        #[cfg(any(target_os = "macos", target_os = "ios"))]
-        {
-            unsafe extern "C" {
-                fn madvise(
-                    addr: *mut std::ffi::c_void,
-                    len: usize,
-                    advice: std::ffi::c_int,
-                ) -> std::ffi::c_int;
-            }
-            const MADV_FREE_REUSE: std::ffi::c_int = 8;
-            unsafe {
-                let _ = madvise(start as *mut std::ffi::c_void, len, MADV_FREE_REUSE);
-            }
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-        let _ = (start, len);
+        // SAFETY: the arena only reclaims ranges inside its own reservation.
+        unsafe { os_vm::reclaim_pages(start, len) };
     }
 
     pub(super) fn drop_reservation(raw_ptr: *mut u8, raw_len: usize) {
-        unsafe extern "C" {
-            fn munmap(addr: *mut std::ffi::c_void, len: usize) -> std::ffi::c_int;
-        }
-        unsafe {
-            let _ = munmap(raw_ptr.cast::<std::ffi::c_void>(), raw_len);
-        }
+        // SAFETY: `raw_ptr[..raw_len]` is the whole reservation `try_reserve` returned.
+        unsafe { os_vm::unmap(raw_ptr, raw_len) };
     }
 
     pub(super) const ASSERT_RELEASE_IN_RANGE: bool = true;

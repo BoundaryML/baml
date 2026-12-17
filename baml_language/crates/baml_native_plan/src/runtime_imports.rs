@@ -288,6 +288,8 @@ macro_rules! with_runtime_imports {
             PreserveErrorContext / preserve_error_context : Leaf "baml_rt_preserve_error_context" (Ptr, Value, Value) -> () [Void], NONE, Always;
             Trap / trap : Anchored "baml_rt_trap" (Ptr, I8, I64, I64) -> () [Void], GC_THROW, Always;
             Eprintln / eprintln : Anchored "baml_rt_eprintln_start" (Ptr, Value, Ptr) -> (I8) [Resumable], RESUMABLE, Always;
+            // `baml.io.print` / `eprint`: a direct `write(2)` (`ReachOptions::direct_syscalls`).
+            SysWrite / sys_write : Anchored "baml_rt_sys_write" (Ptr, I32, Value) -> () [Void], GC, Always;
 
             Fmod / fmod : Leaf "baml_rt_fmod" (F64, F64) -> (F64) [Float], NONE, Always;
 
