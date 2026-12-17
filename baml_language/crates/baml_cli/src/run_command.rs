@@ -305,6 +305,21 @@ pub struct RunArgs {
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
 
+    /// Compile and run as WebAssembly (via `baml_wasm` + `baml-lld` + Node.js).
+    #[arg(long, help_heading = "Build options")]
+    pub wasm: bool,
+
+    /// Compile and run inside a named recipe environment (e.g. Cloudflare Workers).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "RECIPE",
+        hide_possible_values = true,
+        help = "Compile and run inside a recipe environment [possible values: cloudflare-workers, node-wasm]",
+        help_heading = "Build options"
+    )]
+    pub recipe: Option<crate::recipe::Recipe>,
+
     #[command(flatten)]
     pub native_flags: crate::pack_command::NativeBuildFlags,
 
@@ -486,10 +501,22 @@ impl RunArgs {
         // reject an explicit combination up front.
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
 
-        if self.native && self.hot {
-            crate::usage_bail!("`--native` and `--hot` are mutually exclusive.");
+        if self.native && self.wasm {
+            crate::usage_bail!("`--native` and `--wasm` are mutually exclusive.");
         }
-        self.native_flags.validate(self.native)?;
+        if self.native && self.recipe.is_some() {
+            crate::usage_bail!("`--native` and `--recipe` are mutually exclusive.");
+        }
+        if (self.native || self.wasm || self.recipe.is_some()) && self.hot {
+            crate::usage_bail!(
+                "`--native`/`--wasm`/`--recipe` and `--hot` are mutually exclusive."
+            );
+        }
+        self.native_flags
+            .validate(self.native || self.wasm || self.recipe.is_some())?;
+        if self.recipe.is_some() && self.expression.is_some() {
+            crate::usage_bail!("`--recipe` cannot be combined with `-e`/`--expression`.");
+        }
 
         if self.expression.is_some() && self.list {
             crate::usage_bail!(
@@ -504,7 +531,7 @@ impl RunArgs {
             // `-e -` reads stdin / `-e @file` reads file. Load once so
             // the engine compile and `argv[1]` see the same text.
             let expr_body = load_expression_source(expr_source)?;
-            return if self.native {
+            return if self.native || self.wasm {
                 self.run_native_expression(&expr_body, reporter)
             } else {
                 self.run_expression(&expr_body, reporter)
@@ -558,7 +585,11 @@ impl RunArgs {
             );
         }
 
-        if self.native {
+        if let Some(recipe) = self.recipe {
+            return self.run_recipe(recipe, reporter);
+        }
+
+        if self.native || self.wasm {
             return self.run_native(reporter);
         }
 
@@ -570,6 +601,159 @@ impl RunArgs {
             return self.run_single_target(target, reporter);
         }
         self.run_subcommand_targets(reporter)
+    }
+
+    // ========================================================================
+    // Recipe execution (`baml run --recipe cloudflare-workers`)
+    // ========================================================================
+
+    fn run_recipe(
+        &self,
+        recipe: crate::recipe::Recipe,
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        if self.context.is_some() {
+            crate::usage_bail!("`--context` is not supported with `--recipe` yet.");
+        }
+        let is_default = self.target.is_none() && self.functions.is_empty();
+        let print_help = || {
+            Self::print_run_help_to_stderr();
+            Ok(crate::ExitCode::Failure)
+        };
+        if is_default
+            && self.file.is_none()
+            && find_project_root_from(self.project_dir.as_deref())?.is_none()
+        {
+            return print_help();
+        }
+
+        let (db, package, linked, needs_format_hint) = crate::pack_command::load_linked_mir(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot run: compilation errors found",
+        )?;
+        Self::emit_format_hint_if_needed(reporter, needs_format_hint);
+
+        let (resolved, effective_args) = if !self.functions.is_empty() {
+            let (_, targets) =
+                crate::pack_command::resolve_native_targets(&linked, None, &self.functions)?;
+            let (chosen, rest) = if let Some(first) = self.target_args.first()
+                && let Some(found) = targets
+                    .iter()
+                    .find(|t| t.subcommand_name == *first || t.display_name == *first)
+            {
+                (found.clone(), self.target_args[1..].to_vec())
+            } else if targets.len() == 1 {
+                (targets[0].clone(), self.target_args.clone())
+            } else {
+                crate::usage_bail!(
+                    "pass the target function name after `--` when multiple `-f` targets are given"
+                );
+            };
+            (chosen, rest)
+        } else {
+            let target = self.target.as_deref().unwrap_or(ENTRY_POINT);
+            let callables = crate::pack_command::collect_native_callables(&linked);
+            if is_default
+                && self.file.is_none()
+                && crate::pack_command::find_native_callable(&callables, ENTRY_POINT)?.is_none()
+            {
+                return print_help();
+            }
+            let found = if let Some(found) =
+                crate::pack_command::find_native_callable(&callables, target)?
+            {
+                found
+            } else if !target.ends_with(&format!(".{ENTRY_POINT}"))
+                && let Some(found) = crate::pack_command::find_native_callable(
+                    &callables,
+                    &format!("{target}.{ENTRY_POINT}"),
+                )?
+            {
+                found
+            } else {
+                return Err(
+                    crate::pack_command::resolve_one_native(&callables, target).unwrap_err()
+                );
+            };
+            (found, self.target_args.clone())
+        };
+
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![resolved.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+
+        match recipe {
+            crate::recipe::Recipe::CloudflareWorkers => {
+                let (pkg, lf) = linked.func(resolved.func_id);
+                let wasm_export_name = baml_wasm::format_func_display_name(&linked, *pkg, &lf.key);
+                let guest_argv = self.build_argv(&resolved.display_name);
+                crate::recipe::run_cloudflare_workers_recipe(
+                    &db,
+                    package,
+                    &linked,
+                    &roots,
+                    &wasm_export_name,
+                    resolved.func_id,
+                    &effective_args,
+                    &guest_argv,
+                    matches!(self.output_format, OutputFormat::Json),
+                    &self.native_flags,
+                    reporter,
+                )
+            }
+            crate::recipe::Recipe::NodeWasm => {
+                let pack_mode = baml_cranelift::PackMode::Single {
+                    func: resolved.func_id,
+                    display_name: resolved.display_name.clone(),
+                };
+                let (output_override, forwarded_args) =
+                    prepare_wasm_cli_args(&linked, &pack_mode, &effective_args)?;
+                let effective_format = output_override.unwrap_or(self.output_format);
+                let run_opts = crate::wasm_build::TempWasmRunOptions {
+                    guest_argv: Some(self.build_argv(&resolved.display_name)),
+                    output_format_json: matches!(effective_format, OutputFormat::Json),
+                };
+                let runner = crate::wasm_build::compile_temp_wasm_runner(
+                    "baml-run-node-wasm-",
+                    "baml_run_node_wasm",
+                    &db,
+                    package,
+                    &linked,
+                    &roots,
+                    &pack_mode,
+                    &self.native_flags,
+                    &run_opts,
+                    reporter,
+                )?;
+                let status = std::process::Command::new("node")
+                    .arg(&runner.entry_mjs)
+                    .args(&forwarded_args)
+                    .stdin(std::process::Stdio::inherit())
+                    .stdout(std::process::Stdio::inherit())
+                    .stderr(std::process::Stdio::inherit())
+                    .status()
+                    .with_context(|| {
+                        format!(
+                            "failed to execute `node {}` (ensure Node.js 22+ is installed on PATH)",
+                            runner.entry_mjs.display()
+                        )
+                    })?;
+                drop(runner);
+                if status.success() {
+                    Ok(crate::ExitCode::Success)
+                } else {
+                    match status.code() {
+                        Some(1) => Ok(crate::ExitCode::Failure),
+                        Some(2) => Ok(crate::ExitCode::Usage),
+                        Some(code) => std::process::exit(code),
+                        None => Ok(crate::ExitCode::Failure),
+                    }
+                }
+            }
+        }
     }
 
     // ========================================================================
@@ -605,12 +789,14 @@ impl RunArgs {
                 types: Vec::new(),
                 globals: Vec::new(),
             };
+            let entry_token = self.target_args.first().map(String::as_str).unwrap_or("");
             return self.compile_and_exec_native(
                 &db,
                 package,
                 &linked,
                 &roots,
                 &pack_mode,
+                entry_token,
                 &self.target_args,
                 reporter,
             );
@@ -682,6 +868,7 @@ impl RunArgs {
             &linked,
             &roots,
             &pack_mode,
+            target,
             &effective_args,
             reporter,
         )
@@ -720,7 +907,16 @@ impl RunArgs {
             func: entry.func_id,
             display_name: entry.display_name,
         };
-        self.compile_and_exec_native(&db, package, &linked, &roots, &pack_mode, &[], reporter)
+        self.compile_and_exec_native(
+            &db,
+            package,
+            &linked,
+            &roots,
+            &pack_mode,
+            expr_body,
+            &[],
+            reporter,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -731,29 +927,58 @@ impl RunArgs {
         linked: &baml_mir_linker::LinkedMirProgram,
         roots: &baml_cranelift::CompileRoots,
         pack_mode: &baml_cranelift::PackMode,
+        entry_token: &str,
         child_args: &[String],
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
-        let exe = crate::pack_command::compile_temp_native_exe(
-            "baml-run-native-",
-            "baml_run_native",
-            db,
-            package,
-            linked,
-            roots,
-            pack_mode,
-            &self.native_flags,
-            reporter,
-        )?;
-        let status = std::process::Command::new(&exe.path)
-            .args(child_args)
-            .stdin(std::process::Stdio::inherit())
-            .stdout(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::inherit())
-            .status()
-            .with_context(|| format!("failed to execute native binary {}", exe.path.display()))?;
-        // Drop temporary directory before returning or exiting.
-        drop(exe);
+        let status = if self.wasm {
+            let (output_override, forwarded_args) =
+                prepare_wasm_cli_args(linked, pack_mode, child_args)?;
+            let effective_format = output_override.unwrap_or(self.output_format);
+            let run_opts = crate::wasm_build::TempWasmRunOptions {
+                guest_argv: Some(self.build_argv(entry_token)),
+                output_format_json: matches!(effective_format, OutputFormat::Json),
+            };
+            let runner = crate::wasm_build::compile_temp_wasm_runner(
+                "baml-run-wasm-",
+                "baml_run_wasm",
+                db,
+                package,
+                linked,
+                roots,
+                pack_mode,
+                &self.native_flags,
+                &run_opts,
+                reporter,
+            )?;
+            let st = crate::wasm_build::spawn_node_inherited(&runner.entry_mjs, &forwarded_args)?;
+            drop(runner);
+            st
+        } else {
+            let exe = crate::pack_command::compile_temp_native_exe(
+                "baml-run-native-",
+                "baml_run_native",
+                db,
+                package,
+                linked,
+                roots,
+                pack_mode,
+                &self.native_flags,
+                reporter,
+            )?;
+            let st = std::process::Command::new(&exe.path)
+                .args(child_args)
+                .stdin(std::process::Stdio::inherit())
+                .stdout(std::process::Stdio::inherit())
+                .stderr(std::process::Stdio::inherit())
+                .status()
+                .with_context(|| {
+                    format!("failed to execute native binary {}", exe.path.display())
+                })?;
+            // Drop temporary directory before returning or exiting.
+            drop(exe);
+            st
+        };
         if status.success() {
             return Ok(crate::ExitCode::Success);
         }
@@ -2139,6 +2364,142 @@ impl Report for TargetList {
     }
 }
 
+fn is_bool_or_optional_bool_template(ty: &baml_bcu::mir::TyTemplate) -> bool {
+    match ty {
+        baml_bcu::mir::TyTemplate::Bool => true,
+        baml_bcu::mir::TyTemplate::Union(members) => {
+            let mut non_null = members
+                .iter()
+                .filter(|m| !matches!(m, baml_bcu::mir::TyTemplate::Null));
+            matches!(
+                (non_null.next(), non_null.next()),
+                (Some(only), None) if is_bool_or_optional_bool_template(only)
+            )
+        }
+        _ => false,
+    }
+}
+
+fn parse_output_format_value(val: &str) -> Result<OutputFormat> {
+    match val {
+        "text" => Ok(OutputFormat::Text),
+        "json" => Ok(OutputFormat::Json),
+        other => crate::usage_bail!(
+            "invalid value `{other}` for `--output-format` (expected `text` or `json`)"
+        ),
+    }
+}
+
+/// Strips `--output-format <text|json>` / `--output-format=<text|json>` from
+/// typed Wasm CLI target arguments (respecting `--` and value-taking flags) so
+/// the guest parameter parser does not reject it as an unknown flag.
+fn extract_wasm_output_format(
+    args: &[String],
+    bool_flags: &[&str],
+) -> Result<(Option<OutputFormat>, Vec<String>)> {
+    let mut output_override = None;
+    let mut forwarded = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" {
+            forwarded.extend(args[i..].iter().cloned());
+            break;
+        }
+        if arg == "--output-format" {
+            let Some(val) = args.get(i + 1) else {
+                crate::usage_bail!("`--output-format` requires a value (`text` or `json`)");
+            };
+            output_override = Some(parse_output_format_value(val)?);
+            i += 2;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--output-format=") {
+            output_override = Some(parse_output_format_value(val)?);
+            i += 1;
+            continue;
+        }
+        forwarded.push(arg.clone());
+        // If this is a value-taking `--<param>` flag, forward its value token
+        // verbatim so e.g. `--name --output-format` is treated as the value of `--name`.
+        if let Some(flag_name) = arg.strip_prefix("--")
+            && !flag_name.is_empty()
+            && !flag_name.contains('=')
+            && flag_name != "help"
+            && !bool_flags.contains(&flag_name)
+            && let Some(next_val) = args.get(i + 1)
+        {
+            forwarded.push(next_val.clone());
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    Ok((output_override, forwarded))
+}
+
+/// Prepares CLI arguments for `baml run --wasm`:
+/// - For parameterless targets, bypasses typed CLI argument parsing (leaving raw
+///   tokens in `guest_argv` for `baml.sys.argv()`).
+/// - For typed targets, extracts target-level `--output-format` overrides and
+///   forwards the remaining parameter flags to the guest.
+fn prepare_wasm_cli_args(
+    linked: &baml_mir_linker::LinkedMirProgram,
+    pack_mode: &baml_cranelift::PackMode,
+    child_args: &[String],
+) -> Result<(Option<OutputFormat>, Vec<String>)> {
+    let (target_func, sub_prefix, target_args) = match pack_mode {
+        baml_cranelift::PackMode::Single { func, .. } => (Some(*func), None, child_args),
+        baml_cranelift::PackMode::Subcommands(targets) => {
+            if let Some(sub) = child_args.first()
+                && let Some(matched) = targets.iter().find(|t| t.subcommand_name == *sub)
+            {
+                (Some(matched.func), Some(sub.clone()), &child_args[1..])
+            } else {
+                (None, None, child_args)
+            }
+        }
+    };
+
+    if let Some(fid) = target_func {
+        let (_, lf) = linked.func(fid);
+        let is_parameterless = lf
+            .body
+            .signature
+            .as_ref()
+            .map_or(lf.body.arity == 0, |s| s.param_names.is_empty());
+        if is_parameterless {
+            // Parameterless targets read raw tokens via `baml.sys.argv()` (`guest_argv`);
+            // forward only the subcommand name (if any) so typed CLI parsing sees 0 args.
+            let forwarded = sub_prefix.into_iter().collect();
+            return Ok((None, forwarded));
+        }
+        let bool_flags: Vec<&str> = lf
+            .body
+            .signature
+            .as_ref()
+            .map(|sig| {
+                sig.param_names
+                    .iter()
+                    .zip(sig.param_types.iter())
+                    .filter_map(|(name, ty)| {
+                        is_bool_or_optional_bool_template(ty).then_some(name.as_str())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (output_override, rest) = extract_wasm_output_format(target_args, &bool_flags)?;
+        let mut forwarded = Vec::with_capacity(usize::from(sub_prefix.is_some()) + rest.len());
+        if let Some(sub) = sub_prefix {
+            forwarded.push(sub);
+        }
+        forwarded.extend(rest);
+        return Ok((output_override, forwarded));
+    }
+
+    Ok((None, child_args.to_vec()))
+}
+
 #[cfg(test)]
 mod tests {
     use bex_engine::RuntimeTy;
@@ -2466,6 +2827,8 @@ mod tests {
             shutdown: crate::shutdown::ShutdownArgs::default(),
             include_generated: false,
             native: false,
+            wasm: false,
+            recipe: None,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
             project_dir: None,
             package: crate::project_load::PackageArg::default(),
@@ -2832,5 +3195,31 @@ mod tests {
         args.functions = vec!["DoesNotExist".into()];
         let err = args.resolve_subcommand_targets(&engine).unwrap_err();
         assert!(format!("{err}").contains("not found"));
+    }
+
+    #[test]
+    fn test_extract_wasm_output_format_handles_overrides_and_values() {
+        let (fmt, rest) = extract_wasm_output_format(
+            &[s("--name"), s("Ada"), s("--output-format"), s("json")],
+            &[],
+        )
+        .unwrap();
+        assert!(matches!(fmt, Some(OutputFormat::Json)));
+        assert_eq!(rest, vec!["--name", "Ada"]);
+
+        let (fmt, rest) = extract_wasm_output_format(
+            &[
+                s("--verbose"),
+                s("--output-format=text"),
+                s("--name"),
+                s("--output-format"),
+            ],
+            &["verbose"],
+        )
+        .unwrap();
+        assert!(matches!(fmt, Some(OutputFormat::Text)));
+        assert_eq!(rest, vec!["--verbose", "--name", "--output-format"]);
+
+        assert!(extract_wasm_output_format(&[s("--output-format"), s("yaml")], &[]).is_err());
     }
 }

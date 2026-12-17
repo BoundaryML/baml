@@ -16,8 +16,8 @@ Call BAML from a Node.js application using a generated `baml_sdk` and the `@boun
 Start with a [BAML project](/baml/get-started), then run these commands from its root:
 
 ```sh
-baml generate add typescript/node
-baml generate
+baml bridge add --language typescript/node
+baml bridge build
 npm init -y
 npm pkg set type=module
 npm install @boundaryml/baml-bridge
@@ -26,7 +26,7 @@ npm install --save-dev tsx typescript @types/node
 
 The runtime uses ES modules. These commands initialize a new Node.js package; in an existing application, use its ES-module configuration.
 
-Run `generate add` once. It adds a generator to `baml.toml`; `baml generate` writes `baml_sdk/` beside that file. Regenerate after changing BAML source.
+Run `bridge add` once. It adds a bridge to `baml.toml`; `baml bridge build` writes `baml_sdk/` beside that file. Rebuild after changing BAML source.
 
 Match the runtime package version to the toolchain version printed by `baml --version`. If npm’s default release differs, install that exact version with `npm install @boundaryml/baml-bridge@<version>`.
 
@@ -77,7 +77,7 @@ Use the `_sync` variant only in scripts and command-line tools where blocking is
 
 ## Call a model
 
-Add the BAML source from [Classify support tickets](/examples/classify-support-tickets), run `baml generate`, and set `OPENAI_API_KEY` in the server’s environment:
+Add the BAML source from [Classify support tickets](/examples/classify-support-tickets), run `baml bridge build`, and set `OPENAI_API_KEY` in the server’s environment:
 
 ```typescript
 import { classify_message, type Category } from "./baml_sdk/index.js"

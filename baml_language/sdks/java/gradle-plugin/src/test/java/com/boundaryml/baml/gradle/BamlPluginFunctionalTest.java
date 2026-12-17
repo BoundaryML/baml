@@ -83,9 +83,9 @@ class BamlPluginFunctionalTest {
             [package]
             name = "consumer"
 
-            [generator.java_client]
-            output_type = "java"
-            output_dir = "."
+            [bridge.java_client]
+            language = "java"
+            destination = "."
             naming_convention = "preserve-case"
             """);
         writeFile("baml_src/main.baml", """
@@ -214,9 +214,9 @@ class BamlPluginFunctionalTest {
             [package]
             name = "consumer"
 
-            [generator.java_client]
-            output_type = "java"
-            output_dir = "."
+            [bridge.java_client]
+            language = "java"
+            destination = "."
             naming_convention = "preserve-case"
             """);
     }
@@ -247,9 +247,9 @@ class BamlPluginFunctionalTest {
             [package]
             name = "consumer"
 
-            [generator.java_client]
-            output_type = "java"
-            output_dir = "."
+            [bridge.java_client]
+            language = "java"
+            destination = "."
             naming_convention = "preserve-case"
             """);
         writeFile("baml_src/main.baml", """
@@ -612,11 +612,11 @@ class BamlPluginFunctionalTest {
         + "  exit 0\n"
         + "fi\n"
         + "\n"
-        + "# Expected: generate --project-dir <dir> -o <outdir> [...]\n"
+        + "# Expected: bridge build --project-dir <dir> --destination <outdir> [...]\n"
         + "OUT=\"\"\n"
         + "while [ \"$#\" -gt 0 ]; do\n"
         + "  case \"$1\" in\n"
-        + "    -o|--output)\n"
+        + "    -o|--output|--destination)\n"
         + "      OUT=\"${2:-}\"\n"
         + "      shift 2\n"
         + "      ;;\n"

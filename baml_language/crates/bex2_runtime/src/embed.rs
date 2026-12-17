@@ -1388,6 +1388,159 @@ fn cli_value_node(raw: &str, ty: *const TypeObject) -> Result<JsonVal, String> {
     }
 }
 
+/// Returns `true` if `argv` requests `--help` / `-h` for a parameterized target
+/// (matching native `cli_entry::parse_cli_arguments` semantics).
+///
+/// Parameterless targets own their entire argv via `baml.sys.argv()`, so this
+/// returns `false` when `func.param_count == 0`.
+///
+/// # Safety
+/// `func` must point to valid static export-table descriptors.
+pub unsafe fn cli_requests_help(func: &ExportedFunc, argv: &[String]) -> bool {
+    if func.param_count == 0 || func.params_ptr.is_null() {
+        return false;
+    }
+    let param_count = usize::try_from(func.param_count).unwrap_or(0);
+    let params = unsafe { std::slice::from_raw_parts(func.params_ptr.get(), param_count) };
+    let index = |name: &str| params.iter().position(|p| param_name(p) == name);
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = &argv[i];
+        if arg == "--help" || arg == "-h" {
+            return true;
+        }
+        if arg == "--json-args" {
+            if argv.get(i + 1).is_some_and(|v| !v.starts_with("--")) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if arg.starts_with("--json-args=") {
+            i += 1;
+            continue;
+        }
+        if let Some(body) = arg.strip_prefix("--") {
+            if body.contains('=') {
+                i += 1;
+                continue;
+            }
+            if let Some(idx) = index(body) {
+                let bool_like = !params[idx].ty.get().is_null()
+                    && is_bool_like(unsafe { &(*params[idx].ty.get()).ty });
+                let next = argv.get(i + 1);
+                if bool_like && next.is_none_or(|n| n.starts_with("--")) {
+                    i += 1;
+                } else if next.is_some_and(|n| !n.starts_with("--")) {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Formats per-target CLI usage text matching native `cli_entry::print_func_usage`.
+///
+/// # Safety
+/// `func` must point to valid static export-table descriptors.
+pub unsafe fn format_func_usage(
+    prog_name: &str,
+    subcommand: Option<&str>,
+    func: &ExportedFunc,
+) -> String {
+    use std::fmt::Write as _;
+
+    let name_len = usize::try_from(func.name_len).unwrap_or(0);
+    let fname = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(func.name_ptr.get(), name_len)).unwrap_or("")
+    };
+    let doc = if func.doc_len == 0 || func.doc_ptr.is_null() {
+        ""
+    } else {
+        let doc_len = usize::try_from(func.doc_len).unwrap_or(0);
+        unsafe {
+            std::str::from_utf8(std::slice::from_raw_parts(func.doc_ptr.get(), doc_len))
+                .unwrap_or("")
+        }
+    };
+    let mut out = String::new();
+    if let Some(sub) = subcommand {
+        let _ = writeln!(
+            out,
+            "Usage: {prog_name} {sub} [OPTIONS]  (function: {fname})"
+        );
+    } else {
+        let _ = writeln!(out, "Usage: {prog_name} [OPTIONS]  (function: {fname})");
+    }
+    if !doc.is_empty() {
+        let _ = writeln!(out, "\n{doc}");
+    }
+    let params = if func.param_count == 0 || func.params_ptr.is_null() {
+        &[]
+    } else {
+        let param_count = usize::try_from(func.param_count).unwrap_or(0);
+        unsafe { std::slice::from_raw_parts(func.params_ptr.get(), param_count) }
+    };
+    if !params.is_empty() {
+        let _ = writeln!(out, "\nOptions:");
+        for p in params {
+            let pname = param_name(p);
+            let ty_desc = if p.ty.get().is_null() {
+                "any"
+            } else {
+                match unsafe { &(*p.ty.get()).ty } {
+                    RealizedTy::Null => "null",
+                    RealizedTy::Bool => "bool",
+                    RealizedTy::Int => "int",
+                    RealizedTy::Float => "float",
+                    RealizedTy::String => "string",
+                    RealizedTy::Uint8Array => "uint8array",
+                    RealizedTy::Bigint => "bigint",
+                    RealizedTy::Class(..) => "json-object",
+                    RealizedTy::Enum(..) | RealizedTy::EnumVariant(..) => "enum",
+                    RealizedTy::Interface(..) => "interface",
+                    RealizedTy::List(..) => "json-array",
+                    RealizedTy::Map { .. } => "json-map",
+                    RealizedTy::Tuple(..) => "json-tuple",
+                    RealizedTy::Union(members) => {
+                        if members.len() == 2 && members.iter().any(RealizedTy::is_null) {
+                            "optional"
+                        } else {
+                            "union"
+                        }
+                    }
+                    RealizedTy::Literal(..) => "literal",
+                    RealizedTy::Function { .. } => "function",
+                    RealizedTy::Future(..) => "future",
+                    RealizedTy::Unknown
+                    | RealizedTy::Resource
+                    | RealizedTy::PromptAst
+                    | RealizedTy::TypeAlias(..) => "json",
+                    RealizedTy::Never => "never",
+                    RealizedTy::Type => "type",
+                }
+            };
+            let opt = if p.has_default != 0 {
+                " [default]"
+            } else {
+                " (required)"
+            };
+            let _ = writeln!(out, "  --{pname} <{ty_desc}>{opt}");
+        }
+    }
+    let _ = write!(
+        out,
+        "\n  --json-args <JSON>  Pass all parameters as a JSON object\n  -h, --help          Show this help message"
+    );
+    out
+}
+
 /// Parses packed-executable style arguments into one JSON node per
 /// parameter (`None` for a defaulted parameter that was not given).
 fn cli_nodes(params: &[ExportedParam], argv: &[String]) -> Result<Vec<Option<JsonVal>>, String> {

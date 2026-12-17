@@ -34,6 +34,9 @@ WORKSPACE = ROOT / "baml_language"
 
 SDK_ROOT_CRATE = "baml_native_rt"
 RUNTIME_CRATE = "bex2_runtime"
+WASM_TARGET = "wasm32-unknown-unknown"
+WASM_RUNTIME_CRATE = "bex2_wasm"
+WASM_RUNTIME_LIB = "bex2_wasm_runtime"
 # `entry` exports the C `main` shim native executables start from. `checks`
 # (heap verification) is a test-only feature and stays off in releases.
 RUNTIME_FEATURES = f"{RUNTIME_CRATE}/entry"
@@ -43,6 +46,10 @@ SDK_SKIP = {"target", "tests", "benches", "examples", ".gitignore", "Cargo.lock"
 
 def is_windows_msvc(target: str) -> bool:
     return target.endswith("-pc-windows-msvc")
+
+
+def is_wasm_target(target: str) -> bool:
+    return target == WASM_TARGET
 
 
 def static_lib_name(crate: str, target: str) -> str:
@@ -251,12 +258,62 @@ def stage_sdk(out: Path, cargo: str) -> Path:
 # Runtime and stdlib static libraries
 
 
+def build_wasm_libs(
+    out: Path,
+    cargo: str,
+    target_dir: Optional[Path],
+) -> Path:
+    packages = workspace_packages(cargo_metadata(cargo if cargo != "cross" else "cargo"))
+    std_crates = native_std_crates(packages)
+    command = [
+        cargo,
+        "build",
+        "--manifest-path",
+        "baml_language/Cargo.toml",
+        "--profile",
+        "wasm-runtime",
+        "--target",
+        WASM_TARGET,
+        "-p",
+        WASM_RUNTIME_CRATE,
+    ]
+    for crate in std_crates:
+        command += ["-p", crate]
+    build_env = dict(os.environ)
+    if not build_env.get("RUSTUP_TOOLCHAIN") and shutil.which("rustup"):
+        build_env["RUSTUP_TOOLCHAIN"] = read_toolchain_channel()
+    # Embed LLVM bitcode so `baml-lld -flavor wasm` performs cross-archive LTO
+    # across `libbex2_wasm_runtime.a` and any linked `libstd_*.a`.
+    existing_rustflags = build_env.get("RUSTFLAGS", "").strip()
+    build_env["RUSTFLAGS"] = (
+        f"{existing_rustflags} -C linker-plugin-lto" if existing_rustflags else "-C linker-plugin-lto"
+    )
+    print("+", " ".join(command), flush=True)
+    subprocess.run(command, check=True, cwd=ROOT, env=build_env)
+
+    built = (target_dir or WORKSPACE / "target") / WASM_TARGET / "wasm-runtime"
+    dest = out / "lib" / WASM_TARGET
+    dest.mkdir(parents=True, exist_ok=True)
+    archive_names = [WASM_RUNTIME_LIB, *std_crates]
+    for lib_name in archive_names:
+        name = static_lib_name(lib_name, WASM_TARGET)
+        shutil.copy2(built / name, dest / name)
+    (dest / "native-libs.json").write_text(
+        json.dumps({"runtime": WASM_RUNTIME_LIB, "std": std_crates}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"staged {len(archive_names)} wasm32 archives at {dest}")
+    return dest
+
+
 def build_libs(
     out: Path,
     target: str,
     cargo: str,
     target_dir: Optional[Path],
 ) -> Path:
+    if is_wasm_target(target):
+        return build_wasm_libs(out, cargo, target_dir)
     packages = workspace_packages(cargo_metadata(cargo if cargo != "cross" else "cargo"))
     crates = [RUNTIME_CRATE, *native_std_crates(packages)]
     # Relative to the repository root, as `cross` mounts the project there.
@@ -395,15 +452,21 @@ def stage_musl_sysroot(target: str, dest: Path) -> None:
 
 def check(root: Path, target: str) -> None:
     problems = []
+    wasm = is_wasm_target(target)
+    expected_runtime = WASM_RUNTIME_LIB if wasm else RUNTIME_CRATE
     lib = root / "lib" / target
     manifest = lib / "native-libs.json"
     if not manifest.is_file():
         problems.append(f"missing {manifest.relative_to(root)}")
-        crates = [RUNTIME_CRATE]
+        crates = [expected_runtime]
     else:
         listed = json.loads(manifest.read_text(encoding="utf-8"))
-        crates = [listed["runtime"], *listed["std"]]
-        if not listed["std"]:
+        if listed.get("runtime") != expected_runtime:
+            problems.append(
+                f"native-libs.json runtime is {listed.get('runtime')!r}; expected {expected_runtime!r}"
+            )
+        crates = [expected_runtime, *listed.get("std", [])]
+        if not listed.get("std"):
             problems.append("native-libs.json lists no std crates")
     for crate in crates:
         path = lib / static_lib_name(crate, target)
@@ -412,14 +475,16 @@ def check(root: Path, target: str) -> None:
     if target.endswith("-linux-musl") and not (lib / "sysroot" / "libc.a").is_file():
         problems.append(f"missing lib/{target}/sysroot/libc.a")
     sdk = root / "rust"
-    for required in ["rust-toolchain.toml", f"{SDK_ROOT_CRATE}/Cargo.toml", f"{SDK_ROOT_CRATE}/src/lib.rs"]:
-        if not (sdk / required).is_file():
-            problems.append(f"missing rust/{required}")
-    for manifest_path in sdk.glob("*/Cargo.toml"):
-        if "workspace = true" in manifest_path.read_text(encoding="utf-8"):
-            problems.append(f"{manifest_path.relative_to(root)} inherits from a workspace")
+    if not wasm:
+        for required in ["rust-toolchain.toml", f"{SDK_ROOT_CRATE}/Cargo.toml", f"{SDK_ROOT_CRATE}/src/lib.rs"]:
+            if not (sdk / required).is_file():
+                problems.append(f"missing rust/{required}")
+        for manifest_path in sdk.glob("*/Cargo.toml"):
+            if "workspace = true" in manifest_path.read_text(encoding="utf-8"):
+                problems.append(f"{manifest_path.relative_to(root)} inherits from a workspace")
     # `baml-wrapper`'s `std_archive` rejects archives containing symlinks or hard links.
-    for tree in (lib, sdk):
+    trees = (lib,) if wasm else (lib, sdk)
+    for tree in trees:
         if tree.is_dir():
             for entry in sorted(tree.rglob("*")):
                 if entry.is_symlink():
@@ -428,7 +493,10 @@ def check(root: Path, target: str) -> None:
         for problem in problems:
             print(f"error: {problem}", file=sys.stderr)
         raise SystemExit(1)
-    print(f"native layout for {target} is complete ({len(crates)} archives, Rust SDK)")
+    if wasm:
+        print(f"wasm32 layout for {target} is complete ({len(crates)} archives)")
+    else:
+        print(f"native layout for {target} is complete ({len(crates)} archives, Rust SDK)")
 
 
 def main() -> None:

@@ -50,6 +50,7 @@ baml test
   --no-profile [default: false]
   --offline [default: false]
   --profile <NAME>
+  --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --since <REV>
@@ -71,44 +72,56 @@ baml run
   --log <LEVEL> [default: info] [env: BAML_LOG]
   --native [default: false]
   --offline [default: false]
+  --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --shutdown-timeout <DURATION> [default: 15s]
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
+  --wasm [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPRESSION>
   -f, --function <NAME>
   -p, --package <NAME>
   <target>
   <target_args>
-baml pack
+baml build
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>
   --locked [default: false]
   --native [default: false]
   --offline [default: false]
+  --recipe <RECIPE>
   --runtime-lib <PATH> (hidden)
   --shared [default: false]
   --std-lib-dir <DIR> (hidden)
   --strict [default: false]
   --target <TRIPLE>
+  --vm [default: false]
+  --wasm [default: false]
+  --wasm-embed [default: false]
+  --wasm-opt [default: false]
   -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)
   -f, --function <NAME>
   -o, --output <OUTPUT>
   -p, --package <NAME>
   <target>
-baml generate
+baml bridge
+baml bridge build
+  --destination <PATH>
   --embed-telemetry [default: false]
+  --language <LANGUAGE>
+  --sdk-import-path <IMPORT_PATH>
   --show-all-skips [default: false]
   -F, --features <FEATURES>
-  -o, --output <PATH>
   -p, --package <NAME>
-baml generate add
+baml bridge add
+  --destination <PATH>
+  --language <LANGUAGE>
+  --name <NAME>
   --sdk-import-path <IMPORT_PATH>
   -p, --package <NAME>
-  <output_type>
 baml describe
   --limit <N>
   --search [default: false]

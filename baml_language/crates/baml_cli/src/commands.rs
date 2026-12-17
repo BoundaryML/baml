@@ -135,11 +135,14 @@ pub(crate) enum Commands {
     #[command(about = "Run a BAML function or script")]
     Run(crate::run_command::RunArgs),
 
-    #[command(about = "Package a BAML target as a standalone executable")]
-    Pack(crate::pack_command::PackArgs),
+    #[command(
+        name = "build",
+        about = "Build a BAML target as an executable, WebAssembly module, or recipe bundle"
+    )]
+    Build(crate::pack_command::PackArgs),
 
-    #[command(about = "Generate client code from BAML definitions")]
-    Generate(crate::generate::GenerateArgs),
+    #[command(name = "bridge", about = "Build or manage client SDK bridges")]
+    Bridge(crate::generate::BridgeArgs),
 
     #[command(about = "Describe a BAML symbol")]
     Describe(crate::describe_command::DescribeArgs),
@@ -392,8 +395,8 @@ impl RuntimeCli {
             Commands::Format(args) => run_command(args, cx),
             Commands::Test(args) => run_command(args, cx),
             Commands::Run(args) => run_raw(args, cx),
-            Commands::Pack(args) => run_command(args, cx),
-            Commands::Generate(args) => run_command(args, cx),
+            Commands::Build(args) => run_command(args, cx),
+            Commands::Bridge(args) => run_command(args, cx),
             Commands::Describe(args) => run_command(args, cx),
             Commands::CodeQuality(args) => run_command(args, cx),
             Commands::Playground(args) => run_command(args, cx),
@@ -443,8 +446,8 @@ impl Commands {
                 | Self::Format(_)
                 | Self::Test(_)
                 | Self::Run(_)
-                | Self::Pack(_)
-                | Self::Generate(_)
+                | Self::Build(_)
+                | Self::Bridge(_)
                 | Self::Describe(_)
                 | Self::Playground(_)
                 | Self::Query(_)
@@ -625,8 +628,8 @@ mod tests {
                 "Usage: baml [OPTIONS] <COMMAND>",
             ),
             (
-                &["baml-cli", "pack", "--help"],
-                "Usage: baml pack [OPTIONS] [FUNCTION]",
+                &["baml-cli", "build", "--help"],
+                "Usage: baml build [OPTIONS] [FUNCTION]",
             ),
             (
                 &["baml-cli", "ide", "--help"],
@@ -718,7 +721,9 @@ mod tests {
             &["baml", "describe", "--budget", "5"],
             &["baml", "describe", "--symbols"],
             &["baml", "describe", "baml", "--export"],
-            &["baml", "pack", "main", "--output-format", "debug"],
+            &["baml", "pack", "main"],
+            &["baml", "generate"],
+            &["baml", "build", "main", "--output-format", "debug"],
             &["baml", "run", "main", "--output-format", "debug"],
             &["baml", "codequality", "--output-format", "table"],
             &["baml", "agent", "install", "--dir", "x"],
@@ -732,35 +737,59 @@ mod tests {
     }
 
     #[test]
-    fn generate_add_help_lists_every_output_type() {
-        let help = help_for(&["baml-cli", "generate", "add", "--help"]);
-        for &output_type in baml_sdkgen_types::OutputType::all() {
-            assert!(
-                help.contains(output_type.add_name()),
-                "missing {output_type:?} in:\n{help}"
-            );
-        }
-    }
+    fn bridge_add_and_build_parse_language_and_recipe_forms() {
+        let help = help_for(&["baml-cli", "bridge", "add", "--help"]);
+        assert!(help.contains("--language"), "{help}");
+        assert!(!help.contains("--recipe"), "{help}");
+        assert!(help.contains("--destination"), "{help}");
 
-    #[test]
-    fn generate_accepts_bare_and_add_forms() {
-        let Commands::Generate(args) = parse(&["baml", "generate"]).command else {
-            panic!("expected generate command");
-        };
-        assert!(args.command.is_none());
-
-        let Commands::Generate(args) =
-            parse(&["baml", "generate", "add", "python/pydantic2"]).command
+        let Commands::Bridge(args) = parse(&[
+            "baml",
+            "bridge",
+            "add",
+            "--language",
+            "python",
+            "--destination",
+            "../",
+        ])
+        .command
         else {
-            panic!("expected generate command");
+            panic!("expected bridge command");
         };
-        let Some(crate::generate::GenerateCommand::Add(args)) = args.command else {
-            panic!("expected generate add command");
+        let crate::generate::BridgeCommand::Add(add) = args.command else {
+            panic!("expected bridge add command");
         };
+        assert_eq!(add.language, baml_sdkgen_types::OutputType::PythonPydantic);
         assert_eq!(
-            args.output_type,
-            baml_sdkgen_types::OutputType::PythonPydantic
+            add.destination.as_deref(),
+            Some(std::path::Path::new("../"))
         );
+
+        let Commands::Build(build) = parse(&[
+            "baml",
+            "build",
+            "--recipe",
+            "cloudflare-workers",
+            "--output",
+            "./worker",
+        ])
+        .command
+        else {
+            panic!("expected build command");
+        };
+        assert_eq!(build.recipe, Some(crate::recipe::Recipe::CloudflareWorkers));
+        assert_eq!(
+            build.output.as_deref(),
+            Some(std::path::Path::new("./worker"))
+        );
+
+        let Commands::Bridge(args) = parse(&["baml", "bridge", "build"]).command else {
+            panic!("expected bridge command");
+        };
+        assert!(matches!(
+            args.command,
+            crate::generate::BridgeCommand::Build(_)
+        ));
     }
 
     #[test]

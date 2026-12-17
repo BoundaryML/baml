@@ -1669,8 +1669,8 @@ fn render_keyword_class() {
 }
 
 #[test]
-fn render_keyword_generator() {
-    let output = capture_keyword("generator");
+fn render_keyword_bridge() {
+    let output = capture_keyword("bridge");
     insta::assert_snapshot!(output);
 }
 

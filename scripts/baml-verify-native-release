@@ -9,12 +9,18 @@ examples to a directory outside any BAML checkout, then for each example runs
     baml check --native --rust
     baml test --native
     baml run --native main
-    baml pack --native -o <bin>
+    baml build --native -o <bin>
     <bin>
 
 and checks the program output. Every BAML development override is removed
 from the environment, so the installed toolchain must carry everything
 native builds need (runtime and stdlib archives, the Rust SDK).
+
+When a `wasm32-unknown-unknown` target-libs archive is present in `--artifacts`
+(or `--verify-wasm` is passed), also verifies lazy on-demand download of the
+wasm32 runtime/stdlib archives via `baml build --target wasm32-unknown-unknown`,
+`baml build --wasm`, `baml build --recipe cloudflare-workers`, and
+`baml run --recipe cloudflare-workers`.
 
 With `--manifest-base-url`, installs a published release instead of serving
 local archives (post-publish verification).
@@ -58,6 +64,10 @@ SCRUBBED_ENV = [
     "BAML_RUST_SDK_DIR",
     "BAML_RUNTIME_LIB",
     "BAML_NATIVE_STD_LIB_DIR",
+    "BAML_WASM_RUNTIME_LIB",
+    "BAML_WASM_STD_LIB_DIR",
+    "BAML_WASM_OPT",
+    "BAML_WASM_COMPILER",
     "BAML_TOOLCHAIN_DIR",
     "BAML_SYSROOT",
     "BAML_LLD",
@@ -67,6 +77,8 @@ SCRUBBED_ENV = [
     "BAML_VERSION",
     "CARGO_TARGET_DIR",
 ]
+
+WASM_TARGET_TRIPLE = "wasm32-unknown-unknown"
 
 # (package folder, extra `main` args, substrings the output must contain)
 EXAMPLES_TO_RUN = [
@@ -99,7 +111,14 @@ def find_one(artifacts: Path, name: str) -> Path:
     return matches[0]
 
 
-def manifest(version: str, archives: dict, fallback: Path, base: str, channel=None) -> str:
+def manifest(
+    version: str,
+    archives: dict,
+    fallback: Path,
+    base: str,
+    channel=None,
+    target_libs: dict | None = None,
+) -> str:
     """A release manifest serving each target's own candidate archive when
     present, and the host's (`fallback`) for the rest, which the wrapper only
     requires to be listed."""
@@ -115,6 +134,10 @@ def manifest(version: str, archives: dict, fallback: Path, base: str, channel=No
             target: artifact(archives.get(target, fallback)) for target in WRAPPER_MANIFEST_TARGETS
         },
     }
+    if target_libs:
+        body["target_libs"] = {
+            target: artifact(archive) for target, archive in sorted(target_libs.items())
+        }
     if channel:
         body["channel"] = channel
     return json.dumps(body)
@@ -137,7 +160,7 @@ def archive_name(product: str, version: str, target: str) -> str:
     return f"{product}-{version}-{target}{ext}"
 
 
-def stage_server(args, server_root: Path) -> str:
+def stage_server(args, server_root: Path) -> tuple[str, bool]:
     toolchains = {}
     for target in WRAPPER_MANIFEST_TARGETS:
         name = archive_name("baml-language", args.version, target)
@@ -150,25 +173,35 @@ def stage_server(args, server_root: Path) -> str:
     for target in args.cross_target:
         if target not in toolchains:
             raise SystemExit(f"--cross-target {target} needs its toolchain archive under {args.artifacts}")
+
+    target_libs = {}
+    wasm_archive_name = archive_name("baml-language", args.version, WASM_TARGET_TRIPLE)
+    wasm_matches = [p for p in args.artifacts.rglob(wasm_archive_name) if p.is_file()]
+    if wasm_matches:
+        shutil.copy2(wasm_matches[0], server_root / wasm_archive_name)
+        target_libs[WASM_TARGET_TRIPLE] = server_root / wasm_archive_name
+    elif args.verify_wasm:
+        raise SystemExit(f"--verify-wasm needs {wasm_archive_name} under {args.artifacts}")
+
     wrapper = find_one(args.artifacts, archive_name("baml-wrapper", args.wrapper_version, args.target))
     shutil.copy2(wrapper, server_root / wrapper.name)
     base = serve(server_root)
     host = toolchains[args.target]
     (server_root / "version").mkdir()
     (server_root / "version" / f"{args.version}.json").write_text(
-        manifest(args.version, toolchains, host, base, args.channel),
+        manifest(args.version, toolchains, host, base, args.channel, target_libs),
         encoding="utf-8",
     )
     for channel in ("canary", "nightly"):
         (server_root / f"{channel}.json").write_text(
-            manifest(args.version, toolchains, host, base, channel),
+            manifest(args.version, toolchains, host, base, channel, target_libs),
             encoding="utf-8",
         )
     (server_root / "wrapper.json").write_text(
         manifest(args.wrapper_version, {}, server_root / wrapper.name, base),
         encoding="utf-8",
     )
-    return base
+    return base, bool(target_libs)
 
 
 def clean_env(home: Path, base_url: str) -> dict:
@@ -247,7 +280,7 @@ def verify_examples(baml: Path, examples: Path, env: dict, log: list) -> None:
         out = run([baml, "run", "--native", "main", *(["--", *main_args] if main_args else [])], project, env, log)
         check_output(package, "run", out, expected)
         binary = project / f"{package}_bin{exe}"
-        run([baml, "pack", "--native", "-o", binary], project, env, log)
+        run([baml, "build", "--native", "-o", binary], project, env, log)
         out = run([binary, *main_args], project, env, log)
         check_output(package, "packed binary", out, expected)
 
@@ -303,7 +336,7 @@ def cross_pack(baml: Path, examples: Path, env: dict, log: list, args, out: Path
         ]:
             project = examples / folder
             binary = out / f"{project.name}-{target}"
-            run([baml, "pack", "--native", "--target", target, "-o", binary], project, env, log)
+            run([baml, "build", "--native", "--target", target, "-o", binary], project, env, log)
             expected[binary.name] = {"target": target, "args": main_args, "expect": wants}
     (out / "expected.json").write_text(json.dumps(expected, indent=2) + "\n", encoding="utf-8")
     lib = home / "toolchains" / args.version / "lib"
@@ -327,6 +360,96 @@ def run_packed(directory: Path, target: str, log: list) -> None:
         check_output(name, "cross-packed binary", out, spec["expect"])
     if matched == 0:
         raise SystemExit(f"no cross-packed binaries in {directory} match target {target}")
+
+
+WASM_VERIFY_MAIN = """function main(name: string = "world") -> string {
+    "hello-" + name + "-wasm"
+}
+
+test "wasm recipe smoke" {
+    assert.equal(main("test"), "hello-test-wasm");
+}
+"""
+
+
+def verify_wasm(baml: Path, work: Path, env: dict, log: list, version: str) -> None:
+    """Verify on-demand wasm32 target-libs download and wasm/Workers builds."""
+    home = Path(env["BAML_HOME"])
+    wasm_lib_dir = home / "toolchains" / version / "lib" / WASM_TARGET_TRIPLE
+    if wasm_lib_dir.exists():
+        raise SystemExit(f"expected lazy wasm download, but {wasm_lib_dir} already exists")
+
+    project = work / "wasm_verify"
+    (project / "baml_src").mkdir(parents=True)
+    (project / "baml.toml").write_text('[package]\nname = "wasm_verify"\n', encoding="utf-8")
+    (project / "baml_src" / "main.baml").write_text(WASM_VERIFY_MAIN, encoding="utf-8")
+
+    # 1. Raw target mode emits ONLY the `.wasm` binary and lazily downloads `lib/wasm32-unknown-unknown/`.
+    raw_dir = project / "raw_out"
+    raw_wasm = raw_dir / "app.wasm"
+    run([baml, "build", "--target", WASM_TARGET_TRIPLE, "-o", raw_wasm], project, env, log)
+    raw_entries = sorted(p.name for p in raw_dir.iterdir() if p.name != ".baml-pack-wasm.lock")
+    if raw_entries != ["app.wasm"]:
+        raise SystemExit(f"expected only ['app.wasm'] from --target {WASM_TARGET_TRIPLE}, got {raw_entries}")
+    if raw_wasm.read_bytes()[:4] != b"\x00asm":
+        raise SystemExit(f"{raw_wasm} does not start with wasm magic bytes")
+    if not (wasm_lib_dir / "libbex2_wasm_runtime.a").is_file():
+        raise SystemExit(f"wasm build did not install {wasm_lib_dir / 'libbex2_wasm_runtime.a'}")
+    toolchain_dir = home / "toolchains" / version
+    run(
+        [
+            sys.executable,
+            ROOT / "scripts" / "baml-native-toolchain",
+            "check",
+            toolchain_dir,
+            "--target",
+            WASM_TARGET_TRIPLE,
+        ],
+        project,
+        env,
+        log,
+    )
+    print("ok: wasm_verify build --target wasm32-unknown-unknown (lazy download)", flush=True)
+
+    # 2. Portable JS + Wasm bundle.
+    wasm_dir = project / "wasm_out"
+    wasm_out = wasm_dir / "app"
+    run([baml, "build", "--wasm", "-o", wasm_out], project, env, log)
+    for expected_file in ("app.wasm", "app.mjs", "app.d.mts"):
+        if not (wasm_dir / expected_file).is_file():
+            raise SystemExit(f"baml build --wasm did not create {wasm_dir / expected_file}")
+
+    node = shutil.which("node", path=env.get("PATH"))
+    if node:
+        mod_path = str((wasm_dir / "app.mjs").resolve())
+        script = (
+            "import { pathToFileURL } from 'node:url'; "
+            f"const mod = await import(pathToFileURL({json.dumps(mod_path)}).href); "
+            "const out = await mod.main('toolchain'); "
+            "console.log(out);"
+        )
+        out = run([node, "--input-type=module", "-e", script], project, env, log)
+        check_output("wasm_verify", "build --wasm (node)", out, ["hello-toolchain-wasm"])
+
+    # 3. Cloudflare Workers recipe build.
+    cf_dir = project / "cf_out"
+    run([baml, "build", "--recipe", "cloudflare-workers", "-o", cf_dir], project, env, log)
+    for expected_file in ("wasm_verify.wasm", "index.mjs", "index.d.mts", "worker.mjs", "wrangler.jsonc"):
+        if not (cf_dir / expected_file).is_file():
+            raise SystemExit(f"baml build --recipe cloudflare-workers did not create {cf_dir / expected_file}")
+    print("ok: wasm_verify build --recipe cloudflare-workers", flush=True)
+
+    # 4. Cloudflare Workers & Node-Wasm recipe run/test (when Node is present).
+    if node:
+        out = run(
+            [baml, "run", "--recipe", "cloudflare-workers", "main", "--", "--name", "cf"],
+            project,
+            env,
+            log,
+        )
+        check_output("wasm_verify", "run --recipe cloudflare-workers", out, ["hello-cf-wasm"])
+        run([baml, "test", "--recipe", "node-wasm", "--all"], project, env, log)
+        run([baml, "test", "--recipe", "cloudflare-workers", "--all"], project, env, log)
 
 
 def check_output(package: str, what: str, output: str, expected) -> None:
@@ -354,6 +477,11 @@ def main() -> None:
     )
     parser.add_argument("--cross-out", type=Path, help="where --cross-target binaries go")
     parser.add_argument("--run-packed", type=Path, help="only run binaries from a --cross-out directory")
+    parser.add_argument(
+        "--verify-wasm",
+        action="store_true",
+        help="also verify wasm32 lazy target-libs download and --wasm / cloudflare-workers builds",
+    )
     args = parser.parse_args()
 
     if args.run_packed:
@@ -376,6 +504,7 @@ def main() -> None:
     work.mkdir(parents=True, exist_ok=True)
     home = work / "baml-home"
 
+    has_wasm_target_libs = False
     if args.manifest_base_url:
         base_url = args.manifest_base_url.rstrip("/")
     else:
@@ -383,7 +512,7 @@ def main() -> None:
             parser.error("--artifacts and --wrapper-version are required without --manifest-base-url")
         server_root = work / "server"
         server_root.mkdir()
-        base_url = stage_server(args, server_root)
+        base_url, has_wasm_target_libs = stage_server(args, server_root)
 
     log: list = []
     try:
@@ -393,6 +522,8 @@ def main() -> None:
         verify_examples(baml, examples, env, log)
         if args.cross_target:
             cross_pack(baml, examples, env, log, args, args.cross_out.resolve())
+        if args.verify_wasm or has_wasm_target_libs:
+            verify_wasm(baml, work, env, log, args.version)
     finally:
         if args.log:
             args.log.write_text(json.dumps(log, indent=2) + "\n")
