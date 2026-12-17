@@ -224,17 +224,22 @@ fn artifacts(load: Load, opt: OptLevel) -> Artifacts {
         files.reverse();
     }
     let add_dependency_sources = |db: &mut ProjectDatabase| {
-        db.add_or_update_file_in(shapes, &Path::new(&shapes_path).join("shapes.baml"), SHAPES);
-        db.add_or_update_file_in(labels, &Path::new(&labels_path).join("labels.baml"), LABELS);
-        db.add_or_update_file_in(geom, &Path::new(&geom_path).join("geom.baml"), GEOM);
-        db.add_or_update_file_in(codes, &Path::new(&codes_path).join("codes.baml"), CODES);
+        db.add_or_update_file_in(shapes, &Path::new(&shapes_path).join("shapes.baml"), SHAPES)
+            .unwrap();
+        db.add_or_update_file_in(labels, &Path::new(&labels_path).join("labels.baml"), LABELS)
+            .unwrap();
+        db.add_or_update_file_in(geom, &Path::new(&geom_path).join("geom.baml"), GEOM)
+            .unwrap();
+        db.add_or_update_file_in(codes, &Path::new(&codes_path).join("codes.baml"), CODES)
+            .unwrap();
     };
     // Reversed roots also hand the package its files before its dependencies'.
     if !load.roots_reversed {
         add_dependency_sources(&mut db);
     }
     for (path, text) in files {
-        db.add_or_update_file_in(lib, &Path::new(load.lib_root).join(path), text);
+        db.add_or_update_file_in(lib, &Path::new(load.lib_root).join(path), text)
+            .unwrap();
     }
     if load.roots_reversed {
         add_dependency_sources(&mut db);

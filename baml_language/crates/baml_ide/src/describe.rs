@@ -413,7 +413,7 @@ pub struct RefSite {
 ///
 /// Returns an empty Vec if no symbol with that name exists.
 pub fn describe(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     name: &str,
@@ -457,7 +457,7 @@ pub fn describe(
 /// Bypasses substring search — goes directly from `Definition` to `SymbolDescription`
 /// using the same `describe_top_level()` internals.
 pub fn describe_by_definition(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     definition: Definition<'_>,
@@ -496,7 +496,7 @@ pub fn describe_by_definition(
 /// block's head. Every other member resolves to at most one description.
 /// Empty if the parent declares no such member.
 pub fn describe_item_member(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     parent_def: Definition<'_>,
@@ -557,7 +557,7 @@ pub fn describe_item_member(
 
 /// Build a full `SymbolDescription` for a single `SymbolInfo`.
 fn describe_symbol(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     sym: &SymbolInfo,
@@ -573,7 +573,7 @@ fn describe_symbol(
 /// `viewer` is the package the description is read from: the interface
 /// implementations it lists are the ones that package can see.
 fn describe_top_level(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     sym: &SymbolInfo,
@@ -740,7 +740,7 @@ fn describe_top_level(
 /// Shows the member itself, the containing class/enum as a dependency,
 /// and references to the member.
 fn describe_member(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     sym: &SymbolInfo,
@@ -825,7 +825,7 @@ fn describe_member(
 /// `name`. Returns a `SymbolDescription` for each match, with the containing
 /// function as a dependency.
 fn describe_locals(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     name: &str,
@@ -1057,7 +1057,7 @@ fn pattern_from_owner_body(
 /// Descend through nested lambda bodies using scope ranges as stable anchors.
 /// Build a `DepRef` pointing to a function.
 fn make_function_dep(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
     func_name: &str,
 ) -> DepRef {
@@ -1174,7 +1174,7 @@ fn resolve_definition<'db>(
 /// Uses `TypeInfo` from the existing `type_info` module for structured data,
 /// then formats it without the markdown code fences.
 fn build_shape<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+    db: &'db dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     sym: &SymbolInfo,
     def: Option<Definition<'db>>,
@@ -1200,7 +1200,7 @@ fn build_shape<'db>(
 /// provides. A source impl carries its site (claiming its for-target
 /// mention from the reference list); a mounted/precompiled one has none.
 fn collect_type_rows(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     definition: Definition<'_>,
 ) -> ((Vec<MethodRef>, Vec<MethodRef>), Vec<ImplRow>) {
@@ -1264,7 +1264,7 @@ fn collect_type_rows(
 /// identically in every surface; the facet split (docstring, body) is what
 /// this adds over the flat block.
 fn collect_interface_members(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'_>,
 ) -> Vec<InterfaceMember> {
@@ -1361,7 +1361,7 @@ fn collect_interface_members(
 /// ([`baml_compiler2_hir_ty::impls::impls_naming_interface`]); this only
 /// projects each block into its display spelling and location.
 fn collect_interface_impls(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'_>,
 ) -> Vec<ImplRow> {
@@ -1410,7 +1410,7 @@ enum ClaimedMention {
 
 /// A source impl block's site, with the header mention its row claims.
 fn impl_block_location(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     block: baml_compiler2_hir::loc::ImplLoc<'_>,
     claimed: ClaimedMention,
 ) -> ImplLocation {
@@ -1441,7 +1441,7 @@ fn impl_block_location(
 /// signature (it HAS no body), a defaulted method also shows its body.
 /// Returns `None` if the interface declares no such member.
 fn describe_interface_member(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'_>,
@@ -1574,7 +1574,7 @@ fn describe_interface_member(
 /// …) is elided to just the signature. Empty if the type has no such
 /// (non-auto-derived) method.
 fn describe_type_method(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     definition: Definition<'_>,
@@ -1646,7 +1646,7 @@ fn describe_type_method(
 
 /// The described concrete type as a member's container.
 fn concrete_type_container(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     definition: Definition<'_>,
 ) -> Option<DepRef> {
     let (name, kind) = match definition {
@@ -1682,7 +1682,7 @@ fn concrete_type_container(
 /// is against the METHOD's own file: an out-of-body impl's method may live in
 /// another file than the type it is for.
 fn describe_type_method_at(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     definition: Definition<'_>,
@@ -1767,7 +1767,7 @@ fn function_def_name_span(
 /// types resolve to nothing in the user-file outline; the class's own type is
 /// already in `seen`, so it is never listed as its own dependency.
 fn collect_method_signature_deps(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     class_loc: baml_compiler2_hir::loc::ClassLoc<'_>,
@@ -1880,7 +1880,7 @@ fn resolve_member_type(
 /// For type aliases: the expansion
 /// For locals: the inferred type
 fn resolve_type_for_item(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     def: Option<Definition<'_>>,
 ) -> Option<String> {
@@ -2025,7 +2025,7 @@ fn member_docstring(
 /// For classes: field types that are user-defined.
 /// For other kinds: empty (self-contained or not applicable).
 fn find_dependencies(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     file: SourceFile,
@@ -2101,7 +2101,7 @@ fn find_dependencies(
 
 /// Walk a `TypeExpr` and collect user-defined type names as `DepRefs`.
 fn collect_type_expr_deps(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     file: SourceFile,
     te: &baml_compiler2_ast::TypeExpr,
     deps: &mut Vec<DepRef>,
@@ -2162,7 +2162,7 @@ fn collect_type_expr_deps(
 /// as a candidate dependency name; associated-type projections and primitives
 /// contribute none.
 fn collect_type_ref_deps(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     file: SourceFile,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
     id: baml_compiler2_hir::type_ref::TypeRefId,
@@ -2226,7 +2226,7 @@ fn collect_type_ref_deps(
 /// name, matching the flat outline index; the owning symbol's name is pre-seeded
 /// into `seen`, so a type is never listed as a dependency of itself.
 fn collect_qtn_dep(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     qtn: &baml_type::DeclName,
@@ -2245,7 +2245,7 @@ fn collect_qtn_dep(
 }
 
 fn collect_ty_deps(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     viewer: baml_base::SourceRoot,
     files: &[SourceFile],
     ty: &baml_type::Ty,
@@ -2295,7 +2295,7 @@ fn collect_ty_deps(
 
 /// Try to resolve a type name to a `DepRef` by looking it up in the outline.
 fn resolve_dep_from_outline(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     files: &[SourceFile],
     name: &str,
 ) -> Option<DepRef> {
@@ -2319,7 +2319,7 @@ fn resolve_dep_from_outline(
 
 /// Try to resolve a name to a `DepRef` using name resolution.
 fn resolve_dep(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     context_file: SourceFile,
     name: &str,
 ) -> Option<DepRef> {
@@ -2353,7 +2353,7 @@ fn resolve_dep(
 
 /// Find all reference sites for a symbol, excluding the definition itself.
 fn find_references(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     _files: &[SourceFile],
     file: SourceFile,
     name_span: TextRange,
@@ -2384,8 +2384,8 @@ fn find_references(
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 /// Get the file path as a displayable string.
-fn file_path_string(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> String {
-    file.path(db).display().to_string()
+fn file_path_string(db: &dyn baml_db::LocatedDb, file: SourceFile) -> String {
+    db.file_location(file).display().to_string()
 }
 
 /// Render a docstring back as `/// `-prefixed source lines (trailing
@@ -2602,13 +2602,7 @@ mod tests {
 
         fn format_description(&self, desc: &SymbolDescription) -> String {
             let mut out = String::new();
-            let filename = desc
-                .file
-                .path(&self.db)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("unknown")
-                .to_string();
+            let filename = desc.file.path(&self.db).file_name().to_string();
             let text = desc.file.text(&self.db);
             let offset: usize = desc.name_span.start().into();
             let (line, _col) = offset_to_line_col(text, offset);
@@ -2716,13 +2710,7 @@ mod tests {
             if !desc.references.is_empty() {
                 writeln!(out, "refs: {}", desc.references.len()).unwrap();
                 for r in &desc.references {
-                    let rfile = r
-                        .file
-                        .path(&self.db)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("unknown")
-                        .to_string();
+                    let rfile = r.file.path(&self.db).file_name().to_string();
                     writeln!(out, "  {}:{}  {}", rfile, r.line_number, r.line_text.trim()).unwrap();
                 }
             }

@@ -1616,7 +1616,7 @@ impl RunArgs {
 
     /// The project root: the directory the package's root was added at.
     fn project_root(db: &ProjectDatabase, package: SourceRoot) -> PathBuf {
-        package.path(db).clone()
+        db.root_directory(package).to_path_buf()
     }
 
     fn project_toml(db: &ProjectDatabase, package: SourceRoot) -> (PathBuf, String) {
@@ -2152,7 +2152,7 @@ pub(crate) fn load_standalone_source(file_path: &Path) -> Result<StandaloneSourc
     let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
 
     let (mut db, package) = workspace_db(parent);
-    db.add_or_update_file_in(package, &canonical, &content);
+    db.add_or_update_file_in(package, &canonical, &content)?;
     Ok(StandaloneSource {
         db,
         package,
@@ -2218,7 +2218,7 @@ pub(crate) fn expression_db(
         expression_workspace,
         &expression_path,
         expr_body,
-    );
+    )?;
     // The isolated compile's verdict decides whether the expression needs
     // the surrounding project.
     let isolated = CheckedWorld::check(
@@ -2247,7 +2247,7 @@ pub(crate) fn expression_db(
     let expr_path = synthetic_expression_path(project.root(), &files);
     project
         .db
-        .add_or_update_file_in(project.package, &expr_path, &synthetic);
+        .add_or_update_file_in(project.package, &expr_path, &synthetic)?;
     Ok(ExpressionDb {
         db: project.db,
         package: project.package,
@@ -2287,14 +2287,14 @@ fn expression_source(
     package: SourceRoot,
     path: &Path,
     expr_body: &str,
-) -> String {
+) -> Result<String> {
     use baml_db::baml_compiler2_hir::{
         body::function_body,
         item_data::{file_functions, function_data},
     };
 
     let as_body = format!("function {EXPRESSION_ENTRY}() -> unknown {{\n{expr_body}\n}}");
-    let file = db.add_or_update_file_in(package, path, &as_body);
+    let file = db.add_or_update_file_in(package, path, &as_body)?;
     let entry = file_functions(db, file)
         .iter()
         .copied()
@@ -2302,13 +2302,13 @@ fn expression_source(
     // Text that leaves no such function did not parse as a body; its
     // diagnostics read best against the plain form.
     if entry.is_none_or(|entry| function_body(db, entry).has_final_expr()) {
-        return as_body;
+        return Ok(as_body);
     }
     let as_lambda = format!(
         "function {EXPRESSION_ENTRY}() -> unknown {{ let baml_run_expr_body__ = () -> {{\n{expr_body}\n}}\n; baml_run_expr_body__() }}"
     );
-    db.add_or_update_file_in(package, path, &as_lambda);
-    as_lambda
+    db.add_or_update_file_in(package, path, &as_lambda)?;
+    Ok(as_lambda)
 }
 
 fn synthetic_expression_path(root: &Path, occupied: &[PathBuf]) -> PathBuf {

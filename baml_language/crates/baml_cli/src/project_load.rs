@@ -722,16 +722,18 @@ pub(crate) fn workspace_db(root: &Path) -> (ProjectDatabase, SourceRoot) {
 
 /// Build a [`ProjectDatabase`] from already-read sources, returning the
 /// `Workspace` root they were added under.
-pub(crate) fn build_db_from_sources(resolved: &ResolvedProject) -> (ProjectDatabase, SourceRoot) {
-    let (db, roots) = build_db_from_packages(std::slice::from_ref(resolved));
-    (db, roots[0])
+pub(crate) fn build_db_from_sources(
+    resolved: &ResolvedProject,
+) -> Result<(ProjectDatabase, SourceRoot)> {
+    let (db, roots) = build_db_from_packages(std::slice::from_ref(resolved))?;
+    Ok((db, roots[0]))
 }
 
 /// One [`ProjectDatabase`] with a `Workspace` root for each of `packages`, in
 /// that order, and a `Dependency` root for everything else they reach.
 pub(crate) fn build_db_from_packages(
     packages: &[ResolvedProject],
-) -> (ProjectDatabase, Vec<SourceRoot>) {
+) -> Result<(ProjectDatabase, Vec<SourceRoot>)> {
     let mut db = ProjectDatabase::new();
     db.ensure_stdlib_sources();
     // By resolved path: dependencies have those, and `packages` may not.
@@ -749,19 +751,20 @@ pub(crate) fn build_db_from_packages(
                 .files
                 .iter()
                 .map(|(path, content)| (path.as_path(), content.as_str())),
-        );
-        source_root
+        )
+        .with_context(|| format!("cannot load `{}`", package.root.display()))?;
+        anyhow::Ok(source_root)
     };
 
     let workspaces = packages
         .iter()
         .map(|ResolvedProject { package, .. }| {
             let spec = SourceRootSpec::new(&package.root, SourceRootKind::Workspace);
-            let root = add(&mut db, spec, package);
+            let root = add(&mut db, spec, package)?;
             roots.insert(canonicalize_lossy(&package.root), root);
-            root
+            Ok(root)
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let mut dependencies: BTreeMap<&Path, &ResolvedPackage> = BTreeMap::new();
     for dependency in packages.iter().flat_map(|package| &package.dependencies) {
         if !roots.contains_key(&canonicalize_lossy(&dependency.root)) {
@@ -771,7 +774,7 @@ pub(crate) fn build_db_from_packages(
     for dependency in dependencies.values() {
         let spec = SourceRootSpec::new(&dependency.root, SourceRootKind::Dependency)
             .named(Name::new(&dependency.name));
-        let root = add(&mut db, spec, dependency);
+        let root = add(&mut db, spec, dependency)?;
         roots.insert(canonicalize_lossy(&dependency.root), root);
     }
 
@@ -793,7 +796,7 @@ pub(crate) fn build_db_from_packages(
             );
         }
     }
-    (db, workspaces)
+    Ok((db, workspaces))
 }
 
 /// The `--project-dir` that names the one package `command` acts on (see
@@ -1560,7 +1563,7 @@ mod workspace_tests {
             load("packages/auth").unwrap(),
             load("packages/search").unwrap(),
         ];
-        let (db, roots) = build_db_from_packages(&packages);
+        let (db, roots) = build_db_from_packages(&packages).unwrap();
         assert_eq!(roots.len(), 3);
         for user in [roots[0], roots[2]] {
             let uses = user.dependencies(&db);
@@ -1775,7 +1778,7 @@ mod workspace_tests {
             .into_iter()
             .map(|package| resolve_package(&package).unwrap())
             .collect();
-        let (db, roots) = build_db_from_packages(&packages);
+        let (db, roots) = build_db_from_packages(&packages).unwrap();
         let kinds: Vec<_> = roots.iter().map(|root| root.kind(&db)).collect();
         assert_eq!(kinds, [SourceRootKind::Workspace; 3]);
         for (root, name) in [(roots[0], "auth"), (roots[2], "identity")] {

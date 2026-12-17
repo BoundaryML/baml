@@ -69,7 +69,7 @@ pub fn emit_linked_program(
         {
             let declared = package.meta.claimed.name.clone();
             let name = declared.unwrap_or_else(|| package.display_name.to_string());
-            return Err(LoweringError::RustNeedsNative(name));
+            return Err(LoweringError::RustNeedsNative(Some(name)));
         }
     }
     let layout = LinkedEmitLayout::build(linked, opt);

@@ -345,6 +345,13 @@ pub fn package_dependency_closure(db: &dyn crate::Db, root: SourceRoot) -> Vec<S
     order
 }
 
+/// What an internal error calls `root`: the package's own name, or its id when
+/// it has none. Never compared, stored or parsed.
+pub fn package_label(db: &dyn crate::Db, root: SourceRoot) -> String {
+    root.self_name(db)
+        .map_or_else(|| format!("{root:?}"), |name| name.to_string())
+}
+
 /// The order one package writes type heads in: every package it can see, in
 /// one line.
 ///
@@ -715,8 +722,6 @@ pub fn package_items<'db>(db: &'db dyn crate::Db, root: SourceRoot) -> PackageIt
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use baml_base::{Dependency, Name, SourceRoot, SourceRootKind, SourceRootTable};
     use baml_type::normalize::{PackageOrder, Relation};
     use salsa::Setter;
@@ -747,14 +752,12 @@ mod tests {
     impl TestDb {
         fn add_root(
             &mut self,
-            path: impl Into<PathBuf>,
             self_name: Option<&str>,
             kind: SourceRootKind,
             dependencies: Vec<Dependency>,
         ) -> SourceRoot {
             let root = SourceRoot::new(
                 self,
-                path.into(),
                 kind,
                 self_name.map(Name::new),
                 Vec::new(),
@@ -792,10 +795,7 @@ mod tests {
                 "app" => SourceRootKind::Workspace,
                 _ => SourceRootKind::Dependency,
             };
-            roots.push((
-                name,
-                db.add_root(format!("/{name}"), Some(name), kind, Vec::new()),
-            ));
+            roots.push((name, db.add_root(Some(name), kind, Vec::new())));
         }
         let root = move |name: &str| {
             roots
@@ -855,7 +855,7 @@ mod tests {
     fn a_written_order_says_which_pairs_every_program_orders() {
         use std::cmp::Ordering::{Greater, Less};
         let (mut db, root) = diamond(["app", "zed", "right", "left", "leaf", "baml"]);
-        let stranger = db.add_root("/stranger", None, SourceRootKind::Dependency, Vec::new());
+        let stranger = db.add_root(None, SourceRootKind::Dependency, Vec::new());
         let order = written_package_order(&db, root("app"));
         let relation = |a: &str, b: &str| order.relation(&root(a), &root(b));
 
@@ -883,14 +883,8 @@ mod tests {
     #[test]
     fn edges_resolve_by_name_and_close_transitively() {
         let mut db = TestDb::default();
-        let leaf = db.add_root(
-            "/leaf",
-            Some("leaf"),
-            SourceRootKind::Dependency,
-            Vec::new(),
-        );
+        let leaf = db.add_root(Some("leaf"), SourceRootKind::Dependency, Vec::new());
         let mid = db.add_root(
-            "/mid",
             Some("mid"),
             SourceRootKind::Dependency,
             vec![Dependency {
@@ -901,7 +895,6 @@ mod tests {
         // The same root reached under a different spelling: names are on
         // edges, so the consumer's alias resolves to the one root.
         let app = db.add_root(
-            "/app",
             None,
             SourceRootKind::Workspace,
             vec![
@@ -931,27 +924,25 @@ mod tests {
     #[test]
     fn a_tie_between_equally_short_edge_paths_is_broken_by_edge_name() {
         let mut db = TestDb::default();
-        let leaf = db.add_root("/l", Some("l"), SourceRootKind::Dependency, Vec::new());
+        let leaf = db.add_root(Some("l"), SourceRootKind::Dependency, Vec::new());
         let on_leaf = || {
             vec![Dependency {
                 name: Name::new("l"),
                 root: leaf,
             }]
         };
-        let b = db.add_root("/b", Some("b"), SourceRootKind::Dependency, on_leaf());
-        let c = db.add_root("/c", Some("c"), SourceRootKind::Dependency, on_leaf());
+        let b = db.add_root(Some("b"), SourceRootKind::Dependency, on_leaf());
+        let c = db.add_root(Some("c"), SourceRootKind::Dependency, on_leaf());
         let edge = |name: &str, root| Dependency {
             name: Name::new(name),
             root,
         };
         let c_first = db.add_root(
-            "/app1",
             None,
             SourceRootKind::Workspace,
             vec![edge("c", c), edge("b", b)],
         );
         let b_first = db.add_root(
-            "/app2",
             None,
             SourceRootKind::Workspace,
             vec![edge("b", b), edge("c", c)],
@@ -970,9 +961,8 @@ mod tests {
     #[test]
     fn a_path_head_is_root_an_edge_or_a_plain_name() {
         let mut db = TestDb::default();
-        let lib = db.add_root("/lib", Some("lib"), SourceRootKind::Dependency, Vec::new());
+        let lib = db.add_root(Some("lib"), SourceRootKind::Dependency, Vec::new());
         let app = db.add_root(
-            "/app",
             None,
             SourceRootKind::Workspace,
             vec![Dependency {
@@ -1078,8 +1068,8 @@ pub fn edge_spelling(db: &dyn crate::Db, owner: SourceRoot, target: SourceRoot) 
             .unwrap_or_else(|| {
                 unreachable!(
                     "package `{}` names package `{}`, which no edge path from it reaches",
-                    owner.path(db).display(),
-                    target.path(db).display()
+                    package_label(db, owner),
+                    package_label(db, target)
                 )
             })
             .into_iter()
@@ -1182,8 +1172,8 @@ impl DependencyTable {
         debug_assert!(
             lang_roots(db).package_of(root).is_some() || edge_path(db, self.owner, root).is_some(),
             "package `{}` names package `{}`, which no edge path from it reaches",
-            self.owner.path(db).display(),
-            root.path(db).display()
+            package_label(db, self.owner),
+            package_label(db, root)
         );
         self.entries.push(root);
         DepSlot::of_dependency_index(self.entries.len() - 1)
@@ -1269,8 +1259,8 @@ impl DependencyTable {
             debug_assert!(
                 false,
                 "package `{}` reached `{}` by no recorded edge",
-                self.owner.path(db).display(),
-                root.path(db).display()
+                package_label(db, self.owner),
+                package_label(db, root)
             );
             let hops = edge_path(db, self.owner, root).unwrap_or_default();
             edges.extend(

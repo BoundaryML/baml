@@ -9,6 +9,7 @@ use baml_bcu::{
 };
 use baml_compiler2_hir::{
     contributions::Definition,
+    file_package::artifact_source_path,
     item_data::{
         class_data, file_functions, file_impls, file_lets, function_data, impl_block_data,
         interface_data, let_data, method_owner,
@@ -29,7 +30,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use super::{
     BcuLookup, DeclBound, DeclImplKey, ResolvedFunc, decl_impl_key_for_source_block,
-    decl_impl_key_from_identity, relative_source_path,
+    decl_impl_key_from_identity,
 };
 
 /// Why a [`BcuModule`]'s dependency table does not bind against a database.
@@ -293,7 +294,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
             let mut own_path_to_file: FxHashMap<String, SourceFile> =
                 FxHashMap::with_capacity_and_hasher(root_files.len(), FxBuildHasher);
             for &file in root_files {
-                own_path_to_file.insert(relative_source_path(db, file), file);
+                own_path_to_file.insert(artifact_source_path(db, file), file);
             }
 
             let mut foreign_owner_by_file: FxHashMap<usize, SourceRoot> = FxHashMap::default();
@@ -317,7 +318,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                         owner
                             .files(db)
                             .iter()
-                            .map(|&f| (relative_source_path(db, f), f))
+                            .map(|&f| (artifact_source_path(db, f), f))
                             .collect()
                     });
                     resolved.push(owner_map.get(rel).copied());
@@ -338,7 +339,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                     }
                     for &file in dep_root.files(db) {
                         foreign_path_to_file
-                            .entry(relative_source_path(db, file))
+                            .entry(artifact_source_path(db, file))
                             .or_insert(file);
                     }
                 }
@@ -348,7 +349,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                     }
                     for &file in pkg_root.files(db) {
                         foreign_path_to_file
-                            .entry(relative_source_path(db, file))
+                            .entry(artifact_source_path(db, file))
                             .or_insert(file);
                     }
                 }
@@ -360,7 +361,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                             .iter()
                             .filter(|&&r| r != self.root)
                             .flat_map(|&r| r.files(db).iter().copied())
-                            .find(|&f| relative_source_path(db, f) == rel)
+                            .find(|&f| artifact_source_path(db, f) == rel)
                     })
                 };
 

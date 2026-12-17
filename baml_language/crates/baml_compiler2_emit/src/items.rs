@@ -625,7 +625,7 @@ pub(crate) fn compile_let_helper<'db>(
     let callee = InlineCallee::Func(func_id);
     let identity = crate::refs::function_identity(lookup, &callee);
     let line_starts = crate::build_line_starts(file.text(db));
-    let source_file = crate::relative_source_path(db, file);
+    let source_file = baml_compiler2_hir::file_package::artifact_source_path(db, file);
     let empty_spawn_capture_indices = HashSet::new();
     let lambda_info = crate::compile_lambdas(
         lookup,

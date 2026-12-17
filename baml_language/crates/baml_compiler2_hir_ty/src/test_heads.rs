@@ -5,7 +5,6 @@
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
     sync::{LazyLock, Mutex},
 };
 
@@ -85,7 +84,6 @@ static WORLD: LazyLock<World> = LazyLock::new(|| {
         let unnamed = package == "user";
         let root = SourceRoot::new(
             &db,
-            PathBuf::from(format!("<test>/{package}")),
             if unnamed {
                 SourceRootKind::Workspace
             } else {
@@ -186,7 +184,6 @@ pub(crate) fn make_test_db(source: &str) -> (TestDb, SourceRoot) {
     };
     let root = SourceRoot::new(
         &db,
-        PathBuf::from("<test>/user"),
         SourceRootKind::Workspace,
         None,
         Vec::new(),
@@ -196,7 +193,7 @@ pub(crate) fn make_test_db(source: &str) -> (TestDb, SourceRoot) {
     let file = baml_base::SourceFile::new(
         &db,
         source.to_string(),
-        PathBuf::from("<test>/user/test.baml"),
+        baml_base::SourcePath::new("test.baml").unwrap(),
         baml_base::FileId::new(0),
         root,
     );

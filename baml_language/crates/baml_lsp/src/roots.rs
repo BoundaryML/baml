@@ -81,6 +81,13 @@ impl RootsView {
             .map(|(_, index)| &self.entries[*index])
     }
 
+    /// Whether `path` is a root's own directory.
+    pub fn is_root_directory(&self, path: &Path) -> bool {
+        self.by_path
+            .binary_search_by(|(root_path, _)| root_path.as_path().cmp(path))
+            .is_ok()
+    }
+
     /// Map a client path back to database form: a path under the
     /// materialized stdlib directory becomes its virtual `<builtin>/…`
     /// spelling. Everything else is returned unchanged.

@@ -62,8 +62,8 @@ use bex_vm_types::{
     relink::{IndexOperand, visit_object_operands},
     stack_effect::StackContext,
     types::{
-        ExportSurface, LocalName, MethodImpl, Objects, Owner, Package, PackageKind,
-        RuntimeImplRule, Slots, Value,
+        ExportSurface, LocalName, MethodImpl, Objects, Owner, Package, RuntimeImplRule, Slots,
+        Value,
     },
 };
 use indexmap::IndexMap;
@@ -1598,7 +1598,7 @@ mod tests {
 
     use baml_base::{LangPackage, Name};
     use baml_linker_types::PackageRecord;
-    use bex_vm_types::types::{Edge, EdgeKind};
+    use bex_vm_types::types::{Edge, EdgeKind, PackageKind};
 
     use super::*;
 

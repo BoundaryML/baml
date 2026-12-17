@@ -154,9 +154,15 @@ fn wrong_mir_report<'db>(
         });
     let at = match (file, declared) {
         (Some(file), Some((line, _))) => {
-            format!(" ({}:{line})", crate::bcu::relative_source_path(db, file))
+            format!(
+                " ({}:{line})",
+                baml_compiler2_hir::file_package::artifact_source_path(db, file)
+            )
         }
-        (Some(file), None) => format!(" ({})", crate::bcu::relative_source_path(db, file)),
+        (Some(file), None) => format!(
+            " ({})",
+            baml_compiler2_hir::file_package::artifact_source_path(db, file)
+        ),
         (None, _) => String::new(),
     };
     if baml_env::unsafe_compilation() {
@@ -3596,7 +3602,6 @@ mod tests {
         let root = |name: &str, kind| {
             baml_base::SourceRoot::new(
                 &db,
-                std::path::PathBuf::from(format!("<test>/{name}")),
                 kind,
                 Some(baml_base::Name::new(name)),
                 Vec::new(),
@@ -3755,7 +3760,6 @@ function scalar_replaced_alias() -> int {
         let mut db = AliasTestDb::default();
         let root = SourceRoot::new(
             &db,
-            std::path::PathBuf::from("<test>"),
             SourceRootKind::Workspace,
             Some(baml_base::Name::new("user")),
             Vec::new(),
@@ -3765,7 +3769,7 @@ function scalar_replaced_alias() -> int {
         let file = SourceFile::new(
             &db,
             source.to_string(),
-            std::path::PathBuf::from("test.baml"),
+            baml_base::SourcePath::new("test.baml").unwrap(),
             FileId::new(0),
             root,
         );

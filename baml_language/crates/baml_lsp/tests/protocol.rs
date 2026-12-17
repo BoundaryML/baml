@@ -1216,6 +1216,159 @@ fn detached_document_gets_a_provisional_root_until_closed() {
     );
 }
 
+/// A document opened through a link before its project is known is the link's
+/// target. Once the project loads it is the project's file, with the editor's
+/// text, and its later notifications reach it.
+#[cfg(unix)]
+#[test]
+fn a_document_opened_through_a_link_follows_its_project() {
+    let mut h = Harness::new();
+    let (ws, outside) = (h.ws.join("ws"), h.ws.join("outside"));
+    std::fs::create_dir_all(ws.join("baml_src")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, ws.join("baml_src/out")).unwrap();
+    let disk = "class OnDisk { x int }\n";
+    let in_package = ws.join("baml_src/out/a.baml");
+    h.fs.write(outside.join("a.baml"), disk);
+    h.fs.write(in_package.clone(), disk);
+    h.fs.add_project(&ws);
+
+    let s = SessionKey(1);
+    h.init_session_with_folders(s, &[], &[]);
+    let uri = Url::from_file_path(&in_package).unwrap();
+    h.open(s, &uri, 1, "class Opened { x int }\n");
+    assert!(h.state.open_document(&outside.join("a.baml")).is_some());
+    h.state.add_host_folder(&ws);
+    h.settle();
+
+    assert!(h.state.open_document(&outside.join("a.baml")).is_none());
+    assert!(
+        h.state.roots().root_for_path(&outside).is_none(),
+        "the package that stood in for the project is gone"
+    );
+    let text = |h: &Harness| {
+        let snap = h.state.snapshot(baml_lsp::snapshot::RequestCx::default());
+        let file = snap.db().get_file(&in_package).expect("the project's file");
+        file.text(snap.db()).clone()
+    };
+    assert_eq!(text(&h), "class Opened { x int }\n");
+    h.change(s, &uri, 2, "class Changed { x int }\n");
+    assert_eq!(text(&h), "class Changed { x int }\n");
+    h.close(s, &uri);
+    h.settle();
+    assert!(h.state.open_document(&in_package).is_none());
+    assert_eq!(text(&h), disk);
+}
+
+/// A workspace folder is the same one when it is withdrawn as when it was
+/// added, also if a package loaded since holds a link to it.
+#[cfg(unix)]
+#[test]
+fn a_folder_behind_a_link_can_be_withdrawn() {
+    let mut h = Harness::new();
+    let (ws, dep) = (h.ws.join("ws"), h.ws.join("dep"));
+    std::fs::create_dir(&ws).unwrap();
+    std::fs::create_dir(&dep).unwrap();
+    let link = ws.join("vendor");
+    std::os::unix::fs::symlink(&dep, &link).unwrap();
+    for project in [&ws, &dep] {
+        h.fs.add_project(project);
+        h.fs.write(project.join("baml_src/a.baml"), "class A { x int }\n");
+    }
+    let s = SessionKey(1);
+    h.init_session_with_folders(s, &[], &[ws.clone(), link.clone()]);
+    h.settle();
+    assert_eq!(h.state.roots().workspace_roots().count(), 2);
+
+    h.notify(
+        s,
+        "workspace/didChangeWorkspaceFolders",
+        json!({ "event": {
+            "added": [],
+            "removed": [{ "uri": Url::from_file_path(&link).unwrap(), "name": "vendor" }],
+        } }),
+    )
+    .unwrap();
+    h.settle();
+    let roots: Vec<&Path> = h
+        .state
+        .roots()
+        .workspace_roots()
+        .map(|entry| entry.path.as_path())
+        .collect();
+    assert_eq!(roots, [ws.as_path()]);
+}
+
+/// A name the compiler cannot hold is refused on its own: the rest of the
+/// project loads and changes, and the editor is told what was left out.
+#[cfg(unix)]
+#[test]
+fn a_file_with_an_impossible_name_does_not_stop_its_project() {
+    let mut h = Harness::new();
+    h.fs.add_project(&h.ws);
+    let good = h.ws.join("baml_src/good.baml");
+    h.fs.write(good.clone(), "class A { x int }\n");
+    h.fs.write(h.ws.join("baml_src/bad\\disk.baml"), "class B { x int }\n");
+    let s = SessionKey(1);
+    h.init_session(s, &[]);
+    let bad = h.ws.join("baml_src/bad\\open.baml");
+    let opened = h.notify(
+        s,
+        "textDocument/didOpen",
+        json!({ "textDocument": {
+            "uri": Url::from_file_path(&bad).unwrap(),
+            "languageId": "baml",
+            "version": 1,
+            "text": "class C { x int }\n",
+        } }),
+    );
+    assert!(
+        matches!(opened, Err(LspError::InvalidPath { .. })),
+        "{opened:?}"
+    );
+    assert!(h.state.open_document(&bad).is_none());
+    h.settle();
+
+    let snap = h.state.snapshot(baml_lsp::snapshot::RequestCx::default());
+    assert!(snap.db().get_file(&good).is_some());
+    drop(snap);
+    assert!(
+        h.sender(s)
+            .methods()
+            .iter()
+            .any(|method| method == "window/showMessage"),
+        "{:?}",
+        h.sender(s).methods()
+    );
+}
+
+/// A document can be fine in the package that stands in for its project and
+/// have no possible name in the project itself. It is then not served any
+/// more, as if it were opened now, and the rest of the project is.
+#[cfg(unix)]
+#[test]
+fn a_document_its_project_cannot_hold_is_given_up_when_the_project_loads() {
+    let mut h = Harness::new();
+    let bad = h.ws.join("baml_src/bad\\dir/a.baml");
+    let good = h.ws.join("baml_src/good.baml");
+    h.fs.write(bad.clone(), "class A { x int }\n");
+    h.fs.write(good.clone(), "class B { x int }\n");
+    h.fs.add_project(&h.ws);
+    let s = SessionKey(1);
+    h.init_session_with_folders(s, &[], &[]);
+    let uri = Url::from_file_path(&bad).unwrap();
+    h.open(s, &uri, 1, "class Opened { x int }\n");
+    assert!(h.state.open_document(&bad).is_some());
+    let ws = h.ws.clone();
+    h.state.add_host_folder(&ws);
+    h.settle();
+
+    assert!(h.state.open_document(&bad).is_none());
+    let snap = h.state.snapshot(baml_lsp::snapshot::RequestCx::default());
+    assert!(snap.db().get_file(&good).is_some());
+    assert!(snap.db().get_file(&bad).is_none());
+}
+
 /// Lifecycle gating and unsupported methods.
 #[test]
 fn request_gating_and_unsupported_methods() {

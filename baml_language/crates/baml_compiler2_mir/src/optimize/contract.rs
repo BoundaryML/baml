@@ -2291,8 +2291,6 @@ fn for_each_terminator_operand<'o>(terminator: &'o Terminator, f: &mut impl FnMu
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::path::PathBuf;
-
     use baml_base::{FileId, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
     use baml_compiler2_hir::{item_data::file_lets, loc::DeclRef};
     use salsa::Setter;
@@ -2501,7 +2499,6 @@ pub(crate) mod tests {
     pub(crate) fn test_root(db: &TestDb) -> SourceRoot {
         SourceRoot::new(
             db,
-            PathBuf::from("."),
             SourceRootKind::Workspace,
             None,
             Vec::new(),
@@ -2874,7 +2871,6 @@ pub(crate) mod tests {
         };
         let workspace = SourceRoot::new(
             &db,
-            PathBuf::from("."),
             SourceRootKind::Workspace,
             None,
             Vec::new(),
@@ -2885,7 +2881,7 @@ pub(crate) mod tests {
         let file = SourceFile::new(
             &db,
             source.to_string(),
-            PathBuf::from("test.baml"),
+            baml_base::SourcePath::new("test.baml").unwrap(),
             FileId::new(0),
             workspace,
         );
@@ -3387,8 +3383,6 @@ pub(crate) mod tests {
 
 #[cfg(test)]
 mod intrinsic_tests {
-    use std::path::PathBuf;
-
     use baml_base::{FileId, Name, SourceFile};
 
     use super::{
@@ -3496,7 +3490,7 @@ mod intrinsic_tests {
         let file = SourceFile::new(
             &db,
             String::new(),
-            PathBuf::from("f.baml"),
+            baml_base::SourcePath::new("f.baml").unwrap(),
             FileId::new(0),
             root,
         );

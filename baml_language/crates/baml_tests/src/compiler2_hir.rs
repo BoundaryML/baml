@@ -1621,7 +1621,9 @@ builtin function intrinsic_fn() -> int
         let db = make_db();
         let builtin = baml_compiler2_hir::compiler2_all_files(&db)
             .into_iter()
-            .find(|file| file.path(&db) == std::path::Path::new("<builtin>/baml/http/http.baml"))
+            .find(|file| {
+                db.file_location(*file) == std::path::Path::new("<builtin>/baml/http/http.baml")
+            })
             .expect("expected builtin http file");
 
         let index = file_semantic_index(&db, builtin);

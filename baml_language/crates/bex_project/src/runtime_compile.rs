@@ -799,7 +799,11 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             // exactly like an ordinary project without exposing the synthetic
             // prefix in diagnostics.
             let virtual_path = runtime_source_virtual_path(&path);
-            db.add_or_update_file_in(workspace, &virtual_path, &source);
+            db.add_or_update_file_in(workspace, &virtual_path, &source)
+                .map_err(|_| {
+                    let name = format!("`{path}` does not name a file within the package");
+                    vec![mount_diagnostic("E_RUNTIME_SOURCE_PATH", name)]
+                })?;
         }
 
         let collected = ProjectDiagnostics::collect(&db);
@@ -884,16 +888,20 @@ mod tests {
                 baml_base::SourceRootKind::Workspace,
             ))
             .unwrap();
-        let primary_file = db.add_or_update_file_in(
-            workspace,
-            &runtime_source_virtual_path("primary.baml"),
-            "0123456789",
-        );
-        let related_file = db.add_or_update_file_in(
-            workspace,
-            &runtime_source_virtual_path("related.baml"),
-            "abcdefghij",
-        );
+        let primary_file = db
+            .add_or_update_file_in(
+                workspace,
+                &runtime_source_virtual_path("primary.baml"),
+                "0123456789",
+            )
+            .unwrap();
+        let related_file = db
+            .add_or_update_file_in(
+                workspace,
+                &runtime_source_virtual_path("related.baml"),
+                "abcdefghij",
+            )
+            .unwrap();
         let primary = baml_base::Span::new(
             primary_file.file_id(&db),
             text_size::TextRange::new(1.into(), 4.into()),
@@ -1017,11 +1025,13 @@ mod tests {
             ))
             .unwrap();
 
-        let source = db.add_or_update_file_in(
-            workspace,
-            &runtime_source_virtual_path(r"tools\nested\main.baml"),
-            "",
-        );
+        let source = db
+            .add_or_update_file_in(
+                workspace,
+                &runtime_source_virtual_path(r"tools\nested\main.baml"),
+                "",
+            )
+            .unwrap();
         let source_package = file_package(&db, source);
         assert_eq!(source_package.root, workspace);
         assert_eq!(

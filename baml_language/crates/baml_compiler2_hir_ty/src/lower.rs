@@ -4521,7 +4521,6 @@ function generic_ok<T>(x: P<T>) -> int { 1 }
             };
             let app_root = baml_base::SourceRoot::new(
                 &export_db,
-                std::path::PathBuf::from("<test>/app"),
                 baml_base::SourceRootKind::Workspace,
                 Some(Name::new("app")),
                 Vec::new(),
@@ -4531,7 +4530,7 @@ function generic_ok<T>(x: P<T>) -> int { 1 }
             let app_file = baml_base::SourceFile::new(
                 &export_db,
                 "type Id<T> = T\ntype Wrap<T> = T[]\n".to_string(),
-                std::path::PathBuf::from("<test>/app/lib.baml"),
+                baml_base::SourcePath::new("lib.baml").unwrap(),
                 baml_base::FileId::new(0),
                 app_root,
             );
@@ -4549,7 +4548,6 @@ function generic_ok<T>(x: P<T>) -> int { 1 }
         };
         let mounted_app = baml_base::SourceRoot::new(
             &db,
-            std::path::PathBuf::from("<test>/mounted/app"),
             baml_base::SourceRootKind::Dependency,
             Some(Name::new("app")),
             Vec::new(),
@@ -4558,7 +4556,6 @@ function generic_ok<T>(x: P<T>) -> int { 1 }
         );
         let user_root = baml_base::SourceRoot::new(
             &db,
-            std::path::PathBuf::from("<test>/user"),
             baml_base::SourceRootKind::Workspace,
             None,
             Vec::new(),
@@ -4576,7 +4573,7 @@ class Node { next app.Id<Node> }
 type Ok = app.Wrap<Ok>
 "
             .to_string(),
-            std::path::PathBuf::from("<test>/user/main.baml"),
+            baml_base::SourcePath::new("main.baml").unwrap(),
             baml_base::FileId::new(1),
             user_root,
         );

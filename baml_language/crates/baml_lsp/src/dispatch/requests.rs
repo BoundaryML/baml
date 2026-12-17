@@ -192,7 +192,7 @@ pub(super) fn initialize(
         .workspace_folders
         .iter()
         .flatten()
-        .filter_map(|folder| paths::canonical_document_path(state.roots(), &folder.uri).ok())
+        .filter_map(|folder| paths::canonical_folder_path(&folder.uri))
         .collect();
     #[expect(
         deprecated,
@@ -200,7 +200,7 @@ pub(super) fn initialize(
     )]
     if workspace_folders.is_empty()
         && let Some(root_uri) = &params.root_uri
-        && let Ok(path) = paths::canonical_document_path(state.roots(), root_uri)
+        && let Some(path) = paths::canonical_folder_path(root_uri)
     {
         workspace_folders.push(path);
     }
@@ -625,7 +625,7 @@ pub(super) fn workspace_symbol(
     let infos: Vec<lsp_types::SymbolInformation> = symbols
         .into_iter()
         .filter_map(|symbol| {
-            let uri = crate::paths::uri_for_db_path(snap.roots(), &symbol.file.path(db))?;
+            let uri = crate::paths::uri_for_db_path(snap.roots(), db.file_location(symbol.file))?;
             let codec = PositionCodec::new(symbol.file.text(db), snap.cx().encoding);
             #[expect(
                 deprecated,

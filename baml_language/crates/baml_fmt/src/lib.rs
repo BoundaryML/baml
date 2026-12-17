@@ -52,8 +52,9 @@ pub(crate) fn single_file_db(name: &str, source: &str) -> (ProjectDatabase, baml
             baml_db::SourceRootKind::Workspace,
         ))
         .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
-    let file =
-        db.add_or_update_file_in(root, &std::path::PathBuf::from("<fmt>").join(name), source);
+    let file = db
+        .add_or_update_file_in(root, std::path::Path::new(name), source)
+        .unwrap_or_else(|e| unreachable!("the formatter names its one file: {e}"));
     (db, file)
 }
 

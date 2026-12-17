@@ -9,7 +9,7 @@ use std::{
 };
 
 use baml_base::{
-    Dependency, FileId, Name, SourceFile, SourceRoot, SourceRootKind, SourceRootTable,
+    Dependency, FileId, Name, SourceFile, SourcePath, SourceRoot, SourceRootKind, SourceRootTable,
 };
 use baml_bcu::{
     BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, LocalTypeDecl, TableEntry, TypeDefId,
@@ -134,7 +134,6 @@ impl BridgeTestDb {
                 .collect();
             let root = SourceRoot::new(
                 self,
-                PathBuf::from(format!("<builtin>/{}", pkg.name)),
                 SourceRootKind::Stdlib,
                 Some(Name::new(pkg.name)),
                 Vec::new(),
@@ -149,7 +148,7 @@ impl BridgeTestDb {
                     SourceFile::new(
                         self,
                         b.contents.to_owned(),
-                        PathBuf::from(b.virtual_path()),
+                        SourcePath::new(b.relative_path).unwrap(),
                         fid,
                         root,
                     )
@@ -181,7 +180,6 @@ impl BridgeTestDb {
 
     pub(crate) fn add_package(
         &mut self,
-        path: impl Into<PathBuf>,
         kind: SourceRootKind,
         self_name: Option<&str>,
         extra_deps: Vec<(&str, SourceRoot)>,
@@ -193,15 +191,7 @@ impl BridgeTestDb {
                 root: target,
             });
         }
-        let root = SourceRoot::new(
-            self,
-            path.into(),
-            kind,
-            self_name.map(Name::new),
-            Vec::new(),
-            None,
-            deps,
-        );
+        let root = SourceRoot::new(self, kind, self_name.map(Name::new), Vec::new(), None, deps);
         let table = self.roots.expect("roots initialized");
         let mut roots = table.roots(self).clone();
         roots.push(root);
@@ -209,14 +199,15 @@ impl BridgeTestDb {
         root
     }
 
-    pub(crate) fn add_file(
-        &mut self,
-        root: SourceRoot,
-        path: impl Into<PathBuf>,
-        content: &str,
-    ) -> SourceFile {
+    pub(crate) fn add_file(&mut self, root: SourceRoot, path: &str, content: &str) -> SourceFile {
         let fid = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
-        let file = SourceFile::new(self, content.to_owned(), path.into(), fid, root);
+        let file = SourceFile::new(
+            self,
+            content.to_owned(),
+            SourcePath::new(path).unwrap(),
+            fid,
+            root,
+        );
         let mut files = root.files(self).clone();
         files.push(file);
         root.set_files(self).to(files);
@@ -546,15 +537,10 @@ fn round_trip_rich_multi_file_multi_package_fixture_o0_and_o2() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
     // Package C (transitive dependency): defines a shared type and helper.
-    let pkg_c = db.add_package(
-        "/deps/core",
-        SourceRootKind::Dependency,
-        Some("core"),
-        vec![],
-    );
+    let pkg_c = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
         pkg_c,
-        "/deps/core/core.baml",
+        "core.baml",
         r#"
 class Tag {
   label string @description("A core tag")
@@ -569,14 +555,13 @@ function make_tag(s: string) -> Tag {
     // Package B (direct dependency of app, depends on core): defines an
     // interface, a class, and a global.
     let pkg_b = db.add_package(
-        "/deps/lib",
         SourceRootKind::Dependency,
         Some("lib"),
         vec![("core", pkg_c)],
     );
     db.add_file(
         pkg_b,
-        "/deps/lib/lib.baml",
+        "lib.baml",
         r#"
 interface Describable {
   function describe(self) -> string throws never
@@ -601,15 +586,10 @@ function wrap_tag(s: string) -> Tagged {
     // BAML features: attrs, cleanup, generics, enums, interfaces + defaults
     // + out-of-body implements, recursive alias, lambdas/closures, globals
     // + `$init`, `test` blocks, stdlib calls, and transitive types.
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("lib", pkg_b)],
-    );
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("lib", pkg_b)]);
     db.add_file(
         app,
-        "/app/types.baml",
+        "types.baml",
         r#"
 /// A documented resource class.
 class Resource<T> {
@@ -663,7 +643,7 @@ implements lib.Describable for Entry {
     );
     db.add_file(
         app,
-        "/app/logic.baml",
+        "logic.baml",
         r#"
 const BASE_COUNT: int = 10;
 const DERIVED_COUNT: int = BASE_COUNT + 5;
@@ -834,10 +814,10 @@ fn rejected_o2_inline_does_not_leak_foreign_imports_or_files() {
     // Because no inline commits, the O2 `BcuModule` must NOT gain any foreign
     // files, deps, types, globals, or functions over the local pre-inlining
     // module (and in fact should share the exact same `Arc<BcuModule>`).
-    let app = db.add_package("/app", SourceRootKind::Workspace, Some("app"), vec![]);
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![]);
     db.add_file(
         app,
-        "/app/main.baml",
+        "main.baml",
         r#"
 function no_inline(arr: int[]) -> int[] {
   arr.map((n: int) -> int {
@@ -903,15 +883,10 @@ fn parallel_lowering_and_inlining_match_serial_byte_for_byte() {
 
     // Transitive dependency `core`: multiple foreign types and small inlineable helpers
     // so workers encounter foreign types in different orders and unions need re-canonicalization.
-    let pkg_c = db.add_package(
-        "/deps/core",
-        SourceRootKind::Dependency,
-        Some("core"),
-        vec![],
-    );
+    let pkg_c = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
         pkg_c,
-        "/deps/core/core.baml",
+        "core.baml",
         r#"
 class Alpha {
   a int
@@ -944,14 +919,13 @@ function make_gamma(flag: bool) -> Gamma {
     // Direct dependency `lib`: depends on `core`, defines an interface, a class,
     // a global, and inlineable wrappers over `core`.
     let pkg_b = db.add_package(
-        "/deps/lib",
         SourceRootKind::Dependency,
         Some("lib"),
         vec![("core", pkg_c)],
     );
     db.add_file(
         pkg_b,
-        "/deps/lib/lib.baml",
+        "lib.baml",
         r#"
 interface Labelled {
   function label(self) -> string throws never
@@ -1001,15 +975,10 @@ function pick_triple(k: int) -> core.Gamma | core.Alpha | core.Beta {
 
     // Workspace package `app` with >= 40 functions across multiple files, globals,
     // foreign impls, foreign unions in varied orders, closures, and O2 inlining.
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("lib", pkg_b)],
-    );
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("lib", pkg_b)]);
     db.add_file(
         app,
-        "/app/base.baml",
+        "base.baml",
         r#"
 class LocalItem {
   name string
@@ -1110,7 +1079,7 @@ function fn_{n}(a: int, b: int) -> int {{
             };
             src.push_str(&body);
         }
-        db.add_file(app, format!("/app/shard_{file_idx}.baml"), &src);
+        db.add_file(app, &format!("shard_{file_idx}.baml"), &src);
     }
 
     // Confirm no type errors before lowering.
@@ -1230,15 +1199,10 @@ fn parallel_stdlib_lowering_and_inlining_match_serial_byte_for_byte() {
 fn parallel_lowering_and_inlining_invalidate_on_body_edits() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
-    let core = db.add_package(
-        "/deps/core",
-        SourceRootKind::Dependency,
-        Some("core"),
-        vec![],
-    );
+    let core = db.add_package(SourceRootKind::Dependency, Some("core"), vec![]);
     db.add_file(
         core,
-        "/deps/core/core.baml",
+        "core.baml",
         r#"
 class CoreItem {
   v int
@@ -1247,14 +1211,13 @@ class CoreItem {
     );
 
     let dep = db.add_package(
-        "/deps/dep",
         SourceRootKind::Dependency,
         Some("dep"),
         vec![("core", core)],
     );
     db.add_file(
         dep,
-        "/deps/dep/dep.baml",
+        "dep.baml",
         r#"
 function apply_core(v: int, f: (core.CoreItem) -> int) -> int {
   f(core.CoreItem { v: v })
@@ -1262,15 +1225,10 @@ function apply_core(v: int, f: (core.CoreItem) -> int) -> int {
 "#,
     );
 
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("dep", dep)],
-    );
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("dep", dep)]);
     let helper_file = db.add_file(
         app,
-        "/app/helper.baml",
+        "helper.baml",
         r#"
 function local_helper(x: int) -> int {
   x + 10
@@ -1287,7 +1245,7 @@ function local_helper(x: int) -> int {
             "function pad_{i}(x: int) -> int {{\n  local_helper(x) + {i}\n}}"
         );
     }
-    let app_file = db.add_file(app, "/app/main.baml", &app_src_v1);
+    let app_file = db.add_file(app, "main.baml", &app_src_v1);
 
     let o0_before = lower_package(&db, app, OptLevel::Zero)
         .as_ref()
@@ -1378,15 +1336,10 @@ function local_helper(x: int) -> int {
 #[test]
 fn rust_method_inherits_enclosing_class_crate() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-    let pkg = db.add_package(
-        "<builtin>/std_fs_test",
-        SourceRootKind::Stdlib,
-        Some("std_fs_test"),
-        vec![],
-    );
+    let pkg = db.add_package(SourceRootKind::Stdlib, Some("std_fs_test"), vec![]);
     db.add_file(
         pkg,
-        "<builtin>/std_fs_test/fs.baml",
+        "fs.baml",
         r#"
 rust "std_fs" class File {
     rust function _open(path: string) -> File throws never
@@ -1452,13 +1405,8 @@ fn assert_no_type_errors(db: &BridgeTestDb, label: &str, files: &[SourceFile]) {
 /// and lowers at O0.
 fn assert_lowers_cleanly(name: &str, src: &str) {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-    let pkg = db.add_package(
-        format!("/{name}"),
-        SourceRootKind::Workspace,
-        Some(name),
-        vec![],
-    );
-    let file = db.add_file(pkg, format!("/{name}/main.baml"), src);
+    let pkg = db.add_package(SourceRootKind::Workspace, Some(name), vec![]);
+    let file = db.add_file(pkg, "main.baml", src);
     assert_no_type_errors(&db, "", &[file]);
     let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
     assert!(
@@ -1534,28 +1482,27 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
     // Two distinct foreign packages (`lib1`, `lib2`, `Stdlib` so O2 cross-package
-    // inlining triggers) and `app` all share `relative_source_path == "main.baml"`.
-    let lib1 = db.add_package("/lib1", SourceRootKind::Stdlib, Some("lib1"), vec![]);
+    // inlining triggers) and `app` all share `artifact_source_path == "main.baml"`.
+    let lib1 = db.add_package(SourceRootKind::Stdlib, Some("lib1"), vec![]);
     let lib1_file = db.add_file(
         lib1,
         "main.baml",
         "function helper1(x: int) -> int throws never { x + 41 }\n",
     );
-    let lib2 = db.add_package("/lib2", SourceRootKind::Stdlib, Some("lib2"), vec![]);
+    let lib2 = db.add_package(SourceRootKind::Stdlib, Some("lib2"), vec![]);
     let lib2_file = db.add_file(
         lib2,
         "main.baml",
         "function helper2(x: int) -> int throws never { x + 1 }\n",
     );
     let app = db.add_package(
-        "/app",
         SourceRootKind::Workspace,
         Some("app"),
         vec![("lib1", lib1), ("lib2", lib2)],
     );
     let app_file = db.add_file(
         app,
-        "/app/main.baml",
+        "main.baml",
         "function run(n: int) -> int throws never { lib1.helper1(n) + lib2.helper2(n) }\n",
     );
     assert_no_type_errors(&db, "", &[lib1_file, lib2_file, app_file]);
@@ -1595,31 +1542,25 @@ fn code_mentions(module: &BcuModule, needle: &str) -> bool {
 fn o2_tells_two_packages_with_one_interface_apart_by_their_routes() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let token = "class Token { value: int }\n";
-    let left = db.add_package("/left", SourceRootKind::Dependency, Some("leaf"), vec![]);
-    db.add_file(left, "/left/leaf.baml", token);
-    let right = db.add_package("/right", SourceRootKind::Dependency, Some("leaf"), vec![]);
-    db.add_file(right, "/right/leaf.baml", token);
+    let left = db.add_package(SourceRootKind::Dependency, Some("leaf"), vec![]);
+    db.add_file(left, "leaf.baml", token);
+    let right = db.add_package(SourceRootKind::Dependency, Some("leaf"), vec![]);
+    db.add_file(right, "leaf.baml", token);
     assert_eq!(interface_digest(&db, left), interface_digest(&db, right));
     let mid = db.add_package(
-        "/mid",
         SourceRootKind::Dependency,
         Some("mid"),
         vec![("left", left), ("right", right)],
     );
     db.add_file(
         mid,
-        "/mid/mid.baml",
+        "mid.baml",
         "function make() -> left.Token { left.Token { value: 1 } }\n",
     );
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("mid", mid)],
-    );
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("mid", mid)]);
     let app_file = db.add_file(
         app,
-        "/app/app.baml",
+        "app.baml",
         "function run() -> int { let token = mid.make(); token.value }\n",
     );
     assert_no_type_errors(&db, "", &[app_file]);
@@ -1653,11 +1594,10 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
 
     let build_diamond = |b_has_d: bool, b_first: bool| {
         let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
-        let d = db.add_package("/d", SourceRootKind::Dependency, Some("d"), vec![]);
-        let d_file = db.add_file(d, "/d/d.baml", "class Token { value: int }\n");
+        let d = db.add_package(SourceRootKind::Dependency, Some("d"), vec![]);
+        let d_file = db.add_file(d, "d.baml", "class Token { value: int }\n");
 
         let b = db.add_package(
-            "/b",
             SourceRootKind::Dependency,
             Some("b"),
             if b_has_d { vec![("d_b", d)] } else { vec![] },
@@ -1667,22 +1607,16 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         } else {
             "function noop() -> int { 0 }\n"
         };
-        let b_file = db.add_file(b, "/b/b.baml", b_src);
+        let b_file = db.add_file(b, "b.baml", b_src);
 
-        let c = db.add_package(
-            "/c",
-            SourceRootKind::Dependency,
-            Some("c"),
-            vec![("d_c", d)],
-        );
+        let c = db.add_package(SourceRootKind::Dependency, Some("c"), vec![("d_c", d)]);
         let c_file = db.add_file(
             c,
-            "/c/c.baml",
+            "c.baml",
             "function from_c() -> d_c.Token { d_c.Token { value: 2 } }\n",
         );
 
         let app = db.add_package(
-            "/app",
             SourceRootKind::Workspace,
             Some("app"),
             vec![("b", b), ("c", c)],
@@ -1701,7 +1635,7 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
                  function pick(f: bool) -> int { c.from_c().value }\n"
             }
         };
-        let app_file = db.add_file(app, "/app/app.baml", app_src);
+        let app_file = db.add_file(app, "app.baml", app_src);
         assert_no_type_errors(&db, "", &[d_file, b_file, c_file, app_file]);
         (db, d, d_file, b, b_file, c_file, app)
     };
@@ -1832,19 +1766,14 @@ fn transitive(table: &Dependencies) -> Vec<DepSlot> {
 fn transit_chain(c_src: &str, a_src: &str, app_src: &str) -> (BridgeTestDb, SourceRoot) {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
     let kind = SourceRootKind::Dependency;
-    let e = db.add_package("/e", kind, Some("e"), vec![]);
-    let e_file = db.add_file(e, "/e/e.baml", "class V { n: int }\n");
-    let c = db.add_package("/c", kind, Some("c"), vec![("e", e)]);
-    let c_file = db.add_file(c, "/c/c.baml", c_src);
-    let a = db.add_package("/a", kind, Some("a"), vec![("c", c)]);
-    let a_file = db.add_file(a, "/a/a.baml", a_src);
-    let app = db.add_package(
-        "/app",
-        SourceRootKind::Workspace,
-        Some("app"),
-        vec![("a", a)],
-    );
-    let app_file = db.add_file(app, "/app/app.baml", app_src);
+    let e = db.add_package(kind, Some("e"), vec![]);
+    let e_file = db.add_file(e, "e.baml", "class V { n: int }\n");
+    let c = db.add_package(kind, Some("c"), vec![("e", e)]);
+    let c_file = db.add_file(c, "c.baml", c_src);
+    let a = db.add_package(kind, Some("a"), vec![("c", c)]);
+    let a_file = db.add_file(a, "a.baml", a_src);
+    let app = db.add_package(SourceRootKind::Workspace, Some("app"), vec![("a", a)]);
+    let app_file = db.add_file(app, "app.baml", app_src);
     assert_no_type_errors(&db, "", &[e_file, c_file, a_file, app_file]);
     (db, app)
 }

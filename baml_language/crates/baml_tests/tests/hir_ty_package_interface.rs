@@ -2129,6 +2129,60 @@ fn a_blob_compiled_against_another_interface_is_refused_at_the_mount() {
     );
 }
 
+/// A mount whose dependency has changed since it was compiled is refused by
+/// who binds it. A package that can merely reach the mount still exports: it
+/// follows the mount's edges without reading a row.
+#[test]
+fn a_package_beside_a_stale_mount_still_exports() {
+    use baml_base::{Dependency, SourceRootKind};
+    use baml_db::SourceRootSpec;
+    let at = |path: &str| std::path::PathBuf::from(format!("/stale-mount/{path}"));
+    let edge = |name: &str, root| Dependency {
+        name: Name::new(name),
+        root,
+    };
+    let base = |db: &mut ProjectDatabase, text: &str| {
+        let root = db
+            .add_source_root(SourceRootSpec::new(at("base"), SourceRootKind::Dependency))
+            .unwrap();
+        db.add_or_update_file_in(root, &at("base/base.baml"), text)
+            .unwrap();
+        root
+    };
+    let compiled = "class Token { value: int }\n";
+    let blob = {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let base = base(&mut db, compiled);
+        let spec = SourceRootSpec::new(at("mount"), SourceRootKind::Dependency)
+            .depending_on(vec![edge("base", base)]);
+        let mount = db.add_source_root(spec).unwrap();
+        let text = "function make() -> base.Token { base.Token { value: 1 } }\n";
+        db.add_or_update_file_in(mount, &at("mount/mount.baml"), text)
+            .unwrap();
+        export_interface(&db, mount).encode_artifact().unwrap()
+    };
+
+    let mut db = ProjectDatabase::new();
+    db.ensure_stdlib_sources();
+    let base = base(&mut db, compiled);
+    let spec = SourceRootSpec::new(at("mount"), SourceRootKind::Dependency)
+        .depending_on(vec![edge("base", base)])
+        .served_from(blob);
+    let mount = db.add_source_root(spec).expect("the mount is current");
+    let spec = SourceRootSpec::new(at("app"), SourceRootKind::Workspace)
+        .depending_on(vec![edge("mount", mount)]);
+    let app = db.add_source_root(spec).unwrap();
+    db.add_or_update_file_in(app, &at("app/main.baml"), "function f() -> int { 1 }\n")
+        .unwrap();
+    let before = export_interface(&db, app);
+
+    let edited = "class Token { value: int, more: int }\n";
+    db.add_or_update_file_in(base, &at("base/base.baml"), edited)
+        .unwrap();
+    assert_eq!(before, export_interface(&db, app));
+}
+
 #[test]
 fn a_dangling_re_export_is_refused() {
     let refused = view_world(&[("Missing", ReExport::Type(wire_name("app", &[], "Missing")))])

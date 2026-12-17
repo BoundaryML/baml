@@ -68,10 +68,8 @@ pub fn emit_package(
         .as_ref()
         .map_err(|err| crate::package_lowering_error(db, root, err))?;
     if lang_roots(db).package_of(root).is_none() && module.has_rust() {
-        let name = match &root.claim(db).name {
-            Some(name) => name.clone(),
-            None => root.path(db).display().to_string(),
-        };
+        let claimed = root.claim(db).name;
+        let name = claimed.or_else(|| root.self_name(db).map(|name| name.to_string()));
         return Err(LoweringError::RustNeedsNative(name));
     }
     let resolver = baml_compiler2_mir::BcuResolver::new(db, root, module)

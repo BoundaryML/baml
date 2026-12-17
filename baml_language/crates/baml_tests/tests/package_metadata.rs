@@ -37,7 +37,8 @@ fn world(lib: &str, lib_claim: ClaimedIdentity) -> (ProjectDatabase, SourceRoot,
         lib_root,
         std::path::Path::new("/package-metadata/lib/lib.baml"),
         lib,
-    );
+    )
+    .unwrap();
     let app_root = db
         .add_source_root(
             SourceRootSpec::new("/package-metadata/app", SourceRootKind::Workspace)
@@ -52,7 +53,8 @@ fn world(lib: &str, lib_claim: ClaimedIdentity) -> (ProjectDatabase, SourceRoot,
         app_root,
         std::path::Path::new("/package-metadata/app/main.baml"),
         APP,
-    );
+    )
+    .unwrap();
     (db, lib_root, app_root)
 }
 

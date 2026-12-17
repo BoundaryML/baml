@@ -741,7 +741,7 @@ impl TestArgs {
 
         // 2. The compile errors, and one closing line for all of them.
         if refused {
-            let (db, _) = build_db_from_packages(&loaded);
+            let (db, _) = build_db_from_packages(&loaded)?;
             let mut errors = baml_db::collect_diagnostics(&db);
             errors.retain(|error| {
                 error.severity == baml_db::baml_compiler_diagnostics::Severity::Error
@@ -1289,7 +1289,7 @@ impl TestArgs {
         let driver_path = synthetic_test_driver_path(session.root(), &occupied);
         session
             .db
-            .add_or_update_file_in(session.package, &driver_path, &driver_source);
+            .add_or_update_file_in(session.package, &driver_path, &driver_source)?;
 
         // 3. Re-check with synthetic driver and lower to linked MIR.
         reporter.spin("Checking", "BAML sources");
@@ -1930,11 +1930,17 @@ fn change_priorities(
     // first, as `check` does.
     baml_db::prime_inference_parallel(db);
     let files = package.files(db).clone();
-    let before = crate::since::files_at(root, rev, files.iter().map(|file| file.path(db)))?;
+    let before = crate::since::files_at(
+        root,
+        rev,
+        files
+            .iter()
+            .map(|file| db.file_location(*file).to_path_buf()),
+    )?;
     Ok(baml_ide::metrics::shadow::test_priorities(
         db,
         &files,
-        &|file| before.get(&file.path(db)).cloned().flatten(),
+        &|file| before.get(db.file_location(file)).cloned().flatten(),
     ))
 }
 

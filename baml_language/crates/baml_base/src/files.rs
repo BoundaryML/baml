@@ -5,10 +5,7 @@
 //! (rust-analyzer's `SourceRoot` shape).
 
 #[cfg(feature = "salsa")]
-use std::path::PathBuf;
-
-#[cfg(feature = "salsa")]
-use crate::{FileId, Name};
+use crate::{FileId, Name, SourcePath};
 
 /// What kind of package a [`SourceRoot`] holds. Drives editability,
 /// diagnostics publication, dependency resolution policy, and the position
@@ -69,15 +66,16 @@ pub struct ClaimedIdentity {
     pub version: Option<String>,
 }
 
-/// Input: one source root — a directory subtree holding the files of exactly
-/// one package. The root IS the package: package identity is this input's
-/// id, and every package-level query is keyed on it.
+/// Input: one source root — the files of exactly one package. The root IS
+/// the package: package identity is this input's id, and every package-level
+/// query is keyed on it.
 ///
-/// Every file under the root belongs to the package, and namespaces are
-/// named by the folders between `path` and the file ([`crate::namespace`]).
-/// Per-root inputs (rather than one big table payload) keep invalidation
-/// scoped: adding or removing a file in one root bumps only that root's
-/// `files`, so another package's file-set-derived queries are untouched.
+/// A root has no location. Each file's path is relative to it, namespaces are
+/// named by the folders in that path ([`crate::namespace`]), and whoever loaded
+/// the package knows which directory it came from. Per-root inputs
+/// (rather than one big table payload) keep invalidation scoped: adding or
+/// removing a file in one root bumps only that root's `files`, so another
+/// package's file-set-derived queries are untouched.
 // NOT `(debug)`: `SourceRoot::files` and `SourceFile::source_root` point at
 // each other, so field-printing Debug impls on both sides would recurse
 // until stack overflow the first time anyone logs a file. The root prints
@@ -86,12 +84,6 @@ pub struct ClaimedIdentity {
 #[cfg(feature = "salsa")]
 #[salsa::input]
 pub struct SourceRoot {
-    /// Root directory. A real filesystem path for `Workspace` and on-disk
-    /// `Dependency` roots; a virtual `<builtin>/<pkg>` path for `Stdlib` and
-    /// embedded dependency roots.
-    #[returns(ref)]
-    pub path: PathBuf,
-
     #[returns(clone)]
     pub kind: SourceRootKind,
 
@@ -205,9 +197,10 @@ pub struct SourceFile {
     #[returns(ref)]
     pub text: String,
 
-    /// File path (for diagnostics and error reporting)
-    #[returns(clone)]
-    pub path: PathBuf,
+    /// Where the file is within its package. Where it is on disk is not an
+    /// input of the compiler.
+    #[returns(ref)]
+    pub path: SourcePath,
 
     /// The FileId associated with this source file.
     ///

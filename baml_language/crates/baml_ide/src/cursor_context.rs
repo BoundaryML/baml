@@ -53,7 +53,7 @@ fn func_origin_rank(origin: baml_compiler2_ast::ast::FunctionOrigin) -> u8 {
 }
 
 pub fn playground_cursor_context(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     files: &[SourceFile],
     file_path: &str,
     byte_offset: u32,
@@ -248,20 +248,20 @@ fn cursor_context_for_local(
 /// Find a [`SourceFile`] by file path (matches by suffix to handle
 /// different path formats, e.g. Monaco's relative paths).
 pub fn find_source_file(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     files: &[SourceFile],
     file_path: &str,
 ) -> Option<SourceFile> {
     let path = PathBuf::from(file_path);
     // Exact match first.
-    if let Some(&sf) = files.iter().find(|&&sf| sf.path(db) == path) {
+    if let Some(&sf) = files.iter().find(|&&sf| db.file_location(sf) == path) {
         return Some(sf);
     }
     // Fallback: match by path suffix.
     files
         .iter()
         .find(|&&sf| {
-            let stored = sf.path(db);
+            let stored = db.file_location(sf);
             stored.ends_with(file_path) || file_path.ends_with(stored.to_string_lossy().as_ref())
         })
         .copied()

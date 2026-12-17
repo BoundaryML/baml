@@ -46,7 +46,7 @@ fn is_editable(kind: SourceRootKind) -> bool {
 fn first_rejection(applied: Applied) -> Result<(), LspError> {
     match applied.rejected.into_iter().next() {
         Some((mutation, error)) => {
-            tracing::warn!(?mutation, %error, "mutation rejected");
+            tracing::warn!(%mutation, %error, "mutation rejected");
             Err(error)
         }
         None => Ok(()),
@@ -166,6 +166,17 @@ pub(super) fn did_open(
             )
         }
     };
+    // A name the compiler cannot hold is refused before it is tracked, so an
+    // open document is always one its package can have.
+    let package = provisional_root
+        .as_deref()
+        .or_else(|| Some(state.roots().root_for_path(&path)?.path.as_path()));
+    if let Some(Ok(within)) = package.map(|package| path.strip_prefix(package)) {
+        baml_base::SourcePath::from_relative(within).map_err(|error| LspError::InvalidPath {
+            path: path.clone(),
+            message: error.to_string(),
+        })?;
+    }
 
     state.track_open_document(
         path.clone(),
@@ -376,7 +387,7 @@ impl GlobalState {
 
 pub(super) fn log_rejections(applied: &Applied, context: &str) {
     for (mutation, error) in &applied.rejected {
-        tracing::warn!(context, ?mutation, %error, "mutation rejected");
+        tracing::warn!(context, %mutation, %error, "mutation rejected");
     }
 }
 
@@ -464,13 +475,13 @@ pub(super) fn did_change_workspace_folders(
         .event
         .added
         .iter()
-        .filter_map(|folder| paths::canonical_document_path(state.roots(), &folder.uri).ok())
+        .filter_map(|folder| paths::canonical_folder_path(&folder.uri))
         .collect();
     let removed: Vec<PathBuf> = params
         .event
         .removed
         .iter()
-        .filter_map(|folder| paths::canonical_document_path(state.roots(), &folder.uri).ok())
+        .filter_map(|folder| paths::canonical_folder_path(&folder.uri))
         .collect();
 
     {

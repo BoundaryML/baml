@@ -141,7 +141,8 @@ mod demo {
             entries
                 .iter()
                 .map(|(path, text)| (path.as_path(), text.as_str())),
-        );
+        )
+        .map_err(|error| JsError::new(&error.to_string()))?;
         if let Err(refused) = baml_db::CheckedWorld::collect(db, package) {
             return Err(JsError::new(&format!("{:?}", refused.errors())));
         }

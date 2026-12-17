@@ -23,7 +23,6 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use super::{
     BcuResolver, ModuleInterner, bcu_function_origin,
     intern::{ImportDelta, InternerCheckpoint, LocalFuncSpec, LocalTypeSpec},
-    is_builtin_file,
     remap::{remap_local_func_in_place, remap_mir_function_in_place},
 };
 use crate::{
@@ -200,7 +199,7 @@ fn lower_package_local_tracked(
         module.validate(false).unwrap_or_else(|e| {
             panic!(
                 "lower_package_local({:?}, {:?}) produced invalid BcuModule: {e}",
-                root.path(db),
+                baml_compiler2_hir::package::package_label(db, root),
                 opt
             )
         });
@@ -223,7 +222,7 @@ fn lower_package_o2_tracked(
         module.validate(false).unwrap_or_else(|e| {
             panic!(
                 "lower_package({:?}, {:?}) produced invalid BcuModule: {e}",
-                root.path(db),
+                baml_compiler2_hir::package::package_label(db, root),
                 opt
             )
         });
@@ -410,7 +409,7 @@ fn not_deterministic(
     MirInternalError {
         message: format!(
             "cannot store the unit of package `{}`: {fault}",
-            root.path(db).display()
+            baml_compiler2_hir::package::package_label(db, root)
         ),
         span: None,
     }
@@ -474,8 +473,7 @@ fn lower_one_local_func<'db>(
             mir.signature = Some(crate::signature::build_runtime_signature(
                 db, func_loc, interner,
             ));
-            mir.origin =
-                bcu_function_origin(is_builtin_file(db, src_file), func_data.metadata.origin);
+            mir.origin = bcu_function_origin(is_stdlib_root, func_data.metadata.origin);
             mir.body_meta = if function_llm_meta(db, func_loc).is_some() {
                 Some(bcu_mir::FunctionMeta::Llm)
             } else if is_model_invoke(db, func_loc) {
@@ -587,10 +585,10 @@ fn lower_local_funcs_parallel<'db>(
         }
     }
     if let Some(seeded) = db.seeded_throw_facts() {
-        let _ = seeded.by_path(db);
+        let _ = seeded.by_file(db);
     }
     if let Some(seeded) = db.seeded_callable_throws() {
-        let _ = seeded.by_path(db);
+        let _ = seeded.by_file(db);
     }
     if let Some(seeded) = db.seeded_stdlib_interface() {
         let _ = seeded.by_package(db);

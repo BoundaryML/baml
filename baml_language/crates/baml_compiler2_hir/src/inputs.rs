@@ -7,8 +7,7 @@
 //! serialized interface instead of source is not a seed: that is the root's
 //! own [`baml_base::SourceRoot::interface`] field.)
 
-/// Input: per-file `FunctionThrowFacts` from a previous compile, keyed by
-/// the full source-file path string (`SourceFile::path` display form).
+/// Input: per-file `FunctionThrowFacts` from a previous compile.
 ///
 /// Seeds outlive the compile that made them, so their heads are located by
 /// edge path from the file's own package
@@ -17,15 +16,14 @@
 #[salsa::input]
 pub struct SeededThrowFacts {
     #[returns(ref)]
-    pub by_path: std::collections::BTreeMap<
-        String,
+    pub by_file: std::collections::HashMap<
+        baml_base::SourceFile,
         Vec<baml_type::throw_facts::FunctionThrowFacts<baml_type::PathName>>,
     >,
 }
 
 /// Input: exact per-function `callable_throws` results from a previous compile,
-/// keyed by source-file path string (`SourceFile::path` display form) then by
-/// item-tree `LocalItemId::as_u32`.
+/// keyed by file then by item-tree `LocalItemId::as_u32`.
 ///
 /// Holds a typed `baml_type::Ty` — not opaque bytes like [`SeededStdlibInterface`]
 /// — because `Ty` is a type this crate can already name (same as
@@ -38,8 +36,8 @@ pub struct SeededThrowFacts {
 #[salsa::input]
 pub struct SeededCallableThrows {
     #[returns(ref)]
-    pub by_path: std::collections::BTreeMap<
-        String,
+    pub by_file: std::collections::HashMap<
+        baml_base::SourceFile,
         std::collections::BTreeMap<u32, baml_type::Ty<baml_type::PathName>>,
     >,
 }

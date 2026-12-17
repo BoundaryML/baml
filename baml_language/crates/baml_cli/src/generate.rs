@@ -469,7 +469,7 @@ impl BridgeBuildArgs {
                 for sf in &source_files {
                     let file_id = sf.file_id(&db);
                     sources.insert(file_id, sf.text(&db).to_string());
-                    file_paths.insert(file_id, sf.path(&db));
+                    file_paths.insert(file_id, db.file_location(*sf).to_path_buf());
                 }
                 let toml_path = from.join("baml.toml");
                 let config = crate::output::diagnostic_render_config([toml_path.as_path()]);
@@ -620,7 +620,7 @@ impl BridgeBuildArgs {
         let user_baml_files = source_files
             .iter()
             .map(|source_file| {
-                let path = source_file.path(db);
+                let path = db.file_location(*source_file);
                 let relative_path = path.strip_prefix(&source_root).with_context(|| {
                     format!(
                         "BAML source {} is outside {}",
@@ -772,8 +772,8 @@ impl BridgeBuildArgs {
                     let source_paths: Vec<PathBuf> = source_files
                         .iter()
                         .map(|sf| {
-                            let path = sf.path(db);
-                            path.strip_prefix(from).unwrap_or(&path).to_path_buf()
+                            let path = db.file_location(*sf);
+                            path.strip_prefix(from).unwrap_or(path).to_path_buf()
                         })
                         .collect();
                     sdkgen_cpp::to_source_code_with_bytecode_and_metadata(
