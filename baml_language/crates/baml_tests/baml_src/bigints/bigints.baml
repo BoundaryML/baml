@@ -30,7 +30,9 @@
 //   - test_int_param_rejects_bigint_overflow
 //   - test_int_param_rejects_bigint_above_i63
 //   - test_int_param_accepts_every_host_i64
-//   - test_int_param_arithmetic_on_host_ints_past_the_inline_range
+//
+// Arithmetic on ints past the VM's inline range is in
+// `ints/ints.baml` ("int_arithmetic_across_the_inline_boundary").
 //
 // NOTE — within-file duplicates preserved 1:1 with the Rust source (identical
 // input + assertion, kept in separate sections there as regression markers):

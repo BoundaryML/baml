@@ -1,0 +1,69 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0113
+
+  × missing implementation of method `cleanup` required by interface `baml.Cleanup`
+   ╭─[cleanup_interface_signatures.baml:8:16]
+ 8 │     implements baml.Cleanup {}
+   ·                ────────────
+   ╰────
+
+  [type] E0120
+
+  × method `cleanup` has signature (self: ExtraParam, force: bool) -> null throws never, which does not conform to interface `baml.Cleanup`'s declared (self: ExtraParam) -> null throws never
+    ╭─[cleanup_interface_signatures.baml:14:9]
+ 14 │         function cleanup(self, force: bool) -> void throws never {}
+    ·         ───────────────────────────────────────────────────────────
+    ╰────
+
+  [type] E0120
+
+  × method `cleanup` has signature (self: WrongReturn) -> string throws never, which does not conform to interface `baml.Cleanup`'s declared (self: WrongReturn) -> null throws never
+    ╭─[cleanup_interface_signatures.baml:21:9]
+ 21 │         function cleanup(self) -> string throws never { "nope" }
+    ·         ────────────────────────────────────────────────────────
+    ╰────
+
+  [type] E0120
+
+  × method `cleanup` has signature (self?: DefaultedSelf) -> null throws never, which does not conform to interface `baml.Cleanup`'s declared (self: DefaultedSelf) -> null throws never
+    ╭─[cleanup_interface_signatures.baml:28:9]
+ 28 │         function cleanup(self = null) -> void throws never {}
+    ·         ─────────────────────────────────────────────────────
+    ╰────
+
+  [type] E0001
+
+  × `self` cannot have a default value
+    ╭─[cleanup_interface_signatures.baml:28:33]
+ 28 │         function cleanup(self = null) -> void throws never {}
+    ·                                 ────
+    ╰────
+
+  [type] E0001
+
+  × mismatched types
+    ╭─[cleanup_interface_signatures.baml:28:33]
+ 28 │         function cleanup(self = null) -> void throws never {}
+    ·                                 ──┬─
+    ·                                   ╰── expected `DefaultedSelf`, found `null`
+    ╰────
+
+  [type] E0120
+
+  × method `cleanup` has signature (self: ThrowingCleanup) -> null throws MyErr, which does not conform to interface `baml.Cleanup`'s declared (self: ThrowingCleanup) -> null throws never
+    ╭─[cleanup_interface_signatures.baml:36:9]
+ 36 │ ╭─▶         function cleanup(self) -> void throws MyErr {
+ 37 │ │               throw MyErr { message: "boom" };
+ 38 │ ╰─▶         }
+    ╰────
+
+  [type] E0120
+
+  × method `cleanup` has signature (self: GenericMethodCleanup) -> null throws never, which does not conform to interface `baml.Cleanup`'s declared (self: GenericMethodCleanup) -> null throws never
+    ╭─[cleanup_interface_signatures.baml:45:9]
+ 45 │         function cleanup<T>(self) -> void throws never {}
+    ·         ─────────────────────────────────────────────────
+    ╰────

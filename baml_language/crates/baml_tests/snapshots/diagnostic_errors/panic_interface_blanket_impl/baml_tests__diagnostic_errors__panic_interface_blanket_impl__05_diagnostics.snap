@@ -1,0 +1,32 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0132
+
+  × overlapping interface implementations for the same receiver/interface
+   ╭─[panic_interface_blanket_impl.baml:2:1]
+ 2 │ implement<T> baml.panics.Panic for T {}
+   · ───────────────────────────────────────
+   ╰────
+  ╰─▶   ☞ conflicting implementation is here
+          ╭─[panics.baml:23:16]
+       23 │     implements Panic {}
+          ·                ─────
+          ╰────
+
+  [type] E0126
+
+  × interface `baml.panics.Panic` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+   ╭─[panic_interface_blanket_impl.baml:2:14]
+ 2 │ implement<T> baml.panics.Panic for T {}
+   ·              ─────────────────
+   ╰────
+
+  [type] E0139
+
+  × orphan rule: implementing the foreign interface `baml.panics.Panic` requires a local type before the uncovered parameter `T`
+   ╭─[panic_interface_blanket_impl.baml:2:14]
+ 2 │ implement<T> baml.panics.Panic for T {}
+   ·              ─────────────────
+   ╰────

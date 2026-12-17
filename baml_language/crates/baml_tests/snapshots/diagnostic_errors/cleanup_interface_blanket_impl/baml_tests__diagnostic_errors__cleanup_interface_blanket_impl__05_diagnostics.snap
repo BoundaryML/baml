@@ -1,0 +1,33 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0132
+
+  × overlapping interface implementations for the same receiver/interface
+   ╭─[cleanup_interface_blanket_impl.baml:2:1]
+ 2 │ ╭─▶ implement<T> baml.Cleanup for T {
+ 3 │ │       function cleanup(self) -> void throws never {}
+ 4 │ ╰─▶ }
+   ╰────
+  ╰─▶   ☞ conflicting implementation is here
+           ╭─[sys.baml:148:16]
+       148 │     implements root.Cleanup {
+           ·                ────────────
+           ╰────
+
+  [type] E0126
+
+  × interface `baml.Cleanup` is marked `//baml:in_class_only` and can only be implemented in a class body, not out-of-body
+   ╭─[cleanup_interface_blanket_impl.baml:2:14]
+ 2 │ implement<T> baml.Cleanup for T {
+   ·              ────────────
+   ╰────
+
+  [type] E0139
+
+  × orphan rule: implementing the foreign interface `baml.Cleanup` requires a local type before the uncovered parameter `T`
+   ╭─[cleanup_interface_blanket_impl.baml:2:14]
+ 2 │ implement<T> baml.Cleanup for T {
+   ·              ────────────
+   ╰────

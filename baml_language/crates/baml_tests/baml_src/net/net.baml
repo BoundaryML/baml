@@ -3,20 +3,15 @@
 // Each case is a top-level helper `function` (test-block local-boxing VM bug)
 // plus a `test` block that asserts on its result.
 //
-// For tests that need a listening TCP socket: `baml.http.Server.bind("127.0.0.1:0")`
-// supplies one. It exposes `addr()`, and its socket queues connections from bind
-// time even before `serve` runs (see http_server/http_server.baml), so a raw
-// `baml.net.TcpStream.connect` against it succeeds while the peer stays silent.
-// `baml.net` itself has no `local_addr`, so a BAML-side raw TCP/UDP peer cannot
-// be bootstrapped.
+// A silent TCP peer here is a `baml.http.Server.bind("127.0.0.1:0")`: its
+// socket queues connections from bind time, before `serve` runs, so a raw
+// `baml.net.TcpStream.connect` against it succeeds and nothing answers. Tests
+// with a TCP or UDP peer written in BAML (a `baml.net.TcpListener` or
+// `UdpSocket` served from a `spawn`) are in `tcp_udp_peers.baml`.
 //
 // Error classes (crates/sys_native/src/io_impls.rs):
 //   read / recv_from deadline expiry          -> baml.errors.Timeout
 //   op on a closed stream / listener / socket -> baml.errors.Io
-//
-// The TCP read-timeout test lives in Rust (tests/net.rs), not here: its silent
-// peer needs a controlled listener that stays alive across the throwing read,
-// which a GC-managed BAML `baml.http.Server` cannot guarantee under load.
 
 // ─── close() invalidates the shared handle ────────────────────────────────────
 

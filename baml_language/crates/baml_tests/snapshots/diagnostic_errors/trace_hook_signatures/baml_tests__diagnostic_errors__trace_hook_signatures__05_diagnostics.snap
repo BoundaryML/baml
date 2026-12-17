@@ -1,0 +1,185 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0105
+
+  × Invalid trace hook `defaulted_wrong_return` for function `defaulted_first`.
+  │ The hook returns `int`, but must return `trace.Options` or `null`.
+  │ help: Return tracing options (for example `trace.span(inputs = true)`) or `null` to keep the current settings.
+    ╭─[trace_hook_signatures.baml:10:1]
+ 10 │ /// baml:$trace=defaulted_wrong_return
+    · ──────────────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+         ╭─[trace_hook_signatures.baml:8:10]
+       8 │ function defaulted_wrong_return(value: int = 0) -> int throws never { value }
+         ·          ──────────────────────
+         ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `defaulted_throwing` for function `defaulted_second`.
+  │ The hook may throw `string`, but trace hooks require `throws never`.
+  │ help: Handle these errors inside the hook or its default expressions.
+    ╭─[trace_hook_signatures.baml:12:1]
+ 12 │ /// baml:$trace=defaulted_throwing
+    · ──────────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+         ╭─[trace_hook_signatures.baml:9:10]
+       9 │ function defaulted_throwing(value: int = 0) -> trace.Options throws string { throw "bad"; }
+         ·          ──────────────────
+         ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `optional_settings_hook` for function `optional_settings_target`.
+  │ The hook has 1 required parameter(s), but this target needs 2.
+  │ Expected hook signature: (value: int, settings: trace.Settings) -> trace.Options? throws never
+  │ help: Accept the target's arguments in declaration order, followed by settings, or use a hook callable without arguments.
+    ╭─[trace_hook_signatures.baml:18:1]
+ 18 │ /// baml:$trace=optional_settings_hook
+    · ──────────────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+          ╭─[trace_hook_signatures.baml:17:10]
+       17 │ function optional_settings_hook(value: int, settings: trace.Settings? = null) -> trace.Options throws never { trace.timing() }
+          ·          ──────────────────────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `throwing_default_hook` for function `throwing_default_target`.
+  │ The hook's omitted default expressions may throw `string`, but trace hooks require `throws never`.
+  │ help: Handle these errors inside the default expressions.
+    ╭─[trace_hook_signatures.baml:24:1]
+ 24 │ /// baml:$trace=throwing_default_hook
+    · ─────────────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+          ╭─[trace_hook_signatures.baml:23:10]
+       23 │ function throwing_default_hook(value: int = throwing_default()) -> trace.Options throws never { trace.timing() }
+          ·          ─────────────────────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `generic_default_hook` for function `generic_default_target`.
+  │ The hook's omitted default expressions may throw `string`, but trace hooks require `throws never`.
+  │ help: Handle these errors inside the default expressions.
+    ╭─[trace_hook_signatures.baml:32:1]
+ 32 │ /// baml:$trace=generic_default_hook
+    · ────────────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+          ╭─[trace_hook_signatures.baml:29:10]
+       29 │ function generic_default_hook<E>(callback: () -> int throws E, settings: trace.Settings, extra: int = callback()) -> trace.Options throws never {
+          ·          ────────────────────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `arity_hook` for function `arity_target`.
+  │ The hook has 1 required parameter(s), but this target needs 2.
+  │ Expected hook signature: (value: int, settings: trace.Settings) -> trace.Options? throws never
+  │ help: Accept the target's arguments in declaration order, followed by settings, or use a hook callable without arguments.
+    ╭─[trace_hook_signatures.baml:37:1]
+ 37 │ /// baml:$trace=arity_hook
+    · ──────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+          ╭─[trace_hook_signatures.baml:36:10]
+       36 │ function arity_hook(value: int) -> trace.Options throws never { trace.timing() }
+          ·          ──────────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `missing_hook` for function `unresolved_target`.
+  │ Cannot resolve `missing_hook` in the target's declaration scope.
+  │ help: Define the hook or use its qualified function name in `/// baml:$trace=...`.
+    ╭─[trace_hook_signatures.baml:41:1]
+ 41 │ /// baml:$trace=missing_hook
+    · ────────────────────────────
+    ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `int_hook` for function `int_hook_target`.
+  │ The hook returns `int`, but must return `trace.Options` or `null`.
+  │ help: Return tracing options (for example `trace.span(inputs = true)`) or `null` to keep the current settings.
+    ╭─[trace_hook_signatures.baml:46:1]
+ 46 │ /// baml:$trace=int_hook
+    · ────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+          ╭─[trace_hook_signatures.baml:45:10]
+       45 │ function int_hook() -> int throws never { 1 }
+          ·          ────────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `string_value_hook` for function `string_value_target`.
+  │ Target parameter `value` has type `int`, but hook parameter `value` expects `string`.
+  │ help: Change hook parameter `value` to accept `int` or a compatible broader type.
+    ╭─[trace_hook_signatures.baml:51:1]
+ 51 │ /// baml:$trace=string_value_hook
+    · ─────────────────────────────────
+    ╰────
+  ├─▶   ☞ hook parameter `value` expects `string`
+  │       ╭─[trace_hook_signatures.baml:50:28]
+  │    50 │ function string_value_hook(value: string, settings: trace.Settings) -> trace.Options throws never { trace.timing() }
+  │       ·                            ─────────────
+  │       ╰────
+  ╰─▶   ☞ target parameter `value` has type `int`
+          ╭─[trace_hook_signatures.baml:52:30]
+       52 │ function string_value_target(value: int) -> int { value }
+          ·                              ──────────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `int_settings_hook` for function `int_settings_target`.
+  │ The runtime supplies `trace.Settings` as the final argument, but hook parameter `settings` expects `int`.
+  │ help: Make the final required hook parameter accept `trace.Settings`.
+    ╭─[trace_hook_signatures.baml:56:1]
+ 56 │ /// baml:$trace=int_settings_hook
+    · ─────────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook parameter `settings` expects `int`
+          ╭─[trace_hook_signatures.baml:55:28]
+       55 │ function int_settings_hook(settings: int) -> trace.Options throws never { trace.timing() }
+          ·                            ─────────────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `throwing_hook` for function `throwing_hook_target`.
+  │ The hook may throw `string`, but trace hooks require `throws never`.
+  │ help: Handle these errors inside the hook or its default expressions.
+    ╭─[trace_hook_signatures.baml:61:1]
+ 61 │ /// baml:$trace=throwing_hook
+    · ─────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+          ╭─[trace_hook_signatures.baml:60:10]
+       60 │ function throwing_hook() -> trace.Options throws string { throw "bad" }
+          ·          ─────────────
+          ╰────
+
+  [type] E0105
+
+  × Invalid trace hook `Policies.capture` for function `Handler.search`.
+  │ The hook returns `int`, but must return `trace.Options` or `null`.
+  │ help: Return tracing options (for example `trace.span(inputs = true)`) or `null` to keep the current settings.
+    ╭─[trace_hook_signatures.baml:69:5]
+ 69 │     /// baml:$trace=Policies.capture
+    ·     ────────────────────────────────
+    ╰────
+  ╰─▶   ☞ hook declared here
+          ╭─[trace_hook_signatures.baml:66:14]
+       66 │     function capture() -> int throws never { 1 }
+          ·              ───────
+          ╰────

@@ -828,3 +828,33 @@ test "prompt_parts gives a null-args delimiter the default" {
     let raw = CacheDefault@spec("Ada").prompt().messages()[1].parts[1];
     assert.is_true(raw is ai.CacheDelimiter)
 }
+
+// ── distinct instantiations of one generic class ─────────────────────────────
+
+// Two fields instantiate the same generic class with different arguments; each
+// field's schema must use its own argument.
+class SprBox<T> {
+    value: T,
+}
+
+class SprBoxPair {
+    int_box: SprBox<int>,
+    string_box: SprBox<string>,
+}
+
+function SprBoxes(input: string) -> SprBoxPair {
+    client: "openai/gpt-4o"
+    prompt: `
+        ${input}
+        ${ctx.output_format()}
+    `
+}
+
+function spr_boxes_prompt_fn() -> string {
+    SprBoxes@spec("test").prompt().text()
+}
+
+test "output format renders each generic instantiation with its own argument" {
+    assert.contains(spr_boxes_prompt_fn(), "int_box: {\n    value: int,");
+    assert.contains(spr_boxes_prompt_fn(), "string_box: {\n    value: string,")
+}

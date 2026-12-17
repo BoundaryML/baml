@@ -163,6 +163,22 @@ test "cells_let_in_for_in_body" {
     assert.equal(cells_let_in_for_in_body(), [10, 20, 30])
 }
 
+// Each closure captures its own iteration's loop variable and the one shared
+// outer accumulator, which every call mutates.
+function cells_for_in_var_and_shared_accumulator(arr: int[]) -> int {
+    let sum = 0;
+    let fs: (() -> null throws never)[] = [];
+    for (let i in arr) {
+        fs.push(() -> null { sum += i; null })
+    }
+    for (let f in fs) { f() }
+    sum
+}
+
+test "cells_for_in_var_and_shared_accumulator" {
+    assert.equal(cells_for_in_var_and_shared_accumulator([1, 2, 3, 4]), 10)
+}
+
 // A match-arm binding is created when the arm is entered.
 function cells_match_binding_in_loop() -> int[] {
     let fs: (() -> int throws never)[] = [];
