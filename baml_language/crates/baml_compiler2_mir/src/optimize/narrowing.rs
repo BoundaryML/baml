@@ -609,18 +609,22 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         }
     }
 
-    /// Whether every value of `member` is falsy.
-    fn is_falsy(&self, member: usize) -> bool {
+    /// The truthiness every value of `member` has, where its type decides it.
+    fn literal_truthiness(&self, member: usize) -> Option<bool> {
         match self.get(member) {
-            Member::Is(DeclRuntimeTy::Null) => true,
+            Member::Is(DeclRuntimeTy::Null) => Some(false),
             Member::Is(DeclRuntimeTy::Literal(literal, _)) => match literal {
-                Literal::Bool(value) => !value,
-                Literal::Int(value) => value == 0,
-                Literal::String(value) => value.is_empty(),
-                Literal::Bigint(_) | Literal::Float(_) => false,
+                Literal::Bool(value) => Some(value),
+                Literal::Int(value) => Some(value != 0),
+                Literal::String(value) => Some(!value.is_empty()),
+                Literal::Bigint(_) | Literal::Float(_) => None,
             },
-            Member::All(parts) => parts.iter().any(|part| self.is_falsy(*part)),
-            _ => false,
+            // A value of each part at once is falsy when any part says so.
+            Member::All(parts) => parts
+                .iter()
+                .any(|part| self.literal_truthiness(*part) == Some(false))
+                .then_some(false),
+            _ => None,
         }
     }
 }
@@ -1083,12 +1087,14 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 operand,
             } => {
                 let (holders, possible) = self.operand_value(known, operand);
-                let truthy: Possible = possible
-                    .iter()
-                    .copied()
-                    .filter(|member| !self.types.is_falsy(*member))
-                    .collect();
-                Some(Self::sides(&holders, &possible, &truthy))
+                let side = |truthy: bool| -> Possible {
+                    possible
+                        .iter()
+                        .copied()
+                        .filter(|member| self.types.literal_truthiness(*member) != Some(!truthy))
+                        .collect()
+                };
+                Some(Self::sides(&holders, &side(false), &side(true)))
             }
             Rvalue::IsType { operand, test } => {
                 let (holders, possible) = self.operand_value(known, operand);
@@ -1202,7 +1208,18 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 then_block,
                 else_block,
             } => {
-                let says = self.says(&known, &Rvalue::Use(condition.clone()));
+                // A branch on a value no test computed is the truthiness of
+                // that value (a `bool` local tested directly).
+                let says = self
+                    .says(&known, &Rvalue::Use(condition.clone()))
+                    .or_else(|| {
+                        let operand = condition.clone();
+                        let truthy = Rvalue::UnaryOp {
+                            op: UnaryOp::Truthy,
+                            operand,
+                        };
+                        self.says(&known, &truthy)
+                    });
                 let Some(Says::When([when_false, when_true])) = says else {
                     return vec![(*then_block, known.clone()), (*else_block, known)];
                 };
