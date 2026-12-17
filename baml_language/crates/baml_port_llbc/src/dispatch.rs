@@ -7,101 +7,115 @@ use charon_lib::ast::{
     AstVisitable, FnPtr, FnPtrKind, FunDeclId, GenericArgs, TraitDeclId, TraitMethodId, TraitRef,
     TraitRefKind,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use petgraph::algo::tarjan_scc;
+use petgraph::graphmap::DiGraphMap;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 /// A method of a trait, or any of them.
 type Method = (TraitDeclId, Option<TraitMethodId>);
 
-#[derive(Default)]
-struct Mentions {
-    fns: BTreeSet<FunDeclId>,
-    /// Methods called through a bound.
-    methods: BTreeSet<Method>,
-}
-
 pub(crate) struct Dispatch<'c, 'a> {
     cx: &'c Cx<'a>,
-    mentions: BTreeMap<FunDeclId, Mentions>,
-    /// What can run when a method is called through a bound.
-    bodies: BTreeMap<(TraitDeclId, TraitMethodId), BTreeSet<FunDeclId>>,
-    reached: BTreeMap<FunDeclId, BTreeSet<Method>>,
+    /// The methods each function, or what it calls, calls through a bound.
+    /// Functions that call each other share a set, and so does a function
+    /// that only adds to what one callee reaches.
+    reached: Option<HashMap<FunDeclId, Rc<BTreeSet<Method>>>>,
 }
 
 impl<'c, 'a> Dispatch<'c, 'a> {
     pub(crate) fn new(cx: &'c Cx<'a>) -> Self {
-        let mut bodies: BTreeMap<_, BTreeSet<FunDeclId>> = BTreeMap::new();
-        for imp in &cx.k.trait_impls {
-            for (m, f) in imp.methods.iter_enumerated() {
-                let key = (imp.impl_trait.id, m);
-                bodies.entry(key).or_default().insert(f.skip_binder.id);
-            }
-        }
-        Dispatch {
-            cx,
-            mentions: BTreeMap::new(),
-            bodies,
-            reached: BTreeMap::new(),
-        }
-    }
-
-    fn mentions(&mut self, f: FunDeclId) -> &Mentions {
-        let cx = self.cx;
-        self.mentions.entry(f).or_insert_with(|| {
-            let mut out = Mentions::default();
-            let Some(d) = cx.k.fun_decls.get(f) else {
-                return out;
-            };
-            d.body.dyn_visit(|g: &FunDeclId| {
-                out.fns.insert(*g);
-            });
-            d.body.dyn_visit(|p: &FnPtr| match &*p.kind {
-                FnPtrKind::Trait(tref, m) if is_bound(tref) => {
-                    out.methods.insert((trait_of(tref), Some(*m)));
-                }
-                FnPtrKind::Trait(..) => {}
-                // What a function without a body does with a bound is unknown.
-                FnPtrKind::Fun(id) if !has_body(cx, *id) => {
-                    p.generics.dyn_visit(|g: &GenericArgs| {
-                        let trefs = g.trait_refs.iter().map(|t| &t.0.skip_binder);
-                        let bounds = trefs.filter(|t| is_bound(t));
-                        out.methods.extend(bounds.map(|t| (trait_of(t), None)));
-                    });
-                }
-                FnPtrKind::Fun(_) => {}
-            });
-            out
-        })
+        Dispatch { cx, reached: None }
     }
 
     /// Whether `f`, or what it calls, can call the method `m` of an impl of
     /// `t` it is given.
     pub(crate) fn can_call(&mut self, f: FunDeclId, t: TraitDeclId, m: TraitMethodId) -> bool {
-        if !self.reached.contains_key(&f) {
-            let reached = self.reach(f);
-            self.reached.insert(f, reached);
+        let cx = self.cx;
+        if !has_body(cx, f) {
+            return true;
         }
-        let reached = &self.reached[&f];
-        !has_body(self.cx, f) || reached.contains(&(t, None)) || reached.contains(&(t, Some(m)))
+        let reached = self.reached.get_or_insert_with(|| reach(cx));
+        reached
+            .get(&f)
+            .is_some_and(|r| r.contains(&(t, None)) || r.contains(&(t, Some(m))))
     }
+}
 
-    fn reach(&mut self, f: FunDeclId) -> BTreeSet<Method> {
-        let mut methods = BTreeSet::new();
-        let mut seen = BTreeSet::from([f]);
-        let mut work = vec![f];
-        while let Some(f) = work.pop() {
-            let mentions = self.mentions(f);
-            let mut next: Vec<FunDeclId> = mentions.fns.iter().copied().collect();
-            let new: Vec<Method> = mentions.methods.difference(&methods).copied().collect();
-            for (t, m) in new {
-                methods.insert((t, m));
-                if let Some(m) = m {
-                    next.extend(self.bodies.get(&(t, m)).into_iter().flatten());
+/// The calls of each function: the functions it names, and what it calls
+/// through a bound, which can run the bodies of every impl of the method.
+fn reach(cx: &Cx) -> HashMap<FunDeclId, Rc<BTreeSet<Method>>> {
+    let mut bodies: HashMap<(TraitDeclId, TraitMethodId), Vec<FunDeclId>> = HashMap::new();
+    for imp in &cx.k.trait_impls {
+        for (m, f) in imp.methods.iter_enumerated() {
+            let key = (imp.impl_trait.id, m);
+            bodies.entry(key).or_default().push(f.skip_binder.id);
+        }
+    }
+    let mut calls: DiGraphMap<FunDeclId, ()> = DiGraphMap::new();
+    let mut own: HashMap<FunDeclId, BTreeSet<Method>> = HashMap::new();
+    for d in cx.k.fun_decls.iter() {
+        let f = d.def_id;
+        calls.add_node(f);
+        d.body.dyn_visit(|g: &FunDeclId| {
+            calls.add_edge(f, *g, ());
+        });
+        let methods = own.entry(f).or_default();
+        d.body.dyn_visit(|p: &FnPtr| match &*p.kind {
+            FnPtrKind::Trait(tref, m) if is_bound(tref) => {
+                methods.insert((trait_of(tref), Some(*m)));
+            }
+            FnPtrKind::Trait(..) => {}
+            // What a function without a body does with a bound is unknown.
+            FnPtrKind::Fun(id) if !has_body(cx, *id) => {
+                p.generics.dyn_visit(|g: &GenericArgs| {
+                    let trefs = g.trait_refs.iter().map(|t| &t.0.skip_binder);
+                    let bounds = trefs.filter(|t| is_bound(t));
+                    methods.extend(bounds.map(|t| (trait_of(t), None)));
+                });
+            }
+            FnPtrKind::Fun(_) => {}
+        });
+        for &(t, m) in methods.iter() {
+            if let Some(m) = m {
+                for &g in bodies.get(&(t, m)).into_iter().flatten() {
+                    calls.add_edge(f, g, ());
                 }
             }
-            work.extend(next.into_iter().filter(|f| seen.insert(*f)));
         }
-        methods
     }
+    // Tarjan's algorithm gives each group of functions that call each other
+    // after every group it calls.
+    let groups = tarjan_scc(&calls);
+    let mut group_of: HashMap<FunDeclId, usize> = HashMap::new();
+    let mut sets: Vec<Rc<BTreeSet<Method>>> = Vec::with_capacity(groups.len());
+    for (i, group) in groups.iter().enumerate() {
+        for &f in group {
+            group_of.insert(f, i);
+        }
+        let callees: BTreeSet<usize> = group
+            .iter()
+            .flat_map(|&f| calls.neighbors(f))
+            .map(|g| group_of[&g])
+            .filter(|&j| j != i)
+            .collect();
+        let mut set: BTreeSet<Method> = group
+            .iter()
+            .flat_map(|f| own.get(f).into_iter().flatten().copied())
+            .collect();
+        for &j in &callees {
+            set.extend(sets[j].iter().copied());
+        }
+        let same = callees.iter().find(|&&j| sets[j].len() == set.len());
+        sets.push(match same {
+            Some(&j) => sets[j].clone(),
+            None => Rc::new(set),
+        });
+    }
+    group_of
+        .into_iter()
+        .map(|(f, i)| (f, sets[i].clone()))
+        .collect()
 }
 
 fn has_body(cx: &Cx, f: FunDeclId) -> bool {

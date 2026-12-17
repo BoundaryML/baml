@@ -500,6 +500,40 @@ fn patch_crate(
     p.file(root, &dir, name, false)
 }
 
+/// Prints `ast`. `prettyplease` cannot print an item `syn` only keeps as
+/// tokens, such as the bodyless static of a `linkme` slice, so each is
+/// printed as a placeholder macro and then put back as it was written.
+fn unparse(mut ast: syn::File) -> String {
+    fn hide(items: &mut [syn::Item], hidden: &mut Vec<proc_macro2::TokenStream>) {
+        for item in items {
+            match item {
+                syn::Item::Verbatim(tokens) => {
+                    let name = quote::format_ident!("{ALIAS}verbatim_{}", hidden.len());
+                    hidden.push(std::mem::take(tokens));
+                    *item = syn::parse_quote!(#name! {});
+                }
+                syn::Item::Mod(m) => {
+                    if let Some((_, content)) = &mut m.content {
+                        hide(content, hidden);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut hidden = vec![];
+    hide(&mut ast.items, &mut hidden);
+    let mut text = prettyplease::unparse(&ast);
+    for (i, tokens) in hidden.iter().enumerate() {
+        text = text.replacen(
+            &format!("{ALIAS}verbatim_{i}! {{}}"),
+            &tokens.to_string(),
+            1,
+        );
+    }
+    text
+}
+
 struct Patcher<'s> {
     sources: &'s mut Sources,
     cfg: Cfg,
@@ -531,7 +565,7 @@ impl Patcher<'_> {
             .context("module file has no directory")?
             .to_owned();
         self.items(&mut ast.items, dir, &here, path, test)?;
-        std::fs::write(file, prettyplease::unparse(&ast))?;
+        std::fs::write(file, unparse(ast))?;
         Ok(())
     }
 
@@ -1002,7 +1036,9 @@ mod tests {
         let mut sources = Sources::default();
         patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
         let lib = std::fs::read_to_string(&root).unwrap();
-        assert!(lib.contains("static ALL: [u8];"), "{lib}");
+        let items = syn::parse_file(&lib).unwrap().items;
+        assert!(matches!(&items[..], [syn::Item::Verbatim(_)]), "{lib}");
+        assert!(lib.contains("static ALL"), "{lib}");
     }
 
     #[test]

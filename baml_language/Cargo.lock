@@ -1063,6 +1063,7 @@ dependencies = [
  "charon",
  "clap",
  "fixedbitset 0.5.7",
+ "petgraph 0.8.3",
  "prettyplease",
  "proc-macro2",
  "quote",
