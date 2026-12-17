@@ -78,12 +78,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -96,7 +98,7 @@ jobs:
       - name: Determine merge base
         id: merge_base
         env:
-          BASE_REF: ${{ github.event.pull_request.base.ref || 'canary' }}
+          BASE_REF: ${{ github.event.pull_request.base.ref || github.event.repository.default_branch || 'canary' }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
@@ -466,12 +468,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -550,12 +554,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -650,7 +656,7 @@ jobs:
   bridge-cffi-release:
     name: "Release bridge_cffi artifacts"
     needs: determine_changes
-    if: ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/canary') }}
+    if: ${{ needs.determine_changes.outputs.bridge_cffi_release == 'true' || (github.event_name == 'push' && (github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main')) }}
     permissions:
       contents: read
     uses: ./.github/workflows/build2-bridge-cffi.reusable.yaml
@@ -738,12 +744,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -897,12 +905,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -1043,12 +1053,14 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          if ! git show-ref --verify --quiet refs/heads/canary; then
-            b="${basis:-$(git rev-parse HEAD)}"
-            git update-ref refs/heads/canary "${b}"
-            echo "recreated refs/heads/canary at ${b}"
-          fi
-          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          for ref in refs/heads/canary refs/heads/main; do
+            if ! git show-ref --verify --quiet "${ref}"; then
+              b="${basis:-$(git rev-parse HEAD)}"
+              git update-ref "${ref}" "${b}"
+              echo "recreated ${ref} at ${b}"
+            fi
+            p+=("$(git rev-parse --git-path "${ref}")")
+          done
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -1183,7 +1195,7 @@ jobs:
     # is not a failure. proto-sync is change-detected with
     # no `|| ref == canary` escape hatch, so it is skipped on most canary
     # pushes and `success()` would keep the release from ever firing.
-    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref_name == 'canary' }}
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && (github.ref_name == 'canary' || github.ref_name == 'main') }}
     permissions:
       actions: write
       contents: write

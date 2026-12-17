@@ -36,7 +36,7 @@ name: Sync grammar mirror
 
 on:
   push:
-    branches: [canary]
+    branches: [main, canary]
     paths:
       - "typescript2/pkg-grammar/**"
       - "typescript2/pkg-grammar-hljs/**"

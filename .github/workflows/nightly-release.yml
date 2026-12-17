@@ -96,7 +96,7 @@ jobs:
         if: ${{ steps.clock.outputs.proceed == 'true' }}
         uses: actions/checkout@v7.0.1
         with:
-          ref: canary
+          ref: ${{ github.event.repository.default_branch || 'canary' }}
           path: nightly-dispatch-tools
           fetch-depth: 10
           sparse-checkout: tools/baml_nightly_select.py

@@ -135,12 +135,12 @@ def fetch_commit_runs(repo: str, checkout: Path) -> dict:
 
 
 def eligible_ci_runs(runs: list[dict]) -> list[dict]:
-    """Filter a run snapshot locally to canary push runs of BAML CI."""
+    """Filter a run snapshot locally to default-branch push runs of BAML CI."""
     return [
         run
         for run in runs
         if run.get("workflowName") == CI_WORKFLOW
-        and run.get("headBranch") == "canary"
+        and run.get("headBranch") in {"canary", "main"}
         and run.get("event") == "push"
     ]
 

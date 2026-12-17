@@ -283,7 +283,12 @@ def previous_release_toml() -> str | None:
     base_ref = os.environ.get("GITHUB_BASE_REF")
     if base_ref:
         candidates.extend([f"origin/{base_ref}", base_ref])
-    candidates.extend(["origin/canary", "origin/main"])
+    origin_head = git_output("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    if origin_head and origin_head.startswith("refs/remotes/"):
+        candidates.append(origin_head.removeprefix("refs/remotes/"))
+    for fallback in ("origin/canary", "origin/main"):
+        if fallback not in candidates:
+            candidates.append(fallback)
 
     for candidate in candidates:
         merge_base = git_output("merge-base", "HEAD", candidate)

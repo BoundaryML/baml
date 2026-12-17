@@ -43,7 +43,7 @@ name: Pages
 
 on:
   push:
-    branches: [canary]
+    branches: [main, canary]
     paths:
       # The quiz.
       - "typescript2/app-type-quiz/**"

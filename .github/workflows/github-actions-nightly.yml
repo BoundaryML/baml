@@ -33,12 +33,12 @@ jobs:
   notify-slack:
     name: Notify Slack on failure
     needs: [test]
-    # Only canary may use the release environment's Slack token.
+    # Only canary/main may use the release environment's Slack token.
     if: >-
       ${{
         always() &&
         github.repository == 'BoundaryML/baml' &&
-        github.ref == 'refs/heads/canary' &&
+        (github.ref == 'refs/heads/canary' || github.ref == 'refs/heads/main') &&
         (needs.test.result == 'failure' || needs.test.result == 'cancelled')
       }}
     runs-on: ubuntu-latest
