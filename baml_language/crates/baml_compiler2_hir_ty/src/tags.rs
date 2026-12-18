@@ -136,7 +136,7 @@ fn resolve_static_const_expr<'db>(
         Expr::Path(path) => {
             let inference = crate::infer::infer_body(db, owner);
             let resolved_path = inference.path_resolutions.get(&expr_id)?;
-            let DeclRef::Source(let_loc) = resolved_path.root.global()? else {
+            let DeclRef::Source(let_loc) = resolved_path.base.global()? else {
                 return None;
             };
             if !visited_lets.insert(let_loc) {
@@ -154,7 +154,7 @@ fn resolve_static_const_expr<'db>(
                     root_expr,
                     visited_lets,
                 )?;
-                for seg in &path[resolved_path.root.written_segments()..] {
+                for seg in &path[resolved_path.base.written_segments()..] {
                     cur = resolve_object_field(db, cur.0, cur.1, seg, visited_lets)?;
                 }
                 Some(cur)
@@ -905,16 +905,15 @@ fn is_const_tag_expr_inner<'db, T>(
             .iter()
             .all(|seg| matches!(seg, TemplateSegment::Text(_))),
         Expr::Path(_) => {
-            if let Some(binding) = inference.global_root(expr_id) {
-                let trailing_ok = match inference.path_resolutions.get(&expr_id) {
-                    Some(resolved) => resolved.members.iter().all(|member| {
-                        matches!(
-                            member.resolution,
-                            Some(MemberResolution::Field { .. }) | None
-                        )
-                    }),
-                    None => true,
-                };
+            if let Some(resolved) = inference.path_resolutions.get(&expr_id)
+                && let Some(binding) = resolved.base.global()
+            {
+                let trailing_ok = resolved.members.iter().all(|member| {
+                    matches!(
+                        member.resolution,
+                        Some(MemberResolution::Field { .. }) | None
+                    )
+                });
                 if !trailing_ok {
                     return false;
                 }

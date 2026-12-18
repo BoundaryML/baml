@@ -24,7 +24,10 @@ use baml_compiler2_hir::{
     resolve::{ResolvedName, resolve_name_at, resolve_namespace_prefix, resolve_path_at},
     scope::{ScopeId, ScopeKind},
 };
-use baml_compiler2_hir_ty::{ide::scope_body, infer::InferenceResult};
+use baml_compiler2_hir_ty::{
+    ide::scope_body,
+    infer::{InferenceResult, PathBase, WrittenSegment},
+};
 use text_size::{TextRange, TextSize};
 
 use super::{ModifierSet, SemanticTokenType, classify};
@@ -164,15 +167,15 @@ fn index_function(
         let expr = &expr_body.exprs[expr_id];
         // A qualified global (`root.settings.TIMEOUT`): the checker resolved
         // it, so its qualifiers are the package and namespaces and its last
-        // root segment the readonly binding, whether or not a bare-name or
+        // base segment the readonly binding, whether or not a bare-name or
         // package-path lookup could spell it from here.
         if let Expr::Path(segments) = expr
             && let Some(path) = inference.path_resolutions.get(&expr_id)
-            && let baml_compiler2_hir_ty::infer::PathRoot::Global {
+            && let PathBase::Global {
                 binding,
-                segments: root_segments,
-            } = path.root
-            && root_segments > 1
+                segments: base_segments,
+            } = path.base
+            && base_segments > 1
         {
             let foreign = match binding {
                 baml_compiler2_hir::loc::DeclRef::Source(binding) => {
@@ -181,16 +184,16 @@ fn index_function(
                 }
                 baml_compiler2_hir::loc::DeclRef::External(_) => true,
             };
-            for k in 0..root_segments {
+            for k in 0..base_segments {
                 let span = source_map.path_segment_span(expr_id, k);
-                let class = if k + 1 == root_segments {
+                let class = if k + 1 == base_segments {
                     (SemanticTokenType::Variable, ModifierSet::READONLY)
                 } else {
                     classify::namespace_class(foreign)
                 };
                 record(index, span, class);
             }
-            if segments.len() > root_segments {
+            if segments.len() > base_segments {
                 index_path_tail(db, file, expr_id, segments, source_map, inference, index);
             }
             continue;
@@ -251,7 +254,8 @@ fn index_function(
     }
 }
 
-/// Classify the non-root segments of a multi-segment path.
+/// Classify the segments of a multi-segment path that its caller did not: those
+/// after a qualified global, or else after the first.
 fn index_path_tail(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
@@ -273,13 +277,27 @@ fn index_path_tail(
     let path = inference.path_resolutions.get(&expr_id);
     let leaf = segments.len() - 1;
     // A qualified global's root segments were classified by the caller.
-    let first_member = path.map_or(1, |path| path.root.written_segments());
-
-    for k in first_member..segments.len() {
+    let first = match path.map(|path| &path.base) {
+        Some(PathBase::Global { segments, .. }) => *segments,
+        Some(PathBase::Local | PathBase::Variant { .. }) | None => 1,
+    };
+    for k in first..segments.len() {
         let span = source_map.path_segment_span(expr_id, k);
         // 1. A recorded field/variant/method resolution wins.
-        if let Some(res) = inference.path_member_resolution_at_written(expr_id, k) {
-            record(index, span, classify::classify_member(res));
+        let recorded = path.and_then(|path| match path.segment_at_written(k)? {
+            WrittenSegment::Qualifier => None,
+            WrittenSegment::Base => match path.base {
+                PathBase::Variant { .. } => {
+                    Some((SemanticTokenType::EnumMember, ModifierSet::empty()))
+                }
+                PathBase::Local | PathBase::Global { .. } => None,
+            },
+            WrittenSegment::Member(member) => {
+                member.resolution.as_ref().map(classify::classify_member)
+            }
+        });
+        if let Some(class) = recorded {
+            record(index, span, class);
             continue;
         }
         // 2. A type-rooted leaf member (e.g. `Status.Active`) lives in
