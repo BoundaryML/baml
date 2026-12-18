@@ -146,6 +146,7 @@ fn collect_baml_well_known_types(
             lang_item!(Baml: hash.DefaultHasher),
             WellKnownType::DefaultHasher,
         ),
+        (lang_item!(Baml: sys.OsThread), WellKnownType::OsThread),
         (lang_item!(Baml: ops.Ordering), WellKnownType::OrderingEnum),
     ] {
         out.push(resolve_and_validate(item, wk));

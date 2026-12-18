@@ -36,7 +36,8 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
             PureHeapOp::ChannelIsClosed
             | PureHeapOp::ChannelLen
             | PureHeapOp::ChannelCapacity
-            | PureHeapOp::TaskIdEq => return None,
+            | PureHeapOp::TaskIdEq
+            | PureHeapOp::OsThreadIsCurrent => return None,
         },
         InlineHeapOp::Alloc(sub) => match sub {
             AllocHeapOp::StringChars => (BuiltinKind::Vm, "baml.String.chars"),

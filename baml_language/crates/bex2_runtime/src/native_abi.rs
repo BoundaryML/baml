@@ -2375,3 +2375,81 @@ pub unsafe extern "C" fn baml_native_rt_os_thread_drain(handle: *const c_void) {
     let h = unsafe { &*handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>() };
     h.inner().drain_pending();
 }
+
+/// Extracts an owned `Arc<OsThreadHandle>` raw pointer from a BAML `baml.sys.OsThread` `Value`.
+/// Returns null if `val` is null or not a `baml.sys.OsThread` instance.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_from_raw(val: *const Value) -> *const c_void {
+    if val.is_null() {
+        return ptr::null();
+    }
+    let v = unsafe { *val };
+    match bex2_scheduler::extract_rust_handle_arc::<bex2_scheduler::os_thread::OsThreadHandle>(v) {
+        Some(arc) => Arc::into_raw(arc).cast::<c_void>(),
+        None => ptr::null(),
+    }
+}
+
+/// Allocates a BAML `baml.sys.OsThread` `Value` wrapping a clone of `handle`.
+/// If `handle` is null (e.g. `wasm32` single-threaded handle), wraps the runtime's
+/// main/fallback `OsThreadHandle`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_to_raw(
+    worker: *mut OSWorker,
+    handle: *const c_void,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let arc = if !handle.is_null() {
+        let ptr = handle.cast::<bex2_scheduler::os_thread::OsThreadHandle>();
+        // SAFETY: Caller holds a live `Arc<OsThreadHandle>` ref; increment so we clone without consuming.
+        unsafe {
+            Arc::increment_strong_count(ptr);
+            Some(Arc::from_raw(ptr))
+        }
+    } else {
+        bex2_scheduler::os_thread::main_thread()
+            .or_else(|| bex2_scheduler::os_thread::spawn_os_thread(None, None).ok())
+    };
+    let val = match arc {
+        Some(arc) => {
+            let cls = w.runtime().well_known_class(WellKnownClass::OsThread);
+            w.alloc_rust_arc(cls, arc)
+        }
+        None => Value::NULL,
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Returns `1` if `val` is a `baml.sys.OsThread` `RustInstanceObject`, `0` otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_matches(val: *const Value) -> u8 {
+    if val.is_null() {
+        return 0;
+    }
+    let v = unsafe { *val };
+    u8::from(
+        bex2_scheduler::extract_rust_handle_arc::<bex2_scheduler::os_thread::OsThreadHandle>(v)
+            .is_some(),
+    )
+}
+
+/// Writes the runtime `TypeObject` for `baml.sys.OsThread` to `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_os_thread_type_object(
+    worker: *mut OSWorker,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = if let Some(cls) = w.runtime().well_known_class(WellKnownClass::OsThread) {
+        let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+        crate::reflect::alloc_type_val(w, RealizedTy::Class(head, Box::new([])))
+    } else {
+        unsafe { Value::object(TAG_OBJ_TYPE, w.sentinels().unknown_type.cast::<Object>()) }
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}

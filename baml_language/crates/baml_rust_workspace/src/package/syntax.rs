@@ -193,6 +193,7 @@ impl<'a> Syntax<'a> {
             RustTy::Null => quote!(()),
             RustTy::Never => quote!(!),
             RustTy::BigInt => self.api("BigInt"),
+            RustTy::OsThread => self.api("OsThread"),
             RustTy::Str => match form {
                 Form::Name => self.api("Str"),
                 Form::Field(_) => object(self.api("Str")),

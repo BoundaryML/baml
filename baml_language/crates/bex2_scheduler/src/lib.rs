@@ -1235,3 +1235,16 @@ pub unsafe extern "C" fn baml_rt_os_thread_baml_main(
         }
     }
 }
+
+/// `baml.sys.OsThread.is_current(self) -> bool throws never`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_os_thread_baml_is_current(
+    thread_hdr: u64,
+    thread_pay: u64,
+) -> u8 {
+    let val = value_from_parts(thread_hdr, thread_pay);
+    let Some(handle) = extract_rust_handle_arc::<os_thread::OsThreadHandle>(val) else {
+        return 0;
+    };
+    u8::from(handle.is_current())
+}

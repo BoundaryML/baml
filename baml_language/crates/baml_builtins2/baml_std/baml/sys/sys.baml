@@ -507,6 +507,31 @@ rust "baml_runtime" class OsThread {
             }
         `
     }
+
+    /// Returns `true` if the currently executing OS thread IS this `OsThread`.
+    //baml:trust_me_bro
+    function is_current(self) -> bool throws never {
+        `
+            bb0: {
+                _0 = heap.os_thread_is_current(copy _1);
+                return;
+            }
+        `
+    }
+
+    /// Runs `body` on this `OsThread` and awaits its result.
+    ///
+    /// Fast path: if already executing on this `OsThread` (`self.is_current()`),
+    /// executes `body()` inline with zero thread hop.
+    function run<R, E>(self, body: () -> R throws E) -> R throws E {
+        if (self.is_current()) {
+            return body();
+        }
+        let fut = (spawn with self { body() }) catch (_) {
+            _ => root.sys.panic("OsThread.run: unexpected spawn modifier error"),
+        };
+        await fut
+    }
 }
 
 /// (internal)

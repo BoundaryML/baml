@@ -349,6 +349,7 @@ macro_rules! with_runtime_imports {
 
             OsThreadSpawn / os_thread_spawn : Anchored "baml_rt_os_thread_baml_spawn" (Ptr, Ptr, Value, Value, Ptr) -> () [Out], GC_THROW, Always;
             OsThreadMain / os_thread_main : Anchored "baml_rt_os_thread_baml_main" (Ptr, Ptr, Ptr) -> () [Out], GC_THROW, Always;
+            OsThreadIsCurrent / os_thread_is_current : Leaf "baml_rt_os_thread_baml_is_current" (Value) -> (I8) [Bool], NONE, Always;
 
             RtMain / rt_main : Anchored "baml_rt_main" (I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Usize) -> (I32) [Int], ENTRY, PackMain;
         }

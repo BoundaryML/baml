@@ -70,6 +70,7 @@ macro_rules! heap_op_table {
                 ChannelLen = channel_len(ch) => [channel_len(V(0))];
                 ChannelCapacity = channel_capacity(ch) => [channel_capacity(V(0))];
                 TaskIdEq = task_id_eq(lhs, rhs) => [task_id_eq(V(0), V(1))];
+                OsThreadIsCurrent = os_thread_is_current(thread) => [os_thread_is_current(V(0))];
             }
             /// Read-only on inputs, allocates on the GC heap, never throws on its own.
             ///

@@ -12,11 +12,13 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     error::Error,
+    ffi::c_void,
     fmt,
     future::Future,
     marker::PhantomData,
     panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
+    ptr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -24,11 +26,10 @@ use std::{
     task::{Context, Poll, Waker},
 };
 #[cfg(not(target_arch = "wasm32"))]
-use std::{
-    ffi::c_void,
-    ptr,
-    sync::{Condvar, OnceLock},
-};
+use std::sync::{Condvar, OnceLock};
+
+use super::{BamlType, Cast, Decode, Depth, Expected, IntoBaml, ReadOwned, Roots};
+use crate::{BamlCtx, __glue::RawVal};
 
 // ============================================================================
 // Public Error Types
@@ -336,6 +337,24 @@ impl<T> Drop for OneshotRx<T> {
 // Native FFI Declarations (Backed by `bex2_runtime` / `bex2_scheduler`)
 // ============================================================================
 
+mod value_ffi {
+    use std::ffi::c_void;
+
+    use crate::{BamlCtx, __glue::RawVal};
+
+    unsafe extern "C" {
+        #[cfg(not(target_arch = "wasm32"))]
+        pub(super) fn baml_native_rt_os_thread_from_raw(val: *const RawVal) -> *const c_void;
+        pub(super) fn baml_native_rt_os_thread_to_raw(
+            ctx: *mut BamlCtx,
+            handle: *const c_void,
+            out: *mut RawVal,
+        );
+        pub(super) fn baml_native_rt_os_thread_matches(val: *const RawVal) -> u8;
+        pub(super) fn baml_native_rt_os_thread_type_object(ctx: *mut BamlCtx, out: *mut RawVal);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native_ffi {
     use std::{ffi::c_void, sync::Arc};
@@ -594,9 +613,17 @@ static MAIN_THREAD_HANDLE: OnceLock<OsThread> = OnceLock::new();
 impl OsThread {
     /// Spawns a new dedicated OS thread with default stack size.
     ///
+    /// Matches BAML's `baml.sys.OsThread.new(name = ...)`.
+    /// On `wasm32`, returns a handle backed by the single browser main thread.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self::builder().name(name).spawn()
+    }
+
+    /// Alias for [`OsThread::new`]. Spawns a new dedicated OS thread with default stack size.
+    ///
     /// On `wasm32`, returns a handle backed by the single browser main thread.
     pub fn spawn(name: impl Into<String>) -> Self {
-        Self::builder().name(name).spawn()
+        Self::new(name)
     }
 
     /// Builder for configuring thread name and OS stack size (e.g. 8 MiB for `boa_engine`).
@@ -963,6 +990,73 @@ impl OsThread {
 
             rx.await.unwrap_or(Err(MainThreadError::ShutDown))
         }
+    }
+}
+
+// ============================================================================
+// BAML <-> Rust Value Marshaling (`baml.sys.OsThread` <-> `OsThread`)
+// ============================================================================
+
+unsafe impl BamlType for OsThread {
+    type Ref<'a> = Self;
+    type Held<'s> = Self;
+    type Arg<'h> = Self;
+
+    const EXACT: bool = true;
+
+    unsafe fn type_object(ctx: *mut BamlCtx) -> RawVal {
+        let mut out = RawVal::NULL;
+        unsafe { value_ffi::baml_native_rt_os_thread_type_object(ctx, &raw mut out) };
+        out
+    }
+}
+
+unsafe impl Cast for OsThread {
+    unsafe fn matches(raw: RawVal) -> bool {
+        unsafe { value_ffi::baml_native_rt_os_thread_matches(&raw const raw) != 0 }
+    }
+}
+
+unsafe impl<C: Copy> Decode<C> for OsThread {
+    unsafe fn decode(_cx: C, raw: RawVal) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = raw;
+            Self {}
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let handle = unsafe { value_ffi::baml_native_rt_os_thread_from_raw(&raw const raw) };
+            assert!(
+                !handle.is_null(),
+                "expected a `baml.sys.OsThread` value from BAML"
+            );
+            Self { raw: handle }
+        }
+    }
+}
+
+unsafe impl ReadOwned<Self> for OsThread {
+    unsafe fn read(raw: RawVal, _depth: Depth) -> Self {
+        unsafe { Self::decode((), raw) }
+    }
+}
+
+unsafe impl IntoBaml<Self> for OsThread {
+    unsafe fn encode(self, roots: Roots, expected: Expected) -> RawVal {
+        unsafe { IntoBaml::<Self>::encode(&self, roots, expected) }
+    }
+}
+
+unsafe impl IntoBaml<OsThread> for &OsThread {
+    unsafe fn encode(self, roots: Roots, _expected: Expected) -> RawVal {
+        let mut out = RawVal::NULL;
+        #[cfg(target_arch = "wasm32")]
+        let handle: *const c_void = ptr::null();
+        #[cfg(not(target_arch = "wasm32"))]
+        let handle: *const c_void = self.raw;
+        unsafe { value_ffi::baml_native_rt_os_thread_to_raw(roots.ctx, handle, &raw mut out) };
+        out
     }
 }
 
