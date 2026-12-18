@@ -1499,7 +1499,7 @@ mod crash_signal_handler {
         }
     }
 
-    unsafe fn write_frame_line(frame_idx: usize, pc: usize, symbolicate: bool) {
+    unsafe fn write_frame_line(frame_idx: usize, pc: usize) {
         // Flush `#N  0x<pc>  ` first so raw PCs always reach stderr even if `dladdr` faults.
         let mut prefix = [0u8; 48];
         let mut ppos = 0usize;
@@ -1511,13 +1511,6 @@ mod crash_signal_handler {
             push_bytes(&mut prefix, &mut ppos, b" 0x");
         }
         push_hex(&mut prefix, &mut ppos, pc);
-        if !symbolicate {
-            push_bytes(&mut prefix, &mut ppos, b"\n");
-            unsafe {
-                let _ = libc::write(2, prefix.as_ptr().cast(), ppos);
-            }
-            return;
-        }
         push_bytes(&mut prefix, &mut ppos, b"  ");
         unsafe {
             let _ = libc::write(2, prefix.as_ptr().cast(), ppos);
@@ -1590,6 +1583,14 @@ mod crash_signal_handler {
             }
         }
 
+        // Arm a deliverable 2-second `SIGALRM` watchdog BEFORE the very first
+        // stderr write so neither a full blocking stderr pipe nor `dladdr`
+        // loader-lock contention can stall process termination. If watchdog
+        // setup fails, exit immediately rather than risking an unbounded block.
+        if !unsafe { arm_crash_watchdog() } {
+            unsafe { libc::_exit(128 + sig) };
+        }
+
         let fault_addr = unsafe { siginfo_fault_addr(info) };
         let code = unsafe { siginfo_code(info) };
         let regs = unsafe { extract_regs(ucontext) };
@@ -1652,17 +1653,14 @@ mod crash_signal_handler {
             let _ = libc::write(2, buf.as_ptr().cast(), pos);
         }
 
-        // 2. Arm a deliverable `SIGALRM` watchdog, flush the backtrace header and
-        //    faulting frame `#0` BEFORE touching `fp` (so a bad frame record can
-        //    never discard `#0`), then walk caller frames purely in memory before
-        //    symbolicating `#1..`.
+        // 2. Flush the backtrace header and faulting frame `#0` BEFORE touching
+        //    `fp` (so a bad frame record can never discard `#0`), then walk caller
+        //    frames purely in memory before symbolicating `#1..`.
         if regs.has_regs && regs.pc != 0 {
-            let watchdog_armed = unsafe { arm_crash_watchdog() };
-
             let hdr = b"stack backtrace:\n";
             unsafe {
                 let _ = libc::write(2, hdr.as_ptr().cast(), hdr.len());
-                write_frame_line(0, regs.pc, watchdog_armed);
+                write_frame_line(0, regs.pc);
             }
 
             let mut caller_pcs = [0usize; MAX_BACKTRACE_FRAMES - 1];
@@ -1710,7 +1708,7 @@ mod crash_signal_handler {
             }
 
             for (idx, &pc) in caller_pcs[..caller_count].iter().enumerate() {
-                unsafe { write_frame_line(idx + 1, pc, watchdog_armed) };
+                unsafe { write_frame_line(idx + 1, pc) };
             }
         }
 
