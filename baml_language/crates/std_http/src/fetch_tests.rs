@@ -160,7 +160,7 @@ fn request_encoding_and_response_head() {
     assert_eq!(
         ready(consume_response_bytes(state)).err(),
         Some(HttpRequestError::Io(
-            "HTTP response body has already been consumed".to_string()
+            "Response body has already been consumed".to_string()
         ))
     );
     assert!(fake.aborted.lock().unwrap().is_empty());

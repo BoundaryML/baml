@@ -1706,7 +1706,7 @@ jobs:
           RUSTFLAGS="--cfg baml_stackless" cargo nextest run -p bex2_scheduler --test stackless_tests --test stackless_adversarial_tests
         working-directory: baml_language
 
-      - name: "Run Wasm unit, CLI E2E, lazy toolchain download, and differential tests"
+      - name: "Run Wasm unit, CLI E2E, corpus E2E, lazy toolchain download, and differential tests"
         env:
           BAML_WASM_E2E_REQUIRED: "1"
         run: |
@@ -1723,13 +1723,15 @@ jobs:
               -p baml_wasm_compiler \
               -p baml_release \
               -p baml_cli \
+              -p baml_tests \
               --lib \
               --test core_tests \
               --test dynamic_load_tests \
               --test wasm_abi_drift \
               --test wasm_differential_e2e \
               --test pack_wasm_e2e \
-              -E 'package(baml_wasm) | (package(bex2_runtime) & (binary(=dynamic_load_tests) | binary(=wasm_abi_drift))) | (package(baml_wasm_compiler) & kind(lib)) | package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e)))'
+              --test wasm_e2e \
+              -E 'package(baml_wasm) | (package(bex2_runtime) & (binary(=dynamic_load_tests) | binary(=wasm_abi_drift))) | (package(baml_wasm_compiler) & kind(lib)) | package(baml_release) | (package(baml_cli) & (binary(=wasm_differential_e2e) | binary(=pack_wasm_e2e))) | (package(baml_tests) & binary(=wasm_e2e))'
           else
             cargo nextest run \
               -p baml_release \

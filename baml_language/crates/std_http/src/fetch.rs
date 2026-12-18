@@ -64,7 +64,7 @@ const fn is_http_tchar(b: u8) -> bool {
 /// Validates an HTTP method token without pulling the `::http` crate into wasm32.
 fn parse_fetch_method<'a>(method: &'a str, op: &str) -> Result<&'a str, String> {
     if method.is_empty() {
-        return Err(format!("baml.http.{op}: Request.method cannot be empty"));
+        return Err("Invalid HTTP method '': the request has no method set".to_string());
     }
     if !method.bytes().all(is_http_tchar) {
         return Err(format!("baml.http.{op}: invalid HTTP method `{method}`"));
@@ -758,7 +758,7 @@ pub(crate) async fn consume_response_bytes(
     match state {
         BodyState::Buffered(bytes) => Ok((bytes, true)),
         BodyState::Consumed => Err(HttpRequestError::Io(
-            "HTTP response body has already been consumed".to_string(),
+            "Response body has already been consumed".to_string(),
         )),
         BodyState::Live {
             mut op,
@@ -797,7 +797,7 @@ async fn consume_response_preview(
             Ok((bytes, truncated))
         }
         BodyState::Consumed => Err(HttpRequestError::Io(
-            "HTTP response body has already been consumed".to_string(),
+            "Response body has already been consumed".to_string(),
         )),
         BodyState::Live {
             mut op,

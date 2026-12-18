@@ -44,7 +44,7 @@ use crate::{
 /// Validates and parses an HTTP method for `baml.http.{op}`.
 fn parse_http_method(method: &str, op: &str) -> Result<Method, String> {
     if method.is_empty() {
-        return Err(format!("baml.http.{op}: Request.method cannot be empty"));
+        return Err("Invalid HTTP method '': the request has no method set".to_string());
     }
     Method::from_str(method).map_err(|_| format!("baml.http.{op}: invalid HTTP method `{method}`"))
 }
@@ -716,7 +716,7 @@ async fn consume_response_bytes(
     match state {
         ResponseBodyState::Buffered(bytes) => Ok((bytes, true)),
         ResponseBodyState::Consumed => Err(HttpRequestError::Io(
-            "HTTP response body has already been consumed".to_string(),
+            "Response body has already been consumed".to_string(),
         )),
         ResponseBodyState::Live(incoming) => {
             let collect_fut = incoming.collect();
