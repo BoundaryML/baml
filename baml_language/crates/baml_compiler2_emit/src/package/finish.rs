@@ -332,7 +332,8 @@ fn package_metadata(
     if let Some(tail) = &mut content.1 {
         normalize_for_unit_hash(&mut tail.objects);
     }
-    let mut hasher = CompilationUnitHasher::new(package_interface);
+    let claimed = root.claim(db);
+    let mut hasher = CompilationUnitHasher::new(package_interface, claimed.version.as_deref());
     borsh::BorshSerialize::serialize(&content, &mut hasher)
         .unwrap_or_else(|_| unreachable!("hashing a compiled package cannot fail"));
     let mut dependencies = Vec::new();
@@ -346,7 +347,7 @@ fn package_metadata(
         compilation_unit_hash: hasher.finish(),
         package_interface,
         dependencies,
-        claimed: root.claim(db),
+        claimed,
         compiler_version: COMPILER_VERSION.to_owned(),
     }
 }

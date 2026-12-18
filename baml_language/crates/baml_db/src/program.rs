@@ -810,9 +810,9 @@ mod tests {
         )
         .unwrap();
         for version in [None, Some("1.2.3+build.4"), Some("2.0.0-beta.1"), None] {
-            db.set_claimed_identity(
+            db.set_package_claim(
                 root,
-                baml_base::ClaimedIdentity {
+                baml_base::PackageClaim {
                     version: version.map(str::to_owned),
                     ..Default::default()
                 },

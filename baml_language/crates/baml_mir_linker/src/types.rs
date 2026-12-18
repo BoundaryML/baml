@@ -74,6 +74,8 @@ pub struct LinkedPackage {
     pub edges: Vec<PackageEdge>,
     /// As in [`MirPackageInput`].
     pub symbol_suffix: Option<String>,
+    /// The version its `.bcu` claims.
+    pub claimed_version: Option<String>,
     pub meta_digest: Digest,
     pub module_digest: Digest,
     pub meta: BcuMeta,

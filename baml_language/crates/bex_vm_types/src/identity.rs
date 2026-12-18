@@ -12,7 +12,7 @@
 //! Nothing in the compiler or runtime keys a package by either; they are
 //! carried for tooling and telemetry to correlate builds by.
 
-use baml_base::ClaimedIdentity;
+use baml_base::PackageClaim;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 macro_rules! content_hash {
@@ -37,7 +37,7 @@ macro_rules! content_hash {
 
 content_hash! {
     /// Hash of a package's public API: the payload of the interface its
-    /// dependents compile against. Covers the package's claimed identity, the
+    /// dependents compile against. Covers which package it claims to be, the
     /// compiler version, and the interface hash of every direct dependency.
     PackageInterfaceHash
 }
@@ -65,7 +65,7 @@ pub struct PackageMetadata {
     /// The interface of every package this one reaches directly, the
     /// language packages included, in edge order, each once.
     pub dependencies: Vec<PackageInterfaceHash>,
-    pub claimed: ClaimedIdentity,
+    pub claimed: PackageClaim,
     /// The compiler that built the package: `baml_version::CANONICAL_VERSION`.
     pub compiler_version: String,
 }
@@ -78,7 +78,7 @@ impl PackageMetadata {
             compilation_unit_hash: self.compilation_unit_hash.0,
             package_interface: self.package_interface.0,
             dependencies: self.dependencies.iter().map(|hash| hash.0).collect(),
-            name: self.claimed.name.clone().unwrap_or_default(),
+            name: self.claimed.identity.name.clone().unwrap_or_default(),
             version: self.claimed.version.clone(),
             compiler_version: self.compiler_version.clone(),
         }
@@ -88,14 +88,17 @@ impl PackageMetadata {
 /// Hashes a compiled package into its [`CompilationUnitHash`]:
 ///
 /// ```text
-/// SHA-256( "baml-compilation-unit-v1"
+/// SHA-256( "baml-compilation-unit-v2"
 ///        ‖ framed(baml_version::CANONICAL_VERSION (utf8))
 ///        ‖ package interface hash
+///        ‖ 0, or 1 ‖ framed(claimed version (utf8))
 ///        ‖ everything written: the package's compiled output, Borsh )
 /// ```
 ///
 /// The interface hash carries the claimed identity and the dependencies'
-/// interfaces in, so the unit hash moves with either. The compiled output is
+/// interfaces in, so the unit hash moves with either. The claimed version is
+/// not in the interface and is hashed here: BCS names a package by its unit
+/// hash, and two versions of one content are two packages. The compiled output is
 /// hashed in a machine-independent form ([`normalize_for_unit_hash`]),
 /// without its source positions: they are numbered by the database that
 /// compiled it, and they move with whitespace and comments, neither of
@@ -104,12 +107,16 @@ pub struct CompilationUnitHasher(sha2::Sha256);
 
 impl CompilationUnitHasher {
     #[must_use]
-    pub fn new(interface: PackageInterfaceHash) -> Self {
+    pub fn new(interface: PackageInterfaceHash, claimed_version: Option<&str>) -> Self {
         use sha2::Digest;
         let mut hasher = sha2::Sha256::new();
-        hasher.update(b"baml-compilation-unit-v1");
+        hasher.update(b"baml-compilation-unit-v2");
         update_framed(&mut hasher, baml_version::CANONICAL_VERSION.as_bytes());
         hasher.update(interface.0);
+        hasher.update([u8::from(claimed_version.is_some())]);
+        if let Some(version) = claimed_version {
+            update_framed(&mut hasher, version.as_bytes());
+        }
         Self(hasher)
     }
 
@@ -471,15 +478,20 @@ mod tests {
     fn compilation_unit_hash_covers_interface_and_content() {
         use std::io::Write as _;
 
-        let hash = |interface: [u8; 32], content: &[u8]| {
-            let mut hasher = CompilationUnitHasher::new(PackageInterfaceHash(interface));
+        let versioned = |interface: [u8; 32], version: Option<&str>, content: &[u8]| {
+            let mut hasher = CompilationUnitHasher::new(PackageInterfaceHash(interface), version);
             hasher.write_all(content).unwrap();
             hasher.finish()
         };
+        let hash = |interface, content: &[u8]| versioned(interface, None, content);
         let base = hash([1; 32], b"unit");
         assert_eq!(base, hash([1; 32], b"unit"));
         assert_ne!(base, hash([2; 32], b"unit"), "the interface is an input");
         assert_ne!(base, hash([1; 32], b"unit2"), "the content is an input");
+        let version = versioned([1; 32], Some("1.0.0"), b"unit");
+        assert_ne!(base, version, "the claimed version is an input");
+        assert_ne!(version, versioned([1; 32], Some("1.0.1"), b"unit"));
+        assert_ne!(base, versioned([1; 32], Some(""), b"unit"));
         assert_eq!(
             format!("{:?}", PackageInterfaceHash([0xab; 32])),
             format!("PackageInterfaceHash({})", "ab".repeat(32))

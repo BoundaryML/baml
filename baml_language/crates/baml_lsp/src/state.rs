@@ -1114,7 +1114,7 @@ impl GlobalState {
                     self.db.set_self_name(root, spec.self_name.clone());
                     applied.roots_changed = true;
                 }
-                self.db.set_claimed_identity(root, spec.claim.clone());
+                self.db.set_package_claim(root, spec.claim.clone());
                 // Open overlays are authoritative over the disk text. A
                 // BTreeMap keeps the root's file order deterministic (path
                 // order — the same order CLI discovery loads), so the emitted

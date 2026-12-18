@@ -481,14 +481,13 @@ pub fn type_def(name: &str, decl: LocalTypeDecl) -> LocalTypeDef {
     }
 }
 
-/// `.bmeta` of package `name` version `0.1.0` with no exports.
+/// `.bmeta` of package `name` with no exports.
 pub fn meta(name: &str) -> BcuMeta {
     BcuMeta {
         claimed: ClaimedIdentity {
             registry: None,
             organization: None,
             name: Some(name.to_owned()),
-            version: Some("0.1.0".to_owned()),
         },
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies: Dependencies::default(),
@@ -501,6 +500,7 @@ pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModuleTables {
     BcuModuleTables {
         meta_digest: meta.payload_digest(),
         compiler_version: COMPILER_VERSION.to_owned(),
+        claimed_version: Some("0.1.0".to_owned()),
         dependencies: Dependencies::default(),
         files: files.iter().map(|f| (*f).to_owned()).collect(),
         file_line_starts: files.iter().map(|_| vec![0]).collect(),
@@ -588,6 +588,7 @@ pub fn linked_program(
             kind: PackageKind::Ordinary,
             edges: Vec::new(),
             symbol_suffix: None,
+            claimed_version: None,
             meta_digest: Default::default(),
             module_digest: Default::default(),
             meta: BcuMeta {

@@ -68,7 +68,7 @@ pub fn emit_package(
         .as_ref()
         .map_err(|err| crate::package_lowering_error(db, root, err))?;
     if lang_roots(db).package_of(root).is_none() && module.has_rust() {
-        let claimed = root.claim(db).name;
+        let claimed = root.claim(db).identity.name;
         let name = claimed.or_else(|| root.self_name(db).map(|name| name.to_string()));
         return Err(LoweringError::RustNeedsNative(name));
     }

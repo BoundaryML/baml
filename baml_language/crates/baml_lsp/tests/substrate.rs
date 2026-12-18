@@ -22,7 +22,7 @@ fn workspace(state: &mut GlobalState, root: &str, files: &[(&str, &str)]) {
             path: PathBuf::from(root),
             self_name: None,
             kind: SourceRootKind::Workspace,
-            claim: baml_base::ClaimedIdentity::default(),
+            claim: baml_base::PackageClaim::default(),
             dependencies: Vec::new(),
         },
         files: files
@@ -203,7 +203,7 @@ fn injected_panic_is_internal_error_and_state_survives() {
 #[test]
 fn a_reupserted_root_takes_the_current_claim() {
     let mut state = GlobalState::new(Executors::single(Arc::new(ThreadPool::new(1))), None);
-    let upsert = |state: &mut GlobalState, claim: baml_base::ClaimedIdentity| {
+    let upsert = |state: &mut GlobalState, claim: baml_base::PackageClaim| {
         let applied = state.apply(vec![SourceMutation::UpsertRoot {
             spec: RootSpec {
                 path: PathBuf::from("/ws"),
@@ -227,14 +227,16 @@ fn a_reupserted_root_takes_the_current_claim() {
             .expect("the root exists");
         root.claim(db)
     };
-    let version = |version: &str| baml_base::ClaimedIdentity {
-        name: Some("app".to_owned()),
+    let version = |version: &str| baml_base::PackageClaim {
+        identity: baml_base::ClaimedIdentity {
+            name: Some("app".to_owned()),
+            ..Default::default()
+        },
         version: Some(version.to_owned()),
-        ..baml_base::ClaimedIdentity::default()
     };
 
-    upsert(&mut state, baml_base::ClaimedIdentity::default());
-    assert_eq!(claimed(&state), baml_base::ClaimedIdentity::default());
+    upsert(&mut state, baml_base::PackageClaim::default());
+    assert_eq!(claimed(&state), baml_base::PackageClaim::default());
     upsert(&mut state, version("1.0.0"));
     assert_eq!(claimed(&state), version("1.0.0"));
     upsert(&mut state, version("2.0.0"));

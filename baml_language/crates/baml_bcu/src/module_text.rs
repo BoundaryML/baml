@@ -32,9 +32,13 @@ pub fn format_bcu_module(module: &crate::BcuModuleTables) -> String {
 pub fn fmt_bcu_module(module: &crate::BcuModuleTables, f: &mut impl fmt::Write) -> fmt::Result {
     let renderer = ModuleRenderer::new(module);
 
+    write!(f, "bcu 1 (")?;
+    if let Some(version) = &module.claimed_version {
+        write!(f, "version {version}, ")?;
+    }
     writeln!(
         f,
-        "bcu 1 (compiler {}, meta {}) {{",
+        "compiler {}, meta {}) {{",
         module.compiler_version,
         hex_digest(&module.meta_digest)
     )?;
@@ -1475,6 +1479,7 @@ mod tests {
         crate::BcuModuleTables {
             meta_digest: [0xcd; 32],
             compiler_version: COMPILER_VERSION.to_owned(),
+            claimed_version: None,
             dependencies: {
                 let mut table = baml_type::wire::Dependencies::default();
                 let http = table.add_direct(Name::new("http"), [0xab; 32]);
@@ -1918,6 +1923,7 @@ mod tests {
         let mut module = crate::BcuModuleTables {
             meta_digest: [0xAB; 32],
             compiler_version: COMPILER_VERSION.to_owned(),
+            claimed_version: None,
             dependencies: baml_type::wire::Dependencies::default(),
             files: Vec::new(),
             file_line_starts: Vec::new(),

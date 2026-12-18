@@ -44,9 +44,10 @@ pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
 /// table for what its rows name. An exporter arranges before it encodes.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize)]
 pub struct BcuMeta {
-    /// What the exporting package's manifest claims it is (BEP-085). Part of
+    /// Which package the exporting manifest claims to be (BEP-085). Part of
     /// the payload, so the interface digest covers it: the same rows under
-    /// another name or version are another interface.
+    /// another name are another interface. Under another version they are not,
+    /// so the version is in the `.bcu` alone.
     pub claimed: ClaimedIdentity,
     /// The compiler that exported the interface ([`COMPILER_VERSION`]), in
     /// the payload for the same reason.

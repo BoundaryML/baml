@@ -219,7 +219,9 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// package is found by an edge to its slot and checked by the digest.
 /// `Direct` and `Transitive` are gone, and the digest is no longer how a
 /// package is found, so two packages with one interface are two entries.
-pub const FORMAT_VERSION: u32 = 51;
+/// Version 52: the version a package claims moves from `BcuMeta` to
+/// `BcuModule`, so a release with the same interface keeps its `.bmeta`.
+pub const FORMAT_VERSION: u32 = 52;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

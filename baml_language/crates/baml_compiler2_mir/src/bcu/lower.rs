@@ -382,6 +382,7 @@ fn build_package_local_inner(
     baml_bcu::BcuModuleTables {
         meta_digest,
         compiler_version: COMPILER_VERSION.to_owned(),
+        claimed_version: root.claim(db).version,
         dependencies,
         files: interner.files,
         file_line_starts: interner.file_line_starts,
@@ -971,6 +972,7 @@ fn finalize_inlined_module(
     baml_bcu::BcuModuleTables {
         meta_digest: local_module.meta_digest,
         compiler_version: local_module.compiler_version.clone(),
+        claimed_version: local_module.claimed_version.clone(),
         dependencies,
         files: interner.files,
         file_line_starts: interner.file_line_starts,

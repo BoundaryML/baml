@@ -914,7 +914,7 @@ pub fn export_interface_ref(
         .unwrap_or_else(|never| match never {});
     let dependencies = dependencies_of(db, &table);
     BcuMeta {
-        claimed: root.claim(db),
+        claimed: root.claim(db).identity,
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies,
         rows,

@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use baml_db::{
-    BAML_SRC_DIR, BAML_TOML, ClaimedIdentity, Dependency, Name, ProjectDatabase, SourceRoot,
+    BAML_SRC_DIR, BAML_TOML, Dependency, Name, PackageClaim, ProjectDatabase, SourceRoot,
     SourceRootKind, SourceRootSpec, canonicalize_lossy, discover_baml_files, manifest,
     project_search_dir, project_source_root, resolve_project_search_start,
     workspace::{self, NativeFiles, Package, Packages, Problems},
@@ -496,7 +496,7 @@ pub(crate) struct ResolvedPackage {
     /// outside any project.
     pub name: String,
     /// What its `baml.toml` says it is.
-    pub claim: ClaimedIdentity,
+    pub claim: PackageClaim,
     /// Discovered `.baml` files with contents, in discovery (sorted) order.
     pub files: Vec<(PathBuf, String)>,
     /// Direct dependency edges `(edge_name, canonical_dep_root)`.
@@ -508,7 +508,7 @@ impl ResolvedPackage {
         Ok(Self {
             root: package.root.clone(),
             name: package.name.clone(),
-            claim: manifest::claimed_identity(&package.manifest),
+            claim: manifest::package_claim(&package.manifest),
             files: read_sources(&package.root)?,
             dep_edges,
         })
@@ -982,7 +982,7 @@ mod tests {
 
         let resolved = resolve_project_sources(Some(&child)).unwrap();
         assert_eq!(resolved.package.root, child);
-        assert_eq!(resolved.package.claim, ClaimedIdentity::default());
+        assert_eq!(resolved.package.claim, PackageClaim::default());
         assert_eq!(resolved.package.files.len(), 1);
         assert_eq!(
             resolved.package.files[0].0,

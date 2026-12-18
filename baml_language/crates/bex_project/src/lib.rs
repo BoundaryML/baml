@@ -241,7 +241,7 @@ pub fn prepare(
         .map_err(|error| RuntimeError::InvalidArgument {
             name: format!("baml.toml: {error}"),
         })?
-        .map(|manifest| baml_db::manifest::claimed_identity(&manifest))
+        .map(|manifest| baml_db::manifest::package_claim(&manifest))
         .unwrap_or_default();
     let mut db = baml_db::ProjectDatabase::new();
     db.ensure_stdlib_sources();
@@ -256,7 +256,7 @@ pub fn prepare(
             baml_base::SourceRootKind::Workspace,
         ))
         .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
-    db.set_claimed_identity(root, claim);
+    db.set_package_claim(root, claim);
     db.add_or_update_files_in(
         root,
         files
