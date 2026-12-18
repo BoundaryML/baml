@@ -1237,3 +1237,69 @@ function main() -> int throws never { 123 }
         );
     }
 }
+
+/// SEED-02: `baml test --native` with an active `--test-timeout` must not hang
+/// when a test lazily initializes `BexNetPoller::global()` via `baml.sys.run`.
+/// SEED-03: spawned native test fibers on 64-bit Unix have enough virtual stack
+/// headroom for deep recursion (`depth = 1500`) without hitting `StackOverflow`.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_subprocess_under_timeout_and_deep_spawn_recursion() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let cmd_snippet = r#"baml.sys.run("cmd", args = ["/C", "echo hello"], stdout = "pipe")"#;
+    #[cfg(not(windows))]
+    let cmd_snippet = r#"baml.sys.run("echo", args = ["hello"], stdout = "pipe")"#;
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    let recurse_depth = 1500;
+    #[cfg(not(all(unix, target_pointer_width = "64")))]
+    let recurse_depth = 200;
+    common::write_project(
+        project.path(),
+        &format!(
+            r#"
+function deep_recurse(n: int) -> int {{
+    if (n <= 0) {{ return 0; }}
+    let a = n + 1;
+    let b = a + 2;
+    let c = b + 3;
+    1 + deep_recurse(n - 1) + (c - c)
+}}
+
+test "subprocess under active timeout" {{
+    let out = {cmd_snippet};
+    assert.is_true(out.ok());
+    assert.is_true(out.stdout.to_string().includes("hello"))
+}}
+
+test "spawn deep recursion" {{
+    let h = spawn {{ deep_recurse({recurse_depth}) }};
+    let res = await h;
+    assert.equal(res, {recurse_depth})
+}}
+"#
+        ),
+    );
+
+    let output = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            project.path().to_str().unwrap(),
+            "--test-timeout",
+            "15s",
+        ],
+    )
+    .output()
+    .expect("run baml test --native");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "expected native subprocess + deep recursion tests to pass under active timeout\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}

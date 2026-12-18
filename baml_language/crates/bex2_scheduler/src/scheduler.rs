@@ -332,10 +332,15 @@ pub fn register_io_poller(ops: &'static IoPollerOps, state: *mut c_void) -> bool
     if !GLOBAL_IO_POLLER_OPS.load(Ordering::Acquire).is_null() {
         return false;
     }
-    // Store `state` BEFORE publishing `ops` with `Release` so readers loading `ops` (Acquire)
-    // always observe the initialized `state`.
+    // Store `state` BEFORE publishing `ops` with `SeqCst` so readers loading `ops`
+    // always observe the initialized `state`, and close the Dekker race with any
+    // worker parking in pure-compute `timer_parker`.
     GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
-    GLOBAL_IO_POLLER_OPS.store(ptr::from_ref(ops).cast_mut(), Ordering::Release);
+    GLOBAL_IO_POLLER_OPS.store(ptr::from_ref(ops).cast_mut(), Ordering::SeqCst);
+    if let Some(sched) = current_scheduler() {
+        // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
+        unsafe { (*sched).on_io_poller_registered() };
+    }
     true
 }
 
@@ -352,7 +357,11 @@ pub unsafe fn register_io_poller_raw(ops: *const IoPollerOps, state: *mut c_void
         return false;
     }
     GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
-    GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::Release);
+    GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::SeqCst);
+    if let Some(sched) = current_scheduler() {
+        // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
+        unsafe { (*sched).on_io_poller_registered() };
+    }
     true
 }
 
@@ -384,7 +393,11 @@ pub unsafe fn get_or_init_io_poller(
     let state = unsafe { init_fn() };
     GLOBAL_IO_POLLER_STATE.store(state, Ordering::Release);
     if !ops.is_null() {
-        GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::Release);
+        GLOBAL_IO_POLLER_OPS.store(ops.cast_mut(), Ordering::SeqCst);
+        if let Some(sched) = current_scheduler() {
+            // SAFETY: `current_scheduler()` returns a live `BexScheduler` on this worker thread.
+            unsafe { (*sched).on_io_poller_registered() };
+        }
     }
     state
 }
@@ -976,7 +989,8 @@ impl BexScheduler {
     pub unsafe fn set_local_io_poller(&self, ops: *const IoPollerOps, state: *mut c_void) {
         self.local_io_poller_state.store(state, Ordering::Release);
         self.local_io_poller_ops
-            .store(ops.cast_mut(), Ordering::Release);
+            .store(ops.cast_mut(), Ordering::SeqCst);
+        self.on_io_poller_registered();
     }
 
     /// Installs a per-scheduler [`NetWaitOps`] override (primarily for isolated tests).
