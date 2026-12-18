@@ -39,7 +39,7 @@ use crate::{
         ws::{CloseEvent, ConnectError, WebSocket as WebSocketBindings},
     },
     check_close_args, close_event, duration_to_owned, optional_timeout_from_le_bytes,
-    validate_ws_headers, validate_ws_url,
+    redact_ws_url, validate_ws_headers, validate_ws_url,
 };
 
 const MAX_INCOMING_QUEUE: usize = 64;
@@ -693,7 +693,7 @@ async fn connect_ws_inner_with_options(
     let mut request = clean_url
         .as_str()
         .into_client_request()
-        .map_err(|error| format!("invalid WebSocket URL '{url_str}': {error}"))?;
+        .map_err(|error| format!("invalid WebSocket URL '{clean_url}': {error}"))?;
 
     let validated = validate_ws_headers(&headers, &parsed)?;
     let caller_proxy_auth = validated.proxy_auth;
@@ -774,8 +774,10 @@ async fn connect_ws_async_with_options(
         Some(duration) => match ConnectDeadline::start(duration).run(fut).await {
             Ok(result) => result,
             Err(_) => {
+                let shown = validate_ws_url(&url)
+                    .map_or_else(|_| String::new(), |(parsed, ..)| redact_ws_url(&parsed));
                 return Err(WsConnectError::Timeout {
-                    message: format!("Connecting WebSocket to '{url}' timed out"),
+                    message: format!("Connecting WebSocket to '{shown}' timed out"),
                     duration,
                 });
             }

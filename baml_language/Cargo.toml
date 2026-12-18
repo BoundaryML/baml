@@ -256,6 +256,7 @@ find-msvc-tools = "0.1"
 flate2 = { version = "1" }
 fs2 = "0.4"
 futures = { version = "0.3.30", features = [ "executor" ] }
+h2 = { version = "0.4" }
 graphviz-rust = { version = "0.9" }
 # Read-only repository facts for build records: HEAD, branch, origin and
 # work-tree status. No network, no mutation.

@@ -27,6 +27,7 @@ url = { workspace = true }
 bex2_async_io = { workspace = true, features = [ "tls", "hyper", "proxy" ] }
 bytes = { workspace = true }
 futures = { workspace = true }
+h2 = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = [ "client", "server", "http1", "http2" ] }
 hyper-util = { workspace = true, features = [ "client-legacy", "server-auto", "http1", "http2" ] }

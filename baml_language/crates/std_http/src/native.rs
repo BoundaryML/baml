@@ -17,7 +17,7 @@ use std::{
 use ::http::{
     HeaderName, HeaderValue, Method, Request as HttpRequest, Response as HttpResponse, StatusCode,
     Uri,
-    header::{AUTHORIZATION, COOKIE, HOST, LOCATION, PROXY_AUTHORIZATION},
+    header::{ACCEPT, AUTHORIZATION, COOKIE, HOST, LOCATION, PROXY_AUTHORIZATION, REFERER},
 };
 use baml_native_rt::{Any, AsyncCx, AsyncGc, AsyncRoot, Bigint, Bytes, Func, Map, Str};
 use bex2_async_io::{
@@ -64,14 +64,27 @@ fn parse_http_method(method: &str) -> Result<Method, String> {
     Method::from_str(method).map_err(|e| format!("Invalid HTTP method '{method}': {e}"))
 }
 
+/// `url` without its username and password, as `Response.url` and every error
+/// message show it. They end up in logs.
+fn without_credentials(url: &url::Url) -> url::Url {
+    let mut shown = url.clone();
+    let _ = shown.set_username("");
+    let _ = shown.set_password(None);
+    shown
+}
+
 /// Parses an HTTP URL and validates that its scheme is `http` or `https`.
 fn validate_http_url(url_str: &str) -> Result<url::Url, String> {
-    let parsed = url::Url::parse(url_str)
-        .map_err(|e| format!("Failed to build HTTP request for '{url_str}': {e}"))?;
+    let parsed = url::Url::parse(url_str).map_err(|e| {
+        // It did not parse, so anything before an `@` may be a password.
+        let shown = url_str.rsplit_once('@').map_or(url_str, |(_, rest)| rest);
+        format!("Failed to build HTTP request for '{shown}': {e}")
+    })?;
     match parsed.scheme() {
         "http" | "https" => Ok(parsed),
         other => Err(format!(
-            "HTTP request to '{parsed}' failed: unsupported URL scheme '{other}'"
+            "HTTP request to '{}' failed: unsupported URL scheme '{other}'",
+            without_credentials(&parsed)
         )),
     }
 }
@@ -260,6 +273,12 @@ fn proxy_tls_config(custom: Option<&Arc<ClientConfig>>) -> Arc<ClientConfig> {
     Arc::new(cfg)
 }
 
+/// The `Referer` of a request `from` redirected to `to`. None from a secure
+/// page to an insecure one (RFC 9110 §10.1.3).
+fn redirect_referer(from: &url::Url, to: &url::Url) -> Option<String> {
+    (from.scheme() != "https" || to.scheme() == "https").then(|| sanitize_url(from))
+}
+
 fn apply_redirect_semantics(
     status: StatusCode,
     method: &mut Method,
@@ -326,6 +345,11 @@ type HttpClient = Client<BexConnector, Full<HyperBytes>>;
 
 /// How long an idle pooled connection stays open.
 const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// When an idle connection is first probed, and how often after that, so one
+/// whose peer is gone fails instead of hanging: reqwest's defaults.
+const KEEPALIVE: Duration = Duration::from_secs(15);
+const KEEPALIVE_RETRIES: u32 = 3;
 
 /// Keys rarely vary. A program that derives a new connect limit for every
 /// request starts the cache over rather than growing it forever.
@@ -455,21 +479,22 @@ impl std::error::Error for ConnectError {}
 
 impl ConnectError {
     fn to_request_error(&self, parsed: &url::Url) -> HttpRequestError {
+        let shown = without_credentials(parsed);
         HttpRequestError::Io(match self {
-            Self::Tcp(e) => format!("HTTP request to '{parsed}' failed: {e}"),
-            Self::ProxyConfig(e) => format!("HTTP proxy configuration for '{parsed}' failed: {e}"),
+            Self::Tcp(e) => format!("HTTP request to '{shown}' failed: {e}"),
+            Self::ProxyConfig(e) => format!("HTTP proxy configuration for '{shown}' failed: {e}"),
             Self::ProxyServerName { host, error } => {
                 format!("HTTP invalid proxy TLS server name '{host}': {error}")
             }
-            Self::ProxyTls(e) => format!("HTTP proxy TLS handshake to '{parsed}' failed: {e}"),
-            Self::ProxyConnect(e) => format!("HTTP proxy CONNECT to '{parsed}' failed: {e}"),
+            Self::ProxyTls(e) => format!("HTTP proxy TLS handshake to '{shown}' failed: {e}"),
+            Self::ProxyConnect(e) => format!("HTTP proxy CONNECT to '{shown}' failed: {e}"),
             Self::ServerName { host, error } => {
                 format!("HTTP invalid TLS server name '{host}': {error}")
             }
-            Self::Tls(e) => format!("HTTP TLS handshake to '{parsed}' failed: {e}"),
+            Self::Tls(e) => format!("HTTP TLS handshake to '{shown}' failed: {e}"),
             Self::TimedOut(limit) => {
                 return HttpRequestError::Timeout {
-                    message: format!("HTTP request to '{parsed}' timed out"),
+                    message: format!("HTTP request to '{shown}' timed out"),
                     duration: Some(*limit),
                     timeout_type: "connect_timeout",
                 };
@@ -481,17 +506,18 @@ impl ConnectError {
 /// Maps a pooled client's error to the request's: a connect failure keeps
 /// its own wording, anything else is the underlying hyper error.
 fn client_error(parsed: &url::Url, err: &hyper_util::client::legacy::Error) -> HttpRequestError {
+    let shown = without_credentials(parsed);
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
     while let Some(e) = source {
         if let Some(connect) = e.downcast_ref::<ConnectError>() {
             return connect.to_request_error(parsed);
         }
         if let Some(hyper_err) = e.downcast_ref::<hyper::Error>() {
-            return HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {hyper_err}"));
+            return HttpRequestError::Io(format!("HTTP request to '{shown}' failed: {hyper_err}"));
         }
         source = e.source();
     }
-    HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {err}"))
+    HttpRequestError::Io(format!("HTTP request to '{shown}' failed: {err}"))
 }
 
 /// Opens connections for [`HttpClient`] on `bex2_async_io`: TCP, then an
@@ -555,9 +581,14 @@ impl BexConnector {
         let tcp_addr = proxy
             .as_ref()
             .map_or(target_addr.as_str(), |p| p.connect_addr.as_str());
-        let tcp = within_deadline(deadline, AsyncTcpStream::connect(tcp_addr))
-            .await?
-            .map_err(|e| ConnectError::Tcp(e.to_string()))?;
+        let tcp = within_deadline(
+            deadline,
+            AsyncTcpStream::connect_with_limit(tcp_addr, self.connect_timeout),
+        )
+        .await?
+        .map_err(|e| ConnectError::Tcp(e.to_string()))?;
+        // Best effort: a connection works without it.
+        let _ = tcp.set_keepalive(KEEPALIVE, KEEPALIVE, KEEPALIVE_RETRIES);
 
         let mut proxy_io = match &proxy {
             Some(proxy_cfg) if proxy_cfg.use_tls => {
@@ -678,11 +709,13 @@ fn build_hyper_request(
     headers: &[(String, String)],
     body_bytes: HyperBytes,
 ) -> Result<HttpRequest<Full<HyperBytes>>, HttpRequestError> {
+    let shown = without_credentials(parsed);
     let uri = Uri::from_str(&sanitize_url(parsed)).map_err(|e| {
-        HttpRequestError::Io(format!("Failed to build HTTP URI for '{parsed}': {e}"))
+        HttpRequestError::Io(format!("Failed to build HTTP URI for '{shown}': {e}"))
     })?;
 
     let mut builder = HttpRequest::builder().method(method.clone()).uri(uri);
+    let mut has_accept = false;
     let mut has_auth = false;
     let mut has_proxy_auth = false;
     let proxy_policy = if forward_proxy.is_some() {
@@ -697,7 +730,14 @@ fn build_hyper_request(
         if name == AUTHORIZATION {
             has_auth = true;
         }
+        if name == ACCEPT {
+            has_accept = true;
+        }
         builder = builder.header(name, val);
+    }
+    if !has_accept {
+        // Some servers refuse a request without one; reqwest sends it too.
+        builder = builder.header(ACCEPT, HeaderValue::from_static("*/*"));
     }
     if !has_auth && let Some(auth) = basic_auth_from_url(parsed) {
         let hv = HeaderValue::from_str(&auth).map_err(|e| {
@@ -714,7 +754,7 @@ fn build_hyper_request(
     }
 
     builder.body(Full::new(body_bytes)).map_err(|e| {
-        HttpRequestError::Io(format!("Failed to build HTTP request for '{parsed}': {e}"))
+        HttpRequestError::Io(format!("Failed to build HTTP request for '{shown}': {e}"))
     })
 }
 
@@ -727,18 +767,19 @@ async fn send_single_hop(
     connect_timeout: Option<Duration>,
     transport: &RequestTransportOptions,
 ) -> Result<HttpResponse<Incoming>, HttpRequestError> {
+    let shown = without_credentials(parsed);
     let use_tls = match parsed.scheme() {
         "http" => false,
         "https" => true,
         other => {
             return Err(HttpRequestError::Io(format!(
-                "HTTP request to '{parsed}' failed: unsupported URL scheme '{other}'"
+                "HTTP request to '{shown}' failed: unsupported URL scheme '{other}'"
             )));
         }
     };
     if parsed.host_str().is_none() {
         return Err(HttpRequestError::Io(format!(
-            "HTTP request to '{parsed}' failed: missing host"
+            "HTTP request to '{shown}' failed: missing host"
         )));
     }
 
@@ -757,10 +798,37 @@ async fn send_single_hop(
         connect_timeout,
         tunnel_proxy_auth,
     });
+    for _ in 0..MAX_REFUSAL_RETRIES {
+        match client.request(req.clone()).await {
+            Err(e) if refused_unprocessed(&e) => {}
+            result => return result.map_err(|e| client_error(parsed, &e)),
+        }
+    }
     client
         .request(req)
         .await
         .map_err(|e| client_error(parsed, &e))
+}
+
+/// How often a request the server refused unprocessed is sent again: reqwest's
+/// default.
+const MAX_REFUSAL_RETRIES: usize = 2;
+
+/// Whether an HTTP/2 server turned the request away without processing it, so
+/// sending it again is safe whatever its method (RFC 9113 §8.7): it refused
+/// the stream, or was shutting the connection down cleanly. The rule reqwest
+/// retries by.
+fn refused_unprocessed(err: &hyper_util::client::legacy::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = source {
+        if let Some(h2_err) = e.downcast_ref::<h2::Error>() {
+            return h2_err.is_remote()
+                && (h2_err.is_go_away() && h2_err.reason() == Some(h2::Reason::NO_ERROR)
+                    || h2_err.is_reset() && h2_err.reason() == Some(h2::Reason::REFUSED_STREAM));
+        }
+        source = e.source();
+    }
+    false
 }
 
 async fn execute_http_request(
@@ -793,6 +861,7 @@ async fn execute_http_request_with_options(
     transport: &RequestTransportOptions,
 ) -> Result<CompletedHttpResponse, HttpRequestError> {
     let mut current_url = validate_http_url(&url_str).map_err(HttpRequestError::Io)?;
+    let requested = without_credentials(&current_url);
 
     let mut body_bytes = match body {
         Some(b) if !b.is_empty() => HyperBytes::from(b.into_bytes()),
@@ -801,7 +870,7 @@ async fn execute_http_request_with_options(
 
     let deadline = total_timeout.map(|d| Instant::now() + d);
     let total_timed_out = || HttpRequestError::Timeout {
-        message: format!("HTTP request to '{url_str}' timed out"),
+        message: format!("HTTP request to '{requested}' timed out"),
         duration: total_timeout,
         timeout_type: "timeout",
     };
@@ -810,11 +879,21 @@ async fn execute_http_request_with_options(
         let mut current_proxy =
             resolve_proxy(&current_url, &transport.proxy_matcher).map_err(|e| {
                 HttpRequestError::Io(format!(
-                    "HTTP proxy configuration for '{current_url}' failed: {e}"
+                    "HTTP proxy configuration for '{requested}' failed: {e}"
                 ))
             })?;
 
+        // The page that redirected here, sent in place of the caller's own
+        // `Referer`, as in reqwest.
+        let mut referer: Option<String> = None;
+
         for hop in 0..=MAX_REDIRECTS {
+            let shown = without_credentials(&current_url);
+            let mut hop_headers = headers.clone();
+            if let Some(referer) = &referer {
+                hop_headers.retain(|(k, _)| !k.eq_ignore_ascii_case(REFERER.as_str()));
+                hop_headers.push((REFERER.to_string(), referer.clone()));
+            }
             // The total limit bounds the whole exchange below; the connect
             // limit is the pooled client's, so it only covers new connections.
             let hop_started = Instant::now();
@@ -822,7 +901,7 @@ async fn execute_http_request_with_options(
                 &method,
                 &current_url,
                 current_proxy.as_ref(),
-                &headers,
+                &hop_headers,
                 body_bytes.clone(),
                 connect_timeout,
                 transport,
@@ -851,24 +930,22 @@ async fn execute_http_request_with_options(
                     | StatusCode::TEMPORARY_REDIRECT
                     | StatusCode::PERMANENT_REDIRECT
             );
+            // A redirect to a URL that does not parse is returned as it is.
             if is_redirect
                 && let Some(loc_val) = resp.headers().get(LOCATION)
                 && let Ok(loc_str) = loc_val.to_str()
+                && let Ok(next_url) = current_url.join(loc_str)
             {
                 if hop == MAX_REDIRECTS {
                     return Err(HttpRequestError::Io(format!(
-                        "HTTP request to '{current_url}' exceeded maximum redirects ({MAX_REDIRECTS})"
+                        "HTTP request to '{shown}' exceeded maximum redirects ({MAX_REDIRECTS})"
                     )));
                 }
-                let next_url = current_url.join(loc_str).map_err(|e| {
-                    HttpRequestError::Io(format!(
-                        "HTTP redirect location '{loc_str}' from '{current_url}' is invalid: {e}"
-                    ))
-                })?;
                 let next_proxy =
                     resolve_proxy(&next_url, &transport.proxy_matcher).map_err(|e| {
                         HttpRequestError::Io(format!(
-                            "HTTP proxy configuration for '{next_url}' failed: {e}"
+                            "HTTP proxy configuration for '{}' failed: {e}",
+                            without_credentials(&next_url)
                         ))
                     })?;
                 let same_proxy =
@@ -884,13 +961,14 @@ async fn execute_http_request_with_options(
                     same_proxy,
                 );
 
+                referer = redirect_referer(&current_url, &next_url);
                 current_url = next_url;
                 current_proxy = next_proxy;
                 continue;
             }
 
             let status_code = i64::from(status.as_u16());
-            let final_url = current_url.to_string();
+            let final_url = shown.to_string();
             let resp_headers = collect_response_headers(
                 resp.headers()
                     .iter()
@@ -2582,6 +2660,196 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             elapsed < Duration::from_millis(1600),
             "shared connect deadline exceeded: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn redirects_hide_credentials_and_send_a_referer() {
+        let (url, requests) = run_on_bex_scheduler(2, async {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let requests_bg = Arc::clone(&requests);
+            let _server = spawn_native(async move {
+                for resp in [
+                    "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                ] {
+                    let req = serve_once(&listener, resp).await;
+                    requests_bg.lock().unwrap().push(req.to_ascii_lowercase());
+                }
+            });
+            let resp = execute_http_request_with_options(
+                Method::GET,
+                format!("http://user:hunter2@{addr}/first#frag"),
+                vec![("Referer".into(), "http://mine.test/".into())],
+                None,
+                Some(Duration::from_secs(5)),
+                None,
+                &direct_transport(),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("request failed"));
+            assert_eq!(resp.body.text().await.unwrap(), "ok");
+            let requests = requests.lock().unwrap().clone();
+            let url = resp.url.replace(&addr.to_string(), "HOST");
+            let requests = requests
+                .iter()
+                .map(|r| r.replace(&addr.to_string(), "HOST"))
+                .collect::<Vec<_>>();
+            (url, requests)
+        });
+        assert_eq!(url, "http://HOST/next");
+        assert!(requests[0].contains("referer: http://mine.test/\r\n"));
+        assert!(requests[1].contains("referer: http://HOST/first\r\n"));
+        assert!(!requests[1].contains("mine.test"));
+        for request in &requests {
+            assert!(request.contains("accept: */*\r\n"), "{request}");
+            // The login still reaches the server, as a header.
+            assert!(request.contains("authorization: basic "), "{request}");
+        }
+
+        let url = |s: &str| url::Url::parse(s).unwrap();
+        assert_eq!(
+            redirect_referer(&url("https://a.test/x"), &url("http://a.test/")),
+            None
+        );
+        assert_eq!(
+            redirect_referer(&url("https://a.test/x"), &url("https://b.test/")).as_deref(),
+            Some("https://a.test/x")
+        );
+    }
+
+    #[test]
+    fn errors_never_show_credentials() {
+        let messages = run_on_bex_scheduler(2, async {
+            // Nothing listens on the port a closed listener had.
+            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = closed.local_addr().unwrap();
+            drop(closed);
+            // Accepts connections but never answers.
+            let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let silent_addr = silent.local_addr().unwrap();
+            let mut messages = Vec::new();
+            for url in [
+                format!("http://user:hunter2@{addr}/"),
+                format!("http://user:hunter2@{silent_addr}/"),
+                "ftp://user:hunter2@example.test/".to_string(),
+                "http://user:hunter2@[bad/".to_string(),
+            ] {
+                let res = execute_http_request_with_options(
+                    Method::GET,
+                    url,
+                    Vec::new(),
+                    None,
+                    Some(Duration::from_millis(200)),
+                    None,
+                    &direct_transport(),
+                )
+                .await;
+                messages.push(match res {
+                    Err(
+                        HttpRequestError::Io(message) | HttpRequestError::Timeout { message, .. },
+                    ) => message,
+                    Ok(_) => panic!("expected an error"),
+                });
+            }
+            messages
+        });
+        for message in &messages {
+            assert!(
+                !message.contains("hunter2") && !message.contains("user"),
+                "{message}"
+            );
+        }
+        assert!(messages[1].contains("timed out"), "{}", messages[1]);
+    }
+
+    #[test]
+    fn a_redirect_to_an_invalid_url_is_returned() {
+        let (status, text) = run_on_bex_scheduler(2, async {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let _server = spawn_native(async move {
+                serve_once(
+                    &listener,
+                    "HTTP/1.1 302 Found\r\nLocation: http://[bad\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody",
+                )
+                .await;
+            });
+            let resp = execute_http_request_with_options(
+                Method::GET,
+                format!("http://{addr}/"),
+                Vec::new(),
+                None,
+                Some(Duration::from_secs(5)),
+                None,
+                &direct_transport(),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("request failed"));
+            (resp.status_code, resp.body.text().await.unwrap())
+        });
+        assert_eq!((status, text.as_str()), (302, "body"));
+    }
+
+    /// An HTTP/2 request the server refuses unprocessed is sent up to twice
+    /// more; any other reset is an error at once.
+    #[test]
+    fn refused_http2_requests_are_retried() {
+        let seen = run_on_bex_scheduler(2, async {
+            let mut seen = Vec::new();
+            for (reason, refusals) in [
+                (h2::Reason::REFUSED_STREAM, 2),
+                (h2::Reason::REFUSED_STREAM, 3),
+                (h2::Reason::INTERNAL_ERROR, 1),
+            ] {
+                let (server_tls, client_tls) = load_test_tls_configs();
+                let mut server_tls = (*server_tls).clone();
+                server_tls.alpn_protocols = vec![b"h2".to_vec()];
+                let server_tls = Arc::new(server_tls);
+                let mut client_tls = (*client_tls).clone();
+                client_tls.alpn_protocols = vec![b"h2".to_vec()];
+
+                let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let requests = Arc::new(AtomicUsize::new(0));
+                let requests_bg = Arc::clone(&requests);
+                let server = spawn_native(async move {
+                    let (tcp, _) = listener.accept().await.unwrap();
+                    let tls = TlsStream::accept(tcp, server_tls).await.unwrap();
+                    let service = hyper::service::service_fn(move |_req| {
+                        let nth = requests_bg.fetch_add(1, Ordering::AcqRel);
+                        async move {
+                            if nth < refusals {
+                                Err(h2::Error::from(reason))
+                            } else {
+                                Ok(HttpResponse::new(Full::new(HyperBytes::from_static(b"ok"))))
+                            }
+                        }
+                    });
+                    let _ = hyper::server::conn::http2::Builder::new(BexHyperExecutor::new())
+                        .serve_connection(tls, service)
+                        .await;
+                });
+                let res = execute_http_request_with_options(
+                    Method::POST,
+                    format!("https://localhost:{port}/"),
+                    Vec::new(),
+                    Some("body".into()),
+                    Some(Duration::from_secs(5)),
+                    None,
+                    &RequestTransportOptions::new(
+                        ProxyMatcher::builder().build(),
+                        Some(Arc::new(client_tls)),
+                    ),
+                )
+                .await;
+                seen.push((res.is_ok(), requests.load(Ordering::Acquire)));
+                server.cancel();
+            }
+            seen
+        });
+        assert_eq!(seen, [(true, 3), (false, 3), (false, 1)]);
     }
 
     /// A request that resumes after both limits passed names the one that

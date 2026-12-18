@@ -731,3 +731,54 @@ fn nb75_spawn_native_blocking_panic_caught_cleanly_without_abort() {
         }
     });
 }
+
+/// An address that never answers, as behind a broken IPv6 route, holds the
+/// connect up for the fallback delay only, and one within a family for its
+/// share of the limit only.
+#[test]
+fn an_address_that_never_answers_does_not_use_up_the_connect_limit() {
+    let connect = |addrs: &[&str], limit: Duration| {
+        let addrs: Vec<SocketAddr> = addrs.iter().map(|a| a.parse().unwrap()).collect();
+        run_on_scheduler(1, async move {
+            let start = Instant::now();
+            let connected = AsyncTcpStream::connect_any(addrs, Some(limit), |addr| async move {
+                if addr.port() == 1 {
+                    std::future::pending::<()>().await;
+                }
+                Ok(addr)
+            })
+            .await;
+            (
+                connected.map(|a| a.port()).map_err(|e| e.kind()),
+                start.elapsed(),
+            )
+        })
+    };
+
+    let (port, elapsed) = connect(&["[::1]:1", "127.0.0.1:2"], Duration::from_secs(10));
+    assert_eq!(port, Ok(2));
+    assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+
+    let (port, elapsed) = connect(&["127.0.0.1:1", "127.0.0.2:2"], Duration::from_millis(600));
+    assert_eq!(port, Ok(2));
+    assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+
+    let (port, _) = connect(&["127.0.0.1:1"], Duration::from_millis(100));
+    assert_eq!(port, Err(std::io::ErrorKind::TimedOut));
+}
+
+#[test]
+fn keepalive_is_set_on_the_socket() {
+    let (on, off) = run_on_scheduler(1, async {
+        let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stream = AsyncTcpStream::connect(&addr.to_string()).await.unwrap();
+        let off = stream.keepalive().unwrap();
+        stream
+            .set_keepalive(Duration::from_secs(15), Duration::from_secs(15), 3)
+            .unwrap();
+        (stream.keepalive().unwrap(), off)
+    });
+    assert_eq!((on, off), (true, false));
+}
