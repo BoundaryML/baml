@@ -497,6 +497,13 @@ fn cloned(l: &mut Lower, e: Expr, t: &Ty) -> Option<Expr> {
             Some(e.method("map", vec![f]))
         }
         Adt::Option => cloned_option(l, e, arg(0)?),
+        // What a `?` breaks with holds no value: it is an `Err`, and BAML
+        // reads the error of one, not of a union with an `Ok`.
+        Adt::Result if l.cx.is_never(arg(0)?) => {
+            let error = cloned(l, e.field("error"), arg(1)?)?;
+            let class = baml_codegen::Ty::Apply("Err".into(), vec![l.ty(arg(1)?)]);
+            Some(Expr::Construct(class, vec![("error".into(), error)]))
+        }
         Adt::Result => {
             let value = each(l, arg(0)?)?;
             let error = each(l, arg(1)?)?;

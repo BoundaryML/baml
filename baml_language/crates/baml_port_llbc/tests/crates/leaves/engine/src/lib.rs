@@ -192,3 +192,39 @@ pub fn check(pattern: &str) -> Result<usize, BadPattern> {
         _ => Ok(pattern.len()),
     }
 }
+
+/// Like `url::ParseError` where its crate stays in Rust: an error that is
+/// `Copy`, so what a `?` breaks with is copied, and a handle, which only
+/// this crate can make a copy of.
+#[derive(Clone, Copy, Debug)]
+pub struct BadWidth {
+    nearest: *const Encoding,
+    first: Option<u8>,
+}
+
+// SAFETY: the statics it points to are never written.
+unsafe impl Send for BadWidth {}
+unsafe impl Sync for BadWidth {}
+
+impl std::fmt::Display for BadWidth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // SAFETY: `nearest` is one of the statics.
+        let nearest = unsafe { &*self.nearest };
+        match self.first {
+            None => write!(f, "no label"),
+            Some(first) => write!(f, "no width for {}.., try {}", first as char, nearest.name),
+        }
+    }
+}
+
+impl std::error::Error for BadWidth {}
+
+pub fn width(label: &str) -> Result<usize, BadWidth> {
+    match Encoding::for_label(label) {
+        Some(e) => Ok(e.width),
+        None => Err(BadWidth {
+            nearest: NARROW,
+            first: label.as_bytes().first().copied(),
+        }),
+    }
+}

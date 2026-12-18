@@ -141,6 +141,18 @@ mod hot {
     }
 }
 
+struct Failure(String);
+
+impl From<engine::BadWidth> for Failure {
+    fn from(e: engine::BadWidth) -> Failure {
+        Failure(format!("failed: {e}"))
+    }
+}
+
+fn doubled(label: &str) -> Result<usize, Failure> {
+    Ok(engine::width(label)? * 2)
+}
+
 fn needles(of: &[&'static str]) -> usize {
     let needles: Vec<Needle> = of.iter().copied().map(Needle::new).collect();
     needles.iter().map(|n| first(n).1).sum()
@@ -181,6 +193,12 @@ fn main() {
     println!("{} {}", all.contains(&NARROW), [WIDE].contains(&all[1]));
     println!("{} {}", all == [WIDE, NARROW], all[..] == [NARROW]);
     println!("{:?}", Encoding::for_bom(b"\xff\xfe"));
+    for label in ["wide", "", "odd"] {
+        match doubled(label) {
+            Ok(n) => println!("{n}"),
+            Err(e) => println!("{}", e.0),
+        }
+    }
     let mut reader = Reader::new(None);
     println!("{}", reader.read(b"none"));
     println!("{}", reader.read(b"\xefx"));
