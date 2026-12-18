@@ -20,11 +20,11 @@ name: Pages
 # since a quiz that did not build leaves nothing to publish; then nothing is
 # deployed and the site keeps both halves it has.
 #
-# THE MATRIX is built from canary, on the commits that can change what it
+# THE MATRIX is built from main, on the commits that can change what it
 # says: the stdlib surface, its tool, its page, and the pinned TypeScript the
 # surface is compared against. It was built from whatever the last release
 # cut, which described the stdlib as it was rather than as it is, and the page
-# fell behind canary by however long a release cycle took.
+# fell behind main by however long a release cycle took.
 #
 # Its cost is bounded by the report already published, fetched and passed as
 # `--previous`: a symbol whose declaration and references are unchanged keeps
@@ -43,7 +43,7 @@ name: Pages
 
 on:
   push:
-    branches: [main, canary]
+    branches: [main]
     paths:
       # The quiz.
       - "typescript2/app-type-quiz/**"
@@ -83,7 +83,7 @@ permissions:
 # Compiling is nearly all of what these jobs do, and sccache is what the rest
 # of the repo compiles against: a content-addressed store in R2, keyed by what
 # a rustc invocation would produce. It is the cache that works: on the morning
-# the daily refresh purged every Actions cache, the canary wasm job answered
+# the daily refresh purged every Actions cache, the main wasm job answered
 # 468 compiles from it with no misses and finished in 58 seconds.
 #
 # There is deliberately no Actions cache here. Swatinem/rust-cache folds the
@@ -493,8 +493,7 @@ jobs:
       !cancelled()
       && github.event_name != 'pull_request'
       && github.repository == 'BoundaryML/baml'
-      && github.ref_name == github.event.repository.default_branch
-      && (github.ref_name == 'canary' || github.ref_name == 'main')
+      && github.ref_name == 'main'
       && needs.quiz.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10

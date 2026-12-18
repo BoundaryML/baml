@@ -15,7 +15,7 @@ repos:
   - repo: builtin
     hooks:
       - id: no-commit-to-branch
-        args: [-b, canary, -b, main]
+        args: [-b, main]
         always_run: true
         fail_fast: true
 

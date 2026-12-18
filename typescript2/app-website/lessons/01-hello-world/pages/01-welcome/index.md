@@ -18,7 +18,7 @@ for building web applications.
 
 So invest a little time with this interactive guide. Bootstrap an app with our
 helpful [chatbot](https://chat.boundaryml.com). Dive into the
-[BAML v0 overview](https://github.com/BoundaryML/baml/blob/canary/README.v0.md). You'll find the language
+[BAML v0 overview](https://github.com/BoundaryML/baml0/blob/main/README.md). You'll find the language
 is small and simple, but that this really is the right way (and the fun way)
 to build an app around LLMs!
 

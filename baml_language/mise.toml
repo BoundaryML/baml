@@ -53,8 +53,8 @@ description = "Check artifact sizes against baseline"
 run = "cargo run -p cargo-size-gate -- size-gate check"
 
 [tasks.size-gate-update]
-description = "Adopt the latest CI-measured sizes from canary as the baseline (no rebuild)"
-run = "cargo run -p cargo-size-gate -- size-gate bake --branch canary"
+description = "Adopt the latest CI-measured sizes from main as the baseline (no rebuild)"
+run = "cargo run -p cargo-size-gate -- size-gate bake --branch main"
 
 [tasks.size-gate-record]
 description = "Record a new size baseline by building locally (bootstrap a brand-new platform)"

@@ -7,7 +7,7 @@ on:
       - ".github/actions/setup-node2/**"
       - ".github/workflows/typescript2.yml"
   push:
-    branches: [main, canary]
+    branches: [main]
     paths:
       - "typescript2/**"
       - ".github/actions/setup-node2/**"

@@ -9,7 +9,7 @@ XCFramework (macOS arm64/x86_64, iOS device, iOS simulator).
 > `baml-language-<version>` release on `BoundaryML/baml`, and mirrors this
 > tree (sources + a `Package.swift` pinned at that release asset) here on
 > every release. Source of truth:
-> [`BoundaryML/baml` → `baml_language/sdks/swift`](https://github.com/BoundaryML/baml/tree/canary/baml_language/sdks/swift).
+> [`BoundaryML/baml` → `baml_language/sdks/swift`](https://github.com/BoundaryML/baml/tree/main/baml_language/sdks/swift).
 > iOS slices compile and pass simulator tests but are not yet
 > device-certified.
 

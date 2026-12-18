@@ -35,12 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -51,14 +51,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then
@@ -174,7 +172,7 @@ jobs:
   #         cache-all-crates: true
   #         cache-targets: false
   #         shared-key: "macos-cargo"
-  #         # Read-only consumer. The canary saver lives in
+  #         # Read-only consumer. The main saver lives in
   #         # cargo-tests.reusable.yaml; see the cache strategy comment there.
   #         save-if: false
 
@@ -267,7 +265,7 @@ jobs:
   #         cache-all-crates: true
   #         cache-targets: false
   #         shared-key: "windows-cargo"
-  #         # Read-only consumer. The canary saver lives in
+  #         # Read-only consumer. The main saver lives in
   #         # cargo-tests.reusable.yaml; see the cache strategy comment there.
   #         save-if: false
 
@@ -348,12 +346,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # A Trunk runner starts from a warm checkout of canary with a built
+          # A Trunk runner starts from a warm checkout of main with a built
           # target/ tree. Keep the untracked build output so cargo reuses it.
           clean: false
           persist-credentials: false
 
-      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # baml_artifact's build script tracks HEAD and refs/heads/main. The
       # checkout rewrites both, which makes cargo rebuild every crate that
       # depends on baml_artifact. Backdate the refs so the warm target/ tree
       # stays fresh, and stamp the SHA that the warm tree was built from.
@@ -364,14 +362,12 @@ jobs:
           git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
           p=("$(git rev-parse --git-path HEAD)")
           if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
-          for ref in refs/heads/canary refs/heads/main; do
-            if ! git show-ref --verify --quiet "${ref}"; then
-              b="${basis:-$(git rev-parse HEAD)}"
-              git update-ref "${ref}" "${b}"
-              echo "recreated ${ref} at ${b}"
-            fi
-            p+=("$(git rev-parse --git-path "${ref}")")
-          done
+          if ! git show-ref --verify --quiet refs/heads/main; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/main "${b}"
+            echo "recreated refs/heads/main at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/main)")
           touch -t 197001010000 "${p[@]}"
           ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
           if [ -n "${basis}" ]; then

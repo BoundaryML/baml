@@ -830,7 +830,7 @@ $ baml test --since HEAD --incremental
     Finished 2 passed, 0 failed, 2 total in 1s
 PASS root::total adds prices (1ms)
 PASS root::checkout adds tax (1ms)</pre>
-  <p><code>REV</code> can be any revision: <code>HEAD</code> for uncommitted work, or <code>origin/canary</code> for a branch in CI. Add <code>--list</code> to print the selection without running it. You can also set the option in a test profile in <code>baml.toml</code>.</p>
+  <p><code>REV</code> can be any revision: <code>HEAD</code> for uncommitted work, or <code>origin/main</code> for a branch in CI. Add <code>--list</code> to print the selection without running it. You can also set the option in a test profile in <code>baml.toml</code>.</p>
   <h3>Implementation</h3>
   <div class="tbl"><table>
     <thead><tr><th>Where</th><th>What</th></tr></thead>
@@ -885,7 +885,7 @@ PASS root::checkout adds tax (1ms)</pre>
     </details>
     <details>
       <summary>What happens in CI with a shallow clone?</summary>
-      <p>If <code>REV</code> isn't in the clone, the command fails with an unknown-revision error. Fetch enough history to include the base, for example <code>git fetch --depth=1 origin canary</code>, or use <code>fetch-depth: 0</code> in GitHub Actions.</p>
+      <p>If <code>REV</code> isn't in the clone, the command fails with an unknown-revision error. Fetch enough history to include the base, for example <code>git fetch --depth=1 origin main</code>, or use <code>fetch-depth: 0</code> in GitHub Actions.</p>
     </details>
     <details>
       <summary>Is the analysis faster than running the tests?</summary>
@@ -905,7 +905,7 @@ PASS root::checkout adds tax (1ms)</pre>
     </details>
     <details>
       <summary>Do I still need full runs?</summary>
-      <p>Not within the guarantee. While the feature is new, run the full suite nightly on <code>canary</code> and compare it with the selection, the way the outcome oracle does. A test that changed result but wasn't selected is a bug. That nightly check isn't set up yet.</p>
+      <p>Not within the guarantee. While the feature is new, run the full suite nightly on <code>main</code> and compare it with the selection, the way the outcome oracle does. A test that changed result but wasn't selected is a bug. That nightly check isn't set up yet.</p>
     </details>
   </div>
 </section>
