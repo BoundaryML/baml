@@ -63,10 +63,8 @@ pub(crate) fn build(
     } else {
         Libraries::read(&cargo, &every, &members, triple, &versions)?
     };
-    let profiles = profiles(
-        manifest.table.get("profile"),
-        &user_crates(&members, project),
-    )?;
+    let user_crates = user_crates(&members, project);
+    let profiles = profiles(manifest.table.get("profile"), &user_crates)?;
     let program = Program::write(
         packages,
         home,
@@ -106,7 +104,8 @@ pub(crate) fn build(
         output::run_with_progress(command, config.reporter)
     })?;
     if !output.status.success() {
-        let stderr = output::without_progress(&String::from_utf8_lossy(&output.stderr));
+        let stderr =
+            output::without_progress(&String::from_utf8_lossy(&output.stderr), &user_crates);
         let hint = is_cross
             .then(|| cross_c_compiler_hint(triple, &stderr))
             .flatten()

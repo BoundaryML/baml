@@ -1,7 +1,7 @@
 //! What Cargo prints while it compiles, and what that means for the linker.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -158,7 +158,7 @@ impl Progress {
 
 /// What Cargo prints before each crate or step, such as `   Compiling serde`,
 /// gets lost between the errors.
-pub(super) fn without_progress(stderr: &str) -> String {
+pub(super) fn without_progress(stderr: &str, user_crates: &BTreeSet<String>) -> String {
     // Cargo makes its first word end in column 12. Other text can start with the
     // same words.
     let is_progress = |line: &&str| {
@@ -176,16 +176,26 @@ pub(super) fn without_progress(stderr: &str) -> String {
                 .contains(&word.trim_start())
         })
     };
-    // Every program has the settings for the crates of all packages.
-    let is_about_another_package = |line: &&str| {
-        line.starts_with("warning: profile package spec `")
-            && line.ends_with("did not match any packages")
+    // Every program has settings for all `user_crates`, and Cargo warns about
+    // those that it does not use. The user's own mistakes have other names.
+    let is_unused_setting = |line: &str| {
+        line.strip_prefix("warning: profile package spec `")
+            .and_then(|line| line.split_once('`'))
+            .is_some_and(|(name, rest)| {
+                rest.ends_with("did not match any packages") && user_crates.contains(name)
+            })
     };
-    stderr
-        .lines()
-        .filter(|line| !is_progress(line) && !is_about_another_package(line))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut lines = Vec::new();
+    let mut after_unused_setting = false;
+    for line in stderr.lines().filter(|line| !is_progress(line)) {
+        let is_its_help = after_unused_setting
+            && (line.is_empty() || line.starts_with("help: a package with a similar name exists"));
+        after_unused_setting = is_its_help || is_unused_setting(line);
+        if !after_unused_setting {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
 }
 
 // ── Result ───────────────────────────────────────────────────────────────────
@@ -280,6 +290,29 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_settings_from_baml_are_not_mentioned() {
+        let stderr = "   Compiling auth v0.1.0
+warning: profile package spec `search` in profile `dev` did not match any packages
+
+help: a package with a similar name exists: `serch`
+warning: profile package spec `sered` in profile `dev` did not match any packages
+
+help: a package with a similar name exists: `serde`
+error: this does not compile
+help: a package with a similar name exists: `other`";
+        let user_crates = BTreeSet::from(["auth".to_owned(), "search".to_owned()]);
+        assert_eq!(
+            without_progress(stderr, &user_crates),
+            "\
+warning: profile package spec `sered` in profile `dev` did not match any packages
+
+help: a package with a similar name exists: `serde`
+error: this does not compile
+help: a package with a similar name exists: `other`"
+        );
+    }
 
     #[test]
     fn only_another_build_is_waited_for() {
