@@ -166,9 +166,17 @@ fn reached_holes(
 /// Keeps in Rust what the port of `b` shows can't run as BAML or be called
 /// from it, and says whether `ov` changed.
 fn revise(cx: &cx::Cx, b: &Boundary, keys: &shim::Keys, ov: &mut Overrides) -> bool {
-    let holes = reached_holes(cx, b);
     let mut uncallable = keys.uncallable.clone();
     uncallable.retain(|f, _| !ov.opaque.contains_key(f));
+    let mut holes = reached_holes(cx, b);
+    // What a function has no BAML for can come of a callee's running as
+    // BAML: one that calls another found wanting waits to be ported beside
+    // it in Rust, unless they all wait for each other.
+    let waits = |f: &FunDeclId| b.callees(*f).any(|g| g != *f && holes.contains_key(&g));
+    let waiting: BTreeSet<FunDeclId> = holes.keys().copied().filter(waits).collect();
+    if waiting.len() < holes.len() {
+        holes.retain(|f, _| !waiting.contains(f));
+    }
     let mut unoutlinable = keys.unoutlinable.clone();
     unoutlinable.retain(|o, _| !ov.outlines.contains_key(o));
     let changed = !holes.is_empty() || !uncallable.is_empty() || !unoutlinable.is_empty();
