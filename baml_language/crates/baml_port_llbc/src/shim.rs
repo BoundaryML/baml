@@ -27,6 +27,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// What `fill` needs to turn the scaffold into a working crate.
+/// A generated function that holds the statements of an outline.
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct Outlined {
+    /// The key of the binding that calls it.
+    pub key: String,
+    /// See `Outline::modules`.
+    pub modules: Vec<String>,
+    pub item: String,
+}
+
 #[derive(Serialize, Deserialize, Default)]
 pub(crate) struct Spec {
     /// Handle definitions, keyed by module path (`a::b::Name`).
@@ -36,9 +46,9 @@ pub(crate) struct Spec {
     pub functions: BTreeMap<String, String>,
     /// The functions that convert between plain types and their bindings.
     pub conversions: Vec<String>,
-    /// The outlines to append to each patched file, by its path relative to
-    /// the port's output directory: the binding key and the function.
-    pub outlines: BTreeMap<std::path::PathBuf, Vec<(String, String)>>,
+    /// The outlines to add to each patched file, by its path relative to
+    /// the port's output directory.
+    pub outlines: BTreeMap<std::path::PathBuf, Vec<Outlined>>,
     /// The patched crates the bodies call into.
     pub crates: Vec<Krate>,
     /// A lock file to start the native workspace from, relative to the
@@ -176,7 +186,11 @@ pub(crate) fn spec(
         let body = match g.outline(f, i, o) {
             Ok((item, body)) => {
                 let file = spec.outlines.entry(o.file.clone()).or_default();
-                file.push((fn_key.clone(), item));
+                file.push(Outlined {
+                    key: fn_key.clone(),
+                    modules: o.modules.clone(),
+                    item,
+                });
                 body
             }
             Err(why) => {

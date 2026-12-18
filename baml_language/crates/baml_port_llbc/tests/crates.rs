@@ -238,12 +238,21 @@ fn tested() {
         let binding = format!("rust function {kept}()");
         assert!(tests.contains(&binding), "{kept} is not in Rust:\n{tests}");
     }
+    // A test in a module written in its file keeps only a statement in Rust.
+    assert!(
+        tests.contains("rust function keeps_a_statement_in_rust__outline("),
+        "{tests}"
+    );
+    assert!(
+        !tests.contains("rust function keeps_a_statement_in_rust()"),
+        "{tests}"
+    );
     let ran = run(Command::new(tool("BAML_CLI"))
         .args(["test", "--native", "--all"])
         .current_dir(&out));
     let ran =
         String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr);
-    assert!(ran.contains("6 passed, 0 failed"), "{ran}");
+    assert!(ran.contains("7 passed, 0 failed"), "{ran}");
 }
 
 #[test]

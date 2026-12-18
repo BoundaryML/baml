@@ -67,6 +67,16 @@ mod tests {
         assert_eq!(checks::pointed(&doubled(2)), 4);
     }
 
+    /// One statement of it stays in Rust, in a function written in this
+    /// module, and the rest runs as BAML.
+    #[test]
+    fn keeps_a_statement_in_rust() {
+        let sizes = vec![sizes::size(1), sizes::size(2)];
+        let odd = checks::odd(&mut sizes.iter().copied());
+        assert_eq!(odd, 1);
+        assert_eq!(doubled(odd as i64), 2);
+    }
+
     #[test]
     fn stays_in_rust() {
         let size = sizes::size(1);

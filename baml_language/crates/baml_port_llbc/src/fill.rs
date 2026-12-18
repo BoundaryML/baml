@@ -7,7 +7,7 @@
 //! unit `struct` the scaffold has with the shim's.
 
 use crate::patch::Krate;
-use crate::shim::{PRELUDE, Spec};
+use crate::shim::{Outlined, PRELUDE, Spec};
 use anyhow::{Context, Result, bail};
 use quote::ToTokens;
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,29 +165,65 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
     Ok(Filled::Crate(layout))
 }
 
-/// Starts the part of a patched file that holds outlines, which runs to
-/// the end of the file.
+/// Starts a part of a patched file that holds outlines, and [`OUTLINES_END`]
+/// ends it.
 const OUTLINES: &str = "\n// Statements the port keeps in Rust.\n";
+const OUTLINES_END: &str = "// End of the statements the port keeps in Rust.\n";
 
 /// The files that hold outlines, from one fill to the next.
 const OUTLINED: &str = "outlined.json";
+
+/// `text` without the parts that hold outlines.
+fn without_outlines(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, part)) = rest.split_once(OUTLINES) {
+        out.push_str(before);
+        rest = part.split_once(OUTLINES_END).map_or("", |(_, after)| after);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Where the outlines of the functions in `modules` go in `file`: before the
+/// closing brace of the innermost module, or at the end of the file for
+/// those of the file's own module.
+fn outlines_at(file: &syn::File, text: &str, modules: &[String]) -> Result<usize> {
+    let mut items = &file.items;
+    let mut close = None;
+    for name in modules {
+        let inner = items.iter().find_map(|i| match i {
+            syn::Item::Mod(m) if m.ident.unraw() == name.as_str() => m.content.as_ref(),
+            _ => None,
+        });
+        let (brace, inner) = inner.with_context(|| format!("no module `{name}`"))?;
+        close = Some(brace.span.close().start());
+        items = inner;
+    }
+    let Some(close) = close else {
+        return Ok(text.len());
+    };
+    let line = text.split_inclusive('\n').take(close.line - 1);
+    let line: usize = line.map(str::len).sum();
+    let column = text[line..].char_indices().nth(close.column);
+    Ok(line + column.map_or(0, |(at, _)| at))
+}
 
 /// Replaces the outlines of an earlier fill with `outlines`, and says which
 /// lines of each file they are on.
 fn place_outlines(
     out: &Path,
-    outlines: &BTreeMap<PathBuf, Vec<(String, String)>>,
+    outlines: &BTreeMap<PathBuf, Vec<Outlined>>,
 ) -> Result<PlacedOutlines> {
     let state = out.join(OUTLINED);
-    if state.exists() {
-        let old: Vec<PathBuf> = serde_json::from_str(&std::fs::read_to_string(&state)?)?;
-        for file in old {
-            let path = out.join(file);
-            let text = std::fs::read_to_string(&path)?;
-            if let Some((source, _)) = text.split_once(OUTLINES) {
-                std::fs::write(&path, source)?;
-            }
-        }
+    let old: Vec<PathBuf> = if state.exists() {
+        serde_json::from_str(&std::fs::read_to_string(&state)?)?
+    } else {
+        vec![]
+    };
+    for file in old.iter().filter(|f| !outlines.contains_key(*f)) {
+        let path = out.join(file);
+        std::fs::write(&path, without_outlines(&std::fs::read_to_string(&path)?))?;
     }
     std::fs::write(
         &state,
@@ -196,24 +232,42 @@ fn place_outlines(
     let mut placed = vec![];
     for (file, fns) in outlines {
         let path = out.join(file);
-        let mut text = std::fs::read_to_string(&path)
+        let source = std::fs::read_to_string(&path)
             .with_context(|| format!("reading {}", path.display()))?;
-        text.push_str(OUTLINES);
-        writeln!(
-            text,
-            "#[doc(hidden)]\n#[allow(dead_code, missing_docs, unreachable_code, unused_imports, unused_mut)]\npub mod {} {{\nuse super::*;",
-            crate::outline::MODULE
-        )?;
-        let mut spans = vec![];
-        for (key, item) in fns {
-            let item = prettyplease::unparse(
-                &syn::parse_str(item).with_context(|| format!("parsing {key}:\n{item}"))?,
-            );
-            let lo = text.lines().count() + 1;
-            text.push_str(&item);
-            spans.push((lo, text.lines().count(), key.clone()));
+        let source = without_outlines(&source);
+        let parsed =
+            syn::parse_file(&source).with_context(|| format!("parsing {}", path.display()))?;
+        let mut by_module: BTreeMap<usize, Vec<&Outlined>> = BTreeMap::new();
+        for f in fns {
+            let at = outlines_at(&parsed, &source, &f.modules)
+                .with_context(|| format!("placing {} in {}", f.key, path.display()))?;
+            by_module.entry(at).or_default().push(f);
         }
-        text.push_str("}\n");
+        let mut text = String::new();
+        let mut done = 0;
+        let mut spans = vec![];
+        for (at, fns) in by_module {
+            text.push_str(&source[done..at]);
+            done = at;
+            text.push_str(OUTLINES);
+            writeln!(
+                text,
+                "#[doc(hidden)]\n#[allow(dead_code, missing_docs, unreachable_code, unused_imports, unused_mut)]\npub mod {} {{\nuse super::*;",
+                crate::outline::MODULE
+            )?;
+            for f in fns {
+                let item = prettyplease::unparse(
+                    &syn::parse_str(&f.item)
+                        .with_context(|| format!("parsing {}:\n{}", f.key, f.item))?,
+                );
+                let lo = text.lines().count() + 1;
+                text.push_str(&item);
+                spans.push((lo, text.lines().count(), f.key.clone()));
+            }
+            text.push_str("}\n");
+            text.push_str(OUTLINES_END);
+        }
+        text.push_str(&source[done..]);
         std::fs::write(&path, text)?;
         placed.push((file.clone(), spans));
     }
@@ -419,12 +473,7 @@ fn add_dependencies<'k>(
 /// `grep` does for `grep_searcher`, while an outline's types name the crate an
 /// item is declared in. One it depends on by another name goes by that in
 /// `fns`.
-fn add_named_crates(
-    out: &Path,
-    file: &Path,
-    fns: &mut [(String, String)],
-    crates: &[Krate],
-) -> Result<()> {
+fn add_named_crates(out: &Path, file: &Path, fns: &mut [Outlined], crates: &[Krate]) -> Result<()> {
     struct Named(BTreeSet<String>);
     impl syn::visit::Visit<'_> for Named {
         fn visit_path(&mut self, p: &syn::Path) {
@@ -456,8 +505,9 @@ fn add_named_crates(
         return Ok(());
     };
     let mut named = Named(BTreeSet::new());
-    for (key, item) in fns.iter() {
-        let item: syn::Item = syn::parse_str(item).with_context(|| format!("parsing {key}"))?;
+    for f in fns.iter() {
+        let item: syn::Item =
+            syn::parse_str(&f.item).with_context(|| format!("parsing {}", f.key))?;
         named.visit_item(&item);
     }
     let mut missing: Vec<&Krate> = crates
@@ -469,10 +519,10 @@ fn add_named_crates(
         .filter_map(|k| Some((k.name.clone(), own.externs.get(&k.name)?.clone())))
         .collect();
     if aliases.iter().any(|(name, to)| name != to) {
-        for (_, item) in fns.iter_mut() {
-            let mut parsed: syn::Item = syn::parse_str(item)?;
+        for f in fns.iter_mut() {
+            let mut parsed: syn::Item = syn::parse_str(&f.item)?;
             syn::visit_mut::VisitMut::visit_item_mut(&mut Rename(&aliases), &mut parsed);
-            *item = parsed.to_token_stream().to_string();
+            f.item = parsed.to_token_stream().to_string();
         }
     }
     missing.retain(|k| !aliases.contains_key(&k.name));
@@ -523,6 +573,53 @@ fn add_patches(manifest: &Path, crates: &[Krate]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outlines_go_in_the_module_of_their_function() {
+        let out = tempfile::tempdir().unwrap();
+        let file = PathBuf::from("lib.rs");
+        let source = "fn f() {}\nmod inner {\n    fn g() {}\n}\nfn last() {}\n";
+        std::fs::write(out.path().join(&file), source).unwrap();
+        let outlined = |key: &str, modules: &[&str]| Outlined {
+            key: key.into(),
+            modules: modules.iter().map(|m| (*m).to_owned()).collect(),
+            item: format!("pub fn {key}() {{}}"),
+        };
+        let fns = vec![outlined("of_g", &["inner"]), outlined("of_f", &[])];
+        let outlines = BTreeMap::from([(file.clone(), fns)]);
+        let placed = place_outlines(out.path(), &outlines).unwrap();
+        let text = std::fs::read_to_string(out.path().join(&file)).unwrap();
+        let parsed = syn::parse_file(&text).unwrap();
+        let has = |items: &[syn::Item], name: &str| {
+            items.iter().any(|i| match i {
+                syn::Item::Mod(m) if m.ident == crate::outline::MODULE => {
+                    let inner = &m.content.as_ref().unwrap().1;
+                    inner
+                        .iter()
+                        .any(|i| matches!(i, syn::Item::Fn(f) if f.sig.ident == name))
+                }
+                _ => false,
+            })
+        };
+        assert!(has(&parsed.items, "of_f"), "{text}");
+        let inner = parsed.items.iter().find_map(|i| match i {
+            syn::Item::Mod(m) if m.ident == "inner" => m.content.as_ref(),
+            _ => None,
+        });
+        assert!(has(&inner.unwrap().1, "of_g"), "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        for (lo, hi, key) in &placed[0].1 {
+            assert_eq!(lo, hi);
+            assert_eq!(lines[lo - 1], format!("pub fn {key}() {{}}"));
+        }
+        // Another fill replaces them, and one with none leaves the source.
+        place_outlines(out.path(), &outlines).unwrap();
+        let again = std::fs::read_to_string(out.path().join(&file)).unwrap();
+        assert_eq!(again, text);
+        place_outlines(out.path(), &BTreeMap::new()).unwrap();
+        let none = std::fs::read_to_string(out.path().join(&file)).unwrap();
+        assert_eq!(none, source);
+    }
 
     #[test]
     fn bodies_and_handles_replace_the_scaffold() {

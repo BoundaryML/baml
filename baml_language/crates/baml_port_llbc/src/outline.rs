@@ -62,6 +62,9 @@ pub(crate) struct Outline {
     /// The patched copy of the function's file, relative to the port's
     /// output directory.
     pub file: PathBuf,
+    /// The modules written in that file that the function is in, outermost
+    /// first: the generated function goes in the innermost.
+    pub modules: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -333,10 +336,10 @@ impl<'c, 'a> Outliner<'c, 'a> {
             .ok_or("its file has no patched copy")?;
         let parsed = self.memo.files.parsed(self.cx, span.file_id);
         let parsed = parsed.ok_or("its file does not parse")?;
-        let ast = &parsed.ast;
-        let block = parsed
+        let (at, block) = parsed
             .fn_block(last.as_str(), span.beg.line, imp.is_some())
-            .ok_or("not declared at the top of its file")?;
+            .ok_or("not declared in a module of its file")?;
+        let module = parsed.module(at);
 
         let mut sites = holes.to_vec();
         let leaves = self.leaves(d.def_id, &body.body);
@@ -351,7 +354,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
         let is_item = |s: &&syn::Stmt| matches!(s, syn::Stmt::Item(_));
         let mut own_uses = Uses(vec![]);
         own_uses.visit_block(block);
-        let test_uses = ast.items.iter().filter_map(|item| match item {
+        let test_uses = module.iter().filter_map(|item| match item {
             syn::Item::Use(u) if crate::emit::is_test(d) => {
                 let mut names = vec![];
                 functions(&u.tree, &mut names);
@@ -368,7 +371,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
             syn::Stmt::Item(item) => Some(item),
             _ => None,
         });
-        let items = ast.items.iter().chain(inner);
+        let items = module.iter().chain(inner);
         let nameable = self.sources.nameable(&file.crate_name);
         let own = Own {
             d,
@@ -405,6 +408,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
         for o in &mut found {
             o.callees.clone_from(callees);
             o.file.clone_from(&copy);
+            o.modules = parsed.module_names(at);
         }
         Ok(found)
     }
@@ -880,6 +884,7 @@ impl<'c, 'a> Outliner<'c, 'a> {
             source,
             callees: BTreeSet::new(),
             file: PathBuf::new(),
+            modules: vec![],
         };
         let by_field = by_field.map(|(params, tokens)| Outline {
             params,
@@ -1016,7 +1021,7 @@ impl Files {
 /// A source file, with what is asked of it by line found beforehand.
 struct Parsed {
     ast: syn::File,
-    /// The functions at the top of the file and the methods of the impls
+    /// The functions of the file's modules and the methods of the impls
     /// there, by name.
     fns: HashMap<String, Vec<FnAt>>,
     /// The lines of the items that are there only when the crate is compiled
@@ -1028,6 +1033,9 @@ type Lines = std::ops::RangeInclusive<usize>;
 
 struct FnAt {
     lines: Lines,
+    /// The modules written in the file that it is in, outermost first, each
+    /// by where it is among the items of the one before.
+    modules: Vec<usize>,
     item: usize,
     /// Where it is in the impl that `item` is.
     method: Option<usize>,
@@ -1035,28 +1043,8 @@ struct FnAt {
 
 impl Parsed {
     fn new(ast: syn::File) -> Self {
-        let mut fns: HashMap<String, Vec<FnAt>> = HashMap::new();
-        let mut add = |sig: &syn::Signature, lines, item, method| {
-            let at = FnAt {
-                lines,
-                item,
-                method,
-            };
-            fns.entry(sig.ident.to_string()).or_default().push(at);
-        };
-        for (item, i) in ast.items.iter().enumerate() {
-            match i {
-                syn::Item::Fn(f) => add(&f.sig, lines(f.span()), item, None),
-                syn::Item::Impl(imp) => {
-                    for (method, i) in imp.items.iter().enumerate() {
-                        if let syn::ImplItem::Fn(f) = i {
-                            add(&f.sig, lines(f.span()), item, Some(method));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        let mut fns = HashMap::new();
+        Self::find_fns(&ast.items, &mut vec![], &mut fns);
         let mut tests = Tests(vec![]);
         tests.visit_file(&ast);
         Parsed {
@@ -1066,20 +1054,87 @@ impl Parsed {
         }
     }
 
-    /// The body of the function `name` around `line` at the top of the file,
-    /// or of the method in an impl there.
-    fn fn_block(&self, name: &str, line: u32, method: bool) -> Option<&syn::Block> {
+    fn find_fns(
+        items: &[syn::Item],
+        modules: &mut Vec<usize>,
+        fns: &mut HashMap<String, Vec<FnAt>>,
+    ) {
+        let mut add = |sig: &syn::Signature, lines, modules: &[usize], item, method| {
+            let at = FnAt {
+                lines,
+                modules: modules.to_vec(),
+                item,
+                method,
+            };
+            fns.entry(sig.ident.to_string()).or_default().push(at);
+        };
+        for (item, i) in items.iter().enumerate() {
+            match i {
+                syn::Item::Fn(f) => add(&f.sig, lines(f.span()), modules, item, None),
+                syn::Item::Impl(imp) => {
+                    for (method, i) in imp.items.iter().enumerate() {
+                        if let syn::ImplItem::Fn(f) = i {
+                            add(&f.sig, lines(f.span()), modules, item, Some(method));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (item, i) in items.iter().enumerate() {
+            if let syn::Item::Mod(m) = i
+                && let Some((_, inner)) = &m.content
+            {
+                modules.push(item);
+                Self::find_fns(inner, modules, fns);
+                modules.pop();
+            }
+        }
+    }
+
+    /// The modules written in the file that hold `at`, outermost first.
+    fn modules(&self, at: &FnAt) -> Vec<&syn::ItemMod> {
+        let mut items = &self.ast.items;
+        let mut out = vec![];
+        for m in &at.modules {
+            let syn::Item::Mod(m) = &items[*m] else {
+                break;
+            };
+            let Some((_, inner)) = &m.content else {
+                break;
+            };
+            out.push(m);
+            items = inner;
+        }
+        out
+    }
+
+    /// The items of the module that `at` is declared in.
+    fn module(&self, at: &FnAt) -> &[syn::Item] {
+        let inner = self.modules(at).last().and_then(|m| m.content.as_ref());
+        inner.map_or(&self.ast.items, |(_, items)| items)
+    }
+
+    fn module_names(&self, at: &FnAt) -> Vec<String> {
+        let modules = self.modules(at);
+        modules.iter().map(|m| m.ident.to_string()).collect()
+    }
+
+    /// The function `name` around `line` in a module of the file, or the
+    /// method in an impl there, with its body.
+    fn fn_block(&self, name: &str, line: u32, method: bool) -> Option<(&FnAt, &syn::Block)> {
         let mut named = self.fns.get(name)?.iter();
         let at =
             named.find(|f| f.method.is_some() == method && f.lines.contains(&(line as usize)))?;
-        match (&self.ast.items[at.item], at.method) {
-            (syn::Item::Fn(f), None) => Some(&f.block),
+        let block = match (&self.module(at)[at.item], at.method) {
+            (syn::Item::Fn(f), None) => &f.block,
             (syn::Item::Impl(imp), Some(m)) => match &imp.items[m] {
-                syn::ImplItem::Fn(f) => Some(&f.block),
-                _ => None,
+                syn::ImplItem::Fn(f) => &f.block,
+                _ => return None,
             },
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some((at, block))
     }
 
     fn only_in_tests(&self, line: u32) -> bool {
