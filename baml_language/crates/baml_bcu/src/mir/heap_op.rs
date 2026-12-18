@@ -77,6 +77,7 @@ macro_rules! heap_op_table {
             Alloc(AllocHeapOp) {
                 StringChars = string_chars(s) escape FRESH => [string_chars(M, V(0))];
                 StringSlice = string_slice(s, start, end) escape FRESH => [string_slice(M, V(0), I(1), I(2))];
+                StringReplaceAll = string_replace_all(s, search, replacement) => [unimplemented];
                 StringToUtf8 = string_to_utf8(s) escape FRESH => [string_to_utf8(M, V(0))];
                 ArrayConcat = array_concat(arr, other) escape CONCAT => [array_concat(M, V(0), V(1))];
                 ArrayReverse = array_reverse(arr) escape FRESH => [array_reverse(M, V(0))];
