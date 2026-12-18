@@ -558,7 +558,10 @@ impl<'db> AliasOnlyFacts<'db> {
     fn memoized(db: &'db dyn baml_compiler2_hir::Db) -> AliasOnlyFacts<'db> {
         AliasOnlyFacts {
             db,
-            memoized: Some(crate::facts::Facts::new(db)),
+            memoized: Some(crate::facts::Facts::judging(
+                db,
+                rustc_hash::FxHashMap::default(),
+            )),
         }
     }
 }
@@ -1039,7 +1042,7 @@ fn assoc_realization_env<'db>(
     baml_compiler2_hir::loc::InterfaceLoc<'db>,
     &'db baml_compiler2_hir::item_data::InterfaceData<'db>,
 )> {
-    let facts = crate::facts::Facts::new(db);
+    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     let Some(baml_compiler2_hir::contributions::Definition::Interface(interface)) =
         facts.definition_of(&target.name)
     else {
@@ -1091,7 +1094,7 @@ pub fn impl_views_for_type(
                 .unwrap_or_else(|_| unreachable!("realized view of a closed receiver is closed"))
         })
         .collect();
-    let facts = crate::facts::Facts::new(db);
+    let facts = crate::facts::Facts::new(db, viewer);
     for interface in structural_interface_candidates(db) {
         if !structural(&interface.name)
             || !structural_root_applies(db, &facts, &interned, &interface)
@@ -1692,8 +1695,12 @@ pub fn resolve_implementation<'db>(
     }
     let kind = structural_interface(db, &interface.name)?;
     if kind.is_conditional()
-        && conditional_structural_verdict(db, &crate::facts::Facts::new(db), concrete, interface)
-            != Some(true)
+        && conditional_structural_verdict(
+            db,
+            &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
+            concrete,
+            interface,
+        ) != Some(true)
     {
         return None;
     }
@@ -2120,7 +2127,11 @@ pub(crate) fn reduce_ground_projections(db: &dyn baml_compiler2_hir::Db, ty: &Ty
     if ty.has_infer() {
         return ty.clone();
     }
-    reduce_closed_projections(&crate::facts::Facts::new(db), ty, fuel)
+    reduce_closed_projections(
+        &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
+        ty,
+        fuel,
+    )
 }
 
 fn ty_contains_alias(ty: &Ty) -> bool {
@@ -2627,9 +2638,12 @@ fn bounds_hold(
             if !is_realized(actual) || !bound.generics.iter().all(is_realized) {
                 continue;
             }
-            if let Some(eligible) =
-                derived_tuple_compare(db, &crate::facts::Facts::new(db), actual, &bound)
-            {
+            if let Some(eligible) = derived_tuple_compare(
+                db,
+                &crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default()),
+                actual,
+                &bound,
+            ) {
                 if !eligible {
                     return BoundCheck::Failed;
                 }

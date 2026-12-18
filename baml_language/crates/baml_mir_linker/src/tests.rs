@@ -8,7 +8,7 @@
 
 use baml_base::{LangPackage, Name};
 use baml_bcu::{
-    BcuFileId, BcuMeta, BcuModule, BcuSpan, FuncId, FuncKey, GlobalRef, LocalClassDecl,
+    BcuFileId, BcuMeta, BcuModuleTables, BcuSpan, FuncId, FuncKey, GlobalRef, LocalClassDecl,
     LocalGlobal, LocalTypeDecl,
     mir::{
         BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallLayout, CellId, Constant, ImplKey,
@@ -19,7 +19,7 @@ use baml_bcu::{
 };
 use baml_type::{
     ParamTy, SCOPED_PARAM_BIT,
-    wire::{DepSlot, Locator},
+    wire::{BindError, DepSlot, Dependencies},
 };
 
 use crate::{LinkedMirProgram, MirLinkError, PackageIdx, PackageKind, link, optimize, testing::*};
@@ -118,7 +118,7 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     // ── lib package ─────────────────────────────────────────────────────────
     // Depends directly on core. Declares Class Boxed + inherent method `get` + implements Show for Boxed.
     let mut lib_mod = module(&lib_meta, &["lib/boxed.baml"]);
-    lib_mod.dependencies.push(direct("core", &core_meta));
+    direct(&mut lib_mod.dependencies, "core", &core_meta);
     // Local class Boxed at TypeDefId(0); imported core.Show at TypeDefId(1).
     let boxed_id = lib_mod.type_defs.push_local(type_def(
         "Boxed",
@@ -160,15 +160,11 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     // Dependencies:
     //   DepSlot(1): Prelude(Baml)
     //   DepSlot(2): Direct { edge: "lib", digest: lib_meta }
-    //   DepSlot(3): Transitive { digest: core_meta }
+    //   DepSlot(3): `core`, reached by `lib`'s edge `core`
     let mut app_mod = module(&app_meta, &["app/main.baml"]);
-    app_mod.dependencies = vec![
-        Locator::Prelude(LangPackage::Baml),
-        direct("lib", &lib_meta),
-        Locator::Transitive {
-            digest: core_meta.payload_digest(),
-        },
-    ];
+    app_mod.dependencies.add_language(LangPackage::Baml);
+    let lib = direct(&mut app_mod.dependencies, "lib", &lib_meta);
+    via(&mut app_mod.dependencies, lib, "core", &core_meta);
 
     // Imports: lib.Boxed, core.Color, core.Show, core.SEED, baml.answer, Boxed.get, Impl(Show for Boxed).fmt
     let app_boxed = app_mod.type_defs.push_import(dep_type(2, "Boxed"));
@@ -244,6 +240,11 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         imp_impl_fmt
     );
 
+    let app_mod = app_mod.finish().unwrap();
+    let baml_mod = baml_mod.finish().unwrap();
+    let core_mod = core_mod.finish().unwrap();
+    let lib_mod = lib_mod.finish().unwrap();
+    let reflect_mod = reflect_mod.finish().unwrap();
     let inputs = [
         package(
             "baml",
@@ -306,56 +307,70 @@ fn negative_link_errors() {
     type Check = fn(&MirLinkError) -> bool;
 
     let [app, dep, a, m, b, leaf, mid] = ["app", "dep", "a", "m", "b", "leaf", "mid"].map(meta);
-    let empty = |meta: &BcuMeta| module(meta, &[]);
-    let with_deps = |meta: &BcuMeta, dependencies: Vec<Locator>| BcuModule {
-        dependencies,
-        ..module(meta, &[])
+    let empty = |meta: &BcuMeta| module(meta, &[]).finish().unwrap();
+    let with_deps = |meta: &BcuMeta, build: &dyn Fn(&mut Dependencies)| {
+        let mut module = module(meta, &[]);
+        build(&mut module.dependencies);
+        module
     };
     let with_init = |meta: &BcuMeta| {
         let mut module = module(meta, &[]);
         module.init_func = Some(module.funcs.push_local(empty_init()));
         module
     };
-    let stale = |edge: &str, byte: u8| Locator::Direct {
-        edge: Name::new(edge),
-        digest: [byte; 32],
-    };
 
     let dep_mod = empty(&dep);
-    let bad_meta_digest = BcuModule {
+    let bad_meta_digest = BcuModuleTables {
         meta_digest: [0xAA; 32],
-        ..empty(&app)
+        ..module(&app, &[])
     };
-    let stale_dep = with_deps(&app, vec![stale("dep", 0xBB)]);
-    let unknown_dep = with_deps(&app, vec![stale("missing_dep", 0)]);
-    let prelude_dep = with_deps(&app, vec![Locator::Prelude(LangPackage::Baml)]);
+    let stale_dep = with_deps(&app, &|table| {
+        table.add_direct(Name::new("dep"), [0xBB; 32]);
+    });
+    let unknown_dep = with_deps(&app, &|table| {
+        table.add_direct(Name::new("missing_dep"), [0; 32]);
+    });
+    let prelude_dep = with_deps(&app, &|table| {
+        table.add_language(LangPackage::Baml);
+    });
     // pkg A (has $init) -> pkg M (no $init) -> pkg B (has $init) -> pkg A
     let (a_mod, m_mod, b_mod) = (with_init(&a), empty(&m), with_init(&b));
-    let mut unresolved = with_deps(&app, vec![direct("dep", &dep)]);
+    let mut unresolved = with_deps(&app, &|table| {
+        direct(table, "dep", &dep);
+    });
     unresolved.funcs.push_import(dep_free(1, "nonexistent"));
     // A stale digest for transitive dependency `leaf`.
     let leaf_mod = empty(&leaf);
-    let mid_mod = with_deps(&mid, vec![direct("leaf", &leaf)]);
-    let stale_transitive = with_deps(
-        &app,
-        vec![
-            direct("mid", &mid),
-            Locator::Transitive { digest: [0xEE; 32] },
-        ],
-    );
-    // Two distinct reachable packages with identical `.bmeta` digests must fail
-    // with `AmbiguousTransitiveDependency` instead of silently picking the first.
-    let mid2_mod = with_deps(&mid, vec![direct("leaf_a", &leaf), direct("leaf_b", &leaf)]);
-    let app_ambig = with_deps(
-        &app,
-        vec![
-            direct("mid", &mid),
-            Locator::Transitive {
-                digest: leaf.payload_digest(),
-            },
-        ],
-    );
+    let mid_mod = with_deps(&mid, &|table| {
+        direct(table, "leaf", &leaf);
+    });
+    let stale_transitive = with_deps(&app, &|table| {
+        let mid = direct(table, "mid", &mid);
+        table.add_via(mid, Name::new("leaf"), [0xEE; 32]);
+    });
+    // The compile read `mid.leaf_a` and `mid.leaf_b` as one package. A link
+    // in which they are two, even two with one interface, is refused.
+    let mid2_mod = with_deps(&mid, &|table| {
+        direct(table, "leaf_a", &leaf);
+        direct(table, "leaf_b", &leaf);
+    });
+    let app_diverges = with_deps(&app, &|table| {
+        let mid = direct(table, "mid", &mid);
+        let leaf = via(table, mid, "leaf_a", &leaf);
+        table.link(mid, Name::new("leaf_b"), leaf);
+    });
 
+    let a_mod = a_mod.finish().unwrap();
+    let app_diverges = app_diverges.finish().unwrap();
+    let b_mod = b_mod.finish().unwrap();
+    let bad_meta_digest = bad_meta_digest.finish().unwrap();
+    let mid2_mod = mid2_mod.finish().unwrap();
+    let mid_mod = mid_mod.finish().unwrap();
+    let prelude_dep = prelude_dep.finish().unwrap();
+    let stale_dep = stale_dep.finish().unwrap();
+    let stale_transitive = stale_transitive.finish().unwrap();
+    let unknown_dep = unknown_dep.finish().unwrap();
+    let unresolved = unresolved.finish().unwrap();
     let cases: [(&str, Result<LinkedMirProgram, MirLinkError>, Check); 9] = [
         (
             "meta_digest_mismatch",
@@ -371,24 +386,26 @@ fn negative_link_errors() {
                 ],
                 0,
             ),
-            |e| matches!(e, MirLinkError::DependencyDigestMismatch { .. }),
+            |e| bind_error(e).is_some_and(|e| matches!(e, BindError::DigestMismatch { .. })),
         ),
         (
             "unknown_dependency",
             link_ordinary(&[("app", &[], &app, &unknown_dep)], 0),
-            |e| matches!(e, MirLinkError::UnknownDependency { .. }),
+            |e| bind_error(e).is_some_and(|e| matches!(e, BindError::UnknownEdge { .. })),
         ),
         (
             "missing_language_package",
             link_ordinary(&[("app", &[], &app, &prelude_dep)], 0),
             |e| {
-                matches!(
-                    e,
-                    MirLinkError::MissingLanguagePackage {
-                        language: LangPackage::Baml,
-                        ..
-                    }
-                )
+                bind_error(e).is_some_and(|e| {
+                    matches!(
+                        e,
+                        BindError::MissingLanguage {
+                            language: LangPackage::Baml,
+                            ..
+                        }
+                    )
+                })
             },
         ),
         (
@@ -430,33 +447,34 @@ fn negative_link_errors() {
                 2,
             ),
             |e| {
-                matches!(
-                    e,
-                    MirLinkError::MissingTransitiveDependency {
-                        slot: 2,
-                        digest,
-                        ..
-                    } if *digest == [0xEE; 32]
-                )
+                bind_error(e).is_some_and(|e| {
+                    matches!(
+                        e,
+                        BindError::DigestMismatch { slot: DepSlot(2), expected, .. }
+                            if *expected == [0xEE; 32]
+                    )
+                })
             },
         ),
         (
-            "ambiguous_transitive_dependency",
+            "routes_to_one_dependency_diverge",
             link_ordinary(
                 &[
                     ("leaf_a", &[], &leaf, &leaf_mod),
                     ("leaf_b", &[], &leaf, &leaf_mod),
                     ("mid", &[("leaf_a", 0), ("leaf_b", 1)], &mid, &mid2_mod),
-                    ("app", &[("mid", 2)], &app, &app_ambig),
+                    ("app", &[("mid", 2)], &app, &app_diverges),
                 ],
                 3,
             ),
             |e| {
-                matches!(
-                    e,
-                    MirLinkError::AmbiguousTransitiveDependency { slot: 2, digest, .. }
-                        if *digest == meta("leaf").payload_digest()
-                )
+                bind_error(e).is_some_and(|e| {
+                    matches!(
+                        e,
+                        BindError::Diverges { slot: DepSlot(2), edge, .. }
+                            if edge.as_str() == "leaf_b"
+                    )
+                })
             },
         ),
     ];
@@ -491,7 +509,7 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
     // Package A defines `caller(n: int) -> int { pkg_b.add_one(n) }` in `pkg_a/main.baml`
     let a_meta = meta("pkg_a");
     let mut a_mod = module(&a_meta, &["pkg_a/main.baml"]);
-    a_mod.dependencies.push(direct("pkg_b", &b_meta));
+    direct(&mut a_mod.dependencies, "pkg_b", &b_meta);
     let mut entry_block = block(0, vec![], call(FuncId::new(1), vec![copy(1)], 0, 1));
     entry_block.terminator_span = Some(BcuSpan::new(BcuFileId(0), 50, 65));
     a_mod.funcs.push_local(func(
@@ -504,6 +522,8 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
     ));
     a_mod.funcs.push_import(dep_free(1, "add_one"));
 
+    let a_mod = a_mod.finish().unwrap();
+    let b_mod = b_mod.finish().unwrap();
     let mut program = link_ordinary(
         &[
             ("pkg_a", &[("pkg_b", 1)], &a_meta, &a_mod),
@@ -593,9 +613,7 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
     //   then the closure is inlined too, and `captured_k` cell is released!
     let app_meta = meta("app");
     let mut app_mod = module(&app_meta, &["app/main.baml"]);
-    app_mod
-        .dependencies
-        .push(Locator::Prelude(LangPackage::Baml));
+    app_mod.dependencies.add_language(LangPackage::Baml);
 
     // Lambda 0: `|v| v + *capture[0]`
     let capture_0 = Operand::Copy(Place::Deref(CellId::Capture(0)));
@@ -642,6 +660,8 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
     app_mod.funcs.push_local(func(free("run"), app_fn));
     app_mod.funcs.push_import(dep_free(1, "apply_map"));
 
+    let app_mod = app_mod.finish().unwrap();
+    let stdlib_mod = stdlib_mod.finish().unwrap();
     let inputs = [
         package(
             "baml",
@@ -717,7 +737,7 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     // `implements Show for Widget` linking interface field 0 (`label`) -> class slot 1!
     let b_meta = meta("impl_pkg");
     let mut b_mod = module(&b_meta, &["b/widget.baml"]);
-    b_mod.dependencies.push(direct("iface_pkg", &a_meta));
+    direct(&mut b_mod.dependencies, "iface_pkg", &a_meta);
     let widget_id = b_mod.type_defs.push_local(type_def(
         "Widget",
         class(&[
@@ -753,12 +773,8 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
     //           MUST NOT devirtualize!
     let c_meta = meta("app_pkg");
     let mut c_mod = module(&c_meta, &["c/app.baml"]);
-    c_mod.dependencies = vec![
-        direct("impl_pkg", &b_meta),
-        Locator::Transitive {
-            digest: a_meta.payload_digest(),
-        },
-    ];
+    let impl_pkg = direct(&mut c_mod.dependencies, "impl_pkg", &b_meta);
+    via(&mut c_mod.dependencies, impl_pkg, "iface_pkg", &a_meta);
     let c_widget_id = c_mod.type_defs.push_import(dep_type(1, "Widget"));
     let c_show_id = c_mod.type_defs.push_import(dep_type(2, "Show"));
     let call_value = |dest| virtual_call(iface(c_show_id), "value", vec![copy(1)], dest, 1);
@@ -824,6 +840,9 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
             .push_local(func(free(name), bytecode(arity, body)));
     }
 
+    let a_mod = a_mod.finish().unwrap();
+    let b_mod = b_mod.finish().unwrap();
+    let c_mod = c_mod.finish().unwrap();
     let pkgs: [OrdinaryPackage<'_>; 3] = [
         ("iface_pkg", &[], &a_meta, &a_mod),
         ("impl_pkg", &[("iface_pkg", 0)], &b_meta, &b_mod),
@@ -899,7 +918,7 @@ fn parallel_link_and_o2_are_deterministic() {
 
     let app_meta = meta("app");
     let mut app_mod = module(&app_meta, &["app/callers.baml"]);
-    app_mod.dependencies.push(direct("lib", &lib_meta));
+    direct(&mut app_mod.dependencies, "lib", &lib_meta);
     for i in 0..16u32 {
         let blocks = vec![
             block(0, vec![], call(FuncId::new(16 + i), vec![copy(1)], 0, 1)),
@@ -914,6 +933,8 @@ fn parallel_link_and_o2_are_deterministic() {
         app_mod.funcs.push_import(dep_free(1, &format!("h_{i}")));
     }
 
+    let app_mod = app_mod.finish().unwrap();
+    let lib_mod = lib_mod.finish().unwrap();
     let pkgs: [OrdinaryPackage<'_>; 2] = [
         ("app", &[("lib", 1)], &app_meta, &app_mod),
         ("lib", &[], &lib_meta, &lib_mod),
@@ -946,7 +967,7 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
     //   func 2: `pong(x: int) -> int { ping(x) }`
     let a_meta = meta("pkg_a");
     let mut a_mod = module(&a_meta, &["a/main.baml"]);
-    a_mod.dependencies.push(direct("pkg_b", &b_meta));
+    direct(&mut a_mod.dependencies, "pkg_b", &b_meta);
     let call_type_of = int_fn(
         0,
         vec![tmp(RuntimeTy::Type), tmp(RuntimeTy::Type)],
@@ -976,6 +997,8 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
     a_mod.funcs.push_local(func(free("pong"), forward_to(1)));
     a_mod.funcs.push_import(dep_free(1, "type_of"));
 
+    let a_mod = a_mod.finish().unwrap();
+    let b_mod = b_mod.finish().unwrap();
     let mut program = link_ordinary(
         &[
             ("pkg_a", &[("pkg_b", 1)], &a_meta, &a_mod),
@@ -1066,6 +1089,7 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
     );
     module.funcs.push_local(func(free("run"), caller));
 
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::One);
     assert!(
         matches!(
@@ -1171,6 +1195,7 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
     module.funcs.push_local(func(free("scoped"), scoped_fn));
     module.funcs.push_local(func(free("caller"), caller));
 
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = &program.func(FuncId::new(2)).1.body;
@@ -1263,6 +1288,7 @@ fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
     module.funcs.push_local(func(free("case_unwind"), case_a));
     module.funcs.push_local(func(free("case_landing"), case_b));
 
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
     for func_idx in [1u32, 2u32] {
         assert!(
@@ -1323,6 +1349,7 @@ fn p0_traced_declaration_hook_is_not_inlined_into() {
             .push_local(func(free(name), traced_caller(hook)));
     }
 
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
     for id in [1u32, 2, 3] {
         let f = &program.func(FuncId::new(id)).1.body;
@@ -1374,7 +1401,7 @@ fn p1_impl_key_union_and_assoc_order_canonicalization() {
     // Package B imports the exact same ImplMethod with reversed union & assoc orders!
     let b_meta = meta("pkg_b");
     let mut b_mod = module(&b_meta, &["b.baml"]);
-    b_mod.dependencies.push(direct("pkg_a", &a_meta));
+    direct(&mut b_mod.dependencies, "pkg_a", &a_meta);
     let [b_iface, b_bound, b_cls_b, b_cls_a] =
         ["Iface", "Bound", "Beta", "Alpha"].map(|n| b_mod.type_defs.push_import(dep_type(1, n)));
     b_mod.funcs.push_import(FuncKey::ImplMethod {
@@ -1388,6 +1415,8 @@ fn p1_impl_key_union_and_assoc_order_canonicalization() {
         name: Name::new("run"),
     });
 
+    let a_mod = a_mod.finish().unwrap();
+    let b_mod = b_mod.finish().unwrap();
     let program = link_ordinary(
         &[
             ("pkg_a", &[], &a_meta, &a_mod),
@@ -1475,6 +1504,7 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
         .funcs
         .push_local(func(free("call_empty"), make_caller(class_ty(empty_cls))));
 
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // `call_bag` inlined `f`: `u` normalized to `Class(bag)`, `proj` reduced to `String`!
@@ -1540,6 +1570,7 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
         .push_local(func(free("with_default"), callee_fn));
     module.funcs.push_local(func(free("caller"), caller));
 
+    let module = module.finish().unwrap();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = &program.func(FuncId::new(1)).1.body;
@@ -1588,18 +1619,22 @@ fn diamond_dependency_unifies_on_single_package_and_digest() {
     let b_mod = module(&b_meta, &[]);
 
     let mut c_mod = module(&c_meta, &[]);
-    c_mod.dependencies.push(direct("d_from_c", &d_meta));
+    direct(&mut c_mod.dependencies, "d_from_c", &d_meta);
     c_mod.type_defs.push_import(dep_type(1, "Token"));
 
-    // Put Transitive BEFORE Direct slots and give `b` no edge to `d` at all.
+    // Put the entry reached through `c` BEFORE `c`'s own, and give `b` no
+    // edge to `d` at all.
     let mut a_mod = module(&a_meta, &[]);
-    a_mod.dependencies = vec![
-        Locator::Transitive { digest: d_digest },
-        direct("b", &b_meta),
-        direct("c", &c_meta),
-    ];
+    let d = a_mod.dependencies.add_package(d_meta.payload_digest());
+    direct(&mut a_mod.dependencies, "b", &b_meta);
+    let c = direct(&mut a_mod.dependencies, "c", &c_meta);
+    a_mod.dependencies.link(c, Name::new("d_from_c"), d);
     a_mod.type_defs.push_import(dep_type(1, "Token"));
 
+    let a_mod = a_mod.finish().unwrap();
+    let b_mod = b_mod.finish().unwrap();
+    let c_mod = c_mod.finish().unwrap();
+    let d_mod = d_mod.finish().unwrap();
     let program = link_ordinary(
         &[
             ("leaf_d", &[], &d_meta, &d_mod),
@@ -1612,4 +1647,44 @@ fn diamond_dependency_unifies_on_single_package_and_digest() {
     .expect("diamond link succeeds purely by digest");
     assert_eq!(program.package(PackageIdx(0)).meta_digest, d_digest);
     assert_eq!(program.type_defs.len(), 1);
+}
+
+/// The reason a link refused a package's dependency table.
+fn bind_error(error: &MirLinkError) -> Option<&BindError> {
+    match error {
+        MirLinkError::DependencyTable { source, .. } => Some(source),
+        _ => None,
+    }
+}
+
+/// `app` uses one of two packages that have the same interface. Their digests
+/// are equal, so only the routes tell them apart, and the link binds the one
+/// `app` was compiled against.
+#[test]
+fn packages_with_one_interface_are_told_apart_by_their_routes() {
+    let [leaf, mid, app] = ["leaf", "mid", "app"].map(meta);
+    let leaf_mod = module(&leaf, &[]).finish().unwrap();
+    let mut mid_mod = module(&mid, &[]);
+    direct(&mut mid_mod.dependencies, "leaf_a", &leaf);
+    direct(&mut mid_mod.dependencies, "leaf_b", &leaf);
+    let mid_mod = mid_mod.finish().unwrap();
+    for (edge, expected) in [("leaf_a", 0), ("leaf_b", 1)] {
+        let mut app_mod = module(&app, &[]);
+        let mid_slot = direct(&mut app_mod.dependencies, "mid", &mid);
+        via(&mut app_mod.dependencies, mid_slot, edge, &leaf);
+        let app_mod = app_mod.finish().unwrap();
+        let inputs = [
+            ordinary("leaf_a", &[], &leaf, &leaf_mod),
+            ordinary("leaf_b", &[], &leaf, &leaf_mod),
+            ordinary("mid", &[("leaf_a", 0), ("leaf_b", 1)], &mid, &mid_mod),
+            ordinary("app", &[("mid", 2)], &app, &app_mod),
+        ];
+        let (_, bound) =
+            crate::bind::validate_and_bind(&inputs, PackageIdx::of(3)).expect("the link binds");
+        assert_eq!(
+            bound[3],
+            [3, 2, expected].map(PackageIdx::of),
+            "`mid.{edge}` binds the package that edge reaches"
+        );
+    }
 }

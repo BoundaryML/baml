@@ -488,7 +488,13 @@ fn prepare_linked_mir(
             }
             seen_mount_files.insert(norm.clone(), content.as_str());
             let p = PathBuf::from(format!("/__mount_{pid}/{norm}"));
-            guard.db.add_or_update_file_in(dep_root, &p, content);
+            if let Err(e) = guard.db.add_or_update_file_in(dep_root, &p, content) {
+                return Err(err_response(
+                    "E_INVALID_PATH",
+                    e.to_string(),
+                    "invalid mounted package file path",
+                ));
+            }
         }
         mounted_roots.insert(pid, dep_root);
         mount_order.push(pid);
@@ -586,7 +592,13 @@ fn prepare_linked_mir(
     }
     for (rel, content) in &normalized_files {
         let p = PathBuf::from(format!("/{}/{rel}", req.package_name));
-        guard.db.add_or_update_file_in(root, &p, content);
+        if let Err(e) = guard.db.add_or_update_file_in(root, &p, content) {
+            return Err(err_response(
+                "E_INVALID_PATH",
+                e.to_string(),
+                "invalid source file path",
+            ));
+        }
     }
 
     for (alias, target_id) in &req.mounts {
@@ -1029,7 +1041,8 @@ mod tests {
             host_root,
             &PathBuf::from("/__test_host/main.baml"),
             "function noop() -> int { return 0; }",
-        );
+        )
+        .expect("host file");
         let world = CheckedWorld::collect(&db, host_root).expect("host world");
         let linked = world
             .compile_linked_mir(OptLevel::One)

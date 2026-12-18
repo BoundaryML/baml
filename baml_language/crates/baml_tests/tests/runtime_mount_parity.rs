@@ -189,14 +189,15 @@ fn wire_contract(unit: &CompilationUnit) -> String {
     for (index, locator) in unit.dependencies.iter().enumerate() {
         let slot = index + 1;
         lines.push(match locator {
-            baml_linker_types::Locator::Direct { edge, .. } => {
-                format!("dep @{slot} {edge} direct, digested")
-            }
+            baml_linker_types::Locator::Package { .. } => match unit
+                .dependencies
+                .direct_edge(baml_linker_types::DepSlot::of_dependency_index(index))
+            {
+                Some(edge) => format!("dep @{slot} {edge} direct, digested"),
+                None => format!("dep @{slot} transitive, digested"),
+            },
             baml_linker_types::Locator::Prelude(language) => {
                 format!("dep @{slot} {} prelude", language.manifest_name())
-            }
-            baml_linker_types::Locator::Transitive { .. } => {
-                format!("dep @{slot} transitive, digested")
             }
         });
     }
@@ -255,10 +256,11 @@ fn runtime_mount_consumer_unit_is_byte_identical_to_the_source_dependency_compil
 
     let app_slot = mounted_unit
         .dependencies
+        .own
         .iter()
-        .position(|locator| locator.edge().is_some_and(|edge| edge.as_str() == "app"))
-        .map(baml_linker_types::DepSlot::of_dependency_index)
-        .expect("the consumer reaches `app`");
+        .find(|edge| edge.name.as_str() == "app")
+        .expect("the consumer reaches `app`")
+        .to;
     assert!(
         mounted_unit
             .object_imports
@@ -297,7 +299,7 @@ fn with_types_consumer_wire_contract_is_pinned() {
     let empty = BcuMeta {
         claimed: baml_base::ClaimedIdentity::default(),
         compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
-        dependencies: Vec::new(),
+        dependencies: baml_linker_types::Dependencies::default(),
         rows: PackageInterface::<baml_type::WireName> {
             types: indexmap::IndexMap::new(),
             functions: indexmap::IndexMap::new(),

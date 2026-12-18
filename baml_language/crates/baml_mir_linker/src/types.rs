@@ -169,41 +169,12 @@ pub enum MirLinkError {
         actual: Digest,
     },
 
-    #[error(
-        "package `{package}` dependency `{edge}` digest mismatch (expected {expected:02x?}, actual {actual:02x?})"
-    )]
-    DependencyDigestMismatch {
+    /// The package's dependency table does not bind against the packages
+    /// given to the link.
+    #[error("package `{package}`: {source}")]
+    DependencyTable {
         package: Name,
-        edge: Name,
-        expected: Digest,
-        actual: Digest,
-    },
-
-    #[error("package `{package}` has no dependency edge named `{edge}`")]
-    UnknownDependency { package: Name, edge: Name },
-
-    #[error("package `{package}` requires missing language package `{language:?}`")]
-    MissingLanguagePackage {
-        package: Name,
-        language: LangPackage,
-    },
-
-    #[error(
-        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} not found in reachable dependency closure"
-    )]
-    MissingTransitiveDependency {
-        package: Name,
-        slot: u32,
-        digest: Digest,
-    },
-
-    #[error(
-        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} is ambiguous across multiple reachable packages"
-    )]
-    AmbiguousTransitiveDependency {
-        package: Name,
-        slot: u32,
-        digest: Digest,
+        source: baml_type::wire::BindError,
     },
 
     #[error("package initialization cycle involving {packages:?}")]

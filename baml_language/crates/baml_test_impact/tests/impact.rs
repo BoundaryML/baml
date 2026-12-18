@@ -32,10 +32,12 @@ impl World {
             .iter()
             .map(|(path, text)| (Path::new(ROOT).join(path), *text))
             .collect();
-        self.db.set_root_files(
-            self.root,
-            owned.iter().map(|(path, text)| (path.as_path(), *text)),
-        );
+        self.db
+            .set_root_files(
+                self.root,
+                owned.iter().map(|(path, text)| (path.as_path(), *text)),
+            )
+            .unwrap();
     }
 
     fn compiles(&self) -> bool {

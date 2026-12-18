@@ -978,7 +978,8 @@ mod tests {
             "function stamp() -> bool throws never {\n    \
              let start = baml.time.Instant.now();\n    \
              start.elapsed().to_milliseconds() >= 0n\n}\n",
-        );
+        )
+        .unwrap();
         let program = db
             .get_bytecode(root)
             .unwrap_or_else(|e| unreachable!("the fixture compiles: {e}"));
@@ -1193,7 +1194,8 @@ mod tests {
                 &root.join("main.baml"),
                 "function note() -> string throws baml.errors.Io | baml.errors.ParseError {\n    \
                  baml.fs.read(\"note.txt\")\n}\n",
-            );
+            )
+            .unwrap();
             let program = db
                 .get_bytecode(package)
                 .unwrap_or_else(|e| unreachable!("the fixture compiles: {e}"));

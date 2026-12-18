@@ -3356,7 +3356,7 @@ fn accepts_named_arguments<'a>(
     arguments: &ReflectiveArgs,
     params: impl IntoIterator<Item = (&'a Name, &'a baml_type::Ty, bool)>,
 ) -> bool {
-    let facts = crate::facts::Facts::new(db);
+    let facts = crate::facts::Facts::judging(db, rustc_hash::FxHashMap::default());
     let mut remaining = arguments.len();
     for (name, expected, defaulted) in params {
         if let Some(ty) = arguments.get(name.as_str()) {
@@ -3450,9 +3450,9 @@ fn is_root_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bo
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use baml_base::{FileId, Name, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
+    use baml_base::{
+        FileId, Name, SourceFile, SourcePath, SourceRoot, SourceRootKind, SourceRootTable,
+    };
     use baml_compiler2_ast::{EffectTag, EffectTags};
     use salsa::Setter;
 
@@ -3482,7 +3482,6 @@ mod tests {
         };
         let stdlib_root = SourceRoot::new(
             &db,
-            PathBuf::from("<builtin>/std_test"),
             SourceRootKind::Stdlib,
             Some(Name::new("std_test")),
             Vec::new(),
@@ -3491,7 +3490,6 @@ mod tests {
         );
         let user_root = SourceRoot::new(
             &db,
-            PathBuf::from("/user_pkg"),
             SourceRootKind::Workspace,
             None,
             Vec::new(),
@@ -3501,14 +3499,14 @@ mod tests {
         let stdlib_file = SourceFile::new(
             &db,
             stdlib_src.to_string(),
-            PathBuf::from("<builtin>/std_test/lib.baml"),
+            SourcePath::new("lib.baml").unwrap(),
             FileId::new(1),
             stdlib_root,
         );
         let user_file = SourceFile::new(
             &db,
             user_src.to_string(),
-            PathBuf::from("/user_pkg/main.baml"),
+            SourcePath::new("main.baml").unwrap(),
             FileId::new(2),
             user_root,
         );

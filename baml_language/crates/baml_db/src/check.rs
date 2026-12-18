@@ -454,7 +454,7 @@ impl ProjectDatabase {
         for file in baml_compiler2_hir::compiler2_all_files(self) {
             let file_id = file.file_id(self);
             sources.insert(file_id, file.text(self).clone());
-            file_paths.insert(file_id, file.path(self));
+            file_paths.insert(file_id, self.file_location(file).to_path_buf());
         }
 
         let diagnostics = collect_compiler2_diagnostics(self);
@@ -3582,7 +3582,8 @@ interface Pair<A, B> {
                     "function ok() -> int {\n  1\n}\n",
                 ),
             ],
-        );
+        )
+        .unwrap();
 
         let honest = collect_compiler2_diagnostics(&db);
         let narrowed = collect_compiler2_diagnostics_narrowed(&db, &|_| true, Vec::new());

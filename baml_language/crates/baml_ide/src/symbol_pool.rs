@@ -162,7 +162,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
         let alias_map: &HashMap<DeclName, TirTy> = alias_map;
         let recursive_aliases: &std::collections::HashSet<DeclName> = recursive_aliases;
 
-        let source_file_path: String = source_file.path(db).to_string_lossy().into_owned();
+        let source_file_path: String = db.file_location(source_file).to_string_lossy().into_owned();
 
         // Collect function locs that are not package-level functions so the
         // free-function walk below can skip them. Class methods, interface

@@ -566,7 +566,7 @@ impl PackArgs {
             &mut program,
             btel_types::BuildOrigin::Pack,
             &telemetry,
-            root.path(&db),
+            db.root_directory(root),
         );
         // Mirror `baml run`'s format advisory: if any source file
         // round-trips through `baml fmt` differently, surface a

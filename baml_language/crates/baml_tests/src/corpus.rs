@@ -207,7 +207,7 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
         assert!(
             found.contains(*name),
             "MIR snapshot function {name} missing from {}",
-            file.path(db).display()
+            file.path(db)
         );
     }
 }
@@ -294,13 +294,7 @@ fn corpus_snapshots() {
     let diagnostics = baml_db::collect_compiler2_diagnostics(&db);
 
     let all_files = baml_compiler2_hir::compiler2_all_files(&db);
-    let mut sources: HashMap<baml_db::FileId, String> = HashMap::new();
-    let mut file_paths: HashMap<baml_db::FileId, PathBuf> = HashMap::new();
-    for source_file in &all_files {
-        let file_id = source_file.file_id(&db);
-        sources.insert(file_id, source_file.text(&db).to_string());
-        file_paths.insert(file_id, source_file.path(&db));
-    }
+    let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
     // Diagnostic spans must tightly cover the offending construct, never the
     // leading/trailing whitespace around it.

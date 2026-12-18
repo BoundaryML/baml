@@ -126,6 +126,10 @@ fn compute_throws_type<'db>(
         return crate::TyTemplate::Never;
     }
 
+    // A set has no order to write. The order its members iterate in is the
+    // session's, so they are written in the package's own.
+    let written_facts = baml_compiler2_hir_ty::facts::Facts::new(db, BcuLookup::root(interner));
+    let facts = baml_type::normalize::in_written_order(facts, &written_facts);
     let converted: Vec<crate::TyTemplate> = facts
         .iter()
         .map(|tir_ty| {

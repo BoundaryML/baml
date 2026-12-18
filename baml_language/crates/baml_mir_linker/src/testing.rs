@@ -7,10 +7,10 @@
 
 use baml_base::{ClaimedIdentity, Name};
 use baml_bcu::{
-    BcuFileId, BcuMeta, BcuModule, COMPILER_VERSION, FuncId, FuncKey, LocalClassDecl,
-    LocalClassField, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl,
-    LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, PackageInterface,
-    SymbolTable, TypeDefId, TypeDefRef,
+    BcuFileId, BcuMeta, BcuModule, BcuModuleTables, COMPILER_VERSION, FuncId, FuncKey,
+    LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalGlobal,
+    LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef,
+    PackageInterface, SymbolTable, TypeDefId, TypeDefRef,
     mir::{
         AggregateKind, BasicBlock, BinOp, BlockId, CallLayout, Constant, FunctionOrigin, ImplKey,
         ImplRule, IndexKind, Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind,
@@ -20,7 +20,7 @@ use baml_bcu::{
 };
 use baml_type::{
     ClassCrossing, WireName,
-    wire::{DepSlot, Locator},
+    wire::{DepSlot, Dependencies},
 };
 
 use crate::{
@@ -491,17 +491,17 @@ pub fn meta(name: &str) -> BcuMeta {
             version: Some("0.1.0".to_owned()),
         },
         compiler_version: COMPILER_VERSION.to_owned(),
-        dependencies: Vec::new(),
+        dependencies: Dependencies::default(),
         rows: PackageInterface::default(),
     }
 }
 
 /// An empty `.bcu` matching `meta`, with one source file per entry of `files`.
-pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModule {
-    BcuModule {
+pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModuleTables {
+    BcuModuleTables {
         meta_digest: meta.payload_digest(),
         compiler_version: COMPILER_VERSION.to_owned(),
-        dependencies: Vec::new(),
+        dependencies: Dependencies::default(),
         files: files.iter().map(|f| (*f).to_owned()).collect(),
         file_line_starts: files.iter().map(|_| vec![0]).collect(),
         foreign_file_owners: Vec::new(),
@@ -516,12 +516,16 @@ pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModule {
     }
 }
 
-/// A direct dependency on the package of `meta` through `edge`.
-pub fn direct(edge: &str, meta: &BcuMeta) -> Locator {
-    Locator::Direct {
-        edge: Name::new(edge),
-        digest: meta.payload_digest(),
-    }
+/// Add to `table` a direct dependency on the package of `meta` through
+/// `edge`.
+pub fn direct(table: &mut Dependencies, edge: &str, meta: &BcuMeta) -> DepSlot {
+    table.add_direct(Name::new(edge), meta.payload_digest())
+}
+
+/// Add to `table` the package of `meta`, reached by `edge` of the package in
+/// slot `slot`.
+pub fn via(table: &mut Dependencies, slot: DepSlot, edge: &str, meta: &BcuMeta) -> DepSlot {
+    table.add_via(slot, Name::new(edge), meta.payload_digest())
 }
 
 /// An empty `PackageInit` function.
@@ -589,7 +593,7 @@ pub fn linked_program(
             meta: BcuMeta {
                 claimed: ClaimedIdentity::default(),
                 compiler_version: String::new(),
-                dependencies: Vec::new(),
+                dependencies: Dependencies::default(),
                 rows: PackageInterface::default(),
             },
             file_range: 0..0,

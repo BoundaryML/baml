@@ -44,7 +44,7 @@ impl ProjectSession {
     }
 
     pub(crate) fn open_package(package: &Selected) -> Result<Self> {
-        Ok(Self::from_resolved(resolve_package(package)?))
+        Self::from_resolved(resolve_package(package)?)
     }
 
     /// Lenient open for introspection commands (`describe`): never fails on a
@@ -60,22 +60,22 @@ impl ProjectSession {
             Some(resolved) => resolved,
             None => return Self::projectless(from),
         };
-        Ok(Self::from_resolved(resolved))
+        Self::from_resolved(resolved)
     }
 
     /// A session with the standard library and no package's code.
     pub(crate) fn projectless(from: Option<&Path>) -> Result<Self> {
         let folder = project_search_dir(&resolve_search_start(from)?);
-        Ok(Self::from_resolved(ResolvedProject::projectless(folder)))
+        Self::from_resolved(ResolvedProject::projectless(folder))
     }
 
-    fn from_resolved(resolved: ResolvedProject) -> Self {
-        let (db, package) = build_db_from_sources(&resolved);
-        Self {
+    fn from_resolved(resolved: ResolvedProject) -> Result<Self> {
+        let (db, package) = build_db_from_sources(&resolved)?;
+        Ok(Self {
             resolved,
             db,
             package,
-        }
+        })
     }
 
     /// Parallel per-file semantic-index prime. Commands that query

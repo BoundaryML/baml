@@ -259,7 +259,7 @@ fn update_framed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
 /// SHA-256( "baml-program-v1"
 ///        ‖ framed(baml_version::CANONICAL_VERSION (utf8))
 ///        ‖ for each file, sorted by path bytes ascending:
-///            framed(path (utf8)) ‖ framed(file bytes) )
+///            framed(path) ‖ framed(file bytes) )
 ///
 /// where framed(x) = len(x) as u64 big-endian ‖ x
 /// ```
@@ -268,16 +268,20 @@ fn update_framed(hasher: &mut sha2::Sha256, bytes: &[u8]) {
 /// inputs share a byte stream: a delimiter alone would not do, since path
 /// and file bytes may contain any byte value.
 ///
+/// A file's path is whatever bytes tell it from the program's other files.
+///
 /// Any byte change in any compiled file — comments and whitespace included —
 /// or a compiler version change yields a new hash. Two byte-identical builds
 /// in different processes produce identical hashes, so profiling
 /// `ContextKey`s are comparable across executions of one build. A later
 /// semantic hash must use a NEW domain string, never `"baml-program-v1"`.
 #[must_use]
-pub fn program_content_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> [u8; 32] {
+pub fn program_content_hash<'a, P: AsRef<[u8]>>(
+    files: impl IntoIterator<Item = (P, &'a [u8])>,
+) -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    let mut sorted: Vec<(&str, &[u8])> = files.into_iter().collect();
-    sorted.sort_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+    let mut sorted: Vec<(P, &[u8])> = files.into_iter().collect();
+    sorted.sort_by(|left, right| left.0.as_ref().cmp(right.0.as_ref()));
     let mut hasher = Sha256::new();
     hasher.update(b"baml-program-v1");
     let mut framed = |bytes: &[u8]| {
@@ -286,7 +290,7 @@ pub fn program_content_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u
     };
     framed(baml_version::CANONICAL_VERSION.as_bytes());
     for (path, bytes) in sorted {
-        framed(path.as_bytes());
+        framed(path.as_ref());
         framed(bytes);
     }
     hasher.finalize().into()

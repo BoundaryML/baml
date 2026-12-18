@@ -1,15 +1,37 @@
 //! Test utilities shared by the generated project tests.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use baml_compiler_diagnostics::{Diagnostic, DiagnosticPhase};
-use baml_db::FileId;
+use baml_db::{FileId, ProjectDatabase, SourceFile, SourceRootKind};
 use baml_syntax::nodes::FileTree;
 
 // Test-database conveniences, re-exported so the generated project tests
 // (`use crate::utils::*`) and the in-crate test modules share the one
 // definition with the integration tests (`baml_tests::engine::TestDbExt`).
 pub use crate::engine::{TestDbExt, db_with_root};
+
+/// The text and the shown path of each file, as the diagnostic renderer takes
+/// them. A project's file is shown by its place in the project, so a snapshot
+/// does not depend on the folder the tests run in.
+pub fn sources_to_render(
+    db: &ProjectDatabase,
+    files: &[SourceFile],
+) -> (HashMap<FileId, String>, HashMap<FileId, PathBuf>) {
+    files
+        .iter()
+        .map(|&file| {
+            let path = match file.source_root(db).kind(db) {
+                SourceRootKind::Stdlib => db.file_location(file),
+                SourceRootKind::Workspace
+                | SourceRootKind::Dependency
+                | SourceRootKind::Dynamic => file.path(db).as_path(),
+            };
+            let id = file.file_id(db);
+            ((id, file.text(db).to_string()), (id, path.to_path_buf()))
+        })
+        .unzip()
+}
 
 /// Assert that no diagnostic annotation span begins or ends on a whitespace
 /// character.

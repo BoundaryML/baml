@@ -261,18 +261,10 @@ impl PlaygroundSeam {
             let mut files: Vec<PlaygroundSourceFile> = db
                 .root_files(entry.root)
                 .into_iter()
-                .map(|file| {
-                    let path = file.path(db);
-                    let relative_path = path
-                        .strip_prefix(&entry.path)
-                        .unwrap_or(&path)
-                        .to_string_lossy()
-                        .into_owned();
-                    PlaygroundSourceFile {
-                        path: path.to_string_lossy().into_owned(),
-                        relative_path,
-                        content: file.text(db).clone(),
-                    }
+                .map(|file| PlaygroundSourceFile {
+                    path: db.file_location(file).to_string_lossy().into_owned(),
+                    relative_path: file.path(db).to_string(),
+                    content: file.text(db).clone(),
                 })
                 .collect();
             files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));

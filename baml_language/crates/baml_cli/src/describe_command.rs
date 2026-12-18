@@ -669,7 +669,7 @@ pub fn write_description(
     budget: usize,
     project_root: &std::path::Path,
 ) -> std::io::Result<()> {
-    let file_path = desc.file.path(db);
+    let file_path = db.file_location(desc.file);
     let file_text = desc.file.text(db);
     let (start_line, end_line) = definition_line_range(
         file_text,
@@ -683,7 +683,7 @@ pub fn write_description(
     // like `root.ns.Foo`).
     let definition_kind = desc.kind.definition_kind();
     let kind_str = definition_kind.as_str();
-    let rel_path = relative_path(&file_path, project_root);
+    let rel_path = relative_path(file_path, project_root);
     let colors = painter.enabled();
     let hl = crate::paint::Highlighter::new(db);
     let fqn_part = desc
@@ -706,7 +706,7 @@ pub fn write_description(
         .unwrap_or_default();
     let name_display = painter.fqn(&desc.name, definition_kind);
     let loc = painter.location(
-        &file_path,
+        file_path,
         &rel_path.display().to_string(),
         &format!("{start_line}-{end_line}"),
     );
@@ -860,15 +860,15 @@ pub fn write_description(
     if let Some(c) = desc.kind.container() {
         writeln!(w)?;
         writeln!(w, "container:")?;
-        let c_abs = c.file.path(db);
-        let c_path = relative_path(&c_abs, project_root);
+        let c_abs = db.file_location(c.file);
+        let c_path = relative_path(c_abs, project_root);
         let c_line = line_number_at_offset(c.file.text(db), c.name_span.start().into());
         write_kind_row(
             w,
             painter,
             c.kind,
             &c.name,
-            &c_abs,
+            c_abs,
             &c_path.display().to_string(),
             c_line,
         )?;
@@ -886,15 +886,15 @@ pub fn write_description(
                 elided += 1;
                 continue;
             }
-            let dep_abs = dep.file.path(db);
-            let dep_path = relative_path(&dep_abs, project_root);
+            let dep_abs = db.file_location(dep.file);
+            let dep_path = relative_path(dep_abs, project_root);
             let dep_line = line_number_at_offset(dep.file.text(db), dep.name_span.start().into());
             write_kind_row(
                 w,
                 painter,
                 dep.kind,
                 &dep.name,
-                &dep_abs,
+                dep_abs,
                 &dep_path.display().to_string(),
                 dep_line,
             )?;
@@ -925,12 +925,12 @@ pub fn write_description(
             let display = styled_declaration(painter, &imp.display);
             match &imp.location {
                 Some(location) => {
-                    let imp_abs = location.file.path(db);
-                    let imp_path = relative_path(&imp_abs, project_root);
+                    let imp_abs = db.file_location(location.file);
+                    let imp_path = relative_path(imp_abs, project_root);
                     let imp_line =
                         line_number_at_offset(location.file.text(db), location.span.start().into());
                     let loc = painter.location(
-                        &imp_abs,
+                        imp_abs,
                         &imp_path.display().to_string(),
                         &imp_line.to_string(),
                     );
@@ -980,8 +980,8 @@ pub fn write_description(
             elided += 1;
             continue;
         }
-        let ref_abs = r.file.path(db);
-        let ref_path = relative_path(&ref_abs, project_root);
+        let ref_abs = db.file_location(r.file);
+        let ref_path = relative_path(ref_abs, project_root);
         let preview = if colors {
             let h = hl.enclosing_line(r.file, r.range);
             if h.is_empty() {
@@ -993,7 +993,7 @@ pub fn write_description(
             r.line_text.trim().to_string()
         };
         let loc = painter.location(
-            &ref_abs,
+            ref_abs,
             &ref_path.display().to_string(),
             &r.line_number.to_string(),
         );
@@ -1566,10 +1566,10 @@ fn write_method_row(
                 location.item_range.start().into(),
                 location.item_range.end().into(),
             );
-            let m_abs = location.file.path(db);
-            let m_path = relative_path(&m_abs, project_root);
+            let m_abs = db.file_location(location.file);
+            let m_path = relative_path(m_abs, project_root);
             let loc = painter.location(
-                &m_abs,
+                m_abs,
                 &m_path.display().to_string(),
                 &format!("{start}-{end}"),
             );
@@ -1783,7 +1783,7 @@ fn method_json(
             // `null` location fields: a dependency's precompiled impl method
             // has no source in this database.
             let site = method.location.as_ref().map(|location| {
-                let path = relative_path(&location.file.path(db), project_root);
+                let path = relative_path(db.file_location(location.file), project_root);
                 let text = location.file.text(db);
                 (
                     path.to_string_lossy().into_owned(),
@@ -1809,7 +1809,7 @@ fn description_to_json(
     budget: usize,
     project_root: &std::path::Path,
 ) -> serde_json::Value {
-    let file_path = relative_path(&desc.file.path(db), project_root);
+    let file_path = relative_path(db.file_location(desc.file), project_root);
     let body = budget_body(desc, budget);
     // The wire shape keeps every section field present (empty for kinds that
     // don't carry it), so consumers never branch on absence.
@@ -1838,7 +1838,7 @@ fn description_to_json(
         "resolved_type": desc.resolved_type,
         "effects": desc.effects,
         "dependencies": desc.dependencies.iter().map(|dep| {
-            let dep_path = relative_path(&dep.file.path(db), project_root);
+            let dep_path = relative_path(db.file_location(dep.file), project_root);
             serde_json::json!({
                 "name": dep.name,
                 "kind": dep.kind.as_str(),
@@ -1847,7 +1847,7 @@ fn description_to_json(
             })
         }).collect::<Vec<_>>(),
         "references": desc.references.iter().map(|reference| {
-            let ref_path = relative_path(&reference.file.path(db), project_root);
+            let ref_path = relative_path(db.file_location(reference.file), project_root);
             serde_json::json!({
                 "file": ref_path.to_string_lossy(),
                 "line": reference.line_number,
@@ -1857,7 +1857,7 @@ fn description_to_json(
         "instance_methods": method_json(db, project_root, instance_methods),
         "static_methods": method_json(db, project_root, static_methods),
         "interface_members": interface_members.iter().map(|member| {
-            let path = relative_path(&member.file.path(db), project_root);
+            let path = relative_path(db.file_location(member.file), project_root);
             let text = member.file.text(db);
             serde_json::json!({
                 "category": member.category,
@@ -1873,7 +1873,7 @@ fn description_to_json(
         "implementations": implementations.iter().map(|imp| {
             // `null` site fields: a dependency's precompiled impl.
             let site = imp.location.as_ref().map(|location| {
-                let path = relative_path(&location.file.path(db), project_root);
+                let path = relative_path(db.file_location(location.file), project_root);
                 (
                     path.to_string_lossy().into_owned(),
                     line_number_at_offset(location.file.text(db), location.span.start().into()),
@@ -1894,7 +1894,7 @@ fn description_to_json(
         }).collect::<Vec<_>>(),
         "implements": desc.kind.implements(),
         "container": desc.kind.container().map(|container| {
-            let path = relative_path(&container.file.path(db), project_root);
+            let path = relative_path(db.file_location(container.file), project_root);
             serde_json::json!({
                 "name": container.name,
                 "kind": container.kind.as_str(),

@@ -5,12 +5,12 @@ use std::path::{Component, Path, PathBuf};
 use baml_base::{SourceRoot, SourceRootKind};
 use sha2::{Digest as _, Sha256};
 
-use crate::canonicalize_lossy;
+use crate::{ProjectDatabase, canonicalize_lossy};
 
 /// The top of the workspace that the package at `root` is in, or its folder.
 /// Without links.
-pub fn home_of(db: &dyn baml_compiler2_hir::Db, root: SourceRoot) -> PathBuf {
-    home_of_folder(root.path(db))
+pub fn home_of(db: &ProjectDatabase, root: SourceRoot) -> PathBuf {
+    home_of_folder(db.root_directory(root))
 }
 
 /// [`home_of`] for the folder of a package, by
@@ -31,15 +31,11 @@ fn real(path: &Path) -> PathBuf {
 ///
 /// Comes from the path between the two, so it is the same on every machine that
 /// has them in the same places.
-pub fn outside_suffix(
-    db: &dyn baml_compiler2_hir::Db,
-    home: &Path,
-    package: SourceRoot,
-) -> Option<String> {
+pub fn outside_suffix(db: &ProjectDatabase, home: &Path, package: SourceRoot) -> Option<String> {
     if package.kind(db) == SourceRootKind::Stdlib {
         return None;
     }
-    outside_suffix_of_folder(home, package.path(db))
+    outside_suffix_of_folder(home, db.root_directory(package))
 }
 
 /// [`outside_suffix`] for the folder of a package.

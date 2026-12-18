@@ -4,12 +4,15 @@
 //! `interface`, `type`, `let`, `fn`, `implements`) with `root.` and
 //! dependency-edge prefixes for every nominal head.
 
-use std::fmt::{self, Write as _};
+use std::{
+    borrow::Cow,
+    fmt::{self, Write as _},
+};
 
 use baml_base::Name;
 use baml_type::{
     BuiltinKind, FunctionParamMode, Interface, ParamTy, Ty, TyRenderStrategy, WireName,
-    wire::{DepSlot, Digest, Locator},
+    wire::{DepSlot, Dependencies, Digest, EdgePath, Locator},
 };
 
 use crate::meta::{
@@ -26,7 +29,9 @@ pub fn format_bcu_meta(meta: &BcuMeta) -> String {
 
 /// Write a deterministic, human-readable text view of `meta` into `f`.
 pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
-    let renderer = WireTyRenderer::new(&meta.dependencies);
+    let renderer = WireTyRenderer {
+        slots: SlotNames::new(&meta.dependencies),
+    };
 
     write!(f, "bmeta")?;
     if let Some(label) = claimed_label(&meta.claimed) {
@@ -35,23 +40,7 @@ pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
     writeln!(f, " (compiler {}) {{", meta.compiler_version)?;
 
     if !meta.dependencies.is_empty() {
-        writeln!(f, "  deps {{")?;
-        for (index, locator) in meta.dependencies.iter().enumerate() {
-            let slot = DepSlot::of_dependency_index(index);
-            let prefix = renderer.slot_prefix(slot);
-            match locator {
-                Locator::Direct { digest, .. } => {
-                    writeln!(f, "    {prefix} = direct {}", hex_digest(digest))?;
-                }
-                Locator::Prelude(_) => {
-                    writeln!(f, "    {prefix} = prelude")?;
-                }
-                Locator::Transitive { digest } => {
-                    writeln!(f, "    {prefix} = transitive {}", hex_digest(digest))?;
-                }
-            }
-        }
-        writeln!(f, "  }}")?;
+        fmt_dependencies(&meta.dependencies, &renderer.slots, f)?;
     }
 
     for (namespace, items) in &meta.rows.types {
@@ -98,33 +87,76 @@ pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
     writeln!(f, "}}")
 }
 
-pub(crate) fn slot_prefix(dependencies: &[Locator], slot: DepSlot) -> String {
-    let Some(index) = slot.dependency_index() else {
-        return "root".to_owned();
+/// The `deps` block both text views print: the edges of the artifact's own
+/// package, then each entry as `prelude` or its interface digest, with the
+/// edges it was followed out by. An edge is its name and the slot it leads
+/// to.
+pub(crate) fn fmt_dependencies(
+    dependencies: &Dependencies,
+    slots: &SlotNames,
+    f: &mut impl fmt::Write,
+) -> fmt::Result {
+    let edges = |slot: DepSlot| -> String {
+        dependencies
+            .edges_of(slot)
+            .iter()
+            .map(|edge| format!("{} = {}", edge.name, slots.name(edge.to)))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
-    let Some(locator) = dependencies.get(index) else {
-        return format!("slot_{}", slot.0);
-    };
-    match locator {
-        Locator::Direct { edge, .. } => edge.as_str().to_owned(),
-        Locator::Prelude(lang) => lang.manifest_name().to_owned(),
-        Locator::Transitive { .. } => format!("dep_{}", slot.0),
+    writeln!(f, "  deps {{")?;
+    if !dependencies.own.is_empty() {
+        writeln!(f, "    root -> {}", edges(DepSlot::SELF))?;
+    }
+    for (index, locator) in dependencies.iter().enumerate() {
+        let slot = DepSlot::of_dependency_index(index);
+        write!(f, "    {} = ", slots.name(slot))?;
+        match locator {
+            Locator::Prelude(_) => writeln!(f, "prelude")?,
+            Locator::Package { digest, edges: out } if out.is_empty() => {
+                writeln!(f, "{}", hex_digest(digest))?;
+            }
+            Locator::Package { digest, .. } => {
+                writeln!(f, "{} -> {}", hex_digest(digest), edges(slot))?;
+            }
+        }
+    }
+    writeln!(f, "  }}")
+}
+
+/// Every slot of a table as its least path spells it from the artifact's own
+/// package: the edge names dotted. A slot no edge leads to still renders.
+pub(crate) struct SlotNames(Vec<String>);
+
+impl SlotNames {
+    pub(crate) fn new(dependencies: &Dependencies) -> Self {
+        let name = |(index, (locator, path)): (usize, (&Locator, Option<EdgePath>))| match locator {
+            Locator::Prelude(lang) => lang.manifest_name().to_owned(),
+            Locator::Package { .. } => path.map_or_else(
+                || format!("dep_{}", DepSlot::of_dependency_index(index).0),
+                |path| path.to_string(),
+            ),
+        };
+        let entries = dependencies.iter().zip(dependencies.paths());
+        Self(entries.enumerate().map(name).collect())
+    }
+
+    pub(crate) fn name(&self, slot: DepSlot) -> Cow<'_, str> {
+        match slot.dependency_index() {
+            None => Cow::Borrowed("root"),
+            Some(index) => self.0.get(index).map_or_else(
+                || Cow::Owned(format!("slot_{}", slot.0)),
+                |name| Cow::Borrowed(name.as_str()),
+            ),
+        }
     }
 }
 
-struct WireTyRenderer<'a> {
-    dependencies: &'a [Locator],
+struct WireTyRenderer {
+    slots: SlotNames,
 }
 
-impl<'a> WireTyRenderer<'a> {
-    fn new(dependencies: &'a [Locator]) -> Self {
-        Self { dependencies }
-    }
-
-    fn slot_prefix(&self, slot: DepSlot) -> String {
-        slot_prefix(self.dependencies, slot)
-    }
-
+impl WireTyRenderer {
     fn render_interface(&self, iface: &Interface<WireName>) -> String {
         iface.to_ty().render_with(self)
     }
@@ -134,9 +166,9 @@ impl<'a> WireTyRenderer<'a> {
     }
 }
 
-impl TyRenderStrategy<WireName> for WireTyRenderer<'_> {
+impl TyRenderStrategy<WireName> for WireTyRenderer {
     fn qtn(&self, qtn: &WireName) -> String {
-        let mut out = self.slot_prefix(qtn.slot());
+        let mut out = self.slots.name(qtn.slot()).into_owned();
         for segment in qtn.namespace() {
             out.push('.');
             out.push_str(segment.as_str());
@@ -200,7 +232,7 @@ fn root_item_path(namespace: &[Name], name: &Name) -> String {
 fn fmt_generics(
     params: &[ParamTy],
     bounds: &[Vec<Interface<WireName>>],
-    renderer: &WireTyRenderer<'_>,
+    renderer: &WireTyRenderer,
     f: &mut impl fmt::Write,
 ) -> fmt::Result {
     if params.is_empty() {
@@ -230,7 +262,7 @@ fn fmt_generics(
 fn fmt_exported_type(
     exported: &ExportedType<WireName>,
     item_path: &str,
-    renderer: &WireTyRenderer<'_>,
+    renderer: &WireTyRenderer,
     f: &mut impl fmt::Write,
 ) -> fmt::Result {
     match exported {
@@ -358,7 +390,7 @@ fn fmt_exported_type(
 fn fmt_exported_value(
     value: &ExportedValue<WireName>,
     item_path: &str,
-    renderer: &WireTyRenderer<'_>,
+    renderer: &WireTyRenderer,
     f: &mut impl fmt::Write,
 ) -> fmt::Result {
     writeln!(f, "  let {item_path}: {}", renderer.render_ty(&value.ty))
@@ -368,7 +400,7 @@ fn fmt_exported_function(
     function: &ExportedFunction<WireName>,
     display_name: &str,
     prefix: Option<&str>,
-    renderer: &WireTyRenderer<'_>,
+    renderer: &WireTyRenderer,
     f: &mut impl fmt::Write,
 ) -> fmt::Result {
     if let Some(prefix) = prefix {
@@ -415,7 +447,7 @@ fn fmt_exported_function(
 
 fn fmt_exported_impl(
     imp: &ExportedImpl<WireName>,
-    renderer: &WireTyRenderer<'_>,
+    renderer: &WireTyRenderer,
     f: &mut impl fmt::Write,
 ) -> fmt::Result {
     write!(f, "  implements")?;
@@ -675,14 +707,13 @@ mod tests {
                 version: Some("1.2.3".to_owned()),
             },
             compiler_version: COMPILER_VERSION.to_owned(),
-            dependencies: vec![
-                Locator::Direct {
-                    edge: Name::new("http"),
-                    digest: [0xab; 32],
-                },
-                Locator::Prelude(LangPackage::Baml),
-                Locator::Transitive { digest: [0xef; 32] },
-            ],
+            dependencies: {
+                let mut table = baml_type::wire::Dependencies::default();
+                let http = table.add_direct(Name::new("http"), [0xab; 32]);
+                table.add_language(LangPackage::Baml);
+                table.add_via(http, Name::new("net"), [0xef; 32]);
+                table
+            },
             rows: PackageInterface {
                 types,
                 functions,
@@ -697,7 +728,8 @@ mod tests {
 
     #[test]
     fn borsh_and_artifact_round_trip() {
-        let meta = sample_meta();
+        // Only an interface in deterministic form decodes.
+        let meta = sample_meta().in_deterministic_form();
 
         let raw = borsh::to_vec(&meta).expect("BcuMeta serializes with borsh");
         let from_raw = borsh::from_slice::<BcuMeta>(&raw).expect("BcuMeta deserializes from borsh");
@@ -733,7 +765,7 @@ mod tests {
 
         // Changing a transitive dependency's digest must change the payload digest.
         let mut modified_transitive = meta;
-        if let Locator::Transitive { digest, .. } = &mut modified_transitive.dependencies[2] {
+        if let Locator::Package { digest, .. } = &mut modified_transitive.dependencies.entries[2] {
             *digest = [0x99; 32];
         } else {
             panic!("expected transitive locator at index 2");
@@ -751,9 +783,10 @@ mod tests {
             "\
 bmeta acme/app 1.2.3 (compiler {COMPILER_VERSION}) {{
   deps {{
-    http = direct {http_digest}
+    root -> http = http
+    http = {http_digest} -> net = http.net
     baml = prelude
-    dep_3 = transitive {net_digest}
+    http.net = {net_digest}
   }}
   interface root.Show {{
     type Output = string
@@ -763,7 +796,7 @@ bmeta acme/app 1.2.3 (compiler {COMPILER_VERSION}) {{
     name: string
     avatar: baml.media.Image
     client: http.Client
-    socket: dep_3.tcp.Socket
+    socket: http.net.tcp.Socket
     fn id(self: root.User<T>) -> T
   }}
   type root.UserId = int

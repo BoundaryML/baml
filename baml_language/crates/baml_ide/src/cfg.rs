@@ -61,7 +61,7 @@ impl CfgExpansionCtx {
 }
 
 pub fn ast_control_flow_graph(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     files: &[SourceFile],
     function_name: &str,
 ) -> Option<baml_compiler2_visualization::control_flow::ControlFlowGraph> {
@@ -77,7 +77,7 @@ pub fn ast_control_flow_graph(
 /// the playground (`root[.namespace]::name`); recover the matching lambda
 /// from that synthesized registration and graph its body directly.
 fn ast_test_control_flow_graph_impl(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     files: &[SourceFile],
     test_name: &str,
     ctx: &mut CfgExpansionCtx,
@@ -197,7 +197,7 @@ fn ast_test_control_flow_graph_impl(
 }
 
 fn ast_control_flow_graph_impl(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     files: &[SourceFile],
     function_name: &str,
     ctx: &mut CfgExpansionCtx,
@@ -214,7 +214,7 @@ fn ast_control_flow_graph_impl(
 }
 
 fn ast_control_flow_graph_for_loc<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+    db: &'db dyn baml_db::LocatedDb,
     files: &[SourceFile],
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
     function_name: &str,
@@ -293,7 +293,7 @@ fn ast_control_flow_graph_for_loc<'db>(
 }
 
 fn expand_user_function_calls_in_graph<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+    db: &'db dyn baml_db::LocatedDb,
     files: &[SourceFile],
     graph: &mut baml_compiler2_visualization::control_flow::ControlFlowGraph,
     caller: baml_compiler2_hir::loc::FunctionLoc<'db>,
@@ -507,7 +507,7 @@ fn function_display_name(
 }
 
 fn cfg_expansion_key(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
     dispatch_bindings: &CfgDispatchBindings,
 ) -> String {
@@ -524,12 +524,12 @@ fn cfg_expansion_key(
 }
 
 fn cfg_function_identity(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     func_loc: baml_compiler2_hir::loc::FunctionLoc<'_>,
 ) -> String {
     format!(
         "{}#{}",
-        func_loc.file(db).path(db).display(),
+        db.file_location(func_loc.file(db)).display(),
         func_loc.id(db).as_u32()
     )
 }
@@ -901,7 +901,7 @@ fn merge_callee_graph_under_call_node(
 }
 
 fn attach_source_spans_to_graph(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     graph: &mut baml_compiler2_visualization::control_flow::ControlFlowGraph,
     source_file: SourceFile,
     source_map: &baml_compiler2_ast::AstSourceMap,
@@ -919,7 +919,7 @@ fn attach_source_spans_to_graph(
 }
 
 fn source_span_for_source_expr(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     source_file: SourceFile,
     source_map: &baml_compiler2_ast::AstSourceMap,
     source_expr: u32,
@@ -953,7 +953,7 @@ fn source_map_expr_range(
 }
 
 fn source_span_for_range(
-    db: &dyn baml_compiler2_hir::Db,
+    db: &dyn baml_db::LocatedDb,
     source_file: SourceFile,
     range: text_size::TextRange,
 ) -> Option<baml_compiler2_visualization::control_flow::SourceSpan> {
@@ -973,7 +973,7 @@ fn source_span_for_range(
 
     Some(baml_compiler2_visualization::control_flow::SourceSpan {
         file_id: source_file.file_id(db).as_u32(),
-        file_path: source_file.path(db).to_string_lossy().into_owned(),
+        file_path: db.file_location(source_file).to_string_lossy().into_owned(),
         start_offset,
         end_offset,
         line,
@@ -1048,7 +1048,8 @@ function Top(input: string) -> string {
   b
 }
 "#,
-        );
+        )
+        .unwrap();
         let leaf = build_graph(&db, "Leaf").unwrap();
         let mid = build_graph(&db, "Mid").unwrap();
         let top = build_graph(&db, "Top").unwrap();
@@ -1113,7 +1114,8 @@ function observe_an_agent() -> string throws never {
   task.run(runner = Agent {})
 }
 "#,
-        );
+        )
+        .unwrap();
 
         let graph =
             build_graph(&db, "observe_an_agent").expect("expected graph for observe_an_agent");
@@ -1187,7 +1189,8 @@ function observe_unbound() -> string throws never {
   Task.run(task, Agent {})
 }
 "#,
-        );
+        )
+        .unwrap();
         let graph =
             build_graph(&db, "observe_unbound").expect("expected graph for observe_unbound");
         let labels = graph
@@ -1237,7 +1240,8 @@ function Top(input: string) -> string {
   second
 }
 "#,
-        );
+        )
+        .unwrap();
 
         let graph = build_graph(&db, "Top").unwrap();
         let a_step_count = graph
@@ -1269,7 +1273,8 @@ function Top(input: string) -> string {
                 "function F{i}(input: string) -> string {{\n  let v0 = F{callee}(input);\n  let v1 = F{callee}(v0);\n  let v2 = F{callee}(v1);\n  v2\n}}\n"
             );
         }
-        db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/chain.baml"), &src);
+        db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/chain.baml"), &src)
+            .unwrap();
 
         let graph = build_graph(&db, "F0").unwrap();
         assert!(
@@ -1295,7 +1300,8 @@ function classify(text: string) -> string {
   if (t.includes("love")) { "positive" } else { "negative" }
 }
 "#,
-        );
+        )
+        .unwrap();
         let graph = build_graph(&db, "classify").unwrap();
         let prepared = prepare_control_flow_graph_for_visualization(&graph);
         // The `//# check sentiment` header sits directly above the if, so the
@@ -1337,7 +1343,8 @@ let x = input;
 if (true) { x } else { "fallback" }
 }
 "#,
-        );
+        )
+        .unwrap();
 
         let graph = build_graph(&db, "Workflow");
         assert!(
@@ -1401,7 +1408,8 @@ if (true) { x } else { "fallback" }
 
         let (mut db, root) = test_db();
         let src = r#"function Workflow() -> string { let rocket = "🚀"; Summarize(rocket) }"#;
-        db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/workflow.baml"), src);
+        db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/workflow.baml"), src)
+            .unwrap();
 
         let graph = build_graph(&db, "Workflow").unwrap();
         let call_span = graph
@@ -1445,7 +1453,8 @@ if (input == "go") {
 }
 }
 "#;
-        db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/wf.baml"), src);
+        db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/wf.baml"), src)
+            .unwrap();
 
         // The "Process" header node's tagged source_expr.
         let graph = build_graph(&db, "Workflow").unwrap();
@@ -1495,7 +1504,8 @@ if (input == "go") {
             root,
             std::path::Path::new("/cfg-test/test.baml"),
             r#"function Simple(x: int) -> int { x + 1 }"#,
-        );
+        )
+        .unwrap();
 
         // Non-existent function should return None.
         let graph = build_graph(&db, "DoesNotExist");
@@ -1513,7 +1523,8 @@ function Workflow(input: string) -> string {
 input
 }
 "#,
-        );
+        )
+        .unwrap();
 
         assert!(
             build_graph(&db, "Workflow").is_some(),
@@ -1539,7 +1550,8 @@ client: GPT4
 prompt: `Summarize ${input}`
 }
 "##,
-        );
+        )
+        .unwrap();
 
         let graph = build_graph(&db, "Summarize").expect("expected graph for LLM function");
 
@@ -1581,7 +1593,7 @@ let outcome = "hit";
 ScoreGuess(outcome)
 }
 "#;
-        db.add_or_update_file_in(root, path, source);
+        db.add_or_update_file_in(root, path, source).unwrap();
 
         let call_offset =
             u32::try_from(source.rfind("ScoreGuess(outcome)").expect("call exists")).unwrap();
@@ -1684,7 +1696,8 @@ let x = Summarize(input);
 x
 }
 "##,
-        );
+        )
+        .unwrap();
 
         let graph = build_graph(&db, "Workflow").expect("expected graph for Workflow");
         let call_node = graph
@@ -1724,7 +1737,8 @@ client: GPT4
 prompt: `Summarize ${input}`
 }
 "##,
-        );
+        )
+        .unwrap();
         db.add_or_update_file_in(
             root,
             std::path::Path::new("/cfg-test/workflows/workflow.baml"),
@@ -1733,7 +1747,8 @@ function Workflow(input: string) -> string {
 root.workflows.prompts.Summarize(input)
 }
 "#,
-        );
+        )
+        .unwrap();
 
         let graph =
             build_graph(&db, "workflows.Workflow").expect("expected graph for workflows.Workflow");
@@ -1770,7 +1785,8 @@ client: UserClient
 prompt: `User fetch ${input}`
 }
 "##,
-        );
+        )
+        .unwrap();
         db.add_or_update_file_in(
             root,
             std::path::Path::new("/cfg-test/workflow.baml"),
@@ -1780,7 +1796,8 @@ let response = baml.http.fetch("https://example.com");
 response.status
 }
 "#,
-        );
+        )
+        .unwrap();
 
         let graph = build_graph(&db, "Workflow").expect("expected graph for Workflow");
         let call_node = graph
@@ -1824,7 +1841,8 @@ let b = plain(a);
 b
 }
 "#,
-        );
+        )
+        .unwrap();
 
         let graph = build_graph(&db, "Caller").expect("expected graph for Caller");
 
@@ -1875,7 +1893,8 @@ function helper(x: int) -> int { x }
 //# titled helper
 function helper(x: int) -> int { x + 1 }
 "#,
-        );
+        )
+        .unwrap();
 
         assert_eq!(
             build_header_title(&db, "helper"),
@@ -1896,7 +1915,8 @@ function helper(x: int) -> int { x }
 //# second helper
 function helper(x: int) -> int { x + 1 }
 "#,
-        );
+        )
+        .unwrap();
 
         assert_eq!(build_header_title(&db, "helper"), None);
     }
@@ -1922,7 +1942,8 @@ if (x < 0) {
 "ok"
 }
 "#,
-        );
+        )
+        .unwrap();
 
         let graph = build_graph(&db, "Early").expect("expected graph for Early");
         let ret_node = graph
@@ -1970,7 +1991,8 @@ if (x < 0) {
 "later"
 }
 "#,
-        );
+        )
+        .unwrap();
 
         let graph = build_graph(&db, "Early").expect("expected graph for Early");
         let ret_node = graph
@@ -2009,7 +2031,8 @@ test "renders workflow" {
   assert.equal(result, 42)
 }
 "#;
-        db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/tests.baml"), src);
+        db.add_or_update_file_in(root, std::path::Path::new("/cfg-test/tests.baml"), src)
+            .unwrap();
 
         let workflow_graph = build_graph(&db, "Workflow").expect("workflow should have a graph");
         assert!(
@@ -2068,7 +2091,7 @@ client: GPT4
 prompt: `Summarize ${input}`
 }
 "##;
-        db.add_or_update_file_in(root, path, source);
+        db.add_or_update_file_in(root, path, source).unwrap();
 
         for needle in ["client", "GPT4", "prompt", "Summarize ${input}"] {
             let offset = u32::try_from(source.find(needle).expect("needle exists")).unwrap();

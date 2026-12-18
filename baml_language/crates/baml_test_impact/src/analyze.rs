@@ -64,7 +64,7 @@ use baml_base::{LangPackage, Name, SourceFile, SourceRoot, SourceRootKind, line_
 use baml_compiler2_ast::{AstSourceMap, EffectTags, FunctionOrigin};
 use baml_compiler2_hir::{
     body::BodyOwnerId,
-    file_package::{file_package, root_relative_path},
+    file_package::file_package,
     item_data::{
         class_data, class_source_map, enum_data, enum_source_map, file_classes, file_enums,
         file_functions, file_impls, file_interfaces, file_lets, file_type_aliases, function_data,
@@ -653,7 +653,7 @@ impl<'db> Builder<'db> {
             .package
             .files(db)
             .iter()
-            .map(|&file| (path_key(&root_relative_path(db, file)), file))
+            .map(|&file| (file.path(db).to_string(), file))
             .collect();
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let mut key_counts: FxHashMap<String, usize> = FxHashMap::default();
@@ -918,7 +918,7 @@ impl<'db> Builder<'db> {
             candidates.push((seg, vec![Target::Impl(item)]));
         }
         let tree = baml_parser::typed_tree(db, file);
-        let file_key = baml_compiler2_ast::init_test_key_from_path(&root_relative_path(db, file));
+        let file_key = baml_compiler2_ast::init_test_key_from_path(file.path(db).as_path());
         for (index, decl) in baml_compiler2_ast::lower_tree::test_decls(&tree)
             .into_iter()
             .enumerate()
@@ -1406,10 +1406,8 @@ impl<'db> Builder<'db> {
         if root == self.package {
             // Every location of this package was given a node when its file
             // was read, and every file is read before edges are built.
-            self.incomplete.insert(format!(
-                "a declaration in `{}` has no node",
-                path_key(&root_relative_path(db, file))
-            ));
+            self.incomplete
+                .insert(format!("a declaration in `{}` has no node", file.path(db)));
         } else if root.kind(db) == SourceRootKind::Stdlib {
             if let Some(node) = self.stdlib_node(target) {
                 edges.insert(node);
@@ -1718,13 +1716,6 @@ fn segment(kind: NodeKind, name: String, span: TextRange) -> Segment {
         header_end: None,
         site: None,
     }
-}
-
-fn path_key(path: &std::path::Path) -> String {
-    path.components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join("/")
 }
 
 fn target_file(db: &dyn baml_compiler2_hir::Db, target: Target<'_>) -> SourceFile {

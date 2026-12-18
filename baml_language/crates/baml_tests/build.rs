@@ -566,7 +566,6 @@ fn generate_project_tests(project: &TestProject, manifest_dir: &str) -> TokenStr
         #[allow(non_snake_case)]
         mod #module_name {
             use baml_db::*;
-            use std::collections::HashMap;
             use insta::{assert_snapshot, with_settings};
             use std::fmt::Write;
             #[allow(unused_imports)]
@@ -788,7 +787,6 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
             use baml_compiler_diagnostics::{DiagnosticPhase, RenderConfig, render_diagnostic};
             use baml_compiler2_hir::compiler2_all_files;
             use crate::stdlib_prefix::check_user_files;
-            use std::path::PathBuf;
 
             let mut db = ProjectDatabase::new();
             let _root = db.workspace(std::path::Path::new("."));
@@ -812,13 +810,7 @@ fn generate_diagnostics_test(project: &TestProject, tier: Tier) -> TokenStream {
             // dominant cost of this suite.
             let diagnostics = check_user_files(&db);
 
-            let mut sources: HashMap<baml_db::FileId, String> = HashMap::new();
-            let mut file_paths: HashMap<baml_db::FileId, PathBuf> = HashMap::new();
-            for source_file in &all_files {
-                let file_id = source_file.file_id(&db);
-                sources.insert(file_id, source_file.text(&db).to_string());
-                file_paths.insert(file_id, source_file.path(&db));
-            }
+            let (sources, file_paths) = crate::utils::sources_to_render(&db, &all_files);
 
             // Diagnostic spans must tightly cover the offending construct, never
             // the leading/trailing whitespace around it (see

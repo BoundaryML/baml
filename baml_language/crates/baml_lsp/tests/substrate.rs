@@ -240,3 +240,39 @@ fn a_reupserted_root_takes_the_current_claim() {
     upsert(&mut state, version("2.0.0"));
     assert_eq!(claimed(&state), version("2.0.0"));
 }
+
+/// A package holds the files its directory shows, so a document opened through
+/// a link in it is the file discovery found there, and not the link's target.
+#[cfg(unix)]
+#[test]
+fn a_document_opened_through_a_link_is_the_package_s_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let at = |path: &str| temp.path().join(path);
+    std::fs::create_dir_all(at("ws/baml_src")).unwrap();
+    std::fs::create_dir(at("outside")).unwrap();
+    std::fs::write(at("outside/linked.baml"), "class A { x int }\n").unwrap();
+    std::os::unix::fs::symlink(at("outside"), at("ws/baml_src/out")).unwrap();
+
+    let mut state = GlobalState::new(Executors::single(Arc::new(ThreadPool::new(1))), None);
+    let root = at("ws");
+    workspace(
+        &mut state,
+        root.to_str().unwrap(),
+        &[("baml_src/out/linked.baml", "class A { x int }\n")],
+    );
+
+    let uri = lsp_types::Url::from_file_path(at("ws/baml_src/out/linked.baml")).unwrap();
+    let path = baml_lsp::paths::canonical_document_path(state.roots(), &uri).unwrap();
+    let applied = state.apply(vec![SourceMutation::SetDisk {
+        path: path.clone(),
+        text: "class B { x int }\n".to_owned(),
+    }]);
+    assert!(applied.rejected.is_empty(), "{:?}", applied.rejected);
+
+    let snap = state.snapshot(RequestCx::default());
+    let db = snap.db();
+    let file = db.get_file(&path).expect("the package holds the document");
+    assert_eq!(file.path(db).as_str(), "baml_src/out/linked.baml");
+    assert_eq!(file.text(db), "class B { x int }\n");
+    assert_eq!(db.root_files(file.source_root(db)), vec![file]);
+}

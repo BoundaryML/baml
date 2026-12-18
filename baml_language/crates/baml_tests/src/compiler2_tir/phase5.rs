@@ -366,7 +366,7 @@ fn file_package_derives_correct_namespaces() {
     let mut found_sys = false;
 
     for file in &files {
-        let path_str = file.path(&db).to_string_lossy().to_string();
+        let path_str = db.file_location(*file).to_string_lossy().to_string();
         // containers.baml is at <builtin>/baml/containers.baml → namespace []
         if path_str == "<builtin>/baml/containers.baml" {
             let pkg_info = file_package(&db, *file);
