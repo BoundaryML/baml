@@ -635,7 +635,19 @@ impl<'a, 'b> Lower<'a, 'b> {
             self.cx.globals_used.borrow_mut().insert(id);
             name.clone()
         };
-        if self.cx.mentions_rust_type(&g.ty) || self.cx.changing_statics().contains(&id) {
+        let changes = self.cx.changing_statics().contains(&id);
+        // A value that holds a handle is made in Rust, which no BAML global
+        // can call for its value: one that never changes is made where it is
+        // read.
+        if !changes
+            && self.cx.mentions_rust_type(&g.ty)
+            && let ConstantExprKind::Call(f, _) = g.value.kind()
+            && let Some(init) = f.kind.as_fun()
+            && !self.cx.kept.borrow().contains(init)
+        {
+            return Expr::Call(vec![self.cx.fn_ref(*init)], vec![]);
+        }
+        if changes || self.cx.mentions_rust_type(&g.ty) {
             return named();
         }
         let ConstantExprKind::Call(f, _) = g.value.kind() else {

@@ -445,6 +445,7 @@ fn handles() {
             "handles::main",
             "handles::show_kinds",
             "handles::show_kept",
+            "handles::show_nowhere",
             "handles::show_seen",
             "handles::show_inferred",
             "handles::chosen",

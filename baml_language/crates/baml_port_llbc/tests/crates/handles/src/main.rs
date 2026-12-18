@@ -303,6 +303,17 @@ impl Kept {
     }
 }
 
+/// A static that holds a handle. Rust makes its value, which a BAML global
+/// can't call for, so it is made where it is read.
+static NOWHERE: Kept = Kept {
+    found: Found::Nowhere,
+    times: 4,
+};
+
+fn show_nowhere() {
+    println!("{} {}", NOWHERE.is_found(), NOWHERE.times);
+}
+
 fn show_kept() {
     let kept = Kept {
         found: Found::at(()),
@@ -320,6 +331,7 @@ fn show_kept() {
 fn main() {
     show_kinds();
     show_kept();
+    show_nowhere();
     show_inferred();
     show_seen();
     for rule in RULES {
