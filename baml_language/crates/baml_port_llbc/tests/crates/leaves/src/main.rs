@@ -112,16 +112,37 @@ fn describe(setup: &hot::Setup) -> String {
     }
 }
 
+fn checked(setup: &hot::Setup) -> usize {
+    #[cfg(debug_assertions)]
+    {
+        setup.checked + 1
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = setup;
+        0
+    }
+}
+
 mod hot {
     pub struct Setup {
         pub mode: super::Mode,
         opened: std::sync::atomic::AtomicUsize,
+        /// Like clap's `ArgMatches::valid_args`: a field that only a build
+        /// with debug assertions has, as the build that is ported does.
+        #[cfg(debug_assertions)]
+        pub checked: usize,
     }
 
     impl Setup {
         pub fn new(mode: super::Mode) -> Setup {
             let opened = Default::default();
-            Setup { mode, opened }
+            Setup {
+                mode,
+                opened,
+                #[cfg(debug_assertions)]
+                checked: 7,
+            }
         }
 
         pub fn open(&self) -> usize {
@@ -181,7 +202,7 @@ fn main() {
     for name in ["auto", "narrow", "odd"] {
         let setup = setup(name);
         setup.open();
-        println!("{} {}", describe(&setup), setup.open());
+        println!("{} {} {}", describe(&setup), setup.open(), checked(&setup));
     }
     for label in ["wide", "narrow", "odd"] {
         match Label::new(label) {

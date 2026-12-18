@@ -156,7 +156,7 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
         add_dependencies(&krate.join("Cargo.toml"), 3, [&tokio])?;
     }
     add_patches(&native.join("Cargo.toml"), &spec.crates)?;
-    cap_lints(&native)?;
+    configure(&native)?;
     if let Some(lock) = &spec.lock
         && !native.join("Cargo.lock").exists()
     {
@@ -558,12 +558,15 @@ fn add_named_crates(out: &Path, file: &Path, fns: &mut [Outlined], crates: &[Kra
 /// Has every build in the workspace `native` cap lints at warnings, as Cargo
 /// does for the crates of a registry: their copies are local packages, whose
 /// lints a `deny` in a manifest, or one newer than the crate, would make
-/// errors. Cargo reads the configuration of the directories above the one it
-/// runs in, which for `baml pack` is in the workspace's target directory.
-fn cap_lints(native: &Path) -> Result<()> {
+/// errors. And has a release build compile what `cfg(debug_assertions)` has,
+/// as the build that was ported did: the port reads the fields and calls the
+/// functions of that one. Cargo reads the configuration of the directories
+/// above the one it runs in, which for `baml pack` is in the workspace's
+/// target directory.
+fn configure(native: &Path) -> Result<()> {
     let dir = native.join(".cargo");
     std::fs::create_dir_all(&dir)?;
-    let config = "[target.'cfg(all())']\nrustflags = [\"--cap-lints\", \"warn\"]\n";
+    let config = "[target.'cfg(all())']\nrustflags = [\"--cap-lints\", \"warn\"]\n\n[profile.release]\ndebug-assertions = true\n";
     std::fs::write(dir.join("config.toml"), config)?;
     Ok(())
 }
