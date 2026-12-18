@@ -61,7 +61,9 @@ class Server {
     ///   just for the handshake.
     /// - `header_read_timeout`: How long a client has to send the complete request
     ///   headers before the connection is closed (default 30s) — a Slowloris defense.
-    ///   A non-positive duration disables it. (HTTP/1 only; HTTP/2 frames its headers.)
+    ///   A non-positive duration disables it. It applies to HTTP/1 headers, and, when
+    ///   both versions are allowed, to a new connection's wait for its first request
+    ///   of either version. It does not bound reading a request body.
     ///
     /// # WebSockets
     /// A request is dispatched to `websocket` instead of `handler` only when it is a

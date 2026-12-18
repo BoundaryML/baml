@@ -8131,6 +8131,7 @@ name = "std_http"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "base64 0.22.1",
  "bex2_abi",
  "bex2_async_io",
  "bex2_heap",

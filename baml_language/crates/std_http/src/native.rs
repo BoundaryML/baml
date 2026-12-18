@@ -919,19 +919,20 @@ async fn consume_response_bytes(
 ) -> Result<(Vec<u8>, bool), HttpRequestError> {
     let state = {
         let mut guard = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+        // A streaming body stays as it is: `write`, `end` and the server
+        // taking it must never see it in another state.
+        if matches!(*guard, ResponseBodyState::Streaming(_)) {
+            return Err(HttpRequestError::Io(
+                "a streaming HTTP response body cannot be read; it is written with `write`"
+                    .to_string(),
+            ));
+        }
         std::mem::replace(&mut *guard, ResponseBodyState::Consumed)
     };
     match state {
         ResponseBodyState::Buffered(bytes) => Ok((bytes, true)),
-        ResponseBodyState::Streaming(chan) => {
-            *state_arc.lock().unwrap_or_else(PoisonError::into_inner) =
-                ResponseBodyState::Streaming(chan);
-            Err(HttpRequestError::Io(
-                "a streaming HTTP response body cannot be read; it is written with `write`"
-                    .to_string(),
-            ))
-        }
-        ResponseBodyState::Consumed => Err(HttpRequestError::Io(
+        // `Streaming` returned above, under the lock.
+        ResponseBodyState::Consumed | ResponseBodyState::Streaming(_) => Err(HttpRequestError::Io(
             "Response body has already been consumed".to_string(),
         )),
         ResponseBodyState::Live(incoming) => {
@@ -1314,10 +1315,16 @@ impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
     }
 
     async fn close(&self) {
-        self.inner
+        let waiter = self
+            .inner
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .close();
+        // Dropping the body is not guaranteed to wake a `next` parked on it;
+        // wake it here, outside the lock, so it sees `Closed` and returns `None`.
+        if let Some(waker) = waiter {
+            waker.wake();
+        }
     }
 }
 
@@ -1463,6 +1470,8 @@ pub(crate) struct SseInner {
     parser: SseParser,
     pending: Vec<SseEvent>,
     error: Option<HttpRequestError>,
+    /// The task of the last `next` left waiting on the body, woken by `close`.
+    waiter: Option<Waker>,
 }
 
 impl SseInner {
@@ -1475,6 +1484,7 @@ impl SseInner {
             parser: SseParser::default(),
             pending: Vec::new(),
             error: None,
+            waiter: None,
         }
     }
 
@@ -1508,12 +1518,29 @@ impl SseInner {
         self.body = None;
     }
 
-    fn close(&mut self) {
+    /// Closes the stream. Returns the waiting `next`'s waker, for the caller
+    /// to wake once the lock is released.
+    #[must_use]
+    fn close(&mut self) -> Option<Waker> {
         self.phase = SsePhase::Closed;
         self.parser.reset();
         self.pending.clear();
         self.error = None;
         self.body = None;
+        self.waiter.take()
+    }
+
+    /// Ends the stream with the total timeout: later calls return `null`.
+    fn expire(&mut self) -> HttpRequestError {
+        self.parser.reset();
+        self.body = None;
+        self.phase = SsePhase::Done;
+        self.waiter = None;
+        HttpRequestError::Timeout {
+            message: "SSE stream read timed out".to_string(),
+            duration: self.total_timeout,
+            timeout_type: "timeout",
+        }
     }
 
     fn poll_batch(
@@ -1547,8 +1574,16 @@ impl SseInner {
                 self.phase = SsePhase::Done;
                 continue;
             };
+            // Past the deadline no new frame is read, even one that already
+            // arrived; events parsed before it are still handed out above.
+            if self.deadline.is_some_and(|d| Instant::now() >= d) {
+                return Poll::Ready(Err(self.expire()));
+            }
             match Pin::new(body).poll_frame(cx) {
-                Poll::Pending => return Poll::Pending,
+                Poll::Pending => {
+                    self.waiter = Some(cx.waker().clone());
+                    return Poll::Pending;
+                }
                 Poll::Ready(Some(Ok(frame))) => {
                     // Trailers carry no events.
                     if let Ok(data) = frame.into_data() {
@@ -1574,10 +1609,10 @@ impl SseInner {
 /// returns. `Ok(None)` once the stream is done or closed; events received
 /// before an error are returned before it.
 async fn next_sse_batch(inner: &Arc<Mutex<SseInner>>) -> Result<Option<String>, HttpRequestError> {
-    let (deadline, total_timeout) = {
-        let s = inner.lock().unwrap_or_else(PoisonError::into_inner);
-        (s.deadline, s.total_timeout)
-    };
+    let deadline = inner
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .deadline;
     let batch = poll_fn(|cx| {
         inner
             .lock()
@@ -1587,33 +1622,19 @@ async fn next_sse_batch(inner: &Arc<Mutex<SseInner>>) -> Result<Option<String>, 
     let Some(deadline) = deadline else {
         return batch.await;
     };
+    // `poll_batch` checks the deadline itself before reading the body, so a
+    // batch that finishes as the timer fires is never a newly read event.
     let remaining = deadline.saturating_duration_since(Instant::now());
-    let res = if remaining.is_zero() {
-        // Out of time, but what is already parsed is still handed out.
-        match inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .poll_batch(&mut Context::from_waker(Waker::noop()))
-        {
-            Poll::Ready(res) => Some(res),
-            Poll::Pending => None,
+    match timeout(remaining, batch).await {
+        Ok(res) => res,
+        Err(_) => {
+            let mut s = inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if s.phase == SsePhase::Closed {
+                return Ok(None);
+            }
+            Err(s.expire())
         }
-    } else {
-        timeout(remaining, batch).await.ok()
-    };
-    if let Some(res) = res {
-        return res;
     }
-    // The stream ends with the timeout: later calls return `null`.
-    let mut s = inner.lock().unwrap_or_else(PoisonError::into_inner);
-    s.parser.reset();
-    s.body = None;
-    s.phase = SsePhase::Done;
-    Err(HttpRequestError::Timeout {
-        message: "SSE stream read timed out".to_string(),
-        duration: total_timeout,
-        timeout_type: "timeout",
-    })
 }
 
 /// Sends the request for an event stream. A non-2xx response is an `Io`
@@ -1681,6 +1702,11 @@ async fn read_body_preview(
                     return Ok((out, true));
                 }
                 out.extend_from_slice(&data);
+                if out.len() == limit {
+                    // The budget is full: stop without waiting for another
+                    // frame, which an open body may never send.
+                    return Ok((out, !incoming.is_end_stream()));
+                }
             }
         }
         Ok((out, false))
@@ -1739,6 +1765,7 @@ fn alloc_sse_stream<'s>(
             parser: SseParser::default(),
             pending: Vec::new(),
             error: None,
+            waiter: None,
         },
     };
     let state = crate::http::_SseState {
@@ -2621,5 +2648,249 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             elapsed < Duration::from_millis(1600),
             "shared connect deadline exceeded: {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn reading_a_streaming_body_never_changes_its_state() {
+        let response = crate::http::_ResponseBody::streaming();
+        let stop = Arc::new(AtomicBool::new(false));
+        let state = Arc::clone(&response.state);
+        let stop_bg = Arc::clone(&stop);
+        // Another thread keeps checking the body while `text` fails on it:
+        // it must never see anything but `Streaming`.
+        let watcher = std::thread::spawn(move || {
+            let mut seen_other = false;
+            while !stop_bg.load(Ordering::Acquire) {
+                let s = state.lock().unwrap();
+                seen_other |= !matches!(*s, ResponseBodyState::Streaming(_));
+            }
+            seen_other
+        });
+        for _ in 0..20_000 {
+            let fut = std::pin::pin!(response.text());
+            match fut.poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(Err(TextError::Io(io))) => {
+                    assert!(io.message.contains("streaming"), "{}", io.message);
+                }
+                _ => panic!("reading a streaming body must fail at once"),
+            }
+        }
+        stop.store(true, Ordering::Release);
+        assert!(!watcher.join().unwrap(), "the body left `Streaming`");
+        assert!(response.stream_channel().is_ok());
+    }
+
+    fn describe_sse(res: &Result<Option<String>, HttpRequestError>) -> String {
+        match res {
+            Ok(None) => "None".to_string(),
+            Ok(Some(batch)) => format!("Some({batch})"),
+            Err(HttpRequestError::Io(m)) => format!("Io({m})"),
+            Err(HttpRequestError::Timeout { message, .. }) => format!("Timeout({message})"),
+        }
+    }
+
+    /// Serves one chunked response on `listener`: `head` is the status line
+    /// and headers, then each of `chunks` after its delay. The connection
+    /// stays open until `release` is set.
+    fn serve_chunked(
+        listener: AsyncTcpListener,
+        head: &'static str,
+        chunks: Vec<(Duration, Vec<u8>)>,
+        release: Arc<AtomicBool>,
+    ) -> bex2_async_io::NativeTaskHandle {
+        spawn_native(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = read_headers(&mut s).await;
+            s.write_all(head.as_bytes()).await.unwrap();
+            for (delay, data) in chunks {
+                bex2_async_io::sleep(delay).await;
+                let mut framed = format!("{:x}\r\n", data.len()).into_bytes();
+                framed.extend_from_slice(&data);
+                framed.extend_from_slice(b"\r\n");
+                s.write_all(&framed).await.unwrap();
+            }
+            while !release.load(Ordering::Acquire) {
+                bex2_async_io::sleep(Duration::from_millis(5)).await;
+            }
+        })
+    }
+
+    const SSE_HEAD: &str = concat!(
+        "HTTP/1.1 200 OK\r\n",
+        "Content-Type: text/event-stream\r\n",
+        "Transfer-Encoding: chunked\r\n",
+        "\r\n"
+    );
+
+    async fn open_test_sse(
+        addr: std::net::SocketAddr,
+        total_timeout: Option<Duration>,
+    ) -> Arc<Mutex<SseInner>> {
+        let resp = execute_http_request_with_options(
+            Method::GET,
+            format!("http://{addr}/events"),
+            Vec::new(),
+            None,
+            total_timeout,
+            Some(Duration::from_secs(2)),
+            &direct_transport(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("SSE request failed"));
+        let deadline = resp.body.deadline;
+        let state = std::mem::replace(
+            &mut *resp.body.state.lock().unwrap(),
+            ResponseBodyState::Consumed,
+        );
+        let ResponseBodyState::Live(body) = state else {
+            panic!("a live body");
+        };
+        Arc::new(Mutex::new(SseInner::new(body, deadline, total_timeout)))
+    }
+
+    #[test]
+    fn sse_close_wakes_a_waiting_next() {
+        use crate::bindings::http::_SseState::Rust as _;
+        run_on_bex_scheduler(2, async {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let release = Arc::new(AtomicBool::new(false));
+            let _server = serve_chunked(listener, SSE_HEAD, Vec::new(), Arc::clone(&release));
+
+            // No timeout and a quiet stream: only `close` can end the wait.
+            let inner = open_test_sse(addr, None).await;
+            struct Flag(AtomicBool);
+            impl std::task::Wake for Flag {
+                fn wake(self: Arc<Self>) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            let flag = Arc::new(Flag(AtomicBool::new(false)));
+            let waker = Waker::from(Arc::clone(&flag));
+            let poll = || {
+                inner
+                    .lock()
+                    .unwrap()
+                    .poll_batch(&mut Context::from_waker(&waker))
+            };
+            assert!(poll().is_pending());
+
+            // `close` wakes the parked `next` itself, rather than relying on
+            // the transport noticing the dropped body.
+            crate::http::_SseState {
+                inner: Arc::clone(&inner),
+            }
+            .close()
+            .await;
+            assert!(
+                flag.0.load(Ordering::Acquire),
+                "`close` did not wake the waiting `next`"
+            );
+            assert!(matches!(poll(), Poll::Ready(Ok(None))));
+            release.store(true, Ordering::Release);
+        });
+    }
+
+    #[test]
+    fn sse_reads_no_new_frame_after_the_deadline() {
+        run_on_bex_scheduler(2, async {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let release = Arc::new(AtomicBool::new(false));
+            let _server = serve_chunked(
+                listener,
+                SSE_HEAD,
+                vec![
+                    (Duration::ZERO, b"data: one\n\n".to_vec()),
+                    (Duration::from_millis(30), b"data: two\n\n".to_vec()),
+                ],
+                Arc::clone(&release),
+            );
+
+            let inner = open_test_sse(addr, Some(Duration::from_millis(250))).await;
+            let first = describe_sse(&next_sse_batch(&inner).await);
+            assert!(first.contains("\"one\""), "{first}");
+
+            // "two" arrives well before the deadline but is not read until
+            // after it.
+            let deadline = inner.lock().unwrap().deadline.unwrap();
+            while Instant::now() < deadline + Duration::from_millis(20) {
+                bex2_async_io::sleep(Duration::from_millis(10)).await;
+            }
+            // An event parsed before the deadline is still handed out.
+            inner.lock().unwrap().pending.push(SseEvent {
+                event: "message".to_string(),
+                data: "parsed".to_string(),
+                id: None,
+            });
+            let parsed = describe_sse(&next_sse_batch(&inner).await);
+            assert!(parsed.contains("\"parsed\""), "{parsed}");
+            let late = describe_sse(&next_sse_batch(&inner).await);
+            assert!(late.starts_with("Timeout("), "{late}");
+            assert_eq!(describe_sse(&next_sse_batch(&inner).await), "None");
+
+            // A closed stream stays `null` past its deadline.
+            let waker = inner.lock().unwrap().close();
+            drop(waker);
+            assert_eq!(describe_sse(&next_sse_batch(&inner).await), "None");
+            release.store(true, Ordering::Release);
+        });
+    }
+
+    #[test]
+    fn sse_error_preview_stops_at_the_limit() {
+        run_on_bex_scheduler(2, async {
+            for (chunked, want_truncated) in [(true, true), (false, false)] {
+                let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let release = Arc::new(AtomicBool::new(false));
+                let release_bg = Arc::clone(&release);
+                // Exactly the limit, with the body left open.
+                let _server = spawn_native(async move {
+                    let (mut s, _) = listener.accept().await.unwrap();
+                    let _ = read_headers(&mut s).await;
+                    let mut out = if chunked {
+                        format!(
+                            "HTTP/1.1 500 Oops\r\nTransfer-Encoding: chunked\r\n\r\n{SSE_ERROR_BODY_LIMIT:x}\r\n"
+                        )
+                    } else {
+                        format!(
+                            "HTTP/1.1 500 Oops\r\nContent-Length: {SSE_ERROR_BODY_LIMIT}\r\n\r\n"
+                        )
+                    }
+                    .into_bytes();
+                    out.extend(std::iter::repeat_n(b'x', SSE_ERROR_BODY_LIMIT));
+                    if chunked {
+                        out.extend_from_slice(b"\r\n");
+                    }
+                    s.write_all(&out).await.unwrap();
+                    while !release_bg.load(Ordering::Acquire) {
+                        bex2_async_io::sleep(Duration::from_millis(5)).await;
+                    }
+                });
+
+                let resp = execute_http_request_with_options(
+                    Method::GET,
+                    format!("http://{addr}/events"),
+                    Vec::new(),
+                    None,
+                    Some(Duration::from_secs(3)),
+                    Some(Duration::from_secs(2)),
+                    &direct_transport(),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("request failed"));
+                assert_eq!(resp.status_code, 500);
+                let started = Instant::now();
+                let res = read_body_preview(&resp.body, SSE_ERROR_BODY_LIMIT).await;
+                let Ok((bytes, truncated)) = res else {
+                    panic!("the preview failed after {:?}", started.elapsed());
+                };
+                assert!(started.elapsed() < Duration::from_secs(1));
+                assert_eq!(bytes.len(), SSE_ERROR_BODY_LIMIT);
+                assert_eq!(truncated, want_truncated, "chunked: {chunked}");
+                release.store(true, Ordering::Release);
+            }
+        });
     }
 }

@@ -25,28 +25,29 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll, Waker},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ::http::{
     HeaderName, HeaderValue, Request as HttpRequest, Response as HttpResponse, StatusCode, Version,
-    header::{CONNECTION, CONTENT_LENGTH, HOST, TRANSFER_ENCODING},
+    header::{CONNECTION, CONTENT_LENGTH, HOST, SEC_WEBSOCKET_KEY, TRANSFER_ENCODING},
 };
 use baml_native_rt::{Any, AsyncCx, AsyncGc, AsyncRoot, Bigint, Bytes, Func, Shared, Str};
+use base64::Engine as _;
 use bex2_async_io::{
-    AsyncTcpListener, AsyncTcpStream, BexHyperExecutor, BexHyperTimer, NativeTaskHandle, TlsStream,
-    sleep, spawn_native, timeout,
+    AsyncTcpListener, AsyncTcpStream, BexHyperExecutor, BexHyperTimer, BexSleep, NativeTaskHandle,
+    TlsStream, sleep, sleep_until, spawn_native, timeout,
 };
 use bytes::Bytes as HyperBytes;
 use futures::{
-    StreamExt as _,
+    FutureExt as _, StreamExt as _,
     channel::{mpsc, oneshot},
-    future::BoxFuture,
+    future::{BoxFuture, Shared as SharedFuture},
     stream::FuturesUnordered,
 };
 use http_body_util::{BodyExt, Full, Limited, combinators::BoxBody};
 use hyper::{
-    body::Incoming,
+    body::{Body, Frame, Incoming, SizeHint},
     rt::{Read as HyperRead, ReadBufCursor, Write as HyperWrite},
     server::conn::{http1, http2},
     service::service_fn,
@@ -220,6 +221,7 @@ struct ConnConfig {
     tls_handshake_timeout: Option<Duration>,
     http: HttpBuilder,
     max_body_size: usize,
+    header_read_timeout: Option<Duration>,
 }
 
 /// hyper's server for the HTTP versions a serve allows.
@@ -344,6 +346,7 @@ pub(crate) async fn serve<'s>(
         tls_handshake_timeout,
         http: HttpBuilder::new(allow_http1, allow_http2, header_read_timeout),
         max_body_size,
+        header_read_timeout,
     });
     let (job_tx, mut jobs) = mpsc::unbounded();
     let conns = Arc::new(ConnSet::default());
@@ -618,9 +621,13 @@ fn build_response(
                 .take_body()
                 .map(|body| body.map_err(|never| match never {}).boxed()),
             ResponseBodyState::Live(_) => {
-                // A fetched response, returned as is: stream it through.
+                // A fetched response, returned as is: stream it through, within
+                // the deadline of the request that fetched it.
                 match std::mem::replace(&mut *state, ResponseBodyState::Consumed) {
-                    ResponseBodyState::Live(incoming) => Some(incoming.map_err(Into::into).boxed()),
+                    ResponseBodyState::Live(incoming) => Some(match body.deadline {
+                        None => incoming.map_err(Into::into).boxed(),
+                        Some(deadline) => DeadlineBody::new(incoming, deadline).boxed(),
+                    }),
                     _ => unreachable!("matched Live above"),
                 }
             }
@@ -634,6 +641,65 @@ fn build_response(
     *resp.status_mut() = status;
     *resp.headers_mut() = header_map;
     resp
+}
+
+/// A fetched body forwarded until its request's deadline: once that passes,
+/// it stops reading `B` and ends with an error, which aborts the response.
+struct DeadlineBody<B> {
+    /// `None` once the deadline passed, which drops (and so stops reading)
+    /// the upstream body.
+    inner: Option<B>,
+    deadline: BexSleep,
+}
+
+impl<B> DeadlineBody<B> {
+    fn new(inner: B, deadline: Instant) -> Self {
+        Self {
+            inner: Some(inner),
+            deadline: sleep_until(deadline),
+        }
+    }
+}
+
+impl<B> Body for DeadlineBody<B>
+where
+    B: Body<Data = HyperBytes> + Unpin,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    type Data = HyperBytes;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<HyperBytes>, Self::Error>>> {
+        let this = self.get_mut();
+        let Some(inner) = &mut this.inner else {
+            return Poll::Ready(None);
+        };
+        // The deadline first, so a body that is always ready cannot outrun it.
+        if Pin::new(&mut this.deadline).poll(cx).is_ready() {
+            this.inner = None;
+            return Poll::Ready(Some(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP response body read timed out",
+            )
+            .into())));
+        }
+        Pin::new(inner)
+            .poll_frame(cx)
+            .map(|frame| frame.map(|frame| frame.map_err(Into::into)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.as_ref().is_none_or(Body::is_end_stream)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner
+            .as_ref()
+            .map_or_else(|| SizeHint::with_exact(0), Body::size_hint)
+    }
 }
 
 // ── Hand-off between connections and `serve` ────────────────────────────────
@@ -657,39 +723,54 @@ struct WsUpgrade {
 }
 
 /// Closes connections of a serve: an upgraded one when the `WsAccept` of its
-/// socket returns, and all of them when the serve ends.
-#[derive(Default)]
+/// socket returns, and all of them when the serve ends. Every connection of
+/// a serve shares its shutdown `Closer`, so each waits on a [`CloseWatch`] of
+/// its own, and closing wakes them all.
 struct Closer {
     closed: AtomicBool,
-    waker: Mutex<Option<Waker>>,
+    /// Dropped to close, which completes `on_close`.
+    signal: Mutex<Option<oneshot::Sender<()>>>,
+    on_close: SharedFuture<oneshot::Receiver<()>>,
+}
+
+impl Default for Closer {
+    fn default() -> Self {
+        let (signal, on_close) = oneshot::channel();
+        Self {
+            closed: AtomicBool::new(false),
+            signal: Mutex::new(Some(signal)),
+            on_close: on_close.shared(),
+        }
+    }
 }
 
 impl Closer {
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
-        let waker = self
-            .waker
+        let signal = self
+            .signal
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        if let Some(waker) = waker {
-            waker.wake();
-        }
+        drop(signal);
     }
 
-    /// Whether this closed; if not, `cx` is woken when it does.
-    fn poll_closed(&self, cx: &Context<'_>) -> bool {
-        if self.closed.load(Ordering::Acquire) {
-            return true;
-        }
-        {
-            let mut waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
-            match &mut *waker {
-                Some(w) if w.will_wake(cx.waker()) => {}
-                slot => *slot = Some(cx.waker().clone()),
-            }
-        }
+    fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    fn watch(&self) -> CloseWatch {
+        CloseWatch(self.on_close.clone())
+    }
+}
+
+/// One waiter on a [`Closer`], with a waker of its own.
+struct CloseWatch(SharedFuture<oneshot::Receiver<()>>);
+
+impl CloseWatch {
+    /// Whether the closer closed; if not, `cx` is woken when it does.
+    fn poll_closed(&mut self, cx: &mut Context<'_>) -> bool {
+        self.0.poll_unpin(cx).is_ready()
     }
 }
 
@@ -703,20 +784,37 @@ struct ConnIo<S> {
     closer: Arc<Closer>,
     /// Closed when the serve ends.
     shutdown: Arc<Closer>,
+    on_close: CloseWatch,
+    on_shutdown: CloseWatch,
     _permit: ConnPermit,
 }
 
 impl<S> ConnIo<S> {
+    fn new(io: S, closer: Arc<Closer>, shutdown: Arc<Closer>, permit: ConnPermit) -> Self {
+        Self {
+            io,
+            on_close: closer.watch(),
+            on_shutdown: shutdown.watch(),
+            closer,
+            shutdown,
+            _permit: permit,
+        }
+    }
+
     fn is_closed(&self) -> bool {
-        self.closer.closed.load(Ordering::Acquire) || self.shutdown.closed.load(Ordering::Acquire)
+        self.closer.is_closed() || self.shutdown.is_closed()
     }
 
     /// Turns a `Pending` of the connection into the end of it if a closer
     /// closed; otherwise either closing wakes `cx`.
-    fn pending_or_closed<T>(&self, cx: &Context<'_>, closed: impl FnOnce() -> T) -> Poll<T> {
+    fn pending_or_closed<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        closed: impl FnOnce() -> T,
+    ) -> Poll<T> {
         // Both register the waker, so either closing wakes the connection.
-        let by_closer = self.closer.poll_closed(cx);
-        let by_shutdown = self.shutdown.poll_closed(cx);
+        let by_closer = self.on_close.poll_closed(cx);
+        let by_shutdown = self.on_shutdown.poll_closed(cx);
         if by_closer || by_shutdown {
             Poll::Ready(closed())
         } else {
@@ -731,16 +829,17 @@ fn conn_closed() -> io::Error {
 
 impl<S: HyperRead + Unpin> HyperRead for ConnIo<S> {
     fn poll_read(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: ReadBufCursor<'_>,
     ) -> Poll<io::Result<()>> {
-        if self.is_closed() {
+        let this = self.get_mut();
+        if this.is_closed() {
             // End of stream.
             return Poll::Ready(Ok(()));
         }
-        match Pin::new(&mut self.io).poll_read(cx, buf) {
-            Poll::Pending => self.pending_or_closed(cx, || Ok(())),
+        match Pin::new(&mut this.io).poll_read(cx, buf) {
+            Poll::Pending => this.pending_or_closed(cx, || Ok(())),
             ready @ Poll::Ready(_) => ready,
         }
     }
@@ -748,25 +847,27 @@ impl<S: HyperRead + Unpin> HyperRead for ConnIo<S> {
 
 impl<S: HyperWrite + Unpin> HyperWrite for ConnIo<S> {
     fn poll_write(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if self.is_closed() {
+        let this = self.get_mut();
+        if this.is_closed() {
             return Poll::Ready(Err(conn_closed()));
         }
-        match Pin::new(&mut self.io).poll_write(cx, buf) {
-            Poll::Pending => self.pending_or_closed(cx, || Err(conn_closed())),
+        match Pin::new(&mut this.io).poll_write(cx, buf) {
+            Poll::Pending => this.pending_or_closed(cx, || Err(conn_closed())),
             ready @ Poll::Ready(_) => ready,
         }
     }
 
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if self.is_closed() {
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.is_closed() {
             return Poll::Ready(Err(conn_closed()));
         }
-        match Pin::new(&mut self.io).poll_flush(cx) {
-            Poll::Pending => self.pending_or_closed(cx, || Err(conn_closed())),
+        match Pin::new(&mut this.io).poll_flush(cx) {
+            Poll::Pending => this.pending_or_closed(cx, || Err(conn_closed())),
             ready @ Poll::Ready(_) => ready,
         }
     }
@@ -780,15 +881,16 @@ impl<S: HyperWrite + Unpin> HyperWrite for ConnIo<S> {
     }
 
     fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        if self.is_closed() {
+        let this = self.get_mut();
+        if this.is_closed() {
             return Poll::Ready(Err(conn_closed()));
         }
-        match Pin::new(&mut self.io).poll_write_vectored(cx, bufs) {
-            Poll::Pending => self.pending_or_closed(cx, || Err(conn_closed())),
+        match Pin::new(&mut this.io).poll_write_vectored(cx, bufs) {
+            Poll::Pending => this.pending_or_closed(cx, || Err(conn_closed())),
             ready @ Poll::Ready(_) => ready,
         }
     }
@@ -911,14 +1013,18 @@ async fn accept_loop(
             sleep(Duration::from_millis(10)).await;
             continue;
         };
-        if conns.closed.load(Ordering::Acquire) {
-            return;
-        }
         let id = conns.next_id.fetch_add(1, Ordering::Relaxed);
         let entry = ConnEntry {
             set: Arc::clone(&conns),
             id,
         };
+        // Spawn and register under the lock: the connection's `ConnEntry`
+        // takes the same lock to unregister, so it cannot finish before it is
+        // registered. Spawning only queues the task, so this cannot deadlock.
+        let mut tasks = conns.tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        if conns.closed.load(Ordering::Acquire) {
+            return;
+        }
         let task = spawn_native(run_connection(
             tcp,
             Arc::clone(&config),
@@ -927,12 +1033,7 @@ async fn accept_loop(
             Arc::clone(&shutdown),
             entry,
         ));
-        let mut tasks = conns.tasks.lock().unwrap_or_else(PoisonError::into_inner);
-        if conns.closed.load(Ordering::Acquire) {
-            task.cancel();
-        } else {
-            tasks.insert(id, task);
-        }
+        tasks.insert(id, task);
     }
 }
 
@@ -946,12 +1047,7 @@ async fn run_connection(
 ) {
     let closer = Arc::new(Closer::default());
     let Some(tls) = &config.tls else {
-        let io = ConnIo {
-            io: tcp,
-            closer: Arc::clone(&closer),
-            shutdown,
-            _permit: permit,
-        };
+        let io = ConnIo::new(tcp, Arc::clone(&closer), shutdown, permit);
         serve_io(io, &config, jobs, closer).await;
         return;
     };
@@ -968,12 +1064,7 @@ async fn run_connection(
             Err(_) => return,
         },
     };
-    let io = ConnIo {
-        io: stream,
-        closer: Arc::clone(&closer),
-        shutdown,
-        _permit: permit,
-    };
+    let io = ConnIo::new(stream, Arc::clone(&closer), shutdown, permit);
     serve_io(io, &config, jobs, closer).await;
 }
 
@@ -986,7 +1077,10 @@ async fn serve_io<S>(
     S: HyperRead + HyperWrite + Unpin + Send + 'static,
 {
     let max_body_size = config.max_body_size;
+    let dispatched = Arc::new(AtomicBool::new(false));
+    let first_request = Arc::clone(&dispatched);
     let service = service_fn(move |req: HttpRequest<Incoming>| {
+        first_request.store(true, Ordering::Release);
         let jobs = jobs.clone();
         let closer = Arc::clone(&closer);
         async move {
@@ -997,18 +1091,68 @@ async fn serve_io<S>(
     });
     // Errors end only this connection: a client that hung up, a malformed
     // request, or a header read timeout.
-    let _ = match &config.http {
-        HttpBuilder::Auto(builder) => builder.serve_connection_with_upgrades(io, service).await,
-        HttpBuilder::Http1(builder) => builder
-            .serve_connection(io, service)
-            .with_upgrades()
-            .await
-            .map_err(Into::into),
-        HttpBuilder::Http2(builder) => builder
-            .serve_connection(io, service)
-            .await
-            .map_err(Into::into),
-    };
+    match &config.http {
+        HttpBuilder::Auto(builder) => {
+            let conn = builder.serve_connection_with_upgrades(io, service);
+            match config.header_read_timeout {
+                // hyper-util reads the first bytes, to tell HTTP/2 from
+                // HTTP/1, with no timer, and HTTP/1's header timeout starts
+                // only after that. So the first request must arrive within
+                // `header_read_timeout`, or the connection is dropped.
+                Some(limit) => {
+                    let _ = FirstRequestDeadline::new(conn, dispatched, limit).await;
+                }
+                None => {
+                    let _ = conn.await;
+                }
+            }
+        }
+        HttpBuilder::Http1(builder) => {
+            let _ = builder.serve_connection(io, service).with_upgrades().await;
+        }
+        HttpBuilder::Http2(builder) => {
+            let _ = builder.serve_connection(io, service).await;
+        }
+    }
+}
+
+/// Runs `conn`, or gives up on it (`None`) if `dispatched` is not set within
+/// a time limit.
+struct FirstRequestDeadline<F> {
+    conn: Pin<Box<F>>,
+    dispatched: Arc<AtomicBool>,
+    /// `None` once the first request was dispatched in time.
+    deadline: Option<BexSleep>,
+}
+
+impl<F> FirstRequestDeadline<F> {
+    fn new(conn: F, dispatched: Arc<AtomicBool>, limit: Duration) -> Self {
+        Self {
+            conn: Box::pin(conn),
+            dispatched,
+            deadline: Some(sleep(limit)),
+        }
+    }
+}
+
+impl<F: Future> Future for FirstRequestDeadline<F> {
+    type Output = Option<F::Output>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if let Poll::Ready(result) = this.conn.as_mut().poll(cx) {
+            return Poll::Ready(Some(result));
+        }
+        if let Some(deadline) = &mut this.deadline
+            && Pin::new(deadline).poll(cx).is_ready()
+        {
+            if !this.dispatched.load(Ordering::Acquire) {
+                return Poll::Ready(None);
+            }
+            this.deadline = None;
+        }
+        Poll::Pending
+    }
 }
 
 async fn handle_request(
@@ -1065,12 +1209,357 @@ async fn handle_request(
 }
 
 /// The `101 Switching Protocols` answer to `req` if it is a complete RFC 6455
-/// opening handshake over HTTP/1.1; tungstenite checks the request and
-/// derives `Sec-WebSocket-Accept`.
+/// opening handshake over HTTP/1.1; tungstenite checks the rest of the
+/// request and derives `Sec-WebSocket-Accept`.
 fn websocket_handshake<B>(req: &HttpRequest<B>) -> Option<HttpResponse<ServerBody>> {
-    if req.version() != Version::HTTP_11 {
+    if req.version() != Version::HTTP_11 || !valid_websocket_key(req) {
         return None;
     }
     tungstenite::handshake::server::create_response_with_body(req, || full_body(HyperBytes::new()))
         .ok()
+}
+
+/// Whether `req` has the one `Sec-WebSocket-Key` RFC 6455 requires: 16 bytes
+/// in base64. tungstenite takes any key.
+fn valid_websocket_key<B>(req: &HttpRequest<B>) -> bool {
+    let mut keys = req.headers().get_all(SEC_WEBSOCKET_KEY).iter();
+    match (keys.next(), keys.next()) {
+        (Some(key), None) => base64::engine::general_purpose::STANDARD
+            .decode(key.as_bytes())
+            .is_ok_and(|key| key.len() == 16),
+        _ => false,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::items_after_statements, unsafe_code)]
+mod tests {
+    extern crate bex2_runtime;
+
+    use std::{
+        future::Future,
+        io::Read as _,
+        net::SocketAddr,
+        ptr,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use bex2_abi::{OSWorker, Runtime};
+    use bex2_heap::StackMaps;
+    use bex2_heap_types::Value;
+    use bex2_scheduler::{BexScheduler, task_sleep_ns};
+    use futures::task::{ArcWake, waker};
+    use http_body_util::StreamBody;
+
+    use super::*;
+
+    // A copy of `native.rs`'s test harness, whose helpers are private to it.
+    static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
+    static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
+
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let _guard = TEST_SCHED_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _ = bex2_netpoll::BexNetPoller::global();
+
+        let done = Arc::new(Mutex::new(None::<T>));
+        let done_bg = Arc::clone(&done);
+        let stop_root = Arc::new(AtomicBool::new(false));
+        let stop_root_bg = Arc::clone(&stop_root);
+
+        let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+        let sched = BexScheduler::with_worker_count(Arc::clone(&rt), workers);
+        let mut main_worker = OSWorker::new(Arc::clone(&rt));
+
+        let _handle = sched.spawn_native_future(async move {
+            let _stop = StopOnDrop(stop_root_bg);
+            let val = fut.await;
+            *done_bg.lock().unwrap() = Some(val);
+        });
+
+        STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
+
+        unsafe extern "C" fn wait_root(
+            mut worker: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            out: *mut Value,
+        ) -> *mut OSWorker {
+            let flag = unsafe { &*(STOP_FLAG_PTR.load(Ordering::Acquire) as *const AtomicBool) };
+            while !flag.load(Ordering::Acquire) {
+                worker = unsafe { task_sleep_ns(worker, 2_000_000, false) };
+            }
+            if !out.is_null() {
+                unsafe { *out = Value::NULL };
+            }
+            worker
+        }
+
+        let _ = unsafe { sched.run_rust_root_task(&mut main_worker, wait_root, ptr::null(), 0) };
+
+        done.lock()
+            .unwrap()
+            .take()
+            .expect("future panicked or exited without storing result")
+    }
+
+    // ── DeadlineBody ────────────────────────────────────────────────────────
+
+    type TestFrame = Result<Frame<HyperBytes>, std::convert::Infallible>;
+
+    #[test]
+    fn deadline_body_forwards_frames_before_its_deadline() {
+        run_on_bex_scheduler(2, async {
+            let frames =
+                futures::stream::iter([TestFrame::Ok(Frame::data(HyperBytes::from_static(b"hi")))]);
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let collected = DeadlineBody::new(StreamBody::new(frames), deadline)
+                .collect()
+                .await
+                .expect("within the deadline");
+            assert_eq!(&collected.to_bytes()[..], b"hi");
+        });
+    }
+
+    #[test]
+    fn deadline_body_ends_with_an_error_at_its_deadline() {
+        run_on_bex_scheduler(2, async {
+            // An upstream that never sends.
+            let silent = StreamBody::new(futures::stream::pending::<TestFrame>());
+            let mut body = DeadlineBody::new(silent, Instant::now() + Duration::from_millis(100));
+            let err = body.frame().await.expect("an error frame").unwrap_err();
+            assert!(err.to_string().contains("timed out"), "{err}");
+            assert!(body.frame().await.is_none(), "ends after the error");
+            assert!(body.inner.is_none(), "stops reading upstream");
+
+            // An upstream that is always ready cannot outrun the deadline.
+            let endless = StreamBody::new(futures::stream::repeat_with(|| {
+                TestFrame::Ok(Frame::data(HyperBytes::from_static(b"x")))
+            }));
+            let mut body = DeadlineBody::new(endless, Instant::now());
+            assert!(body.frame().await.expect("a frame").is_err());
+        });
+    }
+
+    // ── Closer ──────────────────────────────────────────────────────────────
+
+    #[derive(Default)]
+    struct CountWakes(AtomicUsize);
+
+    impl ArcWake for CountWakes {
+        fn wake_by_ref(arc_self: &Arc<Self>) {
+            arc_self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn closing_wakes_every_watcher() {
+        let closer = Closer::default();
+        let counts: Vec<Arc<CountWakes>> = (0..3).map(|_| Arc::default()).collect();
+        let mut watches: Vec<CloseWatch> = counts.iter().map(|_| closer.watch()).collect();
+        for (watch, count) in watches.iter_mut().zip(&counts) {
+            let waker = waker(Arc::clone(count));
+            assert!(!watch.poll_closed(&mut Context::from_waker(&waker)));
+        }
+        assert!(!closer.is_closed());
+
+        closer.close();
+        assert!(closer.is_closed());
+        for (watch, count) in watches.iter_mut().zip(&counts) {
+            assert_eq!(count.0.load(Ordering::SeqCst), 1, "every watcher is woken");
+            let waker = waker(Arc::clone(count));
+            assert!(watch.poll_closed(&mut Context::from_waker(&waker)));
+        }
+        // A watch taken after closing sees it at once.
+        let waker = futures::task::noop_waker();
+        assert!(closer.watch().poll_closed(&mut Context::from_waker(&waker)));
+    }
+
+    // ── Accept loop ─────────────────────────────────────────────────────────
+
+    /// No connection registered, and only the accept loop's permit held.
+    const IDLE: (usize, usize) = (0, 1);
+
+    struct TestServer {
+        addr: SocketAddr,
+        conns: Arc<ConnSet>,
+        limit: Arc<ConnLimit>,
+        _jobs: mpsc::UnboundedReceiver<Job>,
+        _tasks: ServeTasks,
+    }
+
+    impl TestServer {
+        async fn start(
+            allow_http1: bool,
+            allow_http2: bool,
+            header_read_timeout: Option<Duration>,
+        ) -> Self {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let config = Arc::new(ConnConfig {
+                tls: None,
+                tls_handshake_timeout: None,
+                http: HttpBuilder::new(allow_http1, allow_http2, header_read_timeout),
+                max_body_size: 1024,
+                header_read_timeout,
+            });
+            let (job_tx, jobs) = mpsc::unbounded();
+            let conns = Arc::new(ConnSet::default());
+            let limit = Arc::new(ConnLimit::new(8));
+            let shutdown = Arc::new(Closer::default());
+            let accept = spawn_native(accept_loop(
+                Arc::new(listener),
+                config,
+                job_tx,
+                Arc::clone(&conns),
+                Arc::clone(&limit),
+                Arc::clone(&shutdown),
+            ));
+            Self {
+                addr,
+                limit,
+                _jobs: jobs,
+                _tasks: ServeTasks {
+                    accept,
+                    conns: Arc::clone(&conns),
+                    shutdown,
+                },
+                conns,
+            }
+        }
+
+        fn open_connections(&self) -> (usize, usize) {
+            let registered = self
+                .conns
+                .tasks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len();
+            let permits = self
+                .limit
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+            (registered, permits)
+        }
+
+        /// Waits up to `limit` for every connection to end. The accept loop,
+        /// waiting for the next connection, holds one permit.
+        async fn settle(&self, limit: Duration) -> (usize, usize) {
+            let start = Instant::now();
+            loop {
+                let open = self.open_connections();
+                if open == IDLE || start.elapsed() > limit {
+                    return open;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        }
+    }
+
+    #[test]
+    fn finished_connections_leave_the_registry() {
+        let open = run_on_bex_scheduler(2, async {
+            let server = TestServer::start(true, false, None).await;
+            // Each connects and hangs up at once, so each connection ends as
+            // soon as it starts.
+            for _ in 0..32 {
+                drop(std::net::TcpStream::connect(server.addr).unwrap());
+            }
+            // Wait until all were accepted, then until they are gone.
+            sleep(Duration::from_millis(100)).await;
+            server.settle(Duration::from_secs(5)).await
+        });
+        assert_eq!(open, IDLE, "(registered tasks, held permits)");
+    }
+
+    #[test]
+    fn auto_mode_drops_a_client_that_sends_nothing() {
+        let (read, elapsed, open) = run_on_bex_scheduler(2, async {
+            let server = TestServer::start(true, true, Some(Duration::from_millis(200))).await;
+            let addr = server.addr;
+            let (tx, rx) = oneshot::channel();
+            std::thread::spawn(move || {
+                let mut client = std::net::TcpStream::connect(addr).unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let start = Instant::now();
+                let read = client.read(&mut [0; 1]).map_err(|e| e.kind());
+                let _ = tx.send((read, start.elapsed()));
+            });
+            let (read, elapsed) = rx.await.unwrap();
+            let open = server.settle(Duration::from_secs(1)).await;
+            (read, elapsed, open)
+        });
+        // The server closed the connection: end of stream, or a reset.
+        assert!(
+            matches!(read, Ok(0) | Err(io::ErrorKind::ConnectionReset)),
+            "{read:?}"
+        );
+        assert!(elapsed < Duration::from_secs(3), "{elapsed:?}");
+        assert_eq!(open, IDLE, "(registered tasks, held permits)");
+    }
+
+    // ── WebSocket handshakes ────────────────────────────────────────────────
+
+    fn handshake_request(key: Option<&str>) -> HttpRequest<()> {
+        let mut req = HttpRequest::builder()
+            .method("GET")
+            .uri("/ws")
+            .version(Version::HTTP_11)
+            .header(HOST, "localhost")
+            .header(CONNECTION, "Upgrade")
+            .header(::http::header::UPGRADE, "websocket")
+            .header(::http::header::SEC_WEBSOCKET_VERSION, "13");
+        if let Some(key) = key {
+            req = req.header(SEC_WEBSOCKET_KEY, key);
+        }
+        req.body(()).unwrap()
+    }
+
+    #[test]
+    fn websocket_handshake_needs_a_16_byte_base64_key() {
+        // The example key of RFC 6455.
+        let ok = websocket_handshake(&handshake_request(Some("dGhlIHNhbXBsZSBub25jZQ==")))
+            .expect("a valid handshake");
+        assert_eq!(ok.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(
+            ok.headers()["sec-websocket-accept"],
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+
+        for key in [
+            None,
+            Some(""),
+            Some("not base64!!"),
+            Some("AAAA"),                             // 3 bytes
+            Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"), // 24 bytes
+        ] {
+            assert!(
+                websocket_handshake(&handshake_request(key)).is_none(),
+                "{key:?}"
+            );
+        }
+
+        let mut two_keys = handshake_request(Some("dGhlIHNhbXBsZSBub25jZQ=="));
+        two_keys.headers_mut().append(
+            SEC_WEBSOCKET_KEY,
+            HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
+        );
+        assert!(websocket_handshake(&two_keys).is_none());
+    }
 }
