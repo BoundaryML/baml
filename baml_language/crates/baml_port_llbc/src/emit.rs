@@ -518,6 +518,12 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
             // there.
             if is_test(d) {
                 let run = Expr::Call(vec![cx.fn_ref(d.def_id)], vec![]);
+                let result = cx.ret_ty(&d.signature.output, &d.generics);
+                let run = if result == B::Void {
+                    Stmt::Expr(run)
+                } else {
+                    Stmt::Tail(run)
+                };
                 fns.push(FnIr {
                     id: None,
                     // Nothing calls a test.
@@ -525,9 +531,9 @@ pub(crate) fn crate_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                     decl: cx.fn_name(d.def_id),
                     ns: cx.ns_of(d.def_id),
                     locals: vec![Local::new(None, B::Void, Origin::Return)],
-                    body: vec![Stmt::Expr(run)],
+                    body: vec![run],
                     params: vec![],
-                    result: B::Void,
+                    result,
                     generics: vec![],
                     is_test: true,
                     should_panic: should_panic(d),

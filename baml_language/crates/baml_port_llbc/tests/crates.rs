@@ -224,6 +224,29 @@ fn leaves() {
 }
 
 #[test]
+fn tested() {
+    port_and_run(
+        "tested",
+        &["tested::main", "tested::notes", "tested::sizes::sizes"],
+        &[],
+        &[],
+    );
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates/tested");
+    let tests = std::fs::read_to_string(out.join("baml_src/tested/tests/tested.tests.baml"));
+    let tests = tests.unwrap();
+    for kept in ["stays_in_rust", "panics_in_rust", "gives_a_result_in_rust"] {
+        let binding = format!("rust function {kept}()");
+        assert!(tests.contains(&binding), "{kept} is not in Rust:\n{tests}");
+    }
+    let ran = run(Command::new(tool("BAML_CLI"))
+        .args(["test", "--native", "--all"])
+        .current_dir(&out));
+    let ran =
+        String::from_utf8_lossy(&ran.stdout).into_owned() + &String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.contains("6 passed, 0 failed"), "{ran}");
+}
+
+#[test]
 fn fallible() {
     port_and_run("fallible", &["fallible::main", "fallible::parse"], &[], &[]);
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates");

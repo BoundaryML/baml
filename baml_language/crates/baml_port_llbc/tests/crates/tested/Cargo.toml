@@ -1,0 +1,10 @@
+[package]
+name = "tested"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+checks = { path = "checks" }
+
+[workspace]
