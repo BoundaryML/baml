@@ -915,6 +915,13 @@ impl Patcher<'_> {
                     let tokens = std::mem::take(&mut m.mac.tokens);
                     m.mac.tokens = self.cfg_if(tokens, dir, here, path, test)?;
                 }
+                syn::Item::Macro(m) => {
+                    let mut tokens = unrestricted(std::mem::take(&mut m.mac.tokens));
+                    if m.mac.path.is_ident("macro_rules") {
+                        tokens = matchers_as_written(tokens);
+                    }
+                    m.mac.tokens = tokens;
+                }
                 _ => {}
             }
         }
@@ -1042,6 +1049,94 @@ fn forwarder(f: &syn::ImplItemFn) -> Option<syn::ImplItemFn> {
             #call
         }
     })
+}
+
+/// `tokens`, those of a macro's definition or use, where each item that is
+/// `pub(crate)`, `pub(super)` or `pub(in ..)` is `pub`: a trait the patch
+/// made public can have such a type in an impl, which rustc rejects. An
+/// import stays as it is, since what it names may not be public.
+fn unrestricted(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    use proc_macro2::{Delimiter, Group, TokenTree};
+    let restricts = |g: &Group| {
+        let mut inner = g.stream().into_iter();
+        g.delimiter() == Delimiter::Parenthesis
+            && match (inner.next(), inner.next()) {
+                (Some(TokenTree::Ident(first)), rest) => {
+                    first == "in" || (rest.is_none() && (first == "crate" || first == "super"))
+                }
+                _ => false,
+            }
+    };
+    let mut out = vec![];
+    let mut tokens = tokens.into_iter().peekable();
+    while let Some(token) = tokens.next() {
+        match token {
+            TokenTree::Group(g) => {
+                let mut opened = Group::new(g.delimiter(), unrestricted(g.stream()));
+                opened.set_span(g.span());
+                out.push(TokenTree::Group(opened));
+            }
+            TokenTree::Ident(public) if public == "pub" => {
+                out.push(TokenTree::Ident(public));
+                if let Some(TokenTree::Group(g)) = tokens.peek()
+                    && restricts(g)
+                    && let Some(restriction) = tokens.next()
+                    && matches!(tokens.peek(), Some(TokenTree::Ident(next)) if next == "use")
+                {
+                    out.push(restriction);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The rules of a `macro_rules!`, without the doc comments in what they
+/// match: rustc skips one there, and the copy is printed with a `#[doc]`
+/// attribute in its place, which a use of the macro would have to have.
+fn matchers_as_written(rules: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
+    use proc_macro2::{Group, TokenStream, TokenTree};
+    fn uncommented(tokens: TokenStream) -> TokenStream {
+        let mut out = vec![];
+        let mut tokens = tokens.into_iter().peekable();
+        while let Some(token) = tokens.next() {
+            match token {
+                TokenTree::Group(g) => {
+                    let mut inner = Group::new(g.delimiter(), uncommented(g.stream()));
+                    inner.set_span(g.span());
+                    out.push(TokenTree::Group(inner));
+                }
+                // All of a doc comment's tokens have the comment as their source.
+                TokenTree::Punct(p)
+                    if p.as_char() == '#'
+                        && p.span().source_text().is_some_and(|t| t.starts_with('/')) =>
+                {
+                    while tokens
+                        .next_if(|t| !matches!(t, TokenTree::Group(_)))
+                        .is_some()
+                    {}
+                    tokens.next();
+                }
+                other => out.push(other),
+            }
+        }
+        out.into_iter().collect()
+    }
+    let mut out = vec![];
+    let mut rules = rules.into_iter().peekable();
+    while let Some(token) = rules.next() {
+        let arrow = matches!(rules.peek(), Some(TokenTree::Punct(p)) if p.as_char() == '=');
+        out.push(match token {
+            TokenTree::Group(matcher) if arrow => {
+                let mut written = Group::new(matcher.delimiter(), uncommented(matcher.stream()));
+                written.set_span(matcher.span());
+                TokenTree::Group(written)
+            }
+            other => other,
+        });
+    }
+    out.into_iter().collect()
 }
 
 fn public() -> syn::Visibility {
@@ -1339,6 +1434,40 @@ mod tests {
         assert_eq!(sources.public_path("k::k::g"), "k::__baml_port_k::g");
         assert_eq!(sources.public_path("k::kk::g"), "k::kk::g");
         assert_eq!(sources.public_path("k::memmem::x"), "k::memmem::x");
+    }
+
+    #[test]
+    fn a_doc_comment_in_a_matcher_is_not_matched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib.rs");
+        std::fs::write(
+            &root,
+            "macro_rules! m {\n    (\n        /// Skipped.\n        a = $a:ident, #[doc = \"kept\"] $(/** Skipped. */ $b:ident)*\n    ) => {\n        /// Kept.\n        fn $a() {}\n    };\n}\n",
+        )
+        .unwrap();
+        let mut sources = Sources::default();
+        patch_crate(&mut sources, Cfg::parse("unix\n"), &root, "k", "k").unwrap();
+        let lib = std::fs::read_to_string(&root).unwrap();
+        assert!(!lib.contains("Skipped"), "{lib}");
+        assert!(lib.contains("kept") && lib.contains("Kept."), "{lib}");
+    }
+
+    #[test]
+    fn restricted_items_of_a_macro_are_public() {
+        let opened = |text: &str| unrestricted(text.parse().unwrap()).to_string();
+        assert_eq!(
+            opened(
+                "m! { pub(super) enum E { A } pub(in crate::a) struct S(pub(crate) u8, pub (crate::T)); }"
+            ),
+            opened("m! { pub enum E { A } pub struct S(pub u8, pub (crate::T)); }")
+        );
+        let import = "pub(crate) use a::B; pub(self) fn f() {}";
+        assert_eq!(opened(import), opened(import));
+        assert!(
+            opened(import).contains("pub (crate) use"),
+            "{}",
+            opened(import)
+        );
     }
 
     #[test]
