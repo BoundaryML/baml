@@ -1294,6 +1294,7 @@ fn rust_for_another_interface_is_not_linked() {
     fs::set_permissions(project.path("bin/rustup"), executable).unwrap();
     let path = std::env::var("PATH").unwrap();
     let output = command(&project.path(""), &["run", "main", "--native"])
+        .env_remove("BAML_RUSTC")
         .env("PATH", format!("{}:{path}", project.path("bin").display()))
         .output()
         .unwrap();

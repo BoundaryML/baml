@@ -986,7 +986,8 @@ pub fn rust_interface_digest(
     root: baml_base::SourceRoot,
 ) -> Digest {
     let mut interface = package_interface(db, root).clone();
-    for (namespace, name) in test_declarations(db, root) {
+    let tests = TestDeclarations::of(db, root);
+    for (namespace, name) in tests.names {
         // The order of what is left is a part of the digest.
         if let Some(functions) = interface.functions.get_mut(&namespace) {
             functions.shift_remove(&name);
@@ -1000,42 +1001,63 @@ pub fn rust_interface_digest(
     }
     interface.functions.retain(|_, names| !names.is_empty());
     interface.values.retain(|_, names| !names.is_empty());
+    interface
+        .namespaces
+        .retain(|namespace| !tests.namespaces.contains(namespace));
     export(db, root, &interface, |dependency| {
         rust_interface_digest(db, dependency)
     })
     .payload_digest()
 }
 
-/// The functions and globals of `root` that only run its tests.
-fn test_declarations(
-    db: &dyn baml_compiler2_hir::Db,
-    root: baml_base::SourceRoot,
-) -> Vec<(Vec<Name>, Name)> {
-    use baml_compiler2_ast::{FunctionOrigin, LetOrigin};
-    use baml_compiler2_hir::item_data::{function_data, let_data};
-    let driver = root.test_driver(db);
-    let mut declarations = Vec::new();
-    for &file in root.files(db) {
-        let namespace = file_package::file_package(db, file).namespace_path;
-        for (name, contribution) in &baml_compiler2_hir::file_symbol_contributions(db, file).values
-        {
-            let is_for_tests = match contribution.definition {
-                _ if driver == Some(file) => true,
-                Definition::Function(function) => {
-                    function_data(db, function).metadata.origin == FunctionOrigin::TestInitializer
+/// What a package declares only to run its tests.
+struct TestDeclarations {
+    /// The functions and globals, with their namespaces.
+    names: Vec<(Vec<Name>, Name)>,
+    /// The namespaces with no other declaration.
+    namespaces: BTreeSet<Vec<Name>>,
+}
+
+impl TestDeclarations {
+    fn of(db: &dyn baml_compiler2_hir::Db, root: baml_base::SourceRoot) -> Self {
+        use baml_compiler2_ast::{FunctionOrigin, LetOrigin};
+        use baml_compiler2_hir::item_data::{function_data, let_data};
+        let driver = root.test_driver(db);
+        let mut names = Vec::new();
+        let mut namespaces = BTreeSet::new();
+        let mut others = BTreeSet::new();
+        for &file in root.files(db) {
+            let namespace = file_package::file_package(db, file).namespace_path;
+            let symbols = baml_compiler2_hir::file_symbol_contributions(db, file);
+            let mut has_others = !symbols.types.is_empty();
+            for (name, contribution) in &symbols.values {
+                let is_for_tests = match contribution.definition {
+                    _ if driver == Some(file) => true,
+                    Definition::Function(function) => {
+                        function_data(db, function).metadata.origin
+                            == FunctionOrigin::TestInitializer
+                    }
+                    Definition::Let(binding) => matches!(
+                        let_data(db, binding).origin,
+                        LetOrigin::TestFile | LetOrigin::TestList
+                    ),
+                    _ => false,
+                };
+                if is_for_tests {
+                    names.push((namespace.clone(), name.clone()));
+                } else {
+                    has_others = true;
                 }
-                Definition::Let(binding) => matches!(
-                    let_data(db, binding).origin,
-                    LetOrigin::TestFile | LetOrigin::TestList
-                ),
-                _ => false,
-            };
-            if is_for_tests {
-                declarations.push((namespace.clone(), name.clone()));
+            }
+            if has_others {
+                others.insert(namespace);
+            } else {
+                namespaces.insert(namespace);
             }
         }
+        namespaces.retain(|namespace| !others.contains(namespace));
+        Self { names, namespaces }
     }
-    declarations
 }
 
 /// A file's callable-throws fragment as the incremental cache persists it:

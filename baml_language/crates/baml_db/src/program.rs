@@ -866,6 +866,18 @@ mod tests {
         db.add_test_driver(app, driver, "function drive() -> int { 1 }")
             .unwrap();
         assert_eq!(digests(&db), before);
+        // A folder with only tests, and a driver in a folder of its own.
+        write(
+            &mut db,
+            "/app/ns_checks/some.baml",
+            "test \"d\" { assert.equal(1, 1) }",
+        );
+        assert_eq!(digests(&db), before);
+        let folder = std::path::Path::new("/app/ns_runner/driver.baml");
+        db.add_test_driver(app, folder, "function drive() -> int { 1 }")
+            .unwrap();
+        db.remove_file(driver);
+        assert_eq!(digests(&db), before);
         // The digest of the whole interface still has them.
         assert_ne!(
             baml_compiler2_hir_ty::package_interface::interface_digest(&db, app),
