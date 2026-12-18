@@ -349,8 +349,7 @@ pub(crate) fn build_interface_def(
         .iter()
         .filter_map(|at| {
             baml_compiler2_hir_ty::lower::interface_assoc_bound(db, iface_loc, at.name.clone())
-                .0
-                .as_ref()
+                .ty()
                 .and_then(baml_type::Ty::as_interface)
                 .map(|bound| (at.name.clone(), to_runtime_interface(&bound)))
         })

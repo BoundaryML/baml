@@ -133,6 +133,29 @@ test "a block for a type that can implement nothing gets one error" {
     assert.equal(diags.length(), 1);
 }
 
+test "a requires binding may use a class whose bound is another requires target" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface Ranked { function rank(self) -> int throws never; }
+        interface Container { type Item; }
+        class Sorted<T extends Ranked> { v: T, implements Container { type Item = T; } }
+        interface Sortable requires Ranked, Container<Item = (Sorted<Self> as Container).Item> {}
+    ` });
+    assert.equal(diags.length(), 0);
+}
+
+test "a requires target that asks for itself is an error" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface Ranked<T> {}
+        interface Container { type Item; }
+        class Sorted<T extends Ranked<T>> { v: T, implements Container { type Item = T; } }
+        interface Sortable requires Ranked<(Sorted<Self> as Container).Item> {}
+    ` });
+    assert.equal(diags.length(), 1);
+    assert.is_true(
+        diags[0].message.includes("interface `Sortable` cannot require `Ranked` as it is written here"),
+    );
+}
+
 interface PictureTag {}
 
 implement PictureTag for int {}

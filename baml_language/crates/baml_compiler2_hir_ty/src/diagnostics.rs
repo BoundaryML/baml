@@ -810,6 +810,17 @@ pub enum TirTypeError {
     AliasCycle {
         name: Name,
     },
+    /// A type alias that has to be known to find out what it stands for
+    /// (`lower::AliasValue::NeedsItself`).
+    AliasNeedsItself {
+        name: Name,
+    },
+    /// The arguments or bindings of a `requires` target ask whether `Self`
+    /// implements that same target.
+    RequiresTargetNeedsItself {
+        interface: DeclName,
+        target: DeclName,
+    },
     /// Class participates in an unconstructable required-field cycle.
     ///
     /// Examples: `class A { b B }; class B { a A }`.
@@ -2348,6 +2359,23 @@ impl TirTypeError {
                 }
                 TirTypeError::AliasCycle { name } => {
                     write!(f, "recursive type alias cycle: {name}")
+                }
+                TirTypeError::AliasNeedsItself { name } => {
+                    write!(
+                        f,
+                        "type alias `{name}` depends on itself: finding out what it stands for \
+                         takes choosing an `implements` block, and the choice depends on `{name}`"
+                    )
+                }
+                TirTypeError::RequiresTargetNeedsItself { interface, target } => {
+                    let target = target.spell(vp);
+                    write!(
+                        f,
+                        "interface `{}` cannot require `{target}` as it is written here: \
+                         reading it asks what `Self` implements, which it is part of; \
+                         write the types out instead",
+                        interface.spell(vp)
+                    )
                 }
                 TirTypeError::ClassCycle { cycle_path, .. } => {
                     write!(f, "class cycle: {cycle_path}")

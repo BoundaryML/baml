@@ -377,9 +377,6 @@ fn class_in_body_impl_for<'db>(
     class: baml_compiler2_hir::loc::ClassLoc<'db>,
     interface_head: &DeclName,
 ) -> Option<baml_compiler2_hir::loc::ImplLoc<'db>> {
-    let file = class.file(db);
-    let pkg = baml_compiler2_hir::file_package::file_package(db, file);
-    let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
     for &impl_loc in baml_compiler2_hir::item_data::class_impls(db, class) {
         let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
         if block.origin != baml_compiler2_ast::ImplOrigin::InBody {
@@ -388,14 +385,7 @@ fn class_in_body_impl_for<'db>(
         if baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc) != Some(class) {
             continue;
         }
-        if let Some(target) = crate::interfaces::resolve_ref_to_interface_name(
-            db,
-            &block.type_refs,
-            block.interface_target,
-            pkg_items,
-            &pkg.namespace_path,
-        ) && target == *interface_head
-        {
+        if crate::impls::block_interface(db, impl_loc).as_ref() == Some(interface_head) {
             return Some(impl_loc);
         }
     }
@@ -493,18 +483,7 @@ pub fn impl_is_cleanup<'db>(db: &'db dyn baml_compiler2_hir::Db, impl_block: Imp
     };
     match impl_block {
         DeclRef::Source(impl_loc) => {
-            let file = impl_loc.file(db);
-            let pkg = baml_compiler2_hir::file_package::file_package(db, file);
-            let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
-            let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
-            crate::interfaces::resolve_ref_to_interface_name(
-                db,
-                &block.type_refs,
-                block.interface_target,
-                pkg_items,
-                &pkg.namespace_path,
-            )
-            .is_some_and(|target| target == cleanup_head)
+            crate::impls::block_interface(db, impl_loc).as_ref() == Some(&cleanup_head)
         }
         DeclRef::External(ext_impl) => extern_impl_row(db, ext_impl).interface.name == cleanup_head,
     }
@@ -768,7 +747,7 @@ pub fn interface_method_names<'db>(
 }
 
 /// The interfaces `interface` DIRECTLY requires, by head. A source
-/// declaration's targets are lowered as constraint heads; an exported row
+/// declaration's targets are read from names alone; an exported row
 /// carries its transitive closure, of which the direct targets are a
 /// subset — the closure walk below is what makes the two agree.
 fn interface_requires_heads<'db>(
@@ -776,23 +755,11 @@ fn interface_requires_heads<'db>(
     interface: InterfaceRef<'db>,
 ) -> Vec<DeclName> {
     match interface {
-        DeclRef::Source(interface) => {
-            let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-            let package = baml_compiler2_hir::file_package::file_package(db, interface.file(db));
-            let items = baml_compiler2_hir::package::package_items(db, package.root);
-            data.requires
-                .iter()
-                .filter_map(|&target| {
-                    crate::interfaces::resolve_ref_to_interface_name(
-                        db,
-                        &data.type_refs,
-                        target,
-                        items,
-                        &package.namespace_path,
-                    )
-                })
-                .collect()
-        }
+        DeclRef::Source(interface) => crate::impls::required_names(db, interface)
+            .iter()
+            .flatten()
+            .cloned()
+            .collect(),
         DeclRef::External(interface) => extern_interface_row(db, interface)
             .requires
             .iter()

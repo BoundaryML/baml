@@ -259,7 +259,7 @@ pub(crate) fn package_declared_aliases(
     for alias in crate::layout::package_aliases(db, pkg) {
         if crate::layout::alias_generic_params(db, alias).is_empty() {
             out.entry(crate::layout::alias_head(db, alias))
-                .or_insert_with(|| crate::layout::alias_value(db, alias));
+                .or_insert_with(|| crate::facts::alias_as_value(db, alias));
         }
     }
 }
@@ -673,7 +673,7 @@ impl<'db> InterfaceDeclScope<'db> {
 /// surfaces them exactly once; every referencing site reuses the type and drops the
 /// diagnostics. `None` when the associated type has no default.
 #[allow(clippy::needless_pass_by_value)]
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), cycle_result = associated_type_default_cycle_result)]
 pub fn interface_associated_type_default<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
@@ -700,6 +700,17 @@ pub fn interface_associated_type_default<'db>(
             .map(|error| crate::lower::lowering_diag_error(&error.kind)),
     );
     Some((crate::lower::reject_holes(&lowered), diagnostics))
+}
+
+// Salsa needs the type that the query returns.
+#[expect(clippy::unnecessary_wraps)]
+fn associated_type_default_cycle_result<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _iface_loc: baml_compiler2_hir::loc::InterfaceLoc<'db>,
+    _name: Name,
+) -> Option<(Ty, Vec<TirTypeError>)> {
+    Some((Ty::Error, Vec::new()))
 }
 
 /// An interface's declared fields with their types resolved against the
@@ -989,8 +1000,9 @@ pub fn resolve_path_to_interface_identity<'db>(
     resolved_interface_from_ty(db, ty)
 }
 
-/// The `TypeRef`-arena twin of [`resolve_path_to_interface_identity`], for
-/// callers holding firewall data rather than an AST node.
+/// [`resolve_path_to_interface_identity`] for callers holding firewall data
+/// rather than an AST node, read from names alone
+/// ([`resolve_ref_to_interface_name`]).
 pub fn resolve_ref_to_interface_identity<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
@@ -1003,34 +1015,26 @@ pub fn resolve_ref_to_interface_identity<'db>(
 }
 
 /// The interface a written reference NAMES, whichever lane declares it —
-/// the head alone, with no source item required. `None` when the reference
-/// does not lower to an interface.
-pub fn resolve_ref_to_interface_name(
-    db: &dyn baml_compiler2_hir::Db,
+/// the head alone, with no source item required, and without lowering the
+/// reference's arguments or bindings. `None` when the reference names no
+/// interface, or names one through an alias on a rejected cycle.
+pub fn resolve_ref_to_interface_name<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
     target: baml_compiler2_hir::type_ref::TypeRefId,
-    pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
+    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
     current_ns: &[Name],
 ) -> Option<DeclName> {
-    let mut diagnostics = Vec::new();
-    let ty = lower_ref_in_at(
-        &LowerScope {
-            db,
-            package_items: pkg_items,
-            ns_context: current_ns,
-            generic_params: &[],
-            bounds: &TypeVarBoundsMap::default(),
-            self_ty: None,
-        },
-        store,
-        target,
-        crate::lower::TypePosition::ConstraintHead,
-        &mut diagnostics,
-    );
-    match ty {
-        Ty::Interface(qtn, ..) => Some(qtn),
-        _ => None,
+    let ctx = crate::lower::lower_ctx_for_package(db, pkg_items, current_ns.to_vec());
+    let named = crate::written_head::named_interface(&ctx, store, target)?;
+    let rejected = |alias: &DeclName| {
+        crate::alias::alias_standing(db, alias, crate::alias::AliasPlace::Head)
+            == crate::alias::AliasStanding::Rejected
+    };
+    if named.through.iter().any(rejected) {
+        return None;
     }
+    Some(named.name)
 }
 
 /// Shared tail of the two `resolve_*_to_interface_identity` functions.
@@ -2309,7 +2313,7 @@ fn determine_concrete<'db>(
     let mut declarers: Vec<baml_type::Interface> = Vec::new();
     let declares = |name: &DeclName| interface_declares_member(db, name, member, ns);
     let implemented = match ns {
-        MemberNamespace::Type => crate::impls::impl_headers_for_type(db, viewer, base, declares),
+        MemberNamespace::Type => crate::impls::impl_headers_for_type(db, viewer, base, member),
         MemberNamespace::Value => crate::impls::impl_views_for_type(db, viewer, base, declares),
     };
     for interface in implemented {
@@ -2442,6 +2446,15 @@ pub fn interface_declares_member(
     }
     projection_interface_loc(db, qtn)
         .is_some_and(|loc| interface_declares_member_at(db, loc, member, ns))
+}
+
+/// Whether `interface` itself declares the associated type `member`.
+pub(crate) fn declares_associated_type(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: &DeclName,
+    member: &Name,
+) -> bool {
+    interface_declares_member(db, interface, member, MemberNamespace::Type)
 }
 
 fn interface_declares_member_at(

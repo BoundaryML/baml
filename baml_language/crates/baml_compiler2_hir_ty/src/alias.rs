@@ -14,17 +14,21 @@
 //! which is what lets every later query read an alias's body without first
 //! asking whether that is safe.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use baml_base::Name;
 use baml_compiler2_hir::{
     contributions::Definition,
+    item_data::GenericParamData,
     type_ref::{TypeRefId, TypeRefKind, TypeRefStore},
 };
 use baml_type::{DeclName, ParamTy, Ty};
 
-use crate::lower::{
-    ConcreteProjections, LowerCtx, ResolvedTypeDefinition, lower_ctx_for_file, qualify_def,
+use crate::{
+    lower::{
+        ConcreteProjections, LowerCtx, ResolvedTypeDefinition, lower_ctx_for_file, qualify_def,
+    },
+    written_head::named_interface,
 };
 
 /// What lowering does with a use of an alias.
@@ -33,12 +37,11 @@ pub enum AliasStanding {
     /// A use is replaced by the alias's body.
     Acyclic,
     /// The alias leads back to itself through aliases that take no
-    /// parameters. It denotes a recursive type: a use stays a reference by
-    /// name, and the type algebra unfolds it.
+    /// parameters. It denotes a recursive type: a use as a type of values
+    /// stays a reference by name, and the type algebra unfolds it.
     Recursive,
-    /// The alias leads back to itself through an alias with parameters. That
-    /// is an error at each alias on the cycle, and a use of one is the error
-    /// type.
+    /// The alias leads back to itself in a way that has no reading. That is an
+    /// error at each alias on the cycle, and a use of one is the error type.
     Rejected,
 }
 
@@ -58,13 +61,15 @@ pub enum AliasPlace {
 /// The cycles among one package's aliases.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AliasCycles {
-    /// The aliases on a cycle through an alias with parameters.
+    /// The aliases on a cycle that has no reading: one through an alias with
+    /// parameters, or one where what an alias is takes what it is
+    /// (`type A = B; type B = A`).
     rejected: BTreeSet<DeclName>,
-    /// The parameterless aliases on a cycle of parameterless aliases, with
-    /// whether reading the alias's body is enough to come back to it. If not,
-    /// the cycle also needs the defaults of the interface the alias names,
-    /// and only a use at [`AliasPlace::Value`] reads those.
-    recursive: BTreeMap<DeclName, bool>,
+    /// The other aliases on a cycle. Each has a body that says what it is:
+    /// `type D = I<D>` is an `I`. At [`AliasPlace::Head`] a use is replaced by
+    /// that body, once, and the uses inside it are at [`AliasPlace::Value`] and
+    /// stay names.
+    recursive: BTreeSet<DeclName>,
 }
 
 impl AliasCycles {
@@ -72,9 +77,9 @@ impl AliasCycles {
         if self.rejected.contains(alias) {
             return AliasStanding::Rejected;
         }
-        match (self.recursive.get(alias), place) {
-            (Some(true), _) | (Some(false), AliasPlace::Value) => AliasStanding::Recursive,
-            (Some(false), AliasPlace::Head) | (None, _) => AliasStanding::Acyclic,
+        match place {
+            AliasPlace::Value if self.recursive.contains(alias) => AliasStanding::Recursive,
+            AliasPlace::Value | AliasPlace::Head => AliasStanding::Acyclic,
         }
     }
 
@@ -119,6 +124,7 @@ enum Reading {
 }
 
 type Node = (DeclName, Reading);
+type Graph = HashMap<Node, HashSet<Node>>;
 
 /// The cycles among the aliases of the package at `root`.
 ///
@@ -131,8 +137,13 @@ type Node = (DeclName, Reading);
 /// interface Node { type Next = Boxed<int> }
 /// ```
 ///
-/// A class is not: lowering a class's name reads nothing of its fields. That
-/// is why recursion through a class is allowed.
+/// The headers of `implements` blocks are not. A projection from a class looks
+/// in them, but which ones depends on types and not on names alone, so an
+/// alias that needs itself that way is found while it is lowered
+/// (`lower::AliasValue::NeedsItself`).
+///
+/// Neither is a class: lowering a class's name reads nothing of its fields.
+/// That is why recursion through a class is allowed.
 ///
 /// A package cannot name a package that depends on it, so no cycle leaves
 /// the package.
@@ -141,7 +152,8 @@ pub fn package_alias_cycles(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
 ) -> AliasCycles {
-    let mut graph: HashMap<Node, HashSet<Node>> = HashMap::new();
+    let mut graph = Graph::new();
+    // Each alias, with whether it has parameters.
     let mut aliases: HashMap<DeclName, bool> = HashMap::new();
     for ns in baml_compiler2_hir::package::package_items(db, root)
         .namespaces
@@ -149,36 +161,33 @@ pub fn package_alias_cycles(
     {
         for (name, def) in &ns.types {
             let head = qualify_def(db, *def, name);
+            let node = |reading| (head.clone(), reading);
             match def {
                 Definition::TypeAlias(alias) => {
                     let data = baml_compiler2_hir::item_data::type_alias_data(db, *alias);
                     let ctx = lower_ctx_for_file(db, alias.file(db));
-                    let params: Vec<&Name> = data.generic_params.iter().map(|p| &p.name).collect();
+                    let generics = &data.generic_params;
                     let mentions = |ids: &mut dyn Iterator<Item = TypeRefId>| {
-                        let mut mentions = Mentions::new(&ctx, &params, &data.type_refs);
+                        let mut mentions = Mentions::new(&ctx, generics, &data.type_refs);
                         ids.for_each(|id| mentions.collect(id, AliasPlace::Head));
                         mentions
                     };
                     let value = mentions(&mut data.value.into_iter());
-                    let bounds = data.generic_params.iter().flat_map(|p| p.bounds.iter());
+                    let bounds = generics.iter().flat_map(|p| p.bounds.iter());
                     let whole = mentions(&mut data.value.iter().chain(bounds).copied());
-                    let body = (head.clone(), Reading::Body);
                     for reading in [Reading::Defaults, Reading::Closure] {
                         let named = value.heads().map(|name| (name.clone(), reading));
-                        graph.insert(
-                            (head.clone(), reading),
-                            named.chain([body.clone()]).collect(),
-                        );
+                        graph.insert(node(reading), named.chain([node(Reading::Body)]).collect());
                     }
-                    graph.insert(body, whole.reads().collect());
-                    aliases.insert(head, !params.is_empty());
+                    graph.insert(node(Reading::Body), whole.reads().collect());
+                    aliases.insert(head, !generics.is_empty());
                 }
                 Definition::Interface(interface) => {
                     let data = baml_compiler2_hir::item_data::interface_data(db, *interface);
                     let ctx = lower_ctx_for_file(db, interface.file(db));
-                    let params: Vec<&Name> = data.generic_params.iter().map(|p| &p.name).collect();
-                    let mut defaults = Mentions::new(&ctx, &params, &data.type_refs);
-                    let mut closure = Mentions::new(&ctx, &params, &data.type_refs);
+                    let generics = &data.generic_params;
+                    let mut defaults = Mentions::new(&ctx, generics, &data.type_refs);
+                    let mut closure = Mentions::new(&ctx, generics, &data.type_refs);
                     for assoc in &data.associated_types {
                         if let Some(default) = assoc.default {
                             defaults.collect(default, AliasPlace::Value);
@@ -191,21 +200,23 @@ pub fn package_alias_cycles(
                         closure.collect(*target, AliasPlace::Head);
                     }
                     // Both are lowered under the interface's own bounds.
-                    for bound in data.generic_params.iter().flat_map(|p| p.bounds.iter()) {
+                    for bound in generics.iter().flat_map(|p| p.bounds.iter()) {
                         if data.associated_types.iter().any(|a| a.default.is_some()) {
                             defaults.collect(*bound, AliasPlace::Head);
                         }
                         closure.collect(*bound, AliasPlace::Head);
                     }
                     // A projection from `Self` looks in this interface.
-                    let own = (head.clone(), Reading::Closure);
-                    let of_self = defaults.projects.then_some(own.clone());
+                    let of_self = defaults.projects_from_self.then(|| node(Reading::Closure));
                     graph.insert(
-                        (head, Reading::Defaults),
+                        node(Reading::Defaults),
                         defaults.reads().chain(of_self).collect(),
                     );
                     let next = closure.heads().map(|name| (name.clone(), Reading::Closure));
-                    graph.insert(own, closure.reads().chain(next).collect());
+                    graph.insert(
+                        node(Reading::Closure),
+                        closure.reads().chain(next).collect(),
+                    );
                 }
                 Definition::Class(_)
                 | Definition::Enum(_)
@@ -221,45 +232,70 @@ pub fn package_alias_cycles(
         targets.retain(|target| nodes.contains(target));
     }
     let mut cycles = AliasCycles::default();
+    // Replacing each alias by the next never ends on a cycle of bodies alone.
+    let bodies: Graph = graph
+        .iter()
+        .filter(|(node, _)| is_body(node))
+        .map(|(node, targets)| {
+            let bodies = targets.iter().filter(|target| is_body(target));
+            (node.clone(), bodies.cloned().collect())
+        })
+        .collect();
+    for cycle in baml_type::decl_cycles::cycles(&bodies) {
+        cycles
+            .rejected
+            .extend(cycle.into_iter().map(|(name, _)| name));
+    }
     for cycle in baml_type::decl_cycles::cycles(&graph) {
         // Looking through closures ends by itself: each interface is visited
         // once. So a cycle counts only for the aliases it lowers.
-        let lowered = cycle
-            .iter()
-            .filter(|(name, reading)| aliases.contains_key(name) && *reading != Reading::Closure);
-        if lowered.clone().any(|(name, _)| aliases[name]) {
-            cycles
-                .rejected
-                .extend(lowered.map(|(name, _)| name.clone()));
+        let lowered: Vec<DeclName> = cycle
+            .into_iter()
+            .filter(|(name, reading)| aliases.contains_key(name) && *reading != Reading::Closure)
+            .map(|(name, _)| name)
+            .collect();
+        if lowered.iter().any(|name| aliases[name]) {
+            cycles.rejected.extend(lowered);
         } else {
-            for (name, reading) in lowered {
-                *cycles.recursive.entry(name.clone()).or_default() |= *reading == Reading::Body;
-            }
+            cycles.recursive.extend(lowered);
         }
     }
     cycles
 }
 
-/// The aliases and interfaces named by some of the types one declaration
-/// writes.
+fn is_body((_, reading): &Node) -> bool {
+    *reading == Reading::Body
+}
+
+/// What lowering reads for some of the types that one declaration writes.
 struct Mentions<'a, 'db> {
     ctx: &'a LowerCtx<'db>,
     /// The declaration's own type parameters.
-    params: &'a [&'a Name],
+    generics: &'a [GenericParamData],
     store: &'a TypeRefStore,
+    /// The aliases and interfaces the types name.
     found: Vec<(DeclName, AliasPlace)>,
-    /// Whether any of the types is or holds a projection.
-    projects: bool,
+    /// What projections are from, or go through: where the interface that
+    /// declares the member is looked for.
+    projected: Vec<DeclName>,
+    /// Whether a projection is from `Self`, which looks in the interface that
+    /// writes it.
+    projects_from_self: bool,
 }
 
 impl<'a, 'db> Mentions<'a, 'db> {
-    fn new(ctx: &'a LowerCtx<'db>, params: &'a [&'a Name], store: &'a TypeRefStore) -> Self {
+    fn new(
+        ctx: &'a LowerCtx<'db>,
+        generics: &'a [GenericParamData],
+        store: &'a TypeRefStore,
+    ) -> Self {
         Mentions {
             ctx,
-            params,
+            generics,
             store,
             found: Vec::new(),
-            projects: false,
+            projected: Vec::new(),
+            projects_from_self: false,
         }
     }
 
@@ -273,22 +309,23 @@ impl<'a, 'db> Mentions<'a, 'db> {
 
     /// What lowering the types reads.
     fn reads(&self) -> impl Iterator<Item = Node> {
-        self.found.iter().flat_map(|(name, place)| {
+        let found = self.found.iter().map(|(name, place)| {
             let reading = match place {
                 AliasPlace::Head => Reading::Body,
                 AliasPlace::Value => Reading::Defaults,
             };
-            let closure = self.projects.then_some(Reading::Closure);
-            [Some(reading), closure]
-                .into_iter()
-                .flatten()
-                .map(|reading| (name.clone(), reading))
-        })
+            (name.clone(), reading)
+        });
+        let projected = self
+            .projected
+            .iter()
+            .map(|name| (name.clone(), Reading::Closure));
+        found.chain(projected)
     }
 
-    /// Adds the names written in the type `id`, which is itself at `place`.
-    /// A type inside another is always at [`AliasPlace::Value`], apart from
-    /// the interface a projection goes through.
+    /// Adds what the type `id`, which is itself at `place`, reads. A type
+    /// inside another is always at [`AliasPlace::Value`], apart from the
+    /// interface a projection goes through.
     fn collect(&mut self, id: TypeRefId, place: AliasPlace) {
         let store = self.store;
         let mut each = |ids: &mut dyn Iterator<Item = TypeRefId>| {
@@ -306,30 +343,45 @@ impl<'a, 'db> Mentions<'a, 'db> {
                 each(&mut associated_type_bindings.iter().map(|binding| binding.ty));
                 // A path rooted in a parameter is that parameter, or a
                 // projection from it, whatever else has the same spelling.
-                if self.params.contains(&&path[0]) || path[0].as_str() == "Self" {
-                    self.projects |= path.len() > 1;
+                if let Some(bounds) = self.parameter_bounds(&path[0]) {
+                    if path.len() > 1 {
+                        self.project_from_parameter(bounds);
+                    }
                     return;
                 }
                 let head = self.ctx.type_path_head(path.origin(), path);
-                // A longer path may name a type by a prefix and project a
-                // member from it.
-                for len in 1..path.len() {
-                    if let Some(prefix) = self.ctx.resolve_type(head, &path[..len]) {
-                        self.projects = true;
-                        self.note(&prefix, AliasPlace::Head);
-                    }
-                }
                 if let Some(whole) = self.ctx.resolve_type(head, path) {
                     self.note(&whole, place);
+                    return;
+                }
+                // Otherwise the longest prefix that names a type is what the
+                // rest is projected from.
+                let prefix = (1..path.len())
+                    .rev()
+                    .find_map(|len| self.ctx.resolve_type(head, &path[..len]));
+                if let Some(prefix) = prefix {
+                    self.project_from(&prefix);
                 }
             }
             TypeRefKind::AssociatedTypeProjection {
                 base, interface, ..
             } => {
                 each(&mut std::iter::once(*base));
-                self.projects = true;
+                if let TypeRefKind::Path { path, .. } = &store[*base].kind {
+                    if let Some(bounds) = self.parameter_bounds(&path[0]) {
+                        self.project_from_parameter(bounds);
+                    } else {
+                        let head = self.ctx.type_path_head(path.origin(), path);
+                        if let Some(base) = self.ctx.resolve_type(head, path) {
+                            self.project_from(&base);
+                        }
+                    }
+                }
                 if let Some(interface) = interface {
                     self.collect(*interface, AliasPlace::Head);
+                    self.projected.extend(
+                        named_interface(self.ctx, store, *interface).map(|named| named.name),
+                    );
                 }
             }
             TypeRefKind::Optional { inner } | TypeRefKind::List { inner } => {
@@ -367,25 +419,78 @@ impl<'a, 'db> Mentions<'a, 'db> {
         }
     }
 
-    fn note(&mut self, resolved: &ResolvedTypeDefinition<'db>, place: AliasPlace) {
-        let ResolvedTypeDefinition::Source(def) = resolved else {
-            return;
-        };
-        let db = self.ctx.db();
-        let name = match def {
-            Definition::TypeAlias(alias) => {
-                &baml_compiler2_hir::item_data::type_alias_data(db, *alias).name
-            }
-            Definition::Interface(interface) => {
-                &baml_compiler2_hir::item_data::interface_data(db, *interface).name
-            }
-            Definition::Class(_)
-            | Definition::Enum(_)
-            | Definition::Function(_)
-            | Definition::Let(_) => return,
-        };
-        self.found.push((qualify_def(db, *def, name), place));
+    /// The bounds of the type parameter `name`. `Self` is one too, whose bound
+    /// is the declaration itself. `None` when `name` is no parameter.
+    fn parameter_bounds(&self, name: &Name) -> Option<ParameterBounds<'a>> {
+        if name.as_str() == "Self" {
+            return Some(ParameterBounds::OfSelf);
+        }
+        let param = self.generics.iter().find(|param| param.name == *name)?;
+        Some(ParameterBounds::Written(&param.bounds))
     }
+
+    fn project_from_parameter(&mut self, bounds: ParameterBounds<'_>) {
+        match bounds {
+            ParameterBounds::OfSelf => self.projects_from_self = true,
+            ParameterBounds::Written(bounds) => {
+                for &bound in bounds {
+                    self.projected
+                        .extend(named_definition(self.ctx, self.store, bound));
+                }
+            }
+        }
+    }
+
+    fn project_from(&mut self, base: &ResolvedTypeDefinition<'db>) {
+        self.note(base, AliasPlace::Head);
+        self.projected.extend(definition_name(self.ctx, base));
+    }
+
+    fn note(&mut self, resolved: &ResolvedTypeDefinition<'db>, place: AliasPlace) {
+        if let Some(name) = definition_name(self.ctx, resolved) {
+            self.found.push((name, place));
+        }
+    }
+}
+
+/// Where the interface that declares a parameter's associated type is found.
+#[derive(Clone, Copy)]
+enum ParameterBounds<'a> {
+    /// `Self`, whose bound is the declaration itself.
+    OfSelf,
+    /// The bounds written on a type parameter.
+    Written(&'a [TypeRefId]),
+}
+
+/// The name of an alias or interface in source. Nothing else is a node of the
+/// graph.
+fn definition_name(ctx: &LowerCtx<'_>, resolved: &ResolvedTypeDefinition<'_>) -> Option<DeclName> {
+    let ResolvedTypeDefinition::Source(def) = resolved else {
+        return None;
+    };
+    let db = ctx.db();
+    let name = match def {
+        Definition::TypeAlias(alias) => {
+            &baml_compiler2_hir::item_data::type_alias_data(db, *alias).name
+        }
+        Definition::Interface(interface) => {
+            &baml_compiler2_hir::item_data::interface_data(db, *interface).name
+        }
+        Definition::Class(_)
+        | Definition::Enum(_)
+        | Definition::Function(_)
+        | Definition::Let(_) => return None,
+    };
+    Some(qualify_def(db, *def, name))
+}
+
+/// The alias or interface that the whole of the type `id` names.
+fn named_definition(ctx: &LowerCtx<'_>, store: &TypeRefStore, id: TypeRefId) -> Option<DeclName> {
+    let TypeRefKind::Path { path, .. } = &store[id].kind else {
+        return None;
+    };
+    let head = ctx.type_path_head(path.origin(), path);
+    definition_name(ctx, &ctx.resolve_type(head, path)?)
 }
 
 /// An alias as a use of it reads it: the parameters it takes and the body

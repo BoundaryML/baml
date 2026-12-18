@@ -394,6 +394,48 @@ impl<'db> LowerCtx<'db> {
         lowered.ty.as_lowering_ty().clone()
     }
 
+    /// `ty`, the body of a generic alias with the arguments of a use in it, with
+    /// its projections lowered as if they were written there: in `T.Item`, `T`
+    /// can now be a type whose `implements` block binds `Item`. One that is not
+    /// found breaks a bound of the alias, which is reported at the use.
+    fn resolve_projections(&self, ty: &baml_type::Ty) -> baml_type::Ty {
+        use baml_type::interned::ClosedTy;
+
+        fn closed(ty: &Ty) -> baml_type::Ty {
+            ClosedTy::try_from(ty)
+                .unwrap_or_else(|_| unreachable!("a lowered type has no inference variables"))
+                .to_plain()
+        }
+        fn resolve(ctx: &LowerCtx<'_>, ty: &Ty) -> Ty {
+            if !ty.has_projection() {
+                return ty.clone();
+            }
+            let resolved = Ty::intern(ty.kind().map_children(|child| resolve(ctx, child)));
+            if !matches!(resolved.kind(), InferTy::AssociatedTypeProjection { .. }) {
+                return resolved;
+            }
+            let baml_type::Ty::AssociatedTypeProjection {
+                base,
+                interface,
+                member,
+            } = closed(&resolved)
+            else {
+                unreachable!("a closed projection is a projection");
+            };
+            let lowered = crate::interfaces::lower_projection(
+                ctx.db,
+                ctx.package_items.root,
+                &ctx.bounds,
+                *base,
+                Some(&interface.to_ty()),
+                member,
+                ctx.concrete_projections,
+            );
+            Ty::from_plain(&lowered.ty)
+        }
+        closed(&resolve(self, &Ty::from_plain(ty)))
+    }
+
     // -- Span-free surface (signatures, fields, aliases) ----------------------
 
     pub fn lower_type_ref(&self, store: &TypeRefStore, id: TypeRefId) -> LoweringTy {
@@ -706,6 +748,22 @@ impl<'db> LowerCtx<'db> {
             // one: the parse reported both.
             TypeRefKind::Error | TypeRefKind::Missing => LoweringTy::error(),
         }
+    }
+
+    /// Whether a prefix of `segments` names an alias that is rejected where it
+    /// is declared, so that nothing can be projected from it.
+    fn starts_with_rejected_alias(&self, head: PathHead, segments: &[Name]) -> bool {
+        use crate::alias::{AliasPlace, AliasStanding};
+        (1..segments.len()).any(|len| {
+            let Some(ResolvedTypeDefinition::Source(def @ Definition::TypeAlias(_))) =
+                self.resolve_type(head, &segments[..len])
+            else {
+                return false;
+            };
+            let alias = self.qualify(def, &segments[len - 1]);
+            crate::alias::alias_standing(self.db, &alias, AliasPlace::Head)
+                == AliasStanding::Rejected
+        })
     }
 
     /// Resolve a projection's PREFIX as a written type path, with the
@@ -1125,6 +1183,9 @@ impl<'db> LowerCtx<'db> {
                 }
                 return self.lower_projection(head_plain, None, member);
             }
+            if self.starts_with_rejected_alias(head, segments) {
+                return LoweringTy::error();
+            }
         }
 
         if let (Some(diags), Some(type_ref)) = (&self.diags, self.current_ref.get()) {
@@ -1476,6 +1537,17 @@ impl<'db> LowerCtx<'db> {
             }
             AliasStanding::Acyclic => {}
         }
+        // As a type of values, a parameterless alias is replaced only when it
+        // names an interface that has associated types to fill in. What any
+        // other stands for is not read: it may be what is being lowered.
+        if place == AliasPlace::Value
+            && alias_params.is_empty()
+            && bindings.is_empty()
+            && !crate::written_head::alias_interface(self.db, &qtn)
+                .is_some_and(|named| interface_has_associated_types(self.db, &named.name))
+        {
+            return LoweringTy::TypeAlias(qtn);
+        }
         debug_assert!(!args.iter().any(LoweringTy::contains_hole));
         let Some(template) = crate::alias::alias_template(self.db, &qtn, self.concrete_projections)
         else {
@@ -1504,7 +1576,8 @@ impl<'db> LowerCtx<'db> {
             self.reject_non_interface_bindings(bindings);
             LoweringTy::TypeAlias(qtn.clone())
         };
-        let (interface, interface_args, mut pins) = match template.instantiate(&args) {
+        let replaced = self.resolve_projections(&template.instantiate(&args));
+        let (interface, interface_args, mut pins) = match replaced {
             baml_type::Ty::Interface(interface, interface_args, pins) => {
                 (interface, interface_args, pins.into_vec())
             }
@@ -1514,15 +1587,6 @@ impl<'db> LowerCtx<'db> {
                 return replaced.into();
             }
         };
-        // A bare use of a parameterless alias of an interface with no
-        // associated types has nothing for its position to add.
-        if alias_params.is_empty()
-            && bindings.is_empty()
-            && position == InnerPosition::Existential
-            && !interface_has_associated_types(self.db, &interface)
-        {
-            return by_name(bindings);
-        }
         // An alias that is just one of its parameters (`type Id<T> = T`)
         // passes its argument through. The argument was lowered where it was
         // written, so its own position already shaped it.
@@ -1906,7 +1970,11 @@ pub fn function_generic_frame<'db>(
 /// nominal. Shared by the two vocabulary-specific constructors below
 /// ([`class_lowering_ty`], [`class_ty`]) so the name/arity predicate cannot
 /// drift between the lowering chain and the interned inference world.
-fn builtin_structural(lang: LangRoots, qtn: &DeclName, arity: usize) -> Option<AliasTarget> {
+pub(crate) fn builtin_structural(
+    lang: LangRoots,
+    qtn: &DeclName,
+    arity: usize,
+) -> Option<AliasTarget> {
     compiler_aliases::by_definition(lang, qtn)?.class_carrier(arity)
 }
 
@@ -3154,14 +3222,11 @@ pub fn package_decl_cycles(
             }
         }
     }
+    let rejected = crate::alias::package_alias_cycles(db, root).rejected();
     let mut invalid_aliases: Vec<DeclName> =
         baml_type::decl_cycles::find_invalid_alias_cycles(&aliases)
             .into_iter()
-            .chain(
-                crate::alias::package_alias_cycles(db, root)
-                    .rejected()
-                    .cloned(),
-            )
+            .chain(rejected.cloned())
             .collect();
     invalid_aliases.sort();
     invalid_aliases.dedup();
@@ -3273,6 +3338,12 @@ pub fn interface_lowering_diagnostics<'db>(
         else {
             continue;
         };
+        // What a default that needs itself did not find is not a second mistake.
+        if *interface_assoc_default(db, interface, assoc.name.clone())
+            == AssocTypeLowering::NeedsItself
+        {
+            continue;
+        }
         for error in diagnostics {
             out.push((source_map.type_refs.span(default_ref), error));
         }
@@ -3392,15 +3463,19 @@ pub fn interface_lowering_diagnostics<'db>(
     }
     let cyclic = crate::interfaces::cyclic_self_references(db, interface);
     for assoc in &data.associated_types {
-        if let Some(default) = assoc.default
-            && cyclic.defaults.contains(&assoc.name)
-        {
-            out.push((
-                source_map.type_refs.span(default),
-                TirTypeError::CyclicAssociatedTypeBinding {
-                    name: assoc.name.clone(),
-                },
-            ));
+        let default = interface_assoc_default(db, interface, assoc.name.clone());
+        let bound = interface_assoc_bound(db, interface, assoc.name.clone());
+        for (lowered, written) in [(default, assoc.default), (bound, assoc.bound)] {
+            if let Some(written) = written
+                && *lowered == AssocTypeLowering::NeedsItself
+            {
+                out.push((
+                    source_map.type_refs.span(written),
+                    TirTypeError::CyclicAssociatedTypeBinding {
+                        name: assoc.name.clone(),
+                    },
+                ));
+            }
         }
     }
     for (index, &target) in data.requires.iter().enumerate() {
@@ -3419,6 +3494,23 @@ pub fn interface_lowering_diagnostics<'db>(
                     ));
                 }
             }
+        }
+        if let Some(name) = &crate::impls::required_names(db, interface)[index]
+            && *crate::impls::required_target(db, interface, index)
+                == crate::impls::RequiredTarget::NeedsItself
+        {
+            // A binding that refers to itself was reported above. Lowering the
+            // target again would only report what it could not find.
+            if !cyclic.requires.iter().any(|(target, _)| *target == index) {
+                out.push((
+                    source_map.type_refs.span(target),
+                    TirTypeError::RequiresTargetNeedsItself {
+                        interface: interface_qualified_name(db, interface),
+                        target: name.clone(),
+                    },
+                ));
+            }
+            continue;
         }
         let (lowered, diagnostics) = ctx.lower_type_ref_at_with_diagnostics(
             &data.type_refs,
@@ -3541,6 +3633,7 @@ pub fn type_alias_lowering_diagnostics<'db>(
         }
     }
     let head = qualify_def(db, Definition::TypeAlias(alias), &data.name);
+    let needs_itself = *type_alias_value_or_cycle(db, alias) == AliasValue::NeedsItself;
     for bound in data.generic_params.iter().flat_map(|g| g.bounds.iter()) {
         judge_constraint_head(
             db,
@@ -3556,9 +3649,22 @@ pub fn type_alias_lowering_diagnostics<'db>(
         // The RHS judges for generic-argument well-formedness under the alias's
         // own param env.
         let errors = unreported_bound_errors(db, &scope_env, &lowered, &diagnostics);
+        // What a projection did not find is not a second mistake.
+        let diagnostics = diagnostics
+            .into_iter()
+            .filter(|diag| !needs_itself || !matches!(diag.kind, LoweringDiagKind::Projection(_)))
+            .collect();
         extend_lowering_diagnostics(&mut out, &source_map.type_refs, diagnostics);
         for error in errors {
             out.push((source_map.type_refs.span(value), error));
+        }
+        if crate::alias::alias_standing(db, &head, crate::alias::AliasPlace::Value)
+            == crate::alias::AliasStanding::Recursive
+        {
+            out.extend(
+                open_recursive_alias(db, &head)
+                    .map(|error| (source_map.type_refs.span(value), error)),
+            );
         }
         // Every declared type parameter must appear in the RHS (a phantom
         // parameter would silently vanish on substitution).
@@ -3578,7 +3684,14 @@ pub fn type_alias_lowering_diagnostics<'db>(
             }
         }
     }
-    if package_decl_cycles(db, file_root(db, alias.file(db)))
+    if needs_itself {
+        out.push((
+            source_map.name_span,
+            crate::diagnostics::TirTypeError::AliasNeedsItself {
+                name: data.name.clone(),
+            },
+        ));
+    } else if package_decl_cycles(db, file_root(db, alias.file(db)))
         .invalid_aliases
         .binary_search(&head)
         .is_ok()
@@ -3782,12 +3895,42 @@ pub fn class_field_types<'db>(
         .collect()
 }
 
-#[salsa::tracked(returns(ref))]
-fn type_alias_value_tracked<'db>(
+/// What a type alias stands for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum AliasValue {
+    /// The type it stands for.
+    Type(baml_type::Ty),
+    /// It is an associated type of some type, and choosing the `implements`
+    /// block that binds it needs the alias. Whether `Box<A>` is `Box<int>`
+    /// depends on `A`, so this has no reading:
+    ///
+    /// ```baml
+    /// type A = (Box<int> as Iter).Item
+    /// implement Iter for Box<A> { type Item = int; }
+    /// ```
+    NeedsItself,
+}
+
+#[salsa::tracked(returns(ref), cycle_result = alias_value_cycle_result)]
+pub(crate) fn type_alias_value_or_cycle<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
-) -> baml_type::Ty {
-    lower_type_alias_value(db, alias, ConcreteProjections::Resolve)
+) -> AliasValue {
+    AliasValue::Type(lower_type_alias_value(
+        db,
+        alias,
+        ConcreteProjections::Resolve,
+    ))
+}
+
+/// Salsa gives this to every query on the cycle, so the answer does not depend
+/// on which was asked first.
+fn alias_value_cycle_result<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _alias: TypeAliasLoc<'db>,
+) -> AliasValue {
+    AliasValue::NeedsItself
 }
 
 /// [`type_alias_value`] with projections on concrete types left in place
@@ -3805,12 +3948,21 @@ pub(crate) fn alias_value_with_projections(
     }
 }
 
-#[salsa::tracked(returns(ref))]
+#[salsa::tracked(returns(ref), cycle_result = alias_projections_cycle_result)]
 pub(crate) fn type_alias_value_with_projections<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
 ) -> baml_type::Ty {
     lower_type_alias_value(db, alias, ConcreteProjections::Keep)
+}
+
+/// This cycle goes through the alias's value as well, which reports it.
+fn alias_projections_cycle_result<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _alias: TypeAliasLoc<'db>,
+) -> baml_type::Ty {
+    baml_type::Ty::error()
 }
 
 fn lower_type_alias_value<'db>(
@@ -3840,7 +3992,7 @@ fn lower_type_alias_value<'db>(
 /// (`LowerCtx::lower_type_alias_use`), so reading it never reads this alias
 /// again: the aliases on a cycle are found first, from names alone
 /// ([`crate::alias::package_alias_cycles`]). An alias on a rejected cycle is
-/// the error type.
+/// the error type, and so is one that needs itself (`AliasValue`).
 ///
 /// The top-level head lowers at `InnerPosition::AliasRhs`, so an alias of an
 /// interface (`type Iter = dep.Iterator`) keeps its written pins without
@@ -3850,7 +4002,10 @@ pub fn type_alias_value<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
 ) -> baml_type::Ty {
-    type_alias_value_tracked(db, alias).clone()
+    match type_alias_value_or_cycle(db, alias) {
+        AliasValue::Type(value) => value.clone(),
+        AliasValue::NeedsItself => baml_type::Ty::error(),
+    }
 }
 
 pub(crate) struct InterfaceAssocMeta {
@@ -3971,6 +4126,93 @@ pub(crate) fn complete_existential_pins<T>(
     pins.sort_by(|(a, _), (b, _)| a.cmp(b));
 }
 
+/// The interface type `interface<args, pins>`, with the associated types that
+/// `pins` leaves out filled in from their defaults. One without a default stays
+/// out: it is reported at the alias.
+pub(crate) fn with_default_pins(
+    db: &dyn baml_compiler2_hir::Db,
+    interface: DeclName,
+    args: Box<[baml_type::Ty]>,
+    pins: Box<[(Name, baml_type::Ty)]>,
+) -> baml_type::Ty {
+    let Some(meta) = interface_assoc_meta(db, &interface) else {
+        return baml_type::Ty::Interface(interface, args, pins);
+    };
+    let defaults: Vec<_> = meta
+        .associated_types
+        .into_iter()
+        .filter(|(_, default)| default.is_some())
+        .collect();
+    let mut pins = pins.into_vec();
+    let mut errors = Vec::new();
+    complete_existential_pins(
+        &interface,
+        &defaults,
+        &mut pins,
+        baml_type::Ty::error,
+        |default, so_far| {
+            let self_ty =
+                baml_type::Ty::Interface(interface.clone(), args.clone(), so_far.to_vec().into());
+            crate::interfaces::realize_associated_default(
+                default,
+                &meta.generic_params,
+                &args,
+                &meta.self_param,
+                &self_ty,
+            )
+        },
+        &mut errors,
+    );
+    debug_assert!(
+        errors.is_empty(),
+        "only members with a default are completed"
+    );
+    baml_type::Ty::Interface(interface, args, pins.into())
+}
+
+/// The error of a recursive alias of an interface that leaves an associated type
+/// without a default open (`type D = I<D>`). The alias is used as a type of
+/// values in its own value, which has to say what each of them is.
+fn open_recursive_alias(
+    db: &dyn baml_compiler2_hir::Db,
+    alias: &DeclName,
+) -> Option<crate::diagnostics::TirTypeError> {
+    let named = crate::written_head::alias_interface(db, alias)?;
+    let missing: Vec<Name> = members_without_default(db, &named.name)
+        .into_iter()
+        .filter(|member| !named.bound.contains(member))
+        .collect();
+    (!missing.is_empty()).then_some(
+        crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings {
+            interface: named.name,
+            missing,
+        },
+    )
+}
+
+/// The associated types of `interface` that have no default, from names alone.
+fn members_without_default(db: &dyn baml_compiler2_hir::Db, interface: &DeclName) -> Vec<Name> {
+    if let Some(Definition::Interface(interface)) = crate::facts::definition_of(db, interface) {
+        return baml_compiler2_hir::item_data::interface_data(db, interface)
+            .associated_types
+            .iter()
+            .filter(|assoc| assoc.default.is_none())
+            .map(|assoc| assoc.name.clone())
+            .collect();
+    }
+    let Some(crate::package_interface::ExportedType::Interface {
+        associated_types, ..
+    }) = crate::package_interface::mounted_type_row(db, interface)
+    else {
+        return Vec::new();
+    };
+    associated_types
+        .iter()
+        .filter(|assoc| assoc.default.is_none())
+        .map(|assoc| assoc.name.clone())
+        .collect()
+}
+
 fn interface_has_associated_types(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> bool {
     if let Some(Definition::Interface(iface_loc)) = crate::facts::definition_of(db, qtn) {
         return !baml_compiler2_hir::item_data::interface_data(db, iface_loc)
@@ -3987,18 +4229,37 @@ fn interface_has_associated_types(db: &dyn baml_compiler2_hir::Db, qtn: &DeclNam
 }
 
 /// One associated type's bound or default, lowered once in the interface
-/// frame. Wrapped for the manual `salsa::SalsaValue` impl (the
-/// `CallableThrows` precedent).
+/// frame.
 #[derive(Debug, Clone, PartialEq)]
-pub struct AssocTypeLowering(pub Option<baml_type::Ty>);
+pub enum AssocTypeLowering {
+    /// The associated type is not declared, or declares none.
+    Absent,
+    /// The type written.
+    Type(baml_type::Ty),
+    /// It has to be known to find out what it is. That is reported where it is
+    /// declared.
+    NeedsItself,
+}
+
+impl AssocTypeLowering {
+    /// The type, which is the error type for one that needs itself.
+    pub fn ty(&self) -> Option<&baml_type::Ty> {
+        static ERROR: baml_type::Ty = baml_type::Ty::Error;
+        match self {
+            AssocTypeLowering::Absent => None,
+            AssocTypeLowering::Type(ty) => Some(ty),
+            AssocTypeLowering::NeedsItself => Some(&ERROR),
+        }
+    }
+}
 
 /// The DEFAULT of associated type `member` on `interface` (`type member =
 /// ...`), lowered ONCE in the interface frame with `Self` symbolic (frame
 /// slot 0) - rustc's discipline for default associated types (the trait
 /// definition lowers them with `Self` as an ordinary param); realization
 /// at a site is positional substitution via `interface_instantiation`.
-/// `None` when `member` is undeclared or has no default.
-#[salsa::tracked(returns(ref))]
+/// [`AssocTypeLowering::Absent`] when `member` is undeclared or has no default.
+#[salsa::tracked(returns(ref), cycle_result = assoc_type_cycle_result)]
 // A salsa query key must be owned; the by-value `Name` is the contract.
 #[allow(clippy::needless_pass_by_value)]
 pub fn interface_assoc_default<'db>(
@@ -4010,22 +4271,19 @@ pub fn interface_assoc_default<'db>(
         .defaults
         .contains(&member)
     {
-        return AssocTypeLowering(Some(baml_type::Ty::error()));
+        return AssocTypeLowering::NeedsItself;
     }
-    AssocTypeLowering(lower_assoc_type_ref(
-        db,
-        interface,
-        &member,
-        TypePosition::Existential,
-        |assoc| assoc.default,
-    ))
+    lower_assoc_type_ref(db, interface, &member, TypePosition::Existential, |assoc| {
+        assoc.default
+    })
 }
 
 /// The declared BOUND of associated type `member` on `interface` (`type
 /// member extends J`), lowered once in the interface frame - rustc's
 /// `explicit_item_bounds`: what a still-rigid projection is provable
-/// against. `None` when `member` is undeclared or unbounded.
-#[salsa::tracked(returns(ref))]
+/// against. [`AssocTypeLowering::Absent`] when `member` is undeclared or
+/// unbounded.
+#[salsa::tracked(returns(ref), cycle_result = assoc_type_cycle_result)]
 // A salsa query key must be owned; the by-value `Name` is the contract.
 #[allow(clippy::needless_pass_by_value)]
 pub fn interface_assoc_bound<'db>(
@@ -4033,13 +4291,22 @@ pub fn interface_assoc_bound<'db>(
     interface: InterfaceLoc<'db>,
     member: Name,
 ) -> AssocTypeLowering {
-    AssocTypeLowering(lower_assoc_type_ref(
+    lower_assoc_type_ref(
         db,
         interface,
         &member,
         TypePosition::ConstraintHead,
         |assoc| assoc.bound,
-    ))
+    )
+}
+
+fn assoc_type_cycle_result<'db>(
+    _db: &'db dyn baml_compiler2_hir::Db,
+    _id: salsa::Id,
+    _interface: InterfaceLoc<'db>,
+    _member: Name,
+) -> AssocTypeLowering {
+    AssocTypeLowering::NeedsItself
 }
 
 fn lower_assoc_type_ref<'db>(
@@ -4048,18 +4315,21 @@ fn lower_assoc_type_ref<'db>(
     member: &Name,
     position: TypePosition,
     select: impl Fn(&baml_compiler2_hir::item_data::AssociatedTypeData) -> Option<TypeRefId>,
-) -> Option<baml_type::Ty> {
+) -> AssocTypeLowering {
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
-    let assoc = data
+    let written = data
         .associated_types
         .iter()
-        .find(|assoc| assoc.name == *member)?;
-    let type_ref = select(assoc)?;
+        .find(|assoc| assoc.name == *member)
+        .and_then(select);
+    let Some(type_ref) = written else {
+        return AssocTypeLowering::Absent;
+    };
     let ctx = lower_ctx_for_file(db, interface.file(db))
         .with_frame(interface_frame(db, interface))
         .with_bounds(interface_scope_bounds(db, interface))
         .keeping_concrete_projections();
-    Some(reject_holes(&ctx.lower_type_ref_at(
+    AssocTypeLowering::Type(reject_holes(&ctx.lower_type_ref_at(
         &data.type_refs,
         type_ref,
         position,

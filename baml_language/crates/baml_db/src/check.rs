@@ -2315,7 +2315,9 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::SelfParamOutsideMethod
         | TirTypeError::DefaultParamForwardReference { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::ImplicitUnit { .. } => DiagnosticId::MissingReturnExpression,
-        TirTypeError::AliasCycle { .. } => DiagnosticId::AliasCycle,
+        TirTypeError::AliasCycle { .. } | TirTypeError::AliasNeedsItself { .. } => {
+            DiagnosticId::AliasCycle
+        }
         TirTypeError::CyclicAssociatedTypeBinding { .. }
         | TirTypeError::AssociatedTypeBindingTooLarge { .. } => {
             DiagnosticId::UnresolvableAssociatedTypeBinding
@@ -2463,7 +2465,8 @@ fn tir_type_error_to_diagnostic_id(
             DiagnosticId::InterfaceRequiresNonInterface
         }
         // The `requires` graph is the trait-model successor to `extends`; it shares E0118.
-        TirTypeError::InterfaceRequiresCycle { .. } => DiagnosticId::InterfaceExtendsCycle,
+        TirTypeError::InterfaceRequiresCycle { .. }
+        | TirTypeError::RequiresTargetNeedsItself { .. } => DiagnosticId::InterfaceExtendsCycle,
         // Associated-binding hygiene and cyclic/throwless impl-header
         // well-formedness have no dedicated codes yet; surface as generic type
         // errors.

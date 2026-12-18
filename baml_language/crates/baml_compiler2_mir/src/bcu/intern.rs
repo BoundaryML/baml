@@ -1250,8 +1250,7 @@ impl<'db> ModuleInterner<'db> {
                     iface_loc,
                     at.name.clone(),
                 )
-                .0
-                .as_ref()
+                .ty()
                 .and_then(baml_type::Ty::as_interface)
                 .map(|bound| to_runtime_interface(&bound));
                 (at.name.clone(), bound)

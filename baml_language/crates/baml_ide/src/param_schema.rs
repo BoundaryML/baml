@@ -708,25 +708,19 @@ mod tests {
     }
 
     #[test]
-    fn pure_alias_cycle_degrades_to_mutual_refs() {
-        // `type A = B; type B = A` compiles clean; the table ties the cycle
-        // with mutual refs, which the UI resolves to the raw-JSON fallback.
+    fn pure_alias_cycle_degrades_to_unsupported() {
+        // `type A = B; type B = A` says nothing about what either is, which is
+        // an error at both.
         let (db, package) = db_with(&[(
             "main.baml",
             "type A = B\ntype B = A\nfunction c(x: A) -> int { 1 }",
         )]);
         let listing = list_functions_with_metadata(&db, package);
         assert_eq!(
-            params_json(&listing, "c")[0]["schema"],
-            json!({ "type": "ref", "name": "user.A" })
+            params_json(&listing, "c")[0]["schema"]["type"],
+            "unsupported"
         );
-        assert_eq!(
-            types_json(&listing),
-            json!({
-                "user.A": { "kind": "alias", "schema": { "type": "ref", "name": "user.B" } },
-                "user.B": { "kind": "alias", "schema": { "type": "ref", "name": "user.A" } },
-            })
-        );
+        assert_eq!(types_json(&listing), json!({}));
     }
 
     #[test]
