@@ -36,7 +36,7 @@ baml_sdkgen_types = { workspace = true }
 baml_sdkpool = { workspace = true }
 baml_version = { workspace = true }
 baml_wasm = { workspace = true }
-bcs_api = { workspace = true, features = [ "auth", "aws-crypto", "cloud" ] }
+bcs_api = { workspace = true, features = [ "auth", "aws-crypto", "cloud", "packages" ] }
 btel_settings = { workspace = true }
 btel_types = { workspace = true }
 sdkgen_go = { workspace = true }

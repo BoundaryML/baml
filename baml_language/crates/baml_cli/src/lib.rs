@@ -63,6 +63,10 @@ pub enum ExitCode {
     Failure,
     /// The invocation was wrong: bad flags or arguments.
     Usage,
+    /// The command asked for a change that a person has still to confirm, and did not wait:
+    /// nothing has changed yet. A code of its own, so that a script or an agent can tell it
+    /// from a change that was made and from one that failed.
+    AwaitingConfirmation,
 }
 
 impl ExitCode {
@@ -82,6 +86,7 @@ impl From<ExitCode> for u8 {
             ExitCode::Success => 0,
             ExitCode::Failure => 1,
             ExitCode::Usage => 2,
+            ExitCode::AwaitingConfirmation => 3,
         }
     }
 }

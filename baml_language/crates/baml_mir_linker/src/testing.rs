@@ -490,7 +490,6 @@ pub fn type_def(name: &str, decl: LocalTypeDecl) -> LocalTypeDef {
 pub fn meta(name: &str) -> BcuMeta {
     BcuMeta {
         claimed: ClaimedIdentity {
-            registry: None,
             organization: None,
             name: Some(name.to_owned()),
         },

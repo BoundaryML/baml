@@ -41,6 +41,8 @@ pub use db::{
     EventCallback, LocatedDb, ProjectDatabase, SourceRootError, SourceRootSpec, canonicalize_lossy,
     locate_under,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use discovery::package_files;
 pub use discovery::{
     discover_baml_files, discover_baml_files_in_tree, discover_rust_files,
     discover_rust_files_in_tree, is_rust_file,

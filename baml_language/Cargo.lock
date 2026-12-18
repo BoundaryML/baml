@@ -994,6 +994,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "barn-core"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d9a468ef59b012694dc85558f0018dba3143c75f942ebd9858abee365fd80f1"
+dependencies = [
+ "bcs-types",
+ "flate2",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "toml",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1022,10 +1039,11 @@ dependencies = [
 
 [[package]]
 name = "bcs-sdk"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5d3470f1595f7d475ef7dabdde18670931277ef7f5d86b9ad7d37633ebcef5f"
+checksum = "bb10030286967f280cc71e8a3ea8eac24ff74fc6f76712b25287635b7b144ea0"
 dependencies = [
+ "barn-core",
  "btel-core",
  "bytes",
  "futures",
@@ -1039,7 +1057,19 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "url",
+ "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "bcs-types"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7b7ae96eb5f66466d196c2ccd63e10350e670490f708e5d2cdfad4f3f60a4a6"
+dependencies = [
+ "serde",
+ "sha2",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -1343,9 +1373,9 @@ dependencies = [
 
 [[package]]
 name = "btel-core"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1223b7cfb2ca29016c42bf2e8edc0c730e485f6105c133fcb7da5eef564be5d7"
+checksum = "41d2230f94d8ca25d521a92b2f61a8fb83690427165c96eab7b8caca9d16da61"
 dependencies = [
  "base64 0.22.1",
  "num-bigint",

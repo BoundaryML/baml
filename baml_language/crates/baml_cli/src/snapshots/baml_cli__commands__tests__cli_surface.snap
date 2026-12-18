@@ -210,6 +210,13 @@ baml cloud dashboards history
 baml cloud usage
 baml cloud usage get
   --days <N> [default: 30]
+baml cloud packages
+baml cloud packages publish
+  --allow-dirty [default: false]
+  --dry-run [default: false]
+  --no-open [default: false]
+baml cloud packages get
+  <package>
 baml query
   --max-rows <N>
   --max-wall <DURATION>

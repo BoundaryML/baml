@@ -14,6 +14,7 @@ workspace = true
 default = [ "auth", "aws-crypto" ]
 auth = [ "dep:baml_env", "dep:dirs", "bcs-sdk/auth" ]
 cloud = [ "auth", "bcs-sdk/cloud" ]
+packages = [ "auth", "bcs-sdk/packages" ]
 aws-crypto = [ "bcs-sdk/aws-crypto" ]
 ring-crypto = [ "bcs-sdk/ring-crypto" ]
 

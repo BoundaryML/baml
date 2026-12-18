@@ -119,9 +119,16 @@ pub struct Package {
     /// `[package].organization`: who the package claims to be published by.
     pub organization: Option<String>,
 
-    /// `[package].registry`: URL of the package repository the package claims
-    /// to be published on. The default repository when omitted.
-    pub registry: Option<String>,
+    /// `[package].publish`: whether the package may be published to a
+    /// package registry. Off unless it says so: `baml cloud packages publish`
+    /// reads it, and nothing else does.
+    #[serde(default)]
+    pub publish: bool,
+
+    /// `[package].baml`: the versions of BAML the package works with, such as
+    /// `">=0.17"`. A package registry records it for each published version;
+    /// the compiler does not read it yet.
+    pub baml: Option<String>,
 
     #[serde(flatten)]
     pub unknown: IndexMap<String, toml::Value>,
@@ -244,7 +251,7 @@ pub fn reject_stdlib_only_tables(
 }
 
 /// What the manifest claims the package is (BEP-085): `[package]`'s name,
-/// version, organization and registry, as written. A blank value claims
+/// version and organization, as written. A blank value claims
 /// nothing, the same as an omitted one.
 pub fn package_claim(manifest: &BamlToml) -> baml_base::PackageClaim {
     let stated = |value: &Option<String>| {
@@ -259,7 +266,6 @@ pub fn package_claim(manifest: &BamlToml) -> baml_base::PackageClaim {
         .as_ref()
         .map(|package| baml_base::PackageClaim {
             identity: baml_base::ClaimedIdentity {
-                registry: stated(&package.registry),
                 organization: stated(&package.organization),
                 name: stated(&package.name),
             },
@@ -344,17 +350,13 @@ mod tests {
 
     #[test]
     fn package_claim_reads_the_package_table() {
-        let m = parse(
-            "[package]\nname = \"app\"\nversion = \"1.2.0\"\norganization = \"acme\"\n\
-             registry = \"https://packages.example.com\"\n",
-        )
-        .unwrap();
+        let m = parse("[package]\nname = \"app\"\nversion = \"1.2.0\"\norganization = \"acme\"\n")
+            .unwrap();
         assert!(unknown_field_warnings(&m).is_empty());
         assert_eq!(
             package_claim(&m),
             baml_base::PackageClaim {
                 identity: baml_base::ClaimedIdentity {
-                    registry: Some("https://packages.example.com".to_owned()),
                     organization: Some("acme".to_owned()),
                     name: Some("app".to_owned()),
                 },

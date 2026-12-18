@@ -75,11 +75,51 @@ pub fn project_files_below(dir: &Path, skip: &'static [&'static str]) -> crate::
         let is_skipped = skip.iter().any(|name| entry.file_name() == *name);
         entry.depth() == 0 || !is_skipped || !entry.path().is_dir()
     });
+    walked(dir, &builder, |entry| {
+        crate::workspace::is_project_file(entry.path()) && entry.path().is_file()
+    })
+}
+
+/// Cargo's build folder in a package's Rust, which is no part of its source.
+#[cfg(not(target_arch = "wasm32"))]
+const NATIVE_BUILD_DIR: [&str; 2] = ["baml_native", "target"];
+
+/// Every file of the package at `root`, for a tool that sends the package
+/// whole, as a publish does: whatever is there, and not only what a compiler
+/// reads. Standard ignore files and hidden entries are respected and a folder
+/// with its own `baml.toml` is another package, as in [`discover_baml_files`].
+///
+/// Unlike it, errors are returned, since a file that went missing unseen
+/// would be sent as absent; and no link is followed. A link is returned as it
+/// is, for the caller to refuse or read: what it leads to may be outside the
+/// package.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn package_files(root: &Path) -> crate::workspace::Walked {
+    let mut builder = walker(root);
+    builder.follow_links(false).filter_entry(|entry| {
+        let path = entry.path();
+        let is_build_dir = entry.depth() == NATIVE_BUILD_DIR.len()
+            && path.ends_with(NATIVE_BUILD_DIR.iter().collect::<PathBuf>());
+        entry.depth() == 0 || !path.is_dir() || !(is_build_dir || path.join(BAML_TOML).is_file())
+    });
+    walked(root, &builder, |entry| {
+        entry.file_type().is_some_and(|kind| !kind.is_dir())
+    })
+}
+
+/// The entries of `builder`'s walk below `dir` that are `wanted`, and where it
+/// could not look.
+#[cfg(not(target_arch = "wasm32"))]
+fn walked(
+    dir: &Path,
+    builder: &WalkBuilder,
+    wanted: impl Fn(&ignore::DirEntry) -> bool,
+) -> crate::workspace::Walked {
     let mut walked = crate::workspace::Walked::default();
     for entry in builder.build() {
         match entry {
             Ok(entry) => {
-                if crate::workspace::is_project_file(entry.path()) && entry.path().is_file() {
+                if wanted(&entry) {
                     walked.files.push(entry.into_path());
                 }
             }

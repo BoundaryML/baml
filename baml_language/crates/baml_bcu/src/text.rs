@@ -185,10 +185,6 @@ impl TyRenderStrategy<WireName> for WireTyRenderer {
 
 fn claimed_label(claimed: &baml_base::ClaimedIdentity) -> Option<String> {
     let mut pkg = String::new();
-    if let Some(registry) = &claimed.registry {
-        pkg.push_str(registry);
-        pkg.push('/');
-    }
     if let Some(org) = &claimed.organization {
         pkg.push_str(org);
         pkg.push('/');
@@ -740,7 +736,6 @@ mod tests {
 
         BcuMeta {
             claimed: ClaimedIdentity {
-                registry: None,
                 organization: Some("acme".to_owned()),
                 name: Some("app".to_owned()),
             },

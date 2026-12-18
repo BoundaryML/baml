@@ -305,6 +305,13 @@ pub(crate) enum CloudCommands {
         after_long_help = "Examples:\n  Show the last 30 days:\n    baml cloud usage get"
     )]
     Usage(crate::cloud::usage::UsageCommands),
+
+    #[command(
+        subcommand,
+        about = "Publish and look up packages of a package registry",
+        after_long_help = "Examples:\n  Publish this project's package:\n    baml cloud packages publish\n\n  See what a publish would send:\n    baml cloud packages publish --dry-run\n\n  Look up a package:\n    baml cloud packages get acme/retry_utils"
+    )]
+    Packages(crate::cloud::packages::PackagesCommands),
 }
 
 impl RuntimeCli {
@@ -407,6 +414,7 @@ impl RuntimeCli {
                 CloudCommands::Envs(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Dashboards(command) => command.run(cx, &cloud.scope),
                 CloudCommands::Usage(command) => command.run(cx, &cloud.scope),
+                CloudCommands::Packages(command) => command.run(cx, &cloud.scope),
             },
             Commands::Query(args) => run_command(
                 &Query {

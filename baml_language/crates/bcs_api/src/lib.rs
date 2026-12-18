@@ -6,6 +6,9 @@
 //!
 //! Telemetry recording, bounded delivery and heartbeat scheduling belong to `btel_*`.
 
+/// The client of a package registry, and its formats as `packages::core`.
+#[cfg(feature = "packages")]
+pub use bcs_sdk::packages;
 pub use bcs_sdk::{ApiErrorBody, HttpFailure, credentials, response, telemetry, upload};
 #[cfg(feature = "auth")]
 pub use bcs_sdk::{
