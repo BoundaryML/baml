@@ -34,7 +34,10 @@ use bex2_scheduler::Scheduler;
 
 use crate::{
     json::{JsonReadOpts, parse_enum_variant_str},
-    ops::{format_value_to_string, raw_str, read_str, snapshot_array_len_and_storage},
+    ops::{
+        format_stack_trace_value, format_value_to_string, raw_str, read_inst_slot, read_str,
+        snapshot_array_len_and_storage,
+    },
     resumable::{
         baml_rt_driver_resume, baml_rt_json_stringify_start, baml_rt_value_to_string_start,
         start_json_parse_from_node, start_json_parse_from_str,
@@ -245,6 +248,9 @@ pub unsafe fn run_packed_cli(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
+    #[cfg(unix)]
+    crash_signal_handler::install_once();
+
     if export_table.is_null() || pack_dispatch.is_null() {
         let _ = writeln!(stderr, "error: missing export or pack dispatch table");
         return 2;
@@ -828,12 +834,34 @@ unsafe fn report_exception(
 
     let cur_ctx = worker.get_root(r_ctx);
     if !cur_ctx.is_null() {
-        if let Some(ctx_str) = unsafe { cli_format_value(scheduler, worker, cur_ctx) } {
-            if !ctx_str.is_empty() {
-                let _ = writeln!(stderr, "  {ctx_str}");
+        let formatted_ctx = unsafe { cli_format_value(scheduler, worker, cur_ctx) };
+        if let Some(ctx_str) = formatted_ctx {
+            let trimmed = ctx_str.trim();
+            if trimmed.starts_with("Context {") {
+                // Synthetic `Context` (e.g. `--no-stdlib` binary without `Context.to_string()`
+                // hook): format its `stack_trace` slot directly for a clean traceback.
+                let live_ctx = worker.get_root(r_ctx);
+                if let Some(trace_val) = unsafe { read_inst_slot(live_ctx, 1) } {
+                    let tb = unsafe { format_stack_trace_value(trace_val) };
+                    if !tb.is_empty() {
+                        let _ = writeln!(stderr, "{tb}");
+                    }
+                }
+            } else if !trimmed.is_empty() && trimmed != msg.trim() {
+                for line in trimmed.lines() {
+                    let _ = writeln!(stderr, "{line}");
+                }
             }
         } else {
             let _ = worker.take_exception();
+            // Fallback: still emit stack trace directly even if `Context.to_string()` threw.
+            let live_ctx = worker.get_root(r_ctx);
+            if let Some(trace_val) = unsafe { read_inst_slot(live_ctx, 1) } {
+                let tb = unsafe { format_stack_trace_value(trace_val) };
+                if !tb.is_empty() {
+                    let _ = writeln!(stderr, "{tb}");
+                }
+            }
         }
     }
 
@@ -948,13 +976,39 @@ unsafe fn describe_type(ty: *const TypeObject) -> &'static str {
     }
 }
 
-/// Async-signal-safe `SIGSEGV`/`SIGBUS` diagnostic handler with a 64 KiB
-/// `sigaltstack` installed once at `baml_rt_main` startup (`NB-45`).
+/// Async-signal-safe fatal crash diagnostic handler (`SIGSEGV`, `SIGBUS`,
+/// `SIGILL`, `SIGFPE`, `SIGTRAP`) with a 64 KiB `sigaltstack`, architecture
+/// register dumps (macOS/Linux arm64 & `x86_64`), `fault_addr` / Cranelift trap
+/// hints, and symbolicated frame-pointer stack backtraces (`NB-45`).
 #[cfg(unix)]
 mod crash_signal_handler {
-    use std::{ffi::c_void, mem, ptr, sync::Once};
+    use std::{
+        collections::HashMap,
+        ffi::{CStr, c_void},
+        mem, ptr,
+        sync::{
+            Once, OnceLock, RwLock,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
-    const ALT_STACK_SIZE: usize = 64 * 1024;
+    const ALT_STACK_SIZE: usize = 256 * 1024;
+    const MAX_BACKTRACE_FRAMES: usize = 32;
+    const MAX_FRAME_STEP: usize = 16 * 1024 * 1024;
+
+    /// Serializes concurrent fatal signals across threads so a second crashing
+    /// worker cannot kill the process mid-backtrace, while immediately exiting
+    /// if the *same* thread faults recursively inside the crash handler itself.
+    static CRASH_OWNER_THREAD: AtomicUsize = AtomicUsize::new(0);
+
+    #[inline]
+    fn current_thread_token() -> usize {
+        // `pthread_self()` is a non-zero pointer/integer handle on all Unix platforms
+        // and is async-signal-safe.
+        let raw = unsafe { libc::pthread_self() as usize };
+        if raw == 0 { 1 } else { raw }
+    }
+
     #[repr(C, align(16))]
     struct AltStackBuf([u8; ALT_STACK_SIZE]);
     static mut ALT_STACK_MEM: AltStackBuf = AltStackBuf([0; ALT_STACK_SIZE]);
@@ -975,10 +1029,39 @@ mod crash_signal_handler {
     }
 
     #[inline]
+    unsafe fn siginfo_code(info: *mut libc::siginfo_t) -> libc::c_int {
+        if info.is_null() {
+            return 0;
+        }
+        unsafe { (*info).si_code }
+    }
+
+    #[inline]
     fn push_bytes(buf: &mut [u8], pos: &mut usize, bytes: &[u8]) {
-        let n = bytes.len().min(buf.len() - *pos);
+        let n = bytes.len().min(buf.len().saturating_sub(*pos));
         buf[*pos..*pos + n].copy_from_slice(&bytes[..n]);
         *pos += n;
+    }
+
+    #[inline]
+    fn push_u64_dec(buf: &mut [u8], pos: &mut usize, mut val: u64) {
+        let mut dec = [0u8; 20];
+        let mut d = 0usize;
+        loop {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                dec[d] = b'0' + (val % 10) as u8;
+            }
+            d += 1;
+            val /= 10;
+            if val == 0 {
+                break;
+            }
+        }
+        while d > 0 {
+            d -= 1;
+            push_bytes(buf, pos, &[dec[d]]);
+        }
     }
 
     #[inline]
@@ -989,89 +1072,754 @@ mod crash_signal_handler {
         }
     }
 
+    #[inline]
+    fn push_hex_compact(buf: &mut [u8], pos: &mut usize, val: usize) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        if val == 0 {
+            push_bytes(buf, pos, b"0");
+            return;
+        }
+        let mut started = false;
+        for shift in (0..mem::size_of::<usize>() * 2).rev() {
+            let nib = (val >> (shift * 4)) & 0xF;
+            if nib != 0 || started {
+                started = true;
+                push_bytes(buf, pos, &[HEX[nib]]);
+            }
+        }
+    }
+
+    fn signal_name(sig: libc::c_int) -> &'static [u8] {
+        match sig {
+            libc::SIGSEGV => b"SIGSEGV",
+            libc::SIGBUS => b"SIGBUS",
+            libc::SIGILL => b"SIGILL",
+            libc::SIGFPE => b"SIGFPE",
+            libc::SIGTRAP => b"SIGTRAP",
+            _ => b"UNKNOWN",
+        }
+    }
+
+    fn si_code_name(sig: libc::c_int, code: libc::c_int) -> Option<&'static [u8]> {
+        #[cfg(target_os = "macos")]
+        {
+            // From macOS `<sys/signal.h>` (not all re-exported by `libc`).
+            match sig {
+                libc::SIGSEGV => match code {
+                    1 => Some(b"SEGV_MAPERR"),
+                    2 => Some(b"SEGV_ACCERR"),
+                    _ => None,
+                },
+                libc::SIGBUS => match code {
+                    1 => Some(b"BUS_ADRALN"),
+                    2 => Some(b"BUS_ADRERR"),
+                    3 => Some(b"BUS_OBJERR"),
+                    _ => None,
+                },
+                libc::SIGILL => match code {
+                    1 => Some(b"ILL_ILLOPC"),
+                    2 => Some(b"ILL_ILLTRP"),
+                    3 => Some(b"ILL_PRVOPC"),
+                    4 => Some(b"ILL_ILLOPN"),
+                    _ => None,
+                },
+                libc::SIGFPE => match code {
+                    7 => Some(b"FPE_INTDIV"),
+                    8 => Some(b"FPE_INTOVF"),
+                    _ => None,
+                },
+                libc::SIGTRAP => match code {
+                    1 => Some(b"TRAP_BRKPT"),
+                    2 => Some(b"TRAP_TRACE"),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            match sig {
+                libc::SIGSEGV => match code {
+                    libc::SEGV_MAPERR => Some(b"SEGV_MAPERR"),
+                    libc::SEGV_ACCERR => Some(b"SEGV_ACCERR"),
+                    _ => None,
+                },
+                libc::SIGBUS => match code {
+                    libc::BUS_ADRALN => Some(b"BUS_ADRALN"),
+                    libc::BUS_ADRERR => Some(b"BUS_ADRERR"),
+                    libc::BUS_OBJERR => Some(b"BUS_OBJERR"),
+                    _ => None,
+                },
+                libc::SIGILL => match code {
+                    libc::ILL_ILLOPC => Some(b"ILL_ILLOPC"),
+                    libc::ILL_ILLTRP => Some(b"ILL_ILLTRP"),
+                    libc::ILL_PRVOPC => Some(b"ILL_PRVOPC"),
+                    libc::ILL_ILLOPN => Some(b"ILL_ILLOPN"),
+                    _ => None,
+                },
+                libc::SIGFPE => match code {
+                    libc::FPE_INTDIV => Some(b"FPE_INTDIV"),
+                    libc::FPE_INTOVF => Some(b"FPE_INTOVF"),
+                    _ => None,
+                },
+                libc::SIGTRAP => match code {
+                    libc::TRAP_BRKPT => Some(b"TRAP_BRKPT"),
+                    libc::TRAP_TRACE => Some(b"TRAP_TRACE"),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (sig, code);
+            None
+        }
+    }
+
+    /// Demangles a compiled BAML symbol name such as
+    /// `___baml_fn_421__baml_mir_linker__MirLinker__link` or
+    /// `__baml_fn_421_lam_0__baml_mir_linker__link` into a readable BAML name
+    /// (`baml_mir_linker::MirLinker::link` / `...#lambda_0`), writing directly
+    /// into a caller-provided buffer with zero heap allocation.
+    pub(super) fn demangle_baml_symbol_into(raw: &[u8], out: &mut [u8], pos: &mut usize) {
+        // Strip single leading Mach-O underscore if present before `__baml_`.
+        let s = if raw.starts_with(b"___baml_") {
+            &raw[1..]
+        } else {
+            raw
+        };
+
+        let Some(after_prefix) = s.strip_prefix(b"__baml_fn_") else {
+            // Non-`__baml_fn_` symbol (trampoline, anchor, Rust/C runtime): `dladdr`
+            // already strips the Mach-O leading `_` on Apple targets, so emit `s` as-is.
+            push_bytes(out, pos, s);
+            return;
+        };
+
+        // Parse `<digits>` FuncId.
+        let mut i = 0usize;
+        while i < after_prefix.len() && after_prefix[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == 0 {
+            push_bytes(out, pos, s);
+            return;
+        }
+        let rest = &after_prefix[i..];
+
+        // Optional `_value` or `_lam_<digits...>` tag before `__<readable_name>`.
+        let (kind_tag, name_part): (&[u8], Option<&[u8]>) =
+            if let Some(after_val) = rest.strip_prefix(b"_value__") {
+                (b" (value)", Some(after_val))
+            } else if let Some(after_lam) = rest.strip_prefix(b"_lam_") {
+                // Find `__` separator after lambda path digits/underscores.
+                let mut split = None;
+                let mut j = 0usize;
+                while j + 1 < after_lam.len() {
+                    if after_lam[j] == b'_' && after_lam[j + 1] == b'_' {
+                        split = Some(j);
+                        break;
+                    }
+                    j += 1;
+                }
+                if let Some(idx) = split {
+                    (&after_lam[..idx], Some(&after_lam[idx + 2..]))
+                } else {
+                    (b"", None)
+                }
+            } else if let Some(after_sep) = rest.strip_prefix(b"__") {
+                (b"", Some(after_sep))
+            } else {
+                (b"", None)
+            };
+
+        let Some(name_bytes) = name_part else {
+            // Legacy bare `__baml_fn_<id>` symbol without readable suffix.
+            push_bytes(out, pos, s);
+            return;
+        };
+
+        // Convert `__` separators to `::` while preserving single `_` inside identifiers.
+        let mut k = 0usize;
+        while k < name_bytes.len() {
+            if k + 1 < name_bytes.len() && name_bytes[k] == b'_' && name_bytes[k + 1] == b'_' {
+                push_bytes(out, pos, b"::");
+                k += 2;
+            } else {
+                push_bytes(out, pos, &[name_bytes[k]]);
+                k += 1;
+            }
+        }
+
+        if rest.starts_with(b"_lam_") && !kind_tag.is_empty() {
+            push_bytes(out, pos, b"#lambda_");
+            push_bytes(out, pos, kind_tag);
+        } else if !kind_tag.is_empty() {
+            push_bytes(out, pos, kind_tag);
+        }
+    }
+
+    /// Writes a human-readable diagnostic hint based on signal, `fault_addr`,
+    /// `sp`, and optional faulting instruction word into `buf` (zero allocation).
+    pub(super) fn push_crash_hint(
+        buf: &mut [u8],
+        pos: &mut usize,
+        sig: libc::c_int,
+        fault_addr: usize,
+        sp: usize,
+        aarch64_trap_insn: Option<u32>,
+    ) {
+        if sig == libc::SIGILL || sig == libc::SIGTRAP {
+            if let Some(insn) = aarch64_trap_insn {
+                // AArch64 `udf #imm16`: bits [31:16] == 0x0000
+                // AArch64 `brk #imm16`: (insn & 0xffe0_001f) == 0xd420_0000
+                let trap_code = if (insn & 0xffff_0000) == 0 {
+                    Some(insn & 0xffff)
+                } else if (insn & 0xffe0_001f) == 0xd420_0000 {
+                    Some((insn >> 5) & 0xffff)
+                } else {
+                    None
+                };
+                if let Some(code) = trap_code {
+                    push_bytes(buf, pos, b"  hint: Cranelift trap(code=");
+                    push_u64_dec(buf, pos, u64::from(code));
+                    match code {
+                        1 => push_bytes(
+                            buf,
+                            pos,
+                            b") -- missing MIR terminator or unanchored GC-capable runtime call\n",
+                        ),
+                        2 => {
+                            push_bytes(
+                                buf,
+                                pos,
+                                b") -- BAML MIR Terminator::Unreachable reached\n",
+                            );
+                        }
+                        _ => push_bytes(buf, pos, b") -- compiled invariant trap\n"),
+                    }
+                    return;
+                }
+            }
+            push_bytes(
+                buf,
+                pos,
+                b"  hint: SIGILL/SIGTRAP often indicates Cranelift trap(TermUnreachable) or invalid instruction\n",
+            );
+            return;
+        }
+
+        if sig == libc::SIGFPE {
+            push_bytes(
+                buf,
+                pos,
+                b"  hint: arithmetic trap (integer divide/remainder by zero or INT64_MIN / -1 overflow)\n",
+            );
+            return;
+        }
+
+        if fault_addr == 0 {
+            push_bytes(buf, pos, b"  hint: null pointer dereference\n");
+            return;
+        }
+
+        if fault_addr < 0x1000 {
+            push_bytes(
+                buf,
+                pos,
+                b"  hint: near-null pointer dereference (offset +0x",
+            );
+            push_hex_compact(buf, pos, fault_addr);
+            push_bytes(
+                buf,
+                pos,
+                b" from null -- likely uninitialized/null object header or slot read)\n",
+            );
+            return;
+        }
+
+        if sp != 0 && fault_addr.abs_diff(sp) < 0x10000 {
+            push_bytes(
+                buf,
+                pos,
+                b"  hint: fault_addr is within 64 KiB of sp -- likely fiber/thread stack overflow (guard page hit)\n",
+            );
+            return;
+        }
+
+        // Detect little-endian printable ASCII bytes (e.g. inline `SmallString` payload
+        // mistakenly dereferenced as a heap object pointer, like `0x0000006f6f462e73` = `"s.Foo"`).
+        let raw_bytes = (fault_addr as u64).to_le_bytes();
+        let mut len = raw_bytes.len();
+        while len > 0 && raw_bytes[len - 1] == 0 {
+            len -= 1;
+        }
+        if len >= 3 && raw_bytes[..len].iter().all(|&b| (0x20..=0x7e).contains(&b)) {
+            push_bytes(buf, pos, b"  hint: fault_addr bytes decode as ASCII \"");
+            push_bytes(buf, pos, &raw_bytes[..len]);
+            push_bytes(
+                buf,
+                pos,
+                b"\" -- likely inline SmallString / value-tag confusion (payload dereferenced as heap pointer)\n",
+            );
+        }
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct CrashRegs {
+        pc: usize,
+        lr: usize,
+        fp: usize,
+        sp: usize,
+        has_regs: bool,
+    }
+
+    #[allow(unused_variables)]
+    unsafe fn extract_regs(ucontext: *mut c_void) -> CrashRegs {
+        if ucontext.is_null() {
+            return CrashRegs::default();
+        }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
+            if uc.uc_mcontext.is_null() {
+                return CrashRegs::default();
+            }
+            let ss = unsafe { &(*uc.uc_mcontext).__ss };
+            #[allow(clippy::cast_possible_truncation)]
+            CrashRegs {
+                pc: ss.__pc as usize,
+                lr: ss.__lr as usize,
+                fp: ss.__fp as usize,
+                sp: ss.__sp as usize,
+                has_regs: true,
+            }
+        }
+        #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+        {
+            let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
+            if uc.uc_mcontext.is_null() {
+                return CrashRegs::default();
+            }
+            let ss = unsafe { &(*uc.uc_mcontext).__ss };
+            #[allow(clippy::cast_possible_truncation)]
+            CrashRegs {
+                pc: ss.__rip as usize,
+                lr: 0,
+                fp: ss.__rbp as usize,
+                sp: ss.__rsp as usize,
+                has_regs: true,
+            }
+        }
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        {
+            let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
+            let mc = &uc.uc_mcontext;
+            #[allow(clippy::cast_possible_truncation)]
+            CrashRegs {
+                pc: mc.pc as usize,
+                lr: mc.regs[30] as usize,
+                fp: mc.regs[29] as usize,
+                sp: mc.sp as usize,
+                has_regs: true,
+            }
+        }
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        {
+            let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
+            let gregs = &uc.uc_mcontext.gregs;
+            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
+            CrashRegs {
+                pc: gregs[libc::REG_RIP as usize] as usize,
+                lr: 0,
+                fp: gregs[libc::REG_RBP as usize] as usize,
+                sp: gregs[libc::REG_RSP as usize] as usize,
+                has_regs: true,
+            }
+        }
+        #[cfg(not(any(
+            all(target_os = "macos", target_arch = "aarch64"),
+            all(target_os = "macos", target_arch = "x86_64"),
+            all(target_os = "linux", target_arch = "aarch64"),
+            all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
+        )))]
+        {
+            CrashRegs::default()
+        }
+    }
+
+    unsafe fn write_frame_line(frame_idx: usize, pc: usize) {
+        // Flush `#N  0x<pc>  ` first so raw PCs always reach stderr even if `dladdr` faults.
+        let mut prefix = [0u8; 48];
+        let mut ppos = 0usize;
+        push_bytes(&mut prefix, &mut ppos, b"  #");
+        push_u64_dec(&mut prefix, &mut ppos, frame_idx as u64);
+        if frame_idx < 10 {
+            push_bytes(&mut prefix, &mut ppos, b"  0x");
+        } else {
+            push_bytes(&mut prefix, &mut ppos, b" 0x");
+        }
+        push_hex(&mut prefix, &mut ppos, pc);
+        push_bytes(&mut prefix, &mut ppos, b"  ");
+        unsafe {
+            let _ = libc::write(2, prefix.as_ptr().cast(), ppos);
+        }
+
+        let mut line = [0u8; 288];
+        let mut pos = 0usize;
+        let mut info: libc::Dl_info = unsafe { mem::zeroed() };
+        let resolved = unsafe { libc::dladdr(pc as *const c_void, &raw mut info) } != 0
+            && !info.dli_sname.is_null();
+        if resolved {
+            let sym_bytes = unsafe { CStr::from_ptr(info.dli_sname) }.to_bytes();
+            demangle_baml_symbol_into(sym_bytes, &mut line, &mut pos);
+            let sym_addr = info.dli_saddr as usize;
+            if pc >= sym_addr {
+                push_bytes(&mut line, &mut pos, b" + 0x");
+                push_hex_compact(&mut line, &mut pos, pc - sym_addr);
+            }
+        } else {
+            push_bytes(&mut line, &mut pos, b"<unknown>");
+        }
+        push_bytes(&mut line, &mut pos, b"\n");
+        unsafe {
+            let _ = libc::write(2, line.as_ptr().cast(), pos);
+        }
+    }
+
     unsafe extern "C" fn handle_crash_signal(
         sig: libc::c_int,
         info: *mut libc::siginfo_t,
         ucontext: *mut c_void,
     ) {
+        let me = current_thread_token();
+        match CRASH_OWNER_THREAD.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {}
+            Err(owner) if owner == me => {
+                // Recursive fault on the crashing thread itself: bail out immediately.
+                unsafe { libc::_exit(128 + sig) };
+            }
+            Err(_) => {
+                // Another thread is already writing the crash report and will call `_exit`.
+                // Park briefly so we don't interleave stderr or kill the process mid-backtrace.
+                loop {
+                    unsafe { libc::pause() };
+                }
+            }
+        }
+
         let fault_addr = unsafe { siginfo_fault_addr(info) };
-        let mut buf = [0u8; 192];
+        let code = unsafe { siginfo_code(info) };
+        let regs = unsafe { extract_regs(ucontext) };
+
+        #[cfg(target_arch = "aarch64")]
+        let trap_insn = if (sig == libc::SIGILL || sig == libc::SIGTRAP)
+            && regs.pc >= 0x10000
+            && regs.pc.trailing_zeros() >= 2
+        {
+            Some(unsafe { *(regs.pc as *const u32) })
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let trap_insn: Option<u32> = None;
+
+        // 1. Flush header + registers + diagnostic hint FIRST so raw crash details
+        //    always reach stderr even if subsequent symbolication/unwinding faults.
+        let mut buf = [0u8; 512];
         let mut pos = 0usize;
 
         push_bytes(&mut buf, &mut pos, b"baml fatal signal ");
         #[allow(clippy::cast_sign_loss)]
-        let mut s = sig.max(0) as u32;
-        let mut dec = [0u8; 10];
-        let mut d = 0usize;
-        loop {
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                dec[d] = b'0' + (s % 10) as u8;
-            }
-            d += 1;
-            s /= 10;
-            if s == 0 {
-                break;
-            }
+        push_u64_dec(&mut buf, &mut pos, sig.max(0) as u64);
+        push_bytes(&mut buf, &mut pos, b" (");
+        push_bytes(&mut buf, &mut pos, signal_name(sig));
+        if let Some(code_name) = si_code_name(sig, code) {
+            push_bytes(&mut buf, &mut pos, b" / ");
+            push_bytes(&mut buf, &mut pos, code_name);
         }
-        while d > 0 {
-            d -= 1;
-            push_bytes(&mut buf, &mut pos, &[dec[d]]);
-        }
-        push_bytes(
-            &mut buf,
-            &mut pos,
-            match sig {
-                libc::SIGSEGV => b" (SIGSEGV) fault_addr=0x",
-                libc::SIGBUS => b" (SIGBUS) fault_addr=0x",
-                _ => b" fault_addr=0x",
-            },
-        );
+        push_bytes(&mut buf, &mut pos, b") fault_addr=0x");
         push_hex(&mut buf, &mut pos, fault_addr);
 
-        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-        if !ucontext.is_null() {
-            let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
-            let gregs = &uc.uc_mcontext.gregs;
-            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-            let (rip, rsp, rbp) = (
-                gregs[libc::REG_RIP as usize] as usize,
-                gregs[libc::REG_RSP as usize] as usize,
-                gregs[libc::REG_RBP as usize] as usize,
-            );
-            push_bytes(&mut buf, &mut pos, b" rip=0x");
-            push_hex(&mut buf, &mut pos, rip);
-            push_bytes(&mut buf, &mut pos, b" rsp=0x");
-            push_hex(&mut buf, &mut pos, rsp);
-            push_bytes(&mut buf, &mut pos, b" rbp=0x");
-            push_hex(&mut buf, &mut pos, rbp);
+        if regs.has_regs {
+            #[cfg(target_arch = "aarch64")]
+            {
+                push_bytes(&mut buf, &mut pos, b"\n  pc=0x");
+                push_hex(&mut buf, &mut pos, regs.pc);
+                push_bytes(&mut buf, &mut pos, b" lr=0x");
+                push_hex(&mut buf, &mut pos, regs.lr);
+                push_bytes(&mut buf, &mut pos, b" fp=0x");
+                push_hex(&mut buf, &mut pos, regs.fp);
+                push_bytes(&mut buf, &mut pos, b" sp=0x");
+                push_hex(&mut buf, &mut pos, regs.sp);
+            }
+            #[cfg(target_arch = "x86_64")]
+            {
+                push_bytes(&mut buf, &mut pos, b"\n  rip=0x");
+                push_hex(&mut buf, &mut pos, regs.pc);
+                push_bytes(&mut buf, &mut pos, b" rsp=0x");
+                push_hex(&mut buf, &mut pos, regs.sp);
+                push_bytes(&mut buf, &mut pos, b" rbp=0x");
+                push_hex(&mut buf, &mut pos, regs.fp);
+            }
         }
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
-        let _ = ucontext;
-
         push_bytes(&mut buf, &mut pos, b"\n");
+        push_crash_hint(&mut buf, &mut pos, sig, fault_addr, regs.sp, trap_insn);
 
         unsafe {
             let _ = libc::write(2, buf.as_ptr().cast(), pos);
+        }
+
+        // 2. Walk preserved frame-pointer chain and print symbolicated stack frames,
+        //    flushing each line immediately (`SA_RESETHAND` prevents crash loops).
+        if regs.has_regs && regs.pc != 0 {
+            let hdr = b"stack backtrace:\n";
+            unsafe {
+                let _ = libc::write(2, hdr.as_ptr().cast(), hdr.len());
+            }
+            let mut frame_idx = 0usize;
+            unsafe { write_frame_line(frame_idx, regs.pc) };
+            frame_idx += 1;
+
+            let word = mem::size_of::<usize>();
+            let mut fp = regs.fp;
+
+            // On aarch64, a leaf function may crash before saving `lr` into the
+            // frame record. Include `lr` as frame #1 if it differs from the first
+            // saved return address on the frame chain.
+            #[cfg(target_arch = "aarch64")]
+            if regs.lr != 0 && regs.lr != regs.pc {
+                let first_saved_lr = if fp >= 0x10000 && (fp & (word - 1)) == 0 {
+                    unsafe { *((fp + word) as *const usize) }
+                } else {
+                    0
+                };
+                if first_saved_lr != regs.lr {
+                    unsafe { write_frame_line(frame_idx, regs.lr) };
+                    frame_idx += 1;
+                }
+            }
+
+            while frame_idx < MAX_BACKTRACE_FRAMES && fp >= 0x10000 && (fp & (word - 1)) == 0 {
+                let next_fp = unsafe { *(fp as *const usize) };
+                let ret_pc = unsafe { *((fp + word) as *const usize) };
+                if ret_pc == 0 {
+                    break;
+                }
+                // `ret_pc` points to the instruction after the call; look up `ret_pc - 1`
+                // so tail/noreturn calls at the end of a function stay inside the caller.
+                unsafe { write_frame_line(frame_idx, ret_pc.saturating_sub(1)) };
+                frame_idx += 1;
+                if next_fp == 0 || next_fp <= fp || next_fp.saturating_sub(fp) > MAX_FRAME_STEP {
+                    break;
+                }
+                fp = next_fp;
+            }
+        }
+
+        unsafe {
             libc::_exit(128 + sig);
         }
     }
 
+    /// Cached `dladdr` + BAML demangler used by `bex2_abi::OSWorker::build_error_context`
+    /// to populate live `baml.errors.StackTrace` frames on exceptions & panics.
+    fn resolve_pc_cached(pc: usize) -> Option<String> {
+        static CACHE: OnceLock<RwLock<HashMap<usize, Option<String>>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+        if let Ok(guard) = cache.read()
+            && let Some(hit) = guard.get(&pc)
+        {
+            return hit.clone();
+        }
+
+        let lookup_pc = pc.saturating_sub(1);
+        let mut info: libc::Dl_info = unsafe { mem::zeroed() };
+        let resolved = if unsafe { libc::dladdr(lookup_pc as *const c_void, &raw mut info) } != 0
+            && !info.dli_sname.is_null()
+        {
+            let sym_bytes = unsafe { CStr::from_ptr(info.dli_sname) }.to_bytes();
+            let mut buf = [0u8; 256];
+            let mut pos = 0usize;
+            demangle_baml_symbol_into(sym_bytes, &mut buf, &mut pos);
+            let sym_addr = info.dli_saddr as usize;
+            if lookup_pc >= sym_addr {
+                push_bytes(&mut buf, &mut pos, b" + 0x");
+                push_hex_compact(&mut buf, &mut pos, lookup_pc - sym_addr);
+            }
+            Some(String::from_utf8_lossy(&buf[..pos]).into_owned())
+        } else {
+            None
+        };
+
+        if let Ok(mut guard) = cache.write() {
+            if guard.len() > 8192 {
+                guard.clear();
+            }
+            guard.insert(pc, resolved.clone());
+        }
+        resolved
+    }
+
     pub(super) fn install_once() {
         static INSTALLED: Once = Once::new();
-        INSTALLED.call_once(|| unsafe {
-            let alt = libc::stack_t {
-                ss_sp: (&raw mut ALT_STACK_MEM.0).cast(),
-                ss_size: ALT_STACK_SIZE,
-                ss_flags: 0,
-            };
-            let _ = libc::sigaltstack(&raw const alt, ptr::null_mut());
-            let mut act: libc::sigaction = mem::zeroed();
-            act.sa_sigaction = handle_crash_signal as *const () as usize;
-            act.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_RESETHAND;
-            let _ = libc::sigaction(libc::SIGSEGV, &raw const act, ptr::null_mut());
-            let _ = libc::sigaction(libc::SIGBUS, &raw const act, ptr::null_mut());
+        INSTALLED.call_once(|| {
+            bex2_abi::register_symbol_resolver(resolve_pc_cached);
+            unsafe {
+                let alt = libc::stack_t {
+                    ss_sp: (&raw mut ALT_STACK_MEM.0).cast(),
+                    ss_size: ALT_STACK_SIZE,
+                    ss_flags: 0,
+                };
+                let _ = libc::sigaltstack(&raw const alt, ptr::null_mut());
+                let mut act: libc::sigaction = mem::zeroed();
+                act.sa_sigaction = handle_crash_signal as *const () as usize;
+                // Keep handler installed across threads (with `SA_NODEFER` so a recursive
+                // fault on the *same* thread immediately re-enters our recursion guard and
+                // exits cleanly rather than deadlocking on a masked signal).
+                act.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
+                for sig in [
+                    libc::SIGSEGV,
+                    libc::SIGBUS,
+                    libc::SIGILL,
+                    libc::SIGFPE,
+                    libc::SIGTRAP,
+                ] {
+                    let _ = libc::sigaction(sig, &raw const act, ptr::null_mut());
+                }
+            }
         });
+    }
+}
+
+#[cfg(all(test, unix))]
+mod crash_handler_tests {
+    use super::crash_signal_handler::{demangle_baml_symbol_into, push_crash_hint};
+
+    fn demangle(raw: &str) -> String {
+        let mut buf = [0u8; 256];
+        let mut pos = 0usize;
+        demangle_baml_symbol_into(raw.as_bytes(), &mut buf, &mut pos);
+        String::from_utf8_lossy(&buf[..pos]).into_owned()
+    }
+
+    fn hint(sig: libc::c_int, fault_addr: usize, sp: usize, insn: Option<u32>) -> String {
+        let mut buf = [0u8; 256];
+        let mut pos = 0usize;
+        push_crash_hint(&mut buf, &mut pos, sig, fault_addr, sp, insn);
+        String::from_utf8_lossy(&buf[..pos]).into_owned()
+    }
+
+    #[test]
+    fn demangles_readable_baml_symbols() {
+        assert_eq!(
+            demangle("___baml_fn_421__baml_mir_linker__MirLinker__link"),
+            "baml_mir_linker::MirLinker::link"
+        );
+        assert_eq!(
+            demangle("__baml_fn_99_value__baml_db__load_file"),
+            "baml_db::load_file (value)"
+        );
+        assert_eq!(
+            demangle("___baml_fn_17_lam_0_1__bamlc__run_tests"),
+            "bamlc::run_tests#lambda_0_1"
+        );
+        assert_eq!(demangle("___baml_fn_421"), "__baml_fn_421");
+    }
+
+    #[test]
+    fn formats_diagnostic_crash_hints() {
+        assert!(hint(libc::SIGSEGV, 0, 0x7fff_0000, None).contains("null pointer"));
+        assert!(hint(libc::SIGSEGV, 0x20, 0x7fff_0000, None).contains("+0x20"));
+        let ascii = hint(libc::SIGBUS, 0x0000_006f_6f46_2e73, 0x7fff_0000, None);
+        assert!(ascii.contains("\"s.Foo\""), "got: {ascii}");
+        let guard = hint(libc::SIGSEGV, 0x1000_2000, 0x1000_4000, None);
+        assert!(guard.contains("stack overflow"), "got: {guard}");
+        let trap = hint(libc::SIGILL, 0, 0x7fff_0000, Some(0x0000_0002));
+        assert!(trap.contains("Terminator::Unreachable"), "got: {trap}");
+    }
+
+    #[inline(never)]
+    fn trigger_near_null_segv() -> ! {
+        unsafe {
+            let p = 0x20usize as *const usize;
+            let _ = std::ptr::read_volatile(p);
+            std::hint::unreachable_unchecked()
+        }
+    }
+
+    #[inline(never)]
+    fn trigger_unreachable_sigill() -> ! {
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            std::arch::asm!("udf #2", options(noreturn));
+        }
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            std::arch::asm!("ud2", options(noreturn));
+        }
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        unsafe {
+            libc::raise(libc::SIGILL);
+            libc::_exit(128 + libc::SIGILL);
+        }
+    }
+
+    fn run_forked_crash(crash_fn: fn() -> !) -> (i32, String) {
+        use std::io::Read;
+        use std::os::fd::FromRawFd;
+
+        super::crash_signal_handler::install_once();
+        let mut fds = [0i32; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            unsafe {
+                libc::close(fds[0]);
+                libc::dup2(fds[1], 2);
+                libc::close(fds[1]);
+            }
+            crash_fn();
+        }
+        unsafe { libc::close(fds[1]) };
+        let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let mut stderr = String::new();
+        let _ = reader.read_to_string(&mut stderr);
+        let mut status = 0i32;
+        unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        let exit_code = if libc::WIFEXITED(status) {
+            libc::WEXITSTATUS(status)
+        } else {
+            -1
+        };
+        (exit_code, stderr)
+    }
+
+    #[test]
+    fn live_signal_handler_prints_registers_hint_and_backtrace_on_segv_and_sigill() {
+        let (code_segv, out_segv) = run_forked_crash(trigger_near_null_segv);
+        assert_eq!(code_segv, 128 + libc::SIGSEGV, "stderr:\n{out_segv}");
+        assert!(out_segv.contains("SIGSEGV"), "stderr:\n{out_segv}");
+        assert!(
+            out_segv.contains("fault_addr=0x0000000000000020"),
+            "stderr:\n{out_segv}"
+        );
+        assert!(out_segv.contains("+0x20"), "stderr:\n{out_segv}");
+        assert!(out_segv.contains("stack backtrace:"), "stderr:\n{out_segv}");
+        assert!(out_segv.contains("#0  0x"), "stderr:\n{out_segv}");
+
+        let (code_ill, out_ill) = run_forked_crash(trigger_unreachable_sigill);
+        assert_eq!(code_ill, 128 + libc::SIGILL, "stderr:\n{out_ill}");
+        assert!(out_ill.contains("SIGILL"), "stderr:\n{out_ill}");
+        #[cfg(target_arch = "aarch64")]
+        assert!(
+            out_ill.contains("Terminator::Unreachable"),
+            "stderr:\n{out_ill}"
+        );
+        assert!(out_ill.contains("stack backtrace:"), "stderr:\n{out_ill}");
+        assert!(out_ill.contains("#0  0x"), "stderr:\n{out_ill}");
     }
 }
 

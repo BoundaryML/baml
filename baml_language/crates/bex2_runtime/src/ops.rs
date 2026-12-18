@@ -6178,7 +6178,11 @@ pub(crate) unsafe fn format_stack_trace_value(trace_val: Value) -> String {
         if out.is_empty() {
             let _ = writeln!(out, "Traceback (most recent call last):");
         }
-        let _ = writeln!(out, "  File \"{file}\", line {line}, in {func}");
+        if file.is_empty() && line == 0 {
+            let _ = writeln!(out, "  in {func}");
+        } else {
+            let _ = writeln!(out, "  File \"{file}\", line {line}, in {func}");
+        }
     }
     out.trim_end().to_string()
 }

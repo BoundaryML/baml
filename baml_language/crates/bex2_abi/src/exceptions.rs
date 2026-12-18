@@ -6,14 +6,87 @@
 //! which guarantees a typed `InstanceObject` (with `IS_PANIC` set automatically
 //! via `ClassKind::PANIC`) and a non-null `baml.errors.Context`.
 
+use std::{
+    ptr::{self, NonNull},
+    sync::atomic::{AtomicPtr, Ordering},
+};
+
 use baml_type::RealizedTy;
-use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, Value};
+#[cfg(not(target_arch = "wasm32"))]
+use bex2_heap::{AnchorSegment, WORD_SIZE};
+use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, TypeObject, Value};
 
 use crate::{
-    abi::{instance_slots_ptr, value_as_raw_ptr, value_layout},
+    abi::{TAG_OBJ_ARRAY, instance_slots_ptr, value_as_raw_ptr, value_layout},
     static_meta::WellKnownClass,
     worker::OSWorker,
 };
+
+/// Process-global PC-to-symbol resolver used to populate `baml.errors.StackTrace`
+/// frames when exceptions or runtime panics are raised from compiled BAML code.
+pub type SymbolResolverFn = fn(usize) -> Option<String>;
+
+static SYMBOL_RESOLVER: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+
+/// Installs a process-wide PC symbol resolver (called once by `bex2_runtime` on
+/// native targets). Passing a function pointer here is lock-free and idempotent.
+pub fn register_symbol_resolver(resolver: SymbolResolverFn) {
+    SYMBOL_RESOLVER.store(resolver as *mut (), Ordering::Release);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn resolve_symbol(pc: usize) -> Option<String> {
+    let raw = SYMBOL_RESOLVER.load(Ordering::Acquire);
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `SYMBOL_RESOLVER` is only populated via `register_symbol_resolver`.
+    let f: SymbolResolverFn = unsafe { std::mem::transmute(raw) };
+    f(pc)
+}
+
+/// Walks the active compiled `AnchorSegment` chain (the same frame-pointer chain
+/// used by Stop-The-World GC root scanning) to collect up to `max_frames` return
+/// PCs ordered from innermost (throwing frame) to outermost caller.
+#[cfg(not(target_arch = "wasm32"))]
+fn collect_compiled_return_pcs(anchor_head: *const AnchorSegment, max_frames: usize) -> Vec<usize> {
+    const MAX_FRAME_STEP: usize = 16 * 1024 * 1024;
+    let mut pcs = Vec::new();
+    let mut seg = anchor_head;
+    let mut seg_guard = 0usize;
+    while !seg.is_null() && pcs.len() < max_frames && seg_guard < 64 {
+        seg_guard += 1;
+        // SAFETY: `anchor_head` links live stack-allocated `AnchorSegment` frames
+        // owned by the active `OSWorker` on the current thread.
+        let (stop_fp, mut pc, mut fp, prev) = unsafe {
+            (
+                (*seg).stop_fp.get(),
+                (*seg).anchor_pc.get(),
+                (*seg).anchor_fp.get(),
+                (*seg).prev.get().cast_const(),
+            )
+        };
+        while fp != 0 && fp != stop_fp && pcs.len() < max_frames {
+            if (fp & (WORD_SIZE - 1)) != 0 || fp < 0x10000 {
+                break;
+            }
+            if pc != 0 {
+                pcs.push(pc);
+            }
+            // SAFETY: compiled BAML frames preserve frame pointers (`[saved_fp, saved_lr]`).
+            let next_fp = unsafe { *(fp as *const usize) };
+            let next_pc = unsafe { *((fp + WORD_SIZE) as *const usize) };
+            if next_fp == 0 || next_fp <= fp || next_fp.saturating_sub(fp) > MAX_FRAME_STEP {
+                break;
+            }
+            fp = next_fp;
+            pc = next_pc;
+        }
+        seg = prev;
+    }
+    pcs
+}
 
 /// Typed runtime panic variants matching the 15 `baml.panics.*` stdlib classes.
 #[derive(Debug, Clone, Copy)]
@@ -263,22 +336,77 @@ impl OSWorker {
         }
     }
 
-    /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames: [] }, cause }`.
+    /// Allocates `baml.errors.Context { error, stack_trace: StackTrace { frames }, cause }`,
+    /// capturing live compiled BAML stack frames from `self.header.anchor_head`
+    /// whenever a native symbol resolver is registered.
     pub fn build_error_context(&mut self, error: Value, cause: Value) -> Value {
+        // Walk the live frame-pointer chain BEFORE allocating any GC objects so
+        // no collection can occur while reading `AnchorSegment` slots.
+        #[cfg(not(target_arch = "wasm32"))]
+        let captured_names: Vec<String> = {
+            let anchor_head = self.header.anchor_head.get().cast_const();
+            if !anchor_head.is_null() && !SYMBOL_RESOLVER.load(Ordering::Acquire).is_null() {
+                let mut pcs = collect_compiled_return_pcs(anchor_head, 64);
+                // Reverse to outermost-first (most recent call last), matching VM `Traceback`.
+                pcs.reverse();
+                pcs.into_iter()
+                    .map(|pc| resolve_symbol(pc).unwrap_or_else(|| format!("0x{pc:016x}")))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let captured_names: Vec<String> = Vec::new();
+
         let mark = self.root_mark();
+        let ext_mark = self.external_root_mark();
         let r_err = self.push_root(error);
         let r_cause = self.push_root(cause);
-        let frame_ty = if let Some(cls) = self
-            .ext
-            .runtime
-            .well_known_class(WellKnownClass::StackFrame)
-        {
-            let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
-            self.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+
+        let frames = if captured_names.is_empty() {
+            let frame_ty = if let Some(cls) = self
+                .ext
+                .runtime
+                .well_known_class(WellKnownClass::StackFrame)
+            {
+                let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+                self.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+            } else {
+                self.sentinels().unknown_type
+            };
+            self.alloc_array_val(0, frame_ty)
         } else {
-            self.sentinels().unknown_type
+            let cls = self
+                .ext
+                .runtime
+                .resolve_or_synth_well_known(WellKnownClass::StackFrame);
+            let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+            let frame_ty = self.alloc_type(None, RealizedTy::Class(head, Box::new([])));
+            let mut frame_ty_word = frame_ty.addr().as_ptr() as usize;
+            unsafe { self.push_external_word_root(&raw mut frame_ty_word) };
+
+            let empty_file = self.alloc_string_val("");
+            let r_empty_file = self.push_root(empty_file);
+            let mut frame_roots = Vec::with_capacity(captured_names.len());
+            for func_name in &captured_names {
+                let fn_val = self.alloc_string_val(func_name);
+                let live_file = self.get_root(r_empty_file);
+                let frame_obj = self.alloc_well_known_with_fields(
+                    WellKnownClass::StackFrame,
+                    &[live_file, Value::int(0), fn_val],
+                );
+                frame_roots.push(self.push_root(frame_obj));
+            }
+            let live_frames: Vec<Value> =
+                frame_roots.into_iter().map(|r| self.get_root(r)).collect();
+            let live_frame_ty = unsafe {
+                ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(frame_ty_word as *mut ()))
+            };
+            let arr = self.alloc_array(live_frame_ty, &live_frames);
+            unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) }
         };
-        let frames = self.alloc_array_val(0, frame_ty);
+
         let st = self.alloc_well_known_with_fields(WellKnownClass::StackTrace, &[frames]);
         let live_err = self.get_root(r_err);
         let live_cause = self.get_root(r_cause);
@@ -286,6 +414,7 @@ impl OSWorker {
             WellKnownClass::ErrorContext,
             &[live_err, st, live_cause],
         );
+        self.pop_external_roots_to(ext_mark);
         self.pop_roots_to(mark);
         ctx
     }

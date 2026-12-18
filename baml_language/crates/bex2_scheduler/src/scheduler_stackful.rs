@@ -498,6 +498,38 @@ impl BexScheduler {
                     let handle = thread::Builder::new()
                         .name(format!("bex2-os-worker-{slot}"))
                         .spawn(move || {
+                            #[cfg(unix)]
+                            let _alt_stack = {
+                                struct ThreadAltStackGuard {
+                                    _buf: Box<[u8]>,
+                                }
+                                impl Drop for ThreadAltStackGuard {
+                                    fn drop(&mut self) {
+                                        let disable = libc::stack_t {
+                                            ss_sp: std::ptr::null_mut(),
+                                            ss_size: 0,
+                                            ss_flags: libc::SS_DISABLE,
+                                        };
+                                        unsafe {
+                                            let _ = libc::sigaltstack(
+                                                &raw const disable,
+                                                std::ptr::null_mut(),
+                                            );
+                                        }
+                                    }
+                                }
+                                const ALT_SIZE: usize = 256 * 1024;
+                                let mut buf = vec![0u8; ALT_SIZE].into_boxed_slice();
+                                let alt = libc::stack_t {
+                                    ss_sp: buf.as_mut_ptr().cast(),
+                                    ss_size: ALT_SIZE,
+                                    ss_flags: 0,
+                                };
+                                unsafe {
+                                    let _ = libc::sigaltstack(&raw const alt, std::ptr::null_mut());
+                                }
+                                ThreadAltStackGuard { _buf: buf }
+                            };
                             let mut worker = OSWorker::new(Arc::clone(&sched_clone.runtime));
                             sched_clone.background_worker_loop(slot, &mut worker);
                         })
