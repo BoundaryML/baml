@@ -1,6 +1,16 @@
 //! Structural validation of a global-ID-addressed [`LinkedMirProgram`].
 
-use baml_bcu::{Bounds, FuncId, FuncKey, IdSpace, validate_local_tables};
+use std::ops::ControlFlow;
+
+use baml_bcu::{
+    Bounds, FuncId, FuncKey, IdSpace, LocalTypeDecl,
+    mir::{
+        CellId, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue, StatementKind,
+        visit::{MirVisitor, PlaceUse},
+    },
+    validate_local_tables,
+};
+use baml_type::Literal;
 use rustc_hash::FxHashSet;
 
 use crate::types::{LinkedMirProgram, MirLinkError, PackageIdx, PackageKind};
@@ -259,7 +269,49 @@ impl Validator<'_> {
             p.funcs.iter().map(|(_, func)| func),
             p.impl_rules.iter().map(|(_, rule)| rule),
         )
-        .map_err(MirLinkError::InvalidProgram)
+        .map_err(MirLinkError::InvalidProgram)?;
+
+        self.validate_field_projections()
+    }
+
+    /// Verify every `Place::Field` projection across all linked MIR bodies
+    /// (including nested lambdas, even under builtin parents) is in-bounds on
+    /// its base `Tuple`/`Class` and that plain `Use` assignments involving a
+    /// `Place::Field` never cross provably-disjoint concrete types (catching
+    /// alias-expansion / field-index bugs like `PORT-22` at link time instead
+    /// of letting them compile into runtime memory corruption).
+    fn validate_field_projections(&self) -> Result<(), MirLinkError> {
+        for (func_idx, (_, func)) in self.program.funcs.iter().enumerate() {
+            self.validate_function_field_projections(func_idx, &func.key, &func.body)?;
+        }
+        Ok(())
+    }
+
+    fn validate_function_field_projections(
+        &self,
+        func_idx: usize,
+        key: &FuncKey,
+        mir_func: &baml_bcu::mir::MirFunction,
+    ) -> Result<(), MirLinkError> {
+        if let MirFunctionKind::Bytecode(body) = &mir_func.kind {
+            let mut visitor = FieldProjectionValidator {
+                program: self.program,
+                func_idx,
+                key,
+                body,
+                bb: 0,
+            };
+            for block in &body.blocks {
+                visitor.bb = block.id.0;
+                if let ControlFlow::Break(err) = visitor.visit_block(block) {
+                    return Err(err);
+                }
+            }
+        }
+        for lambda in &mir_func.lambdas {
+            self.validate_function_field_projections(func_idx, key, lambda)?;
+        }
+        Ok(())
     }
 
     fn check_contiguous_range(
@@ -297,5 +349,245 @@ impl IdSpace for LinkedMirProgram {
 
     fn func_key(&self, id: FuncId) -> &FuncKey {
         &self.func(id).1.key
+    }
+}
+
+struct FieldProjectionValidator<'a> {
+    program: &'a LinkedMirProgram,
+    func_idx: usize,
+    key: &'a FuncKey,
+    body: &'a MirFunctionBody,
+    bb: usize,
+}
+
+impl FieldProjectionValidator<'_> {
+    /// Recursively validates every `Place::Field` inside `place` and returns
+    /// its static `RuntimeTy` when determinable without generic substitution.
+    fn validate_place_fields(&self, place: &Place) -> Result<Option<RuntimeTy>, MirLinkError> {
+        match place {
+            Place::Local(local) | Place::Deref(CellId::Local(local)) => {
+                Ok(self.body.locals.get(local.0).map(|decl| decl.ty.clone()))
+            }
+            Place::Deref(CellId::Capture(cap)) => {
+                Ok(self.body.captures.get(*cap).cloned().flatten())
+            }
+            Place::Capture(_) => Ok(None),
+            Place::Index { base, .. } => {
+                let base_ty = self.validate_place_fields(base)?;
+                Ok(match base_ty.as_ref() {
+                    Some(RuntimeTy::List(elem)) => Some((**elem).clone()),
+                    Some(RuntimeTy::Map { value, .. }) => Some((**value).clone()),
+                    Some(RuntimeTy::Uint8Array) => Some(RuntimeTy::Int),
+                    _ => None,
+                })
+            }
+            Place::Field { base, field } => {
+                let Some(base_ty) = self.validate_place_fields(base)? else {
+                    return Ok(None);
+                };
+                match base_ty.strip_null() {
+                    RuntimeTy::Tuple(elements) => {
+                        let Some(elem_ty) = elements.get(*field) else {
+                            return Err(fail(format!(
+                                "func #{} ({:?}) bb{}: tuple Place::Field index {field} out of bounds for tuple of arity {}",
+                                self.func_idx,
+                                self.key,
+                                self.bb,
+                                elements.len()
+                            )));
+                        };
+                        Ok(Some(elem_ty.clone()))
+                    }
+                    RuntimeTy::Class(class_id, args) => {
+                        let Some((_, td)) = self.program.type_defs.get(class_id.as_usize()) else {
+                            return Err(fail(format!(
+                                "func #{} ({:?}) bb{}: Place::Field on unknown TypeDefId({})",
+                                self.func_idx,
+                                self.key,
+                                self.bb,
+                                class_id.raw()
+                            )));
+                        };
+                        let LocalTypeDecl::Class(class_decl) = &td.decl else {
+                            return Err(fail(format!(
+                                "func #{} ({:?}) bb{}: Place::Field index {field} on non-class TypeDefId({})",
+                                self.func_idx,
+                                self.key,
+                                self.bb,
+                                class_id.raw()
+                            )));
+                        };
+                        let Some(field_decl) = class_decl.fields.get(*field) else {
+                            return Err(fail(format!(
+                                "func #{} ({:?}) bb{}: class `{}` Place::Field index {field} out of bounds for {} field(s)",
+                                self.func_idx,
+                                self.key,
+                                self.bb,
+                                td.name,
+                                class_decl.fields.len()
+                            )));
+                        };
+                        // Return the declared field type when non-generic; for
+                        // generic classes, avoid false positives on uninstantiated TypeVars.
+                        if args.is_empty() && class_decl.generic_param_count == 0 {
+                            Ok(Some(field_decl.ty.clone()))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    // Dynamic/polymorphic/abstract bases cannot be statically rejected here.
+                    RuntimeTy::Unknown
+                    | RuntimeTy::Never
+                    | RuntimeTy::Union(_)
+                    | RuntimeTy::Interface(_, _, _)
+                    | RuntimeTy::TypeVar(_)
+                    | RuntimeTy::AssociatedTypeProjection { .. }
+                    | RuntimeTy::TypeAlias(_) => Ok(None),
+                    other => Err(fail(format!(
+                        "func #{} ({:?}) bb{}: Place::Field index {field} on non-aggregate type `{other:?}`",
+                        self.func_idx, self.key, self.bb
+                    ))),
+                }
+            }
+        }
+    }
+}
+
+impl<'a> MirVisitor<'a, MirLinkError> for FieldProjectionValidator<'a> {
+    fn visit_statement_kind(&mut self, kind: &'a StatementKind) -> ControlFlow<MirLinkError> {
+        if let StatementKind::Assign {
+            destination,
+            value: Rvalue::Use(Operand::Copy(src) | Operand::Move(src)),
+        } = kind
+            && (place_has_field(destination) || place_has_field(src))
+        {
+            let dst_ty = match self.validate_place_fields(destination) {
+                Ok(ty) => ty,
+                Err(err) => return ControlFlow::Break(err),
+            };
+            let src_ty = match self.validate_place_fields(src) {
+                Ok(ty) => ty,
+                Err(err) => return ControlFlow::Break(err),
+            };
+            if let (Some(dst_ty), Some(src_ty)) = (dst_ty.as_ref(), src_ty.as_ref())
+                && definitely_disjoint_ground_types(dst_ty, src_ty)
+            {
+                return ControlFlow::Break(fail(format!(
+                    "func #{} ({:?}) bb{}: field projection assignment crosses disjoint types: `{src_ty:?}` -> `{dst_ty:?}`",
+                    self.func_idx, self.key, self.bb
+                )));
+            }
+        }
+        self.super_statement_kind(kind)
+    }
+
+    fn visit_place(&mut self, place: &'a Place, use_: PlaceUse) -> ControlFlow<MirLinkError> {
+        if place_has_field(place)
+            && let Err(err) = self.validate_place_fields(place)
+        {
+            return ControlFlow::Break(err);
+        }
+        self.super_place(place, use_)
+    }
+}
+
+fn place_has_field(place: &Place) -> bool {
+    match place {
+        Place::Field { .. } => true,
+        Place::Index { base, .. } => place_has_field(base),
+        Place::Local(_) | Place::Capture(_) | Place::Deref(_) => false,
+    }
+}
+
+/// Conservative ground-type disjointness check for `Place::Field` `Use`
+/// assignments. Returns `true` ONLY when both types are concrete, non-polymorphic
+/// runtime types whose runtime representations can never inhabit the same value.
+fn definitely_disjoint_ground_types(a: &RuntimeTy, b: &RuntimeTy) -> bool {
+    use RuntimeTy as T;
+
+    enum GroundHead<'a> {
+        Int,
+        Bigint,
+        Float,
+        String,
+        Bool,
+        Null,
+        Uint8Array,
+        Class(baml_bcu::TypeDefId),
+        Enum(baml_bcu::TypeDefId),
+        List,
+        Map,
+        Tuple(usize),
+        Function,
+        Future,
+        Resource,
+        PromptAst,
+        Literal(&'a Literal),
+        EnumVariant(baml_bcu::TypeDefId, &'a baml_base::Name),
+    }
+
+    // Exhaustive over all `RuntimeTy` variants so newly added types never
+    // silently fall into a catch-all and report false-positive disjointness.
+    fn ground_head(ty: &RuntimeTy) -> Option<GroundHead<'_>> {
+        match ty {
+            T::Int => Some(GroundHead::Int),
+            T::Bigint => Some(GroundHead::Bigint),
+            T::Float => Some(GroundHead::Float),
+            T::String => Some(GroundHead::String),
+            T::Bool => Some(GroundHead::Bool),
+            T::Null => Some(GroundHead::Null),
+            T::Uint8Array => Some(GroundHead::Uint8Array),
+            T::Class(id, _) => Some(GroundHead::Class(*id)),
+            T::Enum(id) => Some(GroundHead::Enum(*id)),
+            T::EnumVariant(id, variant) => Some(GroundHead::EnumVariant(*id, variant)),
+            T::List(_) => Some(GroundHead::List),
+            T::Map { .. } => Some(GroundHead::Map),
+            T::Tuple(elems) => Some(GroundHead::Tuple(elems.len())),
+            T::Function { .. } => Some(GroundHead::Function),
+            T::Future(_, _) => Some(GroundHead::Future),
+            T::Resource => Some(GroundHead::Resource),
+            T::PromptAst => Some(GroundHead::PromptAst),
+            T::Literal(lit, _) => Some(GroundHead::Literal(lit)),
+            T::Unknown
+            | T::Never
+            | T::Union(_)
+            | T::Interface(_, _, _)
+            | T::TypeVar(_)
+            | T::AssociatedTypeProjection { .. }
+            | T::TypeAlias(_)
+            | T::Type => None,
+        }
+    }
+
+    let (Some(ha), Some(hb)) = (ground_head(a), ground_head(b)) else {
+        return false;
+    };
+
+    match (ha, hb) {
+        (GroundHead::Int, GroundHead::Int | GroundHead::Literal(Literal::Int(_)))
+        | (GroundHead::Literal(Literal::Int(_)), GroundHead::Int)
+        | (GroundHead::Float, GroundHead::Float | GroundHead::Literal(Literal::Float(_)))
+        | (GroundHead::Literal(Literal::Float(_)), GroundHead::Float)
+        | (GroundHead::String, GroundHead::String | GroundHead::Literal(Literal::String(_)))
+        | (GroundHead::Literal(Literal::String(_)), GroundHead::String)
+        | (GroundHead::Bool, GroundHead::Bool | GroundHead::Literal(Literal::Bool(_)))
+        | (GroundHead::Literal(Literal::Bool(_)), GroundHead::Bool)
+        | (GroundHead::Bigint, GroundHead::Bigint | GroundHead::Literal(Literal::Bigint(_)))
+        | (GroundHead::Literal(Literal::Bigint(_)), GroundHead::Bigint)
+        | (GroundHead::Null, GroundHead::Null)
+        | (GroundHead::Uint8Array, GroundHead::Uint8Array)
+        | (GroundHead::Function, GroundHead::Function)
+        | (GroundHead::Future, GroundHead::Future)
+        | (GroundHead::Resource, GroundHead::Resource)
+        | (GroundHead::PromptAst, GroundHead::PromptAst)
+        | (GroundHead::List, GroundHead::List)
+        | (GroundHead::Map, GroundHead::Map) => false,
+        (GroundHead::Literal(la), GroundHead::Literal(lb)) => la != lb,
+        (GroundHead::Class(ca), GroundHead::Class(cb)) => ca != cb,
+        (GroundHead::Enum(ea) | GroundHead::EnumVariant(ea, _), GroundHead::Enum(eb))
+        | (GroundHead::Enum(ea), GroundHead::EnumVariant(eb, _)) => ea != eb,
+        (GroundHead::EnumVariant(ea, va), GroundHead::EnumVariant(eb, vb)) => ea != eb || va != vb,
+        (GroundHead::Tuple(la), GroundHead::Tuple(lb)) => la != lb,
+        _ => true,
     }
 }
