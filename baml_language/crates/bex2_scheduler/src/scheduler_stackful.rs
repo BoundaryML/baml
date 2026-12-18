@@ -185,6 +185,12 @@ pub(super) struct SchedulerBackend {
     pub(super) global_queue: VyukovMpscQueue,
     /// Sole pure-compute timer sleeper parker (used when `IoPollerOps` is unregistered).
     pub(super) timer_parker: OSWorkerParker,
+    /// `true` while an `OSWorker` is parked inside `timer_parker.park_timeout(...)`
+    /// holding `poller_claimed`. Checked by `on_io_poller_registered`,
+    /// `wake_poller_or_timer_sleeper`, and `try_poll_io_from_preempt_monitor` so
+    /// lazy `BexNetPoller::global()` initialization wakes the timer sleeper and
+    /// hands `poller_claimed` over to the real OS I/O poller (`SEED-02`).
+    pub(super) timer_sleeper_parked: AtomicBool,
     /// Preemption monitor sleep/wake signal for instant shutdown.
     pub(super) preempt_mon_lock: Mutex<bool>,
     pub(super) preempt_mon_cv: Condvar,
@@ -210,6 +216,7 @@ impl SchedulerBackend {
             park_state: SchedulerParkState::new(),
             global_queue: VyukovMpscQueue::new(),
             timer_parker: OSWorkerParker::new(),
+            timer_sleeper_parked: AtomicBool::new(false),
             preempt_mon_lock: Mutex::new(false),
             preempt_mon_cv: Condvar::new(),
             root_done: AtomicBool::new(false),
@@ -1186,7 +1193,24 @@ impl BexScheduler {
         if let Some((ops, state)) = self.active_io_poller() {
             // SAFETY: Registered `IoPollerOps::wake` is thread-safe and lock-free coalesced.
             unsafe { (ops.wake)(state) };
+            // If an `OSWorker` parked in `timer_parker` before `IoPollerOps` was
+            // lazily registered, wake it too so it releases `poller_claimed` and
+            // hands polling over to `ops.poll_blocking`.
+            if self.backend.timer_sleeper_parked.load(Ordering::SeqCst) {
+                self.backend.timer_parker.unpark_plain();
+            }
         } else {
+            self.backend.timer_parker.unpark_plain();
+        }
+    }
+
+    /// Wakes a worker parked in pure-compute `timer_parker.park_timeout(...)`
+    /// when `IoPollerOps` is lazily registered so it drops `poller_claimed`
+    /// and transitions to `ops.poll_blocking`.
+    #[inline]
+    pub(super) fn on_io_poller_registered(&self) {
+        fence(Ordering::SeqCst);
+        if self.backend.timer_sleeper_parked.load(Ordering::SeqCst) {
             self.backend.timer_parker.unpark_plain();
         }
     }
@@ -1292,6 +1316,12 @@ impl BexScheduler {
             return;
         }
         let Some(poller_guard) = PollerClaimGuard::try_claim(&self.poller_claimed) else {
+            // Belt-and-suspenders for off-worker `BexNetPoller::global()` init:
+            // if a worker is still holding `poller_claimed` inside `timer_parker`,
+            // wake it so it hands polling over to `ops.poll_blocking`.
+            if self.backend.timer_sleeper_parked.load(Ordering::SeqCst) {
+                self.backend.timer_parker.unpark_plain();
+            }
             return;
         };
         let mut did_poll = false;
@@ -1650,12 +1680,18 @@ impl BexScheduler {
                         return None;
                     }
                     SetPollerParkedOutcome::Set => {
-                        // Re-read `min_global_timer_deadline()` AFTER `set_poller_parked()`'s
-                        // `SeqCst` fence to close the Dekker race against `arm_timer_entry`
-                        // arming an earlier deadline concurrently.
+                        // Publish `timer_sleeper_parked` with a `SeqCst` fence BEFORE
+                        // checking `active_io_poller().is_none()` and `min_global_timer_deadline()`
+                        // to close the Dekker race against both lazy `IoPollerOps`
+                        // registration (`on_io_poller_registered`) and `arm_timer_entry`.
+                        self.backend
+                            .timer_sleeper_parked
+                            .store(true, Ordering::SeqCst);
+                        fence(Ordering::SeqCst);
                         let earliest_now = self.min_global_timer_deadline();
                         let now = monotonic_now_ns();
-                        if !self.is_stopping(is_main)
+                        if self.active_io_poller().is_none()
+                            && !self.is_stopping(is_main)
                             && !self.any_queued_work()
                             && earliest_now != u64::MAX
                             && earliest_now > now
@@ -1664,6 +1700,9 @@ impl BexScheduler {
                                 .timer_parker
                                 .park_timeout(Duration::from_nanos(earliest_now - now));
                         }
+                        self.backend
+                            .timer_sleeper_parked
+                            .store(false, Ordering::SeqCst);
                         self.backend.park_state.clear_poller_parked();
                         drop(poller_guard);
                         worker.exit_idle();
