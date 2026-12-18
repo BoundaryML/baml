@@ -131,4 +131,5 @@ fixtures!(
     option_orders,
     object_displays,
     blanket_objects,
+    marker_seeds,
 );

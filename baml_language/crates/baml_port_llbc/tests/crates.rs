@@ -307,6 +307,19 @@ fn runtimes() {
     assert!(ran.contains("7 passed, 0 failed"), "{ran}");
 }
 
+/// A call that names an `Option` for a type parameter with a ported trait,
+/// and gets one back, can't give it the class that stands in for it: what
+/// makes the call stays in Rust, and the rest runs as BAML.
+#[test]
+fn seeds() {
+    port_and_run(
+        "seeds",
+        &["seeds::main", "seeds::read", "seeds::Access::next"],
+        &[],
+        &[],
+    );
+}
+
 #[test]
 fn fallible() {
     port_and_run("fallible", &["fallible::main", "fallible::parse"], &[], &[]);

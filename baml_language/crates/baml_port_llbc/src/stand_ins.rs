@@ -45,6 +45,8 @@ struct StandIn {
 
 const UNREACHED: &str = "value whose type shares its BAML type with another that has the trait";
 
+const UNWRAPPED: &str = "value that needs a class to stand in for it where the call can't make one";
+
 /// `T` of a clause `T: Trait`.
 fn bounded(c: &TraitParam) -> Option<TypeVarId> {
     let of = c.trait_.skip_binder.generics.types.iter().next()?;
@@ -213,6 +215,15 @@ impl Lower<'_, '_> {
             });
         }
         let class = cx.stand_in_class(r.id);
+        // A marker's value says nothing of the type it stands for.
+        let value = cx.ty(self_ty, &imp.generics);
+        let params = cx.fn_type_params(&imp.generics, 0);
+        let fixed = |p: &baml_codegen::TypeParam| {
+            value.any(&mut |t| matches!(t, B::Named(n) if *n == p.name))
+        };
+        if !params.iter().all(fixed) {
+            cx.explicit_construct.borrow_mut().insert(class.clone());
+        }
         let ty = if args.is_empty() {
             B::Named(class)
         } else {
@@ -332,22 +343,26 @@ impl Lower<'_, '_> {
             }
             found.insert(v, with.ok().flatten().filter(|_| first));
         }
+        // Whether one has no impl without its class, which the call can't
+        // make of what it gives, or of what the function gives back.
+        let mut unwrapped = false;
         let mut tys = BTreeMap::new();
         for (v, with) in found {
             let Some(with) = with else {
                 continue;
             };
             let is = |t: &Ty| matches!(t.kind(), TyKind::TypeVar(x) if own(x) && var(*x) == v);
-            if mentions(output, &is) {
-                unreached |= with.misled;
-                continue;
-            }
-            let hows: Option<Vec<Option<How>>> = inputs
-                .iter()
-                .map(|t| within(self.cx, t, &is, &given.types[v], &with.how))
-                .collect();
+            let hows: Option<Vec<Option<How>>> = if holds(output, &is) {
+                None
+            } else {
+                inputs
+                    .iter()
+                    .map(|t| within(self.cx, t, &is, &given.types[v], &with.how))
+                    .collect()
+            };
             let Some(hows) = hows else {
                 unreached |= with.misled;
+                unwrapped |= matches!(with.how, How::Class(..));
                 continue;
             };
             for (arg, how) in args.iter_mut().zip(hows) {
@@ -358,8 +373,11 @@ impl Lower<'_, '_> {
             }
             tys.insert(v, with.ty);
         }
-        if unreached && let Some(arg) = args.first_mut() {
-            *arg = self.cx.hole(UNREACHED);
+        if unreached || unwrapped {
+            let hole = self.cx.hole(if unreached { UNREACHED } else { UNWRAPPED });
+            if let Some(arg) = args.first_mut() {
+                *arg = hole;
+            }
         }
         tys
     }
@@ -382,6 +400,21 @@ fn mentions(t: &Ty, is: &impl Fn(&Ty) -> bool) -> bool {
     found
 }
 
+/// Whether a value of type `t` has in it one of the type that `is` holds
+/// for. A type the trait of that one gives (`T::Value`) is the same for the
+/// class that stands in for it, which gives what the impl does.
+fn holds(t: &Ty, is: &impl Fn(&Ty) -> bool) -> bool {
+    match t.kind() {
+        TyKind::TraitType(of, ..) => {
+            let mut types = of.trait_decl_ref.generics.types.iter();
+            !types.next().is_some_and(is) && mentions(t, is)
+        }
+        TyKind::Adt(r) => r.generics.types.iter().any(|t| holds(t, is)),
+        TyKind::Ref(_, t, _) | TyKind::Array(t, ..) | TyKind::Slice(t, _) => holds(t, is),
+        _ => mentions(t, is),
+    }
+}
+
 /// What to do to an argument for a parameter of type `t`, so that `how` is
 /// done to the `arg`s in it: `Some(None)` when it has none, `None` when they
 /// can't be reached.
@@ -393,7 +426,7 @@ fn within(cx: &Cx, t: &Ty, is: &impl Fn(&Ty) -> bool, arg: &Ty, how: &How) -> Op
     if is(t) {
         return Some(Some(how.clone()));
     }
-    if !mentions(t, is) {
+    if !holds(t, is) {
         return Some(None);
     }
     let inner = |t: &Ty| within(cx, t, is, arg, how)?.map(Box::new);
