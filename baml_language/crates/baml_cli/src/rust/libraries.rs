@@ -317,6 +317,9 @@ impl Libraries {
         let [source] = &**self.sources.get(&key)? else {
             return None;
         };
+        // Also for a repository, which can have two versions of one library.
+        let version = library.version.split('+').next()?;
+        dependency.insert("version".into(), format!("={version}").into());
         if let Some(git) = source.strip_prefix("git+") {
             let mut url = url::Url::parse(git).ok()?;
             for (name, value) in url.query_pairs() {
@@ -333,8 +336,6 @@ impl Libraries {
             let index = source.strip_prefix("registry+").unwrap_or(source);
             dependency.insert("registry-index".into(), index.into());
         }
-        let version = library.version.split('+').next()?;
-        dependency.insert("version".into(), format!("={version}").into());
         Some(dependency)
     }
 }
@@ -442,6 +443,7 @@ search v0.1.0 (/project/search)||
             features = ["a", "c"]
             [forked_0_3_0]
             package = "forked"
+            version = "=0.3.0"
             git = "https://example.com/forked"
             branch = "a/b"
             default-features = false
