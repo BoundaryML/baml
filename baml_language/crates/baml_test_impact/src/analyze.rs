@@ -1247,29 +1247,26 @@ impl<'db> Builder<'db> {
             if let Some(node) = sink(route.expr(expr)) {
                 let kind = use_kind(&expr);
                 let node_flags = flags.entry(node).or_default();
-                for segment in &path.segments {
-                    self.add_type(&segment.ty, &mut edges[node][TYPE], node_flags);
-                    if let Some(resolution) = &segment.resolution {
-                        self.add_resolution(resolution, &mut edges[node][kind], node_flags);
-                        if kind == EdgeKind::Value as usize {
-                            self.record_external_value_resolution(node, resolution);
-                        }
+                for ty in path.tys() {
+                    self.add_type(ty, &mut edges[node][TYPE], node_flags);
+                }
+                for resolution in path.resolutions() {
+                    self.add_resolution(resolution, &mut edges[node][kind], node_flags);
+                    if kind == EdgeKind::Value as usize {
+                        self.record_external_value_resolution(node, resolution);
                     }
                 }
-            }
-        }
-        for (&expr, root) in &inference.global_roots {
-            if let Some(node) = sink(route.expr(expr)) {
-                match root.binding {
-                    DeclRef::Source(binding) => {
+                match path.root.global() {
+                    Some(DeclRef::Source(binding)) => {
                         self.add_target(
                             Target::Let(binding),
                             &mut edges[node][EdgeKind::Global as usize],
                         );
                     }
-                    DeclRef::External(binding) => {
+                    Some(DeclRef::External(binding)) => {
                         self.check_external_root(binding.head(db).root());
                     }
+                    None => {}
                 }
             }
         }
