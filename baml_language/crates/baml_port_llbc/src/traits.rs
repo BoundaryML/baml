@@ -10,10 +10,10 @@ use crate::visit::VisitOnce;
 use baml_codegen as b;
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
-    Body, ClauseDbVar, ClauseReplacement, DeBruijnVar, FunDecl, FunDeclId, FunSig, FunSource,
-    GenericParams, LocalId, TraitAssocTy, TraitClauseId, TraitDecl, TraitDeclId, TraitImpl,
-    TraitImplId, TraitRef, TraitRefKind, Ty, TyKind, TyVisitable, TypeDbVar, TypeDeclId, TypeVarId,
-    VarsVisitor,
+    Binder, Body, ClauseDbVar, ClauseReplacement, DeBruijnVar, FunDecl, FunDeclId, FunSig,
+    FunSource, GenericParams, LocalId, TraitAssocTy, TraitClauseId, TraitDecl, TraitDeclId,
+    TraitImpl, TraitImplId, TraitMethod, TraitRef, TraitRefKind, Ty, TyKind, TyVisitable,
+    TypeDbVar, TypeDeclId, TypeVarId, VarsVisitor,
 };
 
 pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> {
@@ -67,7 +67,7 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                 *types = own.map(|p| to_interface_self(B::Named(p.name))).collect();
             }
             // A provided method stays provided: implementors rely on it.
-            let f = method(
+            let f = b::Item::Function(method(
                 cx,
                 &MethodSig {
                     name: &tm.name.to_string(),
@@ -76,9 +76,10 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                     names: names.as_deref(),
                     receiver: has_self.then_some(Receiver::Itself),
                     in_out: &cx.declared_in_out(&tm.signature),
+                    conforms: None,
                 },
                 body,
-            );
+            ));
             let own = cx.fn_type_params(&g, d.generics.types.len());
             methods.push(bounded(own, f));
         }
@@ -146,7 +147,11 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
             .clone_from(&cx.key(&imp.item_meta.name));
         let interface = impl_interface(cx, imp);
         let types = assoc_types(cx, imp);
-        let methods = impl_methods(cx, boundary, imp, &calls, Receiver::Itself);
+        let methods =
+            |class: Option<&B>| impl_methods(cx, boundary, imp, &calls, Receiver::Itself, class);
+        // Each variant class has methods of its own where they name `Self`.
+        let of_variants = !blanket && is_union(cx, self_ty, boundary);
+        let shared = if of_variants { vec![] } else { methods(None) };
         for (params, target) in implementors {
             if target.any(&mut |t| matches!(t, B::Unknown)) {
                 continue;
@@ -175,6 +180,11 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                 }
                 continue;
             }
+            let methods = if of_variants {
+                methods(Some(&target))
+            } else {
+                shared.clone()
+            };
             out.push((
                 cx.ns_of(imp.def_id),
                 b::Item::Implements {
@@ -182,7 +192,7 @@ pub(crate) fn trait_items(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::
                     interface: interface.clone(),
                     target,
                     types: types.clone(),
-                    methods: methods.clone(),
+                    methods,
                 },
             ));
         }
@@ -400,6 +410,59 @@ fn implementors(
     out
 }
 
+/// Whether `self_ty` is an enum that BAML has as a union of more than one
+/// class.
+fn is_union(cx: &Cx, self_ty: &Ty, boundary: &Boundary) -> bool {
+    matches!(self_ty.kind(), TyKind::Adt(r)
+        if !boundary.is_bound_type(r.id)
+            && matches!(cx.adt(r), Adt::DataEnum(_))
+            && matches!(&cx.k.type_decls[r.id].kind,
+                charon_lib::ast::TypeDeclKind::Enum(vs) if vs.iter().count() > 1))
+}
+
+/// What the interface of `d` declares for its method `m`.
+fn declared_method(cx: &Cx, d: &TraitDecl, m: &Binder<TraitMethod>) -> b::Function {
+    let tm = &m.skip_binder;
+    method(
+        cx,
+        &MethodSig {
+            name: &tm.name.to_string(),
+            sig: &after(tm.signature.clone(), &d.generics),
+            g: &merged_generics(&d.generics, &m.params),
+            names: None,
+            receiver: takes_self(&tm.signature).then_some(Receiver::Itself),
+            in_out: &cx.declared_in_out(&tm.signature),
+            conforms: None,
+        },
+        MethodBody::Declared,
+    )
+}
+
+/// Puts `class` in `t` where `declared`, the same type as an interface
+/// declares it, has `Self`. Whether that changed `t`.
+fn self_to(t: &mut B, declared: &B, class: &B) -> bool {
+    if matches!(declared, B::Named(n) if n == "Self") {
+        let changed = t != class;
+        t.clone_from(class);
+        return changed;
+    }
+    let each = |ts: &mut [B], ds: &[B]| {
+        ts.len() == ds.len()
+            && ts
+                .iter_mut()
+                .zip(ds)
+                .fold(false, |changed, (t, d)| self_to(t, d, class) | changed)
+    };
+    match (t, declared) {
+        (B::Tuple(ts), B::Tuple(ds)) | (B::Union(ts), B::Union(ds)) => each(ts, ds),
+        (B::Apply(n, ts), B::Apply(m, ds)) => n == m && each(ts, ds),
+        (B::Array(t), B::Array(d)) | (B::Optional(t), B::Optional(d)) => self_to(t, d, class),
+        (B::Map(k, v), B::Map(dk, dv)) => self_to(k, dk, class) | self_to(v, dv, class),
+        (B::Function(ps, r), B::Function(dps, dr)) => each(ps, dps) | self_to(r, dr, class),
+        _ => false,
+    }
+}
+
 /// The types an impl's `implements` blocks attach to: a data enum is a
 /// union, which can't implement an interface, so each variant class does.
 fn targets(cx: &Cx, self_ty: &Ty, g: &GenericParams, boundary: &Boundary) -> Vec<B> {
@@ -440,6 +503,7 @@ fn impl_methods(
     imp: &TraitImpl,
     calls: &impl Fn(FunDeclId) -> MethodBody,
     on: Receiver,
+    class: Option<&B>,
 ) -> Vec<b::Item> {
     let trait_decl = &cx.k.trait_decls[imp.impl_trait.id];
     let mut methods = vec![];
@@ -480,6 +544,7 @@ fn impl_methods(
             let own = cx.fn_type_params(&fd.generics, 0).into_iter();
             *types = own.map(|p| B::Named(p.name)).collect();
         }
+        let declared = class.map(|class| (declared_method(cx, trait_decl, tm), class));
         let mut f = method(
             cx,
             &MethodSig {
@@ -489,14 +554,18 @@ fn impl_methods(
                 names: Some(&names),
                 receiver: has_self.then_some(on),
                 in_out: &cx.method_in_out(id),
+                conforms: declared.as_ref().map(|(declared, class)| Conforms {
+                    declared,
+                    class,
+                    on,
+                }),
             },
             body,
         );
-        if let b::Item::Function(fun) = &mut f
-            && let B::Throws(t, _) = &fun.result
-        {
-            fun.result = (**t).clone();
+        if let B::Throws(t, _) = &f.result {
+            f.result = (**t).clone();
         }
+        let f = b::Item::Function(f);
         let own = cx.fn_type_params(&fd.generics, imp.generics.types.len());
         methods.push(bounded(own, f));
     }
@@ -602,6 +671,9 @@ fn stand_ins(
     let ids: Vec<TraitImplId> = cx.stand_ins.borrow().iter().copied().collect();
     for id in ids {
         let imp = &cx.k.trait_impls[id];
+        cx.current
+            .borrow_mut()
+            .clone_from(&cx.key(&imp.item_meta.name));
         let ns = cx.ns_of(id);
         let class = cx.stand_in_class(id);
         let name = class.rsplit('.').next().unwrap_or(&class).to_owned();
@@ -650,7 +722,14 @@ fn stand_ins(
                     interface: impl_interface(cx, imp),
                     target: target.clone(),
                     types: assoc_types(cx, imp),
-                    methods: impl_methods(cx, boundary, imp, calls, Receiver::StandIn),
+                    methods: impl_methods(
+                        cx,
+                        boundary,
+                        imp,
+                        calls,
+                        Receiver::StandIn,
+                        Some(&target),
+                    ),
                 },
             ));
         }
@@ -670,6 +749,9 @@ enum MethodBody {
     },
     /// A method that needs a body but has no ported one.
     Hole,
+    /// A method of a variant class that the interface requires and nothing
+    /// calls: it takes or gives the enum where the interface says `Self`.
+    Unreached,
     /// An interface method without a default.
     Declared,
 }
@@ -682,10 +764,21 @@ struct MethodSig<'a> {
     names: Option<&'a [String]>,
     receiver: Option<Receiver>,
     in_out: &'a [usize],
+    conforms: Option<Conforms<'a>>,
+}
+
+/// For a method of a class that is not the type its impl is for: what makes
+/// it conform to the interface, whose `Self` is the class.
+#[derive(Clone, Copy)]
+struct Conforms<'a> {
+    declared: &'a b::Function,
+    class: &'a B,
+    /// A stand-in, or else a variant of an enum.
+    on: Receiver,
 }
 
 /// One interface or `implements` method.
-fn method(cx: &Cx, of: &MethodSig, kind: MethodBody) -> b::Item {
+fn method(cx: &Cx, of: &MethodSig, kind: MethodBody) -> b::Function {
     let MethodSig {
         name,
         sig,
@@ -693,30 +786,80 @@ fn method(cx: &Cx, of: &MethodSig, kind: MethodBody) -> b::Item {
         names,
         receiver,
         in_out,
+        conforms,
     } = *of;
+    let is_self = |t: &B| matches!(t, B::Named(n) if n == "Self");
+    // A stand-in holds the value that the impl's own method takes or gives.
+    let stands_in = conforms.is_some_and(|c| c.on == Receiver::StandIn);
+    let held = |declared: &B| stands_in && is_self(declared);
+    // Whether the method has `Self` where its class can't be what the impl's
+    // own method takes or gives.
+    let mut unfit = false;
     let mut params = vec![];
     let mut args = vec![];
     for (i, t) in sig.inputs.iter().enumerate() {
-        let n = if i == 0 && receiver.is_some() {
+        let is_receiver = i == 0 && receiver.is_some();
+        let n = if is_receiver {
             "self".to_string()
         } else {
             names
                 .and_then(|ns| ns.get(i).cloned())
                 .unwrap_or_else(|| format!("arg{i}"))
         };
-        let arg = b::Expr::var(&n);
-        args.push(match receiver {
-            Some(Receiver::StandIn) if i == 0 => arg.field("value"),
-            _ => arg,
-        });
-        params.push((n, to_interface_self(cx.ty(t, g))));
+        let mut ty = to_interface_self(cx.ty(t, g));
+        let mut arg = b::Expr::var(&n);
+        if is_receiver {
+            if receiver == Some(Receiver::StandIn) {
+                arg = arg.field("value");
+            }
+        } else if let Some(Conforms {
+            declared, class, ..
+        }) = conforms
+            && let Some((_, declared)) = declared.params.get(i)
+        {
+            if held(declared) {
+                arg = arg.field("value");
+                ty.clone_from(class);
+            } else {
+                unfit |= self_to(&mut ty, declared, class);
+            }
+        }
+        args.push(arg);
+        params.push((n, ty));
     }
     let mut result = cx.ret_ty(&sig.output, g);
     if !in_out.is_empty() {
         let news = in_out.iter().map(|i| cx.ty(&sig.inputs[*i], g));
         result = crate::writes::in_out_result(result, news);
     }
-    let result = to_interface_self(result);
+    let mut result = to_interface_self(result);
+    let mut wraps = None;
+    if let Some(Conforms {
+        declared, class, ..
+    }) = conforms
+    {
+        let declared = match &declared.result {
+            B::Throws(t, _) => t,
+            t => t,
+        };
+        if held(declared) {
+            wraps = Some(class);
+            result.clone_from(class);
+        } else {
+            unfit |= self_to(&mut result, declared, class);
+        }
+    }
+    let kind = if !unfit || matches!(kind, MethodBody::Declared) {
+        kind
+    } else if stands_in {
+        cx.hole(format!("stand-in method {name} with `Self` in a type"));
+        MethodBody::Hole
+    } else {
+        // Nothing calls it through the interface: a union is no argument for
+        // a bounded type parameter, and a trait object has no method that
+        // names `Self`.
+        MethodBody::Unreached
+    };
     let body = match kind {
         MethodBody::Calls {
             name,
@@ -728,6 +871,16 @@ fn method(cx: &Cx, of: &MethodSig, kind: MethodBody) -> b::Item {
                 callee = b::Expr::TypeArgs(Box::new(callee), types);
             }
             let call = callee.call(args);
+            let call = match wraps {
+                Some(class) => {
+                    let (class, types) = match class {
+                        B::Apply(class, types) => (class.clone(), types.clone()),
+                        class => (class.to_string(), vec![]),
+                    };
+                    b::Expr::Construct(class, types, vec![("value".to_owned(), call)])
+                }
+                None => call,
+            };
             if throws {
                 b::Body::Value(vec![], caught_result(call))
             } else if result == B::Void {
@@ -740,14 +893,19 @@ fn method(cx: &Cx, of: &MethodSig, kind: MethodBody) -> b::Item {
             vec![],
             crate::emit::todo_value(&format!("{name} kept in Rust"), result.clone()),
         ),
+        MethodBody::Unreached => {
+            let what = format!("{name} of an enum is not called on a variant");
+            let panic = b::Expr::var("baml.sys.panic").call(vec![b::Expr::String(what)]);
+            b::Body::Value(vec![], panic)
+        }
         MethodBody::Declared => b::Body::Declared,
     };
-    b::Item::Function(b::Function {
+    b::Function {
         name: name.to_string(),
         params,
         result: B::Throws(Box::new(result), Box::new(B::Never)),
         body,
-    })
+    }
 }
 
 /// `call`'s value as an `Ok`, or the error it throws as an `Err`.

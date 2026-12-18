@@ -126,4 +126,5 @@ fixtures!(
     narrowed,
     std_gaps,
     futures,
+    enum_self,
 );
