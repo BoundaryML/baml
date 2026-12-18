@@ -7,7 +7,9 @@ use std::mem::{offset_of, size_of};
 
 use baml_bcu::{FuncId, LocalTypeDecl};
 use baml_mir_linker::LinkedMirProgram;
-use baml_native_plan::reach::{CompiledFuncKey, format_baml_fn_qualified_name};
+use baml_native_plan::reach::{
+    CompiledFuncKey, format_baml_fn_qualified_name, func_display_name_includes_pkg,
+};
 pub(crate) use baml_native_plan::static_meta::{
     RuntimeTable, instance_value_header, nominal_type_tag, prepare_static_metadata,
     prepare_static_metadata_with_surfaces,
@@ -369,11 +371,13 @@ fn emit_fn_symtab<M: Module>(
             | CompiledFuncKey::RustValue(fid)
             | CompiledFuncKey::Lambda { root: fid, .. } => *fid,
         };
-        let pkg_name = program
-            .package(program.func(root_fid).0)
-            .display_name
-            .as_str();
-        let qualified = format_baml_fn_qualified_name(pkg_name, &spec.display_name);
+        let (pkg_idx, lf) = program.func(root_fid);
+        let pkg_name = program.package(*pkg_idx).display_name.as_str();
+        let qualified = format_baml_fn_qualified_name(
+            pkg_name,
+            &spec.display_name,
+            func_display_name_includes_pkg(&lf.key),
+        );
         let offset = name_blob.len();
         name_blob.extend_from_slice(qualified.as_bytes());
         let name_len = u32::try_from(qualified.len()).unwrap_or(u32::MAX);

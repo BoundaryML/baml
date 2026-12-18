@@ -1035,7 +1035,7 @@ mod crash_signal_handler {
         mem, ptr,
         sync::{
             Once, OnceLock, RwLock,
-            atomic::{AtomicUsize, Ordering},
+            atomic::{AtomicI32, AtomicUsize, Ordering},
         },
     };
 
@@ -1047,6 +1047,9 @@ mod crash_signal_handler {
     /// worker cannot kill the process mid-backtrace, while immediately exiting
     /// if the *same* thread faults recursively inside the crash handler itself.
     static CRASH_OWNER_THREAD: AtomicUsize = AtomicUsize::new(0);
+    /// Original signal number claimed by `CRASH_OWNER_THREAD`, preserved so a
+    /// secondary fault during unwinding still exits with the original signal.
+    static CRASH_OWNER_SIG: AtomicI32 = AtomicI32::new(0);
 
     #[inline]
     fn current_thread_token() -> usize {
@@ -1499,28 +1502,67 @@ mod crash_signal_handler {
         }
     }
 
+    pub(super) fn format_frame_line(
+        line: &mut [u8],
+        frame_idx: usize,
+        pc: usize,
+        resolved: Option<(&[u8], usize)>,
+    ) -> usize {
+        let mut pos = 0usize;
+        push_bytes(line, &mut pos, b"  #");
+        push_u64_dec(line, &mut pos, frame_idx as u64);
+        if frame_idx < 10 {
+            push_bytes(line, &mut pos, b"  0x");
+        } else {
+            push_bytes(line, &mut pos, b" 0x");
+        }
+        push_hex(line, &mut pos, pc);
+        if let Some((name_bytes, offset)) = resolved {
+            let mut suffix = [0u8; 24];
+            let mut suffix_len = 0usize;
+            push_bytes(&mut suffix, &mut suffix_len, b" + 0x");
+            push_hex_compact(&mut suffix, &mut suffix_len, offset);
+
+            // Reserve space for ` + 0x<offset>` and the terminating `\n` so
+            // arbitrarily long function names truncate cleanly instead of
+            // dropping the offset or merging the next frame onto this line.
+            if pos + 2 + suffix_len < line.len() {
+                push_bytes(line, &mut pos, b"  ");
+                let max_name = line.len().saturating_sub(pos + suffix_len + 1);
+                let mut name_len = name_bytes.len().min(max_name);
+                // Avoid splitting a multi-byte UTF-8 code point.
+                while name_len > 0
+                    && name_len < name_bytes.len()
+                    && (name_bytes[name_len] & 0xC0) == 0x80
+                {
+                    name_len -= 1;
+                }
+                push_bytes(line, &mut pos, &name_bytes[..name_len]);
+                push_bytes(line, &mut pos, &suffix[..suffix_len]);
+            }
+        }
+        if pos < line.len() {
+            line[pos] = b'\n';
+            pos += 1;
+        } else if !line.is_empty() {
+            line[line.len() - 1] = b'\n';
+            pos = line.len();
+        }
+        pos
+    }
+
     unsafe fn write_frame_line(frame_idx: usize, pc: usize) {
         // Strictly async-signal-safe: zero `dladdr` / dynamic-loader calls and zero
         // heap allocations. Resolves compiled BAML frames via the lock-free static
         // `.rodata` symbol table registered at startup; non-BAML runtime frames
         // print their raw PC for offline symbolication (`addr2line`/`atos`).
         let mut line = [0u8; 320];
-        let mut pos = 0usize;
-        push_bytes(&mut line, &mut pos, b"  #");
-        push_u64_dec(&mut line, &mut pos, frame_idx as u64);
-        if frame_idx < 10 {
-            push_bytes(&mut line, &mut pos, b"  0x");
-        } else {
-            push_bytes(&mut line, &mut pos, b" 0x");
-        }
-        push_hex(&mut line, &mut pos, pc);
-        if let Some((name_bytes, offset)) = bex2_abi::lookup_compiled_fn_symbol(pc) {
-            push_bytes(&mut line, &mut pos, b"  ");
-            push_bytes(&mut line, &mut pos, name_bytes);
-            push_bytes(&mut line, &mut pos, b" + 0x");
-            push_hex_compact(&mut line, &mut pos, offset);
-        }
-        push_bytes(&mut line, &mut pos, b"\n");
+        let pos = format_frame_line(
+            &mut line,
+            frame_idx,
+            pc,
+            bex2_abi::lookup_compiled_fn_symbol(pc),
+        );
         unsafe {
             let _ = libc::write(2, line.as_ptr().cast(), pos);
         }
@@ -1557,10 +1599,15 @@ mod crash_signal_handler {
     ) {
         let me = current_thread_token();
         match CRASH_OWNER_THREAD.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => {}
+            Ok(_) => {
+                CRASH_OWNER_SIG.store(sig, Ordering::Relaxed);
+            }
             Err(owner) if owner == me => {
-                // Recursive fault on the crashing thread itself: bail out immediately.
-                unsafe { libc::_exit(128 + sig) };
+                // Recursive fault on the crashing thread itself: bail out immediately,
+                // preserving the original fatal signal identity if already recorded.
+                let orig_sig = CRASH_OWNER_SIG.load(Ordering::Relaxed);
+                let exit_sig = if orig_sig > 0 { orig_sig } else { sig };
+                unsafe { libc::_exit(128 + exit_sig) };
             }
             Err(_) => {
                 // Another thread is already writing the crash report and will call `_exit`.
@@ -1894,13 +1941,16 @@ mod crash_handler_tests {
     fn live_signal_handler_prints_registers_hint_and_backtrace_on_segv_and_sigill() {
         static TEST_FN_NAME: &[u8] = b"test_pkg::trigger_near_null_segv";
         let fn_addr = trigger_near_null_segv as *const () as usize;
-        bex2_abi::register_compiled_fn_symbols(&[bex2_abi::CompiledFnSymbol {
-            start_pc: bex2_heap_types::AbiUsize::new(fn_addr),
-            code_size: 256,
-            #[allow(clippy::cast_possible_truncation)]
-            name_len: TEST_FN_NAME.len() as u32,
-            name_ptr: bex2_heap_types::AbiPtr::new(TEST_FN_NAME.as_ptr()),
-        }]);
+        // SAFETY: `TEST_FN_NAME` is `'static` UTF-8 bytes.
+        unsafe {
+            bex2_abi::register_compiled_fn_symbols(&[bex2_abi::CompiledFnSymbol {
+                start_pc: bex2_heap_types::AbiUsize::new(fn_addr),
+                code_size: 256,
+                #[allow(clippy::cast_possible_truncation)]
+                name_len: TEST_FN_NAME.len() as u32,
+                name_ptr: bex2_heap_types::AbiPtr::new(TEST_FN_NAME.as_ptr()),
+            }]);
+        }
 
         let (code_segv, out_segv) = run_forked_crash(trigger_near_null_segv);
         assert_eq!(code_segv, 128 + libc::SIGSEGV, "stderr:\n{out_segv}");
@@ -1927,6 +1977,21 @@ mod crash_handler_tests {
         );
         assert!(out_ill.contains("stack backtrace:"), "stderr:\n{out_ill}");
         assert!(out_ill.contains("#0  0x"), "stderr:\n{out_ill}");
+    }
+
+    #[test]
+    fn format_frame_line_preserves_offset_and_newline_for_long_names() {
+        let long_name = "pkg::".to_string() + &"a".repeat(400);
+        let mut buf = [0u8; 320];
+        let len = super::crash_signal_handler::format_frame_line(
+            &mut buf,
+            0,
+            0x1234_5678,
+            Some((long_name.as_bytes(), 0x4c)),
+        );
+        let rendered = std::str::from_utf8(&buf[..len]).expect("valid UTF-8");
+        assert!(rendered.ends_with(" + 0x4c\n"), "rendered: {rendered:?}");
+        assert!(rendered.starts_with("  #0  0x"), "rendered: {rendered:?}");
     }
 }
 

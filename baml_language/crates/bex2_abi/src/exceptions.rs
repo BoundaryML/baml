@@ -46,7 +46,17 @@ static FN_SYMBOL_REG_LOCK: Mutex<()> = Mutex::new(());
 /// `baml_rt_register_fn_symbols`, outside signal context). Entries are copied,
 /// merged with any previously registered entries, sorted by `start_pc`, and
 /// published atomically for lock-free binary search during crashes and panics.
-pub fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
+///
+/// Re-registering an identical or already-present set of symbols is a no-op and
+/// skips allocating/leaking a new table snapshot.
+///
+/// # Safety
+///
+/// For every entry in `entries` with `start_pc != 0`, `code_size != 0`,
+/// `name_len != 0`, and `!name_ptr.is_null()`, `entry.name_ptr` must point to
+/// `entry.name_len` valid UTF-8 bytes that remain valid for the entire lifetime
+/// of the process (`'static`, e.g., static `.rodata` emitted by `baml_cranelift`).
+pub unsafe fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
     if entries.is_empty() {
         return;
     }
@@ -54,13 +64,16 @@ pub fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
         return;
     };
 
-    let mut merged: Vec<CompiledFnSymbol> = Vec::with_capacity(entries.len());
     let prev = FN_SYMBOL_TABLE.load(Ordering::Acquire);
-    if !prev.is_null() {
+    let prev_slice: &[CompiledFnSymbol] = if prev.is_null() {
+        &[]
+    } else {
         // SAFETY: previously published tables are leaked for the process lifetime.
-        let prev_slice = unsafe { std::slice::from_raw_parts((*prev).ptr, (*prev).len) };
-        merged.extend_from_slice(prev_slice);
-    }
+        unsafe { std::slice::from_raw_parts((*prev).ptr, (*prev).len) }
+    };
+
+    let mut merged: Vec<CompiledFnSymbol> = Vec::with_capacity(prev_slice.len() + entries.len());
+    merged.extend_from_slice(prev_slice);
 
     for &entry in entries {
         if entry.start_pc.get() != 0
@@ -75,8 +88,23 @@ pub fn register_compiled_fn_symbols(entries: &[CompiledFnSymbol]) {
         return;
     }
 
-    merged.sort_unstable_by_key(|e| (e.start_pc.get(), std::cmp::Reverse(e.code_size)));
+    // Use stable sort so existing `prev_slice` entries win ties deterministically.
+    merged.sort_by_key(|e| (e.start_pc.get(), std::cmp::Reverse(e.code_size)));
     merged.dedup_by_key(|e| e.start_pc.get());
+
+    // Skip leaking/publishing a duplicate snapshot when registration adds no
+    // new or changed records (e.g. repeated embedded `run_packed_cli` sessions).
+    let unchanged = !prev.is_null()
+        && merged.len() == prev_slice.len()
+        && merged.iter().zip(prev_slice.iter()).all(|(a, b)| {
+            a.start_pc.get() == b.start_pc.get()
+                && a.code_size == b.code_size
+                && a.name_len == b.name_len
+                && a.name_ptr.get() == b.name_ptr.get()
+        });
+    if unchanged {
+        return;
+    }
 
     // Leak the sorted table for the lifetime of the process so lock-free readers
     // (including async signal handlers) can dereference it without hazard pointers.
@@ -619,5 +647,40 @@ impl OSWorker {
             self.ext.transfer_target = dst;
             self.ext.transfer_ctx = handling;
         }
+    }
+}
+
+#[cfg(test)]
+mod fn_symtab_tests {
+    use bex2_heap_types::{AbiPtr, AbiUsize};
+
+    use super::*;
+
+    #[test]
+    fn duplicate_registration_skips_republication() {
+        static NAME: &[u8] = b"test_pkg::idempotent_fn";
+        let entry = CompiledFnSymbol {
+            start_pc: AbiUsize::new(0x7000_0000_1000),
+            code_size: 64,
+            #[allow(clippy::cast_possible_truncation)]
+            name_len: NAME.len() as u32,
+            name_ptr: AbiPtr::new(NAME.as_ptr()),
+        };
+
+        // SAFETY: `NAME` is `'static` UTF-8 bytes.
+        unsafe { register_compiled_fn_symbols(&[entry]) };
+        let first_header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
+        assert!(!first_header.is_null());
+
+        // Re-registering the exact same entry must not publish a new leaked snapshot.
+        // SAFETY: `NAME` is `'static` UTF-8 bytes.
+        unsafe { register_compiled_fn_symbols(&[entry]) };
+        let second_header = FN_SYMBOL_TABLE.load(Ordering::Acquire);
+        assert_eq!(first_header, second_header);
+
+        assert_eq!(
+            lookup_compiled_fn_symbol(0x7000_0000_1010),
+            Some((NAME, 0x10))
+        );
     }
 }

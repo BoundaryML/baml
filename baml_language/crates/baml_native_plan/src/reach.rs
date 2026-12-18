@@ -2092,27 +2092,44 @@ impl<'a> ReachState<'a> {
                     let display_and_pkg = |fid: FuncId| {
                         let (pkg_idx, lf) = program.func(fid);
                         let pkg = program.package(*pkg_idx).display_name.as_str();
-                        (pkg, format_func_display_name(program, *pkg_idx, &lf.key))
+                        (
+                            pkg,
+                            format_func_display_name(program, *pkg_idx, &lf.key),
+                            func_display_name_includes_pkg(&lf.key),
+                        )
                     };
                     let (symbol_name, display_name) = match &key {
                         CompiledFuncKey::TopLevel(fid) => {
-                            let (pkg, disp) = display_and_pkg(*fid);
-                            let sym = format_baml_fn_symbol(fid.raw(), "", pkg, &disp);
+                            let (pkg, disp, already_qualified) = display_and_pkg(*fid);
+                            let sym =
+                                format_baml_fn_symbol(fid.raw(), "", pkg, &disp, already_qualified);
                             (sym, disp)
                         }
                         CompiledFuncKey::RustValue(fid) => {
-                            let (pkg, disp) = display_and_pkg(*fid);
-                            let sym = format_baml_fn_symbol(fid.raw(), "_value", pkg, &disp);
+                            let (pkg, disp, already_qualified) = display_and_pkg(*fid);
+                            let sym = format_baml_fn_symbol(
+                                fid.raw(),
+                                "_value",
+                                pkg,
+                                &disp,
+                                already_qualified,
+                            );
                             (sym, disp)
                         }
                         CompiledFuncKey::Lambda { root, path } => {
-                            let (pkg, disp) = display_and_pkg(*root);
+                            let (pkg, disp, already_qualified) = display_and_pkg(*root);
                             let suffix = path.iter().fold(String::new(), |mut s, p| {
                                 let _ = write!(s, "_{p}");
                                 s
                             });
                             let tag = format!("_lam{suffix}");
-                            let sym = format_baml_fn_symbol(root.raw(), &tag, pkg, &disp);
+                            let sym = format_baml_fn_symbol(
+                                root.raw(),
+                                &tag,
+                                pkg,
+                                &disp,
+                                already_qualified,
+                            );
                             (sym, format!("{disp}#lambda{suffix}"))
                         }
                     };
@@ -2607,11 +2624,26 @@ pub fn format_func_display_name(
     }
 }
 
+/// Returns `true` iff [`format_func_display_name`] already prefixes the
+/// returned display name with `{pkg_name}.` (synthetic package/global/test
+/// initializer keys). User functions in a namespace whose leading segment
+/// happens to equal `pkg_name` (e.g. `namespace app { function foo() }` inside
+/// package `app`) return `false` so their package prefix is preserved.
+#[inline]
+pub const fn func_display_name_includes_pkg(key: &FuncKey) -> bool {
+    matches!(
+        key,
+        FuncKey::GlobalInit(_) | FuncKey::PackageInit | FuncKey::TestInit
+    )
+}
+
 /// Formats the human-readable package-qualified BAML function name
-/// (e.g. `app::apple`, `app::$init`, `baml_mir_linker::MirLinker::link`).
-pub fn format_baml_fn_qualified_name(pkg_name: &str, display_name: &str) -> String {
-    let already_qualified = display_name.starts_with(pkg_name)
-        && display_name.as_bytes().get(pkg_name.len()) == Some(&b'.');
+/// (e.g. `app::apple`, `app::$init`, `app::app::foo`, `baml_mir_linker::MirLinker::link`).
+pub fn format_baml_fn_qualified_name(
+    pkg_name: &str,
+    display_name: &str,
+    already_qualified: bool,
+) -> String {
     let qualified = if !pkg_name.is_empty() && !already_qualified {
         format!("{pkg_name}.{display_name}")
     } else {
@@ -2629,10 +2661,9 @@ pub fn format_baml_fn_symbol(
     tag: &str,
     pkg_name: &str,
     display_name: &str,
+    already_qualified: bool,
 ) -> String {
     const MAX_SUFFIX_LEN: usize = 80;
-    let already_qualified = display_name.starts_with(pkg_name)
-        && display_name.as_bytes().get(pkg_name.len()) == Some(&b'.');
     let qualified: String = if !pkg_name.is_empty() && !already_qualified {
         format!("{pkg_name}.{display_name}")
     } else {
@@ -3155,24 +3186,37 @@ mod tests {
     #[test]
     fn format_baml_fn_symbol_respects_package_boundary() {
         assert_eq!(
-            format_baml_fn_symbol(1, "", "app", "apple"),
+            format_baml_fn_symbol(1, "", "app", "apple", false),
             "__baml_fn_1__app__apple"
         );
         assert_eq!(
-            format_baml_fn_symbol(2, "", "app", "app.$init"),
+            format_baml_fn_symbol(2, "", "app", "app.$init", true),
             "__baml_fn_2__app__init"
         );
         assert_eq!(
-            format_baml_fn_symbol(3, "_value", "app", "apple"),
+            format_baml_fn_symbol(3, "_value", "app", "apple", false),
             "__baml_fn_3_value__app__apple"
         );
         assert_eq!(
-            format_baml_fn_symbol(4, "_lam_0", "app", "apple"),
+            format_baml_fn_symbol(4, "_lam_0", "app", "apple", false),
             "__baml_fn_4_lam_0__app__apple"
         );
         assert_eq!(
-            format_baml_fn_symbol(5, "", "app", "app"),
+            format_baml_fn_symbol(5, "", "app", "app", false),
             "__baml_fn_5__app__app"
+        );
+        // Relative namespace matching package name must keep package prefix.
+        assert_eq!(
+            format_baml_fn_symbol(6, "", "app", "app.foo", false),
+            "__baml_fn_6__app__app__foo"
+        );
+        assert_eq!(
+            format_baml_fn_qualified_name("app", "app.foo", false),
+            "app::app::foo"
+        );
+        assert_eq!(
+            format_baml_fn_qualified_name("app", "app.$init", true),
+            "app::$init"
         );
     }
 }

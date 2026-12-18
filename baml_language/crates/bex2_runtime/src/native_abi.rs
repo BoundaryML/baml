@@ -142,9 +142,10 @@ pub unsafe extern "C" fn baml_rt_register_fn_symbols(
     if entries.is_null() || count == 0 {
         return;
     }
-    // SAFETY: `entries` points to `count` static `.rodata` `CompiledFnSymbol` records.
+    // SAFETY: `entries` points to `count` static `.rodata` `CompiledFnSymbol`
+    // records whose `name_ptr` slices live in static `.rodata` for `'static`.
     let slice = unsafe { std::slice::from_raw_parts(entries, count) };
-    register_compiled_fn_symbols(slice);
+    unsafe { register_compiled_fn_symbols(slice) };
 }
 
 // ============================================================================
