@@ -20,6 +20,7 @@ mod cows;
 mod cx;
 mod debug;
 mod defaults;
+mod derefs;
 mod dispatch;
 mod drops;
 mod dyn_calls;
@@ -225,7 +226,7 @@ enum Cmd {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let mut stages = Stages::new(cli.timings);
-    let (mut data, sources) = match &cli.command {
+    let (mut data, mut sources) = match &cli.command {
         Cmd::Llbc { file } => (
             CrateData::deserialize_from_file(file, SerializationFormat::Json)
                 .with_context(|| format!("reading {}", file.display()))?,
@@ -331,6 +332,8 @@ fn main() -> Result<()> {
         },
         ..boundary::Overrides::default()
     };
+    let openable = derefs::openable(&cx::Cx::new(&data.translated), &sources);
+    sources.open(&openable)?;
     let all: Vec<_> = data.translated.fun_decls.iter().map(|d| d.def_id).collect();
     awaits::run_through(&mut data.translated);
     forward_breaks::unwrap(&mut data.translated);

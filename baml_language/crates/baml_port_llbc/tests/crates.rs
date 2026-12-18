@@ -404,6 +404,39 @@ fn handles() {
 }
 
 #[test]
+fn derefs() {
+    let boundary = port_with(
+        "derefs",
+        &[],
+        &[
+            "derefs::main",
+            "derefs::settings",
+            "derefs::describe",
+            "wraps::{Text}::new",
+        ],
+        &[],
+        &["derefs::Settings", "wraps::Text"],
+    );
+    for kept in ["wraps::initial", "wraps::total"] {
+        let kept = format!("\nrust {kept}\n");
+        assert!(boundary.contains(&kept), "{boundary}");
+    }
+    // The fields that could be taken for those of what their types
+    // dereference to are as they were written, or the copy would not build.
+    let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("crates/derefs");
+    let wraps = std::fs::read_to_string(out.join("rust/derefs/wraps/src/lib.rs")).unwrap();
+    for kept in [
+        "pub struct Outer(Pair, u32);",
+        "pub struct Holder<T>(T);",
+        "pub struct Spare(Pair);",
+    ] {
+        assert!(wraps.contains(kept), "{kept} is not as written:\n{wraps}");
+    }
+    assert!(!wraps.contains("pub start: u8"), "{wraps}");
+    assert!(wraps.contains("pub bytes: Vec<u8>"), "{wraps}");
+}
+
+#[test]
 fn searching() {
     port_and_run(
         "searching",

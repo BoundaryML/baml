@@ -78,6 +78,13 @@ pub(crate) struct Sources {
     forwarded: BTreeSet<String>,
     /// The functions of modules that have a public twin, each by its path.
     twinned: BTreeSet<String>,
+    /// The structs whose fields the patch left hidden because their type
+    /// dereferences to another (see [`Sources::open`]), each with the file
+    /// of its copy and the path of that file's module.
+    closed: BTreeMap<String, (PathBuf, String)>,
+    /// The names of the types of each crate that implement `Deref` (see
+    /// [`deref_types`]), as `krate::Name`.
+    derefs: BTreeSet<String>,
     /// The directory each crate's package was copied from, as Charon writes it,
     /// by crate name.
     originals: BTreeMap<String, PathBuf>,
@@ -99,6 +106,8 @@ struct Walked {
     open_types: BTreeSet<String>,
     forwarded: BTreeSet<String>,
     twinned: BTreeSet<String>,
+    closed: BTreeMap<String, (PathBuf, String)>,
+    derefs: BTreeSet<String>,
     originals: BTreeMap<String, PathBuf>,
 }
 
@@ -114,6 +123,8 @@ impl From<Sources> for Walked {
             open_types: sources.open_types,
             forwarded: sources.forwarded,
             twinned: sources.twinned,
+            closed: sources.closed,
+            derefs: sources.derefs,
             originals: sources.originals,
         }
     }
@@ -130,6 +141,8 @@ impl Sources {
         self.open_types.append(&mut walked.open_types);
         self.forwarded.append(&mut walked.forwarded);
         self.twinned.append(&mut walked.twinned);
+        self.closed.append(&mut walked.closed);
+        self.derefs.append(&mut walked.derefs);
         self.originals.append(&mut walked.originals);
     }
 
@@ -173,6 +186,49 @@ impl Sources {
     /// Whether the patch opened the struct or enum at `path` (`a::b::T`).
     pub(crate) fn is_open(&self, path: &str) -> bool {
         self.open_types.contains(path)
+    }
+
+    /// The paths of the structs that dereference to another type, whose
+    /// fields the patch left hidden for that and [`Sources::open`] can make
+    /// public.
+    pub(crate) fn closed(&self) -> impl Iterator<Item = &str> {
+        self.closed.keys().map(String::as_str)
+    }
+
+    /// Whether the type at `path` (`a::b::T`) implements `Deref`, as far as
+    /// the text of its crate tells. No type of that name does if not.
+    pub(crate) fn may_deref(&self, path: &str) -> bool {
+        let krate = path.split("::").next().unwrap_or_default();
+        let name = path.rsplit("::").next().unwrap_or_default();
+        self.derefs.contains(&format!("{krate}::{name}"))
+    }
+
+    /// Makes the fields of the structs at `paths`, which are among
+    /// [`Sources::closed`], public. The patch leaves them hidden because
+    /// `x.f` is a field of what `x` dereferences to where its own `f` is
+    /// hidden, and would be its own if that were public: only the types of
+    /// the translation tell which fields that could be.
+    pub(crate) fn open(&mut self, paths: &BTreeSet<String>) -> Result<()> {
+        let mut files: BTreeMap<&Path, (&str, BTreeSet<&str>)> = BTreeMap::new();
+        for path in paths {
+            let (file, module) = (self.closed.get(path))
+                .with_context(|| format!("the fields of {path} were not left hidden"))?;
+            let of_file = files.entry(file).or_insert((module, BTreeSet::new()));
+            of_file.1.insert(path);
+        }
+        for (file, (module, structs)) in files {
+            let text = std::fs::read_to_string(file)
+                .with_context(|| format!("reading {}", file.display()))?;
+            let mut ast =
+                syn::parse_file(&text).with_context(|| format!("parsing {}", file.display()))?;
+            open_fields(&mut ast.items, module, &structs);
+            std::fs::write(file, unparse(ast))?;
+        }
+        for path in paths {
+            self.closed.remove(path);
+            self.open_types.insert(path.clone());
+        }
+        Ok(())
     }
 
     /// The patched copy of the source file `file` of the crate `krate`,
@@ -817,6 +873,8 @@ fn patch_crate(
         .to_owned();
     let mut derefs = BTreeSet::new();
     deref_types(&dir, &mut derefs)?;
+    let named = derefs.iter().map(|d| format!("{name}::{d}"));
+    sources.derefs.extend(named);
     if tested {
         sources.tested.insert(name.to_owned());
     }
@@ -828,6 +886,7 @@ fn patch_crate(
         rustc_name,
         derefs,
         item_macros: BTreeSet::new(),
+        module_file: None,
     };
     p.file(root, &dir, name, false)
 }
@@ -867,6 +926,28 @@ fn deref_types(dir: &Path, out: &mut BTreeSet<String>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Makes public the fields of the structs among `items`, the items of the
+/// module `path`, that are at one of `paths`.
+fn open_fields(items: &mut [syn::Item], path: &str, paths: &BTreeSet<&str>) {
+    for item in items {
+        match item {
+            syn::Item::Mod(m) => {
+                if let Some((_, content)) = &mut m.content {
+                    open_fields(content, &format!("{path}::{}", m.ident.unraw()), paths);
+                }
+            }
+            syn::Item::Struct(s)
+                if paths.contains(format!("{path}::{}", s.ident.unraw()).as_str()) =>
+            {
+                for f in &mut s.fields {
+                    f.vis = public();
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Prints `ast`. `prettyplease` cannot print an item `syn` only keeps as
@@ -915,6 +996,10 @@ struct Patcher<'s> {
     derefs: BTreeSet<String>,
     /// The macros seen so far that only take items (see [`takes_items`]).
     item_macros: BTreeSet<String>,
+    /// The file the items being patched are written in, and the path of its
+    /// module. None for the items a macro takes, which are no items of the
+    /// file as it is parsed.
+    module_file: Option<(PathBuf, String)>,
 }
 
 impl Patcher<'_> {
@@ -939,7 +1024,10 @@ impl Patcher<'_> {
             .parent()
             .context("module file has no directory")?
             .to_owned();
-        self.items(&mut ast.items, dir, &here, path, test)?;
+        let outer = self.module_file.replace((file.to_owned(), path.to_owned()));
+        let patched = self.items(&mut ast.items, dir, &here, path, test);
+        self.module_file = outer;
+        patched?;
         if self.tested {
             use quote::ToTokens as _;
             ast = syn::parse2(for_tests(ast.into_token_stream()))
@@ -1106,14 +1194,18 @@ impl Patcher<'_> {
                     s.vis = public();
                     strip_non_exhaustive(&mut s.attrs);
                     let name = s.ident.unraw().to_string();
+                    let is_public = |f: &syn::Field| matches!(f.vis, syn::Visibility::Public(_));
                     // `x.f` is a field of what `x` dereferences to where its
                     // own `f` is hidden, and would be its own if that were
-                    // public.
-                    if !self.derefs.contains(&name) {
+                    // public. See `Sources::open`.
+                    if !self.derefs.contains(&name) || s.fields.iter().all(is_public) {
                         self.sources.open_types.insert(format!("{path}::{name}"));
                         for f in &mut s.fields {
                             f.vis = public();
                         }
+                    } else if let Some(at) = &self.module_file {
+                        let closed = &mut self.sources.closed;
+                        closed.insert(format!("{path}::{name}"), at.clone());
                     }
                 }
                 syn::Item::Enum(e) => {
@@ -1156,7 +1248,10 @@ impl Patcher<'_> {
                     } else if used.is_some_and(|name| self.item_macros.contains(&name))
                         && let Ok(mut file) = syn::parse2::<syn::File>(tokens.clone())
                     {
-                        self.items(&mut file.items, dir, here, path, test)?;
+                        let outer = self.module_file.take();
+                        let patched = self.items(&mut file.items, dir, here, path, test);
+                        self.module_file = outer;
+                        patched?;
                         tokens = file.to_token_stream();
                     }
                     m.mac.tokens = tokens;
@@ -1221,7 +1316,10 @@ impl Patcher<'_> {
                     selected = true;
                     let mut file: syn::File = syn::parse2(g.stream())
                         .with_context(|| format!("parsing a `cfg_if!` arm in {path}"))?;
-                    self.items(&mut file.items, dir, here, path, test)?;
+                    let outer = self.module_file.take();
+                    let done = self.items(&mut file.items, dir, here, path, test);
+                    self.module_file = outer;
+                    done?;
                     let mut patched = Group::new(Delimiter::Brace, file.to_token_stream());
                     patched.set_span(g.span());
                     out.extend([TokenTree::Group(patched)]);
@@ -1717,7 +1815,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.path().join("a.rs"),
-            "pub(crate) struct S;\nstruct Held(u8);\npub struct Holder<T>(T, u8);\nimpl<T> std::ops::Deref\n    for Holder<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }\nimpl S { #[cfg(test)] fn t(&self) {} fn m(&self) {} fn n(&self, #[cfg(unix)] (a, _): u8, #[cfg(windows)] b: u8) {} }\n#[cfg(test)]\nfn only() {}\n",
+            "pub(crate) struct S;\nstruct Held(u8);\npub struct Holder<T>(T, u8);\nimpl<T> std::ops::Deref\n    for Holder<T> { type Target = T; fn deref(&self) -> &T { &self.0 } }\npub struct Shown { pub all: u8 }\nimpl std::ops::Deref for Shown { type Target = u8; fn deref(&self) -> &u8 { &self.all } }\nmod inner { pub struct Bytes(Vec<u8>);\nimpl std::ops::Deref for Bytes { type Target = Vec<u8>; fn deref(&self) -> &Vec<u8> { &self.0 } } }\nimpl S { #[cfg(test)] fn t(&self) {} fn m(&self) {} fn n(&self, #[cfg(unix)] (a, _): u8, #[cfg(windows)] b: u8) {} }\n#[cfg(test)]\nfn only() {}\n",
         )
         .unwrap();
         std::fs::write(dir.path().join("u.rs"), "fn on_unix() {}\n").unwrap();
@@ -1746,6 +1844,21 @@ mod tests {
         assert!(a.contains("pub struct Held(pub u8);"), "{a}");
         assert!(a.contains("pub struct Holder<T>(T, u8);"), "{a}");
         assert!(sources.is_open("k::a::Held") && !sources.is_open("k::a::Holder"));
+        // Unless all are public as written.
+        assert!(sources.is_open("k::a::Shown"));
+        // Or the translation tells that none can be taken for another.
+        assert!(a.contains("pub struct Bytes(Vec<u8>);"), "{a}");
+        let closed: Vec<&str> = sources.closed().collect();
+        assert_eq!(closed, ["k::a::Holder", "k::a::inner::Bytes"]);
+        assert!(sources.may_deref("k::other::Bytes") && !sources.may_deref("k::a::Held"));
+        sources
+            .open(&BTreeSet::from(["k::a::inner::Bytes".to_owned()]))
+            .unwrap();
+        let a = std::fs::read_to_string(dir.path().join("a.rs")).unwrap();
+        assert!(a.contains("pub struct Bytes(pub Vec<u8>);"), "{a}");
+        assert!(a.contains("pub struct Holder<T>(T, u8);"), "{a}");
+        assert!(sources.is_open("k::a::inner::Bytes") && !sources.is_open("k::a::Holder"));
+        assert_eq!(sources.closed().collect::<Vec<_>>(), ["k::a::Holder"]);
         // A method keeps its visibility, and has a public twin that calls it.
         assert!(
             a.contains("pub fn __baml_port_n(&self, __p1: u8) {\n        Self::n(self, __p1)"),
