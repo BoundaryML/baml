@@ -124,6 +124,7 @@ fixtures!(
     trait_generics,
     returns_new,
     narrowed,
+    std_escapes,
     std_gaps,
     futures,
     enum_self,

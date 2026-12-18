@@ -104,6 +104,13 @@ function result_map<T, E, U>(r: root.Ok<T> | root.Err<E>, f: (T) -> U) -> root.O
   }
 }
 
+function result_and<T, E, U>(r: root.Ok<T> | root.Err<E>, other: root.Ok<U> | root.Err<E>) -> root.Ok<U> | root.Err<E> {
+  match (r) {
+    root.Ok<T> => other,
+    let e: root.Err<E> => e,
+  }
+}
+
 function result_is_ok_and<T, E>(r: root.Ok<T> | root.Err<E>, f: (T) -> bool) -> bool {
   match (r) {
     let v: root.Ok<T> => f(v.value),
@@ -2100,6 +2107,32 @@ function debug_str(s: string) -> string {
 /// What Rust's `{:?}` prints for a character.
 function debug_char(c: string) -> string {
   `'${if (c == "'") { "\\'" } else { escape_debug(c, true) }}'`
+}
+
+/// `char::escape_unicode`.
+function char_escape_unicode(c: string) -> string {
+  `\\u{${int_hex(c.to_code_points()[0], false, false)}}`
+}
+
+/// `char::escape_default`.
+function char_escape_default(c: string) -> string {
+  match (c) {
+    "\t" => "\\t",
+    "\r" => "\\r",
+    "\n" => "\\n",
+    "\\" => "\\\\",
+    "'" => "\\'",
+    "\"" => "\\\"",
+    _ => {
+      let code = c.to_code_points()[0];
+      if (code >= 32 && code < 127) { c } else { char_escape_unicode(c) }
+    },
+  }
+}
+
+/// `str::escape_default`.
+function str_escape_default(s: string) -> string {
+  s.chars().map((c) -> { char_escape_default(c) }).join("")
 }
 
 /// `char::escape_debug`.

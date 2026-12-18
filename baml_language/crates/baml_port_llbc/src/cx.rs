@@ -373,7 +373,10 @@ pub(crate) fn foreign_ty(key: &str) -> Option<Foreign> {
             Foreign::Support("DebugBuilder")
         }
         // What either shows as, which is all that is mapped of them.
-        "core::char::EscapeDebug" => Foreign::Is(B::String),
+        "core::char::EscapeDebug"
+        | "core::char::EscapeUnicode"
+        | "core::char::EscapeDefault"
+        | "core::str::iter::EscapeDefault" => Foreign::Is(B::String),
         "core::ascii::EscapeDefault" => Foreign::Is(B::Array(Box::new(B::Int))),
         crate::std_path::COMPONENT => Foreign::Is(B::String),
         "std::path::Ancestors" | "std::path::Components" | "std::env::ArgsOs" | "std::env::Args" => {

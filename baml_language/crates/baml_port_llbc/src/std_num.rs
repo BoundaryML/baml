@@ -282,6 +282,24 @@ pub(crate) fn call(
             let n = if is_big(w) { n } else { big(n) };
             rstd(l, method, vec![], vec![n, Expr::int(w.0)])
         }
+        "is_multiple_of" => {
+            let (n, of) = (take(args, 0), take(args, 1));
+            let zero = || {
+                if is_big(named(owner)?) {
+                    Some(big(Expr::int(0)))
+                } else {
+                    Some(Expr::int(0))
+                }
+            };
+            let none = Expr::bin("==", of.clone(), zero()?);
+            let whole = Expr::bin("==", Expr::bin("%", n.clone(), of), zero()?);
+            // Only zero is a multiple of zero.
+            Expr::If(
+                Box::new(none),
+                vec![crate::ir::Stmt::Tail(Expr::bin("==", n, zero()?))],
+                vec![crate::ir::Stmt::Tail(whole)],
+            )
+        }
         "is_power_of_two" => {
             let w = named(owner)?;
             let n = take(args, 0);

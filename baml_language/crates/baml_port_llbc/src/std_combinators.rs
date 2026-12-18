@@ -190,6 +190,11 @@ pub(crate) fn call(
             };
             rstd(l, f, vec![t, e, u], std::mem::take(args))
         }
+        "Result::and" => {
+            let (t, e) = result_tys(l, tys.first()?);
+            let (u, _) = result_tys(l, dest);
+            rstd(l, "result_and", vec![t, e, u], std::mem::take(args))
+        }
         "Result::is_ok_and" | "Result::is_err_and" => {
             let (t, e) = result_tys(l, tys.first()?);
             let f = format!("result_{}", key.trim_start_matches("Result::"));
