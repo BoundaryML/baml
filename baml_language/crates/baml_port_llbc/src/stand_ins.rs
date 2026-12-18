@@ -343,8 +343,9 @@ impl Lower<'_, '_> {
             }
             found.insert(v, with.ok().flatten().filter(|_| first));
         }
-        // Whether one has no impl without its class, which the call can't
-        // make of what it gives, or of what the function gives back.
+        // Whether one that is no enum has no impl without its class, which
+        // the call can't make of what it gives, or of what the function
+        // gives back.
         let mut unwrapped = false;
         let mut tys = BTreeMap::new();
         for (v, with) in found {
@@ -362,7 +363,11 @@ impl Lower<'_, '_> {
             };
             let Some(hows) = hows else {
                 unreached |= with.misled;
-                unwrapped |= matches!(with.how, How::Class(..));
+                // A value BAML has narrowed to one variant of an enum has
+                // that variant's class.
+                let is_enum = matches!(crate::std_table::peeled(&given.types[v]).kind(),
+                    TyKind::Adt(r) if matches!(self.cx.adt(r), Adt::DataEnum(_)));
+                unwrapped |= matches!(with.how, How::Class(..)) && !is_enum;
                 continue;
             };
             for (arg, how) in args.iter_mut().zip(hows) {
