@@ -1007,6 +1007,7 @@ fn accessor(cx: &Cx, t: &TypeInst, a: &Access, name: &str) -> Option<b::Item> {
             params.push(("alternate".into(), B::Bool));
             B::String
         }
+        Access::Drop => B::Void,
     };
     Some(b::Item::Function(b::Function {
         name: name.to_owned(),

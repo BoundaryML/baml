@@ -133,6 +133,8 @@ pub(crate) struct Cx<'a> {
     pub kept: RefCell<BTreeSet<FunDeclId>>,
     /// The `rust function` that serves each read of a handle's contents.
     pub accessors: RefCell<BTreeMap<(TypeInst, crate::boundary::Access), String>>,
+    /// See [`Cx::drop_shows`].
+    pub drop_shows: RefCell<HashMap<Ty, bool>>,
     /// The source of each outline of a ported function.
     pub outlined: RefCell<BTreeMap<FunDeclId, Vec<String>>>,
     /// Globals referenced by name, which need a `const` declaration.
@@ -564,6 +566,7 @@ impl<'a> Cx<'a> {
             rust_fns: RefCell::default(),
             kept: RefCell::default(),
             accessors: RefCell::default(),
+            drop_shows: RefCell::default(),
             outlined: RefCell::default(),
             globals_used: RefCell::default(),
             rust_initialized: RefCell::default(),

@@ -1222,6 +1222,10 @@ impl Gen<'_, '_> {
                 "{guard}\nif __p1 {{ ::std::format!(\"{alternate}\", __h) }} else {{ ::std::format!(\"{plain}\", __h) }}"
             ));
         }
+        if *a == Access::Drop {
+            let held = "__p0.0.lock().expect(\"handle poisoned\").take()";
+            return Ok(format!("::core::mem::drop({held});"));
+        }
         let path = self.item_path(t.id)?;
         let decl = &self.cx.k.type_decls[t.id];
         let variant = |v: VariantId| -> Result<(String, &Vec<Field>), String> {
@@ -1260,7 +1264,7 @@ impl Gen<'_, '_> {
             ))
         };
         Ok(match a {
-            Access::Fmt { .. } => unreachable!("formatted above"),
+            Access::Fmt { .. } | Access::Drop => unreachable!("written above"),
             Access::Tag => {
                 let TypeDeclKind::Enum(vs) = &decl.kind else {
                     return Err("the tag of a struct".into());

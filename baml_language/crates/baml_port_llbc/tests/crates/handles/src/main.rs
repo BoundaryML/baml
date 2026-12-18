@@ -328,7 +328,48 @@ fn show_kept() {
     println!("{}", nowhere.clone().is_found());
 }
 
+/// A handle whose drop shows.
+struct Noisy {
+    name: String,
+}
+
+impl Noisy {
+    /// Stays in Rust, and so the type is a handle.
+    fn new(name: &str) -> Noisy {
+        let _: [u8; 4] = unsafe { std::mem::transmute(1u32) };
+        Noisy {
+            name: name.to_string(),
+        }
+    }
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("dropped {}", self.name);
+    }
+}
+
+/// Each handle is dropped where its owner's scope ends, and neither when
+/// nothing more reads it nor only when the program ends.
+fn show_dropped(listed: usize) {
+    let _outer = Noisy::new("outer");
+    {
+        let _inner = Noisy::new("inner");
+        println!("in the block");
+    }
+    let moved = Noisy::new("moved");
+    let mut kept = vec![moved];
+    for n in 0..listed {
+        kept.push(Noisy::new(&format!("listed {n}")));
+    }
+    let first = kept.remove(0);
+    println!("before the list");
+    drop(kept);
+    println!("after the list, with {}", first.name.len());
+}
+
 fn main() {
+    show_dropped(2);
     show_kinds();
     show_kept();
     show_nowhere();

@@ -130,6 +130,11 @@ pub(crate) enum Access {
     /// The handle formatted by its `Display` impl, or its `Debug` impl when
     /// `debug`, in place of the impl's `fmt`, which takes a `Formatter`.
     Fmt { debug: bool },
+    /// The handle's value dropped, where the Rust code drops it and its drop
+    /// does something a program can see. The runtime drops what a handle
+    /// still holds when nothing refers to the handle, which can be sooner,
+    /// while the function that owns the value still runs, or later.
+    Drop,
 }
 
 /// Whether a signature can cross the BEP-092 boundary.
@@ -1822,6 +1827,12 @@ impl AccessCx<'_, '_> {
                 }
             });
         }
+        let mut dropped = vec![];
+        body.body.dyn_visit_in_body(|s: &StatementKind| {
+            if let StatementKind::Drop { place, .. } = s {
+                self.dropped_handles(&place.ty, &mut BTreeSet::new(), &mut dropped);
+            }
+        });
         let is_bound = |r: &TypeDeclRef| is_handle(self.cx, self.bound_types, r);
         // The places another reaches through, which are not read themselves.
         let mut passed: BTreeSet<usize> = BTreeSet::new();
@@ -1921,7 +1932,38 @@ impl AccessCx<'_, '_> {
                 block(p, r);
             }
         });
+        needs.extend(dropped.into_iter().map(|t| (t, Access::Drop)));
         needs
+    }
+
+    /// The handles that dropping a `t` drops, each the one owner of its
+    /// value, whose drop does something a program can see: what the drop
+    /// glue BAML has for `t` calls [`Access::Drop`] of.
+    fn dropped_handles(&self, t: &Ty, seen: &mut BTreeSet<TypeDeclId>, out: &mut Vec<TypeInst>) {
+        match t.kind() {
+            TyKind::Array(e, ..) | TyKind::Slice(e, _) => self.dropped_handles(e, seen, out),
+            TyKind::Adt(r) if is_handle(self.cx, self.bound_types, r) => {
+                let own = !self.cx.conventions.static_refs.contains(&r.id);
+                if own && self.cx.drop_shows(t) {
+                    out.extend(self.handle_of(r));
+                }
+            }
+            TyKind::Adt(r) if self.cx.adt(r) != Adt::Shared => {
+                for t in &r.generics.types {
+                    self.dropped_handles(t, seen, out);
+                }
+                let local = matches!(
+                    self.cx.adt(r),
+                    Adt::Struct(_) | Adt::DataEnum(_) | Adt::Closure
+                );
+                if local && seen.insert(r.id) {
+                    for t in field_types(self.cx, r.id) {
+                        self.dropped_handles(&t, seen, out);
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The accessor that makes the handle `r`, of the variant `v`, of its
@@ -2157,6 +2199,7 @@ pub(crate) fn accessor_name(cx: &Cx, class: &str, t: &TypeInst, a: &Access) -> S
         Access::Make(Some(v)) => format!("{name}__make_{}", cx.variant_name(t.id, *v)),
         Access::Fmt { debug: false } => format!("{name}__display"),
         Access::Fmt { debug: true } => format!("{name}__debug"),
+        Access::Drop => format!("{name}__drop"),
     }
 }
 

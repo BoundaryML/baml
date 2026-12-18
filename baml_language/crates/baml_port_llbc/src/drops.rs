@@ -3,6 +3,7 @@
 //! has a `Drop` of the crate's, or that holds a lock or the end of a
 //! channel, gets what Rust's drop glue does written out.
 
+use crate::boundary::Access;
 use crate::cx::{Adt, Cx, Foreign, foreign_ty};
 use crate::inst;
 use crate::ir::{self, Arm, Block, Expr, Lit, Local, LocalId, Origin, Pattern, Stmt};
@@ -168,6 +169,9 @@ struct Seen {
     /// Whether an open file counts. One that is not closed here is when it
     /// is garbage collected.
     files: bool,
+    /// Whether what is looked at has more than one owner, so that no drop
+    /// of an owner is known to drop it.
+    shared: bool,
     types: BTreeSet<TypeDeclId>,
     objects: BTreeSet<String>,
 }
@@ -333,6 +337,21 @@ impl Cx<'_> {
         )
     }
 
+    /// Whether dropping a `t` does something a program can see, whatever of
+    /// it is a handle.
+    pub(crate) fn drop_shows(&self, t: &Ty) -> bool {
+        if let Some(shows) = self.drop_shows.borrow().get(t) {
+            return *shows;
+        }
+        let mut seen = Seen {
+            files: true,
+            ..Seen::default()
+        };
+        let shows = self.drops_in(t, &mut seen, &|_| false, &mut |_| {});
+        self.drop_shows.borrow_mut().insert(t.clone(), shows);
+        shows
+    }
+
     /// Whether `r` is a std type with a lifetime that owns none of what it
     /// gives access to, as `Ref` and `slice::Iter` are.
     fn only_borrows(&self, r: &TypeDeclRef) -> bool {
@@ -371,7 +390,10 @@ impl Cx<'_> {
             TyKind::Array(t, ..) | TyKind::Slice(t, _) => {
                 self.drops_in(t, seen, is_handle, has_drop)
             }
-            TyKind::Adt(r) if is_handle(r) => seen.files && crate::os::handle(self, r.id).is_some(),
+            TyKind::Adt(r) if is_handle(r) => {
+                seen.files && crate::os::handle(self, r.id).is_some()
+                    || !seen.shared && self.accessor(r, &Access::Drop).is_some()
+            }
             TyKind::Adt(r) => {
                 let mut drops = false;
                 if self.drop_impls().contains_key(&r.id) {
@@ -379,9 +401,12 @@ impl Cx<'_> {
                     drops = true;
                 }
                 if !self.only_borrows(r) {
+                    let shared = seen.shared;
+                    seen.shared |= self.adt(r) == Adt::Shared;
                     for t in &r.generics.types {
                         drops |= self.drops_in(t, seen, is_handle, has_drop);
                     }
+                    seen.shared = shared;
                 }
                 match self.adt(r) {
                     Adt::Struct(_) | Adt::DataEnum(_) | Adt::Closure if seen.types.insert(r.id) => {
@@ -546,6 +571,11 @@ impl Lower<'_, '_> {
         if !self.cx.drops(&p.ty) {
             return;
         }
+        // What is left in a handle is dropped with it, in Rust.
+        let is_handle = |r: &TypeDeclRef| self.cx.rust_type_ref(r).is_some();
+        if crate::boundary::handle_path(self.cx, p, &is_handle).is_some() {
+            return;
+        }
         let dropped = self.place(p);
         let glue = self.dropped(&dropped, &p.ty);
         if kind == DropKind::Precise {
@@ -596,6 +626,10 @@ impl Lower<'_, '_> {
         };
         match t.kind() {
             TyKind::Array(t, ..) | TyKind::Slice(t, _) => each(self, t),
+            TyKind::Adt(r) if self.cx.rust_type_ref(r).is_some() => {
+                let drop = self.cx.accessor(r, &Access::Drop)?;
+                Some(vec![Stmt::Expr(Expr::Call(vec![drop], vec![e.clone()]))])
+            }
             TyKind::Adt(r) if self.has_drop_fn(t, r) => {
                 let (known, nested) = {
                     let fns = self.cx.drop_fns.borrow();
