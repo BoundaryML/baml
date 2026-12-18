@@ -29,7 +29,10 @@ use bex2_heap_types::{
     Value,
 };
 use bex2_runtime::{
-    graft::{GraftError, WasmScionHost, graft_scion},
+    graft::{
+        GraftError, WasmScionHost, commit_prepared_scion, forward_wasm_instantiate, graft_scion,
+        prepare_scion,
+    },
     ops::resolve_interface_rule,
     static_materialize::{MaterializedProgram, materialize_static_metadata},
 };
@@ -603,6 +606,11 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
         &mut arena,
     );
 
+    arena.read_only.push(Definition {
+        align: 8,
+        contents: b"scion-ro-const!!".to_vec(),
+        fixups: vec![],
+    });
     arena.packages.push(pkg_ptr.allocation());
     let (laid_out, _layout) = ImageLayout::lay_out(arena).expect("layout scion");
 
@@ -614,6 +622,7 @@ fn build_cross_package_scion(code: ScionCode, host_app_edge: &str) -> Scion {
         runtime_abi: RuntimeAbi::CURRENT,
         own_globals: 1,
         init_fn: None,
+        interface_meta: Vec::new(),
         code,
     }
 }
@@ -734,43 +743,84 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
     );
 }
 
+type WasmCallLog = Arc<Mutex<Vec<(u32, u32, u32, u32, Vec<u8>)>>>;
+
+struct MockWasmHost {
+    recorded: WasmCallLog,
+}
+
+impl WasmScionHost for MockWasmHost {
+    fn reserve_code(
+        &mut self,
+        table_len: u32,
+        _site_table: &[u8],
+    ) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String> {
+        assert_eq!(table_len, 7);
+        Ok((500, 900, Box::new(())))
+    }
+
+    fn instantiate(
+        &mut self,
+        wasm_bytes: &[u8],
+        ro_base: u32,
+        data_base: u32,
+        table_base: u32,
+        site_base: u32,
+    ) -> Result<(), String> {
+        self.recorded.lock().unwrap().push((
+            ro_base,
+            data_base,
+            table_base,
+            site_base,
+            wasm_bytes.to_vec(),
+        ));
+        Ok(())
+    }
+}
+
 #[test]
-fn graft_scion_wasm_code_payload_reserves_table_and_passes_arena_bases() {
-    type WasmCallLog = Arc<Mutex<Vec<(u32, u32, u32, u32, usize)>>>;
+fn graft_scion_wasm_forwards_all_four_bases() {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let mut wasm_host = MockWasmHost {
+        recorded: recorded.clone(),
+    };
+    let wasm = b"\0asm\x01\0\0\0";
+    forward_wasm_instantiate(&mut wasm_host, wasm, 0x0010_0000, 0x0020_0000, 500, 900)
+        .expect("representable 32-bit bases must forward cleanly");
+    let calls = recorded.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, 0x0010_0000, "ro_base");
+    assert_eq!(calls[0].1, 0x0020_0000, "data_base");
+    assert_eq!(calls[0].2, 500, "table_base");
+    assert_eq!(calls[0].3, 900, "site_base");
+    assert_eq!(calls[0].4, wasm);
+}
 
-    struct MockWasmHost {
-        recorded: WasmCallLog,
-    }
+#[test]
+fn graft_scion_wasm_rejects_u32_overflow_bases() {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let mut wasm_host = MockWasmHost {
+        recorded: recorded.clone(),
+    };
+    let wasm = b"\0asm\x01\0\0\0";
+    let overflow = u64::from(u32::MAX) + 1;
 
-    impl WasmScionHost for MockWasmHost {
-        fn reserve_code(
-            &mut self,
-            table_len: u32,
-            _site_table: &[u8],
-        ) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String> {
-            assert_eq!(table_len, 7);
-            Ok((500, 900, Box::new(())))
-        }
+    let err_ro = forward_wasm_instantiate(&mut wasm_host, wasm, overflow, 0x0020_0000, 500, 900)
+        .unwrap_err();
+    assert!(matches!(err_ro, GraftError::InvalidExtents));
 
-        fn instantiate(
-            &mut self,
-            wasm_bytes: &[u8],
-            ro_base: u32,
-            data_base: u32,
-            table_base: u32,
-            site_base: u32,
-        ) -> Result<(), String> {
-            self.recorded.lock().unwrap().push((
-                ro_base,
-                data_base,
-                table_base,
-                site_base,
-                wasm_bytes.len(),
-            ));
-            Ok(())
-        }
-    }
+    let err_data = forward_wasm_instantiate(&mut wasm_host, wasm, 0x0010_0000, overflow, 500, 900)
+        .unwrap_err();
+    assert!(matches!(err_data, GraftError::InvalidExtents));
 
+    assert!(
+        recorded.lock().unwrap().is_empty(),
+        "overflowing bases must never invoke instantiate"
+    );
+}
+
+#[test]
+fn prepare_scion_wasm_reserves_table_and_reclaims_uncommitted_globals() {
     let mut host = setup_host();
 
     let scion = build_cross_package_scion(
@@ -785,34 +835,54 @@ fn graft_scion_wasm_code_payload_reserves_table_and_passes_arena_bases() {
         ("mid".to_owned(), unsafe { host.mid_pkg.cast::<Object>() }),
         ("app".to_owned(), unsafe { host.root_pkg.cast::<Object>() }),
     ];
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let mut wasm_host = MockWasmHost {
-        recorded: recorded.clone(),
+
+    let initial_globals_len = host.worker.runtime().globals_raw_parts().1;
+    let mut reserve_cb = |table_len: u32, _site_table: &[u8]| {
+        assert_eq!(table_len, 7);
+        Ok((500u32, 900u32, Box::new(()) as Box<dyn Any + Send + Sync>))
     };
 
-    let res = unsafe {
-        graft_scion(
+    // Prepare and drop without committing: `Runtime::globals` must not have grown,
+    // and the reserved global slot must be reclaimed for the next graft.
+    let dropped_prepared = unsafe {
+        prepare_scion(
             &mut host.worker,
             &scion,
             &direct_mounts,
-            false,
-            Some(&mut wasm_host),
+            Some(&mut reserve_cb),
         )
-    };
-    match res {
-        Ok(grafted) => {
-            let calls = recorded.lock().unwrap();
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].2, 500);
-            assert_eq!(calls[0].3, 900);
-            assert_eq!(calls[0].4, 8);
-            assert_eq!(grafted.packages.len(), 1);
-        }
-        Err(GraftError::InvalidExtents) => {
-            // Expected on 64-bit hosts when mmap returns addresses above 4 GiB.
-        }
-        Err(other) => panic!("unexpected error: {other}"),
     }
+    .expect("first prepare_scion succeeds");
+    assert_eq!(dropped_prepared.wasm_table_base, 500);
+    assert_eq!(dropped_prepared.wasm_site_base, 900);
+    assert_ne!(dropped_prepared.ro_base, 0);
+    assert_ne!(dropped_prepared.data_base, 0);
+    assert_ne!(dropped_prepared.ro_base, dropped_prepared.data_base);
+    assert_eq!(
+        host.worker.runtime().globals_raw_parts().1,
+        initial_globals_len,
+        "prepare_scion must not grow Runtime::globals before commit"
+    );
+    drop(dropped_prepared);
+
+    // Second prepare + commit must reuse the reclaimed global slot (`initial_globals_len`).
+    let prepared = unsafe {
+        prepare_scion(
+            &mut host.worker,
+            &scion,
+            &direct_mounts,
+            Some(&mut reserve_cb),
+        )
+    }
+    .expect("second prepare_scion succeeds");
+    let grafted = unsafe { commit_prepared_scion(&mut host.worker, prepared, false) }
+        .expect("commit_prepared_scion succeeds");
+    assert_eq!(grafted.packages.len(), 1);
+    assert_eq!(grafted.global_base as usize, initial_globals_len);
+    assert_eq!(
+        host.worker.runtime().globals_raw_parts().1,
+        initial_globals_len + 1
+    );
 }
 
 #[test]

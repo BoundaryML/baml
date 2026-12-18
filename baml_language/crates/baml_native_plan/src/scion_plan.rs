@@ -46,7 +46,10 @@ use bex2_heap_types::{
 };
 use rustc_hash::FxHashMap;
 
-use crate::reach::{CompiledFuncId, HookKind, ReachableSet, TypeKey, template_to_type_key};
+use crate::reach::{
+    CompiledFuncId, HookKind, ReachableSet, TypeKey, interface_req_ty_to_type_key,
+    template_to_type_key,
+};
 
 /// How a mounted (non-root) package in a [`LinkedDynamicProgram`] is reached
 /// from the newly compiled scion's direct mounts at graft time.
@@ -64,7 +67,6 @@ pub enum ScionDepOrigin {
 /// Foreign-dependency resolution context for one dynamically compiled package.
 pub struct DynamicPackagePlan<'a> {
     pub program: &'a LinkedMirProgram,
-    pub stub_impl_methods: &'a FxHashMap<FuncId, (PackageIdx, u32, String)>,
     /// Ordered [`ImageDependency`] table to store on [`bex2_abi::ArenaImage::dependencies`].
     pub dependencies: Vec<ImageDependency>,
     /// Maps every non-root `PackageIdx` to its [`ImageDependencyId`] in `dependencies`.
@@ -126,7 +128,6 @@ impl<'a> DynamicPackagePlan<'a> {
 
         Self {
             program: &linked.program,
-            stub_impl_methods: &linked.external_impl_methods,
             dependencies,
             pkg_to_dep,
         }
@@ -320,27 +321,46 @@ impl<'a> DynamicPackagePlan<'a> {
                 name: mname,
                 ..
             } => {
-                let (rule_index, method_name) = self
-                    .stub_impl_methods
-                    .get(&fid)
-                    .map_or((0u32, mname.as_str()), |(_, idx, n)| (*idx, n.as_str()));
+                let resolve_foreign_head = |arena: &mut ArenaDefinition<C, HostSymbol>,
+                                            tid: TypeDefId|
+                 -> DeclarationSymbol<HostSymbol> {
+                    assert!(
+                        !self.is_local_type(tid),
+                        "foreign impl rule key cannot reference local type {tid:?}"
+                    );
+                    Symbol::External(self.foreign_type_symbol(arena, tid))
+                };
+                let mut rule_elems = Vec::with_capacity(1 + impl_key.interface_args.len());
+                rule_elems.push(intern_type_key(
+                    arena,
+                    &template_to_type_key(&impl_key.for_ty_pattern),
+                    &resolve_foreign_head,
+                ));
+                for arg in &impl_key.interface_args {
+                    rule_elems.push(intern_type_key(
+                        arena,
+                        &template_to_type_key(arg),
+                        &resolve_foreign_head,
+                    ));
+                }
+                let rule_key = arena.type_desc(TypeDesc::Tuple(rule_elems));
                 let (iface_pkg, td) = self.program.type_def(impl_key.interface);
                 let iface_dep = self.package_dep(*iface_pkg);
                 let ns = format_ns_joined(&td.namespace);
                 let namespace = arena.text(&ns);
                 let name = arena.text(td.name.as_str());
-                let member = Some(arena.text(method_name));
+                let member = Some(arena.text(mname.as_str()));
                 HostSymbol::DependencyItem {
                     dep,
                     kind: if entry {
                         DependencyItemKind::ImplMethodEntry {
                             iface_dep,
-                            rule_index,
+                            rule_key,
                         }
                     } else {
                         DependencyItemKind::ImplMethod {
                             iface_dep,
-                            rule_index,
+                            rule_key,
                         }
                     },
                     namespace,
@@ -385,14 +405,22 @@ pub struct BakedScionArena {
     pub local_interfaces: FxHashMap<TypeDefId, Pointer<InterfaceObject>>,
     pub local_type_aliases: FxHashMap<TypeDefId, Pointer<TypeAliasObject>>,
     pub local_functions: FxHashMap<FuncId, Pointer<RawFunctionObject>>,
+    pub local_lambdas: FxHashMap<CompiledFuncId, Pointer<RawFunctionObject>>,
     pub local_type_tags: FxHashMap<TypeDefId, u32>,
     pub local_global_slots: FxHashMap<GlobalId, u32>,
-    /// 1-to-1 with `reach.types_table`.
+    /// Per local interface that declares associated types or `requires`
+    /// super-interfaces: `(iface_ptr, assoc_names, requires_type_ids)`.
+    pub interface_meta: Vec<(Pointer<InterfaceObject>, Vec<String>, Vec<ImageTypeId>)>,
+    /// 1-to-1 with `reach.static_types`.
     pub types: Vec<Pointer<TypeObject>>,
-    /// 1-to-1 with `reach.types_table`: `ImageTypeId` of each `TypeKey`.
+    /// 1-to-1 with `reach.static_types`: `ImageTypeId` of each `TypeKey`.
     pub type_desc_ids: Vec<ImageTypeId>,
-    /// 1-to-1 with `reach.strings`.
-    pub strings: Vec<Pointer<StringObject>>,
+    /// 1-to-1 with `reach.strings` for strings longer than `SmallStringObject::MAX_LEN`
+    /// (`None` for short strings baked as `SmallStringObject` in `small_strings`).
+    pub strings: Vec<Option<Pointer<StringObject>>>,
+    /// Maps `reach.strings` index (for strings `<= SmallStringObject::MAX_LEN`) to
+    /// its `SmallStringObject` in `read_only`.
+    pub small_strings: FxHashMap<usize, IdIn<section::ReadOnly>>,
     /// 1-to-1 with `reach.raw_bytes`.
     pub raw_bytes: Vec<IdIn<section::ReadOnly>>,
     /// Lazily interned 8-byte pointer slots in `data` patched with `FixupValue::Address`.
@@ -622,6 +650,26 @@ pub fn bake_dynamic_package_arena<C>(
         func_places.push((fid, cfid, sym, place));
     }
 
+    // Reserve local `RawFunctionObject`s for every local closure lambda with a trampoline.
+    let mut lambda_places: Vec<(CompiledFuncId, Symbol<HostSymbol>, Place<RawFunctionObject>)> =
+        Vec::new();
+    let mut local_lambdas: FxHashMap<CompiledFuncId, Pointer<RawFunctionObject>> =
+        FxHashMap::default();
+    for spec in &reach.funcs {
+        if !spec.is_closure() {
+            continue;
+        }
+        if !plan.is_local_func(spec.key.root()) {
+            continue;
+        }
+        let Some(sym) = entry_symbol(spec.id) else {
+            continue;
+        };
+        let place = Place::new(arena);
+        local_lambdas.insert(spec.id, place.pointer());
+        lambda_places.push((spec.id, sym, place));
+    }
+
     // Local global slot offsets (`0..own_globals`).
     let mut local_global_slots: FxHashMap<GlobalId, u32> = FxHashMap::default();
     let mut own_globals = 0u32;
@@ -708,19 +756,38 @@ pub fn bake_dynamic_package_arena<C>(
     }
 
     let mut strings = Vec::with_capacity(reach.strings.len());
-    for text in &*reach.strings {
-        let place: Place<StringObject> = Place::new(arena);
-        let ptr = place.pointer();
-        place.fill(
-            StringObjectRecipe {
-                hash: fnv1a_32(text.as_bytes()),
-                byte_len: text.len() as u64,
-                char_len: text.chars().count() as u64,
-                text: Some(text.clone()),
-            },
-            arena,
-        );
-        strings.push(ptr);
+    let mut small_strings = FxHashMap::default();
+    for (idx, text) in reach.strings.iter().enumerate() {
+        if text.len() <= bex2_heap_types::SmallStringObject::MAX_LEN {
+            let mut buf = vec![0u8; bex2_abi::SMALL_STRING_SIZE];
+            buf[bex2_abi::SMALL_STRING_HEADER_OFFSET] =
+                bex2_heap_types::ObjectLayout::SmallString as u8;
+            buf[bex2_abi::SMALL_STRING_LEN_OFFSET] =
+                u8::try_from(text.len()).expect("small string len fits u8");
+            buf[bex2_abi::SMALL_STRING_TEXT_OFFSET
+                ..bex2_abi::SMALL_STRING_TEXT_OFFSET + text.len()]
+                .copy_from_slice(text.as_bytes());
+            let ro_id = arena.read_only.push(Definition {
+                align: 16,
+                contents: buf,
+                fixups: Vec::new(),
+            });
+            small_strings.insert(idx, ro_id);
+            strings.push(None);
+        } else {
+            let place: Place<StringObject> = Place::new(arena);
+            let ptr = place.pointer();
+            place.fill(
+                StringObjectRecipe {
+                    hash: fnv1a_32(text.as_bytes()),
+                    byte_len: text.len() as u64,
+                    char_len: text.chars().count() as u64,
+                    text: Some(text.clone()),
+                },
+                arena,
+            );
+            strings.push(Some(ptr));
+        }
     }
 
     let mut raw_bytes = Vec::with_capacity(reach.raw_bytes.len());
@@ -933,6 +1000,63 @@ pub fn bake_dynamic_package_arena<C>(
         );
     }
 
+    // 5b. Bake local closure lambda `RawFunctionObject`s.
+    for (cfid, sym, place) in lambda_places {
+        let spec = &reach.funcs[cfid.as_usize()];
+        let mir_fn = spec.key.resolve(program);
+        let capture_count = u32::try_from(spec.mir_body(program).captures.len())
+            .expect("lambda capture_count fits u32");
+        let type_args = (0..spec.type_arity)
+            .map(|i| RawFunctionTypeParamRecipe {
+                name: format!("T{i}"),
+                bounds: Vec::new(),
+            })
+            .collect();
+        let unknown = arena.type_desc(TypeDesc::Unknown);
+        let value_args: Vec<RawFunctionValueParamRecipe<HostSymbol>> = if mir_fn.layout.0.is_empty()
+        {
+            (0..mir_fn.arity)
+                .map(|_| RawFunctionValueParamRecipe {
+                    name: String::new(),
+                    is_kwarg: false,
+                    ty: unknown,
+                })
+                .collect()
+        } else {
+            mir_fn
+                .layout
+                .0
+                .iter()
+                .map(|slot| RawFunctionValueParamRecipe {
+                    name: slot
+                        .as_ref()
+                        .map_or_else(String::new, |n| n.as_str().to_owned()),
+                    is_kwarg: slot.is_some(),
+                    ty: unknown,
+                })
+                .collect()
+        };
+        place.fill(
+            RawFunctionObjectRecipe {
+                layout: CalleeLayout::EMPTY,
+                entry: sym,
+                identity: FunctionIdentityRecipe::Free(LocalNameRecipe {
+                    namespace: String::new(),
+                    name: spec.display_name.clone(),
+                }),
+                owner: BakedPtr::Local(root_pkg_ptr),
+                namespace: None,
+                docstring: None,
+                type_args,
+                value_args,
+                signature: None,
+                capture_count,
+                body_required_type_args: spec.body_required_type_args,
+            },
+            arena,
+        );
+    }
+
     // 6. Bake local `ClassObject`s (including inherent methods + any hook adapters).
     for (tid, place) in class_places {
         let (_, td) = program.type_def(tid);
@@ -1086,11 +1210,59 @@ pub fn bake_dynamic_package_arena<C>(
     }
 
     // 8. Bake local `InterfaceObject`s.
+    let mut interface_meta: Vec<(Pointer<InterfaceObject>, Vec<String>, Vec<ImageTypeId>)> =
+        Vec::new();
     for (tid, place) in iface_places {
+        let iface_ptr = place.pointer();
         let (_, td) = program.type_def(tid);
         let LocalTypeDecl::Interface(iface) = &td.decl else {
             unreachable!();
         };
+        let assoc_names: Vec<String> = iface
+            .assoc
+            .iter()
+            .map(|(n, _)| n.as_str().to_owned())
+            .collect();
+        let requires: Vec<ImageTypeId> = iface
+            .requires
+            .iter()
+            .map(|req| {
+                let interface = resolve_decl_head(arena, req.name);
+                let type_args = req
+                    .generics
+                    .iter()
+                    .map(|ty| {
+                        intern_type_key(
+                            arena,
+                            &interface_req_ty_to_type_key(tid, iface, ty),
+                            &resolve_decl_head,
+                        )
+                    })
+                    .collect();
+                let assoc_bindings = req
+                    .associated_types
+                    .iter()
+                    .map(|(m, ty)| {
+                        (
+                            m.as_str().to_owned(),
+                            intern_type_key(
+                                arena,
+                                &interface_req_ty_to_type_key(tid, iface, ty),
+                                &resolve_decl_head,
+                            ),
+                        )
+                    })
+                    .collect();
+                arena.type_desc(TypeDesc::Interface {
+                    interface,
+                    type_args,
+                    assoc_bindings,
+                })
+            })
+            .collect();
+        if !assoc_names.is_empty() || !requires.is_empty() {
+            interface_meta.push((iface_ptr, assoc_names, requires));
+        }
         let static_rules = own_iface_rules.remove(&tid).unwrap_or_default();
         let methods: Vec<InterfaceMethodRecipe<HostSymbol>> = iface
             .methods
@@ -1307,11 +1479,14 @@ pub fn bake_dynamic_package_arena<C>(
         local_interfaces,
         local_type_aliases,
         local_functions,
+        local_lambdas,
         local_type_tags,
         local_global_slots,
+        interface_meta,
         types,
         type_desc_ids,
         strings,
+        small_strings,
         raw_bytes,
         foreign_ptr_slots: FxHashMap::default(),
         foreign_tag_slots: FxHashMap::default(),
@@ -1578,14 +1753,25 @@ fn intern_type_key<C>(
         TypeKey::AssociatedTypeProjection {
             base,
             iface,
+            iface_args,
+            iface_assoc,
             member,
-            ..
         } => {
             let base = intern_type_key(arena, base, resolve_head);
             let interface = resolve_head(arena, *iface);
+            let interface_args = iface_args
+                .iter()
+                .map(|a| intern_type_key(arena, a, resolve_head))
+                .collect();
+            let interface_assoc = iface_assoc
+                .iter()
+                .map(|(n, t)| (n.clone(), intern_type_key(arena, t, resolve_head)))
+                .collect();
             TypeDesc::AssociatedTypeProjection {
                 base,
                 interface,
+                interface_args,
+                interface_assoc,
                 member: member.clone(),
             }
         }
@@ -1719,13 +1905,9 @@ mod tests {
 
         // Newly compiled package `app` with a local class `Local`, global `G`, and free function `main`.
         let mut app_meta = testing::meta("app");
-        app_meta
-            .dependencies
-            .push(testing::direct("dep", &dep_meta));
+        testing::direct(&mut app_meta.dependencies, "dep", &dep_meta);
         let mut root_module = testing::module(&app_meta, &["main.baml"]);
-        root_module
-            .dependencies
-            .push(testing::direct("dep", &dep_meta));
+        testing::direct(&mut root_module.dependencies, "dep", &dep_meta);
         root_module.type_defs.push_local(testing::type_def(
             "Local",
             LocalTypeDecl::Class(testing::class_decl(vec![testing::class_field(
@@ -1747,6 +1929,9 @@ mod tests {
                 testing::body(vec![testing::tmp(RuntimeTy::Null)], vec![testing::ret(0)]),
             ),
         ));
+        let root_module = root_module
+            .finish()
+            .expect("test root module is deterministic");
 
         let linked = link_dynamic(
             &[MountedPackageInput {

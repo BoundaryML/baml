@@ -780,9 +780,15 @@ pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots)
             open_world: false,
         },
     );
-    reach
-        .rust_fns()
-        .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    reach.has_runtime_compile()
+}
+
+impl ReachableSet {
+    /// Whether this reachable set includes `reflect.Package._compile`.
+    pub fn has_runtime_compile(&self) -> bool {
+        self.rust_fns()
+            .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    }
 }
 
 /// Extends `roots` with all functions, nominal types, and globals declared in
@@ -1493,16 +1499,20 @@ impl<'a> ReachState<'a> {
                 }
                 FuncKey::Method { .. }
                 | FuncKey::InterfaceDefault { .. }
-                | FuncKey::ImplMethod { .. } => {
+                | FuncKey::ImplMethod { .. }
+                    if self.options.open_world =>
+                {
                     self.func_value(fid);
                 }
                 _ => {}
             }
         }
-        for (rule_idx, (owner, rule)) in program.impl_rules.iter().enumerate() {
-            if *owner == pkg_idx {
-                self.types.push(rule.interface);
-                self.visit_impl_rule(rule.interface, rule_idx);
+        if self.options.open_world {
+            for (rule_idx, (owner, rule)) in program.impl_rules.iter().enumerate() {
+                if *owner == pkg_idx {
+                    self.types.push(rule.interface);
+                    self.visit_impl_rule(rule.interface, rule_idx);
+                }
             }
         }
         for gid in pkg.global_range.clone().map(GlobalId::new) {

@@ -15,7 +15,7 @@
 //! 6. Registers packages, class hooks, and foreign-interface `impl_rules`
 //!    (CAS-appended via `AtomicOptionThinPtr`) on the host `MaterializedProgram`.
 
-use std::{any::Any, ptr::NonNull};
+use std::{any::Any, collections::HashMap, ptr::NonNull, sync::Arc};
 
 use baml_type::{
     Freshness, Literal, Name, RealizedFunctionParamTy, RealizedTy, TyTemplate,
@@ -24,7 +24,7 @@ use baml_type::{
 #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 use bex2_abi::ScionArch;
 use bex2_abi::{
-    DependencyItemKind, HostSymbol, ImageAddress, ImageDependency, ImageTarget, OSWorker,
+    DependencyItemKind, HostSymbol, ImageAddress, ImageDependency, ImageTarget, OSWorker, Runtime,
     RuntimeAbi, Scion, ScionCode,
 };
 use bex2_heap::{ArenaCapacity, PackageArenaBuilder, StackMaps};
@@ -45,6 +45,8 @@ use crate::{
 pub enum GraftError {
     #[error("no host program is registered on the runtime")]
     NoHostProgram,
+    #[error("prepared scion belongs to a different runtime than the committing worker")]
+    RuntimeMismatch,
     #[error("scion runtime ABI mismatch: expected {expected:?}, found {found:?}")]
     RuntimeAbiMismatch {
         expected: RuntimeAbi,
@@ -85,6 +87,10 @@ pub enum GraftError {
     },
     #[error("package address {0:?} is outside the image data section")]
     InvalidPackageAddress(ImageAddress),
+    #[error("scion image defines no root package")]
+    MissingRootPackage,
+    #[error("scion image defines {0} packages, expected exactly 1")]
+    MultiplePackages(usize),
     #[error("target {0:?} does not point to a nominal declaration")]
     InvalidTypeHead(ImageTarget<HostSymbol>),
     #[error("failed to protect package arena pages: {0}")]
@@ -134,24 +140,146 @@ pub struct GraftedScion {
     pub init_entry: Option<u64>,
 }
 
-/// Grafts `scion` into `worker`'s live runtime and heap.
+/// A [`Scion`] whose [`PackageArena`] has been populated, fixed up, and
+/// page-protected, ready for backend code attachment (native `StackMaps` or
+/// async/sync WASM instantiation) and registration via [`commit_prepared_scion`].
 ///
-/// When `staged` is `true`, the new package is hidden from `loaded_packages()`
-/// until the caller calls `program.dynamic_packages().publish_package(package_id, pkg)`
-/// (or undoes registration on `$init` failure via `rollback_package(package_id)`).
+/// Dropping a [`PreparedScion`] without committing it releases the backing
+/// [`PackageArena`] and any reserved WASM table/site guard cleanly.
+pub struct PreparedScion {
+    package_id: u32,
+    arena: Option<ThinPtr<PackageArena>>,
+    packages: Vec<ThinPtr<PackageObject>>,
+    tag_base: u64,
+    own_tags: u32,
+    global_base: u32,
+    own_globals: u32,
+    runtime: Option<Arc<Runtime>>,
+    host_ptr: *const MaterializedProgram,
+    native_stack_maps: Option<StackMaps>,
+    type_base: u32,
+    type_end: u32,
+    templates: Box<[Option<TyTemplate<TypeHead>>]>,
+    interface_assoc_names: HashMap<usize, Box<[Name]>>,
+    interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>>,
+    pub ro_base: u64,
+    pub text_base: u64,
+    pub data_base: u64,
+    pub wasm_table_base: u32,
+    pub wasm_site_base: u32,
+    pub init_entry: Option<u64>,
+    wasm_resource: Option<Box<dyn Any + Send + Sync>>,
+}
+
+// SAFETY: `PreparedScion` holds sole uncommitted ownership of its `PackageArena`
+// and `wasm_resource` until either committed or dropped.
+unsafe impl Send for PreparedScion {}
+
+impl Drop for PreparedScion {
+    fn drop(&mut self) {
+        if let Some(arena) = self.arena.take() {
+            // SAFETY: uncommitted arena has no external references registered yet.
+            unsafe { PackageArena::release(arena) };
+            let _rt = self.runtime.take();
+            if !self.host_ptr.is_null() {
+                // Release reservations against the exact host that allocated them,
+                // even if `Runtime::set_static_program` was cleared or replaced.
+                let host: &MaterializedProgram = unsafe { &*self.host_ptr };
+                host.dynamic_packages()
+                    .release_uncommitted_scion_reservations(
+                        self.package_id,
+                        self.tag_base,
+                        self.own_tags,
+                        self.type_base,
+                        self.type_end,
+                        self.global_base,
+                        self.own_globals,
+                    );
+            }
+        }
+        self.wasm_resource = None;
+    }
+}
+
+struct UncommittedScionGuard<'a> {
+    host: &'a MaterializedProgram,
+    package_id: u32,
+    tag_base: u64,
+    own_tags: u32,
+    type_base: u32,
+    type_end: u32,
+    global_base: u32,
+    own_globals: u32,
+    active: bool,
+}
+
+impl Drop for UncommittedScionGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.host
+                .dynamic_packages()
+                .release_uncommitted_scion_reservations(
+                    self.package_id,
+                    self.tag_base,
+                    self.own_tags,
+                    self.type_base,
+                    self.type_end,
+                    self.global_base,
+                    self.own_globals,
+                );
+        }
+    }
+}
+
+/// Validates that `ro_base` and `data_base` fit in 32-bit wasm32 linear memory
+/// and forwards all four bases to `loader.instantiate`.
+pub fn forward_wasm_instantiate(
+    loader: &mut dyn WasmScionHost,
+    wasm_bytes: &[u8],
+    ro_base: u64,
+    data_base: u64,
+    table_base: u32,
+    site_base: u32,
+) -> Result<(), GraftError> {
+    let ro_base = u32::try_from(ro_base).map_err(|_| GraftError::InvalidExtents)?;
+    let data_base = u32::try_from(data_base).map_err(|_| GraftError::InvalidExtents)?;
+    loader
+        .instantiate(wasm_bytes, ro_base, data_base, table_base, site_base)
+        .map_err(GraftError::WasmInstantiate)
+}
+
+/// Callback invoked by [`prepare_scion`] for `ScionCode::Wasm` to reserve
+/// `(table_base, site_base, resource_guard)`.
+pub type WasmReserveFn<'a> =
+    &'a mut dyn FnMut(u32, &[u8]) -> Result<(u32, u32, Box<dyn Any + Send + Sync>), String>;
+
+/// Steps 1–9 of scion grafting: validates `RuntimeAbi` and target compatibility,
+/// resolves `ImageDependency` chains, allocates runtime IDs/globals/WASM slots,
+/// copies & fixes up `ArenaImage` into a fresh page-protected [`PackageArena`].
+///
+/// # Safety
+/// `worker` must be a live [`OSWorker`] attached to its [`Runtime`], every
+/// `ThinPtr<Object>` in `direct_mounts` must point to a valid live object owned
+/// by `worker`'s runtime, and `scion` must describe a valid `ArenaImage` for
+/// the current host ABI.
 #[allow(clippy::too_many_lines)]
-pub unsafe fn graft_scion(
+pub unsafe fn prepare_scion(
     worker: &mut OSWorker,
     scion: &Scion,
     direct_mounts: &[(String, ThinPtr<Object>)],
-    staged: bool,
-    mut wasm_host: Option<&mut dyn WasmScionHost>,
-) -> Result<GraftedScion, GraftError> {
+    reserve_wasm: Option<WasmReserveFn<'_>>,
+) -> Result<PreparedScion, GraftError> {
     if scion.runtime_abi != RuntimeAbi::CURRENT {
         return Err(GraftError::RuntimeAbiMismatch {
             expected: RuntimeAbi::CURRENT,
             found: scion.runtime_abi,
         });
+    }
+
+    match scion.image.contents.packages.len() {
+        0 => return Err(GraftError::MissingRootPackage),
+        1 => {}
+        count => return Err(GraftError::MultiplePackages(count)),
     }
 
     // Validate backend code payload compatibility before mutating runtime state.
@@ -181,7 +309,7 @@ pub unsafe fn graft_scion(
                     "WASM scion must not carry native text bytes",
                 ));
             }
-            if wasm_host.is_none() {
+            if reserve_wasm.is_none() {
                 return Err(GraftError::UnsupportedCode(
                     "WASM scion requires a WasmScionHost loader",
                 ));
@@ -198,23 +326,12 @@ pub unsafe fn graft_scion(
     // 1. Resolve all ImageDependency chains by live pointer identity.
     let resolved_deps = resolve_dependencies(host, &scion.image.dependencies, direct_mounts)?;
 
-    // 2. Reserve monotonic type tags, type template indices, global slots, and WASM slots.
+    // 2. Reserve WASM slots first (fallible), then monotonic type tags, type
+    //    template indices, and global slot indices (without growing
+    //    `Runtime::globals` until `commit_prepared_scion`).
     let contents = &scion.image.contents;
     let extents = contents.extents().ok_or(GraftError::InvalidExtents)?;
     let type_count = u32::try_from(contents.types.len()).map_err(|_| GraftError::InvalidExtents)?;
-    let (package_id, tag_base, type_base) =
-        host.dynamic_packages()
-            .alloc_scion_ids(host, contents.own_tags, type_count);
-
-    let (_, current_globals_len) = worker.runtime().globals_raw_parts();
-    let global_base = u32::try_from(current_globals_len).map_err(|_| GraftError::InvalidExtents)?;
-    if scion.own_globals > 0 {
-        let new_len = current_globals_len
-            .checked_add(scion.own_globals as usize)
-            .ok_or(GraftError::InvalidExtents)?;
-        unsafe { worker.runtime().grow_globals(new_len) };
-        worker.refresh_globals();
-    }
 
     let (wasm_table_base, wasm_site_base, wasm_resource) = match &scion.code {
         ScionCode::Native { .. } => (0u32, 0u32, None),
@@ -223,14 +340,40 @@ pub unsafe fn graft_scion(
             site_table,
             ..
         } => {
-            let loader = wasm_host
-                .as_deref_mut()
-                .ok_or(GraftError::UnsupportedCode("missing WasmScionHost"))?;
-            let (tb, sb, res) = loader
-                .reserve_code(*table_len, site_table)
-                .map_err(GraftError::WasmInstantiate)?;
+            let reserve =
+                reserve_wasm.ok_or(GraftError::UnsupportedCode("missing WasmScionHost"))?;
+            let (tb, sb, res) =
+                reserve(*table_len, site_table).map_err(GraftError::WasmInstantiate)?;
             (tb, sb, Some(res))
         }
+    };
+
+    let current_globals_len = worker.runtime().globals_len();
+    let current_globals_u32 =
+        u32::try_from(current_globals_len).map_err(|_| GraftError::InvalidExtents)?;
+    let (package_id, tag_base, type_base, global_base) = host
+        .dynamic_packages()
+        .alloc_scion_ids(
+            host,
+            contents.own_tags,
+            type_count,
+            current_globals_u32,
+            scion.own_globals,
+        )
+        .ok_or(GraftError::InvalidExtents)?;
+    let type_end = type_base
+        .checked_add(type_count)
+        .ok_or(GraftError::InvalidExtents)?;
+    let mut reservations_guard = UncommittedScionGuard {
+        host,
+        package_id,
+        tag_base,
+        own_tags: contents.own_tags,
+        type_base,
+        type_end,
+        global_base,
+        own_globals: scion.own_globals,
+        active: true,
     };
 
     // 3. Size & map the PackageArena (one drop node per String/Template/Realized fixup).
@@ -298,16 +441,19 @@ pub unsafe fn graft_scion(
         data_len: extents.data,
     };
 
-    // 5. Pass A: Apply all scalar/address/tag/global fixups so every baked
-    //    declaration in the arena has its final TypeTag and pointer fields
-    //    before we materialize TypeDesc trees that read them.
+    // 5. Pass A: Apply all scalar/address/tag/global fixups (except deferred
+    //    `ImplMethod`/`ImplMethodEntry` targets that match rules by materialized
+    //    `TyTemplate`) so every baked declaration in the arena has its final
+    //    TypeTag and pointer fields before we materialize TypeDesc trees.
     for fixup in &contents.fixups {
         let size = fixup.value.size();
         let slot = section_slot(&sections, &bases, fixup.at, size)?;
         match fixup.value {
+            FixupValue::Address { target, .. } if target_needs_templates(target) => {}
             FixupValue::Address { target, addend } => {
-                let addr = resolve_target_address(&bases, &resolved_deps, &contents.texts, target)?
-                    .wrapping_add_signed(addend);
+                let addr =
+                    resolve_target_address(&bases, &resolved_deps, &contents.texts, None, target)?
+                        .wrapping_add_signed(addend);
                 unsafe { slot.as_ptr().cast::<u64>().write_unaligned(addr) };
             }
             FixupValue::Arena => {
@@ -364,12 +510,24 @@ pub unsafe fn graft_scion(
         )?);
     }
 
-    // 7. Pass B: Write owned String, Template, and Realized fixups and register
-    //    their ArenaDrop nodes so every owned heap buffer releases cleanly.
+    // 7. Pass B: Apply deferred `ImplMethod`/`ImplMethodEntry` fixups (now that
+    //    `templates` are materialized), and write owned String, Template, and
+    //    Realized fixups with their ArenaDrop nodes.
     for fixup in &contents.fixups {
         let size = fixup.value.size();
         let slot = section_slot(&sections, &bases, fixup.at, size)?;
         match fixup.value {
+            FixupValue::Address { target, addend } if target_needs_templates(target) => {
+                let addr = resolve_target_address(
+                    &bases,
+                    &resolved_deps,
+                    &contents.texts,
+                    Some(&templates),
+                    target,
+                )?
+                .wrapping_add_signed(addend);
+                unsafe { slot.as_ptr().cast::<u64>().write_unaligned(addr) };
+            }
             FixupValue::String(text_id) => {
                 let text = contents
                     .texts
@@ -414,6 +572,40 @@ pub unsafe fn graft_scion(
         }
     }
 
+    // 7b. Materialize interface associated-type names and `requires` edges.
+    let mut interface_assoc_names: HashMap<usize, Box<[Name]>> = HashMap::new();
+    let mut interface_requires: HashMap<usize, Box<[TyTemplateInterface<TypeHead>]>> =
+        HashMap::new();
+    for meta in &scion.interface_meta {
+        let iface_addr = usize::try_from(resolve_image_address(&bases, meta.interface)?)
+            .map_err(|_| GraftError::InvalidExtents)?;
+        if !meta.assoc_names.is_empty() {
+            let names: Box<[Name]> = meta
+                .assoc_names
+                .iter()
+                .map(|s| Name::new(s.as_str()))
+                .collect();
+            interface_assoc_names.insert(iface_addr, names);
+        }
+        if !meta.requires.is_empty() {
+            let mut reqs = Vec::with_capacity(meta.requires.len());
+            for &req_id in &meta.requires {
+                let tmpl = templates
+                    .get(req_id.0 as usize)
+                    .ok_or(GraftError::InvalidTypeIndex(req_id.0))?;
+                let TyTemplate::Interface(name, generics, associated_types) = tmpl else {
+                    return Err(GraftError::InvalidTypeIndex(req_id.0));
+                };
+                reqs.push(TyTemplateInterface {
+                    name: *name,
+                    generics: generics.clone(),
+                    associated_types: associated_types.clone(),
+                });
+            }
+            interface_requires.insert(iface_addr, reqs.into_boxed_slice());
+        }
+    }
+
     // 8. Resolve grafted PackageObject pointers before finishing page protection.
     let mut packages = Vec::with_capacity(contents.packages.len());
     for &pkg_addr in &contents.packages {
@@ -435,88 +627,231 @@ pub unsafe fn graft_scion(
         None => None,
     };
 
+    // Build validated native GC stack maps during preparation so commit installs
+    // the exact maps for this prepared image regardless of any caller descriptor.
+    let native_stack_maps = if let ScionCode::Native { stack_maps, .. } = &scion.code
+        && !stack_maps.is_empty()
+    {
+        let text_base = usize::try_from(bases.text).map_err(|_| GraftError::InvalidExtents)?;
+        let mut pairs: Vec<(usize, &[u32])> = Vec::new();
+        for func in stack_maps {
+            let fn_base = text_base
+                .checked_add(
+                    usize::try_from(func.function).map_err(|_| GraftError::InvalidExtents)?,
+                )
+                .ok_or(GraftError::InvalidExtents)?;
+            for site in &func.sites {
+                let ret_addr = fn_base
+                    .checked_add(site.return_offset as usize)
+                    .ok_or(GraftError::InvalidExtents)?;
+                pairs.push((ret_addr, &site.slots));
+            }
+        }
+        Some(StackMaps::from_sites(pairs))
+    } else {
+        None
+    };
+
     // 9. Protect pages (read_only -> RO, text -> RX + icache flush on native, data -> RW).
     let arena = builder
         .try_finish()
         .map_err(|e| GraftError::ArenaProtection(e.to_string()))?;
 
-    // 10. Attach backend code (native StackMaps or WASM module instantiation).
-    match &scion.code {
-        ScionCode::Native { stack_maps, .. } => {
-            if !stack_maps.is_empty() {
-                let text_base =
-                    usize::try_from(bases.text).map_err(|_| GraftError::InvalidExtents)?;
-                let mut pairs: Vec<(usize, &[u32])> = Vec::new();
-                for func in stack_maps {
-                    let fn_base = text_base
-                        .checked_add(
-                            usize::try_from(func.function)
-                                .map_err(|_| GraftError::InvalidExtents)?,
-                        )
-                        .ok_or(GraftError::InvalidExtents)?;
-                    for site in &func.sites {
-                        pairs.push((
-                            fn_base.wrapping_add(site.return_offset as usize),
-                            &site.slots,
-                        ));
-                    }
-                }
-                let extra = StackMaps::from_sites(pairs);
-                worker.runtime().safepoint.add_stack_maps(&extra);
-            }
-        }
-        ScionCode::Wasm { wasm_bytes, .. } => {
-            let loader = wasm_host.ok_or(GraftError::UnsupportedCode("missing WasmScionHost"))?;
-            let ro_base = u32::try_from(bases.read_only).map_err(|_| GraftError::InvalidExtents)?;
-            let data_base = u32::try_from(bases.data).map_err(|_| GraftError::InvalidExtents)?;
-            if let Err(err) = loader.instantiate(
-                wasm_bytes,
-                ro_base,
-                data_base,
-                wasm_table_base,
-                wasm_site_base,
-            ) {
-                // Arena was finished but not registered yet; release it cleanly on instantiation failure.
-                unsafe { PackageArena::release(arena) };
-                drop(wasm_resource);
-                return Err(GraftError::WasmInstantiate(err));
-            }
-        }
-    }
-
-    // 11. Register the arena, packages, class hooks, type templates, and foreign
-    //     interface impl rules in the host DynamicPackages registry.
     let stored_templates: Box<[Option<TyTemplate<TypeHead>>]> = templates
         .into_iter()
         .map(Some)
         .collect::<Vec<_>>()
         .into_boxed_slice();
-    let type_end = type_base
-        .checked_add(type_count)
-        .ok_or(GraftError::InvalidExtents)?;
+    reservations_guard.active = false;
+    Ok(PreparedScion {
+        package_id,
+        arena: Some(arena),
+        packages,
+        tag_base,
+        own_tags: contents.own_tags,
+        global_base,
+        own_globals: scion.own_globals,
+        runtime: Some(Arc::clone(worker.runtime())),
+        host_ptr: host_ptr.cast::<MaterializedProgram>(),
+        native_stack_maps,
+        type_base,
+        type_end,
+        templates: stored_templates,
+        interface_assoc_names,
+        interface_requires,
+        ro_base: bases.read_only,
+        text_base: bases.text,
+        data_base: bases.data,
+        wasm_table_base,
+        wasm_site_base,
+        init_entry,
+        wasm_resource,
+    })
+}
+
+/// Attaches native `StackMaps` (if `code` is `ScionCode::Native`) and registers
+/// `prepared` in `worker`'s host `DynamicPackages` registry.
+///
+/// # Safety
+/// - `worker` must be a live [`OSWorker`] in `SAFEPOINT_RUNNING` attached to
+///   the same [`Runtime`] that prepared `prepared`.
+/// - Every [`OSWorker`] executing compiled code against `worker.runtime()` must
+///   be registered on `worker.runtime().safepoint` so STW global-buffer growth
+///   updates its cached `(globals_ptr, globals_len)` header fields; peer
+///   workers parked in `IN_NATIVE` or `IDLE` must not concurrently access their
+///   `WorkerRuntimeHeader` fields during STW. Non-`OSWorker` mutators (such as
+///   `Mutator<()>`) attached to the same coordinator are safely skipped when
+///   refreshing cached globals.
+/// - For `ScionCode::Wasm`, the module must have been instantiated against
+///   `prepared`'s four bases before committing.
+pub unsafe fn commit_prepared_scion(
+    worker: &mut OSWorker,
+    mut prepared: PreparedScion,
+    staged: bool,
+) -> Result<GraftedScion, GraftError> {
+    let Some(prepared_rt) = prepared.runtime.as_ref() else {
+        return Err(GraftError::RuntimeMismatch);
+    };
+    if !Arc::ptr_eq(worker.runtime(), prepared_rt) {
+        return Err(GraftError::RuntimeMismatch);
+    }
+
+    let host_ptr = worker.runtime().static_program();
+    if host_ptr.is_null() {
+        return Err(GraftError::NoHostProgram);
+    }
+    if !std::ptr::eq(host_ptr.cast::<MaterializedProgram>(), prepared.host_ptr) {
+        return Err(GraftError::RuntimeMismatch);
+    }
+    let host: &MaterializedProgram = unsafe { &*host_ptr.cast::<MaterializedProgram>() };
+
+    if prepared.own_globals > 0 {
+        let needed_globals = (prepared.global_base as usize)
+            .checked_add(prepared.own_globals as usize)
+            .ok_or(GraftError::InvalidExtents)?;
+        let sp = Arc::clone(&worker.runtime().safepoint);
+        let rt = Arc::clone(worker.runtime());
+        loop {
+            // SAFETY: `with_stop_the_world_mutators` only casts mutators
+            // registered with `WorkerRuntimeHeader` (skipping unrelated
+            // `Mutator<()>` extensions), and peer workers parked in
+            // `IN_NATIVE`/`IDLE` do not concurrently access `WorkerRuntimeHeader`
+            // fields (guaranteed by `commit_prepared_scion`'s safety contract).
+            if let Some(()) = unsafe {
+                sp.with_stop_the_world_mutators(&mut worker.0, |_stw, exts| {
+                    let (_, cur_len) = rt.globals_raw_parts();
+                    if needed_globals > cur_len {
+                        let (new_ptr, new_len) = rt.grow_globals(needed_globals);
+                        for ext in exts.iter_mut() {
+                            ext.globals_ptr = bex2_heap_types::AbiMutPtr::new(new_ptr);
+                            ext.globals_len = new_len as u64;
+                        }
+                    }
+                })
+            } {
+                break;
+            }
+        }
+    }
+
+    if let Some(extra) = prepared.native_stack_maps.take() {
+        let runtime = Arc::clone(worker.runtime());
+        runtime.safepoint.add_stack_maps(&mut worker.0, &extra);
+    }
+
+    let arena = prepared.arena.take().expect("PreparedScion arena present");
+    let packages = std::mem::take(&mut prepared.packages);
+    let templates = std::mem::replace(&mut prepared.templates, Box::new([]));
+    let interface_assoc_names = std::mem::take(&mut prepared.interface_assoc_names);
+    let interface_requires = std::mem::take(&mut prepared.interface_requires);
+    let wasm_resource = prepared.wasm_resource.take();
 
     host.dynamic_packages().register_scion(
         host,
         RegisterScionParams {
-            package_id,
+            package_id: prepared.package_id,
             arena,
             packages: packages.clone(),
-            type_base,
-            type_end,
-            type_templates: stored_templates,
+            tag_base: prepared.tag_base,
+            own_tags: prepared.own_tags,
+            type_base: prepared.type_base,
+            type_end: prepared.type_end,
+            global_base: prepared.global_base,
+            own_globals: prepared.own_globals,
+            type_templates: templates,
+            interface_assoc_names,
+            interface_requires,
             resources: wasm_resource,
             staged,
         },
     );
 
     Ok(GraftedScion {
-        package_id,
+        package_id: prepared.package_id,
         arena,
         packages,
-        tag_base,
-        global_base,
-        init_entry,
+        tag_base: prepared.tag_base,
+        global_base: prepared.global_base,
+        init_entry: prepared.init_entry,
     })
+}
+
+/// Synchronously grafts `scion` into `worker`'s live runtime and heap.
+///
+/// When `staged` is `true`, the new package is hidden from `loaded_packages()`
+/// until the caller calls `program.dynamic_packages().publish_package(package_id, pkg)`
+/// (or undoes registration on `$init` failure via `rollback_package(package_id)`).
+///
+/// # Safety
+/// Combines the safety requirements of [`prepare_scion`] and
+/// [`commit_prepared_scion`]: `worker` must be a live [`OSWorker`] in
+/// `SAFEPOINT_RUNNING` attached to its [`Runtime`], every `direct_mounts`
+/// pointer must belong to that runtime, and every [`OSWorker`] sharing
+/// `worker.runtime()` must be registered on `worker.runtime().safepoint`
+/// without concurrently mutating `WorkerRuntimeHeader` while parked in
+/// `IN_NATIVE`/`IDLE` (non-`OSWorker` mutators on the coordinator are safely
+/// skipped during global-buffer refresh).
+pub unsafe fn graft_scion(
+    worker: &mut OSWorker,
+    scion: &Scion,
+    direct_mounts: &[(String, ThinPtr<Object>)],
+    staged: bool,
+    mut wasm_host: Option<&mut dyn WasmScionHost>,
+) -> Result<GraftedScion, GraftError> {
+    let has_wasm_host = wasm_host.is_some();
+    let mut reserve_cb = |table_len: u32, site_table: &[u8]| {
+        wasm_host
+            .as_deref_mut()
+            .expect("checked wasm_host present")
+            .reserve_code(table_len, site_table)
+    };
+    let prepared = unsafe {
+        prepare_scion(
+            worker,
+            scion,
+            direct_mounts,
+            if has_wasm_host {
+                Some(&mut reserve_cb)
+            } else {
+                None
+            },
+        )?
+    };
+    if let ScionCode::Wasm { wasm_bytes, .. } = &scion.code {
+        let loader = wasm_host.ok_or(GraftError::UnsupportedCode("missing WasmScionHost"))?;
+        if let Err(err) = forward_wasm_instantiate(
+            loader,
+            wasm_bytes,
+            prepared.ro_base,
+            prepared.data_base,
+            prepared.wasm_table_base,
+            prepared.wasm_site_base,
+        ) {
+            drop(prepared);
+            return Err(err);
+        }
+    }
+    unsafe { commit_prepared_scion(worker, prepared, staged) }
 }
 
 struct SectionBases {
@@ -643,10 +978,22 @@ fn matches_local(local: &LocalName, ns: &str, name: &str) -> bool {
     &*local.namespace == ns && &*local.name == name
 }
 
+fn target_needs_templates(target: ImageTarget<HostSymbol>) -> bool {
+    matches!(
+        target,
+        ImageTarget::Outside(HostSymbol::DependencyItem {
+            kind: DependencyItemKind::ImplMethod { .. }
+                | DependencyItemKind::ImplMethodEntry { .. },
+            ..
+        })
+    )
+}
+
 fn resolve_host_symbol(
     bases: &SectionBases,
     resolved_deps: &[ThinPtr<Object>],
     texts: &[String],
+    templates: Option<&[TyTemplate<TypeHead>]>,
     sym: HostSymbol,
 ) -> Result<ResolvedItem, GraftError> {
     match sym {
@@ -821,13 +1168,23 @@ fn resolve_host_symbol(
                 }
                 DependencyItemKind::ImplMethod {
                     iface_dep,
-                    rule_index,
+                    rule_key,
                 }
                 | DependencyItemKind::ImplMethodEntry {
                     iface_dep,
-                    rule_index,
+                    rule_key,
                 } => {
                     let mname = member_name.ok_or_else(missing)?;
+                    let templates = templates.ok_or(GraftError::InvalidTypeIndex(rule_key.0))?;
+                    let key_tmpl = templates
+                        .get(rule_key.0 as usize)
+                        .ok_or(GraftError::InvalidTypeIndex(rule_key.0))?;
+                    let TyTemplate::Tuple(elems) = key_tmpl else {
+                        return Err(GraftError::InvalidTypeIndex(rule_key.0));
+                    };
+                    let Some((expected_for_ty, expected_iface_args)) = elems.split_first() else {
+                        return Err(GraftError::InvalidTypeIndex(rule_key.0));
+                    };
                     let iface_pkg_obj = resolved_deps
                         .get(usize::try_from(iface_dep.0).unwrap_or(usize::MAX))
                         .copied()
@@ -835,6 +1192,9 @@ fn resolve_host_symbol(
                             index: iface_dep.0,
                             len: resolved_deps.len(),
                         })?;
+                    if unsafe { iface_pkg_obj.as_ref().header().layout } != ObjectLayout::Package {
+                        return Err(GraftError::DependencyNotAPackage { index: iface_dep.0 });
+                    }
                     let iface_pkg = unsafe { iface_pkg_obj.cast::<PackageObject>().as_ref() };
                     let iface_ptr = unsafe { iface_pkg.interfaces.as_slice_unchecked() }
                         .iter()
@@ -848,18 +1208,44 @@ fn resolve_host_symbol(
                         .position(|m| &*m.name == mname)
                         .ok_or_else(missing)?;
                     let owner_pkg_ptr = unsafe { dep_obj.cast::<PackageObject>() };
-                    let rule_idx = usize::try_from(rule_index).unwrap_or(usize::MAX);
+                    let matches_rule = |r: &bex2_heap_types::ImplRuleObject| -> bool {
+                        r.owner == owner_pkg_ptr
+                            && &r.for_ty_pattern == expected_for_ty
+                            && unsafe { r.interface_args.as_slice_unchecked() }
+                                == expected_iface_args
+                    };
                     let rule_ref = unsafe { pkg.impl_rules.as_slice_unchecked() }
                         .iter()
                         .find(|MapEntry { key, .. }| *key == iface_ptr)
                         .and_then(|MapEntry { value: rules, .. }| {
-                            unsafe { rules.as_slice_unchecked() }.get(rule_idx)
+                            unsafe { rules.as_slice_unchecked() }
+                                .iter()
+                                .find(|r| matches_rule(r))
                         })
                         .or_else(|| {
                             unsafe { iface_ref.static_rules().as_slice_unchecked() }
                                 .iter()
-                                .filter(|r| r.owner == owner_pkg_ptr)
-                                .nth(rule_idx)
+                                .find(|r| matches_rule(r))
+                        })
+                        .or_else(|| {
+                            iface_ref.dynamic_rules().load().and_then(|tbl| {
+                                unsafe { tbl.as_ref() }
+                                    .rules()
+                                    .iter()
+                                    .copied()
+                                    .find(|p| {
+                                        matches_rule(unsafe {
+                                            &*p.addr()
+                                                .cast::<bex2_heap_types::ImplRuleObject>()
+                                                .as_ptr()
+                                        })
+                                    })
+                                    .map(|p| unsafe {
+                                        &*p.addr()
+                                            .cast::<bex2_heap_types::ImplRuleObject>()
+                                            .as_ptr()
+                                    })
+                            })
                         })
                         .ok_or_else(missing)?;
                     let methods = unsafe { rule_ref.methods.as_slice_unchecked() };
@@ -892,16 +1278,19 @@ fn resolve_target_address(
     bases: &SectionBases,
     resolved_deps: &[ThinPtr<Object>],
     texts: &[String],
+    templates: Option<&[TyTemplate<TypeHead>]>,
     target: ImageTarget<HostSymbol>,
 ) -> Result<u64, GraftError> {
     match target {
         ImageTarget::Image(addr) => resolve_image_address(bases, addr),
-        ImageTarget::Outside(sym) => match resolve_host_symbol(bases, resolved_deps, texts, sym)? {
-            ResolvedItem::Address(addr) => Ok(addr),
-            ResolvedItem::TypeTag(_) | ResolvedItem::GlobalSlot(_) => {
-                Err(GraftError::InvalidTypeHead(target))
+        ImageTarget::Outside(sym) => {
+            match resolve_host_symbol(bases, resolved_deps, texts, templates, sym)? {
+                ResolvedItem::Address(addr) => Ok(addr),
+                ResolvedItem::TypeTag(_) | ResolvedItem::GlobalSlot(_) => {
+                    Err(GraftError::InvalidTypeHead(target))
+                }
             }
-        },
+        }
     }
 }
 
@@ -912,11 +1301,13 @@ fn resolve_target_tag(
     target: ImageTarget<HostSymbol>,
 ) -> Result<TypeTag, GraftError> {
     match target {
-        ImageTarget::Outside(sym) => match resolve_host_symbol(bases, resolved_deps, texts, sym)? {
-            ResolvedItem::TypeTag(tag) => Ok(tag),
-            ResolvedItem::Address(addr) => read_declaration_tag(addr, target),
-            ResolvedItem::GlobalSlot(_) => Err(GraftError::InvalidTypeHead(target)),
-        },
+        ImageTarget::Outside(sym) => {
+            match resolve_host_symbol(bases, resolved_deps, texts, None, sym)? {
+                ResolvedItem::TypeTag(tag) => Ok(tag),
+                ResolvedItem::Address(addr) => read_declaration_tag(addr, target),
+                ResolvedItem::GlobalSlot(_) => Err(GraftError::InvalidTypeHead(target)),
+            }
+        }
         ImageTarget::Image(addr) => {
             let ptr = resolve_image_address(bases, addr)?;
             read_declaration_tag(ptr, target)
@@ -931,12 +1322,14 @@ fn resolve_target_global(
     target: ImageTarget<HostSymbol>,
 ) -> Result<u32, GraftError> {
     match target {
-        ImageTarget::Outside(sym) => match resolve_host_symbol(bases, resolved_deps, texts, sym)? {
-            ResolvedItem::GlobalSlot(slot) => Ok(slot),
-            ResolvedItem::Address(_) | ResolvedItem::TypeTag(_) => {
-                Err(GraftError::InvalidTypeHead(target))
+        ImageTarget::Outside(sym) => {
+            match resolve_host_symbol(bases, resolved_deps, texts, None, sym)? {
+                ResolvedItem::GlobalSlot(slot) => Ok(slot),
+                ResolvedItem::Address(_) | ResolvedItem::TypeTag(_) => {
+                    Err(GraftError::InvalidTypeHead(target))
+                }
             }
-        },
+        }
         ImageTarget::Image(_) => Err(GraftError::InvalidTypeHead(target)),
     }
 }
@@ -962,7 +1355,7 @@ fn resolve_type_head(
     texts: &[String],
     target: ImageTarget<HostSymbol>,
 ) -> Result<TypeHead, GraftError> {
-    let addr = resolve_target_address(bases, resolved_deps, texts, target)?;
+    let addr = resolve_target_address(bases, resolved_deps, texts, None, target)?;
     let tag = read_declaration_tag(addr, target)?;
     let raw = usize::try_from(addr).map_err(|_| GraftError::InvalidTypeHead(target))?;
     let nn = NonNull::new(raw as *mut ()).ok_or(GraftError::InvalidTypeHead(target))?;
@@ -1095,16 +1488,30 @@ fn build_ty_template(
         TypeDesc::AssociatedTypeProjection {
             base,
             interface,
+            interface_args,
+            interface_assoc,
             member,
-        } => TyTemplate::AssociatedTypeProjection {
-            base: Box::new(get_ty(pool, *base)?),
-            interface: Box::new(TyTemplateInterface {
-                name: resolve_type_head(bases, resolved_deps, texts, *interface)?,
-                generics: Box::new([]),
-                associated_types: Box::new([]),
-            }),
-            member: Name::new(member),
-        },
+        } => {
+            let generics: Box<[TyTemplate<TypeHead>]> = interface_args
+                .iter()
+                .map(|&a| get_ty(pool, a))
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice();
+            let associated_types: Box<[(Name, TyTemplate<TypeHead>)]> = interface_assoc
+                .iter()
+                .map(|(n, t)| Ok((Name::new(n), get_ty(pool, *t)?)))
+                .collect::<Result<Vec<_>, GraftError>>()?
+                .into_boxed_slice();
+            TyTemplate::AssociatedTypeProjection {
+                base: Box::new(get_ty(pool, *base)?),
+                interface: Box::new(TyTemplateInterface {
+                    name: resolve_type_head(bases, resolved_deps, texts, *interface)?,
+                    generics,
+                    associated_types,
+                }),
+                member: Name::new(member),
+            }
+        }
     })
 }
 

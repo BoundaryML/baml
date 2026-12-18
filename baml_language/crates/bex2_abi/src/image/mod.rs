@@ -18,7 +18,9 @@
 mod definition;
 mod layout;
 
-use bex2_heap_types::{FixupValue, ImageExtents, ImageSection, ImageTextId, LangPackage, TypeDesc};
+use bex2_heap_types::{
+    FixupValue, ImageExtents, ImageSection, ImageTextId, ImageTypeId, LangPackage, TypeDesc,
+};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use definition::*;
 pub use layout::*;
@@ -129,18 +131,20 @@ pub enum DependencyItemKind {
     InterfaceDefault,
     /// `EntryPoint` of default method `member` on interface `(namespace, name)`.
     InterfaceDefaultEntry,
-    /// `ThinPtr<RawFunctionObject>` of method `member` on the `rule_index`-th
-    /// impl rule owned by `dep` targeting the interface `(namespace, name)`
-    /// declared in `iface_dep` (in canonical `BcuMeta::rows.impls` order).
+    /// `ThinPtr<RawFunctionObject>` of method `member` on the impl rule owned
+    /// by `dep` targeting the interface `(namespace, name)` declared in
+    /// `iface_dep` whose `(for_ty_pattern, interface_args...)` matches the
+    /// `TypeDesc::Tuple` at `rule_key`.
     ImplMethod {
         iface_dep: ImageDependencyId,
-        rule_index: u32,
+        rule_key: ImageTypeId,
     },
-    /// `EntryPoint` of method `member` on the `rule_index`-th impl rule owned
-    /// by `dep` targeting the interface `(namespace, name)` in `iface_dep`.
+    /// `EntryPoint` of method `member` on the impl rule owned by `dep`
+    /// targeting the interface `(namespace, name)` in `iface_dep` whose
+    /// `(for_ty_pattern, interface_args...)` matches `rule_key`.
     ImplMethodEntry {
         iface_dep: ImageDependencyId,
-        rule_index: u32,
+        rule_key: ImageTypeId,
     },
     /// `u32` global variable slot index in `dep.global_slots[LocalName(namespace, name)]`.
     GlobalSlot,

@@ -41,11 +41,22 @@ use crate::{
     },
 };
 
-struct SchedulerDetachGuard(Arc<Scheduler>);
+struct CliSession {
+    scheduler: Option<Arc<Scheduler>>,
+    worker: Box<OSWorker>,
+}
 
-impl Drop for SchedulerDetachGuard {
+impl Drop for CliSession {
     fn drop(&mut self) {
-        self.0.detach();
+        if let Some(sched) = self.scheduler.take() {
+            // Park `worker` in `IN_NATIVE` while detaching and dropping the
+            // scheduler so an in-flight STW GC on a background worker cannot
+            // deadlock waiting for `worker` to reach a safepoint.
+            self.worker.in_native(|| {
+                sched.detach();
+                drop(sched);
+            });
+        }
     }
 }
 
@@ -250,32 +261,31 @@ pub unsafe fn run_packed_cli(
     }
 
     let maps = unsafe { StackMaps::decode(stack_maps) };
-    let mut worker = OSWorker::new_standalone(global_count, maps, unwind_table);
+    let worker = OSWorker::new_standalone(global_count, maps, unwind_table);
     worker.runtime().set_argv(args.to_vec());
-    let scheduler = SchedulerDetachGuard(Scheduler::new(Arc::clone(worker.runtime())));
+    let scheduler = Scheduler::new(Arc::clone(worker.runtime()));
+    let mut session = CliSession {
+        scheduler: Some(scheduler),
+        worker,
+    };
+    let worker = &mut session.worker;
+    let scheduler = session.scheduler.as_ref().expect("scheduler installed");
 
     // 1. Run global package `$init` routine inside a real `BexTask` through the
     // per-`Runtime` once-guard (so `$init` can freely `spawn`, `await`, `sleep`,
     // suspend on async I/O, and migrate across `OSWorker`s, and initialized globals
     // are ready for any custom `FromJson` hooks invoked during CLI argument parsing).
     if let Some(init) = init_fn {
-        unsafe { scheduler.0.run_program_init_once(&mut worker, init) };
+        unsafe { scheduler.run_program_init_once(worker, init) };
         if let Some((exc, ctx)) = worker.take_exception() {
-            if let Some(code) = extract_exit_code(&worker, exc) {
+            if let Some(code) = extract_exit_code(worker, exc) {
                 return code;
             }
             unsafe {
-                report_exception(
-                    &scheduler.0,
-                    &mut worker,
-                    "initialization failed",
-                    exc,
-                    ctx,
-                    stderr,
-                );
+                report_exception(scheduler, worker, "initialization failed", exc, ctx, stderr);
             }
             if worker.heap().has_cleanup_activity() {
-                scheduler.0.drain_all_finalizers_for_exit(&mut worker);
+                scheduler.drain_all_finalizers_for_exit(worker);
             }
             return 1;
         }
@@ -394,20 +404,20 @@ pub unsafe fn run_packed_cli(
     };
 
     let mark = worker.root_mark();
-    let parsed_indices =
-        match unsafe { parse_cli_arguments(&scheduler.0, &mut worker, params, func_args) } {
-            Ok(CliParseOutcome::HelpRequested) => {
-                worker.pop_roots_to(mark);
-                unsafe { print_func_usage(prog_name, subcmd_label, func, stdout) };
-                return 0;
-            }
-            Ok(CliParseOutcome::Args(indices)) => indices,
-            Err(msg) => {
-                worker.pop_roots_to(mark);
-                let _ = writeln!(stderr, "error: {msg}");
-                return 2;
-            }
-        };
+    let parsed_indices = match unsafe { parse_cli_arguments(scheduler, worker, params, func_args) }
+    {
+        Ok(CliParseOutcome::HelpRequested) => {
+            worker.pop_roots_to(mark);
+            unsafe { print_func_usage(prog_name, subcmd_label, func, stdout) };
+            return 0;
+        }
+        Ok(CliParseOutcome::Args(indices)) => indices,
+        Err(msg) => {
+            worker.pop_roots_to(mark);
+            let _ = writeln!(stderr, "error: {msg}");
+            return 2;
+        }
+    };
 
     // Materialize contiguous `call_args` buffer and register EVERY non-OMITTED slot
     // as an external Value root so Cheney GC updates `call_args` in place.
@@ -433,8 +443,8 @@ pub unsafe fn run_packed_cli(
     let args_ptr = base.cast_const();
     #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     let out = unsafe {
-        scheduler.0.run_root_task_with_init(
-            &mut worker,
+        scheduler.run_root_task_with_init(
+            worker,
             init_fn,
             func.trampoline.get(),
             args_ptr,
@@ -455,24 +465,17 @@ pub unsafe fn run_packed_cli(
 
     // 4. Check for uncaught exceptions or format and write return value to stdout.
     let exit_code = if let Some((exc, ctx)) = worker.take_exception() {
-        if let Some(code) = extract_exit_code(&worker, exc) {
+        if let Some(code) = extract_exit_code(worker, exc) {
             code
         } else {
             unsafe {
-                report_exception(
-                    &scheduler.0,
-                    &mut worker,
-                    "uncaught exception",
-                    exc,
-                    ctx,
-                    stderr,
-                );
+                report_exception(scheduler, worker, "uncaught exception", exc, ctx, stderr);
             }
             let _ = stderr.flush();
             1
         }
     } else if let Err(err) =
-        unsafe { write_return_value(&scheduler.0, &mut worker, out, func.return_ty.get(), stdout) }
+        unsafe { write_return_value(scheduler, worker, out, func.return_ty.get(), stdout) }
     {
         let _ = writeln!(stderr, "error: failed to format return value: {err}");
         let _ = stderr.flush();
@@ -485,7 +488,7 @@ pub unsafe fn run_packed_cli(
     // 5. Force final Major GC and drain all remaining non-`CLEANED_UP` instances
     //    on the live scheduler within one bounded shutdown timeout (`NB-49`).
     if worker.heap().has_cleanup_activity() {
-        scheduler.0.drain_all_finalizers_for_exit(&mut worker);
+        scheduler.drain_all_finalizers_for_exit(worker);
     }
 
     exit_code

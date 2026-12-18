@@ -22,7 +22,7 @@ use bex2_abi::{
     FUTURE_PENDING, OSWorker, RtPanic, Runtime, WellKnownClass, array_storage_data_ptr,
     instance_slots_ptr, lookup_class_cleanup, value_as_raw_ptr, value_layout,
 };
-use bex2_heap::{OnGcCompleteHook, RootVisitor, instance_to_value};
+use bex2_heap::{OnGcCompleteHook, RootVisitor, StackMaps, instance_to_value};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
     FUTURE_READY, FutureObject, InstanceObject, Object, ObjectHeaderFlags, ObjectLayout,
@@ -778,18 +778,22 @@ fn on_finalizers_enqueued_cb(context: *const c_void) {
     scheduler.wake_finalizer_task();
 }
 
-/// Stop-The-World GC `ExtraRootVisitorFn` registered on `Runtime.safepoint`.
-unsafe fn visit_scheduler_roots(context: *const c_void, visitor: &mut dyn RootVisitor) {
+/// Stop-The-World GC `ExtraStackMapRootVisitorFn` registered on `Runtime.safepoint`.
+unsafe fn visit_scheduler_roots(
+    context: *const c_void,
+    stack_maps: &StackMaps,
+    visitor: &mut dyn RootVisitor,
+) {
     if context.is_null() {
         return;
     }
     // SAFETY: Registered by `BexScheduler::with_worker_count` and removed before drop.
     let scheduler = unsafe { &*context.cast::<BexScheduler>() };
     // SAFETY: Called exclusively during Stop-The-World GC while all `OSWorker`s are paused.
+    // Uses the coordinator's live `stack_maps` so suspended tasks inside dynamically grafted
+    // Native Scions are traced with the exact same table as running workers.
     unsafe {
-        scheduler
-            .tasks
-            .visit_gc_roots(&scheduler.runtime.stack_maps, visitor);
+        scheduler.tasks.visit_gc_roots(stack_maps, visitor);
         scheduler.pkg_init.visit_gc_roots(visitor);
         scheduler.visit_backend_gc_roots(visitor);
     }
@@ -895,7 +899,7 @@ impl BexScheduler {
             sched
                 .runtime
                 .safepoint
-                .add_extra_root_visitor(visit_scheduler_roots, raw_ptr.cast_const());
+                .add_extra_stack_map_root_visitor(visit_scheduler_roots, raw_ptr.cast_const());
             sched.runtime.safepoint.set_on_finalizers_enqueued(Some((
                 on_finalizers_enqueued_cb,
                 raw_ptr.cast_const(),
@@ -1459,7 +1463,7 @@ impl BexScheduler {
             .clear_on_finalizers_enqueued(self_ptr);
         self.runtime
             .safepoint
-            .remove_extra_root_visitor(visit_scheduler_roots, self_ptr);
+            .remove_extra_stack_map_root_visitor(visit_scheduler_roots, self_ptr);
         self.runtime
             .scheduler
             .store(ptr::null_mut(), Ordering::Release);
@@ -4190,7 +4194,7 @@ impl Drop for BexScheduler {
         {
             self.runtime
                 .safepoint
-                .remove_extra_root_visitor(visit_scheduler_roots, self_ptr.cast_const());
+                .remove_extra_stack_map_root_visitor(visit_scheduler_roots, self_ptr.cast_const());
         }
 
         // Tear down any BEP-092 `active_async_op` chains still parked on live slab

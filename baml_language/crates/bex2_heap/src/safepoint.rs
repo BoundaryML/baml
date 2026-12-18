@@ -3,6 +3,7 @@
 //! for every `bex2_heap_types` object layout.
 
 use std::{
+    any::TypeId,
     ffi::c_void,
     mem::{align_of, offset_of, size_of},
     num::NonZeroU64,
@@ -25,8 +26,8 @@ use bex2_heap_types::{
 
 use crate::{
     collector::{
-        CollectOutcome, ExtraRootVisitorFn, GcMode, MutatorRootSet, RootVisitor, StopTheWorldRoots,
-        collect_stop_the_world_with_mode,
+        CollectOutcome, ExtraRootVisitorFn, ExtraStackMapRootVisitorFn, GcMode, MutatorRootSet,
+        RootVisitor, StopTheWorldRoots, collect_stop_the_world_with_mode,
     },
     heap::{Heap, compute_tlab_size, is_droppable_layout, is_noscan_layout},
     large_object_space::LARGE_OBJECT_THRESHOLD,
@@ -86,7 +87,7 @@ pub type OnFinalizersEnqueuedFn = fn(*const c_void);
 /// (globals cache, exception slots, active task pointer, scheduler SP, etc.)
 /// inside `Ext` so compiled code accesses both GC fast-path fields (`+0..+48`)
 /// and runtime fields (`+48..`) off one pinned register with zero indirection.
-pub trait MutatorExt: Send {
+pub trait MutatorExt: Send + 'static {
     /// Traces any GC-managed [`Value`] or heap-pointer fields stored inside `self`.
     fn visit_roots(&mut self, _visitor: &mut dyn RootVisitor) {}
 }
@@ -152,6 +153,7 @@ struct RegisteredMutator {
     external_roots: *const Vec<usize>,
     local_droppables: *mut Vec<ThinPtr<Object>>,
     ext_ptr: *mut c_void,
+    ext_type_id: TypeId,
     visit_ext_roots: unsafe fn(*mut c_void, &mut dyn RootVisitor),
 }
 unsafe impl Send for RegisteredMutator {}
@@ -172,6 +174,7 @@ struct StwState {
     mutators: Vec<RegisteredMutator>,
     stack_maps: StackMaps,
     extra_visitors: Vec<(ExtraRootVisitorFn, usize)>,
+    extra_stack_map_visitors: Vec<(ExtraStackMapRootVisitorFn, usize)>,
     on_gc_complete: Option<OnGcCompleteHook>,
     on_finalizers_enqueued: Option<(OnFinalizersEnqueuedFn, usize)>,
 }
@@ -214,6 +217,7 @@ impl SafepointCoordinator {
                 mutators: Vec::new(),
                 stack_maps,
                 extra_visitors: Vec::new(),
+                extra_stack_map_visitors: Vec::new(),
                 on_gc_complete: None,
                 on_finalizers_enqueued: None,
             }),
@@ -239,13 +243,39 @@ impl SafepointCoordinator {
 
     /// Merges additional GC [`StackMaps`] entries (e.g. from a dynamically
     /// grafted native scion) into the active table.
-    pub fn add_stack_maps(&self, extra: &StackMaps) {
+    ///
+    /// If `caller` is currently `SAFEPOINT_RUNNING` while another worker is
+    /// requesting an STW cycle, parks `caller` at `SAFEPOINT_AT_SAFEPOINT` and
+    /// notifies the STW coordinator before waiting so it cannot deadlock.
+    ///
+    /// # Panics
+    /// Panics if `caller` is not registered with `self`.
+    pub fn add_stack_maps<Ext: MutatorExt>(&self, caller: &mut Mutator<Ext>, extra: &StackMaps) {
+        assert!(
+            ptr::eq(Arc::as_ptr(&caller.safepoint), self),
+            "add_stack_maps called with a mutator registered on a different SafepointCoordinator"
+        );
         if extra.site_count() == 0 {
             return;
         }
         let mut guard = self.state_lock.lock().unwrap();
+        let prev = caller.safepoint_state.load(Ordering::Acquire);
+        let mut parked = false;
         while guard.active {
+            if prev == SAFEPOINT_RUNNING {
+                caller
+                    .safepoint_state
+                    .store(SAFEPOINT_AT_SAFEPOINT, Ordering::Release);
+                parked = true;
+                self.all_stopped_cv.notify_all();
+            }
             guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        if parked {
+            caller.restore_stack_limit();
+            caller
+                .safepoint_state
+                .store(SAFEPOINT_RUNNING, Ordering::Release);
         }
         guard.stack_maps.merge(extra);
     }
@@ -337,6 +367,43 @@ impl SafepointCoordinator {
             .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
     }
 
+    /// Appends an extra root visitor invoked during every Stop-The-World GC
+    /// with the coordinator's current [`StackMaps`] table (including dynamically
+    /// grafted native scion stack maps).
+    ///
+    /// # Safety
+    /// `context` must remain valid until unregistered via
+    /// [`Self::remove_extra_stack_map_root_visitor`] or [`Self::clear_extra_root_visitors`].
+    pub unsafe fn add_extra_stack_map_root_visitor(
+        &self,
+        visitor: ExtraStackMapRootVisitorFn,
+        context: *const c_void,
+    ) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        guard
+            .extra_stack_map_visitors
+            .push((visitor, context as usize));
+    }
+
+    /// Removes a previously added stack-map extra root visitor matching `(visitor, context)`.
+    pub fn remove_extra_stack_map_root_visitor(
+        &self,
+        visitor: ExtraStackMapRootVisitorFn,
+        context: *const c_void,
+    ) {
+        let mut guard = self.state_lock.lock().unwrap();
+        while guard.active {
+            guard = self.stw_done_cv.wait(guard).unwrap();
+        }
+        let target = context as usize;
+        guard
+            .extra_stack_map_visitors
+            .retain(|&(f, ctx)| !(f as usize == visitor as usize && ctx == target));
+    }
+
     /// Removes all registered extra root visitors.
     pub fn clear_extra_root_visitors(&self) {
         let mut guard = self.state_lock.lock().unwrap();
@@ -344,6 +411,7 @@ impl SafepointCoordinator {
             guard = self.stw_done_cv.wait(guard).unwrap();
         }
         guard.extra_visitors.clear();
+        guard.extra_stack_map_visitors.clear();
     }
 
     /// Refreshes every registered mutator's cached `card_table_bias` after a
@@ -503,6 +571,50 @@ impl SafepointCoordinator {
         initiator: &mut Mutator<Ext>,
         op: impl FnOnce(&mut StwGuard<'_>) -> R,
     ) -> Option<R> {
+        self.with_stop_the_world_raw(initiator, |stw, _mutators| op(stw))
+    }
+
+    /// Like [`Self::with_stop_the_world`], additionally exposing every registered
+    /// mutator whose extension type matches `Ext` (`&mut Ext`) while the world
+    /// is stopped. Registered mutators with other extension types (such as
+    /// `Mutator<()>`) are still parked/pinned for STW, but are skipped rather
+    /// than cast to `Ext`.
+    ///
+    /// # Safety
+    /// No peer mutator of type `Mutator<Ext>` parked in `IN_NATIVE` or `IDLE`
+    /// may concurrently access its own `ext` fields while this STW callback runs.
+    pub unsafe fn with_stop_the_world_mutators<Ext: MutatorExt, R>(
+        &self,
+        initiator: &mut Mutator<Ext>,
+        op: impl FnOnce(&mut StwGuard<'_>, &mut [&mut Ext]) -> R,
+    ) -> Option<R> {
+        let target_type = TypeId::of::<Ext>();
+        self.with_stop_the_world_raw(initiator, |stw, mutators| {
+            // SAFETY: only mutators registered with `TypeId::of::<Ext>()` are
+            // cast to `&mut Ext`, all mutators are parked/pinned under STW, and
+            // the caller guarantees parked `IN_NATIVE`/`IDLE` peers do not
+            // concurrently access their `ext` fields.
+            let mut exts: Vec<&mut Ext> = mutators
+                .iter()
+                .filter(|m| m.ext_type_id == target_type)
+                .map(|m| unsafe { &mut *m.ext_ptr.cast::<Ext>() })
+                .collect();
+            op(stw, &mut exts)
+        })
+    }
+
+    /// Untyped STW core shared by [`Self::with_stop_the_world`] and
+    /// [`Self::with_stop_the_world_mutators`] so the safe wrapper never casts
+    /// registered mutator extension pointers.
+    fn with_stop_the_world_raw<Ext: MutatorExt, R>(
+        &self,
+        initiator: &mut Mutator<Ext>,
+        op: impl FnOnce(&mut StwGuard<'_>, &[RegisteredMutator]) -> R,
+    ) -> Option<R> {
+        assert!(
+            ptr::eq(Arc::as_ptr(&initiator.safepoint), self),
+            "with_stop_the_world called with a mutator registered on a different SafepointCoordinator"
+        );
         let initiator_id = ptr::from_mut(initiator).cast::<u8>();
         let mut guard = self.state_lock.lock().unwrap();
         if guard.active {
@@ -568,7 +680,9 @@ impl SafepointCoordinator {
         }
 
         let mut stw = unsafe { StwGuard::new() };
-        let res = op(&mut stw);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            op(&mut stw, &guard.mutators)
+        }));
 
         for m in &guard.mutators {
             unsafe {
@@ -596,7 +710,10 @@ impl SafepointCoordinator {
             .store(SAFEPOINT_RUNNING, Ordering::Release);
         self.stw_done_cv.notify_all();
         drop(guard);
-        Some(res)
+        match res {
+            Ok(value) => Some(value),
+            Err(payload) => std::panic::resume_unwind(payload),
+        }
     }
 
     /// Initiates a Stop-The-World GC on behalf of `initiator`, or joins an
@@ -722,11 +839,17 @@ impl SafepointCoordinator {
             .iter()
             .map(|&(f, ctx)| (f, ctx as *const c_void))
             .collect();
+        let extra_stack_map_visitors: Vec<(ExtraStackMapRootVisitorFn, *const c_void)> = guard
+            .extra_stack_map_visitors
+            .iter()
+            .map(|&(f, ctx)| (f, ctx as *const c_void))
+            .collect();
 
         let stw_roots = StopTheWorldRoots {
             stack_maps: &guard.stack_maps,
             mutators: &mutator_roots,
             extra_visitors: &extra_visitors,
+            extra_stack_map_visitors: &extra_stack_map_visitors,
         };
 
         let mut stw = unsafe { StwGuard::new() };
@@ -974,6 +1097,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 external_roots: &raw const (*raw).external_roots,
                 local_droppables: &raw mut (*raw).local_droppables,
                 ext_ptr: (&raw mut (*raw).ext).cast::<c_void>(),
+                ext_type_id: TypeId::of::<Ext>(),
                 visit_ext_roots: visit_ext_roots_erased::<Ext>,
             }
         };
@@ -1344,8 +1468,19 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             let ptr = match self.heap.try_alloc_large_object(aligned, is_noscan) {
                 Some(ptr) => ptr,
                 None => {
-                    // Retry once after a full Major GC to reclaim dead LOS extents (`NB-68`).
-                    self.collect_major(0);
+                    // Retry after at least one complete Major GC cycle to reclaim
+                    // dead LOS extents (`NB-68`), looping if a peer concurrently
+                    // won the STW race with a Minor GC or a non-collecting pause
+                    // (such as a Native graft growing globals).
+                    let before_major = self.heap.major_collections();
+                    loop {
+                        let report = self.collect_major(0);
+                        if (report.ran_collection && report.stats.is_major)
+                            || self.heap.major_collections() > before_major
+                        {
+                            break;
+                        }
+                    }
                     self.heap
                         .try_alloc_large_object(aligned, is_noscan)
                         .unwrap_or_else(|| {

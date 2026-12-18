@@ -62,6 +62,9 @@ pub struct DynamicCompileInput {
 pub struct DynamicCompileDiagnostic {
     pub code: String,
     pub message: String,
+    pub title: Option<String>,
+    pub phase: Option<String>,
+    pub primary_label: Option<String>,
     pub file: Option<String>,
     pub start: Option<u32>,
     pub end: Option<u32>,
@@ -104,10 +107,25 @@ fn lang_package_from_name(name: &str) -> Option<LangPackage> {
     LangPackage::from_manifest_name(name)
 }
 
+fn normalize_virtual_rel_path(rel_path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    let replaced = rel_path.replace('\\', "/");
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
 fn mount_error(msg: impl Into<String>) -> Vec<DynamicCompileDiagnostic> {
     vec![DynamicCompileDiagnostic {
         code: "E_RUNTIME_MOUNT".to_owned(),
         message: msg.into(),
+        title: None,
+        phase: None,
+        primary_label: None,
         file: None,
         start: None,
         end: None,
@@ -170,13 +188,27 @@ pub fn compile_dynamic_package(
         }
     }
 
-    // 2. Collect reachable non-stdlib mounted nodes via BFS from `direct_mounts`,
+    // 2. Validate & sort direct mounts (order-independent, cannot shadow stdlib or `root`),
+    //    then collect reachable non-stdlib mounted nodes via BFS from `direct_mounts`,
     //    recording the shortest `(parent_id, edge_name)` discovery path for each.
+    let mut direct_mounts = input.direct_mounts.clone();
+    direct_mounts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (alias, _) in &direct_mounts {
+        if alias == "root"
+            || stdlib_layout.packages.iter().any(|p| p.name == alias)
+            || lang_package_from_name(alias).is_some()
+        {
+            return Err(mount_error(format!(
+                "mounted package alias `{alias}` cannot shadow built-in package `{alias}`"
+            )));
+        }
+    }
+
     let mut reachable_order: Vec<u64> = Vec::new();
     let mut discovery: HashMap<u64, (Option<u64>, String)> = HashMap::new();
     let mut queue: VecDeque<u64> = VecDeque::new();
 
-    for (alias, id) in &input.direct_mounts {
+    for (alias, id) in &direct_mounts {
         let node = node_by_id
             .get(id)
             .ok_or_else(|| mount_error(format!("mounted package `{alias}` (id {id}) not found")))?;
@@ -258,7 +290,7 @@ pub fn compile_dynamic_package(
         .add_source_root(workspace_spec)
         .map_err(|err| mount_error(format!("cannot create workspace root: {err}")))?;
 
-    for (alias, target_id) in &input.direct_mounts {
+    for (alias, target_id) in &direct_mounts {
         let node = node_by_id[target_id];
         let target_root = if let Some(lang_name) = node.lang_name.as_deref() {
             // Mounting a stdlib package under a custom alias (e.g. `packages = { "std": baml_pkg }`).
@@ -282,10 +314,33 @@ pub fn compile_dynamic_package(
         .map_err(|err| mount_error(format!("cannot mount `{alias}`: {err}")))?;
     }
 
+    let mut seen_files: HashMap<String, &str> = HashMap::new();
     for (rel_path, content) in &input.files {
-        let normalized = rel_path.trim_start_matches('/');
-        let vpath = PathBuf::from(VIRTUAL_WORKSPACE_ROOT).join(normalized);
-        db.add_or_update_file_in(workspace, &vpath, content);
+        let normalized = normalize_virtual_rel_path(rel_path);
+        if let Some(&prev) = seen_files.get(&normalized) {
+            if prev != content.as_str() {
+                return Err(vec![DynamicCompileDiagnostic {
+                    code: "E_CONFLICTING_PATH".to_owned(),
+                    message: format!(
+                        "conflicting contents for normalized source file path `{normalized}`"
+                    ),
+                    title: Some("conflicting source file path".to_owned()),
+                    phase: Some("input".to_owned()),
+                    primary_label: Some(
+                        "duplicate normalized path with different contents".to_owned(),
+                    ),
+                    file: Some(normalized),
+                    start: None,
+                    end: None,
+                    is_error: true,
+                }]);
+            }
+            continue;
+        }
+        seen_files.insert(normalized.clone(), content.as_str());
+        let vpath = PathBuf::from(VIRTUAL_WORKSPACE_ROOT).join(&normalized);
+        db.add_or_update_file_in(workspace, &vpath, content)
+            .map_err(|err| mount_error(format!("invalid source file path `{rel_path}`: {err}")))?;
     }
 
     // 5. Typecheck ONLY the new package against mounted interfaces.
@@ -309,9 +364,26 @@ pub fn compile_dynamic_package(
             }
             None => (None, None, None),
         };
+        let phase = Some(
+            match diag.phase {
+                baml_compiler_diagnostics::DiagnosticPhase::Parse => "parse",
+                baml_compiler_diagnostics::DiagnosticPhase::Hir => "hir",
+                baml_compiler_diagnostics::DiagnosticPhase::Validation => "validation",
+                baml_compiler_diagnostics::DiagnosticPhase::Type => "type",
+            }
+            .to_owned(),
+        );
+        let primary_label = diag
+            .annotations
+            .iter()
+            .find(|a| a.is_primary)
+            .and_then(|a| a.message.clone());
         diagnostics.push(DynamicCompileDiagnostic {
             code: diag.code().to_owned(),
-            message: diag.message.clone(),
+            message: diag.message_with_primary_label().into_owned(),
+            title: Some(diag.message.clone()),
+            phase,
+            primary_label,
             file,
             start,
             end,
@@ -426,7 +498,7 @@ pub fn compile_dynamic_package(
     }
 
     let mut root_edges = Vec::new();
-    for (alias, target_id) in &input.direct_mounts {
+    for (alias, target_id) in &direct_mounts {
         let node = node_by_id[target_id];
         let target_idx = if let Some(lang_name) = node.lang_name.as_deref()
             && let Some(lang) = lang_package_from_name(lang_name)
