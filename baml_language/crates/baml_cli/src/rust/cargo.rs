@@ -9,11 +9,14 @@ use std::{
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
-use super::{RUST_VERSION, RustOptions};
+use super::{RUST_VERSION, RustOptions, read_toml};
 use crate::native_link;
 
 /// Points at a `rustc` to use instead of the one from rustup.
 const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
+
+/// Makes Cargo believe that it is of another release channel.
+const CHANNEL_ENV: &str = "__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS";
 
 /// Cargo with the Rust version that this baml needs.
 pub(super) struct Cargo {
@@ -106,6 +109,30 @@ impl Cargo {
             command.env("RUSTC", rustc);
         }
         command
+    }
+
+    /// Gives each library the features that all crates of the workspace ask for,
+    /// not only those that the command builds.
+    ///
+    /// Cargo has this only on the nightly channel until
+    /// <https://github.com/rust-lang/cargo/issues/14774> is done. The variable is
+    /// for Cargo's own tests, and unlike `RUSTC_BOOTSTRAP` it changes nothing for
+    /// the compiler. If a new Cargo ignores it, programs still compile, but they
+    /// share fewer libraries.
+    pub(super) fn share_features(command: &mut Command) {
+        command
+            .env(CHANNEL_ENV, "nightly")
+            .args(["--config", "unstable.feature-unification=true"])
+            .args(["--config", "resolver.feature-unification=\"workspace\""])
+            // Not for a Cargo that a `build.rs` runs.
+            .args(["--config", &format!("env.{CHANNEL_ENV}.value=\"stable\"")])
+            .args(["--config", &format!("env.{CHANNEL_ENV}.force=true")]);
+    }
+
+    /// Whether [`Self::share_features`] changes nothing else in the folder `dir`.
+    pub(super) fn can_share_features(dir: &Path) -> bool {
+        // Cargo would follow all nightly settings of the user.
+        !has_nightly_settings(dir, baml_env::os_var("CARGO_HOME"))
     }
 
     /// Installs the standard library for another platform.
@@ -232,7 +259,32 @@ fn is_rust_setting(name: &OsString) -> bool {
         "RUSTFLAGS" | "RUSTC" | "RUSTUP_TOOLCHAIN" | "CARGO_INCREMENTAL" | "CARGO_TARGET_DIR"
     ) || name.starts_with("CARGO_BUILD_")
         || name.starts_with("CARGO_PROFILE_")
+        || name.starts_with("CARGO_UNSTABLE_")
         || (name.starts_with("CARGO_TARGET_") && name.ends_with("_RUSTFLAGS"))
+}
+
+/// Whether a Cargo configuration file for the folder `dir` has settings that only
+/// the nightly channel follows, or may have them in another file. Looks for the
+/// files as Cargo does; `cargo_home` is its `CARGO_HOME`.
+fn has_nightly_settings(dir: &Path, cargo_home: Option<OsString>) -> bool {
+    let cargo_home = cargo_home
+        .filter(|path| !path.is_empty())
+        // Cargo runs in `dir`.
+        .map(|path| dir.join(path))
+        .or_else(|| Some(std::env::home_dir()?.join(".cargo")));
+    let folders = dir.ancestors().map(|folder| folder.join(".cargo"));
+    folders
+        .chain(cargo_home)
+        // Of two files in a folder, Cargo reads only the first.
+        .filter_map(|folder| {
+            let files = [folder.join("config"), folder.join("config.toml")];
+            files.into_iter().find(|file| file.exists())
+        })
+        .any(|file| {
+            read_toml(&file).map_or(true, |config| {
+                config.contains_key("unstable") || config.contains_key("include")
+            })
+        })
 }
 
 fn needs_network(stderr: &[u8]) -> bool {
@@ -271,6 +323,41 @@ fn absolute_if_path(program: PathBuf) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nightly_settings_are_found_where_cargo_looks() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("project/program");
+        let home = folder.path().join("home");
+        let write = |path: &str, text: &str| {
+            let path = folder.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let nightly = "[unstable]\nbuild-std = [\"std\"]\n";
+        let found = |home: &Path| has_nightly_settings(&dir, Some(home.into()));
+
+        write("home/config.toml", "[net]\nretry = 3\n");
+        write("project/program/Cargo.toml", "");
+        assert!(!found(&home));
+
+        // Cargo does not read `config.toml` next to `config`.
+        write("project/.cargo/config.toml", nightly);
+        assert!(found(&home));
+        write("project/.cargo/config", "");
+        assert!(!found(&home));
+        write("project/.cargo/config", nightly);
+        assert!(found(&home));
+        write("project/.cargo/config", "not TOML");
+        assert!(found(&home));
+        std::fs::remove_dir_all(folder.path().join("project/.cargo")).unwrap();
+
+        // A relative `CARGO_HOME` starts at the folder that Cargo runs in.
+        write("home/config.toml", nightly);
+        assert!(found(&home));
+        assert!(found(Path::new("../../home")));
+        assert!(!found(Path::new("home")));
+    }
 
     #[test]
     fn offline_never_installs_a_target() {

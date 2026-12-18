@@ -3,29 +3,29 @@
 //! `.baml/rust/program/<id>/` is a small Cargo workspace of its own, with one
 //! crate that depends on the connectors of each package. It is not part of the
 //! user's workspace, so it gets copies of the `[profile]` and `[patch]` sections
-//! and of the `Cargo.lock`. It also names the libraries that it uses, with the
-//! features that [`libraries`](super::libraries) finds for the whole project, so
-//! that all programs can use the same compiled libraries.
+//! and of the `Cargo.lock`. Next to it is an empty crate that depends on all
+//! packages of the project, so that all programs can use the same compiled
+//! [`libraries`](super::libraries).
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::BTreeSet,
     path::{Path, PathBuf},
     process::Command,
     time::Instant,
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use baml_rust_workspace::package::{STRICT_FEATURE, VERSIONS_CRATE, suffixed, types_crate_name};
+use baml_rust_workspace::package::{STRICT_FEATURE, suffixed, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
 use super::{
     CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, RustDirs, RustOptions,
     cargo::Cargo,
     files::HomeManifest,
-    libraries::{Libraries, Members},
+    libraries::Members,
     output::{self, Compiled},
     outside::{Home, OutsidePackage},
-    project::{RustPackage, complete},
+    project::{RustPackage, complete, lock},
     read, relative, slashes, write, write_inside,
 };
 use crate::{
@@ -47,6 +47,9 @@ pub(crate) fn build(
     let manifest = complete(project)?;
     let home = &*project.dir;
     let triple = config.target_triple;
+    // Two builds of one program write the same crate and lockfiles. Cargo locks
+    // only what it compiles.
+    let files = lock(home)?;
     let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
     // The Cargo workspace that has the libraries of every package.
     let every = if manifest.generated.is_empty() {
@@ -55,26 +58,21 @@ pub(crate) fn build(
         home.to_path_buf()
     };
     let members = Members::read(&cargo, &every, home)?;
-    // A package that is not for wasm can ask for features that do not compile
-    // there, such as the network of `tokio`. Those must not get into a program
-    // without that package, so each one only has the features it asks for.
-    let libraries = if triple == native_link::WASM_TARGET_TRIPLE {
-        Libraries::default()
-    } else {
-        Libraries::read(&cargo, &every, &members, triple, &versions)?
-    };
-    let user_crates = user_crates(&members, project);
-    let profiles = profiles(manifest.table.get("profile"), &user_crates)?;
+    let profiles = profiles(
+        manifest.table.get("profile"),
+        &user_crates(&members, project),
+    )?;
     let program = Program::write(
         packages,
         home,
         &manifest,
         profiles,
-        &libraries,
+        &members,
         triple,
         config.rust.strict,
     )?;
     lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
+    drop(files);
 
     let is_cross = triple != native_link::host_target_triple();
     if is_cross {
@@ -84,10 +82,18 @@ pub(crate) fn build(
         NativeBuildProfile::Dev => "dev",
         NativeBuildProfile::Release => "release",
     };
-    let command = || {
+    // A package that is not for wasm can ask for features that do not compile
+    // there, such as the network of `tokio`. Those must not get into a program
+    // without that package.
+    let can_share =
+        triple != native_link::WASM_TARGET_TRIPLE && Cargo::can_share_features(&program.dir);
+    let command = |share_features: bool| {
         let mut command = cargo.command(&program.dir);
         command.args(["rustc", "--lib", "--message-format=json-render-diagnostics"]);
         shared_args(&mut command, home, profile, triple, &program.profiles);
+        if share_features {
+            Cargo::share_features(&mut command);
+        }
         if config.rust.locked {
             command.arg("--locked");
         }
@@ -100,12 +106,20 @@ pub(crate) fn build(
         command.args(["--", "--print=native-static-libs"]);
         command
     };
-    let output = cargo.run(command, |command| {
-        output::run_with_progress(command, config.reporter)
-    })?;
+    let run = |share_features| {
+        cargo.run(
+            || command(share_features),
+            |command| output::run_with_progress(command, config.reporter),
+        )
+    };
+    let mut output = run(can_share)?;
+    // Some `build.rs` scripts run a nightly Cargo, which then also believes that
+    // it is another one.
+    if can_share && !output.status.success() && output::build_script_failed(&output.stderr) {
+        output = run(false)?;
+    }
     if !output.status.success() {
-        let stderr =
-            output::without_progress(&String::from_utf8_lossy(&output.stderr), &user_crates);
+        let stderr = output::without_progress(&String::from_utf8_lossy(&output.stderr));
         let hint = is_cross
             .then(|| cross_c_compiler_hint(triple, &stderr))
             .flatten()
@@ -212,7 +226,7 @@ impl Program {
         home: &Path,
         manifest: &HomeManifest,
         profiles: toml::Table,
-        libraries: &Libraries,
+        members: &Members,
         triple: &str,
         strict: bool,
     ) -> Result<Self> {
@@ -226,8 +240,7 @@ impl Program {
             id.update([0]);
         }
         id.update([u8::from(strict)]);
-        // The libraries and their features are not the same on every platform,
-        // and two platforms can be built at the same time.
+        // Two platforms can be built at the same time, each with its own lockfile.
         id.update(triple);
         let id = hex::encode(&id.finalize()[..8]);
         let program = Self {
@@ -238,17 +251,7 @@ impl Program {
 
         let features = if strict { vec![STRICT_FEATURE] } else { vec![] };
         let mut code = format!("// {DO_NOT_EDIT}\n\n");
-        let roots: HashSet<String> = packages
-            .iter()
-            .map(|package| match &package.suffix {
-                None => package.crate_name.clone(),
-                Some(suffix) => {
-                    format!("{VERSIONS_CRATE}_{}", suffixed(&package.name, Some(suffix)))
-                }
-            })
-            .collect();
-        // Only for their features: the code does not use them.
-        let (mut dependencies, for_build) = libraries.with_features(&roots, home);
+        let mut dependencies = toml::Table::new();
         for folder in &connectors {
             let name = folder.file_name().expect("the connectors have a folder");
             let name = name.to_string_lossy();
@@ -270,13 +273,10 @@ impl Program {
             [lib]
             crate-type = ["staticlib"]
 
-            [lints.cargo]
-            unused_dependencies = "allow"
-
             [workspace]
+            members = ["every_package"]
         };
         file.insert("dependencies".into(), dependencies.into());
-        file.insert("build-dependencies".into(), for_build.into());
         file.insert("profile".into(), program.profiles.clone().into());
         if let Some(patch) = manifest.table.get("patch") {
             file.insert("patch".into(), with_absolute_paths(patch, home));
@@ -284,6 +284,23 @@ impl Program {
         let file = format!("# {DO_NOT_EDIT}\n{}", toml::to_string(&file)?);
         write_inside(home, &program.dir.join(CARGO_TOML), &file)?;
         write_inside(home, &program.dir.join("src").join(LIB_RS), &code)?;
+
+        // Nothing compiles this one. Cargo refuses two crates with the same name
+        // and version, and a user's crate can have any name, so it has the id too.
+        let folder = program.dir.join("every_package");
+        let name = format!("baml_every_package_{id}");
+        let mut file = toml::toml! {
+            [package]
+            name = name
+            version = "0.0.0"
+            edition = "2024"
+            publish = false
+        };
+        file.insert("dependencies".into(), members.dependencies(&folder).into());
+        let file = format!("# {DO_NOT_EDIT}\n{}", toml::to_string(&file)?);
+        write_inside(home, &folder.join(CARGO_TOML), &file)?;
+        let code = format!("// {DO_NOT_EDIT}\n");
+        write_inside(home, &folder.join("src").join(LIB_RS), &code)?;
         Ok(program)
     }
 }

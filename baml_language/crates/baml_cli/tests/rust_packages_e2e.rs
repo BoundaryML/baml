@@ -948,6 +948,75 @@ fn programs_share_what_cargo_compiled() {
     assert_eq!(runs(), ["auth search"]);
 }
 
+/// Stable Cargo ignores `[unstable]`, so baml must not make Cargo follow it.
+#[test]
+fn nightly_settings_of_the_user() {
+    let project = Project::empty();
+    project.add_package("", "auth");
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    project.works("", &["run", "main", "--native"]);
+    project.write(
+        ".cargo/config.toml",
+        "[unstable]\nbuild-std = [\"no_such_crate\"]\n",
+    );
+    fs::remove_dir_all(project.path(".baml/rust/target")).unwrap();
+    project.works("", &["run", "main", "--native"]);
+}
+
+/// What baml does to share libraries must not reach a Cargo that a `build.rs`
+/// runs.
+#[test]
+fn a_build_script_that_runs_cargo() {
+    let project = Project::empty();
+    project.add_package("", "auth");
+    project.write("baml_src/lib.rs", &name_function("auth"));
+    project.works("", &["check", "--rust"]);
+    project.write(
+        "tool/Cargo.toml",
+        "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    );
+    project.write("tool/src/lib.rs", "");
+    // Only a nightly Cargo follows this.
+    project.write(
+        "tool/.cargo/config.toml",
+        "[unstable]\nbuild-std = [\"no_such_crate\"]\n",
+    );
+    project.write(
+        "build.rs",
+        "use std::{env, path::Path, process::Command};\n\
+         fn main() {\n    \
+             let tool = Path::new(&env::var(\"CARGO_MANIFEST_DIR\").unwrap()).join(\"tool\");\n    \
+             let out = env::var(\"OUT_DIR\").unwrap();\n    \
+             let mut cargo = Command::new(env::var(\"CARGO\").unwrap());\n    \
+             cargo.args([\"check\", \"--target-dir\", &out]).current_dir(tool);\n    \
+             assert!(cargo.status().unwrap().success());\n\
+         }\n",
+    );
+    project.works("", &["run", "main", "--native"]);
+
+    // This one needs the real channel of its Cargo.
+    project.write(
+        "build.rs",
+        "fn main() {\n    \
+             let name = \"__CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS\";\n    \
+             assert!(std::env::var_os(name).is_none());\n\
+         }\n",
+    );
+    project.works("", &["run", "main", "--native"]);
+    // One that really fails says why.
+    project.write("build.rs", "fn main() { panic!(\"no compiler for it\") }\n");
+    project.fails("", &["run", "main", "--native"], &["no compiler for it"]);
+}
+
+/// Baml has a crate in a folder with this name.
+#[test]
+fn a_package_named_every_package() {
+    let project = Project::empty();
+    project.add_package("", "every_package");
+    project.write("baml_src/lib.rs", &name_function("every_package"));
+    project.works("", &["run", "main", "--native"]);
+}
+
 /// The project is in a folder of another Cargo workspace, and uses one of its
 /// crates.
 #[test]
