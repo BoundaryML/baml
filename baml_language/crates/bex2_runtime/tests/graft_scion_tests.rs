@@ -723,7 +723,7 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
         out
     };
     let rule =
-        unsafe { resolve_interface_rule(&mut host.worker, target_val, host.host_describe_iface) }
+        unsafe { resolve_interface_rule(&host.worker, target_val, host.host_describe_iface) }
             .expect("grafted rule for host interface Describe on Target should resolve");
     assert_eq!(unsafe { (&*rule).owner }, dyn_pkg);
     assert_eq!(unsafe { (&*rule).interface_type_tag.raw() }, 203);
@@ -737,7 +737,7 @@ fn graft_scion_resolves_cross_namespace_diamond_transitive_and_rollback() {
     };
     prog.dynamic_packages().rollback_package(grafted.package_id);
     assert!(
-        unsafe { resolve_interface_rule(&mut host.worker, target_val, host.host_describe_iface) }
+        unsafe { resolve_interface_rule(&host.worker, target_val, host.host_describe_iface) }
             .is_none(),
         "rollback must remove dynamic rule targeting preexisting host class"
     );

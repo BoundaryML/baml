@@ -1303,3 +1303,148 @@ test "spawn deep recursion" {{
         "expected native subprocess + deep recursion tests to pass under active timeout\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
 }
+
+/// SEED-06: Specialized or conditionally-bounded `baml.ToString` impls on a
+/// generic class (e.g. `implements baml.ToString for Boxed<PkgA>` and
+/// `implements<H extends HeadDisplay> baml.ToString for Outer<H>`) must NOT
+/// be attached as unconditional `ClassObject` `$hook.to_string` entries —
+/// otherwise formatting a non-matching instantiation (`Outer<Boxed<PkgB>>`)
+/// calls the specialized method with the wrong field layout and segfaults.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn test_native_specialized_generic_to_string_does_not_crash_non_matching_instantiation() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+interface HeadDisplay {
+    function display_head(self) -> string throws never
+}
+
+class PkgA {
+    label: string,
+}
+
+class PkgB {
+    id: int,
+}
+
+class Boxed<P> {
+    pkg: P,
+    name: string,
+}
+
+implements baml.ToString for Boxed<PkgA> {
+    function to_string(self) -> string {
+        `${self.pkg.label}.${self.name}`
+    }
+}
+
+implements HeadDisplay for Boxed<PkgA> {
+    function display_head(self) -> string {
+        `${self.pkg.label}.${self.name}`
+    }
+}
+
+class Outer<H> {
+    head: H,
+}
+
+implements<H extends HeadDisplay> baml.ToString for Outer<H> {
+    function to_string(self) -> string {
+        `Outer(${self.head.display_head()})`
+    }
+}
+
+class Wrap<T> {
+    value: T,
+}
+
+implements baml.ToJson for Wrap<int> {
+    function to_json(self) -> baml.json.json throws baml.json.SerializationError {
+        baml.json.from(self.value)
+    }
+}
+
+implements baml.FromJson for Wrap<int> {
+    function from_json(j: baml.json.json) -> Wrap<int> throws baml.json.DecodeError {
+        let n = baml.json.to<int>(j);
+        Wrap<int> { value: n * 10 }
+    }
+}
+
+implements baml.ops.Equals for Wrap<int> {
+    function eq(self, other: Wrap<int>) -> bool throws never {
+        (self.value % 10) == (other.value % 10)
+    }
+    function hash(self, hasher: baml.hash.Hasher) -> void throws never {
+        (self.value % 10).hash(hasher)
+    }
+}
+
+test "specialized generic structural hooks fire when nested and stay safe for non-matching instantiations" {
+    let a = Boxed<PkgA> { pkg: PkgA { label: "std" }, name: "Foo" };
+    let oa = Outer<Boxed<PkgA>> { head: a };
+    assert.equal(a.to_string(), "std.Foo");
+    assert.equal(oa.to_string(), "Outer(std.Foo)");
+    // Nested matching instances inside arrays must invoke specialized & conditional ToString overrides.
+    assert.equal([a].to_string(), "[std.Foo]");
+    assert.equal([oa].to_string(), "[Outer(std.Foo)]");
+
+    // Non-matching instantiation (`PkgB` has `id: int`, NOT `label: string`)
+    // must use structural formatting instead of dispatching to `Boxed<PkgA>::to_string`.
+    let b = Boxed<PkgB> { pkg: PkgB { id: 0 }, name: "Bar" };
+    let ob = Outer<Boxed<PkgB>> { head: b };
+    let s = ob.to_string();
+    assert.is_true(s.includes("Bar"));
+    assert.is_true(s.includes("Outer"));
+    let sb = [b].to_string();
+    assert.is_true(sb.includes("Bar"));
+    assert.is_true(sb.includes("Boxed"));
+
+    // Nested ToJson: matching `Wrap<int>` uses custom hook, non-matching `Wrap<string>` uses structural fields.
+    assert.equal(baml.json.stringify([Wrap<int> { value: 7 }]), "[7]");
+    assert.equal(baml.json.stringify([Wrap<string> { value: "hi" }]), "[{\"value\":\"hi\"}]");
+
+    // Nested FromJson: matching `Wrap<int>` uses custom hook (* 10), non-matching `Wrap<string>` decodes structurally.
+    let decoded_ints = baml.json.to<Wrap<int>[]>(baml.json.parse("[7]"));
+    assert.equal(decoded_ints[0].value, 70);
+    let decoded_strs = baml.json.to<Wrap<string>[]>(baml.json.parse("[{\"value\":\"hi\"}]"));
+    assert.equal(decoded_strs[0].value, "hi");
+
+    // Nested Equals (eq + hash): matching `Wrap<int>` compares mod 10, non-matching `Wrap<string>` uses structural eq/hash.
+    assert.is_true([Wrap<int> { value: 1 }] == [Wrap<int> { value: 11 }]);
+    let m: map<Wrap<int>, string> = {};
+    m.set(Wrap<int> { value: 3 }, "ok");
+    assert.equal(m.get(Wrap<int> { value: 13 }), "ok");
+    assert.is_true([Wrap<string> { value: "a" }] == [Wrap<string> { value: "a" }]);
+    assert.is_true([Wrap<string> { value: "a" }] != [Wrap<string> { value: "b" }]);
+    let ms: map<Wrap<string>, int> = {};
+    ms.set(Wrap<string> { value: "k" }, 42);
+    assert.equal(ms.get(Wrap<string> { value: "k" }), 42);
+}
+"#,
+    );
+
+    let output = baml_cli_cmd(
+        &built.baml_cli,
+        &[
+            "test",
+            "--native",
+            "--all",
+            "--project-dir",
+            project.path().to_str().unwrap(),
+            "--test-timeout",
+            "15s",
+        ],
+    )
+    .output()
+    .expect("run baml test --native");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "expected specialized generic ToString test to pass\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+}
