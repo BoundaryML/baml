@@ -274,9 +274,17 @@ fn proxy_tls_config(custom: Option<&Arc<ClientConfig>>) -> Arc<ClientConfig> {
 }
 
 /// The `Referer` of a request `from` redirected to `to`. None from a secure
-/// page to an insecure one (RFC 9110 §10.1.3).
+/// page to an insecure one (RFC 9110 §10.1.3). Another origin only learns the
+/// origin, since the path and query can hold secrets: browsers' default, where
+/// reqwest sends the whole URL.
 fn redirect_referer(from: &url::Url, to: &url::Url) -> Option<String> {
-    (from.scheme() != "https" || to.scheme() == "https").then(|| sanitize_url(from))
+    if from.scheme() == "https" && to.scheme() != "https" {
+        None
+    } else if from.origin() == to.origin() {
+        Some(sanitize_url(from))
+    } else {
+        Some(format!("{}/", from.origin().ascii_serialization()))
+    }
 }
 
 fn apply_redirect_semantics(
@@ -883,8 +891,8 @@ async fn execute_http_request_with_options(
                 ))
             })?;
 
-        // The page that redirected here, sent in place of the caller's own
-        // `Referer`, as in reqwest.
+        // Names the page that redirected here, in place of the caller's own
+        // `Referer`.
         let mut referer: Option<String> = None;
 
         for hop in 0..=MAX_REDIRECTS {
@@ -897,6 +905,11 @@ async fn execute_http_request_with_options(
             // The total limit bounds the whole exchange below; the connect
             // limit is the pooled client's, so it only covers new connections.
             let hop_started = Instant::now();
+            // `timeout` polls this before its timer, so a task that resumes
+            // late would otherwise still start the next request.
+            if deadline.is_some_and(|deadline| deadline <= hop_started) {
+                return Err(total_timed_out());
+            }
             let resp = send_single_hop(
                 &method,
                 &current_url,
@@ -2662,134 +2675,55 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
         );
     }
 
+    /// The VM's client sends the whole URL across origins, so the BAML suites,
+    /// which run on both, only cover a redirect within one.
     #[test]
-    fn redirects_hide_credentials_and_send_a_referer() {
-        let (url, requests) = run_on_bex_scheduler(2, async {
-            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let requests = Arc::new(Mutex::new(Vec::new()));
-            let requests_bg = Arc::clone(&requests);
-            let _server = spawn_native(async move {
-                for resp in [
-                    "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                ] {
-                    let req = serve_once(&listener, resp).await;
-                    requests_bg.lock().unwrap().push(req.to_ascii_lowercase());
-                }
-            });
-            let resp = execute_http_request_with_options(
-                Method::GET,
-                format!("http://user:hunter2@{addr}/first#frag"),
-                vec![("Referer".into(), "http://mine.test/".into())],
-                None,
-                Some(Duration::from_secs(5)),
-                None,
-                &direct_transport(),
-            )
-            .await
-            .unwrap_or_else(|_| panic!("request failed"));
-            assert_eq!(resp.body.text().await.unwrap(), "ok");
-            let requests = requests.lock().unwrap().clone();
-            let url = resp.url.replace(&addr.to_string(), "HOST");
-            let requests = requests
-                .iter()
-                .map(|r| r.replace(&addr.to_string(), "HOST"))
-                .collect::<Vec<_>>();
-            (url, requests)
-        });
-        assert_eq!(url, "http://HOST/next");
-        assert!(requests[0].contains("referer: http://mine.test/\r\n"));
-        assert!(requests[1].contains("referer: http://HOST/first\r\n"));
-        assert!(!requests[1].contains("mine.test"));
-        for request in &requests {
-            assert!(request.contains("accept: */*\r\n"), "{request}");
-            // The login still reaches the server, as a header.
-            assert!(request.contains("authorization: basic "), "{request}");
-        }
-
+    fn referer_hides_the_path_from_other_origins() {
         let url = |s: &str| url::Url::parse(s).unwrap();
         assert_eq!(
             redirect_referer(&url("https://a.test/x"), &url("http://a.test/")),
             None
         );
         assert_eq!(
-            redirect_referer(&url("https://a.test/x"), &url("https://b.test/")).as_deref(),
-            Some("https://a.test/x")
+            redirect_referer(&url("https://a.test/x?token=1"), &url("https://b.test/")).as_deref(),
+            Some("https://a.test/")
+        );
+        assert_eq!(
+            redirect_referer(&url("https://a.test/x?q=1#f"), &url("https://a.test/y")).as_deref(),
+            Some("https://a.test/x?q=1")
         );
     }
 
+    /// A request whose total limit has already passed opens no connection.
     #[test]
-    fn errors_never_show_credentials() {
-        let messages = run_on_bex_scheduler(2, async {
-            // Nothing listens on the port a closed listener had.
-            let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = closed.local_addr().unwrap();
-            drop(closed);
-            // Accepts connections but never answers.
-            let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let silent_addr = silent.local_addr().unwrap();
-            let mut messages = Vec::new();
-            for url in [
-                format!("http://user:hunter2@{addr}/"),
-                format!("http://user:hunter2@{silent_addr}/"),
-                "ftp://user:hunter2@example.test/".to_string(),
-                "http://user:hunter2@[bad/".to_string(),
-            ] {
-                let res = execute_http_request_with_options(
-                    Method::GET,
-                    url,
-                    Vec::new(),
-                    None,
-                    Some(Duration::from_millis(200)),
-                    None,
-                    &direct_transport(),
-                )
-                .await;
-                messages.push(match res {
-                    Err(
-                        HttpRequestError::Io(message) | HttpRequestError::Timeout { message, .. },
-                    ) => message,
-                    Ok(_) => panic!("expected an error"),
-                });
-            }
-            messages
-        });
-        for message in &messages {
-            assert!(
-                !message.contains("hunter2") && !message.contains("user"),
-                "{message}"
-            );
-        }
-        assert!(messages[1].contains("timed out"), "{}", messages[1]);
-    }
-
-    #[test]
-    fn a_redirect_to_an_invalid_url_is_returned() {
-        let (status, text) = run_on_bex_scheduler(2, async {
-            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+    fn no_request_starts_after_the_total_limit() {
+        let (message, accepted) = run_on_bex_scheduler(2, async {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
             let addr = listener.local_addr().unwrap();
-            let _server = spawn_native(async move {
-                serve_once(
-                    &listener,
-                    "HTTP/1.1 302 Found\r\nLocation: http://[bad\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbody",
-                )
-                .await;
-            });
-            let resp = execute_http_request_with_options(
+            let res = execute_http_request_with_options(
                 Method::GET,
                 format!("http://{addr}/"),
                 Vec::new(),
                 None,
-                Some(Duration::from_secs(5)),
+                Some(Duration::ZERO),
                 None,
                 &direct_transport(),
             )
-            .await
-            .unwrap_or_else(|_| panic!("request failed"));
-            (resp.status_code, resp.body.text().await.unwrap())
+            .await;
+            bex2_async_io::sleep(Duration::from_millis(50)).await;
+            let Err(HttpRequestError::Timeout {
+                message,
+                timeout_type: "timeout",
+                ..
+            }) = res
+            else {
+                panic!("expected the total timeout")
+            };
+            (message, listener.accept().is_ok())
         });
-        assert_eq!((status, text.as_str()), (302, "body"));
+        assert!(message.contains("timed out"), "{message}");
+        assert!(!accepted, "a connection was opened");
     }
 
     /// An HTTP/2 request the server refuses unprocessed is sent up to twice

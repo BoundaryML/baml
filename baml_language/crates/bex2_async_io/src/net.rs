@@ -637,8 +637,10 @@ impl AsyncTcpStream {
     }
 
     /// Has the kernel probe the connection once it is idle for `time`, every
-    /// `interval`, and fail it after `retries` unanswered probes.
+    /// `interval`, and fail it after `retries` unanswered probes. OpenBSD only
+    /// has system-wide settings for these, so there it just turns probes on.
     #[cfg(unix)]
+    #[cfg_attr(target_os = "openbsd", allow(unused_variables))]
     pub fn set_keepalive(
         &self,
         time: Duration,
@@ -648,7 +650,11 @@ impl AsyncTcpStream {
         let guard = self.inner.handle.try_acquire()?;
         // SAFETY: `guard` keeps the descriptor open while it is borrowed.
         let fd = unsafe { BorrowedFd::borrow_raw(guard.raw_fd() as RawFd) };
-        socket2::SockRef::from(&fd).set_tcp_keepalive(
+        let socket = socket2::SockRef::from(&fd);
+        #[cfg(target_os = "openbsd")]
+        return socket.set_keepalive(true);
+        #[cfg(not(target_os = "openbsd"))]
+        socket.set_tcp_keepalive(
             &socket2::TcpKeepalive::new()
                 .with_time(time)
                 .with_interval(interval)

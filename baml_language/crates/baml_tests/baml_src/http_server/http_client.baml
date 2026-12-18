@@ -366,3 +366,123 @@ test "client_default_limits_share_one_connection" {
 test "client_connect_limit_gets_its_own_connection" {
     assert.equal(client_reuse_connections().accepted_limits, 2)
 }
+
+// ─── Redirects and request headers ───────────────────────────────────────────
+
+class ClientRedirectOutcome {
+    response_url: string
+    first_referer: string?
+    first_accept: string?
+    next_referer: string?
+    next_accept: string?
+    next_authorization: string?
+}
+
+// Fetches `/first?q=1` with a login in the URL and a `Referer` of the caller's
+// own. It redirects to `/next` on the same server. Addresses read "HOST".
+function client_follow_redirect(request_headers: map<string, string>) -> ClientRedirectOutcome {
+    let server = baml.http.Server.bind("127.0.0.1:0");
+    let seen: map<string, string>[] = [];
+    let task = spawn {
+        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+            seen.push(req.headers);
+            if (seen.length() == 1) {
+                baml.http.Response.new(302, { "location": "/next" }, "".to_utf8())
+            } else {
+                baml.http.Response.new(200, { }, "".to_utf8())
+            }
+        })
+    };
+    let addr = server.addr();
+    let response = baml.http.send(baml.http.Request {
+        method: "GET",
+        url: "http://user:hunter2@" + addr + "/first?q=1",
+        headers: request_headers,
+        body: "",
+    });
+    response.text();
+    task.cancel();
+    ClientRedirectOutcome {
+        response_url: response.url.replace(addr, "HOST"),
+        first_referer: seen[0].get("referer"),
+        first_accept: seen[0].get("accept"),
+        next_referer: seen[1].get("referer")?.replace(addr, "HOST"),
+        next_accept: seen[1].get("accept"),
+        next_authorization: seen[1].get("authorization"),
+    }
+}
+
+// The login in the URL is sent as a header, but `Response.url` leaves it out.
+test "client_response_url_hides_the_login" {
+    let outcome = client_follow_redirect({ });
+    assert.equal(outcome.response_url, "http://HOST/next");
+    // "user:hunter2"
+    assert.equal(outcome.next_authorization, "Basic dXNlcjpodW50ZXIy")
+}
+
+// After a redirect, `Referer` names the page that redirected, in place of the
+// caller's own and without the login.
+test "client_redirect_sends_a_referer" {
+    let outcome = client_follow_redirect({ "Referer": "http://mine.test/" });
+    assert.equal(outcome.first_referer, "http://mine.test/");
+    assert.equal(outcome.next_referer, "http://HOST/first?q=1")
+}
+
+test "client_accepts_anything_by_default" {
+    let outcome = client_follow_redirect({ });
+    assert.equal(outcome.first_accept, "*/*");
+    assert.equal(outcome.next_accept, "*/*")
+}
+
+test "client_keeps_the_callers_accept" {
+    assert.equal(client_follow_redirect({ "Accept": "text/plain" }).first_accept, "text/plain")
+}
+
+// A redirect to a URL that does not parse is returned instead of followed.
+function client_redirect_to_invalid_url() -> string {
+    let server = baml.http.Server.bind("127.0.0.1:0");
+    let task = spawn {
+        server.serve((req: baml.http.ServerRequest) -> baml.http.Response {
+            baml.http.Response.new(302, { "location": "http://[bad" }, "body".to_utf8())
+        })
+    };
+    let response = baml.http.fetch("http://" + server.addr() + "/");
+    let outcome = `${response.status_code}:${response.text()}`;
+    task.cancel();
+    outcome
+}
+
+test "client_returns_a_redirect_to_an_invalid_url" {
+    assert.equal(client_redirect_to_invalid_url(), "302:body")
+}
+
+// The message of the error that fetching `url` throws.
+function client_fetch_error(url: string) -> string {
+    baml.http.fetch(url, timeout = baml.time.Duration.from_milliseconds(200n)).text() catch_all (e) {
+        let io: baml.errors.Io => io.message,
+        let timeout: baml.errors.Timeout => timeout.message,
+        _ => e.to_string(),
+    }
+}
+
+// Errors from a refused connection, a silent server and an unsupported scheme.
+function client_errors_for_urls_with_a_login() -> string[] {
+    let refused = baml.net.TcpListener.bind("127.0.0.1:0");
+    let refused_addr = refused.local_addr();
+    refused.close();
+    let silent = baml.net.TcpListener.bind("127.0.0.1:0");
+    let messages = [
+        client_fetch_error("http://user:hunter2@" + refused_addr + "/"),
+        client_fetch_error("http://user:hunter2@" + silent.local_addr() + "/"),
+        client_fetch_error("ftp://user:hunter2@example.test/"),
+    ];
+    silent.close();
+    messages
+}
+
+test "client_errors_hide_the_login" {
+    for (let message in client_errors_for_urls_with_a_login()) {
+        assert.is_true(message.length() > 0);
+        assert.is_true(!message.includes("hunter2"))
+    }
+}

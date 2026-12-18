@@ -1174,6 +1174,7 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    use ::http::header::HOST;
     use bex2_abi::{OSWorker, Runtime};
     use bex2_heap::StackMaps;
     use bex2_heap_types::Value;
@@ -1181,7 +1182,6 @@ mod tests {
     use futures::task::{ArcWake, waker};
 
     use super::*;
-    use ::http::header::HOST;
 
     // A copy of `native.rs`'s test harness, whose helpers are private to it.
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());

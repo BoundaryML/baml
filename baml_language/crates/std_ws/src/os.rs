@@ -356,6 +356,10 @@ fn flush_close<S: HyperRead + HyperWrite + Unpin>(
     }
 }
 
+/// How long the reply to the peer's close may take to write. A peer that closes
+/// and then stops reading would otherwise keep the caller from the close event.
+const CLOSE_REPLY_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+
 /// Ends the driver after the peer's `close`. `flushed`: everything sent before
 /// it was written.
 fn finish_close(
@@ -380,8 +384,9 @@ async fn run_ws_driver(
 ) {
     let mut pending_flush = false;
     let mut in_flight_ack: Option<Arc<SendResultSlot>> = None;
-    // The peer's close, while the reply to it is still being written.
-    let mut closing: Option<CloseEvent::Owned> = None;
+    // The peer's close and the time left to reply, while the reply to it is
+    // still being written.
+    let mut closing: Option<(CloseEvent::Owned, Pin<Box<bex2_async_io::BexSleep>>)> = None;
 
     poll_fn(|cx| {
         if state
@@ -401,11 +406,13 @@ async fn run_ws_driver(
 
         ws.get_mut().set_cx(cx);
 
-        if let Some(close) = closing.take() {
+        if let Some((close, mut expired)) = closing.take() {
             let flush_res = flush_close(&mut ws);
             ws.get_mut().clear_cx();
-            if flush_res.as_ref().is_err_and(is_would_block) {
-                closing = Some(close);
+            if flush_res.as_ref().is_err_and(is_would_block)
+                && expired.as_mut().poll(cx).is_pending()
+            {
+                closing = Some((close, expired));
                 // `WebSocketHandle::drop` sets this before it takes the waker.
                 let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
                 if g.handle_dropped {
@@ -561,7 +568,8 @@ async fn run_ws_driver(
                         let flush_res = flush_close(&mut ws);
                         ws.get_mut().clear_cx();
                         if flush_res.as_ref().is_err_and(is_would_block) {
-                            closing = Some(close);
+                            let expired = Box::pin(bex2_async_io::sleep(CLOSE_REPLY_TIMEOUT));
+                            closing = Some((close, expired));
                             cx.waker().wake_by_ref();
                             return Poll::Pending;
                         }
@@ -1338,6 +1346,20 @@ mod tests {
             set_gate(&gate, |gate| gate.blocked = false);
             assert!(connection_dropped(&gate).await, "the driver kept running");
             assert_eq!(gate.lock().unwrap().written, [0x88, 2, code[0], code[1]]);
+            let close = socket.shared.close.get().expect("the close is recorded");
+            assert_eq!(close.code, 1000);
+        });
+    }
+
+    /// A peer that closes but never reads the reply does not hold up the close.
+    #[test]
+    fn ws_close_is_reported_when_the_reply_cannot_be_sent() {
+        run_on_bex_scheduler(2, async {
+            let code = 1000u16.to_be_bytes();
+            let (socket, gate) = scripted_socket(client_frame(8, &code), true);
+            bex2_async_io::sleep(Duration::from_millis(100)).await;
+            assert!(!gate.lock().unwrap().dropped, "the reply got no time");
+            assert!(connection_dropped(&gate).await, "the driver kept running");
             let close = socket.shared.close.get().expect("the close is recorded");
             assert_eq!(close.code, 1000);
         });
