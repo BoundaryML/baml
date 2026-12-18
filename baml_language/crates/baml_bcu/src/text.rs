@@ -483,9 +483,10 @@ mod tests {
     use indexmap::IndexMap;
 
     use crate::{
-        BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
-        ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
-        ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, ReExport,
+        BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffects,
+        ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType,
+        ExportedValue, ExternalCallTarget, ExternalLinkability, FunctionThrowSets,
+        PackageInterface, ReExport,
     };
 
     fn sample_meta() -> BcuMeta {
@@ -547,6 +548,7 @@ mod tests {
                         method: Name::new("show"),
                     },
                     linkability: ExternalLinkability::Linkable,
+                    effects: ExportedEffects::default(),
                 }],
                 default_methods: Vec::new(),
                 in_class_only: false,
@@ -591,6 +593,7 @@ mod tests {
                         name: Name::new("id"),
                     },
                     linkability: ExternalLinkability::Linkable,
+                    effects: ExportedEffects::default(),
                 }],
                 generic_params: vec![t_param],
                 generic_param_bounds: vec![vec![show_iface.clone()]],
@@ -650,6 +653,7 @@ mod tests {
                 builtin_kind: Some(BuiltinKind::Vm),
                 target: ExternalCallTarget::Free { function: parse_fn },
                 linkability: ExternalLinkability::ReservedBuiltin,
+                effects: ExportedEffects::default(),
             },
         );
 
@@ -685,6 +689,7 @@ mod tests {
                     method: Name::new("show"),
                 },
                 linkability: ExternalLinkability::Linkable,
+                effects: ExportedEffects::default(),
             }],
         }];
 
@@ -734,6 +739,54 @@ mod tests {
             baml_artifact::payload_digest(baml_artifact::ArtifactKind::PackageInterface, &artifact)
                 .expect("artifact payload digest computes");
         assert_eq!(meta.payload_digest(), artifact_digest);
+    }
+
+    #[test]
+    fn exported_effects_borsh_round_trip_and_digest_sensitivity() {
+        let base = sample_meta().in_deterministic_form();
+        let mut with_effects = base.clone();
+        let parse_fn = with_effects
+            .rows
+            .functions
+            .get_mut(&Vec::new())
+            .and_then(|ns| ns.get_mut(&Name::new("parse")))
+            .expect("parse function present");
+        parse_fn.effects = ExportedEffects {
+            call: crate::ExportedEffectSet {
+                tags_bits: 0b101,
+                opaque: false,
+                indirect: true,
+                params: vec![Name::new("cb")],
+                dispatched_methods: vec![Name::new("eq"), Name::new("hash")],
+            },
+            returns: crate::ExportedEffectSet {
+                tags_bits: 0,
+                opaque: false,
+                indirect: false,
+                params: vec![Name::new("cb")],
+                dispatched_methods: Vec::new(),
+            },
+            mutates: vec![(
+                Name::new("self"),
+                crate::ExportedEffectSet {
+                    tags_bits: 0,
+                    opaque: false,
+                    indirect: false,
+                    params: vec![Name::new("cb")],
+                    dispatched_methods: Vec::new(),
+                },
+            )],
+            defaults: Vec::new(),
+            called_params: vec![Name::new("cb")],
+            returned_params: vec![Name::new("cb")],
+        };
+
+        assert_ne!(base.payload_digest(), with_effects.payload_digest());
+        let encoded = with_effects
+            .encode_artifact()
+            .expect("encodes with effects");
+        let decoded = BcuMeta::decode_artifact(&encoded).expect("decodes with effects");
+        assert_eq!(with_effects, decoded);
     }
 
     #[test]

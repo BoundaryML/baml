@@ -197,6 +197,7 @@ pub(crate) fn build_cloudflare_workers_recipe(
     project_name: &str,
     default_fn: Option<&str>,
     profile: NativeBuildProfile,
+    opt_level: Option<baml_bcu::mir::OptLevel>,
     run_wasm_opt: bool,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
@@ -217,7 +218,10 @@ pub(crate) fn build_cloudflare_workers_recipe(
         create_umask_temp_file(dest_dir, ".baml-cf-wasm-", ".wasm", false)?;
     drop(staged_wasm_file);
 
-    let config = native_flags.build_config(WASM_TARGET_TRIPLE, profile, reporter);
+    let mut config = native_flags.build_config(WASM_TARGET_TRIPLE, profile, reporter);
+    if let Some(opt_level) = opt_level {
+        config.opt_level = opt_level;
+    }
     crate::native_build::build_wasm_linked_module(
         db,
         package,
@@ -732,6 +736,7 @@ pub(crate) fn compile_temp_cloudflare_workers_runner(
     request_body: &serde_json::Value,
     guest_argv: Option<&[String]>,
     output_format_json: bool,
+    opt_level: Option<baml_bcu::mir::OptLevel>,
     native_flags: &NativeBuildFlags,
     reporter: &Reporter,
 ) -> Result<TempWorkersRun> {
@@ -749,6 +754,7 @@ pub(crate) fn compile_temp_cloudflare_workers_runner(
         "baml-worker",
         Some(target_display_name),
         NativeBuildProfile::Dev,
+        opt_level,
         false,
         native_flags,
         reporter,
@@ -1039,6 +1045,7 @@ pub(crate) fn run_cloudflare_workers_recipe(
         &request_body,
         Some(guest_argv),
         output_format_json,
+        None,
         native_flags,
         reporter,
     )?;

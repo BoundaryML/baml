@@ -16,7 +16,7 @@ use bex_engine::{
     FunctionCallContextBuilder, WireTy, logger::TraceLogger,
 };
 use clap::{Args, FromArgMatches};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sys_native::CallId;
 
 use crate::{
@@ -246,9 +246,21 @@ pub struct TestArgs {
     #[arg(long, hide = true)]
     fail_fast_ratio: Option<f64>,
 
+    /// Bypass the BEP-91 pure-test result cache and re-execute tests.
+    ///
+    /// Can also be disabled via `BAML_NO_CACHE=1`.
+    #[arg(long, default_value_t = false, help_heading = "Execution options")]
+    no_cache: bool,
+
     /// Compile and run tests natively via Cranelift (AOT) instead of the VM.
     #[arg(long, help_heading = "Build options")]
     native: bool,
+
+    /// Optimization level for MIR and native codegen (`0`, `1`, or `2`).
+    ///
+    /// Defaults to `0` for `--native` (fastest compile/test loop) and `2` otherwise.
+    #[arg(long, value_enum, value_name = "LEVEL", help_heading = "Build options")]
+    opt: Option<TestOptLevel>,
 
     /// Compile and run tests inside a named recipe environment (e.g. Node.js Wasm or Cloudflare Workers).
     #[arg(
@@ -289,6 +301,27 @@ impl FailFast {
     }
 }
 
+/// Optimization level accepted by `baml test --opt`.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum TestOptLevel {
+    #[value(name = "0")]
+    O0,
+    #[value(name = "1")]
+    O1,
+    #[value(name = "2")]
+    O2,
+}
+
+impl TestOptLevel {
+    fn to_mir_opt_level(self) -> baml_bcu::mir::OptLevel {
+        match self {
+            Self::O0 => baml_bcu::mir::OptLevel::Zero,
+            Self::O1 => baml_bcu::mir::OptLevel::One,
+            Self::O2 => baml_bcu::mir::OptLevel::Two,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct TestInvocation {
     /// The package the tests are in, to name it in messages; `None` outside a
@@ -297,6 +330,8 @@ struct TestInvocation {
     native: bool,
     recipe: Option<crate::recipe::Recipe>,
     native_flags: crate::pack_command::NativeBuildFlags,
+    opt: Option<TestOptLevel>,
+    no_cache: bool,
     list: bool,
     /// The revision to compare with: `--since`, else `HEAD` unless `--all`
     /// or there is none.
@@ -823,8 +858,12 @@ impl TestArgs {
         }
 
         // 3. Compile + engine + runtime
+        let vm_opt = invocation.opt.map_or(
+            crate::project_session::CLI_OPT_LEVEL,
+            TestOptLevel::to_mir_opt_level,
+        );
         let mut program = world
-            .compile(crate::project_session::CLI_OPT_LEVEL)
+            .compile(vm_opt)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;
 
         let build = crate::build_record::provider(
@@ -1134,6 +1173,10 @@ impl TestArgs {
             native,
             recipe,
             native_flags,
+            opt: self
+                .opt
+                .or_else(|| profile_args.as_ref().and_then(|p| p.test.opt)),
+            no_cache: self.no_cache || profile_args.as_ref().is_some_and(|p| p.test.no_cache),
             // Boolean flags compose naturally. Future value-taking scalar test
             // options should use clap value-source tracking so an explicit CLI
             // value overrides the profile value.
@@ -1262,6 +1305,74 @@ impl TestArgs {
 
         let max_concurrency = resolved_max_concurrency(self.max_concurrency);
         let test_timeout_ms = resolved_test_timeout_ms(self.test_timeout);
+        let opt_level = invocation.opt.map_or(
+            if invocation.recipe.is_some() {
+                crate::project_session::CLI_OPT_LEVEL
+            } else {
+                // Default native tests to O0 for the fastest edit -> test loop.
+                baml_bcu::mir::OptLevel::Zero
+            },
+            TestOptLevel::to_mir_opt_level,
+        );
+
+        // 1b. Check compiler-stamped BEP-91 pure-test cache BEFORE synthesizing
+        //     the driver or lowering MIR / running Cranelift.
+        let cache_slot = if !invocation.list
+            && invocation.recipe.is_none()
+            && !invocation.no_cache
+            && !crate::test_cache::env_disables_cache()
+            && crate::test_cache::is_package_pure(&session.db, session.package)
+        {
+            let target_triple = crate::native_link::host_target_triple();
+            if crate::test_cache::native_lib_overrides_valid(
+                invocation.native_flags.runtime_lib.as_deref(),
+                invocation.native_flags.std_lib_dir.as_deref(),
+                &target_triple,
+            ) {
+                let retain_ref = selected_impact
+                    .as_ref()
+                    .map(|s| (s.sites.as_slice(), s.known.as_deref()));
+                let key = crate::test_cache::compute_cache_key(
+                    &session.db,
+                    session.package,
+                    &crate::test_cache::CacheKeyInputs {
+                        target_triple: &target_triple,
+                        opt_level,
+                        runtime_lib: invocation.native_flags.runtime_lib.as_deref(),
+                        std_lib_dir: invocation.native_flags.std_lib_dir.as_deref(),
+                        profile_include: &invocation.profile_include,
+                        profile_exclude: &invocation.profile_exclude,
+                        cli_include: &invocation.cli_include,
+                        cli_exclude: &invocation.cli_exclude,
+                        retain_sites: retain_ref,
+                        priorities: &priorities,
+                        max_concurrency,
+                        fail_fast: fail_fast.as_str(),
+                        fail_fast_ratio: invocation.fail_fast_ratio,
+                        test_timeout_ms,
+                    },
+                );
+                let dir = crate::test_cache::cache_dir(session.root());
+                if let Some(mut cached) = crate::test_cache::read_cached_report(&dir, &key) {
+                    // Recompute priorities from the current `--since REV` ranking
+                    // rather than replaying priorities captured from an earlier comparison.
+                    cached.priorities.clear();
+                    let mut summary = TestSummary::default();
+                    let command_failed = consume_flat_report(cached, report, &mut summary);
+                    return Ok(finalize_test_report(
+                        summary,
+                        command_failed,
+                        &priorities,
+                        report,
+                    ));
+                }
+                Some((dir, key))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
         // 2. Synthesize pure-delimiter-framed native test driver (never uses
         //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
@@ -1307,7 +1418,7 @@ impl TestArgs {
                 }
             };
             world
-                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                .compile_linked_mir(opt_level)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?
         };
 
@@ -1337,7 +1448,10 @@ impl TestArgs {
                     &roots,
                     &pack_mode,
                     &invocation.native_flags,
-                    &crate::wasm_build::TempWasmRunOptions::default(),
+                    &crate::wasm_build::TempWasmRunOptions {
+                        opt_level: Some(opt_level),
+                        ..Default::default()
+                    },
                     reporter,
                 )?;
                 reporter.spin(
@@ -1371,6 +1485,7 @@ impl TestArgs {
                     &serde_json::json!({}),
                     None,
                     false,
+                    Some(opt_level),
                     &invocation.native_flags,
                     reporter,
                 )?;
@@ -1405,6 +1520,7 @@ impl TestArgs {
                     &roots,
                     &pack_mode,
                     &invocation.native_flags,
+                    opt_level,
                     reporter,
                 )?;
                 reporter.spin(
@@ -1466,8 +1582,12 @@ impl TestArgs {
         }
 
         let flat = parse_native_flat_report_payload(&payload, &framing)?;
+        let cache_copy = (cache_slot.is_some() && flat.failed == 0).then(|| flat.clone());
         let mut summary = TestSummary::default();
         let command_failed = consume_flat_report(flat, report, &mut summary);
+        if !command_failed && let (Some((dir, key)), Some(cached_flat)) = (cache_slot, cache_copy) {
+            crate::test_cache::write_cached_report(&dir, &key, &cached_flat);
+        }
         Ok(finalize_test_report(
             summary,
             command_failed,
@@ -2444,26 +2564,27 @@ fn pluralize(n: usize, singular: &str, plural: &str) -> String {
 // union-wrapped `TestReport | TestSetReport` tree.
 // ---------------------------------------------------------------------------
 
-struct FlatReport {
-    outcome: String,
-    skipped_names: Vec<String>,
-    skipped_unknown: bool,
-    passed: usize,
-    failed: usize,
-    tolerated: usize,
-    total: usize,
-    passed_names: Vec<String>,
-    failed_names: Vec<String>,
-    tolerated_names: Vec<String>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct FlatReport {
+    pub(crate) outcome: String,
+    pub(crate) skipped_names: Vec<String>,
+    pub(crate) skipped_unknown: bool,
+    pub(crate) passed: usize,
+    pub(crate) failed: usize,
+    pub(crate) tolerated: usize,
+    pub(crate) total: usize,
+    pub(crate) passed_names: Vec<String>,
+    pub(crate) failed_names: Vec<String>,
+    pub(crate) tolerated_names: Vec<String>,
     /// Per-leaf durations parallel to the matching name arrays; may be
     /// shorter (or empty) when identities came from the registry's fallback
     /// correlation, and `-1` marks a leaf with no measured run — print the
     /// duration only when a non-negative entry exists at the name's index.
-    passed_ms: Vec<i64>,
-    failed_ms: Vec<i64>,
-    tolerated_ms: Vec<i64>,
-    messages: Vec<String>,
-    priorities: std::collections::HashMap<String, f64>,
+    pub(crate) passed_ms: Vec<i64>,
+    pub(crate) failed_ms: Vec<i64>,
+    pub(crate) tolerated_ms: Vec<i64>,
+    pub(crate) messages: Vec<String>,
+    pub(crate) priorities: std::collections::HashMap<String, f64>,
 }
 
 fn parse_flat_report(value: &BexExternalValue) -> Option<FlatReport> {
@@ -2941,6 +3062,8 @@ args = ["--color", "never", "--log", "warn"]
             native: true,
             recipe: None,
             native_flags: crate::pack_command::NativeBuildFlags::default(),
+            opt: None,
+            no_cache: false,
             list: false,
             since: Some("HEAD".to_string()),
             since_explicit: false,

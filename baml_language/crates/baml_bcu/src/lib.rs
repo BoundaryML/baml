@@ -59,10 +59,10 @@ pub use mangle::{
     mangle_rust_method,
 };
 pub use meta::{
-    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,
-    ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, ExportedValue,
-    ExternalCallTarget, ExternalLinkability, FunctionThrowSets, PackageInterface, ReExport,
-    ThrowFact, throw_set_key,
+    BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedEffectSet,
+    ExportedEffects, ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedImplOrigin,
+    ExportedType, ExportedValue, ExternalCallTarget, ExternalLinkability, FunctionThrowSets,
+    PackageInterface, ReExport, ThrowFact, throw_set_key,
 };
 pub use mir::RustFnMeta;
 pub use module::{
