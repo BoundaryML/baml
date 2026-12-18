@@ -80,8 +80,8 @@ pub(crate) struct Overrides {
     pub opaque: BTreeMap<FnInst, String>,
     /// Outlines the shim can't make, by function and source.
     pub outlines: BTreeMap<(FunDeclId, String), String>,
-    /// Functions `main` reaches that have holes, which stay in Rust where
-    /// no outline holds them.
+    /// Functions `main` or a test reaches that have holes, which stay in
+    /// Rust where no outline holds them.
     pub holes: BTreeMap<FunDeclId, Holes>,
 }
 
@@ -360,7 +360,8 @@ struct Insts {
 struct UsesOf {
     /// Which of [`Stage::insts`] the function is, when it is not generic.
     whole: Option<usize>,
-    /// Whether what `main` reaches has it, or there is no `main`.
+    /// Whether what `main` and the tests reach has it, or there is no
+    /// `main`.
     matters: bool,
     by: Vec<UseOf>,
 }
@@ -368,7 +369,8 @@ struct UsesOf {
 /// A [`Use`] of a function, with what a stage knows of it.
 struct UseOf {
     caller: FunDeclId,
-    /// Whether what `main` reaches has the caller, or there is no `main`.
+    /// Whether what `main` and the tests reach has the caller, or there is
+    /// no `main`.
     matters: bool,
     /// Whether the function is a `Drop::drop` that a handle runs for the
     /// caller.
@@ -431,7 +433,7 @@ struct Program<'a, 'c> {
     roots: Vec<FunDeclId>,
     /// The local functions that name each changing static.
     statics: BTreeMap<GlobalDeclId, BTreeSet<FunDeclId>>,
-    /// What the binary's `main` reaches.
+    /// What the binary's `main` and the tests reach.
     reached: Option<FxHashSet<FunDeclId>>,
     /// The functions that a caller only passes to others, with those.
     passed: OnceCell<Vec<(FunDeclId, &'a BTreeSet<FunDeclId>)>>,
@@ -528,7 +530,7 @@ pub(crate) fn compute(
         bound_types.insert(Inst::whole(*t), vec![Blocker::Leaf]);
     }
     let traits = TraitImpls::new(cx);
-    let reached = crate::emit::binary_main(cx).map(|main| {
+    let reached = crate::emit::roots(cx).map(|roots| {
         let mut cloners: BTreeMap<FunDeclId, Vec<FunDeclId>> = BTreeMap::new();
         for c in &*mentioned.copied {
             for f in &c.by {
@@ -536,7 +538,7 @@ pub(crate) fn compute(
             }
         }
         let callees = |f| [mentioned.callees.get(&f), cloners.get(&f)];
-        closure(main, |f| {
+        closure(roots, |f| {
             callees(f).into_iter().flatten().flatten().copied()
         })
     });
@@ -1165,8 +1167,8 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
         None => at.crossed(i),
     };
     let mut asked = BTreeSet::new();
-    // Types become handles for what `main` reaches, not for the rest, such
-    // as tests: `matters` says whether it reaches the caller.
+    // Types become handles for what `main` and the tests reach, not for the
+    // rest: `matters` says whether they reach the caller.
     let mut cross = |i: usize, matters: bool| -> bool {
         flag(&mut flags, i, ASKED);
         match &*crossed(i) {
@@ -1375,20 +1377,23 @@ fn finish(climb: Climb, at: &At) -> Boundary {
     out
 }
 
-/// What the binary's `main` reaches through the call graph: the functions
-/// that run as BAML, and those that stay in Rust.
+/// What the roots reach through the call graph: the functions that run as
+/// BAML, and those that stay in Rust.
 pub(crate) struct Reach {
     pub ported: BTreeSet<FunDeclId>,
     pub rust: BTreeSet<FunDeclId>,
 }
 
-/// The functions `main` reaches. A function kept in Rust counts once and
-/// is not followed: what it calls runs in Rust too.
+/// The functions `main` and the tests reach. A function kept in Rust counts
+/// once and is not followed: what it calls runs in Rust too.
 pub(crate) fn reach(cx: &Cx, b: &Boundary) -> Option<Reach> {
-    let main = crate::emit::binary_main(cx)?;
-    let all = closure(main, |f| b.callees(f));
+    Some(reach_from(b, crate::emit::roots(cx)?))
+}
+
+fn reach_from(b: &Boundary, roots: Vec<FunDeclId>) -> Reach {
+    let all = closure(roots.clone(), |f| b.callees(f));
     let mut ported = BTreeSet::new();
-    let mut work = vec![main];
+    let mut work = roots;
     while let Some(f) = work.pop() {
         if b.in_rust(f) || !ported.insert(f) {
             continue;
@@ -1401,16 +1406,16 @@ pub(crate) fn reach(cx: &Cx, b: &Boundary) -> Option<Reach> {
         work.extend(b.callees(f).filter(runs));
     }
     let rust = all.into_iter().filter(|f| !ported.contains(f)).collect();
-    Some(Reach { ported, rust })
+    Reach { ported, rust }
 }
 
-/// `main` and all that `callees` leads to from it.
+/// `roots` and all that `callees` leads to from them.
 fn closure<I: Iterator<Item = FunDeclId>>(
-    main: FunDeclId,
+    roots: Vec<FunDeclId>,
     callees: impl Fn(FunDeclId) -> I,
 ) -> FxHashSet<FunDeclId> {
-    let mut all = FxHashSet::from_iter([main]);
-    let mut work = vec![main];
+    let mut all: FxHashSet<FunDeclId> = roots.iter().copied().collect();
+    let mut work = roots;
     while let Some(f) = work.pop() {
         for g in callees(f) {
             if all.insert(g) {
@@ -2835,7 +2840,8 @@ pub(crate) fn report(cx: &Cx, b: &Boundary) -> String {
             )
             .collect(),
     );
-    if let Some(r) = reach(cx, b) {
+    if let Some(main) = crate::emit::binary_main(cx) {
+        let r = reach_from(b, vec![main]);
         let total = r.ported.len() + r.rust.len();
         section(
             &format!(

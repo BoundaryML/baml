@@ -66,9 +66,10 @@ impl Plan {
 }
 
 /// The functions whose calls may go to copies, and the generic functions
-/// worth copying: those `main` reaches through functions that are ported or
-/// are kept in Rust for reasons a copy may not have, and those of the crates
-/// `is_member` names, which the port has whether `main` reaches them or not.
+/// worth copying: those `main` and the tests reach through functions that are
+/// ported or are kept in Rust for reasons a copy may not have, and those of
+/// the crates `is_member` names, which the port has whether they are reached
+/// or not.
 pub(crate) fn candidates(
     cx: &Cx,
     b: &Boundary,

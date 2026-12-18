@@ -135,7 +135,8 @@ pub(crate) fn settle<R>(
     }
 }
 
-/// The functions `main` runs as BAML that have a hole, which would panic:
+/// The functions `main` or a test runs as BAML that have a hole, which would
+/// panic:
 /// they, or the statements that need it, stay in Rust instead, so the port
 /// always runs.
 fn reached_holes(

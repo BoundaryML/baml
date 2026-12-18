@@ -993,6 +993,15 @@ pub(crate) fn binary_main(cx: &Cx) -> Option<FunDeclId> {
     mains.next().is_none().then_some(main.def_id)
 }
 
+/// What the port is for: the one binary's `main` and the tests. `None`
+/// without such a `main`, when it is for every function.
+pub(crate) fn roots(cx: &Cx) -> Option<Vec<FunDeclId>> {
+    let main = binary_main(cx)?;
+    let local = cx.k.fun_decls.iter().filter(|d| d.item_meta.is_local);
+    let tests = local.filter(|d| is_test(d)).map(|d| d.def_id);
+    Some(std::iter::once(main).chain(tests).collect())
+}
+
 /// The `rust function` declaration through which BAML calls the use `f` of
 /// a bound function.
 fn rust_function(cx: &Cx, d: &FunDecl, f: &FnInst) -> b::Item {
