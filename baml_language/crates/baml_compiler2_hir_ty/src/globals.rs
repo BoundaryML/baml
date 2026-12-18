@@ -20,7 +20,7 @@
 //!   nothing may call it during `$init`: a stored thunk can be invoked by a
 //!   later initializer, and deciding whether one is would need the values.
 //! - References are taken from inference's resolution tables
-//!   ([`InferenceResult::global_roots`] and the member resolutions), never from
+//!   ([`InferenceResult::path_resolutions`] and the member resolutions), never from
 //!   spellings, so a local that shadows a global is not an edge, and a
 //!   qualified `root.ns.x` is.
 //! - The walk stays inside the package. A dependency's bodies cannot name this
@@ -96,15 +96,6 @@ fn body_init_refs<'db>(
     let inference: &InferenceResult<'db> = crate::infer::infer_body(db, owner);
     let same_package =
         |file: SourceFile| baml_compiler2_hir::file_package::file_package(db, file).root == package;
-    for (&expr, root) in &inference.global_roots {
-        // A served package's global belongs to another package, initialized
-        // by that package's `$init` first.
-        if let baml_compiler2_hir::loc::DeclRef::Source(binding) = root.binding
-            && same_package(binding.file(db))
-        {
-            out.globals.push((expr, binding));
-        }
-    }
     let mut push_function = |expr: ExprId, resolution: &crate::infer::MemberResolution<'db>| {
         if let Some(function) = crate::init_io::resolved_function(resolution)
             && same_package(function.file(db))
@@ -115,13 +106,18 @@ fn body_init_refs<'db>(
     for (&expr, resolution) in &inference.member_resolutions {
         push_function(expr, resolution);
     }
-    // A value-rooted ladder (`x.method().field`) resolves its intermediate
-    // segments here rather than in `member_resolutions`.
     for (&expr, path) in &inference.path_resolutions {
-        for segment in &path.segments {
-            if let Some(resolution) = &segment.resolution {
-                push_function(expr, resolution);
-            }
+        // A served package's global belongs to another package, initialized
+        // by that package's `$init` first.
+        if let Some(baml_compiler2_hir::loc::DeclRef::Source(binding)) = path.root.global()
+            && same_package(binding.file(db))
+        {
+            out.globals.push((expr, binding));
+        }
+        // A value-rooted path (`x.method.field`) resolves its intermediate
+        // segments here rather than in `member_resolutions`.
+        for resolution in path.resolutions() {
+            push_function(expr, resolution);
         }
     }
 }

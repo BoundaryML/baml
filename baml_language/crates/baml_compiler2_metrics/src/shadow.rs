@@ -477,14 +477,12 @@ fn collect_tests(
                 }
             }
             for (&expr, path) in &inference.path_resolutions {
-                for segment in &path.segments {
-                    if let Some(target) = segment.resolution.as_ref().and_then(add_resolution) {
+                for resolution in path.resolutions() {
+                    if let Some(target) = add_resolution(resolution) {
                         place(spans.expr_span(expr), target);
                     }
                 }
-            }
-            for (&expr, global) in &inference.global_roots {
-                if let baml_compiler2_hir::loc::DeclRef::Source(global) = global.binding
+                if let Some(baml_compiler2_hir::loc::DeclRef::Source(global)) = path.root.global()
                     && let Some(target) = graph.node_at(
                         global.file(db),
                         baml_compiler2_hir::item_data::let_source_map(db, global).span,

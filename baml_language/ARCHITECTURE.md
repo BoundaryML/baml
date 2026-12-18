@@ -446,7 +446,7 @@ used by an LLM function’s `client:` field.
    same package when its initializer refers to it — lexically, lambda bodies
    included — or refers to a function (or method, or parameter default) whose
    body does, transitively. References come from inference's resolution
-   tables (`InferenceResult::global_roots`, member resolutions), never from
+   tables (`InferenceResult::path_resolutions`, member resolutions), never from
    spellings, so a shadowing local is not an edge and a qualified `root.ns.x`
    is.
    Independent globals run in source order (file path, then position). A

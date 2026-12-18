@@ -660,11 +660,10 @@ fn named_nodes<'db>(
         return;
     }
     let inference = crate::infer::infer_body(db, owner);
-    let paths = inference.path_resolutions.values().flat_map(|path| {
-        path.segments
-            .iter()
-            .filter_map(|segment| segment.resolution.as_ref())
-    });
+    let paths = inference
+        .path_resolutions
+        .values()
+        .flat_map(crate::infer::ResolvedPath::resolutions);
     for resolution in inference.member_resolutions.values().chain(paths) {
         let (MemberResolution::Free { func }
         | MemberResolution::Method {
@@ -2618,7 +2617,7 @@ impl<'db> Walker<'_, 'db> {
     /// The value effect of the root of the path `expr`: the value every
     /// segment after it is a part of.
     fn path_root_value(&self, expr: ExprId, scope: FileScopeId) -> Effects<'db> {
-        if self.inference.global_roots.contains_key(&expr) {
+        if self.inference.global_root(expr).is_some() {
             // A global can be changed from anywhere.
             return Effects::hole(Hole::Indirect);
         }
@@ -2904,7 +2903,7 @@ fn concrete_receiver_type<'a>(
     let expr = peel(body, expr);
     let ty = if path_receiver {
         let path = inference.path_resolutions.get(&expr)?;
-        path.segments.iter().rev().nth(1).map(|segment| &segment.ty)
+        path.tys().rev().nth(1)
     } else if let Expr::Upcast { base, .. } = &body.exprs[expr] {
         return concrete_receiver_type(body, inference, *base, false);
     } else {

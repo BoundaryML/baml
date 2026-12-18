@@ -361,12 +361,14 @@ fn member_position_at(
             // namespace-qualified) root — is the global itself, as the checker
             // resolved it; a qualifier before it is a namespace.
             if let Some(idx) = segment_idx
-                && let Some(root) = inference.global_roots.get(&expr_id)
-                && idx < root.segments
+                && let Some(path) = inference.path_resolutions.get(&expr_id)
+                && let baml_compiler2_hir_ty::infer::PathRoot::Global { binding, segments } =
+                    path.root
+                && idx < segments
             {
                 return Some(MemberPosition {
-                    target: match root.binding {
-                        DeclRef::Source(binding) if idx + 1 == root.segments => Some(
+                    target: match binding {
+                        DeclRef::Source(binding) if idx + 1 == segments => Some(
                             SymbolTarget::Item(DeclRef::Source(Definition::Let(binding))),
                         ),
                         _ => None,
@@ -375,8 +377,7 @@ fn member_position_at(
             }
             let resolution = match segment_idx {
                 Some(idx) => inference
-                    .path_segment_at_written(expr_id, idx)
-                    .and_then(|step| step.resolution.as_ref())
+                    .path_member_resolution_at_written(expr_id, idx)
                     .or_else(|| inference.member_resolutions.get(&expr_id)),
                 None => inference.member_resolutions.get(&expr_id),
             };
@@ -498,8 +499,11 @@ pub fn receiver_at_dot<'db>(
                     if !reaches(span.end()) {
                         return None;
                     }
-                    let step = inference.path_segment_at_written(expr_id, segment_idx)?;
-                    Some((step.ty.clone(), span))
+                    let ty = inference
+                        .path_resolutions
+                        .get(&expr_id)?
+                        .ty_at_written(segment_idx)?;
+                    Some((ty.clone(), span))
                 }),
                 _ => None,
             };
@@ -1598,13 +1602,11 @@ fn member_access_at<'db>(
 
     let (expr_id, _, path_seg_idx) = best?;
 
-    // For multi-segment `Path`s the per-segment resolution ladder is
-    // parallel to `segments` (entry 0 carries no resolution); `MemberAccess`
-    // uses the expression-level resolution.
+    // A multi-segment `Path` records one resolution per member segment;
+    // `MemberAccess` uses the expression-level resolution.
     let resolution = if let Some(seg_idx) = path_seg_idx {
         inference
-            .path_segment_at_written(expr_id, seg_idx)
-            .and_then(|step| step.resolution.as_ref())
+            .path_member_resolution_at_written(expr_id, seg_idx)
             .or_else(|| inference.member_resolutions.get(&expr_id))
     } else {
         inference.member_resolutions.get(&expr_id)

@@ -3261,7 +3261,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // a global root only where nothing shadows it. Its bare form can still
         // spell one — `root.ns.name` lowers as `name` (`with_bare_global_paths`)
         // — so the name lookups below must not see it.
-        if self.tir_global_root(expr_id).is_some() {
+        if self.top_level_let_at(expr_id).is_some() {
             return None;
         }
         let hir_binding = self.hir_binding_id_for_path(expr_id);
@@ -3620,7 +3620,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.inference.is_exhaustive_match(expr)
     }
 
-    /// The value-rooted ladder recorded for a path expression.
+    /// What the checker recorded for a path expression that starts at a
+    /// value.
     fn tir_path(
         &self,
         expr: AstExprId,
@@ -3629,26 +3630,17 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn tir_path_root_type(&self, expr: AstExprId) -> Option<&'db Tir2Ty> {
-        self.tir_path(expr)?
-            .segments
-            .first()
-            .map(|segment| segment.ty.as_ty())
+        Some(self.tir_path(expr)?.root_ty.as_ty())
     }
 
-    /// The top-level `let` TIR resolved this path expression's leading
-    /// segments to, with how many segments name it.
-    fn tir_global_root(
-        &self,
-        expr: AstExprId,
-    ) -> Option<crate::inference_provider::GlobalRoot<'db>> {
-        self.inference.global_roots.get(&expr).copied()
-    }
-
+    /// The type of the value segment `seg_idx` of a path ends at, counting
+    /// the root as segment 0: lowering reads a qualified global as the bare
+    /// name (`with_bare_global_paths`).
     fn tir_path_segment_type(&self, expr: AstExprId, seg_idx: usize) -> Option<&'db Tir2Ty> {
         self.tir_path(expr)?
-            .segments
-            .get(seg_idx)
-            .map(|segment| segment.ty.as_ty())
+            .tys()
+            .nth(seg_idx)
+            .map(crate::ir::DeclRuntimeTy::as_ty)
     }
 
     /// The resolution of member segment `member_index` (0 = the first member
@@ -4912,15 +4904,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// The global variable this path expression's root names, if any. The checker records every
-    /// such root (`InferenceResult::global_roots`), qualified (`root.ns.x`,
-    /// lowered here as the bare `x` it names — see `with_bare_global_paths`)
-    /// or bare.
+    /// The global variable this path expression's root names, if any. The
+    /// checker records every such root (`InferenceResult::path_resolutions`),
+    /// qualified (`root.ns.x`, lowered here as the bare `x` it names — see
+    /// `with_bare_global_paths`) or bare.
     fn top_level_let_at(
         &self,
         expr_id: AstExprId,
     ) -> Option<baml_compiler2_hir_ty::extern_loc::GlobalRef<'db>> {
-        self.tir_global_root(expr_id).map(|root| root.binding)
+        self.inference.global_root(expr_id)
     }
 
     /// Whether a path expression's root names a top-level `let` — i.e. whether
@@ -4940,23 +4932,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// call on such a binding a VM type error naming `any`: `Type::of` reads a
     /// null value as the top of the object lattice.
     ///
-    /// The temp takes TIR's recorded root type when there is one. A method
-    /// call's callee path is typed by the callee road, which does not record a
-    /// root; there it takes the type TIR records for the path's segments that
-    /// name the binding.
+    /// The temp takes the root type the checker recorded with the global.
     fn load_top_level_let_root(&mut self, expr_id: AstExprId) -> Lowered<Option<Local>> {
         let Some(global) = self.top_level_let_at(expr_id) else {
             return Ok(None);
         };
-        let root_ty = self
-            .path_root_ty(expr_id)
-            .or_else(|| {
-                let segments = self.tir_global_root(expr_id)?.segments;
-                self.path_segment_ty(expr_id, segments.checked_sub(1)?)
-            })
-            .ok_or_else(|| {
-                self.internal_error("the checker recorded no type for a global's path", expr_id)
-            })?;
+        let root_ty = self.path_root_ty(expr_id).ok_or_else(|| {
+            self.internal_error("the checker recorded no type for a global's path", expr_id)
+        })?;
         let root_local = self.checked_temp(root_ty.clone());
         let global_id = self.interner.intern_global(global);
         self.assign_constant(Place::local(root_local), Constant::GlobalItem(global_id));
@@ -7322,8 +7305,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
         // A global the checker resolved — bare, or qualified and rewritten
         // to its bare name, in this package or a served one — reads its slot.
-        if let Some(root) = self.tir_global_root(expr_id) {
-            let global_id = self.interner.intern_global(root.binding);
+        if let Some(global) = self.top_level_let_at(expr_id) {
+            let global_id = self.interner.intern_global(global);
             self.assign_constant(dest, Constant::GlobalItem(global_id));
             return Ok(());
         }
@@ -16865,8 +16848,8 @@ pub(crate) fn lower_package_init_direct<'db>(
 /// `body` with every qualified global path (`root.ns.x.rest`) rewritten to
 /// the bare form `[x, rest…]`.
 ///
-/// The checker resolved those paths (`InferenceResult::global_roots`) and
-/// recorded their ladders root-first, exactly as for a bare global; with the
+/// The checker resolved those paths (`InferenceResult::path_resolutions`) and
+/// recorded their members after the root, exactly as for a bare global; with the
 /// qualifiers dropped, every lowering road — field chains, method receivers,
 /// bound methods, calls, stores — handles the path as the bare global it
 /// names, reading the checker's tables by the same keys. Expression ids,
@@ -16888,12 +16871,13 @@ fn with_bare_global_paths(
     mut body: AstExprBody,
     tables: &crate::inference_provider::InferenceResult<'_>,
 ) -> AstExprBody {
-    for (&expr, root) in &tables.global_roots {
-        if root.segments > 1
+    for (&expr, resolved) in &tables.path_resolutions {
+        let root_segments = resolved.root.written_segments();
+        if root_segments > 1
             && let AstExpr::Path(path) = &mut body.exprs[expr]
-            && path.len() >= root.segments
+            && path.len() >= root_segments
         {
-            let bare = path[root.segments - 1..].to_vec();
+            let bare = path[root_segments - 1..].to_vec();
             *path = match path.origin() {
                 baml_base::PathOrigin::Written => baml_base::Path::new(bare),
                 baml_base::PathOrigin::Compiler => baml_base::Path::compiler_item(bare),

@@ -305,17 +305,16 @@ function mr_chain(p: Person) -> string throws never {
         for (&expr, path) in &result.path_resolutions {
             let range = source_map.expr_span(expr);
             let snippet = source[range].to_string();
-            let rendered: Vec<String> = path
-                .segments
-                .iter()
-                .map(|segment| {
-                    let ty = segment.ty.render_with(&Viewpoint::canonical(&db));
-                    match &segment.resolution {
-                        Some(resolution) => format!("{ty}/{}", kind(resolution)),
-                        None => ty,
-                    }
-                })
-                .collect();
+            let rendered: Vec<String> =
+                std::iter::once(path.root_ty.render_with(&Viewpoint::canonical(&db)))
+                    .chain(path.members.iter().map(|segment| {
+                        let ty = segment.ty.render_with(&Viewpoint::canonical(&db));
+                        match &segment.resolution {
+                            Some(resolution) => format!("{ty}/{}", kind(resolution)),
+                            None => ty,
+                        }
+                    }))
+                    .collect();
             ladders.push((snippet, rendered.join(" -> ")));
         }
     }
