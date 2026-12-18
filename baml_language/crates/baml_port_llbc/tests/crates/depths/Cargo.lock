@@ -3,27 +3,39 @@
 version = 4
 
 [[package]]
+name = "autocfg"
+version = "1.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
+
+[[package]]
 name = "depths"
 version = "0.0.0"
 dependencies = [
- "near",
- "shared",
+ "inner",
 ]
 
 [[package]]
-name = "far"
+name = "inner"
 version = "0.0.0"
 dependencies = [
- "shared",
+ "num-integer",
 ]
 
 [[package]]
-name = "near"
-version = "0.0.0"
+name = "num-integer"
+version = "0.1.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7969661fd2958a5cb096e56c8e1ad0444ac2bbcd0061bd28660485a44879858f"
 dependencies = [
- "far",
+ "num-traits",
 ]
 
 [[package]]
-name = "shared"
-version = "0.0.0"
+name = "num-traits"
+version = "0.2.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
+dependencies = [
+ "autocfg",
+]

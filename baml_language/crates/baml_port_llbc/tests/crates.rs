@@ -227,12 +227,13 @@ fn leaves() {
 fn depths() {
     let boundary = port_with(
         "depths",
-        &["--package", "depths", "--max-depth", "1"],
-        &["depths::main", "near::area", "shared::twice"],
+        &["--max-depth", "1"],
+        &["depths::main", "inner::ways", "num_integer::binomial"],
         &[],
         &[],
     );
-    assert!(boundary.contains("\nrust far::square\n"), "{boundary}");
+    let two_away = "\nrust num_traits::identities::impl_One_for_u32::one\n";
+    assert!(boundary.contains(two_away), "{boundary}");
 }
 
 #[test]

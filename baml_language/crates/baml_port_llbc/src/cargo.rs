@@ -152,8 +152,10 @@ impl Workspace {
 /// The members and the crates they need at run time on the host, in
 /// lock-file order.
 pub(crate) struct Graph {
-    /// How many dependencies away each package is from the closest member the
-    /// port is of: those asked for, or every one.
+    /// The members the port is of: those asked for, or every one.
+    pub selected: Vec<PackageId>,
+    /// How many dependencies away each package is from the closest member:
+    /// 0 for the members themselves.
     pub depths: BTreeMap<PackageId, usize>,
     pub members: Vec<PackageId>,
     pub deps: Vec<PackageId>,
@@ -201,7 +203,7 @@ fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<
     let mut depths: BTreeMap<&PackageId, usize> = roots.iter().map(|id| (*id, 0)).collect();
     let mut queue: VecDeque<&PackageId> = roots.iter().copied().collect();
     while let Some(id) = queue.pop_front() {
-        let below = depths[id] + 1;
+        let depth = depths[id];
         for dep in &nodes[id].deps {
             // A crate reached only through dev- or build-dependencies is not
             // part of the program; proc macros run in the compiler.
@@ -211,16 +213,24 @@ fn graph(meta: &Metadata, roots: &[&PackageId], selection: &[String]) -> Result<
                 .any(|k| k.kind == DependencyKind::Normal);
             let name = format!("{} v{}", pkg[&dep.pkg].name, pkg[&dep.pkg].version);
             if normal && !is_proc_macro(&dep.pkg) && built.contains(&name) {
-                depths.entry(&dep.pkg).or_insert_with(|| {
-                    queue.push_back(&dep.pkg);
-                    below
-                });
+                // A member is as close as what needs it, so it goes first.
+                let member = in_workspace.contains(&dep.pkg);
+                let (to, known) = (depth + usize::from(!member), depths.get(&dep.pkg));
+                if known.is_none_or(|d| *d > to) {
+                    depths.insert(&dep.pkg, to);
+                    if member {
+                        queue.push_front(&dep.pkg);
+                    } else {
+                        queue.push_back(&dep.pkg);
+                    }
+                }
             }
         }
     }
     let (members, deps): (Vec<&PackageId>, Vec<&PackageId>) =
         depths.keys().partition(|id| in_workspace.contains(*id));
     Ok(Graph {
+        selected: roots.iter().map(|id| (*id).clone()).collect(),
         depths: depths.iter().map(|(id, n)| ((*id).clone(), *n)).collect(),
         members: members.into_iter().cloned().collect(),
         deps: deps.into_iter().cloned().collect(),

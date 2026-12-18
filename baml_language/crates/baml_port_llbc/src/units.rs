@@ -29,6 +29,8 @@ pub(crate) struct Unit {
     /// The target's name in Cargo, for a program.
     pub bin: Option<String>,
     pub member: bool,
+    /// Whether it is of a member the port is of, which it starts from.
+    pub selected: bool,
     /// See `Graph::depths`.
     pub depth: usize,
     /// The name rustc gives it.
@@ -72,6 +74,7 @@ pub(crate) fn units(meta: &Metadata, graph: &Graph) -> Result<Vec<Unit>> {
             workspace: meta.workspace_root.as_std_path().to_owned(),
             bin: t.is_bin().then(|| t.name.clone()),
             member,
+            selected: graph.selected.contains(&p.id),
             depth: graph.depths[&p.id],
             name: rustc_name.clone(),
             rustc_name,
@@ -82,7 +85,7 @@ pub(crate) fn units(meta: &Metadata, graph: &Graph) -> Result<Vec<Unit>> {
         for id in ids {
             for t in &pkg[id].targets {
                 // Only the programs the port is of run.
-                let selected = graph.depths[id] == 0;
+                let selected = graph.selected.contains(id);
                 if t.is_lib() || t.is_proc_macro() || (selected && t.is_bin()) {
                     units.push(unit(pkg[id], t, member)?);
                 }

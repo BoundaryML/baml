@@ -1,6 +1,3 @@
-//! Depends on `far` through `near`, and on `shared` both directly and through
-//! `far`.
-
 fn main() {
-    println!("{} {}", near::area(3), shared::twice(4));
+    println!("{} {}", inner::ways(5, 2), inner::ways(10, 3));
 }

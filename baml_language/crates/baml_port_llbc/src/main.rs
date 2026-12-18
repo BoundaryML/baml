@@ -136,8 +136,8 @@ enum Cmd {
         #[arg(long = "leaf")]
         leaves: Vec<String>,
         /// Keep crates in Rust, as `--leaf` does, that are more than this many
-        /// dependencies away from what is ported: 0 ports only the package
-        /// itself, 1 also the crates it names in its `Cargo.toml`.
+        /// dependencies away from the workspace: 0 ports only its members, 1
+        /// also the crates they name in their `Cargo.toml`s.
         #[arg(long)]
         max_depth: Option<usize>,
         /// The workspace member to port, with the members it depends on;
@@ -223,7 +223,7 @@ fn main() -> Result<()> {
             let mut data = cargo::translate(charon, dir, &ws, charon_out.as_deref())?;
             let sources = patch::from_cargo(dir, &cli.out, &ws)?;
             stages.done("translate");
-            let roots = sources.crates.values().filter(|c| c.depth == 0);
+            let roots = sources.crates.values().filter(|c| c.selected);
             let roots = roots.map(|c| c.name.clone()).collect();
             let before = data.translated.all_items().count();
             prune::to_roots(&mut data.translated, &roots);
@@ -387,7 +387,7 @@ fn build(
     let dependencies: BTreeSet<String> = sources
         .crates
         .values()
-        .filter(|c| c.depth > 0)
+        .filter(|c| !c.selected)
         .map(|c| cx::Cx::namespace(&c.name, true))
         .collect();
     let copies = cx.copies.keys().map(|&f| cx.fn_ref(f)).collect();

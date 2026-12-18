@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-near = { path = "near" }
-shared = { path = "shared" }
+inner = { path = "inner" }
 
 [workspace]
+members = ["inner"]
