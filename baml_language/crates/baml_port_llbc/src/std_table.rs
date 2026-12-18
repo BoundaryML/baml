@@ -1558,6 +1558,12 @@ pub(crate) fn call(
                 None => return Mapped::Expr(l.cx.hole(format!("std call {key}"))),
             }
         }
+        // See `byte_compares`: the arguments are the slices.
+        "core::intrinsics::compare_bytes"
+            if l.cx.ty(&tys[0], l.g) == B::Array(Box::new(B::Int)) =>
+        {
+            rstd(l, "compare_bytes", vec![], args)
+        }
         "core::mem::swap" => {
             let (a, b) = (take(&mut args, 0), take(&mut args, 1));
             let held = l.fresh(None, peeled(&tys[0]).clone(), crate::ir::Origin::Temp);

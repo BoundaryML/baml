@@ -9,6 +9,7 @@ mod any_error;
 mod as_ref;
 mod awaits;
 mod boundary;
+mod byte_compares;
 mod cargo;
 mod checks;
 mod chosen;
@@ -272,6 +273,7 @@ fn main() -> Result<()> {
     forward_breaks::unwrap(&mut data.translated);
     conversions::resolve(&mut data.translated, &all);
     overflow::fold(&mut data.translated);
+    byte_compares::restore(&mut data.translated);
     dyn_calls::restore(&mut data.translated);
     promoted::sink(&mut data.translated);
     early_exits::restore(&mut data.translated);

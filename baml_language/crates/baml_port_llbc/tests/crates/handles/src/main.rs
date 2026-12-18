@@ -215,8 +215,49 @@ fn show_kinds() {
     println!("{}", own.clone().is(kinds.own()));
 }
 
+trait Factory {
+    type Parser: std::fmt::Debug;
+    fn parser() -> Self::Parser;
+}
+
+impl Factory for bool {
+    type Parser = &'static str;
+    fn parser() -> &'static str {
+        "bool"
+    }
+}
+
+impl Factory for String {
+    type Parser = u32;
+    fn parser() -> u32 {
+        7
+    }
+}
+
+/// Like clap's `_infer_ValueParser_for`: only its type argument matters.
+struct Infer<T>(std::marker::PhantomData<T>);
+
+impl<T> Infer<T> {
+    /// Stays in Rust, and so each use of the type is a handle.
+    fn new() -> Self {
+        let _: [u8; 4] = unsafe { std::mem::transmute(1u32) };
+        Infer(std::marker::PhantomData)
+    }
+}
+
+/// Generic over a type whose uses are handles.
+fn chosen<P: Factory>(_of: &Infer<P>) -> P::Parser {
+    P::parser()
+}
+
+fn show_inferred() {
+    println!("{:?}", chosen(&Infer::<bool>::new()));
+    println!("{:?}", chosen(&Infer::<String>::new()));
+}
+
 fn main() {
     show_kinds();
+    show_inferred();
     show_seen();
     for rule in RULES {
         report(*rule, "one\ntwo\nthree");

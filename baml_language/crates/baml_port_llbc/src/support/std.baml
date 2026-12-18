@@ -2409,6 +2409,20 @@ function list_starts_with<T>(xs: T[], prefix: T[]) -> bool {
   xs.length() >= prefix.length() && xs.slice(0, prefix.length()) == prefix
 }
 
+/// `compare_bytes`: how the first `n` bytes of `a` compare with those of `b`,
+/// as `memcmp` has it.
+function compare_bytes(a: int[], b: int[], n: bigint) -> int {
+  let count = root.to_int(n);
+  let i = 0;
+  while (i < count) {
+    if (a[i] != b[i]) {
+      return if (a[i] < b[i]) { -1 } else { 1 };
+    }
+    i += 1;
+  }
+  0
+}
+
 /// `[T]::ends_with`.
 function list_ends_with<T>(xs: T[], suffix: T[]) -> bool {
   xs.length() >= suffix.length()

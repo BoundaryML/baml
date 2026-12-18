@@ -122,3 +122,23 @@ fn joined_tuples() {
     assert_eq!(joined(&[0, 0]), Some((0, None)));
     println!("{:?} {:?} {:?}", joined(&[9, 0]), joined(&[3, 9]), joined(&[5]));
 }
+
+/// A byte string in a pattern compares bytes through raw pointers.
+pub fn unit(name: &[u8]) -> Option<u32> {
+    match name {
+        b"secs" => Some(1),
+        b"nanos" | b"ns" => Some(1_000_000_000),
+        [b'x', rest @ ..] => Some(rest.len() as u32),
+        _ => None,
+    }
+}
+
+#[test]
+fn byte_strings() {
+    assert_eq!(unit(b"secs"), Some(1));
+    assert_eq!(unit(b"nanos"), Some(1_000_000_000));
+    assert_eq!(unit(b"ns"), Some(1_000_000_000));
+    assert_eq!(unit(b"nano"), None);
+    assert_eq!(unit(b"xyz"), Some(2));
+    assert_eq!(unit(b""), None);
+}

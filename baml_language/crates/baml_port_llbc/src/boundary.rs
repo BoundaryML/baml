@@ -1010,6 +1010,8 @@ fn fixed_blockers(cx: &Cx, d: &FunDecl) -> Scan {
             Body::Extern { .. } => {
                 out.insert(Blocker::Ffi(*f));
             }
+            // A use that `byte_compares` left has raw pointers.
+            Body::Intrinsic { name, .. } if name == crate::byte_compares::COMPARE_BYTES => {}
             Body::Intrinsic { .. } => {
                 out.insert(Blocker::Intrinsic(*f));
             }

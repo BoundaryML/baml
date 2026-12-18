@@ -35,7 +35,7 @@ impl Choices {
         &mut self,
         k: &mut TranslatedCrate,
         mut plan: specialize::Plan,
-        generic: &BTreeSet<FunDeclId>,
+        wanted: &specialize::Wants,
     ) {
         while !plan.is_empty() {
             for f in plan.callers() {
@@ -45,7 +45,7 @@ impl Choices {
             let new = self.specializer.apply(k, plan);
             // The types of a copy can tell which function converts.
             conversions::resolve(k, &new);
-            plan = self.specializer.plan(&self.cx(k), new, generic);
+            plan = self.specializer.plan(&self.cx(k), new, wanted);
         }
     }
 
@@ -86,10 +86,14 @@ pub(crate) fn settle(
         let (callers, generic) = specialize::candidates(&cx, &boundary, &|krate| {
             sources.crates.get(krate).is_some_and(|k| k.member)
         });
-        let plan = choices.specializer.plan(&cx, callers, &generic);
+        let wanted = specialize::Wants {
+            generic,
+            handles: boundary.bound_types.keys().cloned().collect(),
+        };
+        let plan = choices.specializer.plan(&cx, callers, &wanted);
         if !plan.is_empty() {
             drop(cx);
-            choices.copy(&mut data.translated, plan, &generic);
+            choices.copy(&mut data.translated, plan, &wanted);
             stages.done("settle: copies");
             continue;
         }

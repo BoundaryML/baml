@@ -10,10 +10,10 @@
 
 use crate::boundary::{self, Blocker, Boundary};
 use crate::cx::{Adt, Cx};
-use crate::inst;
+use crate::inst::{self, TypeInst};
 use crate::visit::VisitOnce;
 use charon_lib::ast::{
-    AstVisitable, Body, BoxedArgs, Disambiguator, FnPtr, FnPtrKind, FunDeclId, FunSource,
+    AstVisitable, Body, BoxedArgs, Disambiguator, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSource,
     GenericArgs, GenericParams, ItemId, Name, PathElem, Region, TraitRef, TraitRefKind,
     TranslatedCrate, Ty, TyKind, TypeDeclId, TypeDeclRef, TypeSource,
 };
@@ -120,7 +120,7 @@ impl Specializer {
         &self,
         cx: &Cx,
         callers: impl IntoIterator<Item = FunDeclId>,
-        generic: &BTreeSet<FunDeclId>,
+        wanted: &Wants,
     ) -> Plan {
         let mut plan = Plan::default();
         let mut known: BTreeSet<Key> = self.copies.keys().cloned().collect();
@@ -133,14 +133,14 @@ impl Specializer {
             let mut calls = BTreeMap::new();
             d.body.visit_once(|f: &FnPtr| {
                 for m in called_for(cx, f) {
-                    if let Some(w) = wanted_use(cx, generic, &m)
+                    if let Some(w) = wanted_use(cx, wanted, &m)
                         && known.insert(w.key.clone())
                     {
                         *counts.entry(w.key.0).or_default() += 1;
                         plan.new.push(w);
                     }
                 }
-                let Some(w) = wanted_use(cx, generic, f) else {
+                let Some(w) = wanted_use(cx, wanted, f) else {
                     return;
                 };
                 if !known.contains(&w.key) {
@@ -187,7 +187,17 @@ impl Specializer {
     }
 }
 
-fn wanted_use(cx: &Cx, generic: &BTreeSet<FunDeclId>, f: &FnPtr) -> Option<Wanted> {
+/// What tells the uses of generic functions that get copies.
+pub(crate) struct Wants {
+    /// The generic functions that stay in Rust for reasons a copy may not
+    /// have.
+    pub generic: BTreeSet<FunDeclId>,
+    /// The uses of types that are handles.
+    pub handles: BTreeSet<TypeInst>,
+}
+
+fn wanted_use(cx: &Cx, wanted: &Wants, f: &FnPtr) -> Option<Wanted> {
+    let generic = &wanted.generic;
     let (id, args) = inst::callee(cx, f)?;
     let d = &cx.k.fun_decls[id];
     if is_concrete(&d.generics)
@@ -200,6 +210,7 @@ fn wanted_use(cx: &Cx, generic: &BTreeSet<FunDeclId>, f: &FnPtr) -> Option<Wante
             || cx.wraps_list(&d.signature, &args)
             || cx.gives_items(&d.signature, &d.generics)
             || cx.wraps_future(d, &args)
+            || takes_handle(cx, &wanted.handles, d, &args)
             || cx.cloned_arg(f, false).is_some())
     {
         return None;
@@ -225,6 +236,24 @@ fn key_of(cx: &Cx, id: FunDeclId, args: &GenericArgs) -> (Key, String) {
     }
     key.extend(args.const_generics.iter().map(|c| format!("{c:?}")));
     ((id, key.join(", ")), types.join("_"))
+}
+
+/// Whether the function `d` has in its signature a type with parameters
+/// whose use at `args` is a handle: the generic function has the class.
+fn takes_handle(cx: &Cx, handles: &BTreeSet<TypeInst>, d: &FunDecl, args: &GenericArgs) -> bool {
+    let mut takes = false;
+    let sig = &d.signature;
+    for t in sig.inputs.iter().chain([&sig.output]) {
+        t.visit_once(|r: &TypeDeclRef| {
+            if inst::is_concrete(&r.generics) {
+                return;
+            }
+            let at = inst::try_instantiate(r.clone(), args);
+            let used = at.and_then(|r| inst::type_use(cx, &r));
+            takes |= used.is_some_and(|u| handles.contains(&u));
+        });
+    }
+    takes
 }
 
 fn is_concrete(g: &GenericParams) -> bool {
