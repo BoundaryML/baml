@@ -35,6 +35,8 @@ pub(crate) struct Specializer {
     counts: BTreeMap<FunDeclId, usize>,
     /// What names the types each copy is for.
     pub names: BTreeMap<FunDeclId, String>,
+    /// The function each copy is of, and the arguments it is the copy for.
+    pub origins: BTreeMap<FunDeclId, (FunDeclId, GenericArgs)>,
     /// The calls in each function that may be of a generic function, each
     /// once, in the order of its body.
     calls: RefCell<FxHashMap<FunDeclId, Rc<[FnPtr]>>>,
@@ -191,6 +193,7 @@ impl Specializer {
             *self.counts.entry(w.key.0).or_default() += 1;
             let copy = Copier::of(k, w.key.0).copy_fn(w.key.0, &w.args);
             self.names.insert(copy, w.types);
+            self.origins.insert(copy, (w.key.0, w.args));
             self.copies.insert(w.key, copy);
         }
         for (caller, calls) in plan.calls {

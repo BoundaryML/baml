@@ -184,6 +184,8 @@ pub(crate) struct Cx<'a> {
     /// `Self` of.
     projecting: RefCell<Vec<(TraitRef, AssocTypeId)>>,
     pub copy_ids: BTreeMap<crate::specialize::Key, FunDeclId>,
+    /// The function each copy is of, and the arguments it is the copy for.
+    pub copy_origins: BTreeMap<FunDeclId, (FunDeclId, GenericArgs)>,
     /// What [`crate::traits::dispatched`] gives for the boundary.
     pub dispatched: RefCell<crate::traits::Dispatched>,
     /// The impls whose classes of [`crate::stand_ins`] calls make.
@@ -591,6 +593,7 @@ impl<'a> Cx<'a> {
             drop_fns: RefCell::default(),
             projecting: RefCell::default(),
             copy_ids: BTreeMap::new(),
+            copy_origins: BTreeMap::new(),
             dispatched: RefCell::default(),
             stand_ins: RefCell::default(),
             not_send: RefCell::default(),

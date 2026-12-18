@@ -15,11 +15,12 @@ use crate::cx::{Adt, Apart, Cx, StdError, Time};
 use crate::inst::{FnInst, TypeInst};
 use crate::outline::{self, Exit, Outline, Pass};
 use crate::patch::{Krate, Sources};
+use crate::visit::VisitOnce;
 use anyhow::Result;
 use charon_lib::ast::{
     Field, FieldId, FunDecl, FunDeclId, FunSource, GlobalDeclId, GlobalSource, ImplElem, IntegerTy,
-    ItemId, PathElem, RefKind, Region, ScalarTy, TraitDeclRef, Ty, TyKind, TypeDeclId,
-    TypeDeclKind, TypeDeclRef, Variant, VariantId,
+    ItemId, PathElem, RefKind, Region, ScalarTy, TraitDeclRef, Ty, TyKind, TypeDbVar, TypeDeclId,
+    TypeDeclKind, TypeDeclRef, TypeVarId, Variant, VariantId,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -453,9 +454,47 @@ impl Gen<'_, '_> {
         Ok(format!("{path}<{}>", args.join(", ")))
     }
 
+    /// The type arguments of the call of `d` for the use `f`, where rustc
+    /// can't infer them: a type parameter of the function that its signature
+    /// leaves out. `own` tells the parameters of the function from those of
+    /// the impl it is in.
+    fn type_args(
+        &self,
+        d: &FunDecl,
+        f: &FnInst,
+        own: impl Fn(TypeVarId) -> bool,
+    ) -> Result<String, String> {
+        let (of, args) = match self.cx.copy_origins.get(&d.def_id) {
+            Some((of, args)) => (&self.cx.k.fun_decls[*of], args),
+            None if f.is_whole() => return Ok(String::new()),
+            None => (d, &f.args),
+        };
+        let mut inferred = BTreeSet::new();
+        let signature = of.signature.inputs.iter().chain([&of.signature.output]);
+        for t in signature {
+            t.visit_once(|v: &TypeDbVar| {
+                inferred.insert(crate::iter::var(*v));
+            });
+        }
+        let mut own = of.generics.types.iter().filter(|p| own(p.index)).peekable();
+        if own.peek().is_none() || own.clone().all(|p| inferred.contains(&p.index)) {
+            return Ok(String::new());
+        }
+        let named = own
+            .map(|p| match args.types.get(p.index) {
+                Some(_) if p.name.starts_with("impl ") => {
+                    Err("a type parameter the call can't name".to_owned())
+                }
+                Some(t) => self.ty(t),
+                None => Err("a type parameter with no argument".to_owned()),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(format!("::<{}>", named.join(", ")))
+    }
+
     /// The binding body for the use `f` of `d`. A generic function's own
     /// type arguments are left to rustc, which infers them from the
-    /// arguments' and the result's types.
+    /// arguments' and the result's types, but for [`Self::type_args`].
     fn body(&self, d: &FunDecl, f: &FnInst) -> Result<String, String> {
         let sig = boundary::signature(self.cx, d, f);
         let made = self.made_test(d.def_id);
@@ -487,9 +526,25 @@ impl Gen<'_, '_> {
         let args = args.join(", ");
         let call = match &d.src {
             FunSource::Normal if made => format!("{}({args})", self.made_test_path(d.def_id)?),
-            FunSource::Normal => format!("{}({args})", self.fn_path(d.def_id)?),
+            FunSource::Normal => format!(
+                "{}{}({args})",
+                self.fn_path(d.def_id)?,
+                self.type_args(d, f, |_| true)?
+            ),
             FunSource::AdtConstructor => format!("{}({args})", self.item_path(d.def_id)?),
             FunSource::InherentImpl { self_ty } => {
+                // An impl's own parameters are those its type names.
+                let mut of_impl = BTreeSet::new();
+                let declared = match self.cx.copy_origins.get(&d.def_id) {
+                    Some((of, _)) => match &self.cx.k.fun_decls[*of].src {
+                        FunSource::InherentImpl { self_ty } => self_ty,
+                        _ => return Err("a copy of a method that is of no impl".into()),
+                    },
+                    None => self_ty,
+                };
+                declared.visit_once(|v: &TypeDbVar| {
+                    of_impl.insert(crate::iter::var(*v));
+                });
                 let self_ty = if f.is_whole() {
                     self_ty.clone()
                 } else {
@@ -507,9 +562,10 @@ impl Gen<'_, '_> {
                 let module = module.collect::<Vec<_>>().join("::");
                 let name = self.cx.short(d.def_id);
                 format!(
-                    "<{}>::{}({args})",
+                    "<{}>::{}{}({args})",
                     self.ty(&self_ty)?,
-                    ident(&self.sources.method_name(&module, &name))
+                    ident(&self.sources.method_name(&module, &name)),
+                    self.type_args(d, f, |v| !of_impl.contains(&v))?
                 )
             }
             FunSource::TraitImpl { trait_ref, .. } => format!(

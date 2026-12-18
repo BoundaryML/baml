@@ -35,12 +35,14 @@ impl Choices {
     ) -> impl Fn() -> cx::Cx<'k> + Sync + use<'s, 'k> {
         let (scalars, conventions) = (&self.scalars, &self.conventions);
         let (names, copies) = (&self.specializer.names, &self.specializer.copies);
+        let origins = &self.specializer.origins;
         move || {
             let mut cx = cx::Cx::new(k);
             cx.scalars.clone_from(scalars);
             cx.conventions.clone_from(conventions);
             cx.copies.clone_from(names);
             cx.copy_ids.clone_from(copies);
+            cx.copy_origins.clone_from(origins);
             cx
         }
     }
