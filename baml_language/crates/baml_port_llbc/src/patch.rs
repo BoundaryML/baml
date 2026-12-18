@@ -1021,7 +1021,7 @@ impl Patcher<'_> {
                     let here = format!("{path}::{}", f.sig.ident.unraw());
                     if self.tested && harness {
                         f.attrs.retain(|a| !a.path().is_ident("test"));
-                        self.sources.plain_tests.insert(here.clone());
+                        self.sources.plain_tests.insert(here);
                         harness = false;
                     } else if self.tested && test && f.attrs.iter().any(expands) {
                         // What the macro makes of a test is only in the
