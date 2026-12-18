@@ -1,7 +1,8 @@
 //! Values that stand in for those of a type BAML can't implement an
 //! interface for: an enum, which is a union of classes, an `Option`, `()`,
 //! or a type that shares its BAML type with another that has the interface
-//! (`u8` and `i64` are both `int`).
+//! (`u8` and `i64` are both `int`), or a type parameter that has the
+//! interface through an `impl<T: Bound> Trait for T`.
 //!
 //! A type parameter bounded by an interface takes a class that implements
 //! it. So each impl of a ported trait for such a type has a class of its
@@ -142,9 +143,14 @@ impl Lower<'_, '_> {
             TyKind::TypeVar(v) => Some(var(*v)),
             _ => None,
         };
+        let peeled = crate::std_table::peeled(t);
         // An impl that forwards to what the type refers to.
         let pointee = match self_ty.kind() {
-            TyKind::TypeVar(_) => return if parts.is_empty() { Ok(None) } else { Err(()) },
+            TyKind::TypeVar(_) if !parts.is_empty() => return Err(()),
+            // Each type that has an `impl<T: Bound> Trait for T` has an
+            // `implements` of its own, which a type parameter has none of.
+            TyKind::TypeVar(_) if !matches!(peeled.kind(), TyKind::TypeVar(_)) => return Ok(None),
+            TyKind::TypeVar(_) => None,
             TyKind::Ref(_, t, RefKind::Shared) => Some(t),
             TyKind::Ref(..) => return if parts.is_empty() { Ok(None) } else { Err(()) },
             TyKind::Adt(a) if matches!(cx.adt(a), Adt::Box | Adt::Shared) => {
@@ -160,7 +166,6 @@ impl Lower<'_, '_> {
             let v = item(pointee).ok_or(())?;
             return Ok(parts.remove(&v));
         }
-        let peeled = crate::std_table::peeled(t);
         let ty = self.ty(peeled);
         // The one part that changes, when the type is made of it alone.
         let inner = match (parts.pop_first(), parts.is_empty()) {

@@ -130,4 +130,5 @@ fixtures!(
     enum_self,
     option_orders,
     object_displays,
+    blanket_objects,
 );
