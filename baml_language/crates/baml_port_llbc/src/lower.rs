@@ -1718,8 +1718,11 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let call = crate::iter::marked_next(self, f, it, &arg_tys[0], call);
                 return Mapped::Expr(call);
             }
-            if in_out.is_empty() || self.cx.rust_call_ref(f).is_some() {
+            if self.cx.rust_call_ref(f).is_some() {
                 return Mapped::Expr(call);
+            }
+            if in_out.is_empty() {
+                return Mapped::Expr(self.held_as(call, &d.signature.output, &dest.ty));
             }
             let (stmts, ret) = self.in_out_call(call, &in_out, &places, &arg_tys, &dest.ty);
             return Mapped::StmtsThen(stmts, ret);
@@ -1732,7 +1735,10 @@ impl<'a, 'b> Lower<'a, 'b> {
         if let Some(e) = self.trait_call(f, &args, &arg_tys) {
             let in_out = self.declared_in_out(f);
             if in_out.is_empty() {
-                return Mapped::Expr(e);
+                return Mapped::Expr(match self.declared_output(f) {
+                    Some(declared) => self.held_as(e, &declared, &dest.ty),
+                    None => e,
+                });
             }
             let (stmts, ret) = self.in_out_call(e, &in_out, &args, &arg_tys, &dest.ty);
             return Mapped::StmtsThen(stmts, ret);
@@ -2408,6 +2414,15 @@ impl<'a, 'b> Lower<'a, 'b> {
         (methods.get(*mid)).map_or(vec![], |m| {
             self.cx.declared_in_out(&m.skip_binder.signature)
         })
+    }
+
+    /// What the trait method `f` is declared to give.
+    fn declared_output(&self, f: &FnPtr) -> Option<Ty> {
+        let FnPtrKind::Trait(tref, mid) = &*f.kind else {
+            return None;
+        };
+        let methods = &self.cx.k.trait_decls[tref.trait_decl_ref.id].methods;
+        Some(methods.get(*mid)?.skip_binder.signature.output.clone())
     }
 
     /// A method of a local trait called through a clause: `x.m(..)` when it

@@ -18,6 +18,13 @@ impl<T: Parse> Seed for PhantomData<T> {
         T::parse(source)
     }
 }
+struct Maybe;
+impl Seed for Maybe {
+    type Value = Option<String>;
+    fn make<S: Source>(self, source: &mut S) -> Result<Option<String>, String> {
+        Ok(source.word().filter(|word| word != "-"))
+    }
+}
 trait Access {
     fn next_seed<K: Seed>(&mut self, seed: K) -> Result<Option<K::Value>, String>;
     fn next<T: Parse>(&mut self) -> Result<Option<T>, String> {
@@ -78,6 +85,9 @@ fn entry<A: Access>(access: &mut A) -> Result<(String, u32), String> {
     };
     Ok((name.0, count.0))
 }
+fn maybe(text: &str) -> Result<Option<Option<String>>, String> {
+    words(text).next_seed(Maybe)
+}
 fn read(text: &str) -> Result<(String, u32), String> {
     entry(&mut words(text))
 }
@@ -87,6 +97,8 @@ fn seeds_make_values() {
     assert_eq!(read("a 3"), Ok(("a".to_string(), 3)));
     assert_eq!(read("c"), Err("missing count".to_string()));
     assert_eq!(read("d x"), Err("bad count x".to_string()));
+    assert_eq!(maybe("-"), Ok(Some(None)));
+    assert_eq!(maybe("e"), Ok(Some(Some("e".to_string()))));
 }
 
 fn main() {}

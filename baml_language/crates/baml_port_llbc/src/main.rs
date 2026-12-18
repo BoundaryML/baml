@@ -62,6 +62,7 @@ mod settle;
 mod shim;
 mod sizes;
 mod slice_casts;
+mod somes;
 mod specialize;
 mod stand_ins;
 mod statics;

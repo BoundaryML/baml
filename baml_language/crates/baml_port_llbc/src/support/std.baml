@@ -68,6 +68,23 @@ function some_or<T>(x: root.Some<T>?, default: T) -> T {
   }
 }
 
+/// An `Option` whose value is in a `Some`, as code that knows the value is
+/// never `null` holds it.
+function some_value<T>(x: root.Some<T>?) -> T? {
+  match (x) {
+    null => null,
+    let some: root.Some<T> => some.value,
+  }
+}
+
+/// `some_value` of what a `Result` holds.
+function ok_some_value<T, E>(r: root.Ok<root.Some<T>?> | root.Err<E>) -> root.Ok<T?> | root.Err<E> {
+  match (r) {
+    let o: root.Ok<root.Some<T>?> => root.Ok { value: some_value(o.value) },
+    let e: root.Err<E> => e,
+  }
+}
+
 function option_filter<T>(x: T?, p: (T) -> bool) -> T? {
   match (x) {
     null => null,
