@@ -515,7 +515,7 @@ fn changed_dependency(
         resolved
             .dependencies
             .iter()
-            .flat_map(|dependency| &dependency.files)
+            .flat_map(|dependency| dependency.files.iter())
     };
     let before = files_at(root, commit, loaded().map(|(path, _)| path.clone()))?;
     Ok(loaded()

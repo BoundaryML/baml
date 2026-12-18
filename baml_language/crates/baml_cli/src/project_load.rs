@@ -1,10 +1,11 @@
 //! Which package a command acts on, and reading that package into memory.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Deref,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
 };
 
 use anyhow::{Context, Result};
@@ -237,6 +238,34 @@ impl Scope {
     /// [`Self::find`], where being in no project is an error too.
     pub(crate) fn open(from: Option<&Path>) -> Result<Self> {
         if let Some(scope) = Self::find(from)? {
+            return Ok(scope);
+        }
+        Err(not_in_a_project(from)?)
+    }
+
+    /// Like [`Self::open`], except a dependency that can't be used is no error,
+    /// and a standalone package with `baml_src/` tolerates manifest errors
+    /// (matching [`resolve_leniently`] without weakening explicit `-p <NAME>`
+    /// selection).
+    pub(crate) fn open_lenient(from: Option<&Path>) -> Result<Self> {
+        let (start, location) = locate(from)?;
+        if location.workspace.is_none()
+            && let Some(root) = location.package.as_ref()
+        {
+            if from.is_some() {
+                refuse_unread_files(&start, &location)?;
+            }
+            let package = Selected::alone(root);
+            if !project_source_root(root).is_dir() {
+                return Err(Problems(package.problems.clone()).into());
+            }
+            return Ok(Self {
+                workspace: None,
+                packages: vec![package],
+                here: Some(root.clone()),
+            });
+        }
+        if let Some(scope) = Self::look(from, true)? {
             return Ok(scope);
         }
         Err(not_in_a_project(from)?)
@@ -498,18 +527,34 @@ pub(crate) struct ResolvedPackage {
     /// What its `baml.toml` says it is.
     pub claim: PackageClaim,
     /// Discovered `.baml` files with contents, in discovery (sorted) order.
-    pub files: Vec<(PathBuf, String)>,
+    /// Shared via `Arc` so multi-member workspace loads read and retain each
+    /// dependency's sources at most once.
+    pub files: Arc<[(PathBuf, String)]>,
     /// Direct dependency edges `(edge_name, canonical_dep_root)`.
     pub dep_edges: Vec<DepEdge>,
 }
 
+type SourceCache = HashMap<PathBuf, Arc<[(PathBuf, String)]>>;
+
 impl ResolvedPackage {
-    fn read(package: &Package, dep_edges: Vec<DepEdge>) -> Result<Self> {
+    fn read(
+        package: &Package,
+        dep_edges: Vec<DepEdge>,
+        source_cache: &mut SourceCache,
+    ) -> Result<Self> {
+        let key = canonicalize_lossy(&package.root);
+        let files = if let Some(cached) = source_cache.get(&key) {
+            Arc::clone(cached)
+        } else {
+            let loaded: Arc<[(PathBuf, String)]> = read_sources(&package.root)?.into();
+            source_cache.insert(key, Arc::clone(&loaded));
+            loaded
+        };
         Ok(Self {
             root: package.root.clone(),
             name: package.name.clone(),
             claim: manifest::package_claim(&package.manifest),
-            files: read_sources(&package.root)?,
+            files,
             dep_edges,
         })
     }
@@ -545,7 +590,7 @@ impl ResolvedProject {
 }
 
 /// Reads the sources of the packages that one package uses.
-struct Walk<'a> {
+struct Walk<'a, 'c> {
     packages: &'a Packages<'static>,
     /// Leave out an unusable dependency instead of failing.
     lenient: bool,
@@ -553,9 +598,11 @@ struct Walk<'a> {
     done: Vec<ResolvedPackage>,
     /// The packages from the first one to the one being read, with their names.
     stack: Vec<(PathBuf, &'a str)>,
+    /// Shared cache of raw package sources keyed by canonical package root.
+    source_cache: &'c mut SourceCache,
 }
 
-impl<'a> Walk<'a> {
+impl<'a> Walk<'a, '_> {
     fn edges(&mut self, package: &'a Package) -> Result<Vec<DepEdge>> {
         let mut edges = Vec::new();
         for dependency in &package.dependencies {
@@ -595,7 +642,11 @@ impl<'a> Walk<'a> {
             self.stack.push((root.to_path_buf(), &package.name));
             let dep_edges = self.edges(package);
             self.stack.pop();
-            self.done.push(ResolvedPackage::read(package, dep_edges?)?);
+            self.done.push(ResolvedPackage::read(
+                package,
+                dep_edges?,
+                self.source_cache,
+            )?);
         }
         Ok(root.to_path_buf())
     }
@@ -634,16 +685,38 @@ pub(crate) fn resolve_package(package: &Selected) -> Result<ResolvedProject> {
     Ok(resolved)
 }
 
-fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
+pub(crate) fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
+    let mut source_cache = SourceCache::new();
+    read_package_with_cache(selected, lenient, &mut source_cache)
+}
+
+/// Read every selected workspace package leniently, sharing a canonical-root
+/// source cache so shared dependencies are read from disk and retained in
+/// memory only once per workspace request.
+pub(crate) fn read_packages_lenient(selected: &[Selected]) -> Result<Vec<ResolvedProject>> {
+    let mut source_cache = SourceCache::new();
+    let mut resolved = Vec::with_capacity(selected.len());
+    for pkg in selected {
+        resolved.push(read_package_with_cache(pkg, true, &mut source_cache)?);
+    }
+    Ok(resolved)
+}
+
+fn read_package_with_cache(
+    selected: &Selected,
+    lenient: bool,
+    source_cache: &mut SourceCache,
+) -> Result<ResolvedProject> {
     let mut walk = Walk {
         packages: &selected.packages,
         lenient,
         done: Vec::new(),
         stack: vec![(canonicalize_lossy(&selected.root), &selected.name)],
+        source_cache,
     };
     let dep_edges = walk.edges(selected)?;
     let mut packages = walk.done;
-    packages.push(ResolvedPackage::read(selected, dep_edges)?);
+    packages.push(ResolvedPackage::read(selected, dep_edges, source_cache)?);
     let roots: Vec<PathBuf> = packages
         .iter()
         .map(|package| package.root.clone())
@@ -661,7 +734,7 @@ fn read_package(selected: &Selected, lenient: bool) -> Result<ResolvedProject> {
 /// Take out of `files` those of other packages that are in the `baml_src/` of
 /// the one at `root`. Discovery stops at an inner `baml.toml` by itself; this is
 /// for a package without one.
-fn leave_to_inner_packages(root: &Path, files: &mut Vec<(PathBuf, String)>, roots: &[PathBuf]) {
+fn leave_to_inner_packages(root: &Path, files: &mut Arc<[(PathBuf, String)]>, roots: &[PathBuf]) {
     let source_root = project_source_root(root);
     let resolved = canonicalize_lossy(&source_root);
     let inner: Vec<PathBuf> = roots
@@ -671,7 +744,19 @@ fn leave_to_inner_packages(root: &Path, files: &mut Vec<(PathBuf, String)>, root
             Some(source_root.join(other.strip_prefix(&resolved).ok()?))
         })
         .collect();
-    files.retain(|(path, _)| !inner.iter().any(|root| path.starts_with(root)));
+    if inner.is_empty()
+        || !files
+            .iter()
+            .any(|(path, _)| inner.iter().any(|root| path.starts_with(root)))
+    {
+        return;
+    }
+    *files = files
+        .iter()
+        .filter(|(path, _)| !inner.iter().any(|root| path.starts_with(root)))
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
 }
 
 /// The package introspection (`describe`, `mir`, `run -e`) acts on, or `None`
@@ -785,15 +870,22 @@ pub(crate) fn build_db_from_packages(
     for package in used {
         let from = canonicalize_lossy(&package.root);
         for (name, target) in &package.dep_edges {
-            // Resolution has refused reserved names and cycles already, or left
-            // them out.
-            let _ = db.add_dependency(
+            // Lenient workspace loading resolves each member independently, so
+            // a dependency cycle between two members can leave each member with
+            // its own outgoing edge. Preserve `ProjectDatabase`'s acyclic
+            // invariant without silently hiding which alias was omitted.
+            if let Err(err) = db.add_dependency(
                 roots[&from],
                 Dependency {
                     name: Name::new(name),
                     root: roots[&canonicalize_lossy(target)],
                 },
-            );
+            ) {
+                crate::reporter::print_warning_once(format!(
+                    "omitting dependency `{name}` of package `{}`: {err}",
+                    package.name
+                ));
+            }
         }
     }
     Ok((db, workspaces))
