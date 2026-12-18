@@ -129,4 +129,5 @@ fixtures!(
     futures,
     enum_self,
     option_orders,
+    object_displays,
 );

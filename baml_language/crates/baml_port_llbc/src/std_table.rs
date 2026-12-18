@@ -695,6 +695,15 @@ pub(crate) fn call(
         "ToString for T::to_string" if crate::debug::is_io_kind(l.cx, peeled(&tys[0])) => {
             rstd(l, "io_kind_text", vec![], args)
         }
+        "ToString for T::to_string"
+            if let Some(f) =
+                shown_by(l.cx, &tys[0]).and_then(|t| crate::traits::object_text(l.cx, &t, l.g)) =>
+        {
+            Expr::Call(
+                vec![f],
+                vec![take(&mut args, 0), Expr::Lit(Lit::Bool(false))],
+            )
+        }
         "ToString for T::to_string" => take(&mut args, 0).method("to_string", vec![]),
 
         // ---- Vec and slices ----
@@ -1447,6 +1456,12 @@ pub(crate) fn call(
             let mut r = vec![take(&mut args, 0)];
             let t = targs.first();
             if let Some(f) = t.and_then(|t| fmt_accessor(l, t, debug)) {
+                r.push(Expr::Path(vec![f]));
+            } else if !debug
+                && let Some(f) = t
+                    .and_then(|t| shown_by(l.cx, t))
+                    .and_then(|t| crate::traits::object_text(l.cx, &t, l.g))
+            {
                 r.push(Expr::Path(vec![f]));
             } else if !debug && t.is_some_and(|t| is_support(l, peeled(t), crate::any_error::CLASS))
             {

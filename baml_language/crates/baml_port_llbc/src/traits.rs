@@ -247,7 +247,8 @@ fn handle_displays(cx: &Cx, boundary: &Boundary) -> Vec<(Vec<String>, b::Item)> 
 }
 
 /// `impl Display` as `implements baml.ToString`, so `${x}` formats through
-/// the ported `fmt`.
+/// the ported `fmt`. One for a trait object is a function, [`object_text`]:
+/// an interface implements no other.
 fn display(
     cx: &Cx,
     boundary: &Boundary,
@@ -262,6 +263,7 @@ fn display(
     if !emitted(cx, boundary, fmt) {
         return None;
     }
+    let object = matches!(self_ty.kind(), TyKind::DynTrait(_));
     let interface = B::Named("baml.ToString".into());
     let mut targets = cx.quiet(|| targets(cx, self_ty, &imp.generics, boundary));
     targets.retain(|t| {
@@ -271,39 +273,75 @@ fn display(
         return None;
     }
     cx.need(crate::cx::Support::Std);
+    let (receiver, alternate) = if object {
+        ("this", b::Expr::var("alternate"))
+    } else {
+        ("self", b::Expr::Bool(false))
+    };
     let f = b::Expr::Construct(
         "root.rstd.Formatter".into(),
         vec![],
         vec![
             ("out".into(), b::Expr::String(String::new())),
-            ("alternate".into(), b::Expr::Bool(false)),
+            ("alternate".into(), alternate),
         ],
     );
     let body = b::Body::Value(
         vec![
             b::Stmt::Let("f".into(), None, f),
             b::Stmt::Eval(
-                b::Expr::var(cx.fn_ref(fmt)).call(vec![b::Expr::var("self"), b::Expr::var("f")]),
+                b::Expr::var(cx.fn_ref(fmt)).call(vec![b::Expr::var(receiver), b::Expr::var("f")]),
             ),
         ],
         b::Expr::var("f").field("out"),
     );
-    let implements = |target| b::Item::Implements {
-        params: vec![],
-        interface: interface.clone(),
-        target,
-        types: vec![],
-        methods: vec![b::Item::Function(b::Function {
-            name: "to_string".into(),
-            params: vec![("self".into(), B::Named("Self".into()))],
-            result: B::String,
-            body: body.clone(),
-        })],
+    let item = |target| {
+        if object {
+            return b::Item::Function(b::Function {
+                name: format!("{}{OBJECT_TEXT}", cx.fn_name(fmt)),
+                params: vec![(receiver.into(), target), ("alternate".into(), B::Bool)],
+                result: B::String,
+                body: body.clone(),
+            });
+        }
+        b::Item::Implements {
+            params: vec![],
+            interface: interface.clone(),
+            target,
+            types: vec![],
+            methods: vec![b::Item::Function(b::Function {
+                name: "to_string".into(),
+                params: vec![(receiver.into(), B::Named("Self".into()))],
+                result: B::String,
+                body: body.clone(),
+            })],
+        }
     };
-    Some((
-        cx.ns_of(imp.def_id),
-        targets.into_iter().map(implements).collect(),
-    ))
+    Some((cx.ns_of(fmt), targets.into_iter().map(item).collect()))
+}
+
+/// What follows the name of the `fmt` of an `impl Display for dyn Trait` in
+/// that of the function that gives the text.
+const OBJECT_TEXT: &str = "_text";
+
+/// The function that gives the text of a `t`, a trait object with an
+/// `impl Display for dyn Trait`: it takes the object and whether the format
+/// is the alternate one, as an accessor that formats a handle does.
+pub(crate) fn object_text(cx: &Cx, t: &Ty, g: &GenericParams) -> Option<String> {
+    let TyKind::DynTrait(_) = t.kind() else {
+        return None;
+    };
+    let object = cx.ty(t, g);
+    let fmt = cx.k.trait_impls.iter().find_map(|imp| {
+        let self_ty = imp.impl_trait.generics.types.get(TypeVarId::new(0))?;
+        let found = imp.item_meta.is_local
+            && imp.generics.types.is_empty()
+            && matches!(self_ty.kind(), TyKind::DynTrait(_))
+            && cx.item_key(imp.impl_trait.id) == "core::fmt::Display"
+            && cx.ty(self_ty, &imp.generics) == object;
+        found.then(|| imp.methods.iter().next())?
+    })?;
+    Some(format!("{}{OBJECT_TEXT}", cx.fn_ref(fmt.skip_binder.id)))
 }
 
 /// Whether `id` has a BAML definition to delegate to.
