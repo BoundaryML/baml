@@ -333,20 +333,43 @@ pub struct ResolvedInterface<'db> {
     pub qtn: DeclName,
 }
 
-/// Whether `arg` (already [normalized](baml_type::normalize::TypeContext::normalize)) implements
-/// the interface `bound`. A bound is an *implements* relation, never the subset `is_subtype`: only
-/// concrete types implement interfaces, so a union/existential that passes a subtype check is not
-/// an implementor. A concrete type implements `bound` through its impls; a bounded type variable
-/// or associated-type projection is filled by a concrete type satisfying its own carried bound, so
-/// it satisfies `bound` iff one of those bounds is, or transitively requires, `bound`. An error
-/// sentinel is treated as satisfying it (its own diagnostic covers it — no cascade).
+/// Whether a type of this kind can implement an interface: a concrete type, or a variable that only
+/// a concrete type fills. `normalized` is already
+/// [normalized](baml_type::normalize::TypeContext::normalize). An error sentinel counts, since it
+/// has its own report.
+pub(crate) fn can_implement(normalized: &Ty) -> bool {
+    normalized.is_concrete()
+        || matches!(
+            normalized,
+            Ty::TypeVar(..) | Ty::AssociatedTypeProjection { .. } | Ty::Error
+        )
+}
+
+/// Whether `arg` (already [normalized](baml_type::normalize::TypeContext::normalize)) can fill a
+/// type variable bounded by `bound`: a type parameter, or an associated type. A bound is an
+/// *implements* relation, never the subset `is_subtype`: only concrete types implement interfaces,
+/// so a literal type, a union or an existential that passes a subtype check is not an implementor.
+/// Every type implements a structural interface, so those ask nothing of `arg`. A concrete type
+/// implements `bound` through its impls; a bounded type variable or associated-type projection is
+/// filled by a concrete type satisfying its own carried bound, so it satisfies `bound` iff one of
+/// those bounds is, or transitively requires, `bound`. An error sentinel is treated as satisfying
+/// it (its own diagnostic covers it — no cascade).
 pub fn normalized_arg_implements_bound(
-    ctx: &impl baml_type::normalize::TypeContext,
+    ctx: &crate::facts::Facts<'_>,
     arg: &Ty,
     bound: &baml_type::Interface,
 ) -> bool {
+    use baml_type::normalize::TypeContext as _;
+
     let carried_bounds = match arg {
         Ty::Error => return true,
+        // An interface used as a type implements no interface, not even itself.
+        Ty::Interface(..) => {
+            return crate::impls::is_structural_interface(
+                ctx.db(),
+                &baml_type::interned::InferInterface::from_constraint(bound),
+            );
+        }
         Ty::TypeVar(name) => ctx.type_var_bound(name),
         Ty::AssociatedTypeProjection {
             interface, member, ..
@@ -1524,11 +1547,7 @@ fn check_head_args(
             ) || (crate::impls::structural_interface(db, &bound.name)
                 .is_some_and(baml_type::StructuralInterface::is_conditional)
                 && normalized_arg_implements_bound(facts, &arg, &bound))
-                || arg.is_concrete()
-                || matches!(
-                    arg,
-                    Ty::TypeVar(..) | Ty::AssociatedTypeProjection { .. } | Ty::Error
-                );
+                || can_implement(&arg);
             if !admissible {
                 errors.push(TirTypeError::BoundedTypeArgNotConcrete {
                     arg: actual.clone(),

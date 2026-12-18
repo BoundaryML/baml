@@ -8,7 +8,7 @@
 
 use baml_type::{
     DeclName, Name,
-    interned::{InferInterface, InferTy, Ty},
+    interned::{InferInterface, Ty},
 };
 
 use crate::impls::{resolve_impl, resolved_pin};
@@ -143,12 +143,8 @@ pub fn operator_method<'db>(
     lhs: &Ty,
     rhs: Option<&Ty>,
 ) -> Option<baml_compiler2_hir::loc::FunctionLoc<'db>> {
-    let widen = |ty: &Ty| match ty.kind() {
-        InferTy::Literal(literal, _) => Ty::intern(crate::infer::literal_base(literal)),
-        _ => ty.clone(),
-    };
-    let lhs = widen(lhs);
-    let rhs = rhs.map(widen);
+    let lhs = crate::impls::concrete_base(db, lhs);
+    let rhs = rhs.map(|rhs| crate::impls::concrete_base(db, rhs));
     let method_name = Name::new(dispatch.method);
 
     if let Some(goal) = operator_goal(db, dispatch.interface, rhs.as_ref())

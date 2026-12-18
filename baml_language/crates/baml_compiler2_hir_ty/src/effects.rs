@@ -2922,7 +2922,7 @@ fn source_implementation<'db>(
     view: &baml_type::Ty,
     method: &Name,
 ) -> Option<FunctionLoc<'db>> {
-    let concrete = crate::impls::try_interned_ty(concrete)?;
+    let concrete = crate::impls::concrete_base(db, &crate::impls::try_interned_ty(concrete)?);
     let goal = baml_type::interned::InferInterface::from_constraint(&view.as_interface()?);
     let implementation = crate::impls::resolve_impl(db, &concrete, &goal)?;
     let (DeclRef::Source(func), _) = implementation.method_with_frame(db, &concrete, method)?

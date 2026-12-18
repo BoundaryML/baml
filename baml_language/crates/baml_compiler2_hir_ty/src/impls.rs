@@ -1049,6 +1049,22 @@ pub fn direct_requires_closure_plain(
         .collect()
 }
 
+/// The impls that a value of type `ty` uses: those of its concrete type
+/// (`concrete_base`).
+///
+/// A type that still has an unsolved variable has none: it can still change,
+/// so no set of impls is right for it yet.
+pub fn impls_for_value<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    viewer: baml_base::SourceRoot,
+    ty: &Ty,
+) -> Vec<ResolvedImpl<'db>> {
+    match ClosedTy::try_from(&concrete_base(db, ty)) {
+        Ok(base) => impls_for_type(db, viewer, &base.to_plain()),
+        Err(baml_type::interned::OpenTy) => Vec::new(),
+    }
+}
+
 /// Takes the goal PLAIN: enumeration is keyed and memoized on the plain
 /// form, so that is what this actually operates on. Engine callers holding
 /// an interned goal close it themselves ([`ClosedTy`]),
@@ -1066,22 +1082,6 @@ pub fn impls_for_type<'db>(
     viewer: baml_base::SourceRoot,
     concrete: &baml_type::Ty,
 ) -> Vec<ResolvedImpl<'db>> {
-    // A literal-typed value implements what its base primitive does -
-    // the same rule `resolve_impl` applies to a single goal, applied to
-    // enumeration. Without it a literal RECEIVER (`(3.0).cmp(x)`) sees
-    // no impls at all while an identically-valued `float`-typed one sees
-    // them, so the same call would resolve differently by spelling.
-    // Widening also binds `Self` to the primitive, which is what makes
-    // an `other: Self` parameter accept any value of that type rather
-    // than only the receiver's own literal.
-    //
-    // Widen BEFORE the memo key is built, so both spellings share one
-    // cache entry instead of the literal interning a second, empty one.
-    if let baml_type::Ty::Literal(literal, _) = concrete {
-        let widened =
-            baml_type::Ty::from_primitive(baml_type::PrimitiveType::from_literal(literal));
-        return impls_for_type(db, viewer, &widened);
-    }
     let key = ImplTypeKey::new(db, viewer, concrete.clone());
     let implementations: Vec<_> = impls_for_type_cached(db, key)
         .iter()
@@ -1688,6 +1688,80 @@ pub fn resolve_implementation<'db>(
     Some(ResolvedImplementation::StructuralDefault(kind))
 }
 
+/// The type whose implementations a VALUE of type `ty` uses: `ty` with every
+/// literal type replaced by the concrete type it belongs to. `3` and `1 | 2`
+/// give `int`, the variant `Side.Left` gives `Side`, and `1 | "a"` gives
+/// `int | string`. An alias is looked through for this, and kept as written
+/// when there is nothing to replace.
+///
+/// Only concrete types implement interfaces, so a literal type implements none
+/// itself, but its values have the methods of their concrete type. This is the
+/// step from the one to the other: for the receiver of a method call, an
+/// operand, a collection that is looped over, a value that a bounded type
+/// parameter is inferred from. It is never applied to a type the program
+/// writes as a type argument: `h<3>` is refused, not read as `h<int>`.
+///
+/// Only the top of the type is replaced, the members of a union included:
+/// `Box<3>` is not `Box<int>`.
+pub(crate) fn concrete_base(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
+    if let Some(base) = literal_type_base(ty) {
+        return base;
+    }
+    if ty.has_error() || !matches!(ty.kind(), InferTy::TypeAlias(_) | InferTy::Union(_)) {
+        return ty.clone();
+    }
+    let eq = AliasOnlyFacts::memoized(db);
+    let canonical = |ty: &Ty| match ClosedTy::try_from(ty) {
+        Ok(closed) => baml_type::normalize::normalize_interned(&closed, &eq).into_ty(),
+        // A type with an unsolved variable has no canonical form yet.
+        Err(baml_type::interned::OpenTy) => ty.clone(),
+    };
+    let unfolded = expand_alias_head(ty, &eq);
+    let InferTy::Union(_) = unfolded.kind() else {
+        return literal_type_base(&unfolded).unwrap_or_else(|| ty.clone());
+    };
+    // The canonical form has the aliases among the members unfolded, so
+    // `Three | 2` is judged as what it denotes.
+    let union = expand_alias_head(&canonical(&unfolded), &eq);
+    let InferTy::Union(members) = union.kind() else {
+        return literal_type_base(&union).unwrap_or_else(|| ty.clone());
+    };
+    let bases: Vec<Option<Ty>> = members.iter().map(literal_type_base).collect();
+    if bases.iter().all(Option::is_none) {
+        return ty.clone();
+    }
+    let members: Vec<Ty> = bases
+        .into_iter()
+        .zip(members.iter())
+        .map(|(base, member)| base.unwrap_or_else(|| member.clone()))
+        .collect();
+    canonical(&crate::infer::syntactic_union(&members))
+}
+
+/// The concrete type of a value of type `ty`, for a finished type: `int` for `3`
+/// and for `1 | 2`. This is `concrete_base`.
+pub fn concrete_type_of_value(
+    db: &dyn baml_compiler2_hir::Db,
+    ty: &baml_type::Ty,
+) -> baml_type::Ty {
+    let base = concrete_base(db, &Ty::from_plain(ty));
+    ClosedTy::try_from(&base)
+        .unwrap_or_else(|baml_type::interned::OpenTy| {
+            unreachable!("a finished type has no unsolved variable")
+        })
+        .to_plain()
+}
+
+/// The concrete type a literal type belongs to: `int` for `3`, `Side` for the
+/// variant `Side.Left`. `None` for every type that is not a literal type.
+pub(crate) fn literal_type_base(ty: &Ty) -> Option<Ty> {
+    match ty.kind() {
+        InferTy::Literal(literal, _) => Some(Ty::intern(crate::infer::literal_base(literal))),
+        InferTy::EnumVariant(name, _) => Some(Ty::intern(InferTy::Enum(name.clone()))),
+        _ => None,
+    }
+}
+
 /// Three-valued impl resolution outcome distinguishing a proved absence of any
 /// matching impl from a search that ran out of depth.
 #[derive(Clone, PartialEq)]
@@ -1722,13 +1796,6 @@ pub(crate) fn resolve_impl_checked<'db>(
         return ImplResolution::NotFound;
     }
     let concrete = expand_alias_head(concrete, &AliasOnlyFacts::new(db));
-    // A literal-typed value implements what its base primitive does
-    // (the receiver-class rule applied to impl goals): `1` proves
-    // `GrptChild<int>` through `implements GrptChild<int> for int`.
-    if let InferTy::Literal(literal, _) = concrete.kind() {
-        let widened = Ty::intern(crate::infer::literal_base(literal));
-        return resolve_impl_checked(db, rigid, &widened, interface);
-    }
     resolve_within_depth(
         db,
         rigid,
@@ -2306,14 +2373,6 @@ fn match_pattern(
                 && match_pattern(pr, tr, params, bindings, eq)
                 && match_pattern(pt, tt, params, bindings, eq)
         }
-        // Widenings: a literal target matches its base primitive; an
-        // enum-variant target matches its enum.
-        (InferTy::Int, InferTy::Literal(baml_type::Literal::Int(_), ..))
-        | (InferTy::Bigint, InferTy::Literal(baml_type::Literal::Bigint(_), ..))
-        | (InferTy::Float, InferTy::Literal(baml_type::Literal::Float(_), ..))
-        | (InferTy::String, InferTy::Literal(baml_type::Literal::String(_), ..))
-        | (InferTy::Bool, InferTy::Literal(baml_type::Literal::Bool(_), ..)) => true,
-        (InferTy::Enum(p), InferTy::EnumVariant(t, ..)) => p == t,
         _ => false,
     }
 }

@@ -147,32 +147,53 @@ impl VarPolicy {
 
 /// Solver state of a variable's equivalence class.
 ///
-/// Policy is UNSOLVED-ONLY state, so it lives inside that variant: every
-/// behavior it drives (first-demand order, `unknown` absorption, the
-/// `never` default) is consulted only while the class is open, and a
-/// var-var union merges only open classes (`unify` shallow-resolves both
-/// sides first). Solving retires the policy - a solved class IS its
-/// solution, nothing more. A rollback of the solving step restores the
-/// `Unsolved` value, policy included, through the ena undo log.
+/// What is known of an open class ([`OpenClass`]) is consulted only while it
+/// is open, and a var-var union merges only open classes (`unify`
+/// shallow-resolves both sides first). Solving retires it - a solved class IS
+/// its solution, nothing more. A rollback of the solving step restores the
+/// `Unsolved` value through the ena undo log.
 #[derive(Debug, Clone, PartialEq)]
 enum VarValue {
-    Unsolved {
-        policy: VarPolicy,
-        /// The block-scope depth the class was minted in (see
-        /// [`InferenceTable::bind_scoped_param`]): a solution may mention
-        /// a scoped `let type T = …` parameter only from a depth at most this.
-        /// A var-var union keeps the shallower depth, since the merged
-        /// class is observable from the outer scope.
-        universe: u32,
-        /// Whether the class has been related to the `Error` sentinel. The
-        /// relation itself is a no-op (`Error` unifies with everything, the
-        /// diagnostic for it was already reported), but the class then owes
-        /// no "cannot infer" of its own: the evidence that would have
-        /// determined it was the error. A var-var union keeps the taint of
-        /// either side. Carried in the ena value so a rollback reverts it.
-        tainted: bool,
-    },
+    Unsolved(OpenClass),
     Solved(Ty),
+}
+
+/// What is known of a class that has no solution yet. Carried in the ena
+/// value, so a rollback reverts every part of it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OpenClass {
+    policy: VarPolicy,
+    /// The block-scope depth the class was minted in (see
+    /// [`InferenceTable::bind_scoped_param`]): a solution may mention
+    /// a scoped `let type T = …` parameter only from a depth at most this.
+    /// A var-var union keeps the shallower depth, since the merged
+    /// class is observable from the outer scope.
+    universe: u32,
+    /// Whether the class has been related to the `Error` sentinel. The
+    /// relation itself is a no-op (`Error` unifies with everything, the
+    /// diagnostic for it was already reported), but the class then owes
+    /// no "cannot infer" of its own: the evidence that would have
+    /// determined it was the error. A var-var union keeps the taint of
+    /// either side.
+    tainted: bool,
+    /// Whether a value flowing into the class fills it with the value's
+    /// concrete type. It does for a type parameter with a bound, which only a
+    /// concrete type can fill (`TYPE_SYSTEM.md`, "Generics on Functions"), and
+    /// for the `Self` of a call through an interface. A var-var union keeps
+    /// the demand of either side.
+    concrete: bool,
+}
+
+impl OpenClass {
+    /// The class after a var-var union.
+    fn join(self, other: OpenClass) -> OpenClass {
+        OpenClass {
+            policy: self.policy.join(other.policy),
+            universe: self.universe.min(other.universe),
+            tainted: self.tainted || other.tainted,
+            concrete: self.concrete || other.concrete,
+        }
+    }
 }
 
 impl ut::UnifyValue for VarValue {
@@ -185,24 +206,9 @@ impl ut::UnifyValue for VarValue {
             ),
             // The solving moment (`bind`/`solve` union a solution into an
             // open class): the policy has done its job and retires.
-            (VarValue::Solved(ty), VarValue::Unsolved { .. })
-            | (VarValue::Unsolved { .. }, VarValue::Solved(ty)) => VarValue::Solved(ty.clone()),
-            (
-                VarValue::Unsolved {
-                    policy: a,
-                    universe: ua,
-                    tainted: ta,
-                },
-                VarValue::Unsolved {
-                    policy: b,
-                    universe: ub,
-                    tainted: tb,
-                },
-            ) => VarValue::Unsolved {
-                policy: a.join(*b),
-                universe: (*ua).min(*ub),
-                tainted: *ta || *tb,
-            },
+            (VarValue::Solved(ty), VarValue::Unsolved(_))
+            | (VarValue::Unsolved(_), VarValue::Solved(ty)) => VarValue::Solved(ty.clone()),
+            (VarValue::Unsolved(a), VarValue::Unsolved(b)) => VarValue::Unsolved(a.join(*b)),
         })
     }
 }
@@ -294,11 +300,12 @@ impl InferenceTable {
 
     fn new_var_of(&mut self, policy: VarPolicy) -> InferVar {
         self.vars
-            .new_key(VarValue::Unsolved {
+            .new_key(VarValue::Unsolved(OpenClass {
                 policy,
                 universe: self.universe,
                 tainted: false,
-            })
+                concrete: false,
+            }))
             .0
     }
 
@@ -358,7 +365,7 @@ impl InferenceTable {
             if self.vars.find(key).0.index() != index {
                 continue;
             }
-            if let VarValue::Unsolved { universe, .. } = self.vars.probe_value(key)
+            if let VarValue::Unsolved(OpenClass { universe, .. }) = self.vars.probe_value(key)
                 && universe > depth
             {
                 out.push(InferVar::new(index));
@@ -372,23 +379,17 @@ impl InferenceTable {
     /// may no longer take that block's parameters as a solution. A class
     /// already at or above `depth`, or solved, is left alone.
     pub fn demote_to(&mut self, var: InferVar, depth: u32) {
-        let VarValue::Unsolved {
-            policy,
-            universe,
-            tainted,
-        } = self.vars.probe_value(VarKey(var))
-        else {
+        let VarValue::Unsolved(open) = self.vars.probe_value(VarKey(var)) else {
             return;
         };
-        if universe <= depth {
+        if open.universe <= depth {
             return;
         }
-        self.vars.union_value(
-            VarKey(var),
-            VarValue::Unsolved {
-                policy,
+        self.refine(
+            var,
+            OpenClass {
                 universe: depth,
-                tainted,
+                ..open
             },
         );
     }
@@ -425,7 +426,8 @@ impl InferenceTable {
         if self.scoped_params.is_empty() {
             return None;
         }
-        let VarValue::Unsolved { universe, .. } = self.vars.probe_value(VarKey(var)) else {
+        let VarValue::Unsolved(OpenClass { universe, .. }) = self.vars.probe_value(VarKey(var))
+        else {
             return None;
         };
         let ty = self.resolve_completely(ty);
@@ -444,7 +446,7 @@ impl InferenceTable {
     /// retires at solution, so a solved class has none to ask about.
     pub fn unsolved_policy(&mut self, var: InferVar) -> Option<VarPolicy> {
         match self.vars.probe_value(VarKey(var)) {
-            VarValue::Unsolved { policy, .. } => Some(policy),
+            VarValue::Unsolved(OpenClass { policy, .. }) => Some(policy),
             VarValue::Solved(_) => None,
         }
     }
@@ -458,11 +460,11 @@ impl InferenceTable {
     /// still lacks a solution.
     pub fn unsolved_root_var(&mut self, var: InferVar) -> Option<InferVar> {
         let root = self.vars.find(VarKey(var));
-        matches!(self.vars.probe_value(root), VarValue::Unsolved { .. }).then_some(root.0)
+        matches!(self.vars.probe_value(root), VarValue::Unsolved(_)).then_some(root.0)
     }
 
     /// Marks every open class `ty` names (through solved variables) as
-    /// related to the `Error` sentinel: see `VarValue::Unsolved::tainted`.
+    /// related to the `Error` sentinel: see `OpenClass::tainted`.
     /// A solved class is left alone - its solution is its answer.
     pub fn taint_vars_in(&mut self, ty: &Ty) {
         for root in self.open_roots_in(ty) {
@@ -495,50 +497,68 @@ impl InferenceTable {
     /// promoted - a class that already took on another policy (a lambda
     /// parameter, a container slot) keeps it.
     pub fn promote_to_effect(&mut self, var: InferVar) {
-        let key = self.vars.find(VarKey(var));
-        let VarValue::Unsolved {
-            policy: VarPolicy::Value,
-            universe,
-            tainted,
-        } = self.vars.probe_value(key)
-        else {
-            return;
-        };
-        self.vars.union_value(
-            key,
-            VarValue::Unsolved {
-                policy: VarPolicy::Effect,
-                universe,
-                tainted,
-            },
-        );
+        if let VarValue::Unsolved(open) = self.vars.probe_value(VarKey(var))
+            && open.policy == VarPolicy::Value
+        {
+            self.refine(
+                var,
+                OpenClass {
+                    policy: VarPolicy::Effect,
+                    ..open
+                },
+            );
+        }
     }
 
     /// Marks the open class rooted at `root` as related to the `Error`
     /// sentinel ([`Self::taint_vars_in`] for one class).
     pub fn taint_root(&mut self, root: InferVar) {
-        let key = self.vars.find(VarKey(root));
-        let VarValue::Unsolved {
-            policy,
-            universe,
-            tainted,
-        } = self.vars.probe_value(key)
-        else {
-            return;
-        };
-        if tainted {
-            return;
+        if let VarValue::Unsolved(open) = self.vars.probe_value(VarKey(root))
+            && !open.tainted
+        {
+            self.refine(
+                root,
+                OpenClass {
+                    tainted: true,
+                    ..open
+                },
+            );
         }
-        // `union_value` merges through `unify_values`: the policy join and
-        // universe min are idempotent, so only the taint changes.
-        self.vars.union_value(
-            key,
-            VarValue::Unsolved {
-                policy,
-                universe,
-                tainted: true,
-            },
-        );
+    }
+
+    /// Records that the values flowing into `ty` fill it with their concrete
+    /// types, where it is still a variable: see `OpenClass::concrete`.
+    pub fn mark_concrete(&mut self, ty: &Ty) {
+        let ty = self.shallow_resolve(ty);
+        if let InferTy::InferVar { var, .. } = ty.kind()
+            && let VarValue::Unsolved(open) = self.vars.probe_value(VarKey(*var))
+            && !open.concrete
+        {
+            self.refine(
+                *var,
+                OpenClass {
+                    concrete: true,
+                    ..open
+                },
+            );
+        }
+    }
+
+    /// Whether a value flowing into `var`'s open class fills it with the
+    /// value's concrete type.
+    pub fn is_marked_concrete(&mut self, var: InferVar) -> bool {
+        matches!(
+            self.vars.probe_value(VarKey(var)),
+            VarValue::Unsolved(OpenClass { concrete: true, .. })
+        )
+    }
+
+    /// Replaces what is known of `var`'s open class. The table merges the new
+    /// value into the old ([`OpenClass::join`]), so a change must be one that
+    /// joining preserves: every change only adds a demand.
+    fn refine(&mut self, var: InferVar, open: OpenClass) {
+        self.vars.union_value(VarKey(var), VarValue::Unsolved(open));
+        debug_assert_eq!(self.vars.probe_value(VarKey(var)), VarValue::Unsolved(open));
     }
 
     /// Whether `var`'s open class was related to the `Error` sentinel. A
@@ -546,7 +566,7 @@ impl InferenceTable {
     pub fn is_tainted(&mut self, var: InferVar) -> bool {
         matches!(
             self.vars.probe_value(VarKey(var)),
-            VarValue::Unsolved { tainted: true, .. }
+            VarValue::Unsolved(OpenClass { tainted: true, .. })
         )
     }
 
@@ -565,7 +585,7 @@ impl InferenceTable {
             .unwrap_or_else(|_| unreachable!("ena keys are u32-indexed"));
         for index in 0..len {
             let key = VarKey(InferVar::new(index));
-            if let VarValue::Unsolved { policy, .. } = self.vars.probe_value(key)
+            if let VarValue::Unsolved(OpenClass { policy, .. }) = self.vars.probe_value(key)
                 && policy.defaults_to_never()
                 && !keep_open.contains(&self.vars.find(key))
             {
@@ -586,7 +606,7 @@ impl InferenceTable {
             };
             match self.vars.probe_value(VarKey(*var)) {
                 VarValue::Solved(solution) => ty = solution,
-                VarValue::Unsolved { .. } => return ty,
+                VarValue::Unsolved(_) => return ty,
             }
         }
     }
@@ -620,7 +640,7 @@ impl InferenceTable {
         // Error unifies with everything: a diagnostic was already emitted.
         // The other side's open classes are tainted by it - the evidence
         // that would have determined them was the error, so none of them
-        // owes a "cannot infer" of its own (see `VarValue::Unsolved::tainted`).
+        // owes a "cannot infer" of its own (see `OpenClass::tainted`).
         match (
             matches!(left.kind(), InferTy::Error),
             matches!(right.kind(), InferTy::Error),
@@ -743,7 +763,8 @@ impl InferenceTable {
         if self.scoped_params.is_empty() {
             return;
         }
-        let VarValue::Unsolved { universe, .. } = self.vars.probe_value(VarKey(var)) else {
+        let VarValue::Unsolved(OpenClass { universe, .. }) = self.vars.probe_value(VarKey(var))
+        else {
             return;
         };
         let ty = self.resolve_completely(ty);
@@ -756,10 +777,10 @@ impl InferenceTable {
             if !visited.insert(root.index()) {
                 continue;
             }
-            let VarValue::Unsolved {
+            let VarValue::Unsolved(OpenClass {
                 universe: inner_universe,
                 ..
-            } = self.vars.probe_value(root_key)
+            }) = self.vars.probe_value(root_key)
             else {
                 continue;
             };
@@ -838,7 +859,7 @@ impl InferenceTable {
         let mut out = Vec::new();
         for root in roots {
             let key = VarKey(InferVar::new(root));
-            if matches!(self.vars.probe_value(key), VarValue::Unsolved { .. }) {
+            if matches!(self.vars.probe_value(key), VarValue::Unsolved(_)) {
                 let bounds = self.bounds.get(&root).cloned().unwrap_or_default();
                 out.push((InferVar::new(root), bounds));
             }

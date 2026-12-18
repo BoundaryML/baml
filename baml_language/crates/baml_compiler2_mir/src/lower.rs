@@ -264,20 +264,6 @@ fn lower_expr_in_scope<'db>(
     )
 }
 
-/// Literals widened to their bases REGARDLESS of freshness - impl
-/// dispatch is by base type (`hir_ty`'s operand-dispatch discipline; a
-/// `"x"`-typed receiver IS a string at runtime).
-fn widen_literal_bases(ty: &Tir2Ty) -> Tir2Ty {
-    match ty {
-        Tir2Ty::Literal(lit, _) => {
-            Tir2Ty::from_primitive(baml_type::PrimitiveType::from_literal(lit))
-        }
-        Tir2Ty::Union(members) => Tir2Ty::Union(members.iter().map(widen_literal_bases).collect()),
-        Tir2Ty::List(inner) => Tir2Ty::List(Box::new(widen_literal_bases(inner))),
-        _ => ty.clone(),
-    }
-}
-
 /// A type test of `template`, stated by declaration where it is nominal: a
 /// class or an enum is tested by the declaration its head names. `None` when
 /// a head names no declaration in this compilation.
@@ -4607,12 +4593,10 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         target_tn: &DeclName,
     ) -> Vec<InterfaceTypeView> {
         // hir_ty's substrate: alias transparency and impl-bound discharge
-        // are internal to it (its own facts). Dispatch is by BASE type
-        // (hir_ty's operand-dispatch discipline) - a literal-typed
-        // receiver probes as its base primitive; realized view members
-        // reduce through the oracle before becoming dispatch types (the
-        // requires-closure rule).
-        let recv = widen_literal_bases(recv);
+        // are internal to it (its own facts). Dispatch is by the concrete type
+        // of the receiver's value; realized view members reduce through the
+        // oracle before becoming dispatch types (the requires-closure rule).
+        let recv = baml_compiler2_hir_ty::impls::concrete_type_of_value(self.db, recv);
         baml_compiler2_hir_ty::impls::impl_views_for_type(
             self.db,
             baml_compiler2_hir::file_package::file_package(self.db, self.file).root,
@@ -4650,12 +4634,12 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         recv_ty: &Tir2Ty,
         method: &Name,
     ) -> Option<InterfaceTypeView> {
-        // A literal-typed receiver is concrete and dispatches as its base
-        // primitive — the same widening `l1_impl_views_for_recv` applies below,
-        // hoisted so the kind test admits `(3.0).cmp(x)` rather than dropping it
-        // to the direct-call path, which would name an interface-keyed global
-        // that a required method has no body for.
-        let recv_ty = &widen_literal_bases(recv_ty);
+        // A literal-typed receiver dispatches as its concrete type, the same
+        // step `l1_impl_views_for_recv` takes below. It is taken here so the
+        // kind test admits `(3.0).cmp(x)` rather than dropping it to the
+        // direct-call path, which would name an interface-keyed global that a
+        // required method has no body for.
+        let recv_ty = &baml_compiler2_hir_ty::impls::concrete_type_of_value(self.db, recv_ty);
         if let Tir2Ty::Tuple(_) = recv_ty {
             let compare = self.baml_decl("ops", "Compare");
             return self

@@ -324,7 +324,7 @@ pub(crate) fn prefer_explicit_members<'db, T>(
                         .contains(interface)
             });
         }
-        impls_for_receiver(db, viewer, receiver)
+        crate::impls::impls_for_value(db, viewer, receiver)
             .iter()
             .any(|resolved| {
                 crate::impls::impl_bounds_hold(db, facts, resolved)
@@ -545,22 +545,11 @@ fn lookup_impl_member<'db>(
         let lookup = lookup_impl_member(db, viewer, facts, &probe, name);
         return substitute_lookup_class_args(lookup, &frame, args);
     }
-    // A literal receiver resolves against its base primitive's impls, the
-    // same widening `receiver_class` applies on the class-inherent rung
-    // above ("literals defer to their base primitive's class") and
-    // `impls_for_type` applies to the enumeration. `Self` widens with it:
-    // bound to the literal, `cmp(self, other: Self)` on `"a"` would demand
-    // a second `"a"` rather than any `string`.
-    let widened;
-    let receiver = match receiver.kind() {
-        InferTy::Literal(literal, _) => {
-            widened = Ty::intern(crate::infer::literal_base(literal));
-            &widened
-        }
-        _ => receiver,
-    };
+    // `Self` is the concrete type: bound to the literal, `cmp(self, other: Self)`
+    // on `"a"` would demand a second `"a"` rather than any `string`.
+    let receiver = &crate::impls::concrete_base(db, receiver);
     let mut providers: Vec<(InferInterface, InterfaceMember<'db>)> = Vec::new();
-    for resolved in impls_for_receiver(db, viewer, receiver) {
+    for resolved in crate::impls::impls_for_value(db, viewer, receiver) {
         if !crate::impls::impl_bounds_hold(db, facts, &resolved) {
             continue;
         }
@@ -909,30 +898,6 @@ pub fn impls_of_type<'db>(
         .into_iter()
         .filter(|resolved| crate::impls::impl_bounds_hold(db, &facts, resolved))
         .collect()
-}
-
-/// [`crate::impls::impls_for_type`] for an ENGINE (interned) receiver.
-///
-/// Enumeration takes a plain goal, so the interned receiver states its
-/// openness disposition here: an open receiver enumerates NOTHING. A goal
-/// that can still change shape must not commit to an impl set (inference
-/// variables are the method PROBE's candidate tier, not this one).
-///
-/// Only the two INFERENCE-side sites need this: both take their receiver
-/// straight from `structurally_resolve`, which legitimately yields an
-/// unsolved variable (`let x = []; x.foo()`). The IDE enumeration
-/// ([`member_candidates`]) carries a [`ClosedTy`](baml_type::interned::ClosedTy)
-/// from its entry point instead, so it converts totally and never reaches
-/// this check.
-fn impls_for_receiver<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    viewer: baml_base::SourceRoot,
-    receiver: &Ty,
-) -> Vec<crate::impls::ResolvedImpl<'db>> {
-    let Ok(closed) = baml_type::interned::ClosedTy::try_from(receiver) else {
-        return Vec::new();
-    };
-    crate::impls::impls_for_type(db, viewer, &closed.to_plain())
 }
 
 /// Trade the probe's rigid class vars for the receiver's actual (possibly
@@ -1315,10 +1280,7 @@ pub fn member_candidates<'db>(
             }
         }
         None => {
-            // Total: the receiver arrived closed, so enumeration needs no
-            // disposition here (contrast `impls_for_receiver`, whose
-            // inference-side callers can still be open).
-            for resolved in crate::impls::impls_for_type(db, viewer, &receiver.to_plain()) {
+            for resolved in crate::impls::impls_for_value(db, viewer, receiver) {
                 if !crate::impls::impl_bounds_hold(db, facts, &resolved) {
                     continue;
                 }
@@ -1945,7 +1907,7 @@ fn union_arm_interfaces<'db>(
         }
         _ => {
             let mut out = Vec::new();
-            for resolved in impls_for_receiver(db, viewer, arm) {
+            for resolved in crate::impls::impls_for_value(db, viewer, arm) {
                 if !crate::impls::impl_bounds_hold(db, facts, &resolved) {
                     continue;
                 }

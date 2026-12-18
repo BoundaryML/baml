@@ -1,7 +1,7 @@
 // Literal-typed impl goals
 //
-// A literal-typed value implements what its base primitive does: `1`
-// proves `LiGoal<int>` through `implements LiGoal<int> for int`.
+// A value of a literal type can be used as an interface its concrete type
+// implements: `1` is an `int`, and `int` implements `LiGoal<int>`.
 interface LiGoal<T> {
     function tag(self) -> string throws never
 }

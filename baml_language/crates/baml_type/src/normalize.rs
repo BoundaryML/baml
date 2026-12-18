@@ -2359,6 +2359,23 @@ impl<H: Head> NormalTy<H> {
                 })
             }
 
+            // A literal type implements nothing itself, but it is a subset of
+            // its concrete type, so it is below what that type implements:
+            // `3 <: int <: I`.
+            (NormalTy::Literal(literal), NormalTy::Interface(..)) => {
+                let base = match literal {
+                    Literal::Int(_) => NormalTy::Int,
+                    Literal::Bigint(_) => NormalTy::Bigint,
+                    Literal::Float(_) => NormalTy::Float,
+                    Literal::String(_) => NormalTy::String,
+                    Literal::Bool(_) => NormalTy::Bool,
+                };
+                base.is_subtype_of(sup, ctx, assumptions)
+            }
+            (NormalTy::EnumVariant(name, _), NormalTy::Interface(..)) => {
+                NormalTy::Enum(name.clone()).is_subtype_of(sup, ctx, assumptions)
+            }
+
             // Concrete (or any non-interface) type implementing an interface.
             (sub, NormalTy::Interface(qn, args, bindings))
                 if !matches!(sub, NormalTy::Interface(..)) =>

@@ -93,6 +93,10 @@ impl<'db> Facts<'db> {
         &self.bounds
     }
 
+    pub(crate) fn db(&self) -> &'db dyn baml_compiler2_hir::Db {
+        self.db
+    }
+
     /// Where the language packages are installed.
     pub fn lang(&self) -> baml_base::LangRoots {
         lang_roots(self.db)

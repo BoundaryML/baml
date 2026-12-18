@@ -1455,6 +1455,9 @@ pub enum TirTypeError {
         /// The bound type the binding fails to implement.
         binding: Ty,
         bound: baml_type::Interface,
+        /// Whether a type of this kind can implement an interface at all
+        /// (`interfaces::can_implement`).
+        can_implement: bool,
     },
     /// `Self` appears in an interface *field* type. `Self` is only meaningful in method
     /// signatures; a recursive field must name the interface itself. Interface-declaration well-formedness (E0136).
@@ -1494,6 +1497,9 @@ pub enum TirTypeError {
         /// The default type that fails to implement the bound.
         default: Ty,
         bound: baml_type::Interface,
+        /// Whether a type of this kind can implement an interface at all
+        /// (`interfaces::can_implement`).
+        can_implement: bool,
     },
     /// An impl header contains a concrete associated-type projection (`implement I for C.Item`, or
     /// an interface argument `I<X = C.Item>`) whose resolution enumerates this very impl set, so it
@@ -1709,6 +1715,17 @@ fn write_generic_function_value_diagnostic(
         f,
         "Calling `{reference}(...)` directly works only when that call's arguments or expected result determine every type argument"
     )
+}
+
+/// The end of a report that the type spelled `ty` does not implement a bound.
+/// A type that is not concrete never could, even when its values have the
+/// interface's methods (`3` against an interface that `int` implements).
+fn not_concrete_note(can_implement: bool, ty: &str) -> String {
+    if can_implement {
+        String::new()
+    } else {
+        format!("; only a concrete type implements an interface, and `{ty}` is not one")
+    }
 }
 
 impl TirTypeError {
@@ -2869,9 +2886,8 @@ impl TirTypeError {
                     self_ty,
                 } => write!(
                     f,
-                    "method `{method_name}` on interface `{interface_name}` has no `Self`-typed \
-                 parameter to dispatch on, so `Self` must be a concrete implementor type — \
-                 `{}` does not name one; write `(SomeImplementor as \
+                    "`Self` in this use of `{interface_name}.{method_name}` must be a concrete \
+                 implementor type, and `{}` is not one; write `(SomeImplementor as \
                  {interface_name}).{method_name}`",
                     self_ty.spell(vp)
                 ),
@@ -3219,14 +3235,16 @@ impl TirTypeError {
                     name,
                     binding,
                     bound,
+                    can_implement,
                 } => {
                     write!(
                         f,
                         "associated type binding `{name}` = `{}` does not implement bound `{}` declared \
-                     by interface `{}`",
+                     by interface `{}`{}",
                         binding.spell(vp),
                         bound.to_ty().spell(vp),
-                        interface.spell(vp)
+                        interface.spell(vp),
+                        not_concrete_note(*can_implement, &binding.spell(vp))
                     )
                 }
                 TirTypeError::SelfInInterfaceField { interface, field } => {
@@ -3273,14 +3291,16 @@ impl TirTypeError {
                     name,
                     default,
                     bound,
+                    can_implement,
                 } => {
                     write!(
                         f,
                         "associated type default `{name}` = `{}` does not implement bound `{}` declared \
-                     by interface `{}`",
+                     by interface `{}`{}",
                         default.spell(vp),
                         bound.to_ty().spell(vp),
-                        interface.spell(vp)
+                        interface.spell(vp),
+                        not_concrete_note(*can_implement, &default.spell(vp))
                     )
                 }
                 TirTypeError::CyclicImplHeader => write!(

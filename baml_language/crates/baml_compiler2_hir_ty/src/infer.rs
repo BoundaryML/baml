@@ -352,7 +352,7 @@ pub(crate) fn union_of_tys(facts: &crate::facts::Facts<'_>, members: &[Ty]) -> T
 /// input. Without the collapse, `Union([?0])` leaks into unification,
 /// whose union arm is positional - it could never unify with the
 /// solved member.
-fn syntactic_union(members: &[Ty]) -> Ty {
+pub(crate) fn syntactic_union(members: &[Ty]) -> Ty {
     fn push(flat: &mut Vec<Ty>, ty: &Ty) {
         match ty.kind() {
             InferTy::Union(inner) => {
@@ -6159,18 +6159,9 @@ impl<'db> InferenceContext<'db> {
                     && !rhs_ty.has_error()
                 {
                     let widen = |this: &mut Self, ty: &Ty| -> baml_type::Ty {
-                        use baml_base::Literal as Lit;
                         let expanded = this.expand_alias_ty(ty);
-                        let plain = this.materialize_ty(&expanded);
-                        match plain {
-                            baml_type::Ty::Literal(Lit::Int(_), _) => baml_type::Ty::Int,
-                            baml_type::Ty::Literal(Lit::Bigint(_), _) => baml_type::Ty::Bigint,
-                            baml_type::Ty::Literal(Lit::Float(_), _) => baml_type::Ty::Float,
-                            baml_type::Ty::Literal(Lit::String(_), _) => baml_type::Ty::String,
-                            baml_type::Ty::Literal(Lit::Bool(_), _) => baml_type::Ty::Bool,
-                            baml_type::Ty::EnumVariant(name, _) => baml_type::Ty::Enum(name),
-                            other => other,
-                        }
+                        let base = crate::impls::literal_type_base(&expanded).unwrap_or(expanded);
+                        this.materialize_ty(&base)
                     };
                     let lhs_base = widen(self, &lhs_ty);
                     let rhs_base = widen(self, &rhs_ty);
@@ -7675,6 +7666,14 @@ impl<'db> InferenceContext<'db> {
         (self.infer_expr(body, callee, &Expectation::None), false)
     }
 
+    /// The type whose members a value of type `ty` has. A method called on
+    /// `1 | "a"` has `int | string` for `Self`, since what it returns need not
+    /// be one of the literals.
+    fn receiver_type(&mut self, ty: &Ty) -> Ty {
+        let resolved = self.structurally_resolve(ty);
+        crate::impls::concrete_base(self.db, &resolved)
+    }
+
     /// `receiver.member` in callee position: a method (instantiated - the
     /// receiver pins the class generics, the call site's turbofish or
     /// fresh variables fill the method's own; bound iff it takes `self`),
@@ -7689,7 +7688,7 @@ impl<'db> InferenceContext<'db> {
         receiver: &Ty,
         member: &baml_type::Name,
     ) -> (Ty, bool, Option<MemberResolution<'db, Ty>>) {
-        let resolved = self.structurally_resolve(receiver);
+        let resolved = self.receiver_type(receiver);
         let candidate =
             crate::method_resolution::lookup_method(self.db, &self.facts, &resolved, member);
         if member.as_str().parse::<u32>().is_ok() {
@@ -7920,9 +7919,10 @@ impl<'db> InferenceContext<'db> {
                         member: member.clone(),
                     });
                 } else {
+                    let written = self.structurally_resolve(receiver);
                     self.report(PendingDiag::UnresolvedMember {
                         expr: call,
-                        base: resolved.clone(),
+                        base: written,
                         member: member.clone(),
                     });
                 }
@@ -8707,7 +8707,13 @@ impl<'db> InferenceContext<'db> {
         let mut instantiation = Vec::with_capacity(frame.len());
         let self_slot = match qself {
             Some(written) => written.clone(),
-            None => self.fresh_required_arg(self_param, anchor),
+            None => {
+                // A value passed as `Self` is used as its concrete type, as the
+                // receiver of a method call is: `I.m(x)` is `x.m()`.
+                let slot = self.fresh_required_arg(self_param, anchor);
+                self.table.mark_concrete(&slot);
+                slot
+            }
         };
         // Guards on the `Self` slot, deferred until inference resolves it
         // (the inferred spelling only pins `Self` through the arguments):
@@ -11046,7 +11052,7 @@ impl<'db> InferenceContext<'db> {
         // `structurally_resolve` expands weak aliases, so `json`
         // answers as its union and an alias-of-class answers as the
         // class - every arm below sees the target.
-        let resolved = self.structurally_resolve(base_ty);
+        let resolved = self.receiver_type(base_ty);
         if let Ok(slot) = member.as_str().parse::<usize>() {
             if let InferTy::Tuple(elements) = resolved.kind() {
                 if let Some(element) = elements.get(slot) {
@@ -11212,6 +11218,7 @@ impl<'db> InferenceContext<'db> {
         if !self.suppressed(Suppress::MemberProbe) && !resolved.has_error() {
             // The report owns the receiver's open classes.
             self.table.taint_vars_in(&resolved);
+            let written = self.structurally_resolve(base_ty);
             self.report(if resolved.has_infer() {
                 PendingDiag::ReceiverTypeMustBeKnown {
                     expr: at,
@@ -11220,7 +11227,7 @@ impl<'db> InferenceContext<'db> {
             } else {
                 PendingDiag::UnresolvedMember {
                     expr: at,
-                    base: resolved.clone(),
+                    base: written,
                     member: member.clone(),
                 }
             });
@@ -14138,7 +14145,11 @@ impl<'db> InferenceContext<'db> {
             if ty.has_infer() || ty.has_error() {
                 continue;
             }
-            let ty = self.widen_fresh(&ty);
+            let ty = if self.table.is_marked_concrete(root) {
+                crate::impls::concrete_base(self.db, &ty)
+            } else {
+                self.widen_fresh(&ty)
+            };
             if !lowers.contains(&ty) {
                 lowers.push(ty);
             }
@@ -15245,13 +15256,22 @@ impl<'db> InferenceContext<'db> {
                         value_position,
                     } => {
                         let slot = self.finalize_ty(&var);
+                        // Judged as what it denotes, whatever it is written as.
+                        let denoted = self.expand_alias_ty(&slot);
                         // `never` names no implementor (it satisfies any bound
                         // vacuously by subtyping, which is exactly why it must
-                        // be caught here), and a LITERAL type is not an
-                        // implementor either — impls attach to its base, so a
-                        // `Self`-returning method would produce a base-typed
-                        // value inhabiting the literal type.
-                        if matches!(slot.kind(), InferTy::Never | InferTy::Literal(..)) {
+                        // be caught here). Neither does a literal type, alone
+                        // or in a union: its concrete type implements the
+                        // interface, so a method that returns `Self` would
+                        // give a value that the literal type does not have.
+                        let has_literal_type = match denoted.kind() {
+                            InferTy::Union(members) => members.iter().any(|member| {
+                                let member = self.expand_alias_ty(member);
+                                crate::impls::literal_type_base(&member).is_some()
+                            }),
+                            _ => crate::impls::literal_type_base(&denoted).is_some(),
+                        };
+                        if has_literal_type || matches!(denoted.kind(), InferTy::Never) {
                             diags.push(TirDiagnostic {
                                 error: TirTypeError::SelflessMethodNeedsConcreteSelf {
                                     interface_name: baml_type::Name::new(
@@ -15266,7 +15286,7 @@ impl<'db> InferenceContext<'db> {
                             });
                             continue;
                         }
-                        if !matches!(slot.kind(), InferTy::Interface(..) | InferTy::Union(..)) {
+                        if !matches!(denoted.kind(), InferTy::Interface(..) | InferTy::Union(..)) {
                             continue;
                         }
                         let interface_name =
@@ -16092,6 +16112,11 @@ impl<'db> InferenceContext<'db> {
             at,
             obligations::GoalPurpose::Coercion,
         ));
+        // The collection is a value, so its `Item` is the one its concrete type
+        // binds. Like a receiver, it is resolved first: a projection from a
+        // variable that is later solved to a literal type has no answer.
+        let collection = self.structurally_resolve(collection);
+        let collection = &crate::impls::concrete_base(self.db, &collection);
         let existential = iterable.existential();
         let error = Ty::intern(InferTy::AssociatedTypeProjection {
             base: collection.clone(),
@@ -16310,7 +16335,7 @@ impl<'db> InferenceContext<'db> {
             // meet (B-898's `?D <= Generate<int>` solves the class).
             .filter(|bound| !matches!(bound.ty.kind(), InferTy::Unknown))
             .partition(|bound| !bound.ty.has_infer());
-        let lowers: Vec<Ty> = lower_bounds.iter().map(|bound| bound.ty.clone()).collect();
+        let lowers = self.solution_candidates(var, &lower_bounds);
         let uppers: Vec<Ty> = upper_bounds.iter().map(|bound| bound.ty.clone()).collect();
         if lowers.is_empty() && uppers.is_empty() {
             // GENERALIZATION (rustc's combine/generalize shape):
@@ -16474,7 +16499,7 @@ impl<'db> InferenceContext<'db> {
             {
                 continue;
             }
-            let lowers: Vec<Ty> = lower_bounds.iter().map(|bound| bound.ty.clone()).collect();
+            let lowers = self.solution_candidates(var, &lower_bounds);
             let uppers: Vec<Ty> = upper_bounds.iter().map(|bound| bound.ty.clone()).collect();
             let Some(join) = self.lowers_join(&lowers, &uppers) else {
                 continue;
@@ -16497,6 +16522,24 @@ impl<'db> InferenceContext<'db> {
                 .type_mismatches
                 .entry(anchor)
                 .or_insert((violated.ty.clone(), join));
+        }
+    }
+
+    /// What each value flowing into `var` asks its solution to be: the
+    /// value's own type, or, where `var` must be a concrete type, the concrete
+    /// type the value has.
+    fn solution_candidates(
+        &mut self,
+        var: baml_type::interned::InferVar,
+        lowers: &[unify::Bound],
+    ) -> Vec<Ty> {
+        let types = lowers.iter().map(|bound| &bound.ty);
+        if self.table.is_marked_concrete(var) {
+            types
+                .map(|ty| crate::impls::concrete_base(self.db, ty))
+                .collect()
+        } else {
+            types.cloned().collect()
         }
     }
 
@@ -17708,13 +17751,15 @@ pub(crate) fn literal_base(literal: &Literal) -> InferTy {
     }
 }
 
-/// An operand's union alternatives for operator dispatch, literals widened
-/// to their bases regardless of freshness (dispatch is by base type; every
-/// alternative must support the operator).
+/// An operand's union alternatives for operator dispatch, each as the concrete
+/// type its values have (dispatch is by concrete type; every alternative must
+/// support the operator).
 pub fn operand_members(lang: baml_base::LangRoots, ty: &Ty) -> Vec<Ty> {
     fn widen(lang: baml_base::LangRoots, ty: &Ty) -> Ty {
+        if let Some(base) = crate::impls::literal_type_base(ty) {
+            return base;
+        }
         match ty.kind() {
-            InferTy::Literal(literal, _) => Ty::intern(literal_base(literal)),
             // A builtin primitive-companion class receiver (`self` inside
             // `class Float`) IS its primitive for dispatch - the single
             // collapse rule (`baml_type::DeclName::builtin_primitive`).
