@@ -3,24 +3,28 @@
 //! `.baml/rust/program/<id>/` is a small Cargo workspace of its own, with one
 //! crate that depends on the connectors of each package. It is not part of the
 //! user's workspace, so it gets copies of the `[profile]` and `[patch]` sections
-//! and of the `Cargo.lock`.
+//! and of the `Cargo.lock`. It also names the libraries that it uses, with the
+//! features that [`libraries`](super::libraries) finds for the whole project, so
+//! that all programs can use the same compiled libraries.
 
 use std::{
+    collections::{BTreeSet, HashSet},
     path::{Path, PathBuf},
     process::Command,
     time::Instant,
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use baml_rust_workspace::package::{STRICT_FEATURE, suffixed, types_crate_name};
+use baml_rust_workspace::package::{STRICT_FEATURE, VERSIONS_CRATE, suffixed, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
 use super::{
     CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, RustDirs, RustOptions,
     cargo::Cargo,
     files::HomeManifest,
+    libraries::{Libraries, Members},
     output::{self, Compiled},
-    outside::Home,
+    outside::{Home, OutsidePackage},
     project::{RustPackage, complete},
     read, relative, slashes, write, write_inside,
 };
@@ -42,10 +46,36 @@ pub(crate) fn build(
     let cargo = Cargo::find(config.rust)?;
     let manifest = complete(project)?;
     let home = &*project.dir;
-    let program = Program::write(packages, home, &manifest, config.rust.strict)?;
-    lock(&cargo, home, &manifest, &program.dir, config.rust.locked)?;
-
     let triple = config.target_triple;
+    let versions = project_lockfile(&cargo, home, &manifest, config.rust.locked)?;
+    // The Cargo workspace that has the libraries of every package.
+    let every = if manifest.generated.is_empty() {
+        RustDirs::of(home).versions()
+    } else {
+        home.to_path_buf()
+    };
+    let members = Members::read(&cargo, &every, home)?;
+    // A package that is not for wasm can ask for features that do not compile
+    // there, such as the network of `tokio`. Those must not get into a program
+    // without that package, so each one only has the features it asks for.
+    let libraries = if triple == native_link::WASM_TARGET_TRIPLE {
+        Libraries::default()
+    } else {
+        Libraries::read(&cargo, &every, &members, triple, &versions)?
+    };
+    let user_crates = user_crates(&members, project);
+    let profiles = profiles(manifest.table.get("profile"), &user_crates)?;
+    let program = Program::write(
+        packages,
+        home,
+        &manifest,
+        profiles,
+        &libraries,
+        triple,
+        config.rust.strict,
+    )?;
+    lock_program(&cargo, home, &versions, &program.dir, config.rust.locked)?;
+
     let is_cross = triple != native_link::host_target_triple();
     if is_cross {
         cargo.add_target(triple)?;
@@ -70,9 +100,12 @@ pub(crate) fn build(
         command.args(["--", "--print=native-static-libs"]);
         command
     };
-    let output = cargo.run(command, output::run_with_progress)?;
+    let output = cargo.run(command, |command| {
+        output::run_with_progress(command, config.reporter)
+    })?;
     if !output.status.success() {
-        let stderr = output::without_progress(&String::from_utf8_lossy(&output.stderr));
+        let stderr =
+            output::without_progress(&String::from_utf8_lossy(&output.stderr), &user_crates);
         let hint = is_cross
             .then(|| cross_c_compiler_hint(triple, &stderr))
             .flatten()
@@ -107,8 +140,8 @@ pub(crate) fn check(packages: &[RustPackage], home: &Home, options: RustOptions)
     let cargo = Cargo::find(options)?;
     let ids: Vec<String> = packages.iter().map(package_id).collect::<Result<_>>()?;
     let manifest = HomeManifest::read(&home.dir)?;
-    let user_crates: Vec<&str> = packages.iter().map(|p| &*p.crate_name).collect();
-    let profiles = profiles(manifest.table.get("profile"), &user_crates)?;
+    let members = Members::read(&cargo, &home.dir, &home.dir)?;
+    let profiles = profiles(manifest.table.get("profile"), &user_crates(&members, home))?;
     let host = native_link::host_target_triple();
     let command = || {
         let mut command = cargo.command(&home.dir);
@@ -153,6 +186,13 @@ fn package_id(package: &RustPackage) -> Result<String> {
     Ok(format!("path+{url}#{}", package.crate_name))
 }
 
+/// The crates of all packages that the project uses, so that every command has
+/// the same settings for them.
+fn user_crates(members: &Members, project: &Home) -> BTreeSet<String> {
+    let outside = project.outside().iter().map(OutsidePackage::crate_name);
+    members.own().map(str::to_owned).chain(outside).collect()
+}
+
 // ── The program crate ────────────────────────────────────────────────────────
 
 /// The crate that everything is packed into.
@@ -171,28 +211,44 @@ impl Program {
         packages: &[RustPackage],
         home: &Path,
         manifest: &HomeManifest,
+        profiles: toml::Table,
+        libraries: &Libraries,
+        triple: &str,
         strict: bool,
     ) -> Result<Self> {
         check_names(packages)?;
-        let connectors: Vec<PathBuf> = packages.iter().map(RustPackage::connectors).collect();
+        // The same packages in another order are the same program.
+        let mut connectors: Vec<PathBuf> = packages.iter().map(RustPackage::connectors).collect();
+        connectors.sort();
         let mut id = Sha256::new();
         for folder in &connectors {
             id.update(slashes(&relative(home, folder)));
             id.update([0]);
         }
         id.update([u8::from(strict)]);
+        // The libraries and their features are not the same on every platform,
+        // and two platforms can be built at the same time.
+        id.update(triple);
         let id = hex::encode(&id.finalize()[..8]);
-        let profile = manifest.table.get("profile");
-        let user_crates: Vec<&str> = packages.iter().map(|p| &*p.crate_name).collect();
         let program = Self {
-            profiles: profiles(profile, &user_crates)?,
+            profiles,
             dir: RustDirs::of(home).program(&id),
             name: format!("program_{id}"),
         };
 
         let features = if strict { vec![STRICT_FEATURE] } else { vec![] };
         let mut code = format!("// {DO_NOT_EDIT}\n\n");
-        let mut dependencies = toml::Table::new();
+        let roots: HashSet<String> = packages
+            .iter()
+            .map(|package| match &package.suffix {
+                None => package.crate_name.clone(),
+                Some(suffix) => {
+                    format!("{VERSIONS_CRATE}_{}", suffixed(&package.name, Some(suffix)))
+                }
+            })
+            .collect();
+        // Only for their features: the code does not use them.
+        let (mut dependencies, for_build) = libraries.with_features(&roots, home);
         for folder in &connectors {
             let name = folder.file_name().expect("the connectors have a folder");
             let name = name.to_string_lossy();
@@ -214,9 +270,13 @@ impl Program {
             [lib]
             crate-type = ["staticlib"]
 
+            [lints.cargo]
+            unused_dependencies = "allow"
+
             [workspace]
         };
         file.insert("dependencies".into(), dependencies.into());
+        file.insert("build-dependencies".into(), for_build.into());
         file.insert("profile".into(), program.profiles.clone().into());
         if let Some(patch) = manifest.table.get("patch") {
             file.insert("patch".into(), with_absolute_paths(patch, home));
@@ -286,7 +346,7 @@ fn shared_args(
 
 /// The user's profiles, where libraries have no debug info and no incremental
 /// cache unless they say so. Both take a lot of disk space.
-fn profiles(own: Option<&toml::Value>, user_crates: &[&str]) -> Result<toml::Table> {
+fn profiles(own: Option<&toml::Value>, user_crates: &BTreeSet<String>) -> Result<toml::Table> {
     let mut profiles = match own {
         Some(profiles) => profiles
             .as_table()
@@ -345,26 +405,36 @@ fn outside_hint(packages: &[RustPackage], home: &Path, stderr: &str) -> String {
     outside.collect()
 }
 
-/// Makes the program use the library versions of the project's `Cargo.lock`.
-fn lock(
+/// The text of the project's `Cargo.lock`, with every library that its packages
+/// use.
+fn project_lockfile(
     cargo: &Cargo,
     home: &Path,
     manifest: &HomeManifest,
+    locked: bool,
+) -> Result<String> {
+    if manifest.generated.is_empty() {
+        return lock_without_rust(cargo, home, locked);
+    }
+    complete_lockfile(cargo, home, locked)?;
+    read(&home.join(CARGO_LOCK))
+}
+
+/// Makes the program use the library versions in `versions`, the text of the
+/// project's `Cargo.lock`.
+fn lock_program(
+    cargo: &Cargo,
+    home: &Path,
+    versions: &str,
     program: &Path,
     locked: bool,
 ) -> Result<()> {
-    let versions = if manifest.generated.is_empty() {
-        lock_without_rust(cargo, home, locked)?
-    } else {
-        complete_lockfile(cargo, home, locked)?;
-        read(&home.join(CARGO_LOCK))?
-    };
-    copy_lockfile(&versions, program)?;
+    copy_lockfile(versions, program)?;
     if locked {
         // The copy never has the program's own crates at first, so `--locked`
         // works only after Cargo has added them. Nothing else may be new.
         complete_lockfile(cargo, program, false)?;
-        let added = added_libraries(&versions, &read(&program.join(CARGO_LOCK))?)?;
+        let added = added_libraries(versions, &read(&program.join(CARGO_LOCK))?)?;
         if !added.is_empty() {
             bail!(
                 "`--locked` is set, and the program needs Rust libraries that are not in {}: {}",

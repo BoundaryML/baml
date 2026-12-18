@@ -731,6 +731,43 @@ fn a_native_check_of_every_package_of_a_workspace() {
     assert!(printed.contains("(native)"), "{printed}");
 }
 
+fn slashes(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+/// Writes the library `name` in `library`, with `features`. Its `build.rs`
+/// adds a line to `log` each time it runs: the features it was compiled with.
+fn library_with_build_script(library: &Project, name: &str, features: &[&str], log: &Path) {
+    let declared: Vec<String> = features.iter().map(|f| format!("{f} = []\n")).collect();
+    library.write(
+        &format!("{name}/Cargo.toml"),
+        &format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [features]\n{}",
+            declared.concat()
+        ),
+    );
+    library.write(
+        &format!("{name}/src/lib.rs"),
+        &format!("pub const WORD: &str = \"{name}\";\n"),
+    );
+    library.write(
+        &format!("{name}/build.rs"),
+        &format!(
+            "use std::io::Write;\n\
+             fn main() {{\n    \
+             let all: &[&str] = &{features:?};\n    \
+             let features: Vec<&str> = all.iter().copied()\n        \
+             .filter(|name| std::env::var_os(format!(\"CARGO_FEATURE_{{}}\", name.to_uppercase())).is_some())\n        \
+             .collect();\n    \
+             let mut file = std::fs::OpenOptions::new().create(true).append(true)\n        \
+             .open(\"{}\").unwrap();\n    \
+             writeln!(file, \"{{}}\", features.join(\" \")).unwrap();\n}}\n",
+            slashes(log)
+        ),
+    );
+}
+
 #[test]
 fn check_and_native_builds_run_a_build_script_once() {
     let project = Project::new();
@@ -738,23 +775,7 @@ fn check_and_native_builds_run_a_build_script_once() {
     // A library with a `build.rs`, outside the project like one from crates.io.
     let library = Project::empty();
     let count = library.path("count");
-    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
-    library.write(
-        "slow/Cargo.toml",
-        "[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    );
-    library.write("slow/src/lib.rs", "pub const WORD: &str = \"slow\";\n");
-    library.write(
-        "slow/build.rs",
-        &format!(
-            "use std::io::Write;\n\
-             fn main() {{\n    \
-             let mut file = std::fs::OpenOptions::new().create(true).append(true)\n        \
-             .open(\"{}\").unwrap();\n    \
-             writeln!(file, \"ran\").unwrap();\n}}\n",
-            slashes(&count)
-        ),
-    );
+    library_with_build_script(&library, "slow", &[], &count);
     project.works("", &["check"]);
     project.replace(
         "Cargo.toml",
@@ -797,6 +818,174 @@ fn check_and_native_builds_run_a_build_script_once() {
     project.works("", native);
     project.works("", &["check", "--rust"]);
     assert_eq!(runs(), 1);
+}
+
+#[test]
+fn programs_share_what_cargo_compiled() {
+    // Compiled BAML cannot switch between tasks on Windows yet.
+    if cfg!(windows) {
+        return;
+    }
+    let project = Project::workspace();
+    let both = |first: &str, second: &str| {
+        format!(
+            "{first} = {{ path = \"../../packages/{first}\" }}\n\
+             {second} = {{ path = \"../../packages/{second}\" }}"
+        )
+    };
+    // The same packages, in both orders.
+    project.add_app(
+        "apps/app/",
+        &both("auth", "search"),
+        "auth.hash(search.hash(\"app\"))",
+    );
+    project.add_app(
+        "apps/other/",
+        &both("search", "auth"),
+        "search.hash(auth.hash(\"other\"))",
+    );
+    for folder in [
+        "packages/auth/",
+        "packages/search/",
+        "apps/app/",
+        "apps/other/",
+    ] {
+        project.write(
+            &format!("{folder}baml_src/same.baml"),
+            "test \"same\" { assert.equal(main(), main()) }\n",
+        );
+    }
+    // Libraries from outside, like those from crates.io. `auth` and `search`
+    // each use one that turns on another feature of `shared`, whose `build.rs`
+    // writes down the features that it was compiled with.
+    let library = Project::empty();
+    let log = library.path("runs");
+    library_with_build_script(&library, "shared", &["auth", "search"], &log);
+    let mut libraries = Vec::new();
+    for name in ["auth", "search"] {
+        library.write(
+            &format!("via_{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"via_{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+                 [dependencies]\nshared = {{ path = \"../shared\", features = [\"{name}\"] }}\n"
+            ),
+        );
+        library.write(&format!("via_{name}/src/lib.rs"), "pub use shared::WORD;\n");
+        let path = slashes(&library.path(&format!("via_{name}")));
+        libraries.push(format!("via_{name} = {{ path = \"{path}\" }}\n"));
+    }
+    project.works("", &["check"]);
+    project.replace(
+        "Cargo.toml",
+        "[workspace.dependencies]\n",
+        &format!("[workspace.dependencies]\n{}", libraries.concat()),
+    );
+    for name in ["auth", "search"] {
+        project.replace(
+            &format!("packages/{name}/Cargo.toml"),
+            "[dependencies]\n",
+            &format!("[dependencies]\nvia_{name} = {{ workspace = true }}\n"),
+        );
+        project.replace(
+            &format!("packages/{name}/baml_src/lib.rs"),
+            "pub struct Package);\n",
+            &format!("pub struct Package);\nuse via_{name} as _;\n"),
+        );
+    }
+    let runs = || -> Vec<String> {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    };
+
+    project.works("", &["test", "--native", "--workspace"]);
+    assert_eq!(runs(), ["auth search"]);
+    // The connectors of a package and the program are compiled again, because
+    // the tests of the package under test are a part of its interface. The
+    // libraries are not.
+    for folder in ["packages/search", "apps/other", "packages/auth", "apps/app"] {
+        project.works(folder, &["test", "--native"]);
+    }
+    project.works("", &["check", "--rust"]);
+    assert_eq!(runs(), ["auth search"]);
+    // `auth`, `search`, and both, whatever the order.
+    assert_eq!(
+        fs::read_dir(project.path(".baml/rust/program"))
+            .unwrap()
+            .count(),
+        3
+    );
+
+    // On another computer, where baml has not looked at the other packages yet.
+    let start_again = || {
+        fs::remove_dir_all(project.path(".baml")).unwrap();
+        fs::remove_file(&log).unwrap();
+    };
+    start_again();
+    project.works("", &["check", "--rust"]);
+    project.works("packages/auth", &["test", "--native"]);
+    project.works("", &["test", "--native", "--workspace"]);
+    assert_eq!(runs(), ["auth search"]);
+    start_again();
+    for folder in ["packages/search", "packages/auth", "apps/app"] {
+        project.works(folder, &["test", "--native"]);
+    }
+    assert_eq!(runs(), ["auth search"]);
+
+    // The Rust of a package that the program does not use is not compiled.
+    start_again();
+    let code = "use via_search as _;\n";
+    let broken = "use via_search as _;\ncompile_error!(\"not finished\");\n";
+    project.replace("packages/search/baml_src/lib.rs", code, broken);
+    project.works("packages/auth", &["test", "--native"]);
+    project.fails("packages/search", &["test", "--native"], &["not finished"]);
+    let printed = text(&run(
+        &project.path("packages/search"),
+        &["test", "--native"],
+    ));
+    assert!(!printed.contains("profile package spec"), "{printed}");
+    project.replace("packages/search/baml_src/lib.rs", broken, code);
+    project.works("packages/search", &["test", "--native"]);
+    assert_eq!(runs(), ["auth search"]);
+}
+
+/// The project is in a folder of another Cargo workspace, and uses one of its
+/// crates.
+#[test]
+fn a_project_inside_another_cargo_workspace() {
+    let project = Project::empty();
+    project.write(
+        "Cargo.toml",
+        "[workspace]\nresolver = \"3\"\nmembers = [\"a_tool\"]\n\n\
+         [workspace.package]\nedition = \"2024\"\n",
+    );
+    project.write(
+        "a_tool/Cargo.toml",
+        "[package]\nname = \"a_tool\"\nversion = \"0.1.0\"\nedition.workspace = true\n\n\
+         [features]\ndefault = [\"word\"]\nword = []\n",
+    );
+    project.write(
+        "a_tool/src/lib.rs",
+        "#[cfg(feature = \"word\")]\npub const WORD: &str = \"tool\";\n",
+    );
+    project.write("baml/baml.workspace.toml", "");
+    project.add_package("baml/packages/auth/", "auth");
+    project.write(
+        "baml/packages/auth/baml_src/lib.rs",
+        &name_function("auth").replace("\"auth {text}\"", "\"{} {text}\", a_tool::WORD"),
+    );
+    project.works("baml", &["check"]);
+    project.replace(
+        "baml/Cargo.toml",
+        "[workspace.dependencies]\n",
+        "[workspace.dependencies]\na_tool = { path = \"../a_tool\" }\n",
+    );
+    project.replace(
+        "baml/packages/auth/Cargo.toml",
+        "[dependencies]\n",
+        "[dependencies]\na_tool = { workspace = true }\n",
+    );
+    let printed = project.works("baml/packages/auth", &["run", "main", "--native"]);
+    assert!(printed.contains("tool hi"), "{printed}");
 }
 
 #[test]

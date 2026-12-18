@@ -1,7 +1,7 @@
 //! What Cargo prints while it compiles, and what that means for the linker.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     io::{BufRead, BufReader, Read},
     path::PathBuf,
     process::{Command, Output, Stdio},
@@ -12,13 +12,19 @@ use std::{
 use anyhow::{Result, bail};
 use indicatif::{ProgressBar, ProgressStyle};
 
-use crate::native_link::{self, ExtraLinkInputs};
+use crate::{
+    native_link::{self, ExtraLinkInputs},
+    reporter::Reporter,
+};
 
 // ── Progress ─────────────────────────────────────────────────────────────────
 
 /// Runs Cargo and shows which crates it compiles. It has to be a command with
 /// `--message-format=json-render-diagnostics`.
-pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output> {
+pub(super) fn run_with_progress(
+    mut command: Command,
+    reporter: &Reporter,
+) -> std::io::Result<Output> {
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +47,12 @@ pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output>
                 }
             })
         });
-        let stderr = read_lines(stderr, |line| show(&|progress| progress.started(line)));
+        let stderr = read_lines(stderr, |line| {
+            if is_waiting(line) {
+                spinner.suspend(|| reporter.spin("Waiting", "for another baml build to finish"));
+            }
+            show(&|progress| progress.started(line));
+        });
         let stdout = stdout
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -54,6 +65,14 @@ pub(super) fn run_with_progress(mut command: Command) -> std::io::Result<Output>
         stdout,
         stderr,
     })
+}
+
+/// Whether Cargo says in `line` that another one uses the same target folder.
+/// For `.baml/rust/target/`, that is one of baml.
+fn is_waiting(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("Blocking waiting for file lock on ")
+        .is_some_and(|what| what.contains("directory"))
 }
 
 fn spinner() -> ProgressBar {
@@ -139,7 +158,7 @@ impl Progress {
 
 /// What Cargo prints before each crate or step, such as `   Compiling serde`,
 /// gets lost between the errors.
-pub(super) fn without_progress(stderr: &str) -> String {
+pub(super) fn without_progress(stderr: &str, user_crates: &BTreeSet<String>) -> String {
     // Cargo makes its first word end in column 12. Other text can start with the
     // same words.
     let is_progress = |line: &&str| {
@@ -157,11 +176,26 @@ pub(super) fn without_progress(stderr: &str) -> String {
                 .contains(&word.trim_start())
         })
     };
-    stderr
-        .lines()
-        .filter(|line| !is_progress(line))
-        .collect::<Vec<_>>()
-        .join("\n")
+    // Every program has settings for all `user_crates`, and Cargo warns about
+    // those that it does not use. The user's own mistakes have other names.
+    let is_unused_setting = |line: &str| {
+        line.strip_prefix("warning: profile package spec `")
+            .and_then(|line| line.split_once('`'))
+            .is_some_and(|(name, rest)| {
+                rest.ends_with("did not match any packages") && user_crates.contains(name)
+            })
+    };
+    let mut lines = Vec::new();
+    let mut after_unused_setting = false;
+    for line in stderr.lines().filter(|line| !is_progress(line)) {
+        let is_its_help = after_unused_setting
+            && (line.is_empty() || line.starts_with("help: a package with a similar name exists"));
+        after_unused_setting = is_its_help || is_unused_setting(line);
+        if !after_unused_setting {
+            lines.push(line);
+        }
+    }
+    lines.join("\n")
 }
 
 // ── Result ───────────────────────────────────────────────────────────────────
@@ -256,6 +290,40 @@ impl Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_settings_from_baml_are_not_mentioned() {
+        let stderr = "   Compiling auth v0.1.0
+warning: profile package spec `search` in profile `dev` did not match any packages
+
+help: a package with a similar name exists: `serch`
+warning: profile package spec `sered` in profile `dev` did not match any packages
+
+help: a package with a similar name exists: `serde`
+error: this does not compile
+help: a package with a similar name exists: `other`";
+        let user_crates = BTreeSet::from(["auth".to_owned(), "search".to_owned()]);
+        assert_eq!(
+            without_progress(stderr, &user_crates),
+            "\
+warning: profile package spec `sered` in profile `dev` did not match any packages
+
+help: a package with a similar name exists: `serde`
+error: this does not compile
+help: a package with a similar name exists: `other`"
+        );
+    }
+
+    #[test]
+    fn only_another_build_is_waited_for() {
+        assert!(is_waiting(
+            "    Blocking waiting for file lock on build directory\n"
+        ));
+        assert!(!is_waiting(
+            "    Blocking waiting for file lock on package cache\n"
+        ));
+        assert!(!is_waiting("   Compiling serde v1.0.228\n"));
+    }
 
     #[test]
     fn the_output_of_cargo_says_what_to_link() {
