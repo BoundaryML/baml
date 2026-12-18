@@ -22,14 +22,14 @@ use baml_rust_workspace::package::{
 };
 
 use super::{
-    CARGO_TOML, DO_NOT_EDIT, LIB_RS, Locked, RustDirs,
+    CARGO_TOML, LIB_RS, Locked, RustDirs, entries_in,
     files::{self, HomeManifest, PackageManifest},
-    lock_file,
+    is_baml_manifest, lock_file,
     outside::{Home, OutsidePackage, write_versions},
     package::generate,
     real_path, relative, resolve_inside,
     sdk::resolve_rust_sdk,
-    write_inside,
+    write_inside, written_by_baml,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -273,7 +273,7 @@ fn lock(home: &Path) -> Result<Locked> {
     // Covers every folder that baml writes to or deletes from.
     let dirs = RustDirs::of(home);
     resolve_inside(home, &dirs.generated())?;
-    lock_file(home, &dirs.rust().join("lock"))
+    lock_file(home, &dirs.lock())
 }
 
 /// Makes the Cargo workspace at `home` one that Cargo can load, and returns its
@@ -293,7 +293,6 @@ pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
     let manifest = HomeManifest::read(home)?;
     write_versions(project, manifest.generated.is_empty())?;
     let has_versions = !project.outside().is_empty();
-    let start = format!("# {DO_NOT_EDIT}");
     for name in &manifest.generated {
         let krate = resolve_inside(home, &folder.join(name))?;
         let placeholder = placeholder_crate(name, &resolve_rust_sdk()?, has_versions);
@@ -301,7 +300,7 @@ pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
             let path = resolve_inside(home, &krate.join(path))?;
             // The path to baml's own crate changes when baml is updated.
             let is_old = path.ends_with(CARGO_TOML)
-                && fs::read_to_string(&path).is_ok_and(|old| old.starts_with(&start));
+                && fs::read_to_string(&path).is_ok_and(|old| is_baml_manifest(&old));
             if is_old {
                 write_inside(home, &path, text)?;
             } else {
@@ -318,11 +317,7 @@ pub(super) fn complete(project: &Home) -> Result<HomeManifest> {
         let is_used = used
             .iter()
             .any(|types| *types == name || connectors_of_types_crate(types) == name);
-        let is_ours = || {
-            let manifest = fs::read_to_string(path.join(CARGO_TOML));
-            manifest.is_ok_and(|text| text.starts_with(&start))
-        };
-        if !is_used && is_ours() {
+        if !is_used && written_by_baml(&path) {
             fs::remove_dir_all(&path)
                 .with_context(|| format!("cannot delete {}", path.display()))?;
         }
@@ -353,15 +348,6 @@ fn write_if_missing(path: &Path, text: &str) -> Result<()> {
         }
     };
     attempt().with_context(|| format!("cannot write {}", path.display()))
-}
-
-fn entries_in(folder: &Path) -> Result<Vec<PathBuf>> {
-    if !folder.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = fs::read_dir(folder).and_then(Iterator::collect::<std::io::Result<Vec<_>>>);
-    let entries = entries.with_context(|| format!("cannot read {}", folder.display()))?;
-    Ok(entries.iter().map(fs::DirEntry::path).collect())
 }
 
 /// The Rust files of the package except its `lib.rs`, as `baml fmt` finds them.

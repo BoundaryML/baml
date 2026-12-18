@@ -731,6 +731,43 @@ fn a_native_check_of_every_package_of_a_workspace() {
     assert!(printed.contains("(native)"), "{printed}");
 }
 
+fn slashes(path: &Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
+/// Writes the library `name` in `library`, with `features`. Its `build.rs`
+/// adds a line to `log` each time it runs: the features it was compiled with.
+fn library_with_build_script(library: &Project, name: &str, features: &[&str], log: &Path) {
+    let declared: Vec<String> = features.iter().map(|f| format!("{f} = []\n")).collect();
+    library.write(
+        &format!("{name}/Cargo.toml"),
+        &format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [features]\n{}",
+            declared.concat()
+        ),
+    );
+    library.write(
+        &format!("{name}/src/lib.rs"),
+        &format!("pub const WORD: &str = \"{name}\";\n"),
+    );
+    library.write(
+        &format!("{name}/build.rs"),
+        &format!(
+            "use std::io::Write;\n\
+             fn main() {{\n    \
+             let all: &[&str] = &{features:?};\n    \
+             let features: Vec<&str> = all.iter().copied()\n        \
+             .filter(|name| std::env::var_os(format!(\"CARGO_FEATURE_{{}}\", name.to_uppercase())).is_some())\n        \
+             .collect();\n    \
+             let mut file = std::fs::OpenOptions::new().create(true).append(true)\n        \
+             .open(\"{}\").unwrap();\n    \
+             writeln!(file, \"{{}}\", features.join(\" \")).unwrap();\n}}\n",
+            slashes(log)
+        ),
+    );
+}
+
 #[test]
 fn check_and_native_builds_run_a_build_script_once() {
     let project = Project::new();
@@ -738,23 +775,7 @@ fn check_and_native_builds_run_a_build_script_once() {
     // A library with a `build.rs`, outside the project like one from crates.io.
     let library = Project::empty();
     let count = library.path("count");
-    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
-    library.write(
-        "slow/Cargo.toml",
-        "[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    );
-    library.write("slow/src/lib.rs", "pub const WORD: &str = \"slow\";\n");
-    library.write(
-        "slow/build.rs",
-        &format!(
-            "use std::io::Write;\n\
-             fn main() {{\n    \
-             let mut file = std::fs::OpenOptions::new().create(true).append(true)\n        \
-             .open(\"{}\").unwrap();\n    \
-             writeln!(file, \"ran\").unwrap();\n}}\n",
-            slashes(&count)
-        ),
-    );
+    library_with_build_script(&library, "slow", &[], &count);
     project.works("", &["check"]);
     project.replace(
         "Cargo.toml",
@@ -839,27 +860,7 @@ fn programs_share_what_cargo_compiled() {
     // writes down the features that it was compiled with.
     let library = Project::empty();
     let log = library.path("runs");
-    let slashes = |path: &Path| path.display().to_string().replace('\\', "/");
-    library.write(
-        "shared/Cargo.toml",
-        "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
-         [features]\nauth = []\nsearch = []\n",
-    );
-    library.write("shared/src/lib.rs", "pub const WORD: &str = \"shared\";\n");
-    library.write(
-        "shared/build.rs",
-        &format!(
-            "use std::io::Write;\n\
-             fn main() {{\n    \
-             let features: Vec<&str> = [\"auth\", \"search\"].into_iter()\n        \
-             .filter(|name| std::env::var_os(format!(\"CARGO_FEATURE_{{}}\", name.to_uppercase())).is_some())\n        \
-             .collect();\n    \
-             let mut file = std::fs::OpenOptions::new().create(true).append(true)\n        \
-             .open(\"{}\").unwrap();\n    \
-             writeln!(file, \"{{}}\", features.join(\" \")).unwrap();\n}}\n",
-            slashes(&log)
-        ),
-    );
+    library_with_build_script(&library, "shared", &["auth", "search"], &log);
     let mut libraries = Vec::new();
     for name in ["auth", "search"] {
         library.write(

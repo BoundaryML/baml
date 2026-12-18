@@ -103,6 +103,16 @@ impl RustDirs {
         self.rust().join("program")
     }
 
+    /// Held while baml writes to or deletes from the generated crates.
+    pub(crate) fn lock(&self) -> PathBuf {
+        self.rust().join("lock")
+    }
+
+    /// Held while baml changes the workspace of [`Self::programs`].
+    pub(crate) fn programs_lock(&self) -> PathBuf {
+        self.rust().join("program.lock")
+    }
+
     /// What Cargo compiled, for every command of baml.
     pub(crate) fn target(&self) -> PathBuf {
         self.rust().join("target")
@@ -156,6 +166,29 @@ impl RustOptions {
             _ => Ok(()),
         }
     }
+}
+
+/// Whether `text` is a `Cargo.toml` that baml wrote.
+fn is_baml_manifest(text: &str) -> bool {
+    text.strip_prefix("# ")
+        .is_some_and(|rest| rest.starts_with(DO_NOT_EDIT))
+}
+
+/// Whether baml wrote the crate in `folder`.
+fn written_by_baml(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join(CARGO_TOML)).is_ok_and(|text| is_baml_manifest(&text))
+}
+
+/// What is in `folder`, by name; nothing if it is missing.
+fn entries_in(folder: &Path) -> Result<Vec<PathBuf>> {
+    if !folder.is_dir() {
+        return Ok(Vec::new());
+    }
+    let entries = std::fs::read_dir(folder).and_then(Iterator::collect::<std::io::Result<Vec<_>>>);
+    let entries = entries.with_context(|| format!("cannot read {}", folder.display()))?;
+    let mut paths: Vec<PathBuf> = entries.iter().map(std::fs::DirEntry::path).collect();
+    paths.sort();
+    Ok(paths)
 }
 
 fn read(path: &Path) -> Result<String> {

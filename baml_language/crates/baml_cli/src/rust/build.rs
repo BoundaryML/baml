@@ -21,18 +21,19 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use baml_rust_workspace::package::{STRICT_FEATURE, suffixed, types_crate_name};
+use baml_rust_workspace::package::{STRICT_FEATURE, USER_CRATE, suffixed, types_crate_name};
 use sha2::{Digest as _, Sha256};
 
 use super::{
     CARGO_LOCK, CARGO_TOML, DO_NOT_EDIT, LIB_RS, Locked, RustDirs, RustOptions,
     cargo::Cargo,
-    files::HomeManifest,
+    entries_in,
+    files::{HomeManifest, dependencies},
     lock_file,
     output::{self, Compiled},
     outside::Home,
     project::{RustPackage, complete},
-    read, read_toml, relative, resolve_inside, slashes, write, write_inside,
+    read, read_toml, relative, resolve_inside, slashes, write, write_inside, written_by_baml,
 };
 use crate::{
     native_build::{NativeBuildConfig, NativeBuildProfile},
@@ -234,34 +235,21 @@ impl Connectors {
     }
 }
 
-/// What the connectors call the package's own crate.
-const USER_CRATE: &str = "user_crate";
-
 /// The folders in `folder` with a `Cargo.toml` that baml wrote, by name.
 fn crates_in(folder: &Path) -> Result<Vec<PathBuf>> {
-    if !folder.is_dir() {
-        return Ok(Vec::new());
-    }
-    let entries = fs::read_dir(folder).and_then(Iterator::collect::<std::io::Result<Vec<_>>>);
-    let entries = entries.with_context(|| format!("cannot read {}", folder.display()))?;
-    let mut crates: Vec<PathBuf> = entries
-        .iter()
-        .map(fs::DirEntry::path)
-        .filter(|path| is_ours(path))
-        .collect();
-    crates.sort();
+    let mut crates = entries_in(folder)?;
+    crates.retain(|dir| written_by_baml(dir));
     Ok(crates)
-}
-
-fn is_ours(dir: &Path) -> bool {
-    fs::read_to_string(dir.join(CARGO_TOML))
-        .is_ok_and(|text| text.starts_with(&format!("# {DO_NOT_EDIT}")))
 }
 
 // ── The workspace ────────────────────────────────────────────────────────────
 
-/// The crate that depends on the connectors of every package.
+/// The crate that depends on the connectors of every package. Its name starts
+/// with [`PROGRAM`], so that [`member`] keeps it.
 const ALL: &str = "program_all";
+
+/// How the name of every crate in the workspace starts.
+const PROGRAM: &str = "program_";
 
 /// `.baml/rust/program/`, which no other baml changes while this is alive.
 struct Workspace {
@@ -288,7 +276,7 @@ impl Workspace {
     /// Writes `program_all`.
     fn open(home: &Path, manifest: &HomeManifest, strict: bool) -> Result<Self> {
         let dirs = RustDirs::of(home);
-        let lock = lock_file(home, &dirs.rust().join("program.lock"))?;
+        let lock = lock_file(home, &dirs.programs_lock())?;
         // Before anything is deleted: a link from there out of the project
         // would make baml delete outside it.
         let dir = resolve_inside(home, &dirs.programs())?;
@@ -319,7 +307,7 @@ impl Workspace {
             id.update([0]);
         }
         id.update([u8::from(strict)]);
-        let name = format!("program_{}", hex::encode(&id.finalize()[..8]));
+        let name = format!("{PROGRAM}{}", hex::encode(&id.finalize()[..8]));
         let connectors: Vec<&Path> = connectors.iter().map(PathBuf::as_path).collect();
         self.write_crate(&name, "staticlib", &connectors, strict)?;
         Ok(Program { name })
@@ -362,7 +350,7 @@ impl Workspace {
         file.insert("dependencies".into(), dependencies.into());
         let file = format!("# {DO_NOT_EDIT}\n{}", toml::to_string(&file)?);
         // The `Cargo.toml` last: with it, the crate is finished and baml's.
-        write_inside(&self.home, &dir.join("src").join(LIB_RS), &code)?;
+        write_inside(&self.home, &lib_rs(&dir), &code)?;
         write_inside(&self.home, &dir.join(CARGO_TOML), &file)
     }
 
@@ -370,23 +358,18 @@ impl Workspace {
     /// finished. Deletes those that Cargo cannot load, if no other baml can
     /// be writing them now.
     fn write_root(&self, manifest: &HomeManifest) -> Result<()> {
-        let entries = fs::read_dir(&self.dir)
-            .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
-            .with_context(|| format!("cannot read {}", self.dir.display()))?;
         let mut members = Vec::new();
-        for entry in entries {
-            let dir = entry.path();
+        for dir in entries_in(&self.dir)? {
             if !dir.is_dir() {
                 continue;
             }
             match member(&dir)? {
-                Member::Ready => members.push(entry.file_name().to_string_lossy().into_owned()),
+                Member::Ready => members.push(name_of(&dir)),
                 Member::Old if self.lock.held => fs::remove_dir_all(&dir)
                     .with_context(|| format!("cannot delete {}", dir.display()))?,
                 Member::Old | Member::Unknown => {}
             }
         }
-        members.sort();
         let mut file = toml::toml! {
             [workspace]
             resolver = "3"
@@ -402,26 +385,33 @@ impl Workspace {
     }
 }
 
+/// The `lib.rs` of the crate in `dir`.
+fn lib_rs(dir: &Path) -> PathBuf {
+    dir.join("src").join(LIB_RS)
+}
+
+fn name_of(dir: &Path) -> String {
+    dir.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// What the folder `dir` in the workspace is.
 fn member(dir: &Path) -> Result<Member> {
-    if !is_ours(dir) {
+    if !written_by_baml(dir) {
         return Ok(Member::Unknown);
     }
     let is_program = dir
         .file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with("program_"));
-    if !is_program || !dir.join("src").join(LIB_RS).is_file() {
+        .is_some_and(|name| name.to_string_lossy().starts_with(PROGRAM));
+    if !is_program || !lib_rs(dir).is_file() {
         return Ok(Member::Old);
     }
     let Ok(manifest) = read(&dir.join(CARGO_TOML))?.parse::<toml::Table>() else {
         return Ok(Member::Old);
     };
-    let paths = manifest
-        .get("dependencies")
-        .and_then(toml::Value::as_table)
-        .into_iter()
-        .flatten()
-        .filter_map(|(_, source)| source.get("path")?.as_str());
+    let paths = dependencies(&manifest).filter_map(|(_, source)| source.get("path")?.as_str());
     let mut paths = paths.map(|path| dir.join(path).join(CARGO_TOML));
     Ok(if paths.all(|path| path.is_file()) {
         Member::Ready

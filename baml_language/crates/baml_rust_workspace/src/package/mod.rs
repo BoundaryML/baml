@@ -335,7 +335,7 @@ fn connectors_manifest(
 }
 
 /// What the connectors call the package's own crate, whatever its name is.
-const USER_CRATE: &str = "user_crate";
+pub const USER_CRATE: &str = "user_crate";
 
 fn types_crate(types: &Types<'_>, traits: &Traits) -> Result<String, PackageError> {
     let syntax = Syntax::full(types, quote!(crate));
