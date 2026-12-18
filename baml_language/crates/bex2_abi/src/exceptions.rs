@@ -7,14 +7,14 @@
 //! via `ClassKind::PANIC`) and a non-null `baml.errors.Context`.
 
 use std::{
-    ptr::{self, NonNull},
+    ptr,
     sync::atomic::{AtomicPtr, Ordering},
 };
 
 use baml_type::RealizedTy;
 #[cfg(not(target_arch = "wasm32"))]
 use bex2_heap::{AnchorSegment, WORD_SIZE};
-use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, TypeObject, Value};
+use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, Value};
 
 use crate::{
     abi::{TAG_OBJ_ARRAY, instance_slots_ptr, value_as_raw_ptr, value_layout},
@@ -360,7 +360,6 @@ impl OSWorker {
         let captured_names: Vec<String> = Vec::new();
 
         let mark = self.root_mark();
-        let ext_mark = self.external_root_mark();
         let r_err = self.push_root(error);
         let r_cause = self.push_root(cause);
 
@@ -382,9 +381,9 @@ impl OSWorker {
                 .runtime
                 .resolve_or_synth_well_known(WellKnownClass::StackFrame);
             let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+            // `alloc_type` returns an interned immortal `TypeObject` (never moved or collected),
+            // and `alloc_array` roots all inputs across its own allocations.
             let frame_ty = self.alloc_type(None, RealizedTy::Class(head, Box::new([])));
-            let mut frame_ty_word = frame_ty.addr().as_ptr() as usize;
-            unsafe { self.push_external_word_root(&raw mut frame_ty_word) };
 
             let empty_file = self.alloc_string_val("");
             let r_empty_file = self.push_root(empty_file);
@@ -400,10 +399,7 @@ impl OSWorker {
             }
             let live_frames: Vec<Value> =
                 frame_roots.into_iter().map(|r| self.get_root(r)).collect();
-            let live_frame_ty = unsafe {
-                ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(frame_ty_word as *mut ()))
-            };
-            let arr = self.alloc_array(live_frame_ty, &live_frames);
+            let arr = self.alloc_array(frame_ty, &live_frames);
             unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) }
         };
 
@@ -414,7 +410,6 @@ impl OSWorker {
             WellKnownClass::ErrorContext,
             &[live_err, st, live_cause],
         );
-        self.pop_external_roots_to(ext_mark);
         self.pop_roots_to(mark);
         ctx
     }

@@ -248,8 +248,11 @@ pub unsafe fn run_packed_cli(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> i32 {
+    // Register only the process-wide symbol resolver (never hijack the host's
+    // signal dispositions from the embeddable `run_packed_cli` API; only
+    // `baml_rt_main` installs BAML's fatal signal handlers).
     #[cfg(unix)]
-    crash_signal_handler::install_once();
+    crash_signal_handler::register_symbol_resolver_once();
 
     if export_table.is_null() || pack_dispatch.is_null() {
         let _ = writeln!(stderr, "error: missing export or pack dispatch table");
@@ -811,6 +814,57 @@ fn extract_exit_code(worker: &OSWorker, exc: Value) -> Option<i32> {
     Some(code as i32)
 }
 
+/// Formats a synthetic (no-`ToString`-hook) `baml.errors.Context` chain,
+/// printing each link's `stack_trace` and any superseded `cause` errors so
+/// chained exceptions are never dropped on `--no-stdlib` or fallback paths.
+unsafe fn report_synthetic_context_chain(
+    scheduler: &Arc<Scheduler>,
+    worker: &mut OSWorker,
+    ctx_root: usize,
+    stderr: &mut dyn Write,
+) {
+    let mark = worker.root_mark();
+    let mut links: Vec<(usize, usize)> = Vec::new();
+    let mut cur = worker.get_root(ctx_root);
+    while !cur.is_null() && links.len() < 32 {
+        let err = unsafe { read_inst_slot(cur, 0) }.unwrap_or(Value::NULL);
+        let trace = unsafe { read_inst_slot(cur, 1) }.unwrap_or(Value::NULL);
+        let cause = unsafe { read_inst_slot(cur, 2) }.unwrap_or(Value::NULL);
+        links.push((worker.push_root(err), worker.push_root(trace)));
+        cur = cause;
+    }
+
+    // Print outermost (original) cause first, down to the top-level context.
+    // Top-level error was already printed by `report_exception`, so for the
+    // final link emit only its traceback; for earlier causes emit both traceback
+    // and superseded error separated by the standard chain banner.
+    let total = links.len();
+    for (idx, &(r_err, r_trace)) in links.iter().rev().enumerate() {
+        let is_top = idx + 1 == total;
+        let tb = unsafe { format_stack_trace_value(worker.get_root(r_trace)) };
+        if !tb.is_empty() {
+            let _ = writeln!(stderr, "{tb}");
+        }
+        if !is_top {
+            let cause_err = worker.get_root(r_err);
+            let cause_msg =
+                if let Some(s) = unsafe { cli_format_value(scheduler, worker, cause_err) } {
+                    s
+                } else {
+                    let _ = worker.take_exception();
+                    "<unprintable exception>".to_string()
+                };
+            let _ = writeln!(stderr, "{cause_msg}");
+            let _ = writeln!(
+                stderr,
+                "\nDuring handling of the above error, another error occurred:\n"
+            );
+        }
+    }
+
+    worker.pop_roots_to(mark);
+}
+
 unsafe fn report_exception(
     scheduler: &Arc<Scheduler>,
     worker: &mut OSWorker,
@@ -839,14 +893,8 @@ unsafe fn report_exception(
             let trimmed = ctx_str.trim();
             if trimmed.starts_with("Context {") {
                 // Synthetic `Context` (e.g. `--no-stdlib` binary without `Context.to_string()`
-                // hook): format its `stack_trace` slot directly for a clean traceback.
-                let live_ctx = worker.get_root(r_ctx);
-                if let Some(trace_val) = unsafe { read_inst_slot(live_ctx, 1) } {
-                    let tb = unsafe { format_stack_trace_value(trace_val) };
-                    if !tb.is_empty() {
-                        let _ = writeln!(stderr, "{tb}");
-                    }
-                }
+                // hook): format its `stack_trace` and any `cause` chain directly.
+                unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, stderr) };
             } else if !trimmed.is_empty() && trimmed != msg.trim() {
                 for line in trimmed.lines() {
                     let _ = writeln!(stderr, "{line}");
@@ -854,14 +902,8 @@ unsafe fn report_exception(
             }
         } else {
             let _ = worker.take_exception();
-            // Fallback: still emit stack trace directly even if `Context.to_string()` threw.
-            let live_ctx = worker.get_root(r_ctx);
-            if let Some(trace_val) = unsafe { read_inst_slot(live_ctx, 1) } {
-                let tb = unsafe { format_stack_trace_value(trace_val) };
-                if !tb.is_empty() {
-                    let _ = writeln!(stderr, "{tb}");
-                }
-            }
+            // Fallback: still emit stack trace and cause chain even if `Context.to_string()` threw.
+            unsafe { report_synthetic_context_chain(scheduler, worker, r_ctx, stderr) };
         }
     }
 
@@ -1275,40 +1317,31 @@ mod crash_signal_handler {
     ) {
         if sig == libc::SIGILL || sig == libc::SIGTRAP {
             if let Some(insn) = aarch64_trap_insn {
-                // AArch64 `udf #imm16`: bits [31:16] == 0x0000
-                // AArch64 `brk #imm16`: (insn & 0xffe0_001f) == 0xd420_0000
-                let trap_code = if (insn & 0xffff_0000) == 0 {
-                    Some(insn & 0xffff)
-                } else if (insn & 0xffe0_001f) == 0xd420_0000 {
-                    Some((insn >> 5) & 0xffff)
-                } else {
-                    None
-                };
-                if let Some(code) = trap_code {
-                    push_bytes(buf, pos, b"  hint: Cranelift trap(code=");
-                    push_u64_dec(buf, pos, u64::from(code));
-                    match code {
-                        1 => push_bytes(
-                            buf,
-                            pos,
-                            b") -- missing MIR terminator or unanchored GC-capable runtime call\n",
-                        ),
-                        2 => {
-                            push_bytes(
-                                buf,
-                                pos,
-                                b") -- BAML MIR Terminator::Unreachable reached\n",
-                            );
-                        }
-                        _ => push_bytes(buf, pos, b") -- compiled invariant trap\n"),
-                    }
+                // Cranelift's AArch64 backend emits `udf #0xc11f` (`0x0000_c11f`)
+                // for all IR traps (`TermUnreachable`, missing terminator, unanchored
+                // GC call, etc.), recording the specific trap code in out-of-band metadata.
+                if insn == 0x0000_c11f {
+                    push_bytes(
+                        buf,
+                        pos,
+                        b"  hint: Cranelift trap (udf #0xc11f -- BAML MIR Terminator::Unreachable or compiled invariant trap)\n",
+                    );
+                    return;
+                }
+                // Generic AArch64 `udf #imm16` (`[31:16] == 0`) or `brk #imm16` (`0xd420_0000`).
+                if (insn & 0xffff_0000) == 0 || (insn & 0xffe0_001f) == 0xd420_0000 {
+                    push_bytes(
+                        buf,
+                        pos,
+                        b"  hint: AArch64 trap instruction (udf/brk -- compiled invariant or breakpoint trap)\n",
+                    );
                     return;
                 }
             }
             push_bytes(
                 buf,
                 pos,
-                b"  hint: SIGILL/SIGTRAP often indicates Cranelift trap(TermUnreachable) or invalid instruction\n",
+                b"  hint: SIGILL/SIGTRAP often indicates a Cranelift trap (e.g. TermUnreachable) or invalid instruction\n",
             );
             return;
         }
@@ -1583,37 +1616,41 @@ mod crash_signal_handler {
             let _ = libc::write(2, buf.as_ptr().cast(), pos);
         }
 
-        // 2. Walk preserved frame-pointer chain and print symbolicated stack frames,
-        //    flushing each line immediately (`SA_RESETHAND` prevents crash loops).
+        // 2. Collect preserved frame-pointer PCs purely in memory (zero libc calls),
+        //    bounding `fp` against `regs.sp` before any dereference so a corrupted frame
+        //    register cannot fault on frame #0.
         if regs.has_regs && regs.pc != 0 {
-            let hdr = b"stack backtrace:\n";
-            unsafe {
-                let _ = libc::write(2, hdr.as_ptr().cast(), hdr.len());
-            }
-            let mut frame_idx = 0usize;
-            unsafe { write_frame_line(frame_idx, regs.pc) };
-            frame_idx += 1;
+            let mut pcs = [0usize; MAX_BACKTRACE_FRAMES];
+            let mut pc_count = 0usize;
+            pcs[pc_count] = regs.pc;
+            pc_count += 1;
 
             let word = mem::size_of::<usize>();
             let mut fp = regs.fp;
+            let fp_in_stack_bounds = |cand: usize| -> bool {
+                regs.sp >= 0x10000
+                    && cand >= regs.sp
+                    && cand - regs.sp <= MAX_FRAME_STEP
+                    && (cand & (word - 1)) == 0
+            };
 
             // On aarch64, a leaf function may crash before saving `lr` into the
             // frame record. Include `lr` as frame #1 if it differs from the first
             // saved return address on the frame chain.
             #[cfg(target_arch = "aarch64")]
-            if regs.lr != 0 && regs.lr != regs.pc {
-                let first_saved_lr = if fp >= 0x10000 && (fp & (word - 1)) == 0 {
+            if regs.lr != 0 && regs.lr != regs.pc && pc_count < MAX_BACKTRACE_FRAMES {
+                let first_saved_lr = if fp_in_stack_bounds(fp) {
                     unsafe { *((fp + word) as *const usize) }
                 } else {
                     0
                 };
                 if first_saved_lr != regs.lr {
-                    unsafe { write_frame_line(frame_idx, regs.lr) };
-                    frame_idx += 1;
+                    pcs[pc_count] = regs.lr;
+                    pc_count += 1;
                 }
             }
 
-            while frame_idx < MAX_BACKTRACE_FRAMES && fp >= 0x10000 && (fp & (word - 1)) == 0 {
+            while pc_count < MAX_BACKTRACE_FRAMES && fp_in_stack_bounds(fp) {
                 let next_fp = unsafe { *(fp as *const usize) };
                 let ret_pc = unsafe { *((fp + word) as *const usize) };
                 if ret_pc == 0 {
@@ -1621,12 +1658,29 @@ mod crash_signal_handler {
                 }
                 // `ret_pc` points to the instruction after the call; look up `ret_pc - 1`
                 // so tail/noreturn calls at the end of a function stay inside the caller.
-                unsafe { write_frame_line(frame_idx, ret_pc.saturating_sub(1)) };
-                frame_idx += 1;
+                pcs[pc_count] = ret_pc.saturating_sub(1);
+                pc_count += 1;
                 if next_fp == 0 || next_fp <= fp || next_fp.saturating_sub(fp) > MAX_FRAME_STEP {
                     break;
                 }
                 fp = next_fp;
+            }
+
+            let hdr = b"stack backtrace:\n";
+            unsafe {
+                let _ = libc::write(2, hdr.as_ptr().cast(), hdr.len());
+            }
+
+            // Arm a 2-second `SIGALRM` watchdog (`SIG_DFL`) before calling `dladdr` so
+            // even if another parked thread died while holding glibc's loader mutex,
+            // the process is guaranteed to terminate promptly rather than hanging.
+            unsafe {
+                let _ = libc::signal(libc::SIGALRM, libc::SIG_DFL);
+                let _ = libc::alarm(2);
+            }
+
+            for (frame_idx, &pc) in pcs[..pc_count].iter().enumerate() {
+                unsafe { write_frame_line(frame_idx, pc) };
             }
         }
 
@@ -1674,32 +1728,41 @@ mod crash_signal_handler {
         resolved
     }
 
-    pub(super) fn install_once() {
-        static INSTALLED: Once = Once::new();
-        INSTALLED.call_once(|| {
+    /// Registers the cached `dladdr` symbol resolver for `baml.errors.StackTrace`
+    /// without altering any OS signal dispositions (safe for embeddable `run_packed_cli`).
+    pub(super) fn register_symbol_resolver_once() {
+        static REGISTERED: Once = Once::new();
+        REGISTERED.call_once(|| {
             bex2_abi::register_symbol_resolver(resolve_pc_cached);
-            unsafe {
-                let alt = libc::stack_t {
-                    ss_sp: (&raw mut ALT_STACK_MEM.0).cast(),
-                    ss_size: ALT_STACK_SIZE,
-                    ss_flags: 0,
-                };
-                let _ = libc::sigaltstack(&raw const alt, ptr::null_mut());
-                let mut act: libc::sigaction = mem::zeroed();
-                act.sa_sigaction = handle_crash_signal as *const () as usize;
-                // Keep handler installed across threads (with `SA_NODEFER` so a recursive
-                // fault on the *same* thread immediately re-enters our recursion guard and
-                // exits cleanly rather than deadlocking on a masked signal).
-                act.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
-                for sig in [
-                    libc::SIGSEGV,
-                    libc::SIGBUS,
-                    libc::SIGILL,
-                    libc::SIGFPE,
-                    libc::SIGTRAP,
-                ] {
-                    let _ = libc::sigaction(sig, &raw const act, ptr::null_mut());
-                }
+        });
+    }
+
+    /// Installs BAML's fatal signal handlers and alt-stack (invoked only from
+    /// the standalone `baml_rt_main` process entrypoint and unit tests).
+    pub(super) fn install_signal_handlers_once() {
+        static INSTALLED: Once = Once::new();
+        register_symbol_resolver_once();
+        INSTALLED.call_once(|| unsafe {
+            let alt = libc::stack_t {
+                ss_sp: (&raw mut ALT_STACK_MEM.0).cast(),
+                ss_size: ALT_STACK_SIZE,
+                ss_flags: 0,
+            };
+            let _ = libc::sigaltstack(&raw const alt, ptr::null_mut());
+            let mut act: libc::sigaction = mem::zeroed();
+            act.sa_sigaction = handle_crash_signal as *const () as usize;
+            // Keep handler installed across threads (with `SA_NODEFER` so a recursive
+            // fault on the *same* thread immediately re-enters our recursion guard and
+            // exits cleanly rather than deadlocking on a masked signal).
+            act.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
+            for sig in [
+                libc::SIGSEGV,
+                libc::SIGBUS,
+                libc::SIGILL,
+                libc::SIGFPE,
+                libc::SIGTRAP,
+            ] {
+                let _ = libc::sigaction(sig, &raw const act, ptr::null_mut());
             }
         });
     }
@@ -1748,7 +1811,8 @@ mod crash_handler_tests {
         assert!(ascii.contains("\"s.Foo\""), "got: {ascii}");
         let guard = hint(libc::SIGSEGV, 0x1000_2000, 0x1000_4000, None);
         assert!(guard.contains("stack overflow"), "got: {guard}");
-        let trap = hint(libc::SIGILL, 0, 0x7fff_0000, Some(0x0000_0002));
+        let trap = hint(libc::SIGILL, 0, 0x7fff_0000, Some(0x0000_c11f));
+        assert!(trap.contains("udf #0xc11f"), "got: {trap}");
         assert!(trap.contains("Terminator::Unreachable"), "got: {trap}");
     }
 
@@ -1765,7 +1829,8 @@ mod crash_handler_tests {
     fn trigger_unreachable_sigill() -> ! {
         #[cfg(target_arch = "aarch64")]
         unsafe {
-            std::arch::asm!("udf #2", options(noreturn));
+            // Exact opcode emitted by Cranelift's AArch64 backend for IR traps.
+            std::arch::asm!("udf #0xc11f", options(noreturn));
         }
         #[cfg(target_arch = "x86_64")]
         unsafe {
@@ -1781,7 +1846,7 @@ mod crash_handler_tests {
     fn run_forked_crash(crash_fn: fn() -> !) -> (i32, String) {
         use std::{io::Read, os::fd::FromRawFd};
 
-        super::crash_signal_handler::install_once();
+        super::crash_signal_handler::install_signal_handlers_once();
         let mut fds = [0i32; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
         let pid = unsafe { libc::fork() };
@@ -1853,7 +1918,7 @@ pub unsafe extern "C" fn baml_rt_main(
     );
 
     #[cfg(unix)]
-    crash_signal_handler::install_once();
+    crash_signal_handler::install_signal_handlers_once();
     let mut args = Vec::new();
     if argc > 0 && !argv.is_null() {
         #[allow(clippy::cast_sign_loss)]

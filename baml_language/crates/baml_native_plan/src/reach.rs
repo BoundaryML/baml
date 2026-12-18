@@ -2618,10 +2618,10 @@ pub fn format_baml_fn_symbol(
     display_name: &str,
 ) -> String {
     const MAX_SUFFIX_LEN: usize = 80;
-    let qualified: String = if !pkg_name.is_empty()
-        && !display_name.starts_with(pkg_name)
-        && display_name != pkg_name
-    {
+    let already_qualified = display_name == pkg_name
+        || (display_name.starts_with(pkg_name)
+            && display_name.as_bytes().get(pkg_name.len()) == Some(&b'.'));
+    let qualified: String = if !pkg_name.is_empty() && !already_qualified {
         format!("{pkg_name}.{display_name}")
     } else {
         display_name.to_string()
@@ -3137,6 +3137,26 @@ mod tests {
                 catch_unwind: true,
             },
             "user sync scalar rust fn must use unwind-safe BareScalar"
+        );
+    }
+
+    #[test]
+    fn format_baml_fn_symbol_respects_package_boundary() {
+        assert_eq!(
+            format_baml_fn_symbol(1, "", "app", "apple"),
+            "__baml_fn_1__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(2, "", "app", "app.$init"),
+            "__baml_fn_2__app__init"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(3, "_value", "app", "apple"),
+            "__baml_fn_3_value__app__apple"
+        );
+        assert_eq!(
+            format_baml_fn_symbol(4, "_lam_0", "app", "apple"),
+            "__baml_fn_4_lam_0__app__apple"
         );
     }
 }
