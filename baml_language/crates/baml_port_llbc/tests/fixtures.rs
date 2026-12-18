@@ -132,4 +132,5 @@ fixtures!(
     object_displays,
     blanket_objects,
     marker_seeds,
+    narrowed_rest,
 );

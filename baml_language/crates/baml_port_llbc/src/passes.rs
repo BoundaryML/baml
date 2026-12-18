@@ -138,6 +138,26 @@ impl Prune<'_> {
     }
 }
 
+impl Prune<'_> {
+    /// `fact` about the local `x`, or that it is of the one class of its
+    /// union that `fact` leaves: BAML narrows it to that one, and rejects a
+    /// later test for any other.
+    fn one_left(&self, x: LocalId, fact: Fact) -> Fact {
+        let (Fact::Not(classes), B::Union(members)) = (&fact, &self.locals[x].ty) else {
+            return fact;
+        };
+        let heads: Option<Vec<&str>> = members.iter().map(class_head).collect();
+        let Some(heads) = heads else {
+            return fact;
+        };
+        let mut left = heads.iter().filter(|h| !classes.iter().any(|c| c == *h));
+        match (left.next(), left.next()) {
+            (Some(only), None) => Fact::Is((*only).to_string()),
+            _ => fact,
+        }
+    }
+}
+
 /// The null arm and the other arm of `match (x) { null => .., let v => .. }`.
 /// The other arm may name a type: the match is exhaustive, so it holds every
 /// value but `null`.
@@ -347,7 +367,10 @@ fn prune_arms(e: &Expr, arms: &mut [Arm], known: &mut Facts, p: &Prune) {
                 let facts = (0..arms.len()).map(|i| Fact::Null(i == null));
                 Some((*x, facts.collect()))
             }
-            None => class_facts(arms).map(|facts| (*x, facts)),
+            None => class_facts(arms).map(|facts| {
+                let facts = facts.into_iter().map(|f| p.one_left(*x, f));
+                (*x, facts.collect::<Vec<_>>())
+            }),
         },
         _ => None,
     };
