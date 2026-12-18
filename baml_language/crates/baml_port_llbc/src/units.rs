@@ -7,7 +7,7 @@
 
 use anyhow::{Context, Result, bail};
 use cargo_metadata::{DependencyKind, Metadata, Package, PackageId, Target};
-use charon_lib::ast::{File, FileName, ItemId, Name, PathElem, TranslatedCrate};
+use charon_lib::ast::{Disambiguator, File, FileName, ItemId, Name, PathElem, TranslatedCrate};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -174,17 +174,31 @@ pub(crate) fn rename_file(file: &mut File, own: &Unit, units: &[Unit]) {
 
 /// Gives the crates `k`, the translation of `own`, names their names in the
 /// port.
+///
+/// A crate that the standard library is built from can have the name of one
+/// of the build, as `libc` does. Charon numbers the crates of one name as it
+/// meets them, so the build's crate is `libc#1` to a translation that met
+/// the other first. It gets its name in the port, and the other the number.
 pub(crate) fn rename(k: &mut TranslatedCrate, own: &Unit, units: &[Unit]) -> Result<()> {
     let shared: BTreeSet<&str> = units
         .iter()
         .filter(|u| u.shares_name())
         .map(|u| u.rustc_name.as_str())
         .collect();
-    if shared.is_empty() {
+    let of_units: BTreeSet<&str> = units.iter().map(|u| u.rustc_name.as_str()).collect();
+    let numbered: BTreeSet<&str> = (k.item_names.values())
+        .filter_map(|name| match name.first() {
+            Some(PathElem::Ident(n, d)) if d.index() != 0 => of_units.get(n.as_str()).copied(),
+            _ => None,
+        })
+        .collect();
+    if shared.is_empty() && numbered.is_empty() {
         return Ok(());
     }
     let krate = |name: &Name| match name.first() {
-        Some(PathElem::Ident(n, d)) if shared.contains(n.as_str()) => {
+        Some(PathElem::Ident(n, d))
+            if shared.contains(n.as_str()) || numbered.contains(n.as_str()) =>
+        {
             Some((n.to_string(), d.index()))
         }
         _ => None,
@@ -192,12 +206,14 @@ pub(crate) fn rename(k: &mut TranslatedCrate, own: &Unit, units: &[Unit]) -> Res
     // Charon numbers the crates of one name, the translated one first.
     let mut found: BTreeMap<(String, usize), &Unit> = BTreeMap::new();
     let own_key = (own.rustc_name.clone(), 0);
-    let mut seen = BTreeSet::new();
+    let mut seen: BTreeMap<(String, usize), &PathElem> = BTreeMap::new();
     for (id, name) in &k.item_names {
         let Some(key) = krate(name) else {
             continue;
         };
-        seen.insert(key.clone());
+        if let Some(elem) = name.first() {
+            seen.entry(key.clone()).or_insert(elem);
+        }
         if found.contains_key(&key) {
             continue;
         }
@@ -217,13 +233,27 @@ pub(crate) fn rename(k: &mut TranslatedCrate, own: &Unit, units: &[Unit]) -> Res
             found.insert(key, u);
         }
     }
-    if let Some((name, _)) = seen.iter().find(|key| !found.contains_key(*key)) {
-        bail!("cannot tell which crate `{name}` is in `{}`", own.name);
+    let mut names: BTreeMap<(String, usize), PathElem> = BTreeMap::new();
+    // How many crates of each name are none of the build.
+    let mut others: BTreeMap<&str, usize> = BTreeMap::new();
+    for (key, elem) in &seen {
+        let to = match found.get(key) {
+            Some(u) => Name::from_path(&[&u.name]).first().cloned(),
+            None if shared.contains(key.0.as_str()) => {
+                bail!("cannot tell which crate `{}` is in `{}`", key.0, own.name)
+            }
+            None => {
+                let nth = others.entry(key.0.as_str()).or_default();
+                *nth += 1;
+                let mut elem = (*elem).clone();
+                if let PathElem::Ident(_, d) = &mut elem {
+                    *d = Disambiguator::new(*nth);
+                }
+                Some(elem)
+            }
+        };
+        names.extend(to.map(|to| (key.clone(), to)));
     }
-    let names: BTreeMap<(String, usize), PathElem> = found
-        .into_iter()
-        .filter_map(|(key, u)| Some((key, Name::from_path(&[&u.name]).first()?.clone())))
-        .collect();
     let change = |name: &mut Name| {
         let Some(to) = krate(name).and_then(|key| names.get(&key)) else {
             return;

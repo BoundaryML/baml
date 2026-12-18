@@ -555,6 +555,19 @@ fn versions() {
 }
 
 #[test]
+fn std_names() {
+    let boundary = port_with(
+        "std_names",
+        &[],
+        &["std_names::main", "std_names::sharing"],
+        &[],
+        &[],
+    );
+    // A constant that is not told from one of std's crate has no value.
+    assert!(!boundary.contains("NoBody"), "{boundary}");
+}
+
+#[test]
 fn builders() {
     port_and_run(
         "builders",
