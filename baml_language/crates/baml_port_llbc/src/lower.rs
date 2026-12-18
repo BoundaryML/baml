@@ -2116,13 +2116,39 @@ impl<'a, 'b> Lower<'a, 'b> {
         };
         let d = &self.cx.k.fun_decls[inst.id];
         let sig = crate::boundary::signature(self.cx, d, &inst);
-        let handed_back = crate::boundary::returned_param(self.cx, d, &inst);
-        let in_out = self.cx.in_out_params(&sig);
+        let call = self.bound_call(name, d, &inst, &sig, args);
+        // The binding of an `async fn` runs when its future is awaited.
+        let rust = crate::boundary::rust_signature(self.cx, d, &inst);
+        if self.cx.awaited(d, &rust).is_none() {
+            return call;
+        }
+        let (output, result) = (self.ty(&sig.output), self.cx.ret_ty(&sig.output, self.g));
+        let whole = match result {
+            B::Void => vec![Stmt::Expr(call)],
+            _ => vec![Stmt::Tail(call)],
+        };
+        self.cx.need(crate::cx::Support::Futures);
+        let whole = Expr::Lambda(vec![], result, whole);
+        std_table::rstd(self, "future", vec![output], vec![whole])
+    }
+
+    /// The call of the `rust function` `name`, which is the use `inst` of
+    /// `d` with the signature `sig`.
+    fn bound_call(
+        &mut self,
+        name: String,
+        d: &charon_lib::ast::FunDecl,
+        inst: &crate::inst::FnInst,
+        sig: &FunSig,
+        args: Vec<Expr>,
+    ) -> Expr {
+        let handed_back = crate::boundary::returned_param(self.cx, d, inst);
+        let in_out = self.cx.in_out_params(sig);
         if !in_out.is_empty() {
-            return self.refilling_call(name, args, &in_out, handed_back, &sig);
+            return self.refilling_call(name, args, &in_out, handed_back, sig);
         }
         if let Some(i) = handed_back {
-            return self.handed_back(Expr::Call(vec![name], args), i, &sig);
+            return self.handed_back(Expr::Call(vec![name], args), i, sig);
         }
         let call = Expr::Call(vec![name], args);
         let Some((ok, error)) = self.cx.transposed(&sig.output) else {

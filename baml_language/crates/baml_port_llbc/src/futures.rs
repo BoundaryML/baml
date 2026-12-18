@@ -13,9 +13,9 @@ use crate::std_table::{Mapped, rstd, take};
 use crate::visit::VisitOnce;
 use baml_codegen::Ty as B;
 use charon_lib::ast::{
-    AssocTypeId, FnOperand, FnPtr, FnPtrKind, FunDecl, FunSource, GenericArgs, GenericParams,
-    Region, TraitDeclRef, TraitRef, TraitRefKind, Ty, TyKind, TypeDeclId, TypeDeclRef, TypeSource,
-    TypeVarId,
+    AssocTypeId, FnOperand, FnPtr, FnPtrKind, FunDecl, FunDeclId, FunSig, FunSource, GenericArgs,
+    GenericParams, Region, TraitDeclRef, TraitRef, TraitRefKind, Ty, TyKind, TypeDeclId,
+    TypeDeclRef, TypeSource, TypeVarId,
 };
 use std::collections::BTreeSet;
 
@@ -188,6 +188,45 @@ impl Cx<'_> {
             });
         }
         wraps
+    }
+
+    /// The future that `d` gives when it is an `async fn`: the one type
+    /// declared in it that it returns.
+    fn own_future<'d>(&self, d: &'d FunDecl) -> Option<&'d TypeDeclRef> {
+        let r = d.signature.output.as_adt()?;
+        let declared = &self.k.type_decls.get(r.id)?.item_meta.name;
+        (self.is_async(r.id) && declared.parent() == Some(&d.item_meta.name)).then_some(r)
+    }
+
+    /// What awaiting the future of the `async fn` `d` gives, for the use of
+    /// `d` that has the signature `sig`. A binding of `d` gives that: it
+    /// drives the future to its end in Rust, as nothing of a future that
+    /// Rust holds can cross (see [`Cx::async_fn_of`]).
+    pub(crate) fn awaited(&self, d: &FunDecl, sig: &FunSig) -> Option<Ty> {
+        self.own_future(d)?;
+        let r = sig.output.as_adt()?;
+        let TypeSource::Closure { info } = &self.k.type_decls.get(r.id)?.src else {
+            return None;
+        };
+        let output = info.signature.skip_binder.output.clone();
+        Some(crate::inst::instantiate(output, &r.generics))
+    }
+
+    /// The `async fn` whose future has the body `poll`. What awaits that
+    /// future outside the function does not run `poll`: in BAML the future
+    /// is a `rstd.Future` that calls the function's binding when it runs.
+    pub(crate) fn async_fn_of(&self, poll: FunDeclId) -> Option<FunDeclId> {
+        let bodies = self.async_fns.get_or_init(|| {
+            let of = |d: &FunDecl| {
+                let TypeSource::Closure { info } = &self.k.type_decls[self.own_future(d)?.id].src
+                else {
+                    return None;
+                };
+                Some((info.closure_body.id, d.def_id))
+            };
+            self.k.fun_decls.iter().filter_map(of).collect()
+        });
+        bodies.get(&poll).copied()
     }
 
     fn is_future_trait(&self, r: &TraitDeclRef, of: TypeVarId) -> bool {

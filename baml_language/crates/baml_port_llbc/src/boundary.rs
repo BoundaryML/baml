@@ -1186,7 +1186,10 @@ fn climb(at: &At, ground: &Ground, outlines: &Outlines, freed: &BTreeSet<FunDecl
     // The calls of `id` that ported code leaves to run in Rust.
     let runs_in_rust = |u: &UseOf, id: FunDeclId| {
         let outlined = |os: &Vec<Outline>| os.iter().any(|o| o.callees.contains(&id));
+        // The binding of an `async fn` runs its future for all that await it.
+        let awaited = program.cx.async_fn_of(id).is_some_and(|f| f != u.caller);
         u.by_handle
+            || awaited
             || outlines.of.get(&u.caller).is_some_and(outlined)
             || u.passed_to
                 .as_ref()
@@ -2339,6 +2342,10 @@ pub(crate) fn in_out_params(
 /// [`returned_param`]).
 pub(crate) fn signature(cx: &Cx, d: &FunDecl, f: &FnInst) -> FunSig {
     let mut sig = rust_signature(cx, d, f);
+    // The binding of an `async fn` gives what awaiting its future does.
+    if let Some(output) = cx.awaited(d, &sig) {
+        sig.output = output;
+    }
     if returned_param(cx, d, f).is_some() {
         let output = match sig.output.kind() {
             TyKind::Adt(r) => {
@@ -2353,7 +2360,8 @@ pub(crate) fn signature(cx: &Cx, d: &FunDecl, f: &FnInst) -> FunSig {
     sig
 }
 
-fn rust_signature(cx: &Cx, d: &FunDecl, f: &FnInst) -> FunSig {
+/// The signature of the use `f` of `d`, as Rust has it.
+pub(crate) fn rust_signature(cx: &Cx, d: &FunDecl, f: &FnInst) -> FunSig {
     let sig = (*d.signature).clone();
     if f.is_whole() {
         sig

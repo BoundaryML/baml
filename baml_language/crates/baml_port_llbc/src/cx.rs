@@ -168,6 +168,8 @@ pub(crate) struct Cx<'a> {
     /// See `Cx::in_out`.
     pub in_out: RefCell<BTreeMap<FunDeclId, Vec<usize>>>,
     pub conventions: Conventions,
+    /// What [`Cx::async_fn_of`] gives for the body of each such future.
+    pub async_fns: std::cell::OnceCell<HashMap<FunDeclId, FunDeclId>>,
     /// The types that could be held as [`crate::conventions::Convention::StaticRef`].
     pub only_static: RefCell<Option<BTreeSet<TypeDeclId>>>,
     /// The structs that are their one field in BAML (see
@@ -543,6 +545,7 @@ impl<'a> Cx<'a> {
             support: RefCell::default(),
             current: RefCell::default(),
             rust_types: RefCell::default(),
+            async_fns: std::cell::OnceCell::new(),
             rust_fns: RefCell::default(),
             kept: RefCell::default(),
             accessors: RefCell::default(),

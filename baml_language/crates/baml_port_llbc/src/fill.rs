@@ -124,7 +124,14 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
     } else {
         ""
     };
-    let filled = format!("{bodies}{PRELUDE}{os}{process}{types}");
+    let tokio = |k: &&Krate| k.name == crate::tokio_table::CRATE;
+    let tokio = spec.crates.iter().find(tokio);
+    let futures = match (bodies.contains("port_futures::"), tokio) {
+        (false, _) => "",
+        (true, Some(_)) => crate::shim::BLOCK_ON_TOKIO,
+        (true, None) => crate::shim::BLOCK_ON,
+    };
+    let filled = format!("{bodies}{PRELUDE}{os}{process}{futures}{types}");
     std::fs::write(&lib, &filled)?;
     let mut outlines = spec.outlines.clone();
     for (file, fns) in &mut outlines {
@@ -138,6 +145,16 @@ pub(crate) fn fill(out: &Path, baml_cli: &Path) -> Result<Filled> {
     locate(&syn::parse_file(&filled)?.items, &mut vec![], &mut layout);
     // `baml_native/crates/default` is three levels below the output.
     add_dependencies(&krate.join("Cargo.toml"), 3, &spec.crates)?;
+    if !futures.is_empty()
+        && let Some(tokio) = tokio
+    {
+        // The runtime of `port_futures` has threads.
+        let mut tokio = tokio.clone();
+        tokio.features.push("rt-multi-thread".into());
+        tokio.features.sort();
+        tokio.features.dedup();
+        add_dependencies(&krate.join("Cargo.toml"), 3, [&tokio])?;
+    }
     add_patches(&native.join("Cargo.toml"), &spec.crates)?;
     cap_lints(&native)?;
     if let Some(lock) = &spec.lock

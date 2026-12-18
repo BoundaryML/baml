@@ -131,6 +131,9 @@ pub enum Body {
     /// Implemented in Rust: by the named standard-library package, or with
     /// `None` by the package's own `baml_native` crates (BEP-092).
     Rust(Option<String>),
+    /// Implemented in Rust by the package's own crates, as an `async`
+    /// function that may suspend the task (`//rust:async`).
+    RustAsync,
     Block(Vec<Stmt>),
     /// Statements, then the function's value.
     Value(Vec<Stmt>, Expr),
@@ -727,13 +730,14 @@ impl Item {
                 match &fun.body {
                     Body::Rust(Some(package)) => write!(f, "rust {package:?} ")?,
                     Body::Rust(None) => f.write_str("rust ")?,
+                    Body::RustAsync => f.write_str("//rust:async\nrust ")?,
                     Body::Declared | Body::Block(_) | Body::Value(..) => {}
                 }
                 write!(f, "function {}{g}", Name(&fun.name))?;
                 params(f, &fun.params, &fun.result)?;
                 match &fun.body {
                     Body::Rust(Some(_)) => f.write_str(" throws never")?,
-                    Body::Rust(None) => {}
+                    Body::Rust(None) | Body::RustAsync => {}
                     Body::Declared => f.write_str(";")?,
                     Body::Block(body) => block(f, body, None)?,
                     Body::Value(body, value) => block(f, body, Some(value))?,
@@ -826,7 +830,7 @@ impl Item {
                 }
                 visit_ty(&mut fun.result, f);
                 match &mut fun.body {
-                    Body::Rust(_) | Body::Declared => {}
+                    Body::Rust(_) | Body::RustAsync | Body::Declared => {}
                     Body::Block(stmts) => visit_stmts(stmts, f),
                     Body::Value(stmts, value) => {
                         visit_stmts(stmts, f);

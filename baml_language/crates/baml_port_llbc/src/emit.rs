@@ -1094,11 +1094,17 @@ fn rust_function(cx: &Cx, d: &FunDecl, f: &FnInst) -> b::Item {
     } else {
         crate::writes::in_out_result(result, outs)
     };
+    let awaited = cx
+        .awaited(d, &crate::boundary::rust_signature(cx, d, f))
+        .is_some();
     b::Item::Function(b::Function {
         name,
         params,
         result,
-        body: b::Body::Rust(None),
+        body: match awaited {
+            true => b::Body::RustAsync,
+            false => b::Body::Rust(None),
+        },
     })
 }
 

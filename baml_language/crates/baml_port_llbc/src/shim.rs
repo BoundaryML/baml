@@ -417,6 +417,13 @@ impl Gen<'_, '_> {
             FunSource::GlobalInitializer(g) => self.global_path(g.id)?,
             other => return Err(format!("{other:?}")),
         };
+        // The future of an `async fn` runs to its end here.
+        let rust = boundary::rust_signature(self.cx, d, f);
+        let awaited = self.cx.awaited(d, &rust).is_some();
+        let call = match awaited {
+            true => format!("crate::port_futures::block_on({call})"),
+            false => call,
+        };
         let out = &sig.output;
         let same = "assert!(::core::ptr::eq(__same, __at), \"returned another value\")";
         let call = match handed_back {
@@ -477,7 +484,21 @@ impl Gen<'_, '_> {
             let r = self.result(out, "__r", false)?;
             format!("let __r: {} = {call};\n{r}", self.ty(out)?)
         };
-        Ok(b.ending_in(result))
+        let body = b.ending_in(result);
+        if !awaited {
+            return Ok(body);
+        }
+        // An `async` binding owns its arguments, and a thread that may wait
+        // runs the future: what it borrows of a handle stays locked until
+        // then, as for any call, and the future need not be `Send`.
+        let texts = sig.inputs.iter().enumerate().filter_map(|(i, t)| {
+            let text = self.cx.ty(t, &d.generics) == baml_codegen::Ty::String;
+            text.then(|| format!("let __p{i} = __p{i}.as_str();\n"))
+        });
+        let texts: String = texts.collect();
+        Ok(format!(
+            "::baml_bindings::spawn_blocking(move || {{\n{texts}{body}\n}}).await"
+        ))
     }
 
     /// What a binding throws for the Rust error `__e` of type `t`.
@@ -1855,6 +1876,56 @@ pub(crate) fn source_path(cx: &Cx, id: impl Into<ItemId>) -> String {
 const EXIT_CODE: &str = "std::process::ExitCode";
 
 /// The prelude every filled binding crate gets.
+/// What runs the future of an `async fn` kept in Rust to its end, on the
+/// thread that calls it: a tokio runtime of the shim's own when the port has
+/// tokio, whose reactor and timers such a future can need, and else the
+/// thread alone, which sleeps until the future wakes it.
+pub(crate) const BLOCK_ON_TOKIO: &str = r#"
+#[doc(hidden)]
+pub mod port_futures {
+    pub fn block_on<F: ::core::future::Future>(future: F) -> F::Output {
+        static RUNTIME: ::std::sync::OnceLock<::tokio::runtime::Runtime> =
+            ::std::sync::OnceLock::new();
+        let runtime = RUNTIME.get_or_init(|| {
+            ::tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("a tokio runtime")
+        });
+        runtime.block_on(future)
+    }
+}
+"#;
+
+pub(crate) const BLOCK_ON: &str = r#"
+#[doc(hidden)]
+pub mod port_futures {
+    use ::std::sync::Arc;
+    use ::std::task::{Context, Poll, Wake, Waker};
+    use ::std::thread::{self, Thread};
+
+    struct Unpark(Thread);
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    pub fn block_on<F: ::core::future::Future>(future: F) -> F::Output {
+        let waker = Waker::from(Arc::new(Unpark(thread::current())));
+        let mut cx = Context::from_waker(&waker);
+        let mut future = ::core::pin::pin!(future);
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                return value;
+            }
+            thread::park();
+        }
+    }
+}
+"#;
+
 pub(crate) const PRELUDE: &str = r#"
 #[doc(hidden)]
 pub mod port_shim {
