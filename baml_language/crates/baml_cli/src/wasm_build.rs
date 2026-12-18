@@ -1498,6 +1498,8 @@ pub(crate) struct TempWasmRunOptions {
     pub(crate) guest_argv: Option<Vec<String>>,
     /// Emit JSON (`outcome.json`) instead of display text (`outcome.display`).
     pub(crate) output_format_json: bool,
+    /// Optional MIR/codegen optimization level override (defaults to `CLI_OPT_LEVEL`).
+    pub(crate) opt_level: Option<baml_bcu::mir::OptLevel>,
 }
 
 /// Compiles a temporary wasm module (`Dev` profile) plus Node runner scripts
@@ -1521,7 +1523,11 @@ pub(crate) fn compile_temp_wasm_runner(
         .context("failed to create temporary directory for wasm build")?;
     let wasm_path = temp_dir.path().join("program.wasm");
     let wasm_pack_mode = convert_pack_mode(roots, pack_mode)?;
-    let config = native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Dev, reporter);
+    let mut config =
+        native_flags.build_config(WASM_TARGET_TRIPLE, NativeBuildProfile::Dev, reporter);
+    if let Some(opt_level) = run_opts.opt_level {
+        config.opt_level = opt_level;
+    }
 
     crate::native_build::build_wasm_linked_module(
         db,
